@@ -32,12 +32,14 @@ Owned by the root contract. Each crate's `AGENTS.md` owns its local rules.
   pairs), with the API reference cited in the fake. A permissive fake let a runtime version pass as
   InvokeAgentRuntime's `qualifier` (an endpoint name) and broke live dispatch.
 - A test with a time bound of its own that fails only beside the other tests of a full run gets a row in `.config/nextest.toml` that gives it every test thread of the run (`threads-required = 'num-test-threads'`) and starts
-  it before the other tests of the run (`priority = 100`), one row with one term for each test. Its bound stays as it is. Besides the stress test of the fake engine, four tests have such a row:
-  `five_thousand_agents_draw_in_bounded_time` of `ham/tests/tui_w2.rs`, `b841_copy_a_copy_that_failed_is_tried_again_before_the_next_tick_of_a_long_timer` of `agentd/tests/b823_copies_run.rs`, and
-  `b823_a_look_that_hangs_in_git_add_is_given_up_its_git_is_ended_and_a_later_look_copies` and `b823_the_first_process_lets_the_look_in_flight_store_its_copy_and_copies_once_more` of `agentd/tests/b823_stop_copy.rs`. The
-  three worker tests wait for copies that git processes make. A row is not free: it holds every test thread for the length of its test. With the priority the test runs at the start of the run, when no test is in flight; in
-  its place in the list it also waited for every test in flight while no other test could start, and the four rows then added about a third to the length of a full run of the workspace's tests. Add one only for a test that
-  failed a first pass beside the other tests and passed alone. The note stands here and not in the agentd crate because every file of that crate is an input of the worker image key.
+  it before the other tests of the run (`priority = 100`), one row with one term for each test. Its bound stays as it is. Besides the stress test of the fake engine, three tests have such a row:
+  `five_thousand_agents_draw_in_bounded_time` of `ham/tests/tui_w2.rs`, and `b823_a_look_that_hangs_in_git_add_is_given_up_its_git_is_ended_and_a_later_look_copies` and
+  `b823_the_first_process_lets_the_look_in_flight_store_its_copy_and_copies_once_more` of `agentd/tests/b823_stop_copy.rs`. The two worker tests wait for copies that git processes make. A third worker test had a row and has
+  none any more: `b841_copy_a_copy_that_failed_is_tried_again_before_the_next_tick_of_a_long_timer` of `agentd/tests/b823_copies_run.rs` steps its engine and holds its copy against the tick of the run's ten-minute timer.
+  That tick is the one bound it has left: a look whose git work takes about 30 s or more misses it (`agentd/AGENTS.md` has the numbers). Without a row, 300 runs of it with 16 at a time passed on a calm disk, and 300 more
+  when every git call waited 0.45 s. A row is not free: it holds every test thread for the length of its test. With the priority the test runs at the start of the run, when no test is in flight; in its place in the list it
+  also waited for every test in flight while no other test could start, and the four rows then added about a third to the length of a full run of the workspace's tests. Add one only for a test that failed a first pass
+  beside the other tests and passed alone. The note stands here and not in the agentd crate because every file of that crate is an input of the worker image key.
 - A test that holds a cost under a multiple of the noise which its own run measures gets such a row as well: the other tests of a run make that noise
   larger, so beside them the bound is wider than alone and a cost that the test catches alone passes. The cost test of the first process,
   `b883_cost_a_turn_behind_process_1_against_process_1_serving_itself` of `agentd/tests/b883_first_process.rs`, held a turn under 20.6 to 27.7 ms alone

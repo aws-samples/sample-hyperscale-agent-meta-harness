@@ -103,6 +103,15 @@ RN_LOCK_AT=0
 RN_LOCK_OPEN=0
 # RN_LOCK_BUSY is 1 while scripts/deploy.sh of the local route runs under this run's lock: the lock then stays through an exit (rn_lock_on_exit).
 RN_LOCK_BUSY=0
+# RN_LOCK_MAYBE is 1 while the create of this run's lock is under way (rn_lease_take, rn_lease_take_soft): from just before the call until its answer is read. The
+# account may take the write a moment before a signal ends the run, and the answer then never arrives. The EXIT handler stands before the call for that reason, and
+# with this mark it reads the lock and gives back one that carries this run's token (rn_lock_maybe_held, rn_lock_on_exit). It is a variable of this shell and
+# nothing else: no file and nothing in the account, so no end of a run leaves it behind.
+RN_LOCK_MAYBE=0
+# RN_TEMPLATE_STARTING is 1 from just before the call that starts the build that prints the CDK bootstrap template (rn_start nolease) until rn_follow has set its
+# own handler. That build takes no lease and records nothing in the lock, so a run that is stopped there gives its lock back; rn_lock_interrupted then says that
+# the build may be running in the account all the same.
+RN_TEMPLATE_STARTING=0
 # RN_RELEASE is what the last rn_lease_release did with this run's lock: `released` (deleted, or gone already), `shared` (another setup that follows the same build
 # is still at work under it, so the lock stays for that setup), `other` (the lock in its place holds another token and is left alone), `kept` (the read or the delete
 # failed, so the lock stays as this run left it; RN_RELEASE_ERR is the error and RN_RELEASE_HINT what it names) or `none` (this run held no lock).
@@ -842,17 +851,23 @@ rn_lease_take() {
   while :; do
     tries=$((tries + 1))
     [ "$RN_MODE" != stale ] || rn_lock_replace_stale
+    # Whichever way this run ends, a lock without a build goes back (rn_lock_on_exit). The handler and the mark stand before the create: a signal in the
+    # moments after the account took the write ended the run with the lock left and nothing said (RN_LOCK_MAYBE above).
+    RN_LOCK_MAYBE=1
+    trap rn_lock_on_exit EXIT
     if aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "")" \
         --tags "Key=project,Value=$SETUP_PROJECT_TAG" "Key=stage,Value=$STAGE" "Key=managed-by,Value=setup.sh"; then
       RN_LOCK_HELD=1
+      RN_LOCK_MAYBE=0
       RN_LOCK_OPEN=0
       [ "$RN_LOCK_DEPLOYS" != no ] || RN_LOCK_OPEN=1
-      # Whichever way this run ends, a lock without a build goes back (rn_lock_on_exit)
-      trap rn_lock_on_exit EXIT
       trap rn_lock_interrupted INT TERM
       log_line "took the deploy lock $(rn_lock_name) for commit $SRC_COMMIT"
       return 0
     fi
+    # the create was answered with an error: this run made no lock, and the handler goes as it came
+    RN_LOCK_MAYBE=0
+    trap - EXIT
     case $AWS_ERR in
       *ParameterAlreadyExists*)
         rn_lease_check
@@ -878,14 +893,19 @@ rn_lease_take_soft() {
   RN_LOCK_STARTS=""
   [ "${ALLOW_NEW_RUNS:-0}" != 1 ] || RN_LOCK_STARTS=yes
   [ "$RN_MODE" != stale ] || rn_lock_replace_stale
+  # the handler and the mark stand before the create, as in rn_lease_take
+  RN_LOCK_MAYBE=1
+  trap rn_lock_on_exit EXIT
   if aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "")" \
       --tags "Key=project,Value=$SETUP_PROJECT_TAG" "Key=stage,Value=$STAGE" "Key=managed-by,Value=setup.sh"; then
     RN_LOCK_HELD=1
+    RN_LOCK_MAYBE=0
     RN_LOCK_OPEN=1
-    trap rn_lock_on_exit EXIT
     log_line "took the deploy lock $(rn_lock_name) to remove the runner an earlier setup left"
     return 0
   fi
+  RN_LOCK_MAYBE=0
+  trap - EXIT
   case $AWS_ERR in
     *ParameterAlreadyExists*)
       rn_lock_read || true
@@ -1009,9 +1029,10 @@ rn_lock_verify() {
 }
 
 # rn_lease_record: the lock now names the build. The handler of the lock ends here: from the record until rn_follow sets its own, a signal ends the run by
-# itself and rn_lock_on_exit leaves the lock to the build.
+# itself and rn_lock_on_exit leaves the lock to the build. A run that is stopping
+# (rn_lock_interrupted records a build that had just started) keeps ignoring the signals.
 rn_lease_record() {
-  trap - INT TERM
+  [ "$SETUP_STOPPING" = 1 ] || trap - INT TERM
   [ "$RN_LOCK_HELD" = 1 ] && [ "$RN_LOCK_LEGACY" != 1 ] || return 0
   rn_lock_sync
   aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "$RN_BUILD_ID")" --overwrite ||
@@ -1152,8 +1173,13 @@ rn_release_said() {
 # that failed before the build, a signal that nothing handles, a closed terminal) and says what became of it. The lock stays when it records a build (the next run attaches
 # to that build or finishes from it), when a start-build call was under way (RN_STARTING: the build may have started, and it carries the token) and while scripts/deploy.sh
 # of the local route runs under it (RN_LOCK_BUSY). The handler never calls exit, so the exit code of the run, or the signal that ended it, stays what it was.
+# From its first line the handler takes no INT, TERM or HUP, and its calls carry the time limits of a stop (SETUP_STOPPING of lib.sh): a further Ctrl-C ended
+# bash in the middle of the release, after the handler had taken itself off, and the lock stayed without a build.
 rn_lock_on_exit() {
+  trap '' INT TERM HUP
+  SETUP_STOPPING=1
   trap - EXIT
+  [ "$RN_LOCK_HELD" = 1 ] || [ "$RN_LOCK_MAYBE" != 1 ] || rn_lock_maybe_held
   [ "$RN_LOCK_HELD" = 1 ] && [ "$RN_LOCK_LEGACY" != 1 ] || return 0
   [ -z "$RN_LOCK_BUILD" ] && [ "$RN_STARTING" != 1 ] && [ "$RN_LOCK_BUSY" != 1 ] || return 0
   rn_lease_release quiet
@@ -1162,10 +1188,28 @@ rn_lock_on_exit() {
   return 0
 }
 
+# rn_lock_maybe_held: the run ends while the create of its lock was under way (RN_LOCK_MAYBE). The lock is read once. When it carries this run's token, the account
+# took the write and this run holds the lock after all: rn_lock_on_exit goes on and gives it back like any lock without a build (rn_lease_release checks the
+# token once more before its delete). No lock, and a lock with another token, are not this run's: they are left as they are and nothing is said. A read that
+# fails is said, because a lock of this run may then be in the account, with the way to remove it.
+rn_lock_maybe_held() {
+  RN_LOCK_MAYBE=0
+  if ! rn_lock_read; then
+    log_line "the run ended while it created the deploy lock, and the lock could not be read: ${AWS_ERR:-no answer}"
+    warn "This run was creating the deploy lock $(rn_lock_name) when it ended, and it could not read whether the lock is there: ${AWS_ERR:-no answer}"
+    warn "If it is, the stage starts no new runs until $((RN_LOCK_STALE_SECONDS / 60)) minutes after that write. To remove it sooner, run $(rn_retry_command) again on this machine."
+    return 0
+  fi
+  [ -n "$RN_LOCK_TEXT" ] && [ "$(rn_lock_get token)" = "$RN_LOCK_TOKEN" ] || return 0
+  RN_LOCK_HELD=1
+}
+
 # rn_lock_interrupted: Ctrl-C between taking the lock and recording the build. A start-build that was under way may have started the build, so the lock stays and the next run
-# finds that build by its token; otherwise the lock is given back. Exit 6 either way.
+# finds that build by its token; otherwise the lock is given back. Exit 6 either way. No further INT, TERM or HUP is taken from the first line on (SETUP_STOPPING
+# of lib.sh): with INT back at its default a second Ctrl-C ended the run before it had given the lock back and said its lines.
 rn_lock_interrupted() {
-  trap - INT TERM
+  trap '' INT TERM HUP
+  SETUP_STOPPING=1
   if [ -n "$RN_LOCK_BUILD" ]; then
     rn_lease_record
     rn_stopped_following "you stopped it"
@@ -1176,6 +1220,11 @@ rn_lock_interrupted() {
   else
     rn_lease_release quiet
     detail "No build of the stage was started. The stage is unchanged."
+    if [ "$RN_TEMPLATE_STARTING" = 1 ]; then
+      detail "The build that prints the CDK bootstrap template may be running in your AWS account: the call that starts it was under way when this run was stopped."
+      detail "That build ends by itself in a few minutes. It holds no deploy lock and changes nothing of the stage, and the next run starts a new one."
+      detail "To look at it:  aws codebuild list-builds-for-project --project-name $RN_PROJECT --sort-order DESCENDING"
+    fi
     rn_release_said
   fi
   detail "$(rn_runner_now_text)"
@@ -1466,6 +1515,7 @@ rn_stage_runs_words() {
 rn_start() {
   local over nolease=${1:-} hint
   local -a source_args
+  RN_TEMPLATE_STARTING=0
   # The project's source is the placeholder object of the template: the build reads the archive setup.sh uploaded only when it is named here.
   source_args=(--source-location-override "$RN_BUCKET/$SRC_KEY")
   [ -z "$SRC_VERSION" ] || source_args+=(--source-version "$SRC_VERSION")
@@ -1488,9 +1538,12 @@ rn_start() {
   # RN_STARTING: the build of the lock may have started, so a run that ends now leaves its lock to it. The build that prints the bootstrap template takes
   # no lease and carries no token of the lock, so no later run could find it: a run that is stopped while it starts that build gives its lock back.
   [ -n "$nolease" ] || RN_STARTING=1
+  # the build that prints the bootstrap template: a run that is stopped from here until rn_follow has its handler says that this build may be running
+  [ -z "$nolease" ] || RN_TEMPLATE_STARTING=1
   # shellcheck disable=SC2086
   if ! aws_run codebuild start-build --project-name "$RN_PROJECT" "${source_args[@]}" --environment-variables-override $over --query build.id --output text; then
     RN_STARTING=0
+    RN_TEMPLATE_STARTING=0
     [ -n "$nolease" ] || rn_fail_before_build "could not start the build"
     hint=$(rn_aws_hint)
     setup_exit 5 "could not start the build: ${AWS_ERR:-no answer}" ${hint:+"$hint"}
@@ -1511,8 +1564,11 @@ rn_start() {
   say_log "Build started: $RN_BUILD_ID"
 }
 
+# rn_interrupted: Ctrl-C or a TERM while the run follows a build. No further INT, TERM or HUP is taken from the first line on (SETUP_STOPPING of lib.sh), so
+# the lines are said to their end and a lock without a build goes back as the run ends (rn_lock_on_exit).
 rn_interrupted() {
-  trap - INT TERM
+  trap '' INT TERM HUP
+  SETUP_STOPPING=1
   rn_stopped_following "you stopped it"
 }
 
@@ -1689,6 +1745,7 @@ rn_follow() {
   RN_STARTED_AT=$(setup_epoch)
   RN_LAST_SAID=$RN_STARTED_AT
   trap rn_interrupted INT TERM
+  RN_TEMPLATE_STARTING=0
   while :; do
     if aws_run codebuild batch-get-builds --ids "$RN_BUILD_ID" --query 'builds[0].[buildStatus,currentPhase]' --output text; then
       fails=0

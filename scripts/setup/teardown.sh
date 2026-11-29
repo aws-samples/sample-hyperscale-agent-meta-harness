@@ -2094,7 +2094,7 @@ td_wait_released() {
   look_sec=$poll
   [ "$look_sec" -gt 0 ] || look_sec=60
   start=$(setup_epoch)
-  say "      Teardown is waiting for AWS to release the AgentCore-managed network interface ($TD_ENI_AC_IDS), for up to $limit minutes, looking every $poll seconds (--network-wait-minutes). You can stop it with Ctrl-C and run the same command again later."
+  say "      Teardown is waiting for AWS to release the AgentCore-managed network interface ($TD_ENI_AC_IDS), for up to $limit minutes, looking every $poll seconds (--network-wait-minutes). You can stop it with Ctrl-C and run the same command again later: teardown then ends at once with status 130 and without another line. This wait only looks and deletes nothing."
   while [ "$TD_ENI_AC_HELD" -gt 0 ]; do
     now=$(setup_epoch)
     waited=$(((now - start) / 60))

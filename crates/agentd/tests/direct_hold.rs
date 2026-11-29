@@ -5,14 +5,18 @@
 //! with a scripted engine and a paused clock.
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use agentd::BoxFuture;
 use agentd::acp::{AcpClient, Activity, Dir};
 use agentd::direct::classify::classify;
 use agentd::direct::collector::DirectCollector;
 use agentd::direct::driver::{NoProbe, NoWait, OwnEnd, OwnStop, PromptPlan, run_direct_prompt};
+use agentd::direct::goal::rounds::follow_up_open;
 use agentd::direct::hooks::{DirectHook, Event, Hooks, TurnEnd, TurnVote, Wire};
-use agentd::direct::retry::RetryPolicy;
+use agentd::direct::retry::{RESUME_PROMPT, RetryPolicy};
 use agentd::events::{EventRecorder, TurnControls};
+use common::scratch;
 use harness_protocol::api::internal::PendingControl;
 use harness_protocol::direct::DirectOutcome;
 use serde_json::{Value, json};
@@ -31,6 +35,8 @@ enum Step {
     Update(Value),
     Sleep(u64),
     Finish,
+    /// The engine answers the prompt with this JSON-RPC error: a provider failure, which the retry ladder resumes.
+    Fail(i64, &'static str),
     /// The engine waits for `session/cancel` and then answers the prompt with this stop reason.
     AtCancel(&'static str),
     /// The engine's output ends (the process died).
@@ -100,6 +106,10 @@ fn engine(prompts: Vec<Vec<Step>>) -> (Client, Received) {
                             Step::Sleep(s) => tokio::time::sleep(Duration::from_secs(s)).await,
                             Step::Finish => out
                                 .write_all(frame(reply(json!({"stopReason": "end_turn"}))).as_bytes())
+                                .await
+                                .unwrap(),
+                            Step::Fail(code, message) => out
+                                .write_all(frame(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})).as_bytes())
                                 .await
                                 .unwrap(),
                             Step::AtCancel(reason) => {
@@ -1113,7 +1123,7 @@ impl DirectHook for Rounds {
         self.events.lock().unwrap().push(e.name().to_string());
     }
 
-    fn round_open(&self) -> bool {
+    fn round_open(&self, _prompts_begun: u32) -> bool {
         self.questions.fetch_add(1, Ordering::SeqCst);
         self.open
     }
@@ -1328,4 +1338,350 @@ async fn b988_at_a_later_stop_nothing_is_asked_and_the_run_keeps_the_engines_out
     assert_eq!(rounds.questions(), 0, "nothing is asked at a later stop");
     assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
     assert_eq!(count(&run.received, "session/cancel"), 0);
+}
+
+/// The answer of a prompt whose model call timed out, as the pinned engine words it: a provider failure the retry ladder resumes.
+const TIMEOUT_TEXT: &str = "Internal error: The operation timed out.";
+
+/// The texts of the `session/prompt`s the engine got, in order.
+fn prompt_texts(received: &Received) -> Vec<String> {
+    received
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m["method"] == "session/prompt")
+        .map(|m| {
+            m["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+// ---- the count of begun prompts tells which start is the engine's own ------------------------------------------------------
+
+/// The observer's lines, as the pinned engine writes them into the rounds log.
+const START_1: &str = r#"{"ev":"start","n":1,"t":1}"#;
+const END_1: &str =
+    r#"{"ev":"end","n":1,"t":2,"status":"completed","iterations":2,"text":"first"}"#;
+const END_1_FAILED: &str = r#"{"ev":"end","n":1,"t":2,"status":"failed","iterations":1,"error":"The operation timed out.","text":"partial"}"#;
+const START_2: &str = r#"{"ev":"start","n":2,"t":3}"#;
+const END_2: &str =
+    r#"{"ev":"end","n":2,"t":4,"status":"completed","iterations":2,"text":"Done."}"#;
+const START_3: &str = r#"{"ev":"start","n":3,"t":5}"#;
+
+/// A module that watches the engine's own rounds as the goal module does: it answers the driver's question with the product's
+/// look at a rounds log (`rounds::follow_up_open`) and the count of begun prompts the driver hands it, and keeps every count
+/// it was handed. The log is written before the run, as the engine's observer would have left it at the cancel.
+struct RoundsLog {
+    path: std::path::PathBuf,
+    counts: Mutex<Vec<u32>>,
+}
+
+impl RoundsLog {
+    fn new(lines: &[&str]) -> Arc<Self> {
+        let path = scratch("b988-hold").join("rounds.jsonl");
+        let mut text = String::new();
+        for line in lines {
+            text.push_str(line);
+            text.push('\n');
+        }
+        std::fs::write(&path, text).unwrap();
+        Arc::new(Self {
+            path,
+            counts: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn counts(&self) -> Vec<u32> {
+        self.counts.lock().unwrap().clone()
+    }
+}
+
+impl DirectHook for RoundsLog {
+    fn name(&self) -> &'static str {
+        "rounds-log"
+    }
+
+    fn round_open(&self, prompts_begun: u32) -> bool {
+        self.counts.lock().unwrap().push(prompts_begun);
+        follow_up_open(&self.path, prompts_begun)
+    }
+}
+
+/// A plan whose retry ladder resumes a provider failure, with the user's cancel wired.
+fn resuming(controls: &Arc<TurnControls>) -> PromptPlan {
+    let mut p = plan(10_000, 900, Some(controls.subscribe()));
+    p.retry = RetryPolicy::new(3, Duration::from_secs(5));
+    p
+}
+
+/// TRIGGER PRESENT: the first prompt was begun twice inside the first stop (the second is the ladder's resume sentence in the
+/// same session of the same engine), and the cancel was delivered at the answer of the second.
+fn assert_resumed_once(run: &Run, at: &CancelAtTheAnswer) {
+    assert_eq!(
+        prompt_texts(&run.received),
+        [PROMPT.to_string(), RESUME_PROMPT.to_string()],
+        "the first prompt was not resumed: the test proves nothing"
+    );
+    assert_eq!(count(&run.received, "session/new"), 1);
+    assert_eq!(run.collector.prompts_begun(), 2);
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer of the resume: the test proves nothing"
+    );
+}
+
+/// A first prompt that the retry ladder resumed, and the engine then works on by itself. The driver has begun two
+/// prompts inside the first stop, so the engine's runs 1 and 2 may be theirs. The log's last line is the start of run 3, a run
+/// no prompt started. The driver asks, hands the count of begun prompts to the question, and the look says yes: the engine is
+/// told once and the stop is the user's. Before, nothing was asked about a first prompt that was begun more than once, and the
+/// run kept the outcome of the answered resume while the engine worked on.
+#[tokio::test(start_paused = true)]
+async fn b988_after_a_resume_a_start_above_the_begun_prompts_is_the_users_stop_and_the_engine_is_told()
+ {
+    let rounds = RoundsLog::new(&[START_1, END_1_FAILED, START_2, END_2, START_3]);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 2);
+    let run = drive(
+        vec![
+            vec![chunk("partial"), Step::Fail(-32603, TIMEOUT_TEXT)],
+            goes_on_by_itself(),
+        ],
+        resuming(&controls),
+        vec![at.clone(), rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    assert_resumed_once(&run, &at);
+    assert_eq!(
+        rounds.counts(),
+        [2],
+        "the question is asked once, with the count of begun prompts"
+    );
+    assert_eq!(
+        classify(&run.end.raw).outcome,
+        DirectOutcome::StoppedByUser,
+        "the run kept the outcome of the answered resume though a round of the engine's own was open"
+    );
+    assert!(run.end.raw.cancel_sent);
+    assert_eq!(
+        count(&run.received, "session/cancel"),
+        1,
+        "the engine is told once"
+    );
+}
+
+/// A first prompt that the retry ladder resumed, answered by an engine whose turn is over. The log's last line is the
+/// start of run 2: the run of the resume itself, for an engine may write the end line of a run after it answers the prompt of
+/// that run. With two begun prompts a start numbered 2 is no round the engine started by itself. The driver asks, the look says
+/// no, nothing is written to the engine and the run keeps the outcome of the answered prompt.
+#[tokio::test(start_paused = true)]
+async fn b988_after_a_resume_the_start_of_the_resumes_own_run_keeps_the_engines_outcome() {
+    let rounds = RoundsLog::new(&[START_1, END_1_FAILED, START_2]);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 2);
+    let run = drive(
+        vec![
+            vec![chunk("partial"), Step::Fail(-32603, TIMEOUT_TEXT)],
+            vec![chunk("Done."), Step::Finish],
+        ],
+        resuming(&controls),
+        vec![at.clone(), rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    assert_resumed_once(&run, &at);
+    assert_eq!(
+        rounds.counts(),
+        [2],
+        "the question is asked once, with the count of begun prompts"
+    );
+    assert_eq!(
+        classify(&run.end.raw).outcome,
+        DirectOutcome::ReportedDone,
+        "the start line of the run that answered the resume was taken for a round of the engine's own"
+    );
+    assert!(!run.end.raw.cancel_sent);
+    assert_eq!(count(&run.received, "session/cancel"), 0);
+}
+
+/// With one begun prompt the count changes nothing. A last start numbered 2 is a round of the engine's own: the engine is
+/// told once and the stop is the user's. A last start numbered 1 is the run of the prompt itself, whose end line is not in the
+/// log yet: the run keeps the outcome of the answered prompt and nothing is written to the engine.
+#[tokio::test(start_paused = true)]
+async fn b988_with_one_begun_prompt_a_start_two_is_the_users_stop_and_a_start_one_is_not() {
+    let rounds = RoundsLog::new(&[START_1, END_1, START_2]);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 1);
+    let run = drive(
+        vec![goes_on_by_itself()],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![at.clone(), rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer: the test proves nothing"
+    );
+    assert_eq!(count(&run.received, "session/prompt"), 1);
+    assert_eq!(rounds.counts(), [1]);
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::StoppedByUser);
+    assert!(run.end.raw.cancel_sent);
+    assert_eq!(count(&run.received, "session/cancel"), 1);
+
+    let rounds = RoundsLog::new(&[START_1]);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 1);
+    let run = drive(
+        vec![vec![chunk("first"), Step::Finish]],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![at.clone(), rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer: the test proves nothing"
+    );
+    assert_eq!(count(&run.received, "session/prompt"), 1);
+    assert_eq!(rounds.counts(), [1]);
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
+    assert!(!run.end.raw.cancel_sent);
+    assert_eq!(count(&run.received, "session/cancel"), 0);
+}
+
+/// A module whose answer to the driver's question about an open round panics.
+struct PanicsInTheQuestion {
+    asked: AtomicU32,
+}
+
+impl DirectHook for PanicsInTheQuestion {
+    fn name(&self) -> &'static str {
+        "panics-in-the-question"
+    }
+
+    fn round_open(&self, _prompts_begun: u32) -> bool {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        panic!("the look at the rounds panicked");
+    }
+}
+
+/// A module that panics in the question is switched off and counts as no. The modules after it are still asked. With no
+/// open round seen the run keeps the outcome of the answered prompt and nothing is written to the engine: a panic never makes
+/// a stop the user's and never fails the run.
+#[tokio::test(start_paused = true)]
+async fn b988_a_module_that_panics_in_the_question_counts_as_no() {
+    let panics = Arc::new(PanicsInTheQuestion {
+        asked: AtomicU32::new(0),
+    });
+    let rounds = Rounds::new(false);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 1);
+    let run = drive(
+        vec![goes_on_by_itself()],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![at.clone(), panics.clone(), rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    // TRIGGER PRESENT: the cancel was delivered at the answer, and the module was asked and panicked.
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer: the test proves nothing"
+    );
+    assert_eq!(
+        panics.asked.load(Ordering::SeqCst),
+        1,
+        "the module that panics was not asked: the test proves nothing"
+    );
+    assert_eq!(
+        rounds.questions(),
+        1,
+        "the module after the one that panicked is still asked"
+    );
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
+    assert!(!run.end.raw.cancel_sent);
+    assert_eq!(count(&run.received, "session/cancel"), 0);
+}
+
+/// A module that raises the user's cancel in its first poll and stays in that poll until the run's deadline has passed. It has
+/// no opinion, then and later.
+struct CancelAndLate {
+    controls: Arc<TurnControls>,
+    polls: AtomicU32,
+    left_at_first: Mutex<Option<Duration>>,
+}
+
+impl DirectHook for CancelAndLate {
+    fn name(&self) -> &'static str {
+        "cancel-and-late"
+    }
+
+    fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        let n = self.polls.fetch_add(1, Ordering::SeqCst) + 1;
+        Box::pin(async move {
+            if n == 1 {
+                *self.left_at_first.lock().unwrap() = Some(end.time_left);
+                self.controls.deliver(&[PendingControl::Cancel]);
+                tokio::time::sleep(end.time_left + Duration::from_secs(1)).await;
+            }
+            TurnVote::Done
+        })
+    }
+}
+
+/// Beside: the user's cancel and the run's time limit are both up at the first stop of a run, and a round of the
+/// engine's own is open. The modules were asked; the cancel came up in that poll and the deadline passed before their votes
+/// were back, so the votes are dropped and no vote comes back. The driver asks about an open round, and the user's cancel
+/// comes first (`NoWait::end`): the run ends as the user's stop and the engine is told once. It does not read as the time
+/// limit.
+#[tokio::test(start_paused = true)]
+async fn b988_the_cancel_and_the_time_limit_both_up_at_the_first_stop_end_the_run_as_the_users_stop()
+ {
+    let (controls, _) = TurnControls::new();
+    let both = Arc::new(CancelAndLate {
+        controls: controls.clone(),
+        polls: AtomicU32::new(0),
+        left_at_first: Mutex::new(None),
+    });
+    let rounds = Rounds::new(true);
+    let t0 = tokio::time::Instant::now();
+    let run = drive(
+        vec![goes_on_by_itself()],
+        plan(20, 900, Some(controls.subscribe())),
+        vec![both.clone(), rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    // TRIGGER PRESENT: the modules were asked once, at the first stop with the whole time left, and the deadline passed in
+    // that poll.
+    assert_eq!(
+        both.left_at_first
+            .lock()
+            .unwrap()
+            .expect("the first poll was never asked"),
+        Duration::from_secs(20)
+    );
+    assert_eq!(both.polls.load(Ordering::SeqCst), 1);
+    assert!(
+        t0.elapsed() >= Duration::from_secs(20),
+        "{:?}: the deadline had not passed",
+        t0.elapsed()
+    );
+    assert_eq!(rounds.questions(), 1, "the question is asked once");
+    assert_eq!(
+        classify(&run.end.raw).outcome,
+        DirectOutcome::StoppedByUser,
+        "the user's cancel comes before the time limit"
+    );
+    assert!(run.end.raw.cancel_sent);
+    assert_eq!(
+        count(&run.received, "session/cancel"),
+        1,
+        "the engine is told once"
+    );
+    assert_eq!(count(&run.received, "session/prompt"), 1);
 }

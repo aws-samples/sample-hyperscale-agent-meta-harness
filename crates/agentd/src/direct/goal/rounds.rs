@@ -96,32 +96,67 @@ pub fn read_to_end(reader: &mut RoundsReader, max_reads: usize, mut each: impl F
 pub const OPEN_READS: usize = 64;
 
 /// Whether the log at `path` shows a round of the engine's own loop that is open now. Its last round line is a start
-/// line, and that start is not the first run of its engine: the observer counts the runs of one engine process from 1, the first
-/// run is the one a prompt started, so a start numbered 2 or more with no end line after it is a round the engine started by
-/// itself (or the run of a later prompt, which a caller rules out by asking only at the stop of an engine's first prompt).
+/// line whose number is greater than `prompts_begun`, the count of `session/prompt`s the driver has begun. The observer counts
+/// the runs of one engine process from 1, and every `session/prompt` starts at most one run, as a round of the engine's own
+/// does. So at most `prompts_begun` of the runs are the driver's, and a start numbered above that count is a run no prompt
+/// started: with one begun prompt a start numbered 2 or more, after one resume of the retry ladder 3 or more. A start numbered
+/// up to the count may be the run of a later prompt of the driver whose end line is not written yet, and says nothing. A count
+/// of 0 reads as 1: the first run of an engine process is never a round of its own. The caller asks at the first stop of a
+/// run, where the engine is still the one process the count was made against (only a fresh session starts it anew).
 ///
 /// The log is read from its start with a reader of its own: no other reader's place moves and nothing is written. The answer is
+/// yes only from a log that was read to its end: the size read of a poll found the reader's place at the file's length. It is
 /// `false` whenever the log does not say so beyond doubt: no file, a file reached through a link, a damaged file, a line whose end
-/// is not written yet, or a log too long to read to its end in [`OPEN_READS`] reads. The engine's user can write the file; a
+/// is not written yet, a read that failed, a file that was cut between the size read and the read of one poll (a part of the
+/// log says nothing), or a log too long to read to its end in [`OPEN_READS`] reads. The engine's user can write the file; a
 /// forged line can only make a run the user cancelled read as the user's stop, or leave it as it would read without this look.
-pub fn follow_up_open(path: &std::path::Path) -> bool {
+pub fn follow_up_open(path: &std::path::Path, prompts_begun: u32) -> bool {
+    follow_up_open_with(path, prompts_begun, &mut |file, buf, at| {
+        file.read_at(buf, at)
+    })
+}
+
+/// One read of the log's file at a place: the file, the buffer to fill and the place, to the number of bytes read. The product
+/// reads the file itself ([`FileExt::read_at`]). A test hands in a read that fails or comes back short: no file can be made to
+/// do that without changing it between the size read and the read of one poll, and a test that did so would race.
+pub type ReadAt<'a> = &'a mut dyn FnMut(&std::fs::File, &mut [u8], u64) -> std::io::Result<usize>;
+
+/// [`follow_up_open`] with the read of the file handed in ([`ReadAt`]).
+pub fn follow_up_open_with(path: &std::path::Path, prompts_begun: u32, read: ReadAt<'_>) -> bool {
+    // The runs numbered up to this may be the runs of the driver's own prompts.
+    let driver_runs = u64::from(prompts_begun.max(1));
     let mut reader = RoundsReader::new(path.to_path_buf());
     let mut open = false;
     for _ in 0..OPEN_READS {
-        let before = reader.offset();
-        let polled = reader.poll();
+        let polled = reader.poll_with(&mut *read);
         if !polled.present || polled.damaged {
             return false;
         }
         for line in &polled.lines {
-            open = matches!(line, RoundLine::Start { n } if *n >= 2);
+            open = matches!(line, RoundLine::Start { n } if *n > driver_runs);
         }
-        if reader.offset() == before {
-            // The end of the file: a line that is still being written is not the log's last word yet.
-            return open && reader.partial.is_empty() && !reader.skipping;
+        match reader.reach {
+            // The log was read to its end. A line that is still being written is not the log's last word yet.
+            Reach::End => return open && reader.partial.is_empty() && !reader.skipping,
+            Reach::More => {}
+            // A part of the log says nothing.
+            Reach::Short | Reach::Unread => return false,
         }
     }
     false
+}
+
+/// How the last poll of a reader stood to the end of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// No read was made and the end was not seen: the reader is new, or the poll found no file, no log or a damaged one.
+    Unread,
+    /// The size read found the reader's place at the file's length: nothing was left to read.
+    End,
+    /// The read took every byte it asked for, and the file may hold more.
+    More,
+    /// The read failed, or it took fewer bytes than the size read before it had promised: the file was cut between the two.
+    Short,
 }
 
 /// One line of the log, or `None` for anything that is not a start or an end line.
@@ -206,6 +241,8 @@ pub struct RoundsReader {
     /// Device and inode of the file first read.
     identity: Option<(u64, u64)>,
     damaged: bool,
+    /// How the last poll stood to the end of the file.
+    reach: Reach,
 }
 
 impl RoundsReader {
@@ -217,6 +254,7 @@ impl RoundsReader {
             skipping: false,
             identity: None,
             damaged: false,
+            reach: Reach::Unread,
         }
     }
 
@@ -243,6 +281,12 @@ impl RoundsReader {
 
     /// The new complete lines since the last call, at most [`POLL_BYTES`] bytes of them.
     pub fn poll(&mut self) -> Polled {
+        self.poll_with(&mut |file, buf, at| file.read_at(buf, at))
+    }
+
+    /// [`Self::poll`] with the read of the file handed in ([`ReadAt`]).
+    pub fn poll_with(&mut self, read: ReadAt<'_>) -> Polled {
+        self.reach = Reach::Unread;
         let mut out = Polled {
             damaged: self.damaged,
             ..Polled::default()
@@ -281,14 +325,23 @@ impl RoundsReader {
             return out;
         }
         if len == self.offset {
+            self.reach = Reach::End;
             return out;
         }
         let want =
             usize::try_from((len - self.offset).min(POLL_BYTES as u64)).unwrap_or(POLL_BYTES);
         let mut buf = vec![0u8; want];
         let file = std::fs::File::from(fd);
-        let Ok(got) = file.read_at(&mut buf, self.offset) else {
+        let Ok(got) = read(&file, &mut buf, self.offset) else {
+            self.reach = Reach::Short;
             return out;
+        };
+        // A read never takes more than it asked for.
+        let got = got.min(want);
+        self.reach = if got == want {
+            Reach::More
+        } else {
+            Reach::Short
         };
         buf.truncate(got);
         self.offset += got as u64;

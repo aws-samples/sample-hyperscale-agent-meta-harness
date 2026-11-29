@@ -1665,11 +1665,11 @@ impl DirectHook for GoalHook {
         Box::pin(std::future::ready(()))
     }
 
-    fn round_open(&self) -> bool {
+    fn round_open(&self, prompts_begun: u32) -> bool {
         // Answered from the observer's rounds log alone, with a reader of its own. Nothing of the loop's supervision is read
         // or changed and no vote is cast. The loop the harness drives has no such log: its rounds are prompts.
         let path = lock(&self.reader).as_ref().map(|r| r.path().to_path_buf());
-        path.is_some_and(|p| rounds::follow_up_open(&p))
+        path.is_some_and(|p| rounds::follow_up_open(&p, prompts_begun))
     }
 
     fn usage_outside_prompts(&self) -> Option<Usage> {

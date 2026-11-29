@@ -20,17 +20,32 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-fn scratch(label: &str) -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
+/// How many scratch folders this process has asked for.
+static SCRATCH_N: AtomicU64 = AtomicU64::new(0);
+
+/// The folder `scratch` makes for `label` at the count `n`: the label, the id of this process and the count.
+fn scratch_name(label: &str, n: u64) -> PathBuf {
     let base = std::env::var_os("TMPDIR")
         .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);
-    let d = base.join(format!(
-        "fake-cline-{label}-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    base.join(format!("fake-cline-{label}-{}-{n}", std::process::id()))
+}
+
+/// A new, empty folder for one test. Process ids are reused and the runs of a host share its temp folder, so a folder of this
+/// name may be there already, left by an earlier process with the id of this one. Its files are not this run's (the pid file of the
+/// orphan's test names processes of that day), so it is removed first. A folder that cannot be removed is passed over: the folder
+/// that is returned was made by this call.
+fn scratch(label: &str) -> PathBuf {
+    for _ in 0..1000 {
+        let d = scratch_name(label, SCRATCH_N.fetch_add(1, Ordering::SeqCst));
+        if let Some(base) = d.parent() {
+            std::fs::create_dir_all(base).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&d);
+        if std::fs::create_dir(&d).is_ok() {
+            return d;
+        }
+    }
+    panic!("no scratch folder for {label} could be made");
 }
 
 fn alive(pid: u32) -> bool {
@@ -1026,5 +1041,42 @@ fn b836_a_thousand_exchanges_beside_busy_threads_are_never_answered_from_the_que
         from_the_queue.len(),
         2 * CLIENTS * EACH,
         &from_the_queue[..from_the_queue.len().min(8)]
+    );
+}
+
+/// A scratch folder is new and empty also when an earlier process with the id of this one left a folder of the same name.
+/// Process ids are reused (a build host may count them to 36,864 only), and the runs of a host share its temp folder. Before,
+/// `scratch` took a folder it found as it was. The test of the orphan then found the `orphan.pids` of a run sixteen days earlier,
+/// took the two ids in it for its own tool and orphan, and ended them with signal 9. One of them was a thread of the test's own
+/// process by then, and the signal ended the test.
+#[test]
+fn b994_a_scratch_folder_is_empty_when_an_earlier_process_with_the_same_id_left_one() {
+    // What an earlier process with this id left: the folders `scratch` names next, each with the pid file of the orphan's test.
+    let next = SCRATCH_N.load(Ordering::SeqCst);
+    let left: Vec<PathBuf> = (next..next + 8)
+        .map(|n| scratch_name("leftover", n))
+        .collect();
+    for folder in &left {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("orphan.pids"), "1\n1\n").unwrap();
+    }
+    let d = scratch("leftover");
+    let found: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .collect();
+    for folder in &left {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    assert!(
+        left.contains(&d),
+        "TRIGGER PRESENT is not shown: `scratch` made {} and none of the folders an earlier process left",
+        d.display()
+    );
+    assert!(
+        found.is_empty(),
+        "the scratch folder {} holds what an earlier process with this id left: {found:?}",
+        d.display()
     );
 }

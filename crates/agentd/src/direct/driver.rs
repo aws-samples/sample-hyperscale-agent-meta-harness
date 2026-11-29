@@ -725,13 +725,18 @@ where
                     // without changing anything, whether one is open now ([`Hooks::round_open`]). If one is, the engine is
                     // at work by itself, and the run ends for the cancel as it does after a hold. If none is, the engine
                     // ended its turn and is not seen at work: the run keeps the outcome of the answered prompt, as before.
+                    // The question carries the collector's count of begun prompts. A first prompt that the retry ladder
+                    // resumed, or that a nudge followed, is another `session/prompt` inside this stop, answered by a later
+                    // run of the engine. Each begun prompt may have started one run, so the module takes only a start
+                    // numbered above the count for a round the engine started by itself. Inside the first stop the engine
+                    // is one process (only a fresh session, a later stage, starts it anew), so the count is that process's.
                     let round_open = stops == 1
                         && voted.is_none()
                         && cancel_up
                         && answered
                         && !raw.cancel_sent
                         && !(held || worked_alone)
-                        && hooks.round_open();
+                        && hooks.round_open(collector.prompts_begun());
                     let stop = NoWait {
                         no_vote: voted.is_none(),
                         worked_alone: held || worked_alone || round_open,
@@ -1022,7 +1027,8 @@ pub struct NoWait {
     /// was left), or their vote came back after the user's cancel or the deadline and was dropped.
     pub no_vote: bool,
     /// The engine was working by itself when the driver last looked: the driver held the run at this stop, or at the stop before.
-    /// Or, at the first stop of a run with the user's cancel up, a module sees a round of the engine's own open now.
+    /// Or, at the first stop of a run with the user's cancel up, a module that was handed the count of begun prompts
+    /// sees a round of the engine's own open now.
     pub worked_alone: bool,
     /// As far as the driver knows the engine still works by itself: the driver held the run at this stop, or it held the run at the
     /// stop before and that stop ended with a prompt the modules voted at its turn end, which went out to the working engine. Not
@@ -1200,8 +1206,9 @@ where
 /// no vote comes back at a stop where the engine was working by itself when the driver last looked, the caller ends the run for the
 /// cancel or the deadline itself: for the user's cancel always, for the deadline only
 /// where the engine may still work by itself (`still_alone`: the driver held the run at this stop, or the held stop before ended
-/// with a module's prompt). At the first stop of a run the driver has looked at no time yet: with the user's cancel up, the caller
-/// asks the modules whether a round of the engine's own is open now, and no vote is asked for.
+/// with a module's prompt). At the first stop of a run the driver has looked at no time yet: with the user's cancel up and no vote
+/// back, the caller asks the modules whether a round of the engine's own is open now and hands
+/// them the count of prompts it has begun; no vote is asked for once the cancel is up.
 #[allow(clippy::too_many_arguments)]
 async fn consult(
     hooks: &Hooks,

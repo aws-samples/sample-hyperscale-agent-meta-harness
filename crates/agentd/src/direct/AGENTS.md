@@ -49,7 +49,7 @@ Owned by `crates/agentd/AGENTS.md`. Two kinds of files:
   | `on_controls` (sync) | `TurnControls::deliver`, every batch from the internal API, all kinds | `&[PendingControl]` | nothing |
   | `on_turn_end` (async) | a prompt with its retries ended; the prompt was answered (or a module's interrupt was, or ran out of grace), nothing failed before it, the user's cancel is not up, time is left | `TurnEnd { n, session_id, session, raw, classified, files_changed, interrupted, time_left, tool_calls }` | `TurnVote` (also `Wait`: the hold) |
   | `on_seal` (async) | after the answer window and the automatic remedies also finish the run; same conditions | `TurnEnd` | `TurnVote` |
-  | `round_open` (sync) | the user's cancel is up at the first stop of a run, no vote came back, the engine answered the prompt itself and no cancel was written to it | none | `bool`: a round of the engine's own loop is open now. Read-only: no vote, no claim, no change of the module |
+  | `round_open` (sync) | the user's cancel is up at the first stop of a run, no vote came back, the engine answered the prompt itself and no cancel was written to it | the count of `session/prompt`s the driver has begun | `bool`: a round of the engine's own loop is open now. Read-only: no vote, no claim, no change of the module |
   | `usage_outside_prompts` (sync) | the engine is reaped, before the run's usage is set and before `on_shutdown`; every run whose engine started | none | adds to the run's usage: the tokens the module saw the engine spend that no answered prompt reported |
   | `on_shutdown` (async) | start of the end sequence: the engine is gone, nothing is committed or uploaded yet; EVERY ending | `Shutdown { env, classified }` | nothing |
   | `on_summary` (async) | `summary.json` is built, after `on_shutdown`, before the summary is checked and uploaded; EVERY ending | `SummaryCtx { env, classified, summary: &mut DirectSummary }` | the summary (a module adds its own members: `skills`; `build_summary` sets `engine_config` to `None`, only a module's `on_summary` sets it, and a run without engine settings has none) |
@@ -383,21 +383,39 @@ that sees this (the `goal` module) votes `Wait { until }` at `on_turn_end` inste
   driver measures the work tree and writes the digest of the stop in it (15 ms on a tree of five files and 207 ms on one of 4,342 files and
   72 MB at the median, measured in process on a fast machine; a session adds the digest's upload). So there the driver asks the modules one
   other question, `DirectHook::round_open`: is a round of the engine's own loop open now? The question changes nothing and no module
-  votes. The goal module answers from the observer's rounds log with a reader of its own (`rounds::follow_up_open`): the last round line is
-  a start line numbered 2 or more. The observer counts the runs of one engine process from 1 and the first run is the one the prompt
-  started, so such a start with no end after it is a round the engine started by itself. A log that is missing, reached through a link,
-  damaged, half written at its end or too long to read to its end says `false`. With an open round the driver ends the run as it does
+  votes. It is asked whenever no vote came back for the cancel at that stop: also when the modules were asked, the cancel came up in that
+  poll and no module had said that the engine still works, so that their votes were dropped. The driver hands the question the count of `session/prompt`s it has begun
+  (`DirectCollector::prompts_begun`). The goal module answers from the observer's rounds log with a reader of its own
+  (`rounds::follow_up_open`): the last round line is a start line whose number is greater than that count. The observer counts the
+  runs of one engine process from 1, and every `session/prompt` starts at most one run, as a round of the engine's own does. So of
+  the runs numbered so far at most the count are the driver's, and a start numbered above the count is a run no prompt started:
+  with one begun prompt a start numbered 2 or more, after one resume of the retry ladder 3 or more. A last start numbered up to the
+  count may be the run of the driver's own later prompt (the resume) whose end line is not written yet: the look says `false`, and
+  the run keeps the outcome of the answered prompt. The count is the right one because the engine is one process inside the first
+  stop: the retry ladder resumes in the same session and switches route or model there, and only a fresh session, a stage of its
+  own that ends at a later stop, starts the engine anew (its numbers then start again at 1 while the driver's count goes on). The
+  pinned engine writes a run's end line before it answers the prompt of that run, so none of its prompts' own runs stands open at
+  the stop. The rule does not rest on that order, with one exception: an engine that started a round of its own before a later
+  prompt of the driver and wrote that prompt's end line after its answer would have the prompt's own run read as a round, because
+  the lines do not say who started a run. The look says yes only from a log it read to its end, where the size read of a poll finds the reader's place at the file's
+  length. A log that is missing, reached through a link, damaged, half written at its end or too long to read to its end says `false`,
+  and so does a part of the log: a read that failed, or a file that was cut between the size read and the read of one poll. With an open round the driver ends the run as it does
   after a hold (`NoWait::worked_alone`, `driver::NoWait::end`): `session/cancel` is written once and the run ends as the user's stop
   (`stopped_by_user`). With no open round the run ends with the outcome of the answered prompt, as before, and nothing is written to the
   engine: the engine ended its turn and is not seen at work. That holds for an engine that never claimed the goal, though the goal module
   would keep the run open if it were asked for a vote, and for the short time between the first answer and the start line of the follow-up
-  round the plugin has queued. The question is not asked at a later stop (the answered prompt may be the round the log shows open), about
-  a prompt the engine answered as `cancelled`, or when `session/cancel` was already written to the prompt (the user's cancel during the
+  round the plugin has queued. The question is not asked at a later stop (the answered prompt may be the round the log shows open,
+  and after a fresh session the count is no longer the engine process's), about a prompt the engine answered as `cancelled`, or when `session/cancel` was already written to the prompt (the user's cancel during the
   open prompt, or a module's interrupt). The engine's user can write the log: a forged line can only make a run the user cancelled read as
   the user's stop, or leave it as it would read without the question. Tests: `crates/agentd/tests/b988_cancel_before_the_first_ask.rs`
   (whole runs with the real goal and message modules: an open round, an engine that is not at work, an engine that never claimed the
-  goal), the five `b988_` tests of `crates/agentd/tests/direct_hold.rs` (the rule on a stopped clock), the six `b988_` tests of
-  `crates/agentd/tests/direct_goal_files.rs` (the look at the log), and the two `b980_a_cancel_after_the_answer_` tests of
+  goal), the ten `b988_` tests of `crates/agentd/tests/direct_hold.rs` (the rule on a stopped clock; among them three in which a
+  module answers with the look at a real log and the count it is handed: a first prompt that the retry ladder resumed with a round
+  of the engine's own open, the same with only the resume's own run started, and one begun prompt with a start numbered 2 and with
+  a start numbered 1; a module that panics in the question and counts as no; and the cancel with the run's time limit both up,
+  where the cancel comes first), the eight `b988_` tests of
+  `crates/agentd/tests/direct_goal_files.rs` (the look at the log; one for the count of begun prompts; the one for a part of the log hands the look a read of its own through
+  `rounds::follow_up_open_with`, because no file can be made to fail a read or to shrink inside one poll without a race), and the two `b980_a_cancel_after_the_answer_` tests of
   `crates/agentd/tests/b980_stops_beside_the_first_poll.rs`.
 - A module that waits keeps its own bound: the hold has no cap of its own beyond the deadline and the silence limit. Tests: `crates/agentd/tests/direct_hold.rs`, `crates/agentd/tests/direct_hooks_unit.rs`.
 

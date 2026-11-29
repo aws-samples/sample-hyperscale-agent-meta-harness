@@ -7,15 +7,17 @@
 //! driver measures the work tree and writes the digest of the stop in it.
 //!
 //! Now the driver asks at the first stop of a run, when the user's cancel is up, whether a round of the engine's own loop is open
-//! (`DirectHook::round_open`; the goal module reads the observer's rounds log for it and changes nothing). If one is, the engine is
+//! (`DirectHook::round_open`; the goal module reads the observer's rounds log for it and changes nothing). It hands the question
+//! the count of prompts it has begun: a start line numbered above that count is a round the engine started by itself, and a
+//! lower one may be the run of a prompt the retry ladder resumed. If one is open, the engine is
 //! told once and the run ends as the user's stop, as it does after a hold. If none is, the run ends with the outcome of the
 //! answered prompt, as before. No vote is asked for once the cancel is up: a module that would only keep the run open (the goal
 //! module while it waits to see whether the engine claimed the goal) does not make the stop the user's.
 //!
 //! The real goal module and the real message module run in the real driver against the engine simulator: the scenario
 //! `goal_message_in_round` of `b857_now_in_follow_up_rounds.rs` for an engine that goes on by itself, `goal_not_claimed` for an
-//! engine that never claims the goal. The rule is also held on a stopped clock, with scripted modules, by the five `b988_` tests
-//! of `direct_hold.rs`, and the look at the rounds log by the six `b988_` tests of `direct_goal_files.rs`.
+//! engine that never claims the goal. The rule is also held on a stopped clock, with scripted modules, by the ten `b988_` tests
+//! of `direct_hold.rs`, and the look at the rounds log by the eight `b988_` tests of `direct_goal_files.rs`.
 #![allow(clippy::unwrap_used)]
 #![cfg(target_os = "linux")]
 

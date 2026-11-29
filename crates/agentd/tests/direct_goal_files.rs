@@ -860,62 +860,95 @@ fn rounds_log(lines: &[&str]) -> std::path::PathBuf {
 #[test]
 fn b988_a_start_of_a_later_run_with_no_end_after_it_is_an_open_round() {
     use agentd::direct::goal::rounds::follow_up_open;
-    assert!(follow_up_open(&rounds_log(&[START_1, END_1, START_2])));
-    assert!(follow_up_open(&rounds_log(&[
-        START_1, END_1, START_2, END_2, START_3
-    ])));
+    assert!(follow_up_open(&rounds_log(&[START_1, END_1, START_2]), 1));
+    assert!(follow_up_open(
+        &rounds_log(&[START_1, END_1, START_2, END_2, START_3]),
+        1
+    ));
     // A line that is no round line changes nothing.
-    assert!(follow_up_open(&rounds_log(&[
-        START_1,
-        END_1,
-        START_2,
-        "not a round line"
-    ])));
+    assert!(follow_up_open(
+        &rounds_log(&[START_1, END_1, START_2, "not a round line"]),
+        1
+    ));
 }
 
 #[test]
 fn b988_a_round_that_ended_or_has_not_started_is_not_open() {
     use agentd::direct::goal::rounds::follow_up_open;
     // The follow-up is queued and has not started; it started and ended; the log is empty.
-    assert!(!follow_up_open(&rounds_log(&[START_1, END_1])));
-    assert!(!follow_up_open(&rounds_log(&[
-        START_1, END_1, START_2, END_2
-    ])));
+    assert!(!follow_up_open(&rounds_log(&[START_1, END_1]), 1));
+    assert!(!follow_up_open(
+        &rounds_log(&[START_1, END_1, START_2, END_2]),
+        1
+    ));
     let empty = scratch("b988-rounds").join("rounds.jsonl");
     std::fs::write(&empty, "").unwrap();
-    assert!(!follow_up_open(&empty));
+    assert!(!follow_up_open(&empty, 1));
 }
 
 #[test]
 fn b988_the_first_run_of_an_engine_is_no_round_of_its_own() {
     use agentd::direct::goal::rounds::follow_up_open;
     // The run a prompt started: its end line may reach the file after the prompt's answer was read.
-    assert!(!follow_up_open(&rounds_log(&[START_1])));
+    assert!(!follow_up_open(&rounds_log(&[START_1]), 1));
     // A fresh engine counts its runs from 1 again, in the same file: its first run is no round of its own either.
     let path = rounds_log(&[START_1, END_1, START_2, END_2, START_1]);
-    assert!(!follow_up_open(&path));
+    assert!(!follow_up_open(&path, 1));
     append(&path, &format!("{END_1}\n{START_2}\n"));
-    assert!(follow_up_open(&path));
+    assert!(follow_up_open(&path, 1));
+}
+
+/// The look is handed the count of `session/prompt`s the driver has begun. Every prompt starts at most one run of the
+/// engine, so of the runs the observer has numbered at most that many are the driver's. A last start line numbered greater
+/// than the count is a run no prompt started: a round of the engine's own. A last start numbered up to the count may be the
+/// run of the driver's own later prompt (the resume of the retry ladder) whose end line is not written yet, and says nothing.
+/// Before, the look took every start numbered 2 or more for a round of the engine's own, and the driver did not ask at all
+/// once it had begun a second prompt.
+#[test]
+fn b988_a_start_is_a_round_of_the_engines_own_only_when_its_number_is_above_the_begun_prompts() {
+    use agentd::direct::goal::rounds::follow_up_open;
+    // One begun prompt: run 1 is the prompt's own, a start numbered 2 is the engine's.
+    assert!(!follow_up_open(&rounds_log(&[START_1]), 1));
+    assert!(follow_up_open(&rounds_log(&[START_1, END_1, START_2]), 1));
+    // Two begun prompts, the first prompt and one resume: run 2 may be the resume's own.
+    let resumed = rounds_log(&[START_1, END_1, START_2]);
+    assert!(
+        !follow_up_open(&resumed, 2),
+        "the start of the run that may be the resume's own was taken for a round of the engine's own"
+    );
+    append(&resumed, &format!("{END_2}\n"));
+    assert!(!follow_up_open(&resumed, 2), "no round is open");
+    append(&resumed, &format!("{START_3}\n"));
+    assert!(
+        follow_up_open(&resumed, 2),
+        "a start numbered above the begun prompts is a round of the engine's own"
+    );
+    // Three begun prompts: run 3 may be the third prompt's own. A larger count only says no more often.
+    assert!(!follow_up_open(&resumed, 3));
+    assert!(!follow_up_open(&resumed, u32::MAX));
+    // A count of 0 reads as 1: the first run of an engine is never a round of its own.
+    assert!(!follow_up_open(&rounds_log(&[START_1]), 0));
+    assert!(follow_up_open(&rounds_log(&[START_1, END_1, START_2]), 0));
 }
 
 #[test]
 fn b988_a_log_that_is_missing_linked_damaged_or_half_written_says_nothing() {
     use agentd::direct::goal::rounds::follow_up_open;
     let d = scratch("b988-rounds");
-    assert!(!follow_up_open(&d.join("no-such-file.jsonl")));
-    assert!(!follow_up_open(&d), "a directory is no log");
+    assert!(!follow_up_open(&d.join("no-such-file.jsonl"), 1));
+    assert!(!follow_up_open(&d, 1), "a directory is no log");
     let path = rounds_log(&[START_1, END_1, START_2]);
-    assert!(follow_up_open(&path));
+    assert!(follow_up_open(&path, 1));
     let link = d.join("link.jsonl");
     std::os::unix::fs::symlink(&path, &link).unwrap();
-    assert!(!follow_up_open(&link), "a file reached through a link");
+    assert!(!follow_up_open(&link, 1), "a file reached through a link");
     // The end line of the open round is being written: the log's last word is not there yet.
     append(&path, r#"{"ev":"end","n":2,"#);
-    assert!(!follow_up_open(&path), "a line whose end is not written");
+    assert!(!follow_up_open(&path, 1), "a line whose end is not written");
     // A start line that is being written is no start yet.
     let half = rounds_log(&[START_1, END_1]);
     append(&half, r#"{"ev":"start","n":2"#);
-    assert!(!follow_up_open(&half));
+    assert!(!follow_up_open(&half, 1));
 }
 
 #[test]
@@ -927,7 +960,7 @@ fn b988_the_look_moves_no_other_reader_and_writes_nothing() {
     let at = r.offset();
     append(&path, &format!("{START_2}\n"));
     let before = std::fs::read(&path).unwrap();
-    assert!(follow_up_open(&path));
+    assert!(follow_up_open(&path, 1));
     assert_eq!(
         std::fs::read(&path).unwrap(),
         before,
@@ -956,5 +989,93 @@ fn b988_a_log_too_long_to_read_to_its_end_says_nothing() {
     text.push('\n');
     assert!(text.len() > OPEN_READS * POLL_BYTES);
     std::fs::write(&path, &text).unwrap();
-    assert!(!follow_up_open(&path));
+    assert!(!follow_up_open(&path, 1));
+}
+
+/// The look says yes only from a log it read to its end, the place at which the size read of a poll finds nothing left.
+/// A read that fails, and a file that was cut between the size read and the read of one poll, leave the look with a part of
+/// the log, and a part says nothing. Before, a read that moved nothing counted as the end, so an open round at the end of the
+/// part made the answer yes.
+///
+/// No file can be made to fail a read or to shrink between two system calls of one poll without a race. So the read of the
+/// file is handed in (`follow_up_open_with`): the file is never changed while the look runs, and the stand-in read does to
+/// the look what such a file would.
+#[test]
+fn b988_a_log_that_was_not_read_to_its_end_says_nothing() {
+    use agentd::direct::goal::rounds::{POLL_BYTES, follow_up_open, follow_up_open_with};
+    use std::fs::File;
+    use std::os::unix::fs::FileExt;
+    // Control: with the file's own read the seam answers as the look does.
+    let open_round = rounds_log(&[START_1, END_1, START_2]);
+    assert!(follow_up_open_with(
+        &open_round,
+        1,
+        &mut |file: &File, buf: &mut [u8], at: u64| file.read_at(buf, at)
+    ));
+    // A log of two pieces: the first piece of a poll ends with the start line of a round, and the end line of that round
+    // follows in the second. Read to its end, the log shows no open round.
+    let pair = format!("{START_2}\n{END_2}\n");
+    let last = format!("{START_2}\n");
+    let mut piece = String::with_capacity(POLL_BYTES);
+    while piece.len() + pair.len() + last.len() + 2 <= POLL_BYTES {
+        piece.push_str(&pair);
+    }
+    // One line that is no round line fills the piece to its exact length.
+    let fill = POLL_BYTES - piece.len() - last.len();
+    piece.push_str(&"x".repeat(fill - 1));
+    piece.push('\n');
+    piece.push_str(&last);
+    assert_eq!(piece.len(), POLL_BYTES);
+    let path = scratch("b988-rounds").join("rounds.jsonl");
+    std::fs::write(&path, format!("{piece}{END_2}\n")).unwrap();
+    assert!(
+        !follow_up_open(&path, 1),
+        "the whole log shows no open round"
+    );
+    // The second read fails.
+    let mut reads = 0;
+    let failed = follow_up_open_with(&path, 1, &mut |file: &File, buf: &mut [u8], at: u64| {
+        reads += 1;
+        if reads == 1 {
+            file.read_at(buf, at)
+        } else {
+            Err(std::io::Error::other("the read failed"))
+        }
+    });
+    // TRIGGER PRESENT: the first piece was read, and the read of the second was made and failed.
+    assert_eq!(
+        reads, 2,
+        "the second read was not made: the test proves nothing"
+    );
+    // The file was cut to the first piece after the size read of the second poll: the read finds nothing.
+    let mut reads = 0;
+    let empty = follow_up_open_with(&path, 1, &mut |file: &File, buf: &mut [u8], at: u64| {
+        reads += 1;
+        if reads == 1 {
+            file.read_at(buf, at)
+        } else {
+            Ok(0)
+        }
+    });
+    assert_eq!(
+        reads, 2,
+        "the second read was not made: the test proves nothing"
+    );
+    // The file was cut in the middle after the size read of the first poll: the read gets fewer bytes than it asked for, and
+    // what it got ends with the start line of a round.
+    let cut = rounds_log(&[START_1, END_1, START_2, END_2]);
+    let kept = format!("{START_1}\n{END_1}\n{START_2}\n").len();
+    let mut short = false;
+    let shrank = follow_up_open_with(&cut, 1, &mut |file: &File, buf: &mut [u8], at: u64| {
+        let at_byte = usize::try_from(at).unwrap_or(usize::MAX);
+        let left = kept.saturating_sub(at_byte).min(buf.len());
+        short |= left < buf.len();
+        file.read_at(&mut buf[..left], at)
+    });
+    assert!(short, "no read came back short: the test proves nothing");
+    assert_eq!(
+        [failed, empty, shrank],
+        [false, false, false],
+        "a part of the log was taken for the log read to its end: after a read that failed, a read that found nothing, a read that came back short"
+    );
 }

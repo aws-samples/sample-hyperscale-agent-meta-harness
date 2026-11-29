@@ -943,9 +943,10 @@ full_gate_stop() {
 }
 
 # full_gate_interrupted: Ctrl-C, a TERM or a closed terminal (HUP) while this run looks or waits for active runs. Nothing was installed or deployed; the lock is given
-# back, and the lines say what became of it. Exit 4.
+# back, and the lines say what became of it. Exit 4. No further INT, TERM or HUP is taken from the first line on (SETUP_STOPPING of lib.sh).
 full_gate_interrupted() {
-  trap - INT TERM HUP
+  trap '' INT TERM HUP
+  SETUP_STOPPING=1
   rn_lease_release quiet
   st_set state failed || true
   st_save || true
@@ -1038,9 +1039,11 @@ full_local_lock_refresh() {
 }
 
 # full_local_interrupted: Ctrl-C or a TERM while the deploy of the local route runs. scripts/deploy.sh has stopped by then (it got the same signal, or it ended); the lock is
-# given back, and the stage holds what the deploy had changed until then. Exit 6.
+# given back, and the stage holds what the deploy had changed until then. Exit 6. No further INT, TERM or HUP is taken from the first line on (SETUP_STOPPING
+# of lib.sh).
 full_local_interrupted() {
-  trap - INT TERM
+  trap '' INT TERM HUP
+  SETUP_STOPPING=1
   RN_LOCK_BUSY=0
   rn_lease_release quiet
   st_set state failed || true

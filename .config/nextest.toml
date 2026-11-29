@@ -41,13 +41,13 @@ filter = 'binary(=b883_first_process) & test(=b965_the_uploads_of_a_cost_turn_do
 threads-required = 'num-test-threads'
 priority = 100
 
-# Four tests with a time bound of their own failed a first pass of a full run on a loaded build host and passed alone: the draw of 5,000 agents of the client (0.505 s against its 0.5 s bound) and
-# three copy tests of the worker, which wait for a copy that git processes make (a copy not seen within its 7 s, one notice more than expected, 18.66 s against 16 s). Their bounds stay as they
-# are. Each gets every test thread of the run, as the stress test above does: it starts when no other test of the run works and no other test starts until it has ended, so the other tests of the
-# run are no longer part of what it measures. What other processes of the host do is still part of it. A row is not free: it holds every test thread for the length of its test. Before the rows had
-# a priority they also waited until the tests in flight had ended: the four rows then added about a third to the length of a full run on a 36-processor build host, the three rows of the worker
-# about two thirds of that. The draw test keeps its row all the same: its clock leaves out the wait for a processor, but the draw itself is slower while other work shares the processors, and
-# beside the other tests of a run that work is the run's own.
+# Three tests with a time bound of their own failed a first pass of a full run on a loaded build host and passed alone: the draw of 5,000 agents of the client (0.505 s against its 0.5 s bound) and
+# two copy tests of the worker, which wait for a copy that git processes make (one notice more than expected, 18.66 s against 16 s). Their bounds stay as they are. Each gets every test thread of
+# the run, as the stress test above does: it starts when no other test of the run works and no other test starts until it has ended, so the other tests of the run are no longer part of what it
+# measures. What other processes of the host do is still part of it. A row is not free: it holds every test thread for the length of its test. Before the rows had a priority they also waited until
+# the tests in flight had ended: the four rows then added about a third to the length of a full run on a 36-processor build host, the three rows of the worker about two thirds of that. The draw
+# test keeps its row all the same: its clock leaves out the wait for a processor, but the draw itself is slower while other work shares the processors, and beside the other tests of a run that
+# work is the run's own.
 [[profile.default.overrides]]
 filter = 'binary(=tui_w2) & test(=five_thousand_agents_draw_in_bounded_time)'
 threads-required = 'num-test-threads'
@@ -61,10 +61,14 @@ priority = 100
 filter = 'binary(=tui_w2) & (test(=five_thousand_agents_draw_in_bounded_time))'
 success-output = 'immediate'
 
-[[profile.default.overrides]]
-filter = 'binary(=b823_copies_run) & test(=b841_copy_a_copy_that_failed_is_tried_again_before_the_next_tick_of_a_long_timer)'
-threads-required = 'num-test-threads'
-priority = 100
+# A third copy test of the worker had such a row (a copy not seen within its 7 s):
+# b841_copy_a_copy_that_failed_is_tried_again_before_the_next_tick_of_a_long_timer of b823_copies_run. It has none any more: it steps its
+# engine and holds its third try against the tick of the run's ten-minute timer, so the bound that failed (the third try inside ten
+# seconds of the engine's work) is gone. One bound is left, the tick itself: the third copy must be in the bucket inside ten minutes of
+# an instant before the second look. Each look waits nine times the git work of the look before it (five minutes at the most), so the
+# copy comes 1.5 s after that instant on a calm disk, 86 s after it when every git call waits 0.45 s (a look's git work of about
+# 4.4 s), and behind the tick when the git work of one look takes about 30 s or more. Without the row, 300 runs of the test with 16 at
+# a time passed on a calm disk, and 300 more when every git call waited 0.45 s.
 
 [[profile.default.overrides]]
 filter = 'binary(=b823_stop_copy) & test(=b823_a_look_that_hangs_in_git_add_is_given_up_its_git_is_ended_and_a_later_look_copies)'

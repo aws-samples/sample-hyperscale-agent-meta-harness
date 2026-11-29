@@ -6,6 +6,12 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.38] - 2026-11-28
+
+### Fixed
+
+- `./setup.sh` gives the deploy lock back when you press Ctrl-C more than once while it stops. Before, a second press could leave the lock behind, and the stage started no run for up to 30 minutes.
+
 ## [5.37] - 2026-11-28
 
 ### Fixed

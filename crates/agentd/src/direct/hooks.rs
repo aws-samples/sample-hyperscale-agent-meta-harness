@@ -16,7 +16,7 @@
 //! | [`DirectHook::on_controls`] | a batch of controls from the internal API | nothing |
 //! | [`DirectHook::on_turn_end`] | a prompt (with its retries) ended: is the run done? (also after a module's [`DriverCtl::interrupt`]) | the next prompt, the end of the run, or a hold ([`TurnVote::Wait`]) |
 //! | [`DirectHook::on_seal`] | everything else says the run is over: the one atomic last question | the next prompt |
-//! | [`DirectHook::round_open`] | the user's cancel is up before the modules are asked at the first stop of a run, about a prompt the engine answered by itself | nothing; a `true` makes the stop the user's |
+//! | [`DirectHook::round_open`] | the user's cancel is up at the first stop of a run and no vote came back (no module was asked for one, or the cancel came up while the modules were asked and no wait was heard), about a prompt that the engine answered by itself and that no cancel was written to; the question carries the count of prompts the driver has begun | nothing; a `true` makes the stop the user's |
 //! | [`DirectHook::usage_outside_prompts`] | the engine is reaped, before the run's usage is set | adds to the run's usage |
 //! | [`DirectHook::on_shutdown`] | the engine is gone, before the tree is committed and uploaded | nothing |
 //! | [`DirectHook::on_summary`] | `summary.json` is built, before it is checked and uploaded | the summary |
@@ -46,10 +46,15 @@
 //!   run is still held as for the wait, so the engine is told to cancel and the stop is the user's. The run's deadline that comes
 //!   up in such a poll is treated the same way: the prompt is dropped, the engine is told, and the stop is the time limit's.
 //! - A user's cancel that is up before the modules are asked is no question for `on_turn_end`: no vote is cast once the cancel is up.
-//!   At the first stop of a run the driver has held the run at no stop yet, so it has heard nothing of the engine's own work. It
-//!   then asks [`DirectHook::round_open`], which changes nothing: a module that watches the engine's own rounds says
-//!   whether one is open now. If one is, the engine is told to cancel and the stop is the user's; if none is, the run keeps the
-//!   outcome of the answered prompt. A module that would only keep the run open (it waits to learn something) says `false`.
+//!   A cancel that comes up while the modules are asked drops their votes, except a wait the poll heard (above). Without such
+//!   a wait no vote comes back. At the first stop of a run the driver has held the run at no stop yet, so it has heard nothing
+//!   of the engine's own work. It then asks [`DirectHook::round_open`], which changes nothing: a module that watches
+//!   the engine's own rounds says whether one is open now. The driver hands it the count of prompts it has begun: a prompt
+//!   that the retry ladder resumed, or that a nudge followed, is answered by a later run of the engine, and the count lets
+//!   the module tell such a run from a round the engine started by itself. It asks only about a prompt that the engine
+//!   answered by itself and that no cancel was written to. If a round is open, the engine is told to cancel and the stop is
+//!   the user's; if none is, the run keeps the outcome of the answered prompt. A module that would only keep the run open
+//!   (it waits to learn something) says `false`.
 //! - Event ordering is by call: a module sees the events of a run in the order the driver raised them.
 
 use crate::BoxFuture;
@@ -739,11 +744,16 @@ pub trait DirectHook: Send + Sync {
     }
 
     /// Whether a round of the engine's own loop is open right now, as far as this module can see: the engine started a
-    /// round by itself, with no prompt open, and that round has not ended. The driver asks when the user's cancel is up before the
-    /// modules are asked at the first stop of a run. Read-only and synchronous: no vote is cast, nothing is claimed and nothing
-    /// of the module changes. A module that cannot tell says `false`, also one that would keep the run open for another reason.
-    /// A panic switches the module off and counts as `false`.
-    fn round_open(&self) -> bool {
+    /// round by itself, with no prompt open, and that round has not ended. The driver asks at the first stop of a run when the
+    /// user's cancel is up and no vote came back: no module was asked for one, or the cancel came up while the modules were
+    /// asked and no wait was heard. It asks only about a prompt that the engine answered by itself and that no cancel was
+    /// written to. `_prompts_begun` is the count of `session/prompt`s the driver has begun in the run
+    /// ([`crate::direct::collector::DirectCollector::prompts_begun`]): each of them may have started one run of the engine,
+    /// so a module that numbers the engine's runs takes only a run numbered above that count for a round of the engine's own.
+    /// Read-only and synchronous: no vote is cast, nothing is claimed and nothing of the module changes. A module that cannot
+    /// tell says `false`, also one that would keep the run open for another reason. A panic switches the module off and
+    /// counts as `false`.
+    fn round_open(&self, _prompts_begun: u32) -> bool {
         false
     }
 
@@ -1035,11 +1045,12 @@ impl Hooks {
         sum.get()
     }
 
-    /// Whether a module sees a round of the engine's own loop open right now.
-    pub fn round_open(&self) -> bool {
+    /// Whether a module sees a round of the engine's own loop open right now, with the
+    /// count of `session/prompt`s the driver has begun.
+    pub fn round_open(&self, prompts_begun: u32) -> bool {
         let open = std::cell::Cell::new(false);
         self.inner.each("round_open", |h| {
-            if h.round_open() {
+            if h.round_open(prompts_begun) {
                 open.set(true);
             }
         });

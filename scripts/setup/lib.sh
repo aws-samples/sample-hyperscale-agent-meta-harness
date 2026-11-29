@@ -236,7 +236,23 @@ setup_ere_match() {
 # ---- the AWS CLI of this run ---------------------------------------------------------------------------------------
 # AWS_CLI_PROG is the program setup.sh checked (HAMH_AWS_CLI, else aws). PROFILE_EFF is the profile the run uses (empty: the AWS CLI's own chain),
 # REGION the Region. Nothing here reads or prints a credential.
+#
+# A run that is stopping takes no further INT, TERM or HUP: the four functions that end a run on a signal and the EXIT handler of the deploy lock ignore them from
+# their first line (`trap '' INT TERM HUP`), because a second Ctrl-C in the middle of the release ended bash there and left the lock without a build. A program
+# started while a signal is ignored ignores it too, so the calls of a stop cannot be ended from the keyboard. They get limits instead (SETUP_STOPPING, set on the
+# next line of those five functions): the AWS CLI's own time limits, SETUP_STOP_CONNECT_SECONDS to connect and SETUP_STOP_READ_SECONDS to answer. They bound
+# each try of a call. The number of tries stays the AWS CLI's own (three, unless the user's AWS configuration or AWS_MAX_ATTEMPTS names another): setup names
+# none, so a call of a stop that the account throttles, or whose connection is cut, is made again as in a run that goes on. With one try such a release left
+# the lock in the account. A call of a stop therefore ends within three times the sum of the limits, 60 seconds, and the CLI's short waits between its tries,
+# when the account does not answer; a stop makes two calls to give the lock back and five at the most (scripts/setup/AGENTS.md lists them). The limits go
+# last on the command line: the AWS CLI takes its global options anywhere.
+SETUP_STOPPING=0
+SETUP_STOP_CONNECT_SECONDS=5
+SETUP_STOP_READ_SECONDS=15
 awsx() {
+  if [ "$SETUP_STOPPING" = 1 ]; then
+    set -- "$@" --cli-connect-timeout "$SETUP_STOP_CONNECT_SECONDS" --cli-read-timeout "$SETUP_STOP_READ_SECONDS"
+  fi
   if [ -n "${PROFILE_EFF:-}" ]; then
     AWS_PAGER="" "${AWS_CLI_PROG:-aws}" --profile "$PROFILE_EFF" --region "$REGION" "$@"
   else

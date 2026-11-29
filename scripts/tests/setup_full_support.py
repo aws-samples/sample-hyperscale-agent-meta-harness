@@ -7,6 +7,8 @@
 - the stand-in AWS CLI of setup_fake_aws.py first on PATH, a scenario file the tests rewrite between runs and a log of every call;
 - a PATH that also holds the few extra system tools the full path uses (date, sleep);
 - a stand-in that holds setup in a pause until the one signal of a test has come.
+- a stand-in that holds one call of the AWS CLI while setup stops, so that a test can send further signals there (`HELD_CALL`, `held_call`).
+- a stand-in that makes a throttled call again as the AWS CLI does, for the tests of what a stop leaves to the CLI (`CLI_TRIES`, `cli_with_its_own_tries`).
 
 Nothing here is a test. Standard library only.
 """
@@ -21,6 +23,7 @@ import shutil
 import subprocess  # nosec B404: tests start git and the scripts under test with argument lists, never a shell
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import setup_fake_aws
 from setup_waits import GroupProcess, limit
@@ -100,6 +103,102 @@ os.execv(REAL, [REAL] + sys.argv[1:])
 # The stand-in starts through /bin/sh like every other stand-in of these tests: a first line that names the interpreter's own path cannot start for a path with
 # a blank, or for a long one under an older kernel.
 HELD_STUB = "#!/bin/sh\nexec {python} -I {program} \"$@\"\n"
+
+# A second stand-in for `aws`, for the tests of a setup that is stopping (test_setup_stop_signals.py). It holds ONE call of the test's choosing: the first call
+# whose arguments hold every word of {words}, once the file {armed} exists when one is named. Every other call is the stand-in AWS CLI of the test.
+#   at      before     the call is held before the account sees it
+#           taken      the account takes the call first (the stand-in AWS CLI runs to its end), and its answer is held back
+#           delivered  the account takes the call and the answer is written out; the program that made the call still waits for its end
+#   until   signal     like HELD_PROGRAM: the default answer to SIGINT, SIGTERM and SIGHUP, and a signal ends the hold (and the call)
+#           go         the stand-in keeps the answer to signals it was started with, as the AWS CLI does (a program started while its parent ignores a signal
+#                      ignores it too), and holds until the file {go} exists: the test sends its further signals meanwhile
+#           limit      an account that does not answer: with the AWS CLI's own time limits among the arguments (--cli-connect-timeout, --cli-read-timeout)
+#                      the call ends at once the way the AWS CLI ends when its read limit runs out (the seconds are not waited); without them it holds
+# The file {waiting} is written when the hold begins; it holds the two limits and AWS_MAX_ATTEMPTS as the call carried them (one line, blanks between; `-` for
+# one that is missing). After {hold} seconds a hold ends by itself, as the hold of HELD_PROGRAM does.
+HELD_CALL = """import os
+import signal
+import subprocess
+import sys
+import time
+
+REAL = {real!r}
+ARGS = sys.argv[1:]
+WORDS = {words!r}
+ARMED = {armed!r}
+WAITING = {waiting!r}
+GO = {go!r}
+AT = {at!r}
+UNTIL = {until!r}
+mine = all(word in ARGS for word in WORDS) and (not ARMED or os.path.exists(ARMED))
+if mine:
+    try:
+        os.close(os.open(WAITING + ".first", os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        mine = False
+if not mine:
+    os.execv(REAL, [REAL] + ARGS)
+
+
+def option(name):
+    return ARGS[ARGS.index(name) + 1] if name in ARGS[:-1] else "-"
+
+
+answer = None
+if AT != "before":
+    answer = subprocess.run([REAL] + ARGS, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    if AT == "delivered":
+        os.write(1, answer.stdout)
+        os.write(2, answer.stderr)
+if UNTIL == "signal":
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, signal.SIG_DFL)
+limits = (option("--cli-connect-timeout"), option("--cli-read-timeout"), os.environ.get("AWS_MAX_ATTEMPTS", "-"))
+with open(WAITING + ".part", "w", encoding="utf-8") as note:
+    note.write(" ".join(limits) + "\\n")
+os.rename(WAITING + ".part", WAITING)
+if UNTIL == "limit" and "-" not in limits[:2]:
+    sys.stderr.write('\\nRead timeout on endpoint URL: "https://ssm.us-east-1.amazonaws.com/"\\n')
+    sys.exit(255)
+end = time.monotonic() + {hold!r}
+while time.monotonic() < end and not (UNTIL == "go" and os.path.exists(GO)):
+    time.sleep(0.02)
+if answer is None:
+    os.execv(REAL, [REAL] + ARGS)
+if AT == "taken":
+    os.write(1, answer.stdout)
+    os.write(2, answer.stderr)
+sys.exit(answer.returncode)
+"""
+
+# A third stand-in for `aws`, for the tests of what a stopping setup leaves to the AWS CLI (test_setup_stop_signals.py). The stand-in AWS CLI of the tests
+# answers every call once and never tries again by itself. The AWS CLI makes a call again that the account answers with a throttling error, as often as its
+# setting allows: AWS_MAX_ATTEMPTS when the environment of the call names it, else its own default (`tries` of the stand-in). This stand-in plays that one habit and
+# nothing else of the CLI: it hands the call to the stand-in behind it, and again while the answer is a throttling error and a try is left. It waits no time
+# between two tries. For each call it was given it writes one JSON line into {log}: `tries` it made, `named` (AWS_MAX_ATTEMPTS as the call carried it, `-`
+# when the call carried none) and `args`.
+CLI_TRIES = """import json
+import os
+import subprocess
+import sys
+
+REAL = {real!r}
+ARGS = sys.argv[1:]
+THROTTLED = ("(ThrottlingException)", "(Throttling)", "(TooManyRequestsException)", "(RequestLimitExceeded)")
+named = os.environ.get("AWS_MAX_ATTEMPTS", "")
+tries = int(named) if named.isdigit() and int(named) > 0 else {tries!r}
+made = 0
+while True:
+    made += 1
+    answer = subprocess.run([REAL] + ARGS, capture_output=True, check=False)
+    if answer.returncode == 0 or made >= tries or not any(code in answer.stderr.decode("utf-8", "replace") for code in THROTTLED):
+        break
+with open({log!r}, "a", encoding="utf-8") as note:
+    note.write(json.dumps({{"tries": made, "named": named or "-", "args": ARGS}}) + "\\n")
+os.write(1, answer.stdout)
+os.write(2, answer.stderr)
+sys.exit(answer.returncode)
+"""
 
 
 class FullBase(SetupBase):
@@ -231,6 +330,36 @@ class FullBase(SetupBase):
         armed, waiting = held
         armed.touch()
         proc.wait_ready(waiting.exists, 120.0, f"setup.sh to wait in the pause between two looks at {at}")
+
+    def held_call(self, *words: str, at: str = "before", until: str = "go", armed: bool = False) -> SimpleNamespace:
+        """Puts the stand-in HELD_CALL for `aws` first on the PATH of setup, in front of whatever stands there (the stand-in AWS CLI of the test, or an
+        earlier stand-in of held_program or held_call, which then gets every call this one does not hold). It holds the first call whose arguments hold
+        every one of `words`; with `armed` only once the test has made the file `.armed` of the answer. The answer names three files: `armed`, `waiting`
+        (written when the hold begins; `limits()` reads the time limits and AWS_MAX_ATTEMPTS the held call carried) and `go` (ends a hold of `until="go"`)."""
+        self.assertIn(at, ("before", "taken", "delivered"))
+        self.assertIn(until, ("signal", "go", "limit"))
+        n = sum(1 for p in self.tmp.glob("aws-call-*.py")) + 1
+        real = str((self.stub / "aws").rename(self.stub / f"aws-behind-call-{n}"))
+        hold = SimpleNamespace(armed=self.tmp / f"aws-call-{n}-armed", waiting=self.tmp / f"aws-call-{n}-waiting", go=self.tmp / f"aws-call-{n}-go")
+        hold.limits = lambda: tuple(hold.waiting.read_text(encoding="utf-8").split())
+        program = self.tmp / f"aws-call-{n}.py"
+        program.write_text(HELD_CALL.format(real=real, words=tuple(words), armed=str(hold.armed) if armed else "", waiting=str(hold.waiting), go=str(hold.go),
+                                            at=at, until=until, hold=limit(120)), encoding="utf-8")
+        self.write_stub("aws", HELD_STUB.format(python=shlex.quote(sys.executable), program=shlex.quote(str(program))))
+        return hold
+
+    def cli_with_its_own_tries(self, tries: int = 3) -> Path:
+        """Puts the stand-in CLI_TRIES for `aws` first on the PATH of setup, in front of whatever stands there: a call that the account answers with a
+        throttling error is made again while a try is left (AWS_MAX_ATTEMPTS of the call, else `tries`). Answers the file of its notes: one JSON line
+        for each call, with `tries` (made), `named` (AWS_MAX_ATTEMPTS of the call, or `-`) and `args`."""
+        n = sum(1 for p in self.tmp.glob("aws-tries-*.py")) + 1
+        real = str((self.stub / "aws").rename(self.stub / f"aws-behind-tries-{n}"))
+        log = self.tmp / f"aws-tries-{n}.log"
+        log.write_text("", encoding="utf-8")
+        program = self.tmp / f"aws-tries-{n}.py"
+        program.write_text(CLI_TRIES.format(real=real, tries=tries, log=str(log)), encoding="utf-8")
+        self.write_stub("aws", HELD_STUB.format(python=shlex.quote(sys.executable), program=shlex.quote(str(program))))
+        return log
 
     def world(self) -> dict:
         p = self.state / "world.json"
