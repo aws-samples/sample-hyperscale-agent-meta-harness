@@ -1442,7 +1442,8 @@ pf_bootstrap_version() {
 # pf_bootstrap_stack [late]: an account without the bootstrap parameter may still hold a CDKToolkit stack: a bootstrap made with another qualifier (its parameter carries that
 # qualifier), or one whose parameter was removed. Setup never changes an existing CDKToolkit, and the stage needs the bootstrap of the default qualifier, so a stack that is
 # there and settled ends the run with exit 7. A stack that is not there, one whose first create rolled back (rn_prepare_stack deletes it and the bootstrap makes it again), one that
-# is changing (rn_bootstrap waits for it and looks again with `late`) and one in a state CloudFormation cannot change (rn_prepare_stack names the way out) are left to the steps
+# is changing (rn_bootstrap waits for it and looks again with `late`), one that an interrupted deploy left in REVIEW_IN_PROGRESS (nothing is changing it; rn_stack_in_review
+# reads that it holds no resource and the bootstrap makes it) and one in a state CloudFormation cannot change (rn_prepare_stack names the way out) are left to the steps
 # that know them. Early, nothing has been created; late, the runner is installed and stays.
 pf_bootstrap_stack() {
   local when=${1:-early} status

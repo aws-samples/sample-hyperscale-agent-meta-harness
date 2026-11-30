@@ -53,6 +53,9 @@ RES_FLAT=""
 RES_SHA256=""
 RN_EXPIRES=""
 RN_STATUS=""
+# The state of the runner stack as the look before the confirmation read it (rn_runner_check). rn_note_installed is its one reader: a stack in REVIEW_IN_PROGRESS
+# was made by a change set that was never executed and has installed no runner. RN_EXISTS stays 1 for such a stack, so everything else reads it as before.
+RN_RUNNER_STATE=""
 INSTALLER_P1=""
 INSTALLER_P2=""
 AUTH_HOURS=12
@@ -105,9 +108,20 @@ RN_LOCK_OPEN=0
 RN_LOCK_BUSY=0
 # RN_LOCK_MAYBE is 1 while the create of this run's lock is under way (rn_lease_take, rn_lease_take_soft): from just before the call until its answer is read. The
 # account may take the write a moment before a signal ends the run, and the answer then never arrives. The EXIT handler stands before the call for that reason, and
-# with this mark it reads the lock and gives back one that carries this run's token (rn_lock_maybe_held, rn_lock_on_exit). It is a variable of this shell and
-# nothing else: no file and nothing in the account, so no end of a run leaves it behind.
+# with this mark it reads the lock and gives back one that carries this run's token (rn_lock_maybe_held, rn_lock_on_exit). The handler for a hang-up stands
+# beside it from the same moment (rn_lock_hangup). The mark is a variable of this shell and nothing else: no file and nothing in the account, so no end of a
+# run leaves it behind.
 RN_LOCK_MAYBE=0
+# RN_LOCK_HANGUP_TRAP is the text of the trap for a hang-up of a run that took the lock (`trap "$RN_LOCK_HANGUP_TRAP" HUP`; rn_lock_hangup is the handler).
+# It has two lines on purpose: the handler's name, and a closing parenthesis. Bash 5.2 scans every command substitution it expands with its parser, and
+# that scan begins by running the traps that are due, while the scan's own state stands: the text of a trap is then read as the inside of a command
+# substitution. A text that is the handler's name alone ends there with `unexpected EOF while looking for matching )`: the handler is not run, the
+# scan fails as well, and setup goes on with an empty value into a failure of its own, or simply goes on. With the parenthesis on a second line the
+# text is complete in that state, and the handler runs. In its usual state, and in bash 3.2 and 4.2 always, bash reads and runs a trap's text
+# command by command: the first line ends the run (rn_lock_hangup never returns), so the second line is never read. Keep the two lines as they are;
+# HangupTrapTextCase of scripts/tests/test_setup_stop_signals.py makes that state on purpose.
+RN_LOCK_HANGUP_TRAP='rn_lock_hangup
+)'
 # RN_TEMPLATE_STARTING is 1 from just before the call that starts the build that prints the CDK bootstrap template (rn_start nolease) until rn_follow has set its
 # own handler. That build takes no lease and records nothing in the lock, so a run that is stopped there gives its lock back; rn_lock_interrupted then says that
 # the build may be running in the account all the same.
@@ -167,9 +181,45 @@ rn_stack_status() {
   aws_missing
 }
 
+# rn_stack_in_review <stack>: a stack in REVIEW_IN_PROGRESS is not being changed. A change set for a new stack makes the stack in this state, without a template and
+# without a resource, and the stack stays so until a change set of it is executed. `aws cloudformation deploy` makes a change set and then executes it, so a deploy that
+# ended between the two (Ctrl-C, a closed terminal, a lost connection) leaves the stack so, and a wait for it never ends. The AWS CLI's deploy reads a stack in this state
+# as one that does not exist and makes a new change set for it; when that one is executed, CloudFormation removes the change set that was left. So this function reads
+# what the stack holds (the count of its resources: the whole answer 0 is the one answer read as empty), says what it found and returns, and the caller goes on to its own deploy call.
+# It waits for nothing and deletes nothing. It does not read whose change set was left, as the AWS CLI does not: a change set that a person made on purpose for a new
+# stack of this name goes the same way, which is why the line says what becomes of it. A stack in this state that holds a resource, or whose resources cannot be read, is not treated as empty: the run ends at once
+# and says what it read. An answer that is not one count is no count of resources and goes to the end "could not read" (exit 1): nothing, a word, a number with a
+# sign or a leading 0, or more than one line (the AWS CLI prints one count for each page of a paged answer, so a first line 0 says nothing of the pages after it).
+# Its lines point to the CloudFormation console of this run's account and Region and print no command to type: a typed
+# `aws cloudformation delete-stack` without the profile of this run goes to the default profile, which can be another account with a CDKToolkit of its own.
+rn_stack_in_review() {
+  local name=$1 count shown
+  if ! aws_run cloudformation list-stack-resources --stack-name "$name" --query 'length(StackResourceSummaries)' --output text; then
+    setup_exit 1 "could not read what the stack $name holds (it is REVIEW_IN_PROGRESS): ${AWS_ERR:-no answer}" \
+      "A stack in this state was made by a change set that has not been executed (a deploy that was interrupted leaves a stack so). CloudFormation is not changing it, so setup did not wait for it, and it changed nothing in it." \
+      "Check that your credentials may call cloudformation:ListStackResources, then run $(rn_retry_command) again." \
+      "Or look at the stack in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region $REGION): if it holds no resource and no one still needs its change set, delete it there, then run $(rn_retry_command) again."
+  fi
+  count=$AWS_OUT
+  case $count in
+    0) ;;
+    ''|*[!0-9]*|0*)
+      shown=${count//"$NL"/ }
+      [ "${#shown}" -le 60 ] || shown="${shown:0:60} ..."
+      setup_exit 1 "could not read what the stack $name holds (it is REVIEW_IN_PROGRESS): the count of its resources was asked for and the answer is not one number (the answer: ${shown:-nothing})" \
+        "A stack in this state was made by a change set that has not been executed (a deploy that was interrupted leaves a stack so). CloudFormation is not changing it, so setup did not wait for it, and it changed nothing in it." \
+        "Look at the stack in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region $REGION): if it holds no resource and no one still needs its change set, delete it there, then run $(rn_retry_command) again." ;;
+    *)
+      setup_exit 5 "the stack $name is REVIEW_IN_PROGRESS and holds resources (counted: $count)" \
+        "A stack in this state normally holds nothing: a change set was made for it and has not been executed. This one is not empty, so setup did not make the stack and changed nothing in it." \
+        "Look at the stack in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region $REGION) to see what it holds. Run $(rn_retry_command) again when the stack has settled or is deleted." ;;
+  esac
+  say_log "The stack $name is REVIEW_IN_PROGRESS and holds no resource: a change set was made for it and has not been executed (a deploy that was interrupted leaves a stack so). CloudFormation is not changing it, so setup does not wait for it and makes the stack now; when setup's change set is executed, CloudFormation removes the one that was left."
+}
+
 # rn_prepare_stack <stack>: `aws cloudformation deploy` changes a stack only from a settled state. A stack whose first create rolled back (ROLLBACK_COMPLETE, CREATE_FAILED)
 # holds nothing and can only be deleted, so it is deleted and made again; a stack that is still changing is waited for (HAMH_SETUP_STACK_LOOKS looks, 120 by default, a
-# pause apart); a stack CloudFormation can no longer change is named with the way out.
+# pause apart); a stack CloudFormation can no longer change is named with the way out. A stack in REVIEW_IN_PROGRESS is not changing: rn_stack_in_review reads it.
 rn_prepare_stack() {
   local name=$1 looks=0 limit=${HAMH_SETUP_STACK_LOOKS:-120}
   while :; do
@@ -181,6 +231,9 @@ rn_prepare_stack() {
           "Delete it in the CloudFormation console, then run setup.sh again."
         aws_run cloudformation wait stack-delete-complete --stack-name "$name" || setup_exit 5 "the stack $name did not finish deleting: ${AWS_ERR:-no answer}" \
           "Look at it in the CloudFormation console, then run setup.sh again."
+        return 0 ;;
+      REVIEW_IN_PROGRESS)
+        rn_stack_in_review "$name"
         return 0 ;;
       *_IN_PROGRESS)
         looks=$((looks + 1))
@@ -217,9 +270,16 @@ rn_standing_text() {
     "$SETUP_RUNNER_STACK" "${ACCOUNT:-this}" "${RN_BUCKET:-none}" "${RN_EXPIRES:+ until $RN_EXPIRES (UTC)}" "$way"
 }
 
-# rn_note_installed: said on every run that finds the runner stack in the account and no build of this checkout using it.
+# rn_note_installed: said on every run that finds the runner stack in the account and no build of this checkout using it. A runner stack in REVIEW_IN_PROGRESS
+# (RN_RUNNER_STATE, from the look of rn_runner_check, which runs before this on the route that installs a runner) has installed no runner: a change set made it and
+# was never executed, and by CloudFormation's documentation such a stack has no template and no resource. The standing sentence is not true of it; the run names
+# the state instead and says "normally holds nothing", because what this stack holds is read where the runner is installed (rn_stack_in_review), not here.
 rn_note_installed() {
   [ "$RN_EXISTS" = 1 ] || return 0
+  if [ "$RN_RUNNER_STATE" = REVIEW_IN_PROGRESS ]; then
+    warn "the runner stack $SETUP_RUNNER_STACK in account ${ACCOUNT:-this} is REVIEW_IN_PROGRESS: a change set was made for it and has not been executed (a deploy that was interrupted leaves a stack so). A stack in this state normally holds nothing, so it is not counted here as an installed runner. Before setup installs the runner, it reads what the stack holds."
+    return 0
+  fi
   warn "$(rn_standing_text)"
   log_line "runner installed: bucket ${RN_BUCKET:-none}, authority until ${RN_EXPIRES:-unknown}"
 }
@@ -726,13 +786,15 @@ rn_wait_interrupted() {
 }
 
 # rn_runner_check: a runner stack that an earlier removal left in DELETE_FAILED cannot be installed again (CloudFormation cannot change it). Named before the confirmation with
-# what removes it; on a deployed stage `./setup.sh --full` removes it (full_existing), and the commands are printed for a stage that is not.
+# what removes it; on a deployed stage `./setup.sh --full` removes it (full_existing), and the commands are printed for a stage that is not. The look keeps the state it
+# read (RN_RUNNER_STATE), for the sentence that rn_note_installed says before the confirmation.
 rn_runner_check() {
   local role
   # the local route installs no runner, so a runner stack that is stuck does not stop it
   [ "${BUILD_ON:-runner}" != local ] || return 0
   [ "$RN_EXISTS" = 1 ] || return 0
   rn_stack_status "$SETUP_RUNNER_STACK" || setup_exit 1 "could not look at the stack $SETUP_RUNNER_STACK: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks."
+  RN_RUNNER_STATE=$RN_STATUS
   [ "$RN_STATUS" = DELETE_FAILED ] || return 0
   # a deployed stage with a full setup: full_existing removes the runner, no build needed
   [ "${FULL_ACTION:-full}" != full ] || [ "${STAGE_STATE:-}" != complete ] || return 0
@@ -830,7 +892,9 @@ rn_lock_replace_stale() {
 # both deploy. From here until the build is recorded, Ctrl-C ends the run through rn_lock_interrupted. Two stretches have no handler for INT and TERM:
 # inside that span, from the end of rn_follow for the build that prints the bootstrap template to the start of the build of the stage; and after it, from the
 # record of the started build until rn_follow sets its own handler (rn_lease_record). There the signal ends the run by itself (status 130 for Ctrl-C, no
-# "Stopped" line), and rn_lock_on_exit gives the lock back in the first and leaves it to the build in the second. [route]: runner (the default) or local; the local route
+# "Stopped" line), and rn_lock_on_exit gives the lock back in the first and leaves it to the build in the second. A hang-up has a handler in every stretch
+# from before the create on (rn_lock_hangup); only the look for active runs puts its own in its place (full_runs_gate of full.sh).
+# [route]: runner (the default) or local; the local route
 # (--build-on local) takes the lock the same way, gives deploy.sh HAMH_DEPLOY_LOCK_TOKEN=$RN_LOCK_TOKEN, renews the lock while the deploy prints and releases it when the
 # deploy has ended (full_local_lock_check, full_local_flow, full_local_lock_refresh and full_local_interrupted of full.sh).
 rn_lease_take() {
@@ -852,9 +916,11 @@ rn_lease_take() {
     tries=$((tries + 1))
     [ "$RN_MODE" != stale ] || rn_lock_replace_stale
     # Whichever way this run ends, a lock without a build goes back (rn_lock_on_exit). The handler and the mark stand before the create: a signal in the
-    # moments after the account took the write ended the run with the lock left and nothing said (RN_LOCK_MAYBE above).
+    # moments after the account took the write ended the run with the lock left and nothing said (RN_LOCK_MAYBE above). A hang-up gets a handler of its own
+    # at the same moment (rn_lock_hangup): after a closed terminal bash 5.2 ends without running its EXIT handler.
     RN_LOCK_MAYBE=1
     trap rn_lock_on_exit EXIT
+    trap "$RN_LOCK_HANGUP_TRAP" HUP
     if aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "")" \
         --tags "Key=project,Value=$SETUP_PROJECT_TAG" "Key=stage,Value=$STAGE" "Key=managed-by,Value=setup.sh"; then
       RN_LOCK_HELD=1
@@ -865,9 +931,10 @@ rn_lease_take() {
       log_line "took the deploy lock $(rn_lock_name) for commit $SRC_COMMIT"
       return 0
     fi
-    # the create was answered with an error: this run made no lock, and the handler goes as it came
+    # the create was answered with an error: this run made no lock, and the two handlers go as they came
     RN_LOCK_MAYBE=0
     trap - EXIT
+    trap - HUP
     case $AWS_ERR in
       *ParameterAlreadyExists*)
         rn_lease_check
@@ -893,9 +960,10 @@ rn_lease_take_soft() {
   RN_LOCK_STARTS=""
   [ "${ALLOW_NEW_RUNS:-0}" != 1 ] || RN_LOCK_STARTS=yes
   [ "$RN_MODE" != stale ] || rn_lock_replace_stale
-  # the handler and the mark stand before the create, as in rn_lease_take
+  # the two handlers and the mark stand before the create, as in rn_lease_take
   RN_LOCK_MAYBE=1
   trap rn_lock_on_exit EXIT
+  trap "$RN_LOCK_HANGUP_TRAP" HUP
   if aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "")" \
       --tags "Key=project,Value=$SETUP_PROJECT_TAG" "Key=stage,Value=$STAGE" "Key=managed-by,Value=setup.sh"; then
     RN_LOCK_HELD=1
@@ -906,6 +974,7 @@ rn_lease_take_soft() {
   fi
   RN_LOCK_MAYBE=0
   trap - EXIT
+  trap - HUP
   case $AWS_ERR in
     *ParameterAlreadyExists*)
       rn_lock_read || true
@@ -1186,6 +1255,29 @@ rn_lock_on_exit() {
   rn_release_said
   log_line "the run ended while it held the deploy lock without a build: $RN_RELEASE"
   return 0
+}
+
+# rn_lock_hangup: the handler for a hang-up (HUP) of a run that took the deploy lock; rn_lease_take and rn_lease_take_soft set it beside rn_lock_on_exit, before
+# the create of the lock. A closed terminal sends two hang-ups a moment apart: the terminal's shell hangs up its jobs, and the kernel hangs up the foreground
+# group when that shell ends. The shell of a command substitution that waits for a program sends a hang-up on to the whole process group as well. Bash 5.2
+# from its patch 14 on ends at once at a second terminating signal that comes while it handles the first, before its EXIT handler has run: the lock then
+# stayed without a build, and nothing said so. A hang-up that has a handler never takes that way out of bash: a second one runs this handler once
+# more at the most, and finds the signal ignored. The handler takes no further HUP, INT or TERM, takes the EXIT handler off and does what that handler
+# does at every end: rn_lock_on_exit gives back a lock without a build and leaves a lock to the build it records. Then it puts HUP back to its default
+# and sends itself a hang-up, so setup ends by the signal as it does without a handler, and a shell shows status 129; the exit behind it is for a
+# hang-up that does not end the shell. The handler makes the release itself and does not leave it to the EXIT handler: a hang-up can become due in the
+# moment another end has just started the EXIT handler (Ctrl-C or a TERM signal where setup has no handler for them, and the hang-up a moment later).
+# Bash runs the traps that are due before the EXIT handler's first line, an exit there ends the EXIT handler that was in progress, and bash starts
+# no EXIT handler a second time: with a handler that only ended the run, the lock stayed in 40 of 100 runs with a hang-up 1 ms after Ctrl-C between
+# the two builds. The trap is set with the text RN_LOCK_HANGUP_TRAP (above), never with this function's name alone. A setup that was started with HUP
+# ignored (nohup, a detached job) keeps ignoring it: bash cannot set a handler for a signal that was ignored when it started, and says nothing about it.
+rn_lock_hangup() {
+  trap '' HUP INT TERM
+  trap - EXIT
+  rn_lock_on_exit
+  trap - HUP
+  kill -HUP $$
+  exit 129
 }
 
 # rn_lock_maybe_held: the run ends while the create of its lock was under way (RN_LOCK_MAYBE). The lock is read once. When it carries this run's token, the account

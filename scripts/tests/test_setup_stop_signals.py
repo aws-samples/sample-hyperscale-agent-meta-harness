@@ -17,6 +17,16 @@ nothing said so, and the stage started no runs for up to 30 minutes. These cases
    (`rn_lease_take`, and `rn_lease_take_soft` for the removal of a runner that an earlier setup left) after the account took the write.
 3. The build that prints the CDK bootstrap template. A run that is stopped while it starts that build says that the build may be running in the account, and
    how to look: `TemplateBuildSaidCase`.
+4. A hang-up and a closed terminal (rulings 196 (c) and 201). From before the create of its lock on, setup has a handler for a hang-up
+   (`rn_lock_hangup` of scripts/setup/runner.sh, beside the EXIT handler): it takes no further signal, gives the lock back as the EXIT handler would,
+   and ends setup by the hang-up. Without it, bash 5.2 from its patch 14 on ended at once at a second hang-up that came while it handled the
+   first, before its EXIT handler had run, and the lock stayed with nothing said. A closed terminal sends two (the terminal's shell hangs up its
+   jobs, and the kernel hangs up the foreground group when that shell ends), and the shell of a command substitution that waits for a program sends
+   one hang-up on to setup's whole process group. `ClosedTerminalCase` closes a pseudo terminal with an interactive shell in front of setup;
+   `OneHangupCase` sends one hang-up at seven places, and Ctrl-C with a hang-up in the same moment at one; `HangupIgnoredCase` holds what a setup
+   does that was started with hang-ups ignored; `HangupTrapTextCase` holds the two lines of the trap's text, which bash 5.2 needs to run the
+   handler while it scans a command substitution, and that the handler makes the release itself.
+   `CallFunctionCase` holds what a caller of `awsx` and `aws_run` of scripts/setup/lib.sh gets.
 
 Every signal is sent while setup is held at a known place (`held`, the helper of this file that waits for the pause's stand-in or for the stand-in of one
 call); SignalHoldCase of test_setup_b804_lock_left.py holds the setup tests to that. The tests run `setup.sh` from a stand-in checkout against the stand-in AWS
@@ -27,15 +37,24 @@ from __future__ import annotations
 
 import json
 import os
+import pty
+import re
+import resource
+import select
+import shlex
 import signal
 import subprocess  # nosec B404: the look at the wrapper is started with an argument list, never a shell
 import sys
+import tempfile
+import threading
 import unittest
+from pathlib import Path
 
-from setup_waits import GroupProcess, limit
+from setup_full_support import run_script_that_stops_itself, signals_while_stopped
+from setup_waits import GroupProcess, limit, running, wait_for
 from test_setup_b804_lock_left import HUP_DEFAULT, RELEASED, SETTLING, THROTTLED, TOOLKIT, LeftBase
 from test_setup_b804_wait import LOCK, MACHINE, TWO_SENTENCES, lock_lines
-from test_setup_script import BASH, STUB_CARGO
+from test_setup_script import BASH, REPO, STUB_CARGO
 from test_setup_update_guard import RUNS
 
 # what a program started through HUP_DEFAULT prints about its own answer to a hang-up
@@ -44,9 +63,42 @@ HUP_LOOK = "import signal; print('default' if signal.getsignal(signal.SIGHUP) ==
 # what setup gives the AWS CLI for every call it makes while it takes no signal (scripts/setup/lib.sh)
 STOP_LIMITS = ["--cli-connect-timeout", "5", "--cli-read-timeout", "15"]
 RUNNER = "hamh-setup-runner"
+# as HUP_DEFAULT, the other way round: a program started by nohup or as a detached job
+HUP_IGNORED = "import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])"
+# The terminal of ClosedTerminalCase. TERMINAL_SHELL is what GroupProcess starts in a session of its own: it takes the slave side of a pseudo terminal as its
+# controlling terminal, puts SIGHUP at its default (as HUP_DEFAULT does) and becomes an interactive bash, the shell of a terminal window.
+TERMINAL_SHELL = ("import fcntl, os, signal, sys, termios\n"
+                  "fd = os.open(sys.argv[1], os.O_RDWR)\n"
+                  "fcntl.ioctl(fd, termios.TIOCSCTTY, 0)\n"
+                  "for n in (0, 1, 2):\n"
+                  "    os.dup2(fd, n)\n"
+                  "if fd > 2:\n"
+                  "    os.close(fd)\n"
+                  "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+                  "os.execv(sys.argv[2], sys.argv[2:])\n")
+# STATUS_KEEPER stands between that shell and setup, in the process group of the shell's job, because a shell that a closed terminal ends tells nobody
+# how its job ended. It handles SIGHUP itself (a handled signal is back at its default in a program it starts), starts setup, writes setup's process
+# number to `<file>.pid`, waits for it and writes its wait status to `<file>`: the exit status, or minus the number of the signal that ended it.
+STATUS_KEEPER = ("import os, signal, subprocess, sys\n"
+                 "signal.signal(signal.SIGHUP, lambda *_: None)\n"
+                 "setup = subprocess.Popen(sys.argv[2:])\n"
+                 "for name, value in ((sys.argv[1] + '.pid', lambda: setup.pid), (sys.argv[1], setup.wait)):\n"
+                 "    with open(name + '.part', 'w', encoding='utf-8') as note:\n"
+                 "        note.write(str(value()))\n"
+                 "    os.rename(name + '.part', name)\n")
+PROMPT = "terminal-of-the-test> "
 CHANGING = {"status": "CREATE_IN_PROGRESS", "outputs": {}, "polls_left": 10 ** 6, "then": "CREATE_COMPLETE"}
 TEMPLATE_MAY_RUN = "The build that prints the CDK bootstrap template may be running in your AWS account"
 TEMPLATE_LOOK = "To look at it: aws codebuild list-builds-for-project --project-name hamh-setup-runner-build --sort-order DESCENDING"
+
+
+def bash_script(text: str, *args: str, **more) -> subprocess.CompletedProcess:
+    """`text` as a script file under the bash of the tests, with `args` as its arguments. The text of such a script holds command substitutions, and it is
+    never put on a command line."""
+    with tempfile.TemporaryDirectory() as folder:
+        script = Path(folder) / "script.sh"
+        script.write_text(text, encoding="utf-8")
+        return subprocess.run([BASH, str(script), *args], capture_output=True, text=True, check=False, timeout=limit(60), **more)  # nosec B603: argument list, no shell
 
 
 class StopBase(LeftBase):
@@ -364,10 +416,9 @@ class FirstMomentsCase(StopBase):
         self.assertEqual(128 - done.returncode, 143, "the status a shell shows for a program that TERM ended")
 
     def test_r192_a_hangup_while_the_lock_is_created_ends_setup_with_status_129(self) -> None:
-        # This case holds the status alone. What becomes of the lock after a hang-up in this moment is not the same in every run: bash 5.2.15 can end
-        # on a hang-up without running its EXIT trap while it waits in a command substitution inside a command substitution, which is how aws_run
-        # waits for the AWS CLI, and the lock then stays; under bash 3.2.57 and 4.2.46 the trap ran and the lock went back. The lock's way back in
-        # this moment is held for Ctrl-C and a TERM signal only.
+        # This case holds the status. Setup has a handler for a hang-up from before the create of its lock on (rn_lock_hangup); it gives the lock back
+        # and then ends setup by the hang-up itself, so the status is the one of a setup without a handler. The lock's way back after one hang-up in this
+        # moment is held by OneHangupCase below, and after a closed terminal by ClosedTerminalCase.
         done = self.created_and_stopped("taken", *self.ARGS, sig=signal.SIGHUP, start=self.popen_with_hup_at_its_default)
         self.assertEqual(done.returncode, -signal.SIGHUP, done.output)
         self.assertEqual(128 - done.returncode, 129, "the status a shell shows for a program that a hang-up ended")
@@ -445,6 +496,459 @@ class TemplateBuildSaidCase(StopBase):
         self.assertIn("No build of the stage was started. The stage is unchanged.", flat)
         self.assertNotIn("may be running", flat)
         self.assertIsNone(self.lock_now(), "the lock is given back")
+
+
+class Terminal:
+    """An interactive bash that leads a session at a pseudo terminal, as the shell of a terminal window does. What `type` writes runs as that shell's
+    foreground job. `take_away` closes the terminal as a closed window does: the kernel hangs up the session's leader, that shell hangs up its jobs and
+    ends, and the kernel hangs up the foreground group once more when the leader has ended. The shell is a GroupProcess, so the test's clean-up ends
+    whatever is left of the session."""
+
+    def __init__(self, case, env: dict, cwd: str) -> None:
+        self.master, slave = pty.openpty()
+        self._chunks: list = []
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self.proc = GroupProcess([sys.executable, "-c", TERMINAL_SHELL, os.ttyname(slave), BASH, "--norc", "--noprofile", "-i"],
+                                 env=dict(env, PS1=PROMPT, HISTFILE="/dev/null"), cwd=cwd, case=case, name="the terminal's shell")
+        self._reader = threading.Thread(target=self._pump, daemon=True)
+        self._reader.start()
+        case.addCleanup(self.take_away)
+        try:
+            self.wait_ready(lambda: PROMPT in self.text(), 60.0, "the terminal's shell to show its prompt")
+        finally:
+            os.close(slave)  # held until the shell has the terminal: a slave side that no process holds reads as a closed terminal on some systems
+
+    def _pump(self) -> None:
+        while not self._stop.is_set():
+            try:
+                ready, _, _ = select.select([self.master], [], [], 0.05)
+                if ready:
+                    data = os.read(self.master, 65536)
+                    if not data:
+                        return
+                    with self._lock:
+                        self._chunks.append(data)
+            except OSError:  # every program at the terminal has ended
+                return
+
+    def text(self) -> str:
+        with self._lock:
+            return b"".join(self._chunks).decode("utf-8", "replace")
+
+    def wait_ready(self, ready, seconds: float, what: str) -> float:
+        """As GroupProcess.wait_ready for the terminal's shell; a wait that fails says what the terminal showed last."""
+        try:
+            return self.proc.wait_ready(ready, seconds, what)
+        except AssertionError as error:
+            raise AssertionError(f"{error}\nthe terminal showed last:\n{self.text()[-1500:]}") from None
+
+    def type(self, line: str) -> None:
+        os.write(self.master, (line + "\n").encode())
+
+    def take_away(self) -> None:
+        if self.master < 0:
+            return
+        self._stop.set()
+        self._reader.join()
+        os.close(self.master)
+        self.master = -1
+
+    def left(self) -> list:
+        """The processes of the terminal's session that still run; none on a system without /proc."""
+        return running(self.proc.group)
+
+
+class ClosedTerminalCase(StopBase):
+    """Ruling 201: a closed terminal while this run holds the lock gives the lock back.
+
+    Each case starts setup as the foreground job of an interactive shell at a pseudo terminal (`Terminal`), holds it in one call, and closes the terminal.
+    Setup then gets what a closed terminal window gives it: one hang-up from the terminal's shell and one from the kernel, a moment apart. With no
+    handler for a hang-up, bash 5.2.15 lost the lock in 24 of 30 such runs at the create of the lock; bash 3.2.57 and 4.2.46 gave it back. So without the
+    handler a case fails in most runs under bash 5.2 and passes under the older ones. That the handler is set at every place is held in every run by the
+    pin of `HangupTrapTextCase`. (A look at /proc for a handler tells nothing: bash has its own handler for SIGHUP once an EXIT handler is set.) Each
+    case holds the lock's way back, that setup ends by the hang-up (the handler sends it to itself after the release), that the lock is deleted once,
+    and that no process of the session is left."""
+
+    def closed(self, hold, at: str, *args: str, ready=None, **env: str) -> tuple:
+        """Setup at a terminal, held in `hold`; then the terminal is closed. Answers setup's wait status and the operations on the lock after the close."""
+        keeper, status = self.tmp / "status-keeper.py", self.tmp / "setup-status"
+        keeper.write_text(STATUS_KEEPER, encoding="utf-8")
+        term = Terminal(self, self.env(**env), str(self.tmp))
+        term.type(" ".join(shlex.quote(word) for word in [sys.executable, "-I", str(keeper), str(status), BASH, str(self.repo / "setup.sh"), *args]))
+        if ready is not None:
+            term.wait_ready(lambda: ready(term), 120.0, f"setup.sh to get to {at}")
+        self.held(term, hold, at)
+        self.assertEqual(lock_lines(self.lock_now() or "").get("build"), "", "TRIGGER PRESENT: the lock is held, and it records no build: " + term.text()[-600:])
+        before = len(self.normalized_calls())
+        term.take_away()
+        wait_for(status.exists, 120.0, "setup.sh to end after its terminal was closed")
+        wait_for(lambda: not term.left(), 30.0, "every process of the terminal's session to end")
+        return int(status.read_text(encoding="utf-8")), self.lock_calls_since(before)
+
+    def assert_the_lock_went_back(self, code: int, lock_calls: list) -> None:
+        self.assertIsNone(self.lock_now(), "the lock is given back after a closed terminal")
+        self.assertEqual(lock_calls, ["delete-parameter"], "the lock was given back, once")
+        self.assertEqual(code, -signal.SIGHUP, "setup ended by the hang-up")
+
+    def test_r201_a_closed_terminal_while_the_create_of_the_lock_is_held_gives_the_lock_back(self) -> None:
+        call = self.held_call("put-parameter", LOCK, at="taken", until="signal")
+        self.assert_the_lock_went_back(*self.closed(call, "the create of its lock", *self.ARGS))
+        self.assertEqual(self.count_calls("codebuild", "start-build"), 0, "no build was started")
+
+    def test_r201_a_closed_terminal_while_setup_looks_at_a_stack_between_the_two_builds_gives_the_lock_back(self) -> None:
+        self.set_scenario(bootstrap_present=False, stacks={TOOLKIT: dict(CHANGING)})
+        call = self.held_call("describe-stacks", TOOLKIT, until="signal", armed=True)
+        result = self.closed(call, "a look at the CDKToolkit stack between the two builds", *self.ARGS,
+                             ready=lambda term: SETTLING in " ".join(term.text().split()), HAMH_SETUP_POLL_SECONDS="1")
+        self.assert_the_lock_went_back(*result)
+        self.assertEqual(len(self.builds()), 1, "the build of the stage was never started")
+
+    def test_r201_a_closed_terminal_after_the_look_for_active_runs_gives_the_lock_back(self) -> None:
+        # The look for active runs has a handler of its own for a hang-up (full_gate_interrupted). When the look has ended, the lock's handler is back.
+        self.deployed()
+        self.commit_more()
+        call = self.held_call("cloudformation", "deploy", RUNNER, until="signal")
+        starts = self.count_calls("codebuild", "start-build")
+        self.assert_the_lock_went_back(*self.closed(call, "the install of the runner after its look for active runs", *self.UPDATE))
+        self.assertEqual(self.count_calls("codebuild", "start-build"), starts, "this update started no build")
+
+
+class OneHangupCase(StopBase):
+    """Rulings 196 (c) and 201: ONE hang-up while this run holds the lock ends setup through the lock's handler for a hang-up (`rn_lock_hangup` of
+    scripts/setup/runner.sh), and the lock goes back.
+
+    Each case holds one call until a signal ends it (`held_call(..., until="signal")`), starts setup with SIGHUP at its default and sends ONE hang-up to
+    setup's process group. The shell of a command substitution that waits for the AWS CLI sends that hang-up on to the whole group, so setup's own shell
+    gets a second one a moment later. Without a handler, bash 5.2 from its patch 14 on ended at once at that second hang-up, before its EXIT handler had
+    run, and lost the lock in 15 to 20 of 30 runs at each of the first four places; bash 3.2.57 and 4.2.46 gave it back. So without the handler a case
+    fails in a part of the runs under bash 5.2 and passes under the older ones; the pin of `HangupTrapTextCase` holds in every run that the handler is
+    set at every place."""
+
+    def the_held_call(self, call, word: str) -> None:
+        """The held call is among the processes and names `word` among its arguments, read from `ps`."""
+        program = str(call.waiting)[: -len("-waiting")] + ".py"
+        listing = subprocess.run(["ps", "-A", "-ww", "-o", "args="], capture_output=True, text=True, check=False, timeout=limit(60))  # nosec B603: argument list, no shell; B607: bare name of ps looked up on PATH, as the system has it
+        held = [line for line in listing.stdout.splitlines() if program in line]
+        self.assertTrue(held, "TRIGGER PRESENT: the held call is among the processes: " + listing.stderr[-300:])
+        self.assertIn(word, held[0], "TRIGGER PRESENT: the held call is the one this case means")
+
+    def hung_up(self, proc, call, at: str, word: str = "") -> str:
+        """Holds setup in `call`, sends one hang-up to its process group and answers the output on one line once the lock went back as it should."""
+        self.held(proc, call, at)
+        self.the_held_call(call, word)
+        self.assertEqual(lock_lines(self.lock_now() or "").get("build"), "", "TRIGGER PRESENT: the lock is held, and it records no build")
+        return self.after_the_hangup(proc.interrupt(signal.SIGHUP))
+
+    def after_the_hangup(self, done) -> str:
+        """What one hang-up to the process group of a held setup came to (`done`). Answers the output on one line once the lock went back as it
+        should."""
+        flat = " ".join(done.output.split())
+        self.assertIsNone(self.lock_now(), "the lock is given back after a hang-up: " + flat[-600:])
+        self.assertEqual(done.returncode, -signal.SIGHUP, done.output)
+        self.assertIn(RELEASED, flat)
+        return flat
+
+    def test_r196c_a_hangup_while_the_create_of_the_lock_is_held_gives_the_lock_back(self) -> None:
+        call = self.held_call("put-parameter", LOCK, at="taken", until="signal")
+        proc = self.popen_with_hup_at_its_default(*self.ARGS)
+        self.hung_up(proc, call, "the create of its lock")
+        self.assertEqual(self.count_calls("codebuild", "start-build"), 0, "no build was started")
+
+    def test_r201_a_hangup_while_the_lock_for_the_removal_of_a_left_runner_is_created_gives_the_lock_back(self) -> None:
+        # rn_lease_take_soft, the second take of the lock: `./setup.sh --full` on a deployed stage removes the runner that an earlier setup left
+        self.deployed()
+        self.commit_more()
+        self.set_scenario(runner_delete_fails=True)
+        left = self.run_full(*self.UPDATE)
+        self.assertEqual(left.returncode, 8, self.out(left))
+        self.assertTrue(self.runner_installed(), "TRIGGER PRESENT: the update left its runner")
+        self.assertIsNone(self.lock_now(), "TRIGGER PRESENT: and gave its lock back")
+        self.set_scenario(runner_delete_fails=False)
+        call = self.held_call("put-parameter", LOCK, at="taken", until="signal")
+        proc = self.popen_with_hup_at_its_default(*self.ARGS)
+        self.held(proc, call, "the create of its lock")
+        self.assertEqual(lock_lines(self.lock_now() or "").get("deploys"), "no", "TRIGGER PRESENT: the account took the lock of the removal, which says deploys=no")
+        self.after_the_hangup(proc.interrupt(signal.SIGHUP))
+        self.assertTrue(self.runner_installed(), "TRIGGER PRESENT: setup was stopped before it removed the runner")
+
+    def test_r196c_a_hangup_while_the_runner_is_installed_gives_the_lock_back(self) -> None:
+        call = self.held_call("cloudformation", "deploy", RUNNER, until="signal")
+        proc = self.popen_with_hup_at_its_default(*self.ARGS)
+        self.hung_up(proc, call, "the install of the runner")
+        self.assertEqual(self.count_calls("codebuild", "start-build"), 0, "no build was started")
+
+    def test_r196c_a_hangup_while_setup_looks_at_a_stack_between_the_two_builds_gives_the_lock_back(self) -> None:
+        call = self.held_call("describe-stacks", TOOLKIT, until="signal", armed=True)
+        proc = StopTakesNoSignalCase.between_the_two_builds(self, None, start=self.popen_with_hup_at_its_default)
+        flat = self.hung_up(proc, call, "a look at the CDKToolkit stack between the two builds")
+        self.assertNotIn("Stopped", flat, "TRIGGER PRESENT: setup has no handler for Ctrl-C between the two builds")
+        self.assertEqual(len(self.builds()), 1, "the build of the stage was never started")
+
+    def test_r201_ctrl_c_and_a_hangup_in_the_same_moment_between_the_two_builds_give_the_lock_back(self) -> None:
+        # Between the two builds setup has no handler for Ctrl-C: Ctrl-C ends bash, which starts the EXIT handler. A hang-up that is due in that moment
+        # runs its handler before the EXIT handler's first line. With a handler that only ended the run, the lock stayed in 40 of 100 runs with a hang-up
+        # 1 ms after Ctrl-C. Here setup's whole process group is stopped, gets both signals, and goes on: both are due when its shell runs again.
+        call = self.held_call("describe-stacks", TOOLKIT, until="signal", armed=True)
+        proc = StopTakesNoSignalCase.between_the_two_builds(self, None, start=self.popen_with_hup_at_its_default)
+        self.held(proc, call, "a look at the CDKToolkit stack between the two builds")
+        self.assertEqual(lock_lines(self.lock_now() or "").get("build"), "", "TRIGGER PRESENT: the lock is held, and it records no build")
+        before = len(self.normalized_calls())
+        signals_while_stopped(proc.group, signal.SIGINT, signal.SIGHUP, group=True)
+        code, text = self.ended(proc, 120.0, "setup.sh to end after Ctrl-C and a hang-up")
+        flat = " ".join(text.split())
+        self.assertIsNone(self.lock_now(), "the lock is given back: " + flat[-600:])
+        self.assertEqual(self.lock_calls_since(before), ["delete-parameter"], "the lock was given back, once")
+        self.assertIn(code, (-signal.SIGINT, -signal.SIGHUP, 128 + signal.SIGHUP), "setup ended by Ctrl-C, by the hang-up, or with the handler's last exit: " + flat[-300:])
+        self.assertEqual(len(self.builds()), 1, "the build of the stage was never started")
+
+    def test_r196c_a_hangup_while_the_follow_of_the_template_build_reads_its_phases_gives_the_lock_back(self) -> None:
+        # rn_progress reads the phases in a command substitution of its own, not through aws_run
+        call = self.held_call("s3", "cp", "-", until="signal", armed=True)
+        self.set_scenario(bootstrap_present=False, template_build={"hang": True})
+        proc = self.popen_with_hup_at_its_default(*self.ARGS, HAMH_SETUP_POLL_SECONDS="1")
+        self.following(proc, starts=1)
+        self.hung_up(proc, call, "the read of the phases of the build that prints the template", word="phases.jsonl")
+        self.assertEqual([b["status"] for b in self.builds().values()], ["IN_PROGRESS"], "the build that prints the template runs on, and no other build was started")
+
+    def test_r201_a_hangup_while_the_follow_of_the_template_build_reads_its_log_lines_gives_the_lock_back(self) -> None:
+        # rn_logs reads the new lines of the build's log in a command substitution of its own, at every look of the follow
+        call = self.held_call("logs", "get-log-events", until="signal", armed=True)
+        self.set_scenario(bootstrap_present=False, template_build={"hang": True})
+        proc = self.popen_with_hup_at_its_default(*self.ARGS, HAMH_SETUP_POLL_SECONDS="1")
+        self.following(proc, starts=1)
+        self.hung_up(proc, call, "the read of the log lines of the build that prints the template", word="get-log-events")
+        self.assertEqual([b["status"] for b in self.builds().values()], ["IN_PROGRESS"], "the build that prints the template runs on, and no other build was started")
+
+    def test_r201_a_hangup_while_a_stopped_look_for_active_runs_gives_the_lock_back(self) -> None:
+        # full_gate_stop puts INT and TERM back to their default before it gives the lock back. A hang-up keeps a handler there: the lock's own.
+        # The look for the plan finds no run, and the look under the lock finds two: an update that deploys nothing and gives its lock back.
+        self.deployed()
+        self.commit_more()
+        self.looks([], RUNS)
+        plan = self.held_call("stepfunctions", "list-executions")
+        look = self.held_call("stepfunctions", "list-executions", armed=True)
+        read = self.held_call("get-parameter", LOCK, until="signal", armed=True)
+        proc = self.popen_with_hup_at_its_default(*self.UPDATE)
+        self.held(proc, plan, "its look for active runs for the plan")
+        self.assertIsNone(self.lock_now(), "TRIGGER PRESENT: the look for the plan comes before the lock")
+        look.armed.touch()
+        plan.go.touch()
+        proc.wait_ready(look.waiting.exists, 120.0, "setup.sh to look for active runs under its lock")
+        self.assertEqual(lock_lines(self.lock_now() or "").get("build"), "", "TRIGGER PRESENT: the lock is held, and it records no build")
+        read.armed.touch()
+        look.go.touch()
+        proc.wait_ready(read.waiting.exists, 120.0, "the stopped update to read its lock before it gives it back")
+        self.after_the_hangup(proc.interrupt(signal.SIGHUP))
+        self.assertEqual(self.stop_calls(), [], "no run is ever cancelled")
+
+
+class HangupIgnoredCase(StopBase):
+    """A setup that was started with SIGHUP ignored (by nohup, as a detached job). Bash can neither handle nor ignore anew a signal that was ignored
+    when it started, so the lock's handler for a hang-up does nothing there, and says nothing: a hang-up is not taken and setup goes on, as it did
+    before the handler."""
+
+    def test_r201_a_setup_that_was_started_with_hangups_ignored_takes_none_and_goes_on(self) -> None:
+        create = self.held_call("put-parameter", LOCK, at="taken")
+        runner = self.held_call("cloudformation", "deploy", RUNNER, until="signal")
+        proc = GroupProcess([sys.executable, "-c", HUP_IGNORED, BASH, str(self.repo / "setup.sh"), *self.ARGS], env=self.env(), cwd=str(self.tmp), case=self,
+                            name="setup.sh")
+        self.held(proc, create, "the create of its lock")
+        os.killpg(proc.group, signal.SIGHUP)
+        create.go.touch()
+        self.held(proc, runner, "the install of the runner, after a hang-up that it did not take")
+        self.assertEqual(lock_lines(self.lock_now() or "").get("build"), "", "setup went on and holds its lock")
+        self.assertNotIn("rn_lock_hangup", proc.text(), "bash says nothing about the handler it could not set")
+        done = proc.interrupt(signal.SIGINT)
+        flat = " ".join(done.output.split())
+        self.assertEqual(done.returncode, 6, done.output)
+        self.assertIn("Stopped before the build was recorded", flat)
+        self.assertIsNone(self.lock_now(), "Ctrl-C still stops it, and the lock is given back: " + flat[-600:])
+        self.assertIn(RELEASED, flat)
+
+
+class HangupTrapTextCase(unittest.TestCase):
+    """Ruling 201: the lock's trap for a hang-up as bash runs it. The cases run setup's own handler (`rn_lock_hangup`, read from scripts/setup/runner.sh)
+    in a small script, with a stand-in for `rn_lock_on_exit` that says when it releases.
+
+    The text of the trap (`RN_LOCK_HANGUP_TRAP`) has two lines: the handler's name, and a closing parenthesis. Bash 5.2 scans every command substitution
+    it expands with its parser, and that scan begins by running the traps that are due while its own state stands. A text that is the handler's name
+    alone ends there with `unexpected EOF while looking for matching )`: the handler is not run, and setup went on with a failed scan (one hang-up at a
+    drawn moment between the two builds: 3 of 1,000 runs ended with exit status 1 and the lines of an unrelated failure, and 2 hang-ups were not taken).
+    `scan` makes that state on purpose: the script sends itself a hang-up from inside the first of two command substitutions of one word, so the trap is
+    due when bash scans the second.
+
+    The handler makes the release itself. A hang-up can become due in the moment another end has just started the EXIT handler; bash then runs the
+    hang-up's handler before the EXIT handler's first line, an exit there ends the EXIT handler that was in progress, and bash starts no EXIT handler a
+    second time. `at_the_exit` makes that moment on purpose: the script is stopped while it collects a command substitution, gets a TERM signal and a
+    hang-up while it is stopped, and goes on."""
+
+    RUNNER_SH = REPO / "scripts" / "setup" / "runner.sh"
+    FULL_SH = REPO / "scripts" / "setup" / "full.sh"
+    # as rn_lock_on_exit: no further signal, the EXIT handler off, then the release
+    HEAD = ('rn_lock_on_exit() { trap \'\' INT TERM HUP; trap - EXIT; echo "the release ran"; }\n'
+            '%s\n'
+            'trap rn_lock_on_exit EXIT\n'
+            'trap "$1" HUP\n')
+    SCAN = 'word="$(kill -HUP $$)$(echo second)"\necho "bash went on: [$word]"\n'
+    # The substitution's shell stops the script's own shell and then waits a few seconds: the script is collecting the substitution when it goes on.
+    # Bash 5.2 takes the two signals there at once; an older bash takes them when the substitution has ended, so the wait is short.
+    AT_THE_EXIT = 'word="$(kill -STOP $$; sleep 5)"\necho "bash went on"\n'
+
+    def runner(self) -> str:
+        return self.RUNNER_SH.read_text(encoding="utf-8")
+
+    def trap_text(self) -> str:
+        found = re.findall(r"^RN_LOCK_HANGUP_TRAP='([^']*)'$", self.runner(), re.M)
+        self.assertEqual(len(found), 1, "runner.sh sets RN_LOCK_HANGUP_TRAP once, in single quotes")
+        return found[0]
+
+    def handler(self) -> str:
+        found = re.search(r"(?ms)^rn_lock_hangup\(\) \{\n.*?^\}$", self.runner())
+        self.assertIsNotNone(found, "runner.sh has the handler rn_lock_hangup")
+        return found.group(0)
+
+    def script(self, folder: str, body: str) -> list:
+        path = Path(folder) / "trap.sh"
+        path.write_text(self.HEAD % self.handler() + body, encoding="utf-8")
+        return [sys.executable, "-c", HUP_DEFAULT, BASH, str(path)]
+
+    def scan(self, text: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as folder:
+            return subprocess.run([*self.script(folder, self.SCAN), text], capture_output=True, text=True, check=False,  # nosec B603: argument list, no shell
+                                  stdin=subprocess.DEVNULL, timeout=limit(60))
+
+    def at_the_exit(self, text: str) -> tuple:
+        """The script is stopped from inside a command substitution it collects; while it is stopped it gets a TERM signal and a hang-up, so both are
+        due when it goes on. Answers its wait status, what it printed and its error text."""
+        with tempfile.TemporaryDirectory() as folder:
+            code, out, err = run_script_that_stops_itself([*self.script(folder, self.AT_THE_EXIT), text], signal.SIGTERM, signal.SIGHUP)
+        return code, out.split("\n")[:-1], err.strip()
+
+    def test_r201_the_text_of_the_trap_is_the_handlers_name_and_a_closing_parenthesis_on_a_second_line(self) -> None:
+        self.assertEqual(self.trap_text(), "rn_lock_hangup\n)")
+        runner, full = self.runner(), self.FULL_SH.read_text(encoding="utf-8")
+        self.assertEqual((runner.count('trap "$RN_LOCK_HANGUP_TRAP" HUP\n'), full.count('trap "$RN_LOCK_HANGUP_TRAP" HUP\n')), (2, 2),
+                         "the trap is set before the create of the lock in both takes, at the end of the look for active runs and where that look stops the update")
+        self.assertEqual(re.findall(r"(?m)^\s*trap rn_lock_hangup\b.*$", runner + full), [], "nothing sets the trap with the handler's name alone")
+        self.assertEqual(len(re.findall(r"(?m)^ +RN_LOCK_MAYBE=0\n +trap - EXIT\n +trap - HUP\n", runner)), 2,
+                         "a create of the lock that was answered with an error takes both handlers off, in both takes")
+        self.assertEqual([line.strip() for line in self.handler().splitlines()[1:-1]],
+                         ["trap '' HUP INT TERM", "trap - EXIT", "rn_lock_on_exit", "trap - HUP", "kill -HUP $$", "exit 129"],
+                         "the handler takes no further signal, makes the release and ends the run by the hang-up: it never returns, so bash never reads "
+                         "the second line of the text in its usual state")
+
+    def test_r201_a_trap_that_is_due_while_bash_scans_a_command_substitution_runs_the_handler(self) -> None:
+        done = self.scan(self.trap_text())
+        self.assertEqual((done.returncode, done.stdout.split("\n")[:-1], done.stderr.strip()), (-signal.SIGHUP, ["the release ran"], ""),
+                         "the handler ran, the release was made once, and the script ended by the hang-up")
+
+    def test_r201_the_fault_of_bash_5_2_is_the_one_the_second_line_answers(self) -> None:
+        # TRIGGER PRESENT for the case above, where the bash that runs setup here has the fault (GNU bash 5.2.15 and 5.2.37 have it; 3.2.57, 4.2.46 and
+        # 5.3.0 do not): with the handler's name alone the handler is not run, bash says why, and the script goes on to its own end. A bash without the
+        # fault runs the handler with the name alone as well, and this case then holds only that.
+        done = self.scan("rn_lock_hangup")
+        if done.returncode == -signal.SIGHUP:
+            self.assertEqual((done.stdout.split("\n")[:-1], done.stderr.strip()), (["the release ran"], ""),
+                             "this bash runs a trap that is due in a scan with the handler's name alone too")
+        else:
+            self.assertIn("unexpected EOF while looking for matching", done.stderr)
+            self.assertIn("bash went on", done.stdout, "the handler was not run and the script went on")
+
+    def test_r201_a_hangup_that_is_due_when_the_exit_handler_starts_still_gives_the_lock_back(self) -> None:
+        # The TERM signal ends bash through its own way out, which starts the EXIT handler; the hang-up is due at that moment. Its handler runs before the
+        # EXIT handler's first line. A handler that only ended the run there ended the EXIT handler with it, and the release was never made.
+        code, out, err = self.at_the_exit(self.trap_text())
+        self.assertEqual(out, ["the release ran"], f"the release was made, once (wait status {code}; error text: {err})")
+        self.assertIn(code, (-signal.SIGTERM, -signal.SIGHUP, 128 + signal.SIGHUP), "the script ended by the TERM signal, by the hang-up, or with the handler's last exit")
+        self.assertEqual(err, "")
+
+
+class CallFunctionCase(unittest.TestCase):
+    """`awsx` and `aws_run` of scripts/setup/lib.sh as a caller sees them. A stand-in that prints its arguments is the AWS CLI here."""
+
+    LIB = REPO / "scripts" / "setup" / "lib.sh"
+    HEAD = 'source "$1"\nAWS_CLI_PROG=/bin/echo\nREGION=us-east-1\nPROFILE_EFF=""\n'
+
+    def lib(self, body: str) -> list:
+        done = bash_script(self.HEAD + body, str(self.LIB))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.splitlines()
+
+    def test_r196c_awsx_itself_never_takes_the_place_of_a_shell(self) -> None:
+        # the AWS CLI is a child of the shell that calls awsx, so an `aws` that is a shell function is found and the shell goes on after the call
+        self.assertEqual(self.lib('x=$(awsx one; echo the shell went on)\nprintf "%s\\n" "$x"\n'), ["--region us-east-1 one", "the shell went on"])
+        self.assertEqual(self.lib('PROFILE_EFF=work\nawsx one two\necho "setup went on $?"\n'), ["--profile work --region us-east-1 one two", "setup went on 0"])
+
+    def test_r196c_aws_run_keeps_the_answer_the_error_text_and_the_status(self) -> None:
+        # aws_run gives the answer, the error text and the status of the call, and the AWS CLI gets AWS_PAGER empty
+        body = ('AWS_CLI_PROG="$2"\naws_run one two\nprintf "%s\\n" "rc=$AWS_RC" "out=$AWS_OUT" "err=$AWS_ERR"\n')
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "cli"
+            program.write_text('#!/bin/sh\necho "answer $* pager=[${AWS_PAGER-not set}]"\necho "error text" >&2\nexit 3\n', encoding="utf-8")
+            program.chmod(0o755)
+            done = bash_script("unset AWS_PAGER\n" + self.HEAD + body, str(self.LIB), str(program))
+        self.assertEqual(done.stdout.splitlines(), ["rc=3", "out=answer --region us-east-1 one two pager=[]", "err=error text"], done.stderr)
+
+    def test_r201_a_call_of_a_stop_carries_the_time_limits_in_a_command_substitution_too(self) -> None:
+        self.assertEqual(self.lib('SETUP_STOPPING=1\nx=$(awsx one)\nprintf "%s\\n" "$x"\n'), ["--region us-east-1 one " + " ".join(STOP_LIMITS)])
+
+
+class StopCoreLimitCase(unittest.TestCase):
+    """Ruling 196 (e): while setup stops, its calls of the AWS CLI run with the core file size limit at 0. A call of a stop takes no INT, TERM or HUP, so
+    Ctrl-\\ is the one key that ends a call that hangs past its limits, and a program that QUIT ends leaves a core file where the system keeps them:
+    a file with what the call had in memory. A stand-in that prints its own limit is the AWS CLI here."""
+
+    LIB = REPO / "scripts" / "setup" / "lib.sh"
+    BODY = ('source "$1"\nAWS_CLI_PROG="$2"\nREGION=us-east-1\nPROFILE_EFF=""\n'
+            'aws_run one\nprintf "%s\\n" "a run that goes on: $AWS_OUT" "setup itself, going on: $(ulimit -c)"\n'
+            'SETUP_STOPPING=1\naws_run one\nprintf "%s\\n" "a run that stops: $AWS_OUT"\n'
+            'printf "%s\\n" "setup itself: $(ulimit -c)"\n')
+
+    def test_r196e_a_call_of_a_stop_runs_with_the_core_file_size_limit_at_zero(self) -> None:
+        soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
+        if hard == 0:
+            self.skipTest("this machine allows no core file at all (the hard limit is 0), so no call can show a limit above 0")
+        want = hard if hard != resource.RLIM_INFINITY else 1 << 30
+
+        def core_files_on() -> None:
+            resource.setrlimit(resource.RLIMIT_CORE, (want, hard))
+
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "cli"
+            program.write_text("#!/bin/sh\nulimit -c\n", encoding="utf-8")
+            program.chmod(0o755)
+            done = bash_script(self.BODY, str(self.LIB), str(program), preexec_fn=core_files_on)
+        lines = done.stdout.splitlines()
+        self.assertEqual(len(lines), 4, done.stdout + done.stderr)
+        self.assertNotEqual(lines[0], "a run that goes on: 0", "TRIGGER PRESENT: a call of a run that goes on may leave a core file here")
+        self.assertNotEqual(lines[1], "setup itself, going on: 0", "a run that goes on keeps the limit it was started with")
+        del lines[1]
+        self.assertEqual(lines[1], "a run that stops: 0", "a call of a stop can leave no core file")
+        self.assertEqual(lines[2], "setup itself: 0", "and the shell that waits for the call has the limit too: aws_run lowers it in setup's own shell first")
+
+    # As BODY, with a shell function named `ulimit` in the place of the builtin: it writes the depth of the shell that called it and its arguments to a file.
+    RECORDED = ('source "$1"\nAWS_CLI_PROG="$2"\nREGION=us-east-1\nPROFILE_EFF=""\n'
+                'RECORD="$3"\n'
+                'ulimit() { printf "%s: ulimit %s\\n" "$BASH_SUBSHELL" "$*" >> "$RECORD"; }\n'
+                'aws_run one\nawsx two > /dev/null\n'
+                'echo "a run that stops" >> "$RECORD"\n'
+                'SETUP_STOPPING=1\naws_run one\n'
+                'echo "a call outside aws_run" >> "$RECORD"\n'
+                'awsx two > /dev/null\n')
+
+    def test_r201_a_stop_lowers_the_core_limit_in_setups_own_shell_and_in_the_shell_that_starts_the_call(self) -> None:
+        # The case above skips on a machine that allows no core file at all, and such a machine runs the full round. This one counts the calls of the
+        # limit builtin itself, on every machine: none while the run goes on; while it stops, one in setup's own shell (aws_run, depth 0: the two shells
+        # that wait for the call get the limit from it) and one in the shell that starts the AWS CLI (awsx: depth 2 under aws_run, depth 0 for a call
+        # that setup makes without aws_run).
+        with tempfile.TemporaryDirectory() as folder:
+            record = Path(folder) / "calls-of-ulimit"
+            record.write_text("", encoding="utf-8")
+            done = bash_script(self.RECORDED, str(self.LIB), "/bin/echo", str(record))
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            self.assertEqual(record.read_text(encoding="utf-8").splitlines(),
+                             ["a run that stops", "0: ulimit -c 0", "2: ulimit -c 0", "a call outside aws_run", "0: ulimit -c 0"])
 
 
 if __name__ == "__main__":

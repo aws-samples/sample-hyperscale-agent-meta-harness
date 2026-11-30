@@ -852,7 +852,8 @@ full_runs_gate() {
     [ "$poll" -le 0 ] || sleep "$poll"
   done
   full_gate_own "$poll"
-  trap - HUP
+  # the lock is held: its own handler for a hang-up takes the place of the look's (RN_LOCK_HANGUP_TRAP of runner.sh), with no moment at the default between them
+  trap "$RN_LOCK_HANGUP_TRAP" HUP
   trap rn_lock_interrupted INT TERM
   if [ "$waited" = 1 ]; then
     ok "the active runs have ended (waited $(full_minutes $(((SECONDS - started + minute - 1) / minute))))"
@@ -913,6 +914,7 @@ full_gate_own() {
 full_gate_mine() {
   [ "$(rn_lock_get token)" != "$RN_LOCK_TOKEN" ] || return 0
   RN_LOCK_HELD=0
+  # the lock in the account is not this run's any more, so nothing of it goes back: a hang-up is at its default again, like INT and TERM
   trap - INT TERM HUP
   st_set state failed || true
   st_save || true
@@ -925,7 +927,9 @@ full_gate_mine() {
 # `@lock@` is the place of the sentence that says what became of the lock (rn_release_said); `@lock-open@` adds what a released lock means for new runs.
 full_gate_stop() {
   local code=$1 line
-  trap - INT TERM HUP
+  # INT and TERM go back to their default. The lock is still held, so a hang-up keeps a handler: the lock's own (RN_LOCK_HANGUP_TRAP of runner.sh)
+  trap - INT TERM
+  trap "$RN_LOCK_HANGUP_TRAP" HUP
   rn_lease_release quiet
   st_set state failed || true
   st_save || true

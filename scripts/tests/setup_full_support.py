@@ -20,13 +20,14 @@ import os
 import platform
 import shlex
 import shutil
+import signal
 import subprocess  # nosec B404: tests start git and the scripts under test with argument lists, never a shell
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import setup_fake_aws
-from setup_waits import GroupProcess, limit
+from setup_waits import GroupProcess, limit, wait_for
 from test_setup_script import BASH, REPO, SCRIPT, STUB_HAM, SYSTEM_TOOLS, SetupBase
 
 FULL_TOOLS = SYSTEM_TOOLS + ["date", "sleep", "uniq", "mktemp", "rm", "rmdir"]  # the last three are used by scripts/setup/empty-bucket.sh for its own temporary files
@@ -199,6 +200,44 @@ os.write(1, answer.stdout)
 os.write(2, answer.stderr)
 sys.exit(answer.returncode)
 """
+
+
+# ---- two signals in the same moment ---------------------------------------------------------------------------------
+# A process that is stopped takes no signal; the signals it gets meanwhile are all due at once when it goes on. That makes the moment in which
+# two signals reach a program together, which a test can otherwise only draw (test_setup_stop_signals.py: Ctrl-C with a hang-up).
+def is_stopped(pid: int) -> bool:
+    """Whether the process is stopped, read from `ps`."""
+    listing = subprocess.run(["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True, check=False, timeout=limit(60))  # nosec B603: argument list, no shell; B607: bare name of ps looked up on PATH, as the system has it
+    return listing.stdout.strip().startswith("T")
+
+
+def signals_while_stopped(pid: int, *numbers: int, group: bool = False, stop: bool = True) -> None:
+    """Stops the process `pid` (with `group`, its whole process group), waits until `ps` shows it stopped, sends it `numbers` and lets it go on.
+    `stop=False` is for a program that stops itself: only the wait and the signals."""
+    send = os.killpg if group else os.kill
+    if stop:
+        send(pid, signal.SIGSTOP)
+    wait_for(lambda: is_stopped(pid), 60.0, f"process {pid} to stop")
+    for number in (*numbers, signal.SIGCONT):
+        send(pid, number)
+
+
+def run_script_that_stops_itself(argv: list, *numbers: int) -> tuple:
+    """Starts `argv`, a script that gets a STOP signal from a process it started, in a session of its own; sends the script's own shell `numbers` while it
+    is stopped and lets it go on. Only that shell gets them: what it started lives on, so the shell still waits for it when the signals are due. When the
+    script has ended, whatever it left in its session is ended too. Answers its wait status (minus the signal's number when a signal ended it), what it
+    printed and its error text."""
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)  # nosec B603: argument list, no shell
+    try:
+        signals_while_stopped(proc.pid, *numbers, stop=False)
+        proc.wait(timeout=limit(60))
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        out, err = proc.communicate(timeout=limit(60))
+    return proc.returncode, out, err
 
 
 class FullBase(SetupBase):

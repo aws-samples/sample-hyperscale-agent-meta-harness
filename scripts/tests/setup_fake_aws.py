@@ -6,7 +6,7 @@ state directory (`FAKE_AWS_STATE`): CloudFormation stacks, an S3 store that keep
 
 It answers the calls the wizard makes and nothing else: an argument or a query it does not know is an error (exit 252), so a script that
 drifts from the calls the tests pin fails loudly. It speaks the AWS CLI's `--query` (a JMESPath subset: fields, indexes, `[]` projections,
-multi-select lists, filters with `==` and `starts_with`) and its `--output text` and `--output json` forms. Canned bodies come from
+multi-select lists, filters with `==` and `starts_with`, the count `length`) and its `--output text` and `--output json` forms. Canned bodies come from
 fixtures/setup/aws/. Standard library only, Python 3.8 or later.
 
 What the runner would do in the account is played here as well: each `codebuild batch-get-builds` poll moves the build one step, writes
@@ -541,6 +541,11 @@ def _eval(node, data):
         args = [_eval(a, data) for a in node[2]]
         if node[1] == "starts_with":
             return isinstance(args[0], str) and args[0].startswith(args[1])
+        if node[1] == "length":
+            # the count of a list's items, a string's characters or an object's keys; for any other value (a field that is missing) the AWS CLI ends with an error
+            if len(args) != 1 or not isinstance(args[0], (list, str, dict)):
+                raise AwsError(f"In function length(), invalid type for value: {args[0] if args else None}, expected one of: ['string', 'array', 'object']", 255)
+            return len(args[0])
         raise Refuse(f"query: function {node[1]}")
     raise Refuse(f"query: node {kind}")
 
@@ -1871,7 +1876,10 @@ class Cli:
         if "CAPABILITY_NAMED_IAM" not in (self.opts.get("--capabilities") or []):
             raise AwsError("An error occurred (InsufficientCapabilitiesException): Requires capabilities : [CAPABILITY_NAMED_IAM]", 254)
         existing = self.world.w["stacks"].get(name)
-        if existing and (existing["status"] in ("ROLLBACK_COMPLETE", "ROLLBACK_FAILED", "CREATE_FAILED", "DELETE_FAILED") or existing["status"].endswith("_IN_PROGRESS")):
+        # A stack in REVIEW_IN_PROGRESS was made by a change set that was never executed. The AWS CLI's deploy reads it as a stack that does not exist and makes a new
+        # change set of type CREATE for it (Deployer.has_stack of the CLI's cloudformation customization), so it is made below as a new stack is.
+        if existing and existing["status"] != "REVIEW_IN_PROGRESS" and (
+                existing["status"] in ("ROLLBACK_COMPLETE", "ROLLBACK_FAILED", "CREATE_FAILED", "DELETE_FAILED") or existing["status"].endswith("_IN_PROGRESS")):
             # CloudFormation changes a stack only from a settled state
             raise AwsError("An error occurred (ValidationError) when calling the CreateChangeSet operation: Stack:arn:aws:cloudformation:"
                            f"{self.world.region()}:{self.world.account()}:stack/{name}/aaaaaaaa-0000-4000-8000-a00000000000 is in {existing['status']} state and can not be updated.", 254)

@@ -246,12 +246,18 @@ setup_ere_match() {
 # the lock in the account. A call of a stop therefore ends within three times the sum of the limits, 60 seconds, and the CLI's short waits between its tries,
 # when the account does not answer; a stop makes two calls to give the lock back and five at the most (scripts/setup/AGENTS.md lists them). The limits go
 # last on the command line: the AWS CLI takes its global options anywhere.
+#
+# A call of a stop also runs with the core file size limit at 0 (`ulimit -c 0`). The QUIT signal (Ctrl-\) is the one a call of a stop still takes, and
+# a program that it ends leaves a core file where the system keeps them: a copy of what the program had in memory. awsx lowers the limit for the AWS CLI,
+# and aws_run lowers it in setup's own shell before its command substitution, so the two shells that wait for the call there have it as well. A run that
+# goes on keeps the limit it was started with.
 SETUP_STOPPING=0
 SETUP_STOP_CONNECT_SECONDS=5
 SETUP_STOP_READ_SECONDS=15
 awsx() {
   if [ "$SETUP_STOPPING" = 1 ]; then
     set -- "$@" --cli-connect-timeout "$SETUP_STOP_CONNECT_SECONDS" --cli-read-timeout "$SETUP_STOP_READ_SECONDS"
+    ulimit -c 0 2>/dev/null || :
   fi
   if [ -n "${PROFILE_EFF:-}" ]; then
     AWS_PAGER="" "${AWS_CLI_PROG:-aws}" --profile "$PROFILE_EFF" --region "$REGION" "$@"
@@ -270,6 +276,7 @@ AWS_RC=0
 # cutting the pieces apart takes time in proportion to its length, not the answer's.
 aws_run() {
   local raw rest sep="@@aws-run-$$-$RANDOM@@"
+  [ "$SETUP_STOPPING" != 1 ] || ulimit -c 0 2>/dev/null || :
   raw=$( { out=$(awsx "$@" 2>&3 3>&-); rc=$?; } 3>&1; printf '%s%s%s%s' "$sep" "$rc" "$sep" "$out" )
   AWS_ERR=${raw%%"$sep"*}
   rest=${raw#*"$sep"}

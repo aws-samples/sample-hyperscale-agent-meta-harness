@@ -6,6 +6,13 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.40] - 2026-11-29
+
+### Fixed
+
+- `./setup.sh` gives the deploy lock back when its terminal is closed.
+- `./setup.sh` no longer waits 30 minutes for a stack that an interrupted deploy left empty; it makes the stack.
+
 ## [5.39] - 2026-11-29
 
 ### Changed
