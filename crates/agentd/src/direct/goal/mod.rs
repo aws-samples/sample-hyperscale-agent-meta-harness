@@ -10,7 +10,9 @@
 //!   takes a fingerprint of the tree;
 //! - listens to the wire (`on_wire`): the model's call of the completion tool is a done claim, the only claim the module believes;
 //! - at the first turn end checks that the engine claimed the goal (an engine that did not runs on as a plain run), then votes
-//!   [`TurnVote::Wait`] while the loop runs, which makes the driver hold the run open and read the pipe (`driver::hold`);
+//!   [`TurnVote::Wait`] while the loop runs, which makes the driver hold the run open and read the pipe (`driver::hold`). While it
+//!   waits for a sign of the claim (`claim_wait`) it votes [`TurnVote::WaitIdle`]: a wait of its own, which keeps the run
+//!   open and does not say that the engine works;
 //! - reads the observer's rounds log and the state file at every vote and feeds the pure rules of [`machine`]: a done claim counts when
 //!   the round that made it ended with a message and a quiet moment passed; `BLOCKED:` twice, a text-only stall and rounds that change
 //!   no file end the run; a loop that stopped gets one "continue" ([`TurnVote::Prompt`], sent through the driver's one sender, so it
@@ -1369,7 +1371,10 @@ impl GoalHook {
             if armed && !evidence {
                 let since = *c.unclaimed_since.get_or_insert(at);
                 if at.saturating_duration_since(since) < self.settings.claim_wait {
-                    return TurnVote::Wait {
+                    // The claim wait is this module's own wait. Nothing says that the engine works: it ended its turn, and
+                    // no sign of a claim or of a round of its own is seen. The vote keeps the run open for the next look and does
+                    // not tell the driver or the modules asked later that the engine is at work.
+                    return TurnVote::WaitIdle {
                         until: self.settings.poll,
                     };
                 }

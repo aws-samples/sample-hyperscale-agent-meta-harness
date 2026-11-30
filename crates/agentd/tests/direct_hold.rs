@@ -67,6 +67,12 @@ type Received = Arc<Mutex<Vec<Value>>>;
 /// A client wired to an in-process engine; `prompts` holds the steps after each `session/prompt`, in order. The steps after `Finish`
 /// run with no request open: the engine going on by itself.
 fn engine(prompts: Vec<Vec<Step>>) -> (Client, Received) {
+    let (r, w, received) = pipes(prompts);
+    (AcpClient::new(r, w), received)
+}
+
+/// The same engine as the client's two ends of its pipes: what a restart of the engine process hands to the driver.
+fn pipes(prompts: Vec<Vec<Step>>) -> (tokio::io::DuplexStream, tokio::io::DuplexStream, Received) {
     let (client_w, engine_r) = tokio::io::duplex(1 << 16);
     let (mut out, client_r) = tokio::io::duplex(1 << 16);
     let received: Received = Arc::default();
@@ -133,7 +139,7 @@ fn engine(prompts: Vec<Vec<Step>>) -> (Client, Received) {
             out.flush().await.unwrap();
         }
     });
-    (AcpClient::new(client_r, client_w), received)
+    (client_r, client_w, received)
 }
 
 fn plan(
@@ -1684,4 +1690,1246 @@ async fn b988_the_cancel_and_the_time_limit_both_up_at_the_first_stop_end_the_ru
         "the engine is told once"
     );
     assert_eq!(count(&run.received, "session/prompt"), 1);
+}
+
+// ---- a wait that is not the engine at work ------------------------------------------------------------------------------------
+
+/// A module's wait for something of its own: the engine is not seen at work.
+fn looks(ms: u64) -> TurnVote {
+    TurnVote::WaitIdle {
+        until: Duration::from_millis(ms),
+    }
+}
+
+/// Delivers the user's cancel inside the turn-end question `at` of the first stop: the cancel comes up while the modules are asked.
+struct CancelInTheAsk {
+    controls: Arc<TurnControls>,
+    at: u32,
+    asks: AtomicU32,
+}
+
+impl CancelInTheAsk {
+    fn new(controls: &Arc<TurnControls>, at: u32) -> Arc<Self> {
+        Arc::new(Self {
+            controls: controls.clone(),
+            at,
+            asks: AtomicU32::new(0),
+        })
+    }
+}
+
+impl DirectHook for CancelInTheAsk {
+    fn name(&self) -> &'static str {
+        "cancel-in-the-ask"
+    }
+
+    fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        Box::pin(async move {
+            if end.n == 1 && self.asks.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
+                self.controls.deliver(&[PendingControl::Cancel]);
+            }
+            TurnVote::Done
+        })
+    }
+}
+
+/// Votes one prompt at the last question, once: a second prompt that no turn-end vote asked for.
+#[derive(Default)]
+struct PromptAtTheSeal {
+    done: AtomicBool,
+}
+
+impl DirectHook for PromptAtTheSeal {
+    fn name(&self) -> &'static str {
+        "prompt-at-the-seal"
+    }
+
+    fn on_seal<'a>(&'a self, _end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        Box::pin(async move {
+            if self.done.swap(true, Ordering::SeqCst) {
+                TurnVote::Done
+            } else {
+                TurnVote::Prompt("one more thing".into())
+            }
+        })
+    }
+}
+
+/// Stays in its first question at stop `stop` until the run's deadline has passed: the vote of that poll comes back too late.
+struct LateAtStop {
+    stop: u32,
+    done: AtomicBool,
+}
+
+impl LateAtStop {
+    fn new(stop: u32) -> Arc<Self> {
+        Arc::new(Self {
+            stop,
+            done: AtomicBool::new(false),
+        })
+    }
+}
+
+impl DirectHook for LateAtStop {
+    fn name(&self) -> &'static str {
+        "late-at-stop"
+    }
+
+    fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        Box::pin(async move {
+            if end.n == self.stop && !self.done.swap(true, Ordering::SeqCst) {
+                tokio::time::sleep(end.time_left + Duration::from_secs(1)).await;
+            }
+            TurnVote::Done
+        })
+    }
+}
+
+/// An engine that answers one prompt with its own end of turn and does nothing more.
+fn ended_its_work() -> Vec<Vec<Step>> {
+    vec![vec![chunk("first"), Step::Finish]]
+}
+
+/// The same engine with a second answer.
+fn answers_twice() -> Vec<Vec<Step>> {
+    vec![
+        vec![chunk("first"), Step::Finish],
+        vec![chunk("second"), Step::Finish],
+    ]
+}
+
+/// The run kept the outcome of the answered prompt, and nothing was written to the engine.
+fn kept_the_engines_outcome(run: &Run) {
+    assert_eq!(
+        classify(&run.end.raw).outcome,
+        DirectOutcome::ReportedDone,
+        "the run did not keep the outcome of the prompt the engine answered"
+    );
+    assert!(!run.end.raw.cancel_sent);
+    assert_eq!(
+        count(&run.received, "session/cancel"),
+        0,
+        "session/cancel was written to an engine that had ended its work"
+    );
+}
+
+/// The run ended as the user's stop, and the engine was told once.
+fn was_the_users_stop(run: &Run) {
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::StoppedByUser);
+    assert!(run.end.raw.cancel_sent);
+    assert_eq!(
+        count(&run.received, "session/cancel"),
+        1,
+        "the engine is told once"
+    );
+}
+
+/// The user's cancel wakes a hold that is not work from its sleep. Nothing is written, the driver asks whether a round of
+/// the engine's own is open, and with none the run keeps the outcome of the answered prompt. The hold asked for 10 s and looks
+/// at the clock once a second; the cancel comes after half a second and is the only thing that can end the run before that look.
+#[tokio::test(start_paused = true)]
+async fn b995_a_cancel_that_wakes_a_hold_that_is_not_work_keeps_the_engines_outcome_and_nothing_is_written()
+ {
+    let goal = Votes::new("goal", vec![looks(10_000)]);
+    let rounds = Rounds::new(false);
+    let (controls, _) = TurnControls::new();
+    let c = controls.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        c.deliver(&[PendingControl::Cancel]);
+    });
+    let t0 = tokio::time::Instant::now();
+    let run = drive(
+        ended_its_work(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![goal, rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    // TRIGGER PRESENT: the run ended before the hold's own look at the clock, so the cancel woke it.
+    assert!(
+        t0.elapsed() >= Duration::from_millis(500) && t0.elapsed() < Duration::from_secs(1),
+        "{:?}: the cancel did not wake the hold",
+        t0.elapsed()
+    );
+    assert_eq!(count(&run.received, "session/prompt"), 1);
+    kept_the_engines_outcome(&run);
+    assert_eq!(rounds.questions(), 1, "the question is asked once");
+}
+
+/// With: the same cancel, and a round of the engine's own is open. The engine is at work after all: the run ends as
+/// the user's stop and the engine is told once, as when the cancel is up before the first ask.
+#[tokio::test(start_paused = true)]
+async fn b995_a_cancel_that_meets_a_hold_that_is_not_work_is_the_users_stop_when_a_round_of_the_engine_is_open()
+ {
+    let goal = Votes::new("goal", vec![looks(10_000)]);
+    let rounds = Rounds::new(true);
+    let (controls, _) = TurnControls::new();
+    let c = controls.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        c.deliver(&[PendingControl::Cancel]);
+    });
+    let run = drive(
+        ended_its_work(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![goal, rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    assert_eq!(count(&run.received, "session/prompt"), 1);
+    was_the_users_stop(&run);
+    assert_eq!(
+        rounds.questions(),
+        1,
+        "the run was the user's stop without the question"
+    );
+}
+
+/// The cancel comes up while the modules are asked, in the poll in which a module votes a wait that is not work. That
+/// vote is dropped as every vote after the cancel is (a `Wait` alone is kept), so the run is not held: the question is asked and
+/// the run keeps the outcome of the answered prompt.
+#[tokio::test(start_paused = true)]
+async fn b995_a_wait_that_is_not_work_that_comes_back_after_the_cancel_is_dropped_and_the_run_keeps_the_engines_outcome()
+ {
+    let goal = Votes::new("goal", vec![looks(10_000)]);
+    let rounds = Rounds::new(false);
+    let (controls, _) = TurnControls::new();
+    let at = CancelInTheAsk::new(&controls, 1);
+    let t0 = tokio::time::Instant::now();
+    let run = drive(
+        ended_its_work(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![goal, at.clone(), rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    assert_eq!(at.asks.load(Ordering::SeqCst), 1, "one ask, no hold");
+    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+    kept_the_engines_outcome(&run);
+    assert_eq!(rounds.questions(), 1);
+}
+
+/// A prompt that replaced a wait that is not work comes back after the cancel. The poll heard no work, so nothing is kept
+/// of it: the prompt is not sent, the run is not held, and the run keeps the
+/// outcome of the answered prompt.
+#[tokio::test(start_paused = true)]
+async fn b995_a_prompt_that_replaced_a_wait_that_is_not_work_is_dropped_after_the_cancel_and_nothing_is_held()
+ {
+    let goal = Votes::new("goal", vec![looks(10_000)]);
+    let messages = Votes::new(
+        "messages",
+        vec![TurnVote::Prompt("a message of the user".into())],
+    );
+    let rounds = Rounds::new(false);
+    let (controls, _) = TurnControls::new();
+    let at = CancelInTheAsk::new(&controls, 1);
+    let run = drive(
+        answers_twice(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![goal, messages, at, rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    assert_eq!(
+        count(&run.received, "session/prompt"),
+        1,
+        "the prompt went out after the cancel"
+    );
+    kept_the_engines_outcome(&run);
+    assert_eq!(rounds.questions(), 1);
+}
+
+/// A work wait and a wait that is not work in the same poll are a work hold. The cancel ends the run as the user's stop
+/// and the engine is told once, as before, and the question about an open round is not needed.
+#[tokio::test(start_paused = true)]
+async fn b995_a_work_wait_beside_a_wait_that_is_not_work_is_work_and_the_cancel_is_the_users_stop()
+{
+    let goal = Holder::new("goal", "NEVER");
+    let claim = Votes::new("claim", std::iter::repeat_n(looks(500), 40).collect());
+    let rounds = Rounds::new(false);
+    let (controls, _) = TurnControls::new();
+    let c = controls.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        c.deliver(&[PendingControl::Cancel]);
+    });
+    let run = drive(
+        vec![goes_on_by_itself()],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![goal, claim, rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    was_the_users_stop(&run);
+    assert_eq!(rounds.questions(), 0, "a work hold needs no question");
+}
+
+/// The fourth instant on a stopped clock: the first stop was held for a wait that is not work and ended with no prompt;
+/// a second prompt followed (the last question's here, the review round's in a run) and was answered; the cancel is up before
+/// the modules are asked at that second stop. The stop inherits nothing from the hold: the question is asked there, and with no
+/// round open the run keeps the outcome of the answered prompt.
+#[tokio::test(start_paused = true)]
+async fn b995_the_stop_after_a_stop_held_for_a_wait_that_is_not_work_inherits_nothing_and_keeps_the_engines_outcome()
+ {
+    let goal = Votes::new("goal", vec![looks(1_000)]);
+    let rounds = Rounds::new(false);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 2);
+    let run = drive(
+        answers_twice(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![
+            at.clone(),
+            goal,
+            Arc::new(PromptAtTheSeal::default()),
+            rounds.clone(),
+        ],
+        Some(controls),
+    )
+    .await;
+    // TRIGGER PRESENT: the second prompt went out, and the cancel was delivered at its answer.
+    assert_eq!(count(&run.received, "session/prompt"), 2);
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer of the second prompt: the test proves nothing"
+    );
+    assert_eq!(run.end.raw.message, "second");
+    kept_the_engines_outcome(&run);
+    assert_eq!(
+        rounds.questions(),
+        1,
+        "the question is asked at the stop after such a hold"
+    );
+}
+
+/// With: the same stop, and a round of the engine's own is open there. The run ends as the user's stop and the
+/// engine is told once, by the question and not by the hold of the stop before.
+#[tokio::test(start_paused = true)]
+async fn b995_a_round_open_at_the_stop_after_such_a_hold_is_asked_about_and_the_run_is_the_users_stop()
+ {
+    let goal = Votes::new("goal", vec![looks(1_000)]);
+    let rounds = Rounds::new(true);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 2);
+    let run = drive(
+        answers_twice(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![
+            at.clone(),
+            goal,
+            Arc::new(PromptAtTheSeal::default()),
+            rounds.clone(),
+        ],
+        Some(controls),
+    )
+    .await;
+    assert_eq!(count(&run.received, "session/prompt"), 2);
+    assert!(at.done.load(Ordering::SeqCst));
+    was_the_users_stop(&run);
+    assert_eq!(
+        rounds.questions(),
+        1,
+        "the run was the user's stop without the question"
+    );
+}
+
+/// A module's prompt replaced the wait that is not work after one hold (a user's message), went out and was answered. At
+/// the stop after it the cancel is up before the modules are asked. The driver does not hand on that the engine may still work
+/// by itself: the run keeps the outcome of that prompt.
+#[tokio::test(start_paused = true)]
+async fn b995_the_stop_after_a_prompt_voted_in_such_a_hold_keeps_the_outcome_of_that_prompt_at_the_cancel()
+ {
+    let goal = Votes::new("goal", vec![looks(1_000), looks(1_000)]);
+    let messages = Votes::new(
+        "messages",
+        vec![
+            TurnVote::Done,
+            TurnVote::Prompt("a message of the user".into()),
+        ],
+    );
+    let rounds = Rounds::new(false);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 2);
+    let run = drive(
+        answers_twice(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![at.clone(), goal, messages, rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    assert_eq!(count(&run.received, "session/prompt"), 2);
+    assert!(at.done.load(Ordering::SeqCst));
+    assert_eq!(run.end.raw.message, "second");
+    kept_the_engines_outcome(&run);
+    assert_eq!(rounds.questions(), 1);
+}
+
+/// With: the same stop with the run's deadline where the test above has the cancel. The vote of the stop comes back
+/// after the deadline and is dropped. The prompt was answered in time and the engine is not known to work by itself: the run
+/// keeps the outcome of that prompt and nothing is written.
+#[tokio::test(start_paused = true)]
+async fn b995_the_stop_after_a_prompt_voted_in_such_a_hold_keeps_the_outcome_of_that_prompt_at_the_deadline()
+ {
+    let goal = Votes::new("goal", vec![looks(1_000), looks(1_000)]);
+    let messages = Votes::new(
+        "messages",
+        vec![
+            TurnVote::Done,
+            TurnVote::Prompt("a message of the user".into()),
+        ],
+    );
+    let late = LateAtStop::new(2);
+    let run = drive(
+        answers_twice(),
+        plan(60, 900, None),
+        vec![goal, messages, late.clone()],
+        None,
+    )
+    .await;
+    // TRIGGER PRESENT: the second prompt went out, and the vote of the second stop came back after the deadline.
+    assert_eq!(count(&run.received, "session/prompt"), 2);
+    assert!(
+        late.done.load(Ordering::SeqCst),
+        "no vote of the second stop was late: the test proves nothing"
+    );
+    assert_eq!(run.end.raw.message, "second");
+    kept_the_engines_outcome(&run);
+}
+
+/// With: the run's deadline passes while the driver holds the run for a wait that is not work. The engine answered
+/// its prompt in time: the run keeps that outcome, nothing is written, and the run ends at the deadline, not later.
+#[tokio::test(start_paused = true)]
+async fn b995_the_deadline_in_a_hold_that_is_not_work_keeps_the_outcome_of_the_prompt_answered_in_time()
+ {
+    let goal = Votes::new("goal", std::iter::repeat_n(looks(7_000), 20).collect());
+    let t0 = tokio::time::Instant::now();
+    let run = drive(ended_its_work(), plan(20, 900, None), vec![goal], None).await;
+    assert!(
+        t0.elapsed() >= Duration::from_secs(20) && t0.elapsed() < Duration::from_secs(21),
+        "{:?}: the hold did not end at the deadline",
+        t0.elapsed()
+    );
+    kept_the_engines_outcome(&run);
+}
+
+/// With: a stop that is held only for waits that are not work, after a stop that was held for an engine at work and
+/// ended with no prompt of the modules' turn end. A second prompt (the last question's here) was answered in time, and the run's
+/// deadline passes while the driver holds the run for the wait that is not work. Nothing says that the engine still works by
+/// itself: the run keeps the outcome of that prompt, nothing is written, and the run ends at the deadline.
+#[tokio::test(start_paused = true)]
+async fn b995_the_deadline_in_a_hold_that_is_not_work_after_a_work_stop_that_ended_with_no_prompt_keeps_the_outcome()
+ {
+    let mut votes = vec![
+        TurnVote::Wait {
+            until: Duration::from_secs(1),
+        },
+        TurnVote::Done,
+    ];
+    votes.extend(std::iter::repeat_n(looks(7_000), 20));
+    let goal = Votes::new("goal", votes);
+    let t0 = tokio::time::Instant::now();
+    let run = drive(
+        answers_twice(),
+        plan(20, 900, None),
+        vec![goal, Arc::new(PromptAtTheSeal::default())],
+        None,
+    )
+    .await;
+    // TRIGGER PRESENT: two prompts, and the run ended at the deadline, inside a hold of the second stop.
+    assert_eq!(count(&run.received, "session/prompt"), 2);
+    assert!(
+        t0.elapsed() >= Duration::from_secs(20) && t0.elapsed() < Duration::from_secs(21),
+        "{:?}: the run did not end at the deadline",
+        t0.elapsed()
+    );
+    assert_eq!(run.end.raw.message, "second");
+    kept_the_engines_outcome(&run);
+}
+
+/// The silence limit is not applied in a hold that is not work. An engine that has ended its work says nothing, and the
+/// wait is the harness's own. The module's own bound ends the wait (here after 40 s, past the silence limit of 30 s), and the run
+/// keeps the outcome of the answered prompt.
+#[tokio::test(start_paused = true)]
+async fn b995_the_silence_limit_does_not_end_a_hold_that_is_not_work() {
+    let goal = Votes::new("goal", std::iter::repeat_n(looks(1_000), 40).collect());
+    let t0 = tokio::time::Instant::now();
+    let run = drive(
+        vec![vec![chunk("first"), Step::Finish, Step::Silent]],
+        plan(10_000, 30, None),
+        vec![goal],
+        None,
+    )
+    .await;
+    assert!(
+        t0.elapsed() >= Duration::from_secs(40),
+        "{:?}: the run ended before the module's wait did",
+        t0.elapsed()
+    );
+    kept_the_engines_outcome(&run);
+}
+
+/// [`drive`] with the tool-idle limit set, as a run of an engine that has one.
+async fn drive_with_a_tool_idle_limit(
+    prompts: Vec<Vec<Step>>,
+    plan: PromptPlan,
+    modules: Vec<Arc<dyn DirectHook>>,
+    tool_idle: Duration,
+) -> Run {
+    let (client, received) = engine(prompts);
+    let activity = Activity::new();
+    activity.set_tool_idle(Some(tool_idle));
+    let hooks = Hooks::new(modules);
+    let mut client = client
+        .with_activity(activity.clone())
+        .with_tap(hooks.tap().unwrap());
+    let rec = EventRecorder::new("run1", "direct");
+    let mut collector = DirectCollector::new(rec).with_hooks(hooks);
+    let end = run_direct_prompt(&mut client, &mut collector, &activity, &plan, &NoProbe).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    Run {
+        end,
+        received,
+        collector,
+    }
+}
+
+/// The tool-idle limit is not applied in a hold that is not work either. A tool call that the engine starts after its
+/// answer and an engine that says nothing for the limit (60 s) do not end the run while a module waits for something of its own;
+/// the module's own bound ends the wait (here after 90 s). A module that sees the engine at work votes a `Wait`, and the limit
+/// applies in that hold as before (`b790_watchdog.rs`).
+#[tokio::test(start_paused = true)]
+async fn b995_the_tool_idle_limit_does_not_end_a_hold_that_is_not_work() {
+    let goal = Votes::new("goal", std::iter::repeat_n(looks(1_000), 90).collect());
+    let t0 = tokio::time::Instant::now();
+    let run = drive_with_a_tool_idle_limit(
+        vec![vec![
+            chunk("first"),
+            Step::Finish,
+            tool("long", "in_progress"),
+            Step::Silent,
+        ]],
+        plan(10_000, 900, None),
+        vec![goal],
+        Duration::from_secs(60),
+    )
+    .await;
+    assert!(
+        t0.elapsed() >= Duration::from_secs(90),
+        "{:?}: the run ended before the module's wait did",
+        t0.elapsed()
+    );
+    assert!(
+        !matches!(
+            run.end.raw.watched,
+            agentd::acp::Watched::Done(Err(agentd::acp::AcpError::ToolStuck { .. }))
+        ),
+        "the tool-idle limit ended a hold that is not work"
+    );
+    assert_eq!(count(&run.received, "session/cancel"), 0);
+}
+
+/// The two facts of a stop as functions. A stop that was held only for waits that are not work hands on no work; one work
+/// hold makes the stop a work stop, and a later wait that is not work takes nothing back.
+#[test]
+fn b995_a_stop_held_only_for_waits_that_are_not_work_hands_on_no_work() {
+    use agentd::direct::driver::{HandedOn, Held};
+    let mut held = Held::default();
+    assert_eq!(
+        held.hand_on(true),
+        HandedOn::default(),
+        "a stop with no hold"
+    );
+    held.hold(false);
+    assert_eq!(
+        held,
+        Held {
+            at_all: true,
+            working: false
+        }
+    );
+    for prompted in [false, true] {
+        assert_eq!(
+            held.hand_on(prompted),
+            HandedOn {
+                worked_alone: false,
+                prompted_alone: false,
+                looked: true
+            },
+            "prompted: {prompted}"
+        );
+    }
+    // The engine is seen at work later at the same stop (it claimed the goal after all).
+    held.hold(true);
+    assert_eq!(
+        held.hand_on(false),
+        HandedOn {
+            worked_alone: true,
+            prompted_alone: false,
+            looked: false
+        }
+    );
+    assert_eq!(
+        held.hand_on(true),
+        HandedOn {
+            worked_alone: true,
+            prompted_alone: true,
+            looked: false
+        }
+    );
+    held.hold(false);
+    assert!(held.working, "a wait that is not work took the work back");
+}
+
+/// With: where the driver may ask whether a round of the engine's own is open, as far as its holds say. At the first
+/// stop as before; at a later stop only beside a hold that was not work; never where a work hold says that the engine worked.
+#[test]
+fn b995_the_question_about_an_open_round_is_put_at_the_first_stop_and_beside_a_hold_that_was_not_work()
+ {
+    use agentd::direct::driver::{HandedOn, Held};
+    let none = Held::default();
+    let looked = Held {
+        at_all: true,
+        working: false,
+    };
+    let worked = Held {
+        at_all: true,
+        working: true,
+    };
+    let nothing = HandedOn::default();
+    let after_work = HandedOn {
+        worked_alone: true,
+        prompted_alone: false,
+        looked: false,
+    };
+    let after_a_look = HandedOn {
+        worked_alone: false,
+        prompted_alone: false,
+        looked: true,
+    };
+    // The first stop of a run.
+    assert!(
+        none.may_ask_about_a_round(true, nothing),
+        "the first stop of a run, with no hold"
+    );
+    assert!(looked.may_ask_about_a_round(true, nothing));
+    assert!(!worked.may_ask_about_a_round(true, nothing));
+    // A later stop.
+    assert!(
+        !none.may_ask_about_a_round(false, nothing),
+        "not at a later stop with no hold beside it"
+    );
+    assert!(looked.may_ask_about_a_round(false, nothing));
+    assert!(none.may_ask_about_a_round(false, after_a_look));
+    assert!(!none.may_ask_about_a_round(false, after_work));
+    assert!(!looked.may_ask_about_a_round(false, after_work));
+    assert!(!worked.may_ask_about_a_round(false, after_a_look));
+}
+
+// ---- a change of the session ------------------------------------------------------------------------------------------------
+
+use agentd::direct::context::ContextDir;
+use agentd::direct::driver::{InputWiring, Respawn, RespawnFuture, run_direct_stages};
+use agentd::direct::input::{ChangedFiles, DigestSource, DigestSources, InputPolicy, TreeSource};
+use std::future::Future;
+use std::pin::Pin;
+
+/// The work tree of a run with an answer window: one changed file. It counts how often the driver measured it.
+#[derive(Default)]
+struct OneFile {
+    measured: AtomicU32,
+}
+
+impl TreeSource for OneFile {
+    fn changed_files(
+        &self,
+        _limit: usize,
+    ) -> Pin<Box<dyn Future<Output = Option<ChangedFiles>> + Send + '_>> {
+        Box::pin(async {
+            self.measured.fetch_add(1, Ordering::SeqCst);
+            Some(ChangedFiles {
+                paths: vec!["src/calc.py".into()],
+                total: 1,
+            })
+        })
+    }
+}
+
+/// The harness's own facts for the first prompt of a fresh session: the task.
+struct TheTask;
+
+impl DigestSource for TheTask {
+    fn gather(&self) -> Pin<Box<dyn Future<Output = DigestSources> + Send + '_>> {
+        Box::pin(async {
+            DigestSources {
+                task: PROMPT.to_string(),
+                ..DigestSources::default()
+            }
+        })
+    }
+}
+
+/// The host of a run whose engine can be started again: each restart is the next engine.
+struct Restarts {
+    next: VecDeque<Vec<Vec<Step>>>,
+    started: Arc<Mutex<Vec<Received>>>,
+}
+
+impl Respawn for Restarts {
+    type R = tokio::io::DuplexStream;
+    type W = tokio::io::DuplexStream;
+
+    fn respawn(&mut self) -> RespawnFuture<'_, Self::R, Self::W> {
+        Box::pin(async move {
+            let prompts = self.next.pop_front().ok_or("no engine left to start")?;
+            let (r, w, received) = pipes(prompts);
+            self.started.lock().unwrap().push(received);
+            Ok((r, w))
+        })
+    }
+}
+
+struct Sessions {
+    end: agentd::direct::driver::DriverEnd,
+    /// What the first engine received.
+    first: Received,
+    tree: Arc<OneFile>,
+    /// What each engine that was started after the first one received.
+    later: Arc<Mutex<Vec<Received>>>,
+}
+
+impl Sessions {
+    /// What the one engine of the fresh session received.
+    fn second(&self) -> Received {
+        let later = self.later.lock().unwrap();
+        assert_eq!(later.len(), 1, "one restart of the engine");
+        later[0].clone()
+    }
+}
+
+/// A run with an answer window that may start one fresh session by itself: an engine that dies is started again, and the new
+/// session gets its first prompt. `later` holds the engines of the restarts, in order.
+async fn drive_sessions(
+    first: Vec<Vec<Step>>,
+    later: Vec<Vec<Vec<Step>>>,
+    plan: PromptPlan,
+    modules: Vec<Arc<dyn DirectHook>>,
+    controls: Arc<TurnControls>,
+) -> Sessions {
+    let (r, w, received) = pipes(first);
+    let tree = Arc::new(OneFile::default());
+    let activity = Activity::new();
+    let hooks = Hooks::new(modules);
+    let mut client = AcpClient::new(r, w)
+        .with_activity(activity.clone())
+        .with_tap(hooks.tap().unwrap())
+        .with_cancel(controls.subscribe(), Duration::from_secs(10));
+    let rec = EventRecorder::new("run1", "direct");
+    let (_tx, rx) = tokio::sync::mpsc::channel(16);
+    let started: Arc<Mutex<Vec<Received>>> = Arc::default();
+    let mut host = Restarts {
+        next: later.into(),
+        started: started.clone(),
+    };
+    let wiring = InputWiring {
+        delivery: None,
+        policy: InputPolicy {
+            wait: Duration::from_secs(1800),
+            max_requests: 3,
+            margin: Duration::from_secs(900),
+            min_window: Duration::from_secs(300),
+            max_auto_sessions: 1,
+            max_user_sessions: 3,
+        },
+        instructions: rx,
+        cancel: controls.subscribe(),
+        tree: tree.clone(),
+        sources: Arc::new(TheTask),
+        context: ContextDir::create(&scratch("b995-sessions")).unwrap(),
+        task: PROMPT.to_string(),
+        engine_label: "Cline".to_string(),
+        routes: Vec::new(),
+        rec: rec.clone(),
+        audit: None,
+        log: None,
+        review: None,
+    };
+    let mut collector = DirectCollector::new(rec).with_hooks(hooks);
+    let end = run_direct_stages(
+        &mut client,
+        &mut collector,
+        &activity,
+        &plan,
+        &NoProbe,
+        Some(wiring),
+        &mut host,
+    )
+    .await;
+    // the engines' reader tasks record what was written; let them catch up before a test counts
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    Sessions {
+        end,
+        first: received,
+        tree,
+        later: started,
+    }
+}
+
+/// An engine that answers its prompt, goes on by itself and dies two seconds later.
+fn dies_at_work() -> Vec<Vec<Step>> {
+    vec![vec![
+        chunk("first"),
+        Step::Finish,
+        Step::Sleep(2),
+        Step::Close,
+    ]]
+}
+
+/// The goal module of a run with two sessions, as the driver sees it. In the first session it says that the engine works by
+/// itself. In a later session it is armed again and waits for a sign of its own, the claim wait: a wait that is not work.
+#[derive(Default)]
+struct ArmedAgain {
+    idle_asks: AtomicU32,
+}
+
+impl DirectHook for ArmedAgain {
+    fn name(&self) -> &'static str {
+        "goal"
+    }
+
+    fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        Box::pin(async move {
+            if end.session == 1 {
+                TurnVote::Wait {
+                    until: Duration::from_secs(1),
+                }
+            } else {
+                self.idle_asks.fetch_add(1, Ordering::SeqCst);
+                looks(10_000)
+            }
+        })
+    }
+}
+
+/// Delivers the user's cancel half a second after the first turn-end question of stop `stop`: into the hold that the vote of that
+/// question begins. Notes the session of that stop.
+struct CancelIntoTheHold {
+    controls: Arc<TurnControls>,
+    stop: u32,
+    session: AtomicU32,
+}
+
+impl CancelIntoTheHold {
+    fn new(controls: &Arc<TurnControls>, stop: u32) -> Arc<Self> {
+        Arc::new(Self {
+            controls: controls.clone(),
+            stop,
+            session: AtomicU32::new(0),
+        })
+    }
+}
+
+impl DirectHook for CancelIntoTheHold {
+    fn name(&self) -> &'static str {
+        "cancel-into-the-hold"
+    }
+
+    fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        Box::pin(async move {
+            if end.n == self.stop && self.session.swap(end.session, Ordering::SeqCst) == 0 {
+                let c = self.controls.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    c.deliver(&[PendingControl::Cancel]);
+                });
+            }
+            TurnVote::Done
+        })
+    }
+}
+
+/// The first stop of a new session, held for the claim wait, after a stop that was held for work: what the tests of it share.
+/// The first stop of the run is held for an engine at work, and the engine dies in that hold. The harness starts it again in a
+/// fresh session, whose first prompt the new engine answers. The goal module is armed again for the new session and waits for a
+/// sign of a claim: the second stop is held for a wait that is not work, and the user's cancel wakes that hold.
+async fn a_cancel_in_the_claim_wait_of_a_new_session(rounds: &Arc<Rounds>) -> (Sessions, Received) {
+    let goal = Arc::new(ArmedAgain::default());
+    let (controls, _) = TurnControls::new();
+    let at = CancelIntoTheHold::new(&controls, 2);
+    let run = drive_sessions(
+        dies_at_work(),
+        vec![vec![vec![chunk("second"), Step::Finish]]],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![goal.clone(), at.clone(), rounds.clone()],
+        controls,
+    )
+    .await;
+    // TRIGGER PRESENT: one fresh session, its one prompt answered, and the cancel came while its first stop was held for the wait
+    // that is not work (one question of that stop, then the hold).
+    assert_eq!(run.end.fresh_sessions.len(), 1, "no fresh session began");
+    let second = run.second();
+    assert_eq!(count(&second, "session/prompt"), 1);
+    assert_eq!(
+        at.session.load(Ordering::SeqCst),
+        2,
+        "the cancel was not aimed at the first stop of the new session: the test proves nothing"
+    );
+    assert_eq!(goal.idle_asks.load(Ordering::SeqCst), 1);
+    (run, second)
+}
+
+/// A fifth instant: a cancel in the claim wait of a new session, after a stop that was held for work. What a stop hands
+/// on about an engine that worked by itself belongs to the engine of its session and does not cross a change of the session. The
+/// new engine has ended its turn and nothing says that it works: the driver asks once whether a round of the engine's own is
+/// open, and with none the run keeps the outcome of the prompt the new engine answered and nothing is written to it. Before, the
+/// run ended as the user's stop with `session/cancel` written once, and nothing was asked.
+#[tokio::test(start_paused = true)]
+async fn b995_a_cancel_in_the_claim_wait_of_a_new_session_after_a_stop_held_for_work_keeps_the_engines_outcome()
+ {
+    let rounds = Rounds::new(false);
+    let (run, second) = a_cancel_in_the_claim_wait_of_a_new_session(&rounds).await;
+    assert_eq!(
+        rounds.questions(),
+        1,
+        "the question is put once at the first stop of the new session"
+    );
+    assert_eq!(run.end.raw.message, "second");
+    assert_eq!(
+        classify(&run.end.raw).outcome,
+        DirectOutcome::ReportedDone,
+        "the run did not keep the outcome of the prompt the new engine answered"
+    );
+    assert!(!run.end.raw.cancel_sent);
+    assert_eq!(
+        count(&second, "session/cancel"),
+        0,
+        "session/cancel was written to an engine that had ended its work"
+    );
+}
+
+/// With: the same cancel, and a round of the new engine's own is open. The engine is at work after all: the run ends
+/// as the user's stop and the engine is told once, by the question and not by what the stop before the session change handed on.
+#[tokio::test(start_paused = true)]
+async fn b995_a_round_open_in_the_claim_wait_of_a_new_session_makes_the_cancel_the_users_stop_and_the_engine_is_told_once()
+ {
+    let rounds = Rounds::new(true);
+    let (run, second) = a_cancel_in_the_claim_wait_of_a_new_session(&rounds).await;
+    assert_eq!(
+        rounds.questions(),
+        1,
+        "the run was the user's stop without the question"
+    );
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::StoppedByUser);
+    assert!(run.end.raw.cancel_sent);
+    assert_eq!(
+        count(&second, "session/cancel"),
+        1,
+        "the engine is told once"
+    );
+}
+
+/// With no change of the session what a stop hands on stands. The first stop is held for an engine at work and ends with
+/// no prompt; a second prompt (the last question's) is answered in the same session; the cancel wakes the hold of the second stop,
+/// which is held for a wait that is not work. The engine was at work when the driver last looked, in this session: the run ends
+/// as the user's stop, the engine is told once, and nothing is asked.
+#[tokio::test(start_paused = true)]
+async fn b995_with_no_change_of_the_session_a_stop_held_for_work_makes_the_cancel_at_the_next_stop_the_users_stop()
+ {
+    let goal = Votes::new(
+        "goal",
+        vec![
+            TurnVote::Wait {
+                until: Duration::from_secs(1),
+            },
+            TurnVote::Done,
+            looks(10_000),
+        ],
+    );
+    let rounds = Rounds::new(false);
+    let (controls, _) = TurnControls::new();
+    let at = CancelIntoTheHold::new(&controls, 2);
+    let run = drive(
+        answers_twice(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![
+            goal,
+            at.clone(),
+            Arc::new(PromptAtTheSeal::default()),
+            rounds.clone(),
+        ],
+        Some(controls),
+    )
+    .await;
+    // TRIGGER PRESENT: the second prompt went out in the first session, and the cancel was aimed at its stop.
+    assert_eq!(count(&run.received, "session/prompt"), 2);
+    assert_eq!(
+        at.session.load(Ordering::SeqCst),
+        1,
+        "the cancel was not aimed at the second stop of the one session: the test proves nothing"
+    );
+    was_the_users_stop(&run);
+    assert_eq!(
+        rounds.questions(),
+        0,
+        "a work hold at the stop before needs no question"
+    );
+}
+
+/// The cancel is up when the answer of the new session's first prompt has been read, before the modules are asked at that
+/// stop. Nothing of the stop before the session change is handed on, the stop is a later stop of the run with no wait beside it,
+/// and nothing is asked: the run keeps the outcome of the prompt the new engine answered and nothing is written. Before, the work
+/// hold of the stop before the change made it the user's stop with `session/cancel` written once.
+#[tokio::test(start_paused = true)]
+async fn b995_a_cancel_before_the_first_ask_of_a_new_session_keeps_the_engines_outcome_and_nothing_is_asked()
+ {
+    let goal = Arc::new(ArmedAgain::default());
+    let rounds = Rounds::new(false);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 2);
+    let run = drive_sessions(
+        dies_at_work(),
+        vec![vec![vec![chunk("second"), Step::Finish]]],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![at.clone(), goal.clone(), rounds.clone()],
+        controls,
+    )
+    .await;
+    // TRIGGER PRESENT: one fresh session, its one prompt answered, the cancel delivered at that answer, and no ask of that stop.
+    assert_eq!(run.end.fresh_sessions.len(), 1, "no fresh session began");
+    let second = run.second();
+    assert_eq!(count(&second, "session/prompt"), 1);
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer of the new session's prompt: the test proves nothing"
+    );
+    assert_eq!(goal.idle_asks.load(Ordering::SeqCst), 0);
+    assert_eq!(run.end.raw.message, "second");
+    assert_eq!(
+        rounds.questions(),
+        0,
+        "nothing is asked at a later stop with no wait beside it"
+    );
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
+    assert!(!run.end.raw.cancel_sent);
+    assert_eq!(count(&second, "session/cancel"), 0);
+}
+
+/// The goal module of a run whose second session has a work stop: in session 1 the engine works by itself (and dies); in
+/// session 2 the first stop is held for work once and then ends with no prompt, and every later ask is a wait that is not work.
+#[derive(Default)]
+struct WorksInTheNewSession {
+    asks: AtomicU32,
+}
+
+impl DirectHook for WorksInTheNewSession {
+    fn name(&self) -> &'static str {
+        "goal"
+    }
+
+    fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        Box::pin(async move {
+            if end.session == 1 {
+                return TurnVote::Wait {
+                    until: Duration::from_secs(1),
+                };
+            }
+            match self.asks.fetch_add(1, Ordering::SeqCst) {
+                0 => TurnVote::Wait {
+                    until: Duration::from_secs(1),
+                },
+                1 => TurnVote::Done,
+                _ => looks(10_000),
+            }
+        })
+    }
+}
+
+/// Inside a new session what a stop hands on stands, as it does in the first session. The engine dies in a work hold and
+/// is started again in a fresh session. The first stop of the new session is held for an engine at work and ends with no prompt;
+/// a second prompt (the last question's) is answered in the same new session; the cancel wakes the hold of the next stop, which
+/// is held for a wait that is not work. The engine was at work when the driver last looked, in this session: the run ends as the
+/// user's stop, the engine is told once, and nothing is asked. The facts are dropped at the change of the session only: a driver
+/// that dropped them at every stop of a later session would ask here and keep the outcome of the answered prompt.
+#[tokio::test(start_paused = true)]
+async fn b995_inside_a_new_session_a_stop_held_for_work_makes_the_cancel_at_the_next_stop_the_users_stop()
+ {
+    let goal = Arc::new(WorksInTheNewSession::default());
+    let rounds = Rounds::new(false);
+    let (controls, _) = TurnControls::new();
+    let at = CancelIntoTheHold::new(&controls, 3);
+    let run = drive_sessions(
+        dies_at_work(),
+        vec![vec![
+            vec![chunk("second"), Step::Finish],
+            vec![chunk("third"), Step::Finish],
+        ]],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![
+            goal.clone(),
+            at.clone(),
+            Arc::new(PromptAtTheSeal::default()),
+            rounds.clone(),
+        ],
+        controls,
+    )
+    .await;
+    // TRIGGER PRESENT: one fresh session with two prompts, and the cancel was aimed at the second stop of the new session, in
+    // the hold that the third ask of that session began.
+    assert_eq!(run.end.fresh_sessions.len(), 1, "no fresh session began");
+    let second = run.second();
+    assert_eq!(count(&second, "session/prompt"), 2);
+    assert_eq!(
+        at.session.load(Ordering::SeqCst),
+        2,
+        "the cancel was not aimed at a stop of the new session: the test proves nothing"
+    );
+    assert_eq!(goal.asks.load(Ordering::SeqCst), 3);
+    assert_eq!(run.end.raw.message, "third");
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::StoppedByUser);
+    assert!(run.end.raw.cancel_sent);
+    assert_eq!(
+        count(&second, "session/cancel"),
+        1,
+        "the engine is told once"
+    );
+    assert_eq!(
+        rounds.questions(),
+        0,
+        "a work hold at the stop before, in the same session, needs no question"
+    );
+}
+
+// ---- a wait that is not work that comes back late at a later stop ----------------------------------------------------------
+
+/// Delivers the user's cancel inside the first turn-end question of stop `stop`: the cancel comes up while the modules are asked.
+struct CancelInTheAskOfStop {
+    controls: Arc<TurnControls>,
+    stop: u32,
+    done: AtomicBool,
+}
+
+impl CancelInTheAskOfStop {
+    fn new(controls: &Arc<TurnControls>, stop: u32) -> Arc<Self> {
+        Arc::new(Self {
+            controls: controls.clone(),
+            stop,
+            done: AtomicBool::new(false),
+        })
+    }
+}
+
+impl DirectHook for CancelInTheAskOfStop {
+    fn name(&self) -> &'static str {
+        "cancel-in-the-ask-of-a-stop"
+    }
+
+    fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        Box::pin(async move {
+            if end.n == self.stop && !self.done.swap(true, Ordering::SeqCst) {
+                self.controls.deliver(&[PendingControl::Cancel]);
+            }
+            TurnVote::Done
+        })
+    }
+}
+
+/// A later stop with no hold beside it, and the user's cancel inside the ask in which a module votes a wait that is not work:
+/// what the tests of it share. The first stop is not held and ends with no prompt; a second prompt (the last question's) is
+/// answered; at the second stop the goal module votes a wait that is not work, and the cancel comes up in that same ask, so the
+/// vote comes back after the cancel and is dropped.
+async fn a_late_wait_that_is_not_work_at_a_later_stop(rounds: &Arc<Rounds>) -> Run {
+    let goal = Votes::new("goal", vec![TurnVote::Done, looks(10_000)]);
+    let (controls, _) = TurnControls::new();
+    let at = CancelInTheAskOfStop::new(&controls, 2);
+    let t0 = tokio::time::Instant::now();
+    let run = drive(
+        answers_twice(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![
+            goal,
+            at.clone(),
+            Arc::new(PromptAtTheSeal::default()),
+            rounds.clone(),
+        ],
+        Some(controls),
+    )
+    .await;
+    // TRIGGER PRESENT: the second prompt went out, the cancel was delivered inside the ask of its stop, and the run was not held
+    // (the wait asked for 10 s).
+    assert_eq!(count(&run.received, "session/prompt"), 2);
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered in the ask of the second stop: the test proves nothing"
+    );
+    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+    assert_eq!(run.end.raw.message, "second");
+    run
+}
+
+/// With: a round of the engine's own is open at that stop. The late vote is dropped and the run is not held, but a
+/// wait that is not work was voted at the stop: the driver asks once whether a round is open, and the run ends as the user's
+/// stop with the engine told once. Before, nothing was asked and the run kept the outcome of the answered prompt.
+#[tokio::test(start_paused = true)]
+async fn b995_a_round_open_beside_a_late_wait_that_is_not_work_at_a_later_stop_is_asked_about_and_is_the_users_stop()
+ {
+    let rounds = Rounds::new(true);
+    let run = a_late_wait_that_is_not_work_at_a_later_stop(&rounds).await;
+    assert_eq!(
+        rounds.questions(),
+        1,
+        "the run was the user's stop without the question"
+    );
+    was_the_users_stop(&run);
+}
+
+/// The same stop with no round open. The question is put once, and the run keeps the outcome of the answered prompt with
+/// nothing written.
+#[tokio::test(start_paused = true)]
+async fn b995_a_late_wait_that_is_not_work_at_a_later_stop_is_asked_about_and_keeps_the_engines_outcome()
+ {
+    let rounds = Rounds::new(false);
+    let run = a_late_wait_that_is_not_work_at_a_later_stop(&rounds).await;
+    assert_eq!(rounds.questions(), 1, "the question is put once");
+    kept_the_engines_outcome(&run);
+}
+
+/// The late vote counts for the question and is still dropped: the run is not held for it. A run with an answer window
+/// measures its work tree once at every stop, and once more at a stop it was held at (for a wait of either kind). The same
+/// history as above in such a run has two stops and two measurements. With the late vote kept the driver would hold the run at
+/// the second stop and measure the tree a third time; the two tests above read the same either way.
+#[tokio::test(start_paused = true)]
+async fn b995_a_late_wait_that_is_not_work_is_dropped_and_the_run_is_not_held_for_it() {
+    let goal = Votes::new("goal", vec![TurnVote::Done, looks(10_000)]);
+    let rounds = Rounds::new(false);
+    let (controls, _) = TurnControls::new();
+    let at = CancelInTheAskOfStop::new(&controls, 2);
+    let run = drive_sessions(
+        answers_twice(),
+        Vec::new(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![
+            goal,
+            at.clone(),
+            Arc::new(PromptAtTheSeal::default()),
+            rounds.clone(),
+        ],
+        controls,
+    )
+    .await;
+    // TRIGGER PRESENT: one session with two prompts, and the cancel was delivered inside the ask of the second stop.
+    assert!(run.end.fresh_sessions.is_empty());
+    assert_eq!(count(&run.first, "session/prompt"), 2);
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered in the ask of the second stop: the test proves nothing"
+    );
+    assert_eq!(rounds.questions(), 1, "the question is put once");
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
+    assert!(!run.end.raw.cancel_sent);
+    assert_eq!(count(&run.first, "session/cancel"), 0);
+    assert_eq!(
+        run.tree.measured.load(Ordering::SeqCst),
+        2,
+        "the work tree was measured again at the second stop: the run was held for a vote that came back after the cancel"
+    );
 }

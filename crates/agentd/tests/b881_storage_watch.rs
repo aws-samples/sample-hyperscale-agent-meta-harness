@@ -1559,3 +1559,63 @@ async fn b884_the_end_of_a_session_does_not_wait_for_a_walk_that_another_caller_
     assert_eq!(n[0].1["storage"]["usedMb"], 165);
     r.stop().await;
 }
+
+// ----: the line of a closed stretch says what its seconds count -------------------------------------------------------------
+
+/// What follows the seconds in the line of a stretch that closed; the number of a stretch that had one comes after it.
+const B1000_COUNTED: &str = "(counted from the worker's first refused write to this write of its own, the first the storage took; the refusal can have ended earlier)";
+
+/// The one line of the log that says the storage takes writes again: its seconds, and what follows them.
+fn b1000_took_again(log: &MemoryLog) -> (u64, String) {
+    let lines: Vec<String> = log
+        .lines()
+        .into_iter()
+        .filter(|l| l.starts_with("direct turn storage takes writes again after "))
+        .collect();
+    assert_eq!(lines.len(), 1, "{:?}", log.lines());
+    let rest = lines[0]
+        .strip_prefix("direct turn storage takes writes again after ")
+        .unwrap();
+    let (seconds, after) = rest
+        .split_once(" s")
+        .unwrap_or_else(|| panic!("no seconds in {rest:?}"));
+    (
+        seconds
+            .parse()
+            .unwrap_or_else(|_| panic!("no number in {rest:?}")),
+        after.to_string(),
+    )
+}
+
+#[tokio::test]
+async fn b1000_the_line_of_a_closed_stretch_says_what_its_seconds_count() {
+    // The worker learns that the storage takes writes again only at its next own write: the seconds of the line run to that write,
+    // and the line says so, so that nobody reads them as the length of the refusal.
+    let mut r = rig(vec![Ans::Errno(28), Ans::Took]);
+    r.wake(Seen::ToolResult).await;
+    r.wake(Seen::PromptBoundary).await;
+    let (seconds, after) = b1000_took_again(&r.log);
+    assert!(
+        seconds < 60,
+        "the two writes of this test are moments apart: {seconds}"
+    );
+    assert_eq!(after, format!(" {B1000_COUNTED}; stretch 1 closed"));
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn b1000_the_line_of_a_stretch_that_brought_no_notice_says_it_too() {
+    // The files are at the early-warning mark: the refusal brings no notice, and its stretch has no number.
+    let mut r = rig_with(
+        vec![Ans::Errno(28), Ans::Took],
+        Sized::new(Some(864), false),
+        Limits::default(),
+        false,
+    );
+    r.wake(Seen::PromptBoundary).await;
+    r.wake(Seen::PromptBoundary).await;
+    assert_eq!(r.notices().len(), 0, "{:?}", r.log.lines());
+    let (_, after) = b1000_took_again(&r.log);
+    assert_eq!(after, format!(" {B1000_COUNTED}"));
+    r.stop().await;
+}

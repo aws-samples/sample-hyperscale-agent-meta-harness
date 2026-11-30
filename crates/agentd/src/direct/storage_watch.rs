@@ -33,6 +33,9 @@
 //!   the files are measured belongs to that first notice: a refusal brings no notice of its own and starts no second walk, and
 //!   after a write the storage took the notice is recorded for a stretch that is closed. A caller that is dropped while it waits
 //!   for the walk (the watch's task at a session's end) leaves the next refusal its walk and its notice.
+//!   The log line of a stretch that closes gives the seconds from its first refused write to the worker's own write that closed
+//!   it, and says so: the worker makes no write of its own while nothing asks for one, so those seconds are not the
+//!   length of the refusal.
 //! * **The copy named.** The copy task writes the marker of each stored copy through the watch ([`StorageWatch::marker_write_for`])
 //!   and hands it the copy with the version the bucket gave its bundle ([`CopyRef`]). The newest copy of this session whose marker
 //!   write the storage took before the session's first refusal is frozen at that refusal, and every notice of the session names it. A
@@ -83,6 +86,10 @@ pub const KNOWN: &str = "On this storage a refused write with room left has mean
 /// What the notice of the test switch says after its other sentences.
 pub const TEST_SWITCH_SENTENCE: &str =
     "This notice was made by the stage's test switch; the storage refused no write.";
+/// What the log line of a stretch that closed says after its seconds. The worker learns that the storage takes writes again
+/// only at its next own write, so the seconds run from the first refused write of the stretch to that write, and the refusal can
+/// have ended long before it.
+const COUNTED: &str = "(counted from the worker's first refused write to this write of its own, the first the storage took; the refusal can have ended earlier)";
 
 /// A write to the session's storage that failed: at which step, with which errno when the system gave one, and the error's text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -753,11 +760,11 @@ impl Inner {
                 st.took_last = true;
                 match st.open.take() {
                 Some(open) if open.n == 0 => log.line(&format!(
-                    "direct turn storage takes writes again after {} s",
+                    "direct turn storage takes writes again after {} s {COUNTED}",
                     open.since.elapsed().as_secs()
                 )),
                 Some(open) => log.line(&format!(
-                    "direct turn storage takes writes again after {} s; stretch {} closed",
+                    "direct turn storage takes writes again after {} s {COUNTED}; stretch {} closed",
                     open.since.elapsed().as_secs(),
                     open.n
                 )),

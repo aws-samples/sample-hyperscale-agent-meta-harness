@@ -541,14 +541,10 @@ where
     let mut last_files: Option<u32>;
     // The prompt a module sent after its interrupt, until its answer is seen.
     let mut resend: Option<Resend> = None;
-    // With: the driver held the run at the stop before this one, because a module said that the engine worked by itself
-    // (the goal loop's follow-up rounds).
-    let mut worked_alone = false;
-    // And that stop ended with a prompt the modules voted at its turn end, which went out to the working engine, so the
-    // engine may still be working by itself at this one. A held stop that the modules ended with no such prompt may be followed by a
-    // prompt to an engine whose own work is over: a stage the machine starts (a person's answer), the review round, or a prompt of
-    // the modules' last question.
-    let mut prompted_alone = false;
+    // What the stop before this one hands on about its holds, and the session it
+    // was handed on in: it is about the engine of that session and does not cross a change of the session.
+    let mut before = HandedOn::default();
+    let mut before_session = inner.sessions;
     let raw = loop {
         let limits = WatchLimits::new(
             deadline.saturating_duration_since(Instant::now()),
@@ -681,9 +677,21 @@ where
         };
         // The modules vote first: a prompt they propose or a stop they ask for comes before anything the driver would do next. A module
         // that votes `Wait` keeps the run open while the engine works by itself (the goal loop): the pipe is read, the deadline, the
-        // silence limit and the user's cancel apply, and the modules are asked again.
+        // silence limit and the user's cancel apply, and the modules are asked again. A module that votes `WaitIdle` keeps the run open
+        // for a wait of its own: the pipe is read and the modules are asked again, and the driver does not take the engine to
+        // be at work ([`Held`]).
         if !hooks.is_empty() && !round_failed {
-            let mut held = false;
+            // A fresh session began since the stop before. What that stop handed on was about the engine of its session
+            // (it worked by itself, a prompt went out to it while it worked, the driver held the run for a wait of a module's
+            // own). The engine of the new session has answered its own first prompt, and nothing is known of it yet: this stop
+            // starts with nothing handed on. For the read-only question about an open round it is still a later stop of the
+            // run, so a cancel that is up before its first ask is not asked about. A work hold of the session before would
+            // make the user's cancel in the new session's claim wait the user's stop, with `session/cancel` written to an
+            // engine that has ended its turn.
+            if inner.sessions != before_session {
+                before = HandedOn::default();
+            }
+            let mut held = Held::default();
             let vote = loop {
                 let classified = classify_stage(
                     &raw,
@@ -691,7 +699,7 @@ where
                     collector,
                     inner.failover.stage.disk_full.as_ref(),
                 );
-                let voted = consult(
+                let (voted, idle_dropped) = consult(
                     &hooks,
                     false,
                     &raw,
@@ -705,67 +713,85 @@ where
                     deadline,
                 )
                 .await;
-                let Some(TurnVote::Wait { until }) = voted else {
-                    // With: no vote came back about an answered prompt because the user's cancel was up (before the
-                    // modules could be asked, or when their vote came back), and the engine was working by itself when the driver
-                    // last looked.
-                    // No prompt is open, so nothing has made the stop the user's: the run ends for the
-                    // cancel as a hold ends for it.
-                    // The run's deadline where has the cancel, at a stop where the engine may still work by itself
-                    // (the driver held the run at this stop, or the stop before was held and ended with a prompt the modules
-                    // voted at its turn end). The question found no time left (the deadline passed after the hold's last clock
-                    // read), or its vote came back after the deadline and was dropped: the run ends for the deadline as a hold
-                    // ends for it. The rule of both is `NoWait::end`. The clock is read before the cancel, as a hold reads them.
-                    let deadline_passed = deadline <= Instant::now();
-                    let cancel_up = plan.cancel.as_ref().is_some_and(|c| *c.borrow());
-                    let answered = matches!(&raw.watched, Watched::Done(Ok(done)) if done.stop_reason != "cancelled");
-                    // The user's cancel is up at the first stop of the run, about a prompt the engine answered by itself
-                    // and no cancel was written to. The driver has held the run at no stop yet, so it has heard nothing of
-                    // the engine's own work, and no vote came back. A module that watches the engine's own rounds says,
-                    // without changing anything, whether one is open now ([`Hooks::round_open`]). If one is, the engine is
-                    // at work by itself, and the run ends for the cancel as it does after a hold. If none is, the engine
-                    // ended its turn and is not seen at work: the run keeps the outcome of the answered prompt, as before.
-                    // The question carries the collector's count of begun prompts. A first prompt that the retry ladder
-                    // resumed, or that a nudge followed, is another `session/prompt` inside this stop, answered by a later
-                    // run of the engine. Each begun prompt may have started one run, so the module takes only a start
-                    // numbered above the count for a round the engine started by itself. Inside the first stop the engine
-                    // is one process (only a fresh session, a later stage, starts it anew), so the count is that process's.
-                    let round_open = stops == 1
-                        && voted.is_none()
-                        && cancel_up
-                        && answered
-                        && !raw.cancel_sent
-                        && !(held || worked_alone)
-                        && hooks.round_open(collector.prompts_begun());
-                    let stop = NoWait {
-                        no_vote: voted.is_none(),
-                        worked_alone: held || worked_alone || round_open,
-                        still_alone: held || prompted_alone,
-                        answered,
-                        cancel_up,
-                        cancel_sent: raw.cancel_sent,
-                        deadline_passed,
-                    };
-                    if let Some(end) = stop.end() {
-                        if end.write_cancel {
-                            write_cancel(client, inner.session_id.as_deref()).await;
-                        }
-                        raw.watched = match end.stop {
-                            OwnStop::User => {
-                                // Marked as sent, as a hold marks the user's cancel it wrote.
-                                if end.write_cancel {
-                                    activity.cancel_written();
-                                }
-                                Watched::Done(Err(AcpError::CancelIgnored))
-                            }
-                            OwnStop::TimeLimit => Watched::TimedOut,
+                let (until, working) = match &voted {
+                    Some(TurnVote::Wait { until }) => (*until, true),
+                    Some(TurnVote::WaitIdle { until }) => (*until, false),
+                    _ => {
+                        // With: no vote came back about an answered prompt because the user's cancel was up (before the
+                        // modules could be asked, or when their vote came back), and the engine was working by itself when the driver
+                        // last looked.
+                        // No prompt is open, so nothing has made the stop the user's: the run ends for the
+                        // cancel as a hold ends for it.
+                        // The run's deadline where has the cancel, at a stop where the engine may still work by itself
+                        // (the driver held the run at this stop, or the stop before was held and ended with a prompt the modules
+                        // voted at its turn end). The question found no time left (the deadline passed after the hold's last clock
+                        // read), or its vote came back after the deadline and was dropped: the run ends for the deadline as a hold
+                        // ends for it. The rule of both is `NoWait::end`. The clock is read before the cancel, as a hold reads them.
+                        // "held" in both means held for an engine at work. A hold for a wait that is not work comes here
+                        // too when it meets the cancel or the deadline, and counts for neither: the engine had ended its turn.
+                        let deadline_passed = deadline <= Instant::now();
+                        let cancel_up = plan.cancel.as_ref().is_some_and(|c| *c.borrow());
+                        let answered = matches!(&raw.watched, Watched::Done(Ok(done)) if done.stop_reason != "cancelled");
+                        // The user's cancel is up at the first stop of the run, about a prompt the engine answered by itself
+                        // and no cancel was written to. The driver has held the run at no stop yet, so it has heard nothing of
+                        // the engine's own work, and no vote came back. A module that watches the engine's own rounds says,
+                        // without changing anything, whether one is open now ([`Hooks::round_open`]). If one is, the engine is
+                        // at work by itself, and the run ends for the cancel as it does after a hold. If none is, the engine
+                        // ended its turn and is not seen at work: the run keeps the outcome of the answered prompt, as before.
+                        // The question carries the collector's count of begun prompts. A first prompt that the retry ladder
+                        // resumed, or that a nudge followed, is another `session/prompt` inside this stop, answered by a later
+                        // run of the engine. Each begun prompt may have started one run, so the module takes only a start
+                        // numbered above the count for a round the engine started by itself. Inside the first stop the engine
+                        // is one process (only a fresh session, a later stage, starts it anew), so the count is that process's.
+                        // The question is also put at a later stop where the driver held the run, at this stop or the stop
+                        // before, for nothing but waits that were not work ([`Held::may_ask_about_a_round`]): there the hold says
+                        // nothing about the engine, and a round of its own that is open is still the user's to stop. A wait
+                        // that is not work which a module voted at this stop and which came back after the cancel counts here
+                        // like a hold for it: the vote is dropped and the run is not held, but the claim wait was on, and a
+                        // round that opened inside that one ask is asked about before the run keeps the engine's outcome.
+                        // The count of begun prompts is the run's. It can be too high (a fresh session that started the engine
+                        // anew): the answer then is no. It can be too low after a round of the engine's own in the same engine
+                        // process: the answer may be yes until the end line of the driver's own run is written.
+                        let looked = Held {
+                            at_all: held.at_all || idle_dropped,
+                            ..held
                         };
-                        raw.cancel_sent = activity.cancel_sent();
-                        raw.message = collector.final_message();
+                        let round_open = looked.may_ask_about_a_round(stops == 1, before)
+                            && voted.is_none()
+                            && cancel_up
+                            && answered
+                            && !raw.cancel_sent
+                            && hooks.round_open(collector.prompts_begun());
+                        let stop = NoWait {
+                            no_vote: voted.is_none(),
+                            worked_alone: held.working || before.worked_alone || round_open,
+                            still_alone: held.working || before.prompted_alone,
+                            answered,
+                            cancel_up,
+                            cancel_sent: raw.cancel_sent,
+                            deadline_passed,
+                        };
+                        if let Some(end) = stop.end() {
+                            if end.write_cancel {
+                                write_cancel(client, inner.session_id.as_deref()).await;
+                            }
+                            raw.watched = match end.stop {
+                                OwnStop::User => {
+                                    // Marked as sent, as a hold marks the user's cancel it wrote.
+                                    if end.write_cancel {
+                                        activity.cancel_written();
+                                    }
+                                    Watched::Done(Err(AcpError::CancelIgnored))
+                                }
+                                OwnStop::TimeLimit => Watched::TimedOut,
+                            };
+                            raw.cancel_sent = activity.cancel_sent();
+                            raw.message = collector.final_message();
+                        }
+                        break voted;
                     }
-                    break voted;
                 };
-                held = true;
+                held.hold(working);
                 match hold(
                     client,
                     collector,
@@ -774,6 +800,7 @@ where
                     inner.session_id.as_deref(),
                     deadline,
                     until,
+                    working,
                 )
                 .await
                 {
@@ -787,10 +814,10 @@ where
                     }
                 }
             };
-            worked_alone = held;
-            prompted_alone = held && matches!(vote, Some(TurnVote::Prompt(_)));
-            if held {
-                // The tree changed while the engine worked.
+            before = held.hand_on(matches!(vote, Some(TurnVote::Prompt(_))));
+            before_session = inner.sessions;
+            if held.at_all {
+                // The tree may have changed while the run was held: the engine worked, or the harness could not see whether it did.
                 files = match &machine {
                     Some(m) => {
                         m.w.tree
@@ -874,6 +901,7 @@ where
                 deadline,
             )
             .await
+            .0
             {
                 Some(TurnVote::Prompt(text)) => {
                     stage = Stage::Prompt(text);
@@ -1019,16 +1047,70 @@ where
     }
 }
 
-/// What the driver knows at a stop when the question of the turn end brought no `Wait`: the facts its own end of the run is decided
+/// What the driver knows of its holds at one stop. The two facts are kept apart: a module may ask for the run to be kept
+/// open while the engine works by itself ([`TurnVote::Wait`]) or for a wait of its own in which the engine is not seen at work
+/// ([`TurnVote::WaitIdle`]: the goal module's wait for a sign that the engine claimed the goal).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// The driver held the run at this stop, for a wait of either kind. Read for the work tree, which is measured again.
+    pub at_all: bool,
+    /// One of those holds was for a module that said the engine works by itself. Every rule that takes a hold for an engine at
+    /// work reads this.
+    pub working: bool,
+}
+
+/// What a stop hands to the next about its holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HandedOn {
+    /// With: the driver held the run at the stop before, because a module said that the engine worked by itself (the
+    /// goal loop's follow-up rounds).
+    pub worked_alone: bool,
+    /// And that stop ended with a prompt the modules voted at its turn end, which went out to the working engine, so the
+    /// engine may still be working by itself at this one. A held stop that the modules ended with no such prompt may be followed
+    /// by a prompt to an engine whose own work is over: a stage the machine starts (a person's answer), the review round, or a
+    /// prompt of the modules' last question.
+    pub prompted_alone: bool,
+    /// The driver held the run at the stop before, and only for waits that were not the engine at work.
+    pub looked: bool,
+}
+
+impl Held {
+    /// The driver holds the run once more at this stop; `working` when the vote was a [`TurnVote::Wait`].
+    pub fn hold(&mut self, working: bool) {
+        self.at_all = true;
+        self.working |= working;
+    }
+
+    /// What the next stop is told. `prompted`: this stop ended with a prompt the modules voted at its turn end. A stop that was
+    /// held only for waits that were not work hands on no work: the next stop inherits nothing from it.
+    pub fn hand_on(self, prompted: bool) -> HandedOn {
+        HandedOn {
+            worked_alone: self.working,
+            prompted_alone: self.working && prompted,
+            looked: self.at_all && !self.working,
+        }
+    }
+
+    /// Whether the driver may ask its modules if a round of the engine's own is open, as far as the
+    /// holds say. Never where the driver took the engine to be at work (a work hold at this stop or the stop before): there the
+    /// run ends for the cancel without the question. Else at the first stop of a run, and at a later stop only where the driver
+    /// held the run, at this stop or the stop before, for nothing but waits that were not work.
+    pub fn may_ask_about_a_round(self, first_stop: bool, before: HandedOn) -> bool {
+        !(self.working || before.worked_alone) && (first_stop || self.at_all || before.looked)
+    }
+}
+
+/// What the driver knows at a stop when the question of the turn end brought no wait: the facts its own end of the run is decided
 /// from ([`NoWait::end`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoWait {
     /// No vote came back at all: the modules were not asked (among the reasons of `consult`: the user's cancel was up, or no time
     /// was left), or their vote came back after the user's cancel or the deadline and was dropped.
     pub no_vote: bool,
-    /// The engine was working by itself when the driver last looked: the driver held the run at this stop, or at the stop before.
-    /// Or, at the first stop of a run with the user's cancel up, a module that was handed the count of begun prompts
-    /// sees a round of the engine's own open now.
+    /// The engine was working by itself when the driver last looked: the driver held the run at this stop, or at the stop before,
+    /// for a module that said so. Or,
+    /// with the user's cancel up, a module that was handed the count of begun prompts sees a round of the engine's
+    /// own open now.
     pub worked_alone: bool,
     /// As far as the driver knows the engine still works by itself: the driver held the run at this stop, or it held the run at the
     /// stop before and that stop ended with a prompt the modules voted at its turn end, which went out to the working engine. Not
@@ -1107,9 +1189,11 @@ impl NoWait {
     }
 }
 
-/// How a hold ([`TurnVote::Wait`]) ended.
+/// How a hold ([`TurnVote::Wait`], [`TurnVote::WaitIdle`]) ended.
 enum Hold {
-    /// The time asked for passed; the modules are asked again.
+    /// The time asked for passed; the modules are asked again. Or a hold for a wait that is not work met the user's cancel
+    /// or the deadline: the question that follows finds the cancel up or no time left, and the driver decides as at a stop with
+    /// no vote.
     Again,
     /// The run ended another way: the deadline, the silence limit, the user's cancel or the engine's pipe. It reads as that end of a prompt.
     Ended(Watched<Result<PromptDone, AcpError>>),
@@ -1137,6 +1221,14 @@ where
 /// updates reach the collector and the wire tap and it never blocks on a full pipe, and watches what a prompt is watched for. The deadline
 /// and the silence limit end the hold as they end a prompt (the cancel is written first); the user's cancel is written once and ends it
 /// as the user's stop at once (no prompt is open, so no answer is waited for); a closed pipe ends it as a dead engine.
+///
+/// `working` is false for a wait that is not the engine at work. The pipe is read in the same way
+/// and a closed pipe is a dead engine. Nothing else ends the run from inside such a hold and nothing is written to the engine: at
+/// the user's cancel and at the deadline the hold returns to the question, which then brings no vote, so the driver decides as it
+/// does before the first ask (the question about an open round, then [`NoWait::end`]). The silence limit and the tool-idle limit
+/// are not applied: an engine that has ended its turn says nothing, and the wait is the harness's own, bounded by `until`, by the
+/// module that asked for it and by the deadline.
+#[allow(clippy::too_many_arguments)]
 async fn hold<R, W>(
     client: &mut AcpClient<R, W>,
     collector: &mut DirectCollector,
@@ -1145,6 +1237,7 @@ async fn hold<R, W>(
     session: Option<&str>,
     deadline: Instant,
     until: Duration,
+    working: bool,
 ) -> Hold
 where
     R: AsyncRead + Unpin + Send,
@@ -1154,25 +1247,31 @@ where
     let mut cancel = plan.cancel.clone();
     loop {
         let now = Instant::now();
-        if cancel.as_ref().is_some_and(|c| *c.borrow()) {
-            write_cancel(client, session).await;
-            activity.cancel_written();
-            return Hold::Ended(Watched::Done(Err(AcpError::CancelIgnored)));
-        }
-        if now >= deadline {
-            write_cancel(client, session).await;
-            return Hold::Ended(Watched::TimedOut);
-        }
-        let silent = activity.silent_for();
-        if silent >= plan.silence {
-            write_cancel(client, session).await;
-            return Hold::Ended(Watched::Stalled { silent });
-        }
-        // A tool call that runs and an engine that says nothing for the tool-idle limit (never set for an engine that has none).
-        if let Some(idle) = activity.tool_idle_exceeded() {
-            write_cancel(client, session).await;
-            let silent_s = u32::try_from(idle.as_secs()).unwrap_or(u32::MAX);
-            return Hold::Ended(Watched::Done(Err(AcpError::ToolStuck { silent_s })));
+        let cancel_up = cancel.as_ref().is_some_and(|c| *c.borrow());
+        if working {
+            if cancel_up {
+                write_cancel(client, session).await;
+                activity.cancel_written();
+                return Hold::Ended(Watched::Done(Err(AcpError::CancelIgnored)));
+            }
+            if now >= deadline {
+                write_cancel(client, session).await;
+                return Hold::Ended(Watched::TimedOut);
+            }
+            let silent = activity.silent_for();
+            if silent >= plan.silence {
+                write_cancel(client, session).await;
+                return Hold::Ended(Watched::Stalled { silent });
+            }
+            // A tool call that runs and an engine that says nothing for the tool-idle limit (never set for an engine that has none).
+            if let Some(idle) = activity.tool_idle_exceeded() {
+                write_cancel(client, session).await;
+                let silent_s = u32::try_from(idle.as_secs()).unwrap_or(u32::MAX);
+                return Hold::Ended(Watched::Done(Err(AcpError::ToolStuck { silent_s })));
+            }
+        } else if cancel_up || now >= deadline {
+            // Not the engine at work. Nothing is written; the question that follows brings no vote and the driver decides.
+            return Hold::Again;
         }
         if now >= slice_end {
             return Hold::Again;
@@ -1201,7 +1300,8 @@ where
 /// Puts the end of a stage to the modules: the vote of the turn end (`seal` false) or the seal. `None` when the stage is not one a module
 /// may continue: nothing was asked of the model, the prompt was not answered, the user's cancel is up or no time is left. A vote that comes back
 /// after the user's cancel or the deadline is dropped, except a `Wait` of the turn end: the caller's hold then ends the run for that cancel or
-/// deadline. A prompt that comes back after the user's cancel or the deadline from a poll in which a module said that the engine still
+/// deadline.
+/// A prompt that comes back after the user's cancel or the deadline from a poll in which a module said that the engine still
 /// works by itself is dropped too, and the run is held as for that module's wait. When
 /// no vote comes back at a stop where the engine was working by itself when the driver last looked, the caller ends the run for the
 /// cancel or the deadline itself: for the user's cancel always, for the deadline only
@@ -1222,7 +1322,7 @@ async fn consult(
     activity: &Activity,
     plan: &PromptPlan,
     deadline: Instant,
-) -> Option<TurnVote> {
+) -> (Option<TurnVote>, bool) {
     let cancelled = || plan.cancel.as_ref().is_some_and(|c| *c.borrow());
     let left = deadline.saturating_duration_since(Instant::now());
     // A module's interrupt was answered by the engine, or the engine did not answer it within the grace: both are the module's to decide.
@@ -1230,7 +1330,7 @@ async fn consult(
     let answered = matches!(raw.watched, Watched::Done(Ok(_)))
         || (interrupted && matches!(raw.watched, Watched::Done(Err(AcpError::CancelIgnored))));
     if raw.setup_error.is_some() || !answered || cancelled() || left.is_zero() {
-        return None;
+        return (None, false);
     }
     let end = TurnEnd {
         n,
@@ -1265,12 +1365,17 @@ async fn consult(
         // (the cancel is written to the engine, and the stop is the time limit's). Dropped whole, an engine that was still
         // working when the time ran out left the run the outcome of its last answered prompt.
         return match vote {
-            wait @ TurnVote::Wait { .. } if !seal => Some(wait),
-            TurnVote::Prompt(_) if working => Some(TurnVote::Wait { until: MIN_WAIT }),
-            _ => None,
+            wait @ TurnVote::Wait { .. } if !seal => (Some(wait), false),
+            TurnVote::Prompt(_) if working => (Some(TurnVote::Wait { until: MIN_WAIT }), false),
+            // A `WaitIdle` that comes back then is dropped as every other vote is. It says nothing about the engine, so no
+            // hold ends the run for it and the run is not held: the caller decides as at a stop with no vote. The caller is told
+            // that the vote was there, because a module that waits for a sign of its own cannot say whether a round of the
+            // engine's own is open: the caller asks that before the run keeps the engine's outcome at the user's cancel.
+            TurnVote::WaitIdle { .. } if !seal => (None, true),
+            _ => (None, false),
         };
     }
-    Some(vote)
+    (Some(vote), false)
 }
 
 pub(crate) async fn step<R, W>(

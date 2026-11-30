@@ -14,9 +14,9 @@
 //! | [`DirectHook::on_wire`] | every JSON-RPC message of the engine connection, both directions | nothing |
 //! | [`DirectHook::on_event`] | session start and end, prompt sent and answered, the retry ladder, a cancel written, the engine stopped, the run ended | nothing |
 //! | [`DirectHook::on_controls`] | a batch of controls from the internal API | nothing |
-//! | [`DirectHook::on_turn_end`] | a prompt (with its retries) ended: is the run done? (also after a module's [`DriverCtl::interrupt`]) | the next prompt, the end of the run, or a hold ([`TurnVote::Wait`]) |
+//! | [`DirectHook::on_turn_end`] | a prompt (with its retries) ended: is the run done? (also after a module's [`DriverCtl::interrupt`]) | the next prompt, the end of the run, or a hold ([`TurnVote::Wait`], [`TurnVote::WaitIdle`]) |
 //! | [`DirectHook::on_seal`] | everything else says the run is over: the one atomic last question | the next prompt |
-//! | [`DirectHook::round_open`] | the user's cancel is up at the first stop of a run and no vote came back (no module was asked for one, or the cancel came up while the modules were asked and no wait was heard), about a prompt that the engine answered by itself and that no cancel was written to; the question carries the count of prompts the driver has begun | nothing; a `true` makes the stop the user's |
+//! | [`DirectHook::round_open`] | the user's cancel is up and no vote came back (no module was asked for one, or the cancel came up while the modules were asked and no work wait was heard), at the first stop of a run or, at a later stop, beside a hold that was not the engine at work, about a prompt that the engine answered by itself and that no cancel was written to; the question carries the count of prompts the driver has begun | nothing; a `true` makes the stop the user's |
 //! | [`DirectHook::usage_outside_prompts`] | the engine is reaped, before the run's usage is set | adds to the run's usage |
 //! | [`DirectHook::on_shutdown`] | the engine is gone, before the tree is committed and uploaded | nothing |
 //! | [`DirectHook::on_summary`] | `summary.json` is built, before it is checked and uploaded | the summary |
@@ -45,6 +45,10 @@
 //!   when the user's cancel comes up while the modules are asked, the prompt is dropped and the
 //!   run is still held as for the wait, so the engine is told to cancel and the stop is the user's. The run's deadline that comes
 //!   up in such a poll is treated the same way: the prompt is dropped, the engine is told, and the stop is the time limit's.
+//! - A module that votes [`TurnVote::WaitIdle`] asks for the run to be kept open too, and does not say that the engine works:
+//!   it waits for something of its own (the goal module's wait for a sign that the engine claimed the goal). The modules asked after
+//!   it read `TurnEnd.engine_working` as it was, and the driver hears no work. With a [`TurnVote::Wait`] in the same poll the work
+//!   wait wins.
 //! - A user's cancel that is up before the modules are asked is no question for `on_turn_end`: no vote is cast once the cancel is up.
 //!   A cancel that comes up while the modules are asked drops their votes, except a wait the poll heard (above). Without such
 //!   a wait no vote comes back. At the first stop of a run the driver has held the run at no stop yet, so it has heard nothing
@@ -622,6 +626,13 @@ pub enum TurnVote {
     /// `Wait`s the shorter is kept, and at least [`MIN_WAIT`]. Only [`DirectHook::on_turn_end`] may wait: at the seal a `Wait` is read as
     /// [`TurnVote::Done`].
     Wait { until: Duration },
+    /// The run must not end yet, and the engine is not seen at work: the module waits for something of its own, such as the goal
+    /// module's wait for a sign that the engine claimed the goal. The driver keeps the run open for `until`, reads the engine's pipe and
+    /// asks the modules again, as for a [`TurnVote::Wait`]. It is not the engine working by itself: the modules asked after it are
+    /// not told that the engine works (`TurnEnd.engine_working`), and the driver does not read the hold as work. A `Prompt` replaces it and
+    /// a `Stop` beats it as they do a `Wait`; with a `Wait` in the same poll the vote is the `Wait` with the shorter time, of two
+    /// `WaitIdle`s the shorter is kept, and at least [`MIN_WAIT`]. At the seal it is read as [`TurnVote::Done`].
+    WaitIdle { until: Duration },
 }
 
 /// The shortest time a [`TurnVote::Wait`] holds the run for.
@@ -746,8 +757,9 @@ pub trait DirectHook: Send + Sync {
     /// Whether a round of the engine's own loop is open right now, as far as this module can see: the engine started a
     /// round by itself, with no prompt open, and that round has not ended. The driver asks at the first stop of a run when the
     /// user's cancel is up and no vote came back: no module was asked for one, or the cancel came up while the modules were
-    /// asked and no wait was heard. It asks only about a prompt that the engine answered by itself and that no cancel was
-    /// written to. `_prompts_begun` is the count of `session/prompt`s the driver has begun in the run
+    /// asked and no work wait was heard. It asks at a later stop too where it held the run, at that stop or the one
+    /// before, for nothing but waits that were not the engine at work ([`TurnVote::WaitIdle`]), or where such a wait was voted
+    /// at that stop and came back after the cancel, and nowhere else at a later stop. It asks only about a prompt that the engine answered by itself and that no cancel was written to. `_prompts_begun` is the count of `session/prompt`s the driver has begun in the run
     /// ([`crate::direct::collector::DirectCollector::prompts_begun`]): each of them may have started one run of the engine,
     /// so a module that numbers the engine's runs takes only a run numbered above that count for a round of the engine's own.
     /// Read-only and synchronous: no vote is cast, nothing is claimed and nothing of the module changes. A module that cannot
@@ -1113,7 +1125,8 @@ impl Hooks {
     }
 
     /// [`Hooks::turn_end`] with what the poll heard about the engine: true when a module voted in this poll that the engine
-    /// still works by itself (a [`TurnVote::Wait`]), also when the prompt of another module replaced that wait in the vote.
+    /// still works by itself (a [`TurnVote::Wait`]), also when the prompt of another module replaced that wait in the vote. A
+    /// [`TurnVote::WaitIdle`] is not such a vote.
     pub async fn turn_end_heard(&self, end: &TurnEnd<'_>) -> (TurnVote, bool) {
         self.vote(false, end).await
     }
@@ -1153,20 +1166,40 @@ impl Hooks {
                 Ok(TurnVote::Wait { until }) if !seal => {
                     working = true;
                     best = match best {
-                        TurnVote::Wait { until: other } => TurnVote::Wait {
-                            until: other.min(until),
-                        },
+                        // Beside a wait that is not work, the work wait wins.
+                        TurnVote::Wait { until: other } | TurnVote::WaitIdle { until: other } => {
+                            TurnVote::Wait {
+                                until: other.min(until),
+                            }
+                        }
                         prompt @ TurnVote::Prompt(_) => prompt,
                         _ => TurnVote::Wait { until },
                     };
                 }
-                Ok(TurnVote::Wait { .. }) => {}
+                // A wait that is not the engine at work. It keeps the run open as a `Wait` does and says nothing about the engine:
+                // `working` stays as it is, for the modules asked after it and for the driver.
+                Ok(TurnVote::WaitIdle { until }) if !seal => {
+                    best = match best {
+                        TurnVote::Wait { until: other } => TurnVote::Wait {
+                            until: other.min(until),
+                        },
+                        TurnVote::WaitIdle { until: other } => TurnVote::WaitIdle {
+                            until: other.min(until),
+                        },
+                        prompt @ TurnVote::Prompt(_) => prompt,
+                        _ => TurnVote::WaitIdle { until },
+                    };
+                }
+                Ok(TurnVote::Wait { .. } | TurnVote::WaitIdle { .. }) => {}
                 // A module that gives no answer counts as having no opinion.
                 Err(why) => i.disable(slot, &why),
             }
         }
         let best = match best {
             TurnVote::Wait { until } => TurnVote::Wait {
+                until: until.max(MIN_WAIT),
+            },
+            TurnVote::WaitIdle { until } => TurnVote::WaitIdle {
                 until: until.max(MIN_WAIT),
             },
             other => other,

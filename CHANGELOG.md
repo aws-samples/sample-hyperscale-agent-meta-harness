@@ -6,6 +6,18 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.39] - 2026-11-29
+
+### Changed
+
+- The user guide says that a later write to a file that was being written when a session's storage refused writes can fail once more, and to run the command again and look at that file.
+- The worker's log line for a session storage that takes writes again says what its seconds count: they run to the worker's next own write, so the refusal can have ended earlier.
+
+### Fixed
+
+- `ham cancel` that arrives after Cline has ended its work keeps Cline's outcome. Before, the run could read "Cline stopped: you stopped the run" in the first seconds after Cline's first answer and right after the review round.
+- A run whose time limit passes right after Cline's last answer keeps "Cline reported done".
+
 ## [5.38] - 2026-11-28
 
 ### Fixed
