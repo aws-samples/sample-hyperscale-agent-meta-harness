@@ -286,6 +286,10 @@ pub(crate) struct Inner {
     pub(crate) failover: FailoverRecord,
     /// Sessions of the engine so far (1 for the first).
     pub(crate) sessions: u32,
+    /// The collector's count of begun prompts when the engine process that runs now was started: 0 for the first
+    /// process, and the count at the restart for a process that a fresh session started anew (`fresh::start`, the one
+    /// place that starts an engine process again). A fresh session that keeps the process leaves it as it is.
+    pub(crate) process_began_at: u32,
     /// Every fresh session the run started.
     pub(crate) fresh: Vec<DirectFreshSession>,
     /// The kind of the first send of the stage in progress: what a stalled try is recorded as.
@@ -303,9 +307,22 @@ impl Inner {
             attempts: Vec::new(),
             failover: FailoverRecord::default(),
             sessions: 1,
+            process_began_at: 0,
             fresh: Vec::new(),
             stage_kind: DirectAttemptKind::Prompt,
         }
+    }
+
+    /// The `session/prompt`s the driver has begun in the engine process that runs now: the collector's count less
+    /// the prompts of the processes before it. The observer numbers the runs of one engine process from 1, so this is the
+    /// count the question about an open round is put with ([`Hooks::round_open`]). In a run whose engine was never started
+    /// anew it is the collector's count. The collector's count only grows and `process_began_at` was read from it, so the
+    /// count is never below it: a debug build asserts that, and the subtraction cannot go below zero.
+    pub(crate) fn process_prompts(&self, collector: &DirectCollector) -> u32 {
+        debug_assert!(collector.prompts_begun() >= self.process_began_at);
+        collector
+            .prompts_begun()
+            .saturating_sub(self.process_began_at)
     }
 }
 
@@ -684,13 +701,16 @@ where
             // A fresh session began since the stop before. What that stop handed on was about the engine of its session
             // (it worked by itself, a prompt went out to it while it worked, the driver held the run for a wait of a module's
             // own). The engine of the new session has answered its own first prompt, and nothing is known of it yet: this stop
-            // starts with nothing handed on. For the read-only question about an open round it is still a later stop of the
-            // run, so a cancel that is up before its first ask is not asked about. A work hold of the session before would
-            // make the user's cancel in the new session's claim wait the user's stop, with `session/cancel` written to an
-            // engine that has ended its turn.
-            if inner.sessions != before_session {
+            // starts with nothing handed on. A work hold of the session before would make the user's cancel in the new
+            // session's claim wait the user's stop, with `session/cancel` written to an engine that has ended its turn.
+            // For the read-only question about an open round this stop is a first stop, as the first stop of the run
+            // is: the driver has held the run at no stop of this session yet and has heard nothing of its engine's own work.
+            // A cancel that is up before its first ask is asked about.
+            let new_session = inner.sessions != before_session;
+            if new_session {
                 before = HandedOn::default();
             }
+            let first_stop = stops == 1 || new_session;
             let mut held = Held::default();
             let vote = loop {
                 let classified = classify_stage(
@@ -732,36 +752,38 @@ where
                         let deadline_passed = deadline <= Instant::now();
                         let cancel_up = plan.cancel.as_ref().is_some_and(|c| *c.borrow());
                         let answered = matches!(&raw.watched, Watched::Done(Ok(done)) if done.stop_reason != "cancelled");
-                        // The user's cancel is up at the first stop of the run, about a prompt the engine answered by itself
-                        // and no cancel was written to. The driver has held the run at no stop yet, so it has heard nothing of
-                        // the engine's own work, and no vote came back. A module that watches the engine's own rounds says,
-                        // without changing anything, whether one is open now ([`Hooks::round_open`]). If one is, the engine is
-                        // at work by itself, and the run ends for the cancel as it does after a hold. If none is, the engine
-                        // ended its turn and is not seen at work: the run keeps the outcome of the answered prompt, as before.
-                        // The question carries the collector's count of begun prompts. A first prompt that the retry ladder
-                        // resumed, or that a nudge followed, is another `session/prompt` inside this stop, answered by a later
-                        // run of the engine. Each begun prompt may have started one run, so the module takes only a start
-                        // numbered above the count for a round the engine started by itself. Inside the first stop the engine
-                        // is one process (only a fresh session, a later stage, starts it anew), so the count is that process's.
+                        // The user's cancel is up at the first stop of the run, about a
+                        // prompt the engine answered by itself and no cancel was written to. The driver has held the run at no
+                        // stop of that engine's session yet, so it has heard nothing of the engine's own work, and no vote came
+                        // back. A module that watches the engine's own rounds says, without changing anything, whether one is
+                        // open now ([`Hooks::round_open`]). If one is, the engine is at work by itself, and the run ends for
+                        // the cancel as it does after a hold. If none is, the engine ended its turn and is not seen at work:
+                        // the run keeps the outcome of the answered prompt, as before.
+                        // The question carries the count of the prompts begun in the engine process that runs now
+                        // ([`Inner::process_prompts`]). A first prompt that the retry ladder resumed, or that a nudge followed,
+                        // is another `session/prompt` inside this stop, answered by a later run of the engine. Each begun
+                        // prompt may have started one run, so the module takes only a start numbered above the count for a
+                        // round the engine started by itself. The observer numbers the runs of one engine process from 1.
+                        // So a fresh session that started the engine anew starts the count anew, and one that kept
+                        // the process leaves the count as it is.
                         // The question is also put at a later stop where the driver held the run, at this stop or the stop
                         // before, for nothing but waits that were not work ([`Held::may_ask_about_a_round`]): there the hold says
                         // nothing about the engine, and a round of its own that is open is still the user's to stop. A wait
                         // that is not work which a module voted at this stop and which came back after the cancel counts here
                         // like a hold for it: the vote is dropped and the run is not held, but the claim wait was on, and a
                         // round that opened inside that one ask is asked about before the run keeps the engine's outcome.
-                        // The count of begun prompts is the run's. It can be too high (a fresh session that started the engine
-                        // anew): the answer then is no. It can be too low after a round of the engine's own in the same engine
-                        // process: the answer may be yes until the end line of the driver's own run is written.
+                        // The count can be too low after a round of the engine's own in the same engine process: the answer
+                        // may be yes until the end line of the driver's own run is written.
                         let looked = Held {
                             at_all: held.at_all || idle_dropped,
                             ..held
                         };
-                        let round_open = looked.may_ask_about_a_round(stops == 1, before)
+                        let round_open = looked.may_ask_about_a_round(first_stop, before)
                             && voted.is_none()
                             && cancel_up
                             && answered
                             && !raw.cancel_sent
-                            && hooks.round_open(collector.prompts_begun());
+                            && hooks.round_open(inner.process_prompts(collector));
                         let stop = NoWait {
                             no_vote: voted.is_none(),
                             worked_alone: held.working || before.worked_alone || round_open,
@@ -1093,8 +1115,9 @@ impl Held {
 
     /// Whether the driver may ask its modules if a round of the engine's own is open, as far as the
     /// holds say. Never where the driver took the engine to be at work (a work hold at this stop or the stop before): there the
-    /// run ends for the cancel without the question. Else at the first stop of a run, and at a later stop only where the driver
-    /// held the run, at this stop or the stop before, for nothing but waits that were not work.
+    /// run ends for the cancel without the question. Else at a first stop,
+    /// and at a later stop only where the driver held the run, at this stop or the stop
+    /// before, for nothing but waits that were not work.
     pub fn may_ask_about_a_round(self, first_stop: bool, before: HandedOn) -> bool {
         !(self.working || before.worked_alone) && (first_stop || self.at_all || before.looked)
     }
@@ -1306,9 +1329,10 @@ where
 /// no vote comes back at a stop where the engine was working by itself when the driver last looked, the caller ends the run for the
 /// cancel or the deadline itself: for the user's cancel always, for the deadline only
 /// where the engine may still work by itself (`still_alone`: the driver held the run at this stop, or the held stop before ended
-/// with a module's prompt). At the first stop of a run the driver has looked at no time yet: with the user's cancel up and no vote
-/// back, the caller asks the modules whether a round of the engine's own is open now and hands
-/// them the count of prompts it has begun; no vote is asked for once the cancel is up.
+/// with a module's prompt). At the first stop of a run, and of a fresh session, the driver has looked at no time yet:
+/// with the user's cancel up and no vote back, the caller asks the modules whether a round of the engine's own is open now
+/// and hands them the count of prompts it has begun in the engine process that runs now; no
+/// vote is asked for once the cancel is up.
 #[allow(clippy::too_many_arguments)]
 async fn consult(
     hooks: &Hooks,

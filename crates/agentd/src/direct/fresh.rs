@@ -91,6 +91,9 @@ where
             .await
             .map_err(|e| could_not_start("restart", e))?;
         client.replace_io(reader, writer);
+        // The prompts begun so far went to the processes before this one. The new process numbers its runs from 1,
+        // and the driver counts the prompts it begins in it from here.
+        inner.process_began_at = collector.prompts_begun();
         // The new process has run nothing: its silence is counted from now, and no tool of the old one is open.
         activity.reset_for_stage();
         step(client, collector, "initialize", "initialize", init_params())

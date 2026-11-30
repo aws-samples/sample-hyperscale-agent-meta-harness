@@ -96,13 +96,15 @@ pub fn read_to_end(reader: &mut RoundsReader, max_reads: usize, mut each: impl F
 pub const OPEN_READS: usize = 64;
 
 /// Whether the log at `path` shows a round of the engine's own loop that is open now. Its last round line is a start
-/// line whose number is greater than `prompts_begun`, the count of `session/prompt`s the driver has begun. The observer counts
+/// line whose number is greater than `prompts_begun`, the count of `session/prompt`s the driver has begun in the engine
+/// process that runs now. The observer counts
 /// the runs of one engine process from 1, and every `session/prompt` starts at most one run, as a round of the engine's own
 /// does. So at most `prompts_begun` of the runs are the driver's, and a start numbered above that count is a run no prompt
 /// started: with one begun prompt a start numbered 2 or more, after one resume of the retry ladder 3 or more. A start numbered
 /// up to the count may be the run of a later prompt of the driver whose end line is not written yet, and says nothing. A count
-/// of 0 reads as 1: the first run of an engine process is never a round of its own. The caller asks at the first stop of a
-/// run, where the engine is still the one process the count was made against (only a fresh session starts it anew).
+/// of 0 reads as 1: the first run of an engine process is never a round of its own. The caller's count is made against the
+/// process whose runs the log numbers: it starts anew when a fresh session starts the engine anew, and goes on in a fresh
+/// session that keeps the process.
 ///
 /// The log is read from its start with a reader of its own: no other reader's place moves and nothing is written. The answer is
 /// yes only from a log that was read to its end: the size read of a poll found the reader's place at the file's length. It is

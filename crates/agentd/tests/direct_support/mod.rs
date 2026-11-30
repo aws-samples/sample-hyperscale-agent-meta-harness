@@ -1863,6 +1863,36 @@ impl FakeAws {
 /// A change to the agentd config a test makes before the server starts.
 pub type CfgEdit = Box<dyn FnOnce(&mut Config)>;
 
+/// What a test of the rig's own start is told about the program the rig has just started ([`StartTest::started`]).
+pub struct Started {
+    /// The process id of the started program: the namespace program under [`Opts::first_process`], `agentd serve` otherwise.
+    pub pid: u32,
+    /// The value the rig gave `--listen`.
+    pub listen: String,
+}
+
+/// The call a test of the rig's own start gets once the rig has started its program ([`StartTest::started`]).
+pub type StartedCall = Arc<dyn Fn(&Started) + Send + Sync>;
+
+/// What only the tests of the rig's own start set (`tests/b1013_rig_start_says_which.rs`). Every other test keeps the
+/// default, under which nothing here changes a start: the namespace program is `unshare`, the worker listens at the address the rig
+/// took, the wait for the namespace program's first child is 10 s and the wait for the worker's first answer is
+/// [`REAL_WORK_WITHIN`].
+#[derive(Clone, Default)]
+pub struct StartTest {
+    /// The command the rig starts in place of `unshare`, with the arguments it gives `unshare`: a stand-in that a test can end or
+    /// hold before it has a child, which the real program does not allow from outside (it has its child within a millisecond).
+    pub namespace_program: Option<Vec<String>>,
+    /// The value after `--listen`, in place of the address the rig took: a value the worker refuses, or a port the test holds.
+    pub listen: Option<String>,
+    /// Called once, after the rig has started the program and before its first look at it.
+    pub started: Option<StartedCall>,
+    /// The wait for the namespace program's first child, for a test whose case ends at that limit.
+    pub child_within: Option<Duration>,
+    /// The wait for the worker's first answer, for a test whose case ends at that limit.
+    pub up_within: Option<Duration>,
+}
+
 pub struct Opts {
     /// The engine profile name in the request: `cline` (a test profile that runs the fake engine under the real profile's
     /// environment and hidden paths) or `fake-acp`.
@@ -1941,6 +1971,8 @@ pub struct Opts {
     /// PUT of the worker leaves as one write or as two is a race between the thread that reads the file and the connection that
     /// writes the head; on one processor it falls otherwise than on all of them, and how differs from machine to machine.
     pub one_processor: bool,
+    /// The parameters of the tests of the rig's own start ([`StartTest`]); the default changes nothing.
+    pub start_test: StartTest,
 }
 
 impl Default for Opts {
@@ -1980,6 +2012,7 @@ impl Default for Opts {
             target: None,
             holds_acks: false,
             one_processor: false,
+            start_test: StartTest::default(),
         }
     }
 }
@@ -2056,6 +2089,19 @@ pub fn as_first_process(program: &Path) -> std::process::Command {
     c
 }
 
+/// The command of a first-process start: [`as_first_process`], or the stand-in that a test of the start names in place of
+/// [`UNSHARE`], with the same arguments.
+fn first_process_command(start: &StartTest, program: &Path) -> std::process::Command {
+    match start.namespace_program.as_deref() {
+        Some([stand_in, before @ ..]) => {
+            let mut c = std::process::Command::new(stand_in);
+            c.args(before).args(FIRST_PROCESS_ARGS).arg(program);
+            c
+        }
+        _ => as_first_process(program),
+    }
+}
+
 /// The ended entries of this machine whose parent is `parent`: processes that have ended and that nobody has waited for (state `Z`),
 /// as (process id, name). Read from `/proc/*/stat`, so it sees the processes of a namespace from outside it.
 pub fn ended_entries_with_parent(parent: u32) -> Vec<(u32, String)> {
@@ -2113,11 +2159,130 @@ pub fn leaving_git(dir: &Path) -> (PathBuf, PathBuf) {
     (bin, calls)
 }
 
+/// How long the start waits for the first child of the program that makes the worker's namespace, and how often it looks.
+/// Both are what they were before the start said which case it was; [`child_of`] keeps them too.
+const FIRST_CHILD_WITHIN: Duration = Duration::from_secs(10);
+const FIRST_CHILD_LOOK: Duration = Duration::from_millis(20);
+
+/// How many of the last lines of the error output file the sentence of a start that failed carries.
+const ERROR_OUTPUT_LINES: usize = 40;
+
+/// The text with which process 1 of the worker's namespace begins every line it writes to the error output. The product
+/// defines it in `say` of `crates/agentd/src/first.rs`: one `format!` holds this text, the words and the line end, and the line is
+/// written with one call, so a line of process 1 is never split. The text stands in that `format!` and in no constant that a test
+/// could name. `b1013_the_prefix_of_process_1_in_the_rig_is_the_one_the_product_writes` therefore reads it from that source file,
+/// and a change of the prefix there fails that test.
+pub const PROCESS_1_PREFIX: &str = "agentd (process 1): ";
+
+/// Whether the error output `error_output` holds the line `listening_line`, with which the worker says that it listens, as
+/// a whole line. Under a namespace program two processes write the one error output file. Process 1 writes each of its lines with
+/// one write ([`PROCESS_1_PREFIX`]); the worker writes a line in pieces. A line of process 1 can therefore land between two pieces
+/// of the worker's line, and then no whole line of the file equals the worker's line although the worker has said it. So the text
+/// of every line of process 1, from its prefix up to and with its line end, is cut out wherever it stands, also in the middle of
+/// another line, and the lines of what is left are compared. A line of process 1 that holds the same words never counts: it is cut
+/// out whole.
+pub fn says_it_listens(error_output: &str, listening_line: &str) -> bool {
+    let mut pieces = error_output.split(PROCESS_1_PREFIX);
+    let mut others = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        // What follows the prefix up to the line end is process 1's; a line of process 1 without its end is the end of the text.
+        if let Some((_, after)) = piece.split_once('\n') {
+            others.push_str(after);
+        }
+    }
+    others.lines().any(|line| line == listening_line)
+}
+
+/// What `/proc/<pid>/stat` says of a process the rig looks at from outside: its state letter, and the page faults of the
+/// children it has waited for. The second is 0 for a process that has waited for no child and above 0 once it has: the kernel adds a
+/// child's count to its parent when the parent collects the child. That tells a namespace program that waited for no child from
+/// one whose child came and went between two looks, which the list of living children cannot.
+fn state_and_waited_faults(pid: u32) -> Option<(char, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // `pid (name) state parent group session terminal foreground flags faults faults-of-waited-children ...`; the name may hold
+    // spaces and brackets, so the fields are read after its last bracket.
+    let mut rest = stat[stat.rfind(')')? + 1..].split_whitespace();
+    let state = rest.next()?.chars().next()?;
+    let waited = rest.nth(7)?.parse().ok()?;
+    Some((state, waited))
+}
+
+/// A state letter of `/proc/<pid>/stat` in the words of a sentence.
+fn state_words(state: Option<char>) -> String {
+    match state {
+        Some('R') => "state R: running".to_string(),
+        Some('S') => "state S: sleeping".to_string(),
+        Some('D') => "state D: waiting for the disk".to_string(),
+        Some('T') => "state T: stopped by a signal".to_string(),
+        Some('t') => "state t: stopped by a tracer".to_string(),
+        Some('Z') => "state Z: ended and not yet waited for".to_string(),
+        Some(other) => format!("state {other}"),
+        None => "its state could not be read".to_string(),
+    }
+}
+
+/// A length of time in the words of a sentence: whole seconds as `10 s`, anything else in milliseconds.
+fn span(length: Duration) -> String {
+    if length.subsec_nanos() == 0 {
+        format!("{} s", length.as_secs())
+    } else {
+        format!("{} ms", length.as_millis())
+    }
+}
+
+/// The part of a start's sentence that names another process's answer at the worker's address.
+fn another(answers_at: Option<&str>) -> String {
+    answers_at
+        .map(|at| format!("; another process answers at {at}"))
+        .unwrap_or_default()
+}
+
+/// The first living child of the process `outer`, as the kernel lists it now.
+fn first_child_now(outer: u32) -> Option<u32> {
+    std::fs::read_to_string(format!("/proc/{outer}/task/{outer}/children"))
+        .ok()
+        .and_then(|c| c.split_whitespace().next().and_then(|p| p.parse().ok()))
+}
+
+/// The rig's hold on the port of a worker that it starts as a process: a socket that is bound to a port of the loopback
+/// address with address reuse on and that never listens. Before this item the rig listened on a port, read its number and gave the
+/// port back; the worker bound it a moment later, and in between another process could get it (a bind to port 0, the own port of
+/// an outgoing connection), after which the worker ended with "Address already in use". While the hold stands the kernel gives the
+/// port to no bind to port 0 and to no outgoing connection and refuses a bind by number without address reuse; the worker's
+/// listener has address reuse on, binds the port by number and listens. The rig drops the hold when the worker has answered.
+///
+/// THE GAP THAT IS LEFT: a process that binds this very port BY NUMBER with address reuse on and listens before the worker does.
+/// The worker then ends with "Address already in use" in its error output, and the start says so in its sentence. Closing that too
+/// would take a change of the product: `agentd serve` prints the listen value it was given, not the address of its listener, so it
+/// cannot be given port 0 and asked which port it chose.
+pub struct PortHold {
+    _socket: tokio::net::TcpSocket,
+    pub addr: std::net::SocketAddr,
+}
+
+impl PortHold {
+    pub fn take() -> Self {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .unwrap();
+        let addr = socket.local_addr().unwrap();
+        Self {
+            _socket: socket,
+            addr,
+        }
+    }
+}
+
 /// The real `agentd serve` binary, killed when the test ends.
 pub struct Process {
     child: std::process::Child,
     /// The process id of `agentd serve` on this machine when `child` is the program that made its namespace ([`Opts::first_process`]).
+    /// `None` under such a program until the start has seen its first child.
     in_namespace: Option<u32>,
+    /// `child` is the program that makes the worker's namespace ([`Opts::first_process`]).
+    under_namespace_program: bool,
     pub log_file: PathBuf,
     /// How long the program took from its start to its first `/ping` 200.
     pub start_took: Duration,
@@ -2125,6 +2290,12 @@ pub struct Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
+        // A start that failed while it waited for the namespace program's first child. The value exists before that wait, so
+        // the panic of the wait ends the program too; before, it was left running and a program that was only slow started its worker
+        // after the test had ended.
+        if self.under_namespace_program && self.in_namespace.is_none() {
+            self.end_unseen_children();
+        }
         // The first process of a process-id namespace takes every process of the namespace with it; the program that made the namespace
         // would leave it running.
         if let Some(pid) = self.first_to_end() {
@@ -2140,25 +2311,180 @@ impl Drop for Process {
 
 /// The first child of the process `outer`: `agentd serve` under the program that made its namespace, and the worker under a first
 /// process.
+///
+/// The START of a worker under a namespace program no longer waits here: it looks at the program it started too and says
+/// which case it was ([`Process::first_child_within`]). This wait stays for a process the caller did not start and cannot wait for.
 pub fn child_of(outer: u32) -> u32 {
-    let children = format!("/proc/{outer}/task/{outer}/children");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + FIRST_CHILD_WITHIN;
     loop {
-        let found = std::fs::read_to_string(&children)
-            .ok()
-            .and_then(|c| c.split_whitespace().next().and_then(|p| p.parse().ok()));
-        if let Some(pid) = found {
+        if let Some(pid) = first_child_now(outer) {
             return pid;
         }
         assert!(
             Instant::now() < deadline,
             "agentd under the namespace program {outer}"
         );
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(FIRST_CHILD_LOOK);
     }
 }
 
 impl Process {
+    /// What the rig's sentences call the program it started.
+    fn started_as(&self) -> &'static str {
+        if self.under_namespace_program {
+            "the namespace program"
+        } else {
+            "agentd serve"
+        }
+    }
+
+    /// What the started program and the worker have written to the error output file so far, whatever its bytes are. The
+    /// namespace program and everything under it write into the one file; it is a file and no pipe, so no writer ever waits for a
+    /// reader. The namespace program's own lines begin with its name (`unshare:`).
+    fn error_output(&self) -> String {
+        std::fs::read(&self.log_file)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default()
+    }
+
+    /// The last lines of the error output, for the sentence of a start that failed.
+    fn error_output_words(&self) -> String {
+        let text = self.error_output();
+        let path = self.log_file.display();
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.iter().all(|line| line.trim().is_empty()) {
+            return format!("the error output ({path}) is empty");
+        }
+        let from = lines.len().saturating_sub(ERROR_OUTPUT_LINES);
+        format!(
+            "the error output ({path}), its last {} of {} lines:\n{}",
+            lines.len() - from,
+            lines.len(),
+            lines[from..].join("\n")
+        )
+    }
+
+    /// The first child of the namespace program the rig has just started: `agentd serve` as process 1 of its namespace. The
+    /// wait and its look are those of [`child_of`]. At every look the rig also looks at the program itself, and a wait that ends
+    /// without a child says which case it was, with the error output:
+    /// - the program has ended, no look saw a child of it and it waited for none (its own failure, or a signal), with its status.
+    ///   The rig can know no more than that: a program that a signal from outside ended after its fork and before a look had a
+    ///   child, and it reads the same;
+    /// - a child came and went between two looks: the program has ended with the status of a child it waited for. A child that lives
+    ///   shorter than one look cannot be seen in the list of living children; that the program waited for one can
+    ///   ([`state_and_waited_faults`]);
+    /// - the program is still without a child at the limit, with its state (`T`: something stopped it).
+    fn first_child_within(&mut self, limit: Duration, began: Instant) -> u32 {
+        let outer = self.child.id();
+        let deadline = Instant::now() + limit;
+        loop {
+            if let Some(pid) = first_child_now(outer) {
+                return pid;
+            }
+            let looked = state_and_waited_faults(outer);
+            // Only the rig waits for this program, so its entry stays (state `Z`) until the status is collected here: the count
+            // of its waited children is read before.
+            let ended = match looked {
+                Some(('Z', _)) | None => self.child.try_wait().unwrap(),
+                Some(_) => None,
+            };
+            if let Some(status) = ended {
+                let after = span(began.elapsed());
+                let which = match looked {
+                    Some((_, 0)) => format!(
+                        "that program has ended ({status}) {after} after its start; no look saw a child of it and it waited for none"
+                    ),
+                    Some(_) => format!(
+                        "a child came and went: that program has ended ({status}) {after} after its start with the status of a child it \
+                         waited for, and no look saw the child (one look every {})",
+                        span(FIRST_CHILD_LOOK)
+                    ),
+                    None => format!(
+                        "that program has ended ({status}) {after} after its start; whether it had a child could not be read"
+                    ),
+                };
+                panic!(
+                    "agentd under the namespace program {outer}: {which}\n{}",
+                    self.error_output_words()
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "agentd under the namespace program {outer}: that program is still without a child after {} ({})\n{}",
+                span(limit),
+                state_words(looked.map(|(state, _)| state)),
+                self.error_output_words()
+            );
+            std::thread::sleep(FIRST_CHILD_LOOK);
+        }
+    }
+
+    /// The sentence of a start whose program has ended before the worker answered; `None` while the program runs.
+    fn ended_words(&mut self, began: Instant, answers_at: Option<&str>) -> Option<String> {
+        let status = self.child.try_wait().unwrap()?;
+        Some(format!(
+            "{} {} has ended ({status}) {} after its start{}\n{}",
+            self.started_as(),
+            self.child.id(),
+            span(began.elapsed()),
+            another(answers_at),
+            self.error_output_words()
+        ))
+    }
+
+    /// The sentence of a start whose worker has not answered within `limit` while the started program still runs.
+    fn still_runs_words(&self, limit: Duration, answers_at: Option<&str>) -> String {
+        let outer = self.child.id();
+        let state_of = |pid: u32| state_words(state_and_waited_faults(pid).map(|(state, _)| state));
+        let child = self
+            .in_namespace
+            .map(|pid| format!(", its first child {pid} ({})", state_of(pid)))
+            .unwrap_or_default();
+        format!(
+            "no answer from its own listener within {}; {} {outer} still runs ({}){child}{}\n{}",
+            span(limit),
+            self.started_as(),
+            state_of(outer),
+            another(answers_at),
+            self.error_output_words()
+        )
+    }
+
+    /// Ends the children of a namespace program whose first child the start never saw, before the drop ends the program
+    /// itself. The program is stopped first, so that it starts no child while its list is read, and every child it has is ended with
+    /// KILL (the first process of a namespace takes the namespace with it). The signals are system calls: a machine with no room
+    /// for a new process could not start a `kill` program. A program that has ended has no child the rig could name.
+    fn end_unseen_children(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return;
+        }
+        let outer = self.child.id();
+        let pid_of = |pid: u32| {
+            i32::try_from(pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+        };
+        let Some(program) = pid_of(outer) else {
+            return;
+        };
+        let _ = rustix::process::kill_process(program, rustix::process::Signal::STOP);
+        let deadline = Instant::now() + FIRST_CHILD_WITHIN;
+        while !matches!(state_and_waited_faults(outer), Some(('T' | 'Z', _)) | None)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let children = std::fs::read_to_string(format!("/proc/{outer}/task/{outer}/children"))
+            .unwrap_or_default();
+        for child in children
+            .split_whitespace()
+            .filter_map(|p| p.parse().ok())
+            .filter_map(pid_of)
+        {
+            let _ = rustix::process::kill_process(child, rustix::process::Signal::KILL);
+        }
+    }
+
     /// The process that the drop ends with KILL: `agentd serve` as process 1 of its namespace, and only while the program that made
     /// the namespace still runs. That program waits for process 1, so the number stays taken until it has ended; afterwards
     /// the machine may give the number to any other process, and the drop names none.
@@ -2543,20 +2869,32 @@ impl Direct {
                 .map(|(k, v)| ((*k).to_string(), v.clone())),
         );
         let app = App::new(cfg, log.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        // The in-process server keeps its listener. A real process gets a port that the rig holds for it until it listens.
+        let (listener, hold, addr) = if as_process {
+            let hold = PortHold::take();
+            let addr = hold.addr;
+            (None, Some(hold), addr)
+        } else {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            (Some(listener), None, addr)
+        };
         let mut process = None;
         if as_process {
-            // The process takes the port the listener held; the in-process server is not started.
-            drop(listener);
+            // The process takes the port the rig holds; the in-process server is not started.
             let log_file = dir.join("agentd.log");
+            let listen = opts
+                .start_test
+                .listen
+                .clone()
+                .unwrap_or_else(|| addr.to_string());
             let mut command = if opts.first_process {
-                as_first_process(Path::new(env!("CARGO_BIN_EXE_agentd")))
+                first_process_command(&opts.start_test, Path::new(env!("CARGO_BIN_EXE_agentd")))
             } else {
                 std::process::Command::new(env!("CARGO_BIN_EXE_agentd"))
             };
             command
-                .args(["serve", "--listen", &addr.to_string()])
+                .args(["serve", "--listen", &listen])
                 .args(opts.serves_itself.then_some(agentd::first::WORKER_FLAG))
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
@@ -2569,29 +2907,64 @@ impl Direct {
             // A process takes the processors of the thread that starts it.
             let all = opts.one_processor.then(on_one_processor);
             let child = command.spawn().unwrap();
+            // The rig's process value exists before any wait of the start, so that a start that fails ends what it started.
+            let mut started = Process {
+                child,
+                in_namespace: None,
+                under_namespace_program: opts.first_process,
+                log_file,
+                start_took: Duration::ZERO,
+            };
             if let Some(all) = all {
                 rustix::thread::sched_setaffinity(None, &all).unwrap();
             }
-            let in_namespace = opts.first_process.then(|| child_of(child.id()));
-            process = Some(Process {
-                child,
-                in_namespace,
-                log_file,
-                start_took: Duration::ZERO,
-            });
-            let deadline = Instant::now() + REAL_WORK_WITHIN;
+            if let Some(told) = &opts.start_test.started {
+                told(&Started {
+                    pid: started.child.id(),
+                    listen: listen.clone(),
+                });
+            }
+            if opts.first_process {
+                let within = opts.start_test.child_within.unwrap_or(FIRST_CHILD_WITHIN);
+                started.in_namespace = Some(started.first_child_within(within, began));
+            }
+            let up_within = opts.start_test.up_within.unwrap_or(REAL_WORK_WITHIN);
+            let deadline = Instant::now() + up_within;
             // A first process is looked for every 5 ms, so that the cost test can tell two starts apart; every other test keeps
             // its 50 ms.
             let pause = Duration::from_millis(if opts.first_process { 5 } else { 50 });
-            while http("GET", &format!("http://{addr}/ping"), None).await.0 != 200 {
-                assert!(Instant::now() < deadline, "agentd serve did not come up");
+            let ping = format!("http://{listen}/ping");
+            let listening_line = format!("agentd: listening on {listen}");
+            let mut another_answers = false;
+            loop {
+                if http("GET", &ping, None).await.0 == 200 {
+                    // An answer is the worker's when the worker's own error output says that it listens at the address.
+                    // On a taken port another process may answer while the worker has ended, or is about to.
+                    if says_it_listens(&started.error_output(), &listening_line) {
+                        break;
+                    }
+                    another_answers = true;
+                }
+                // A start that cannot come up any more says so at once, with the status and the worker's own words, in
+                // place of one sentence after the whole wait.
+                let answers_at = another_answers.then_some(ping.as_str());
+                if let Some(words) = started.ended_words(began, answers_at) {
+                    panic!("agentd serve did not come up: {words}");
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "agentd serve did not come up: {}",
+                    started.still_runs_words(up_within, answers_at)
+                );
                 tokio::time::sleep(pause).await;
             }
-            if let Some(p) = process.as_mut() {
-                p.start_took = began.elapsed();
-            }
+            started.start_took = began.elapsed();
+            // The worker listens: the hold on its port has done its work.
+            drop(hold);
+            process = Some(started);
         } else {
             let served = app.clone();
+            let listener = listener.expect("the in-process server's listener");
             tokio::spawn(async move { serve(served, listener).await.unwrap() });
         }
 

@@ -49,7 +49,7 @@ Owned by `crates/agentd/AGENTS.md`. Two kinds of files:
   | `on_controls` (sync) | `TurnControls::deliver`, every batch from the internal API, all kinds | `&[PendingControl]` | nothing |
   | `on_turn_end` (async) | a prompt with its retries ended; the prompt was answered (or a module's interrupt was, or ran out of grace), nothing failed before it, the user's cancel is not up, time is left | `TurnEnd { n, session_id, session, raw, classified, files_changed, interrupted, time_left, tool_calls }` | `TurnVote` (also `Wait`: the hold) |
   | `on_seal` (async) | after the answer window and the automatic remedies also finish the run; same conditions | `TurnEnd` | `TurnVote` |
-  | `round_open` (sync) | the user's cancel is up at the first stop of a run, no vote came back, the engine answered the prompt itself and no cancel was written to it | the count of `session/prompt`s the driver has begun | `bool`: a round of the engine's own loop is open now. Read-only: no vote, no claim, no change of the module |
+  | `round_open` (sync) | the user's cancel is up at the first stop of a run or of a fresh session, no vote came back, the engine answered the prompt itself and no cancel was written to it | the count of `session/prompt`s the driver has begun in the engine process that runs now | `bool`: a round of the engine's own loop is open now. Read-only: no vote, no claim, no change of the module |
   | `usage_outside_prompts` (sync) | the engine is reaped, before the run's usage is set and before `on_shutdown`; every run whose engine started | none | adds to the run's usage: the tokens the module saw the engine spend that no answered prompt reported |
   | `on_shutdown` (async) | start of the end sequence: the engine is gone, nothing is committed or uploaded yet; EVERY ending | `Shutdown { env, classified }` | nothing |
   | `on_summary` (async) | `summary.json` is built, after `on_shutdown`, before the summary is checked and uploaded; EVERY ending | `SummaryCtx { env, classified, summary: &mut DirectSummary }` | the summary (a module adds its own members: `skills`; `build_summary` sets `engine_config` to `None`, only a module's `on_summary` sets it, and a run without engine settings has none) |
@@ -376,15 +376,22 @@ that sees this (the `goal` module) votes `Wait { until }` at `on_turn_end` inste
   other question, `DirectHook::round_open`: is a round of the engine's own loop open now? The question changes nothing and no module
   votes. It is asked whenever no vote came back for the cancel at that stop: also when the modules were asked, the cancel came up in that
   poll and no module had said that the engine still works, so that their votes were dropped. The driver hands the question the count of `session/prompt`s it has begun
-  (`DirectCollector::prompts_begun`). The goal module answers from the observer's rounds log with a reader of its own
+  in the engine process that runs now.
+  The goal module answers from the observer's rounds log with a reader of its own
   (`rounds::follow_up_open`): the last round line is a start line whose number is greater than that count. The observer counts the
   runs of one engine process from 1, and every `session/prompt` starts at most one run, as a round of the engine's own does. So of
   the runs numbered so far at most the count are the driver's, and a start numbered above the count is a run no prompt started:
   with one begun prompt a start numbered 2 or more, after one resume of the retry ladder 3 or more. A last start numbered up to the
   count may be the run of the driver's own later prompt (the resume) whose end line is not written yet: the look says `false`, and
-  the run keeps the outcome of the answered prompt. The count is the right one because the engine is one process inside the first
-  stop: the retry ladder resumes in the same session and switches route or model there, and only a fresh session, a stage of its
-  own that ends at a later stop, starts the engine anew (its numbers then start again at 1 while the driver's count goes on). The
+  the run keeps the outcome of the answered prompt. The count is the right one because it is taken per engine process:
+  the retry ladder resumes in the same session and switches route or model there, and only a fresh session starts the engine
+  anew (`fresh::start`, the one place that does; its numbers then start again at 1, and the driver's count starts anew with
+  it). A fresh session that keeps the engine process (the context is full, a replay was rejected, or the person asked for one
+  while the engine lives) keeps the count, as the observer's numbers go on in that process. The log is one file for every
+  engine process of a run: the observer appends to it. The question is put only about an answered prompt, and the pinned engine
+  has written the start line of that prompt's run by then (its end line may not be written yet), so the log's last round line is
+  of the process that runs now, also when the engine that died left a start line open; a new engine whose observer wrote no
+  line is in the accepted rest below. The
   pinned engine writes a run's end line before it answers the prompt of that run, so none of its prompts' own runs stands open at
   the stop. The rule does not rest on that order, with one exception: an engine that started a round of its own before a later
   prompt of the driver and wrote that prompt's end line after its answer would have the prompt's own run read as a round, because
@@ -395,7 +402,8 @@ that sees this (the `goal` module) votes `Wait { until }` at `on_turn_end` inste
   (`stopped_by_user`). With no open round the run ends with the outcome of the answered prompt, as before, and nothing is written to the
   engine: the engine ended its turn and is not seen at work. That holds for an engine that never claimed the goal, though the goal module
   would keep the run open if it were asked for a vote, and for the short time between the first answer and the start line of the follow-up
-  round the plugin has queued. The question is not asked at a later stop,
+  round the plugin has queued. The first stop of a fresh session is a first stop for the question too, because the
+  driver has held the run at no stop of that session yet. The question is not asked at a later stop,
   about a prompt the engine answered as `cancelled`, or when `session/cancel` was already written to the prompt (the user's cancel during the
   open prompt, or a module's interrupt). The engine's user can write the log: a forged line can only make a run the user cancelled read as
   the user's stop, or leave it as it would read without the question. Tests: `crates/agentd/tests/b988_cancel_before_the_first_ask.rs`
@@ -432,14 +440,33 @@ that sees this (the `goal` module) votes `Wait { until }` at `on_turn_end` inste
   written. With a real engine a running tool means a round, whose start line the question reads; the driver does not use the tool
   fact of the wire for the cancel. A user's message that goes out to such an engine in that look is answered from the
   engine's queue, and the message module's tripwire replaces the engine, as for any message sent while no module says that the
-  engine works. The rest holds one instant at a change of the session too (the bullet on `WaitIdle` below): at the first stop of a
-  fresh session after a stop that was held (for an engine at work, or for the claim wait), a cancel that is up when the answer of
-  the new session's first prompt has been read and before the modules are asked, with a round of the new engine's own open, reads
-  as an engine that reported done: nothing is asked and no `session/cancel` is written (before the reset at a change of the
-  session: the user's stop, `session/cancel` written once). It is the reading of every later stop with nothing handed on
-  (`b988_at_a_later_stop_nothing_is_asked_and_the_run_keeps_the_engines_outcome`). The case of the claim wait was read and not
-  run. A change of the session that keeps the engine process (the context is full, a replay was rejected) was read and not run
-  either: the tests' rig starts the engine anew. Tests: the sixteen tests of `crates/agentd/tests/b995_cancel_in_the_claim_wait_today.rs`.
+  engine works. One instant at a change of the session was in this rest to and is not any more (the bullet on
+  `WaitIdle` below): at the first stop of a fresh session after a stop that was held when its engine died (for an engine at work,
+  or for the claim wait), a cancel that is up when the answer of the new session's first prompt has been read and before the
+  modules are asked is asked about. With a round of the new engine's own open it is the user's stop with `session/cancel` written
+  once to the new engine; with none the run keeps the outcome of the answered prompt and nothing is written. Each of the
+  following was run for both kinds of hold: the rule as it is now; the reading in between, in which nothing was asked and an
+  open round read as an engine that reported done; and the reading before the reset at a change of the session (after a stop
+  held for an engine at work the user's stop, `session/cancel` written once; after a stop held for the claim wait the question
+  was put, with the run's count, which was too high for an engine that was started anew, so the answer was no). A later stop
+  of the same session with nothing handed on is still not asked about
+  (`b988_at_a_later_stop_nothing_is_asked_and_the_run_keeps_the_engines_outcome` for the first session of a run,
+  `b1011_at_a_later_stop_of_a_fresh_session_nothing_is_asked_and_the_run_keeps_the_engines_outcome` for a fresh session). A
+  change of the session that keeps the engine process is run too, for a full context: the count goes on in the kept process.
+  The first stop of every fresh session is a first stop for the question, also when the engine process is kept, and the limit
+  of the count is accepted there: in a fresh session that keeps the engine process after rounds of the engine's own, the run of
+  that session's first prompt is numbered above the count until its end line is written. A cancel in that window reads as the
+  user's stop with `session/cancel` written once; with the end line written it reads the engine's outcome and nothing is
+  written. The same holds at a later stop beside a claim wait in a new engine process, for the run of the driver's prompt
+  after a round of that engine's own. It is not known
+  whether the pinned engine writes the end line of a prompt's run before the prompt's answer reaches the driver; the order
+  named above, a run's end line before the answer of its prompt, is the order as far as the repository shows it,
+  and a real engine's timing there is not measured. The reason for the rule: an
+  engine that reads as one that reported done while a round of its own is open would have unfinished work called done; a
+  user's stop that is read by mistake names a cancel the user did make, and the work is kept either way. After a restart,
+  when the new engine's observer wrote no line, the dead engine's open start is the log's last round line, and a cancel at
+  the first stop of the fresh session reads as the user's stop with `session/cancel` written once; with a working observer it
+  cannot happen. Tests: the sixteen tests of `crates/agentd/tests/b995_cancel_in_the_claim_wait_today.rs`.
 - A hold for a `WaitIdle` is not the engine at work, and the driver keeps the two facts of a stop apart (`driver::Held`: held at
   all, held because a module said that the engine works). Such a hold reads the pipe and asks again like any other, and a closed pipe is
   a dead engine. At the user's cancel (also one that wakes it from its sleep) and at the run's deadline it writes nothing and returns
@@ -460,25 +487,39 @@ that sees this (the `goal` module) votes `Wait { until }` at `on_turn_end` inste
   of a fresh session starts with nothing handed on (`before_session` in the stage loop). A cancel in the claim wait of the new
   session is therefore asked about and, with no round open, keeps the outcome of the prompt the new engine answered, also when the
   stop before the change was held for an engine at work and that engine died (before: the user's stop, `session/cancel` written
-  once to the new engine, nothing asked). A cancel that is up before the first ask of that stop keeps the outcome too and is not
-  asked about, as at any later stop with no such wait beside it. With no change of the session a work hold of the stop before
-  still makes the cancel the user's stop. The question about an open round is put there too (`Held::may_ask_about_a_round`): at the first stop, and at a later stop
+  once to the new engine, nothing asked). A cancel that is up before the first ask of that stop is asked about as well:
+  with a round of the new
+  engine's own open it is the user's stop with `session/cancel` written once, and with none the run keeps the outcome and nothing
+  is written. The question carries the count of the prompts begun in the engine process that runs now, so an engine that was
+  started anew is asked about by its own numbers, also in the claim wait of its session.
+  With no change of the session a work hold of the stop before
+  still makes the cancel the user's stop. The question about an open round is put there too (`Held::may_ask_about_a_round`): at a first stop (of the run or of a fresh session), and at a later stop
   only where the driver held the run, at that stop or the one before, for nothing but such waits, or where such a wait was voted at
   that stop and dropped late; at a later stop with no such wait beside it nothing is asked, as before. The tree is measured again after the holds of a stop, of either kind, so the last question and
   what follows it carry what the tree holds then. A stop held for both kinds is a work stop.
-  Tests: the twenty-three `b995_` tests of `crates/agentd/tests/direct_hold.rs` (scripted modules on a stopped clock: a cancel that wakes
-  such a hold; an open round; the late vote; a prompt that replaced it; work beside it; the stop after it with no prompt and with a
-  module's prompt, at the cancel and at the deadline; the deadline, the silence limit and the tool-idle limit in it; the deadline in
-  it at the stop after a work stop that ended with no prompt, which holds that `NoWait::still_alone` reads the work fact; the two
-  facts as functions; and five with a change of the session in mind: an engine that dies in a work hold is started again in a
-  fresh session by a run with an answer window, and the cancel wakes the claim wait's hold of the new session, with no round open
-  and with one open, or is up before the first ask of that stop; inside the new session a first stop held for an engine at work, a
-  further prompt answered and the cancel at the next stop, which is the user's stop with one cancel and no question and holds the
-  stamp of the session (`b995_inside_a_new_session_a_stop_held_for_work_makes_the_cancel_at_the_next_stop_the_users_stop`); the same
-  history in one session, which stays the user's stop; and three for a wait that is not work
-  which comes back after the cancel at a later stop with no hold beside it: with a round open it is asked about and the run is the
-  user's stop, with none the run keeps the engine's outcome, and in a run with an answer window the tree is measured once at that
-  stop, which tells the dropped vote from a kept one).
+  Tests: the twenty-three `b995_` tests of `crates/agentd/tests/direct_hold.rs`. The
+  fourteen `b1011_` tests of the same file. Eight on a stopped clock, in
+  which a module answers with the look at a real log (over a restart the lines of the engine that died stand in front of the
+  new engine's) and keeps the count it is handed: the cancel before the first ask of a
+  fresh session whose engine was started anew, after a stop held for an engine at work and after one held for the claim wait,
+  each with a round open (the user's stop, one `session/cancel`) and with none (the engine's outcome, nothing written), the
+  count being 1; the claim wait of such a session, where the look is handed 1 and not the run's 2; a fresh session that keeps
+  the engine process, where the count is 2 and the run of that session's first prompt is no round, and where a round numbered 3
+  is one; and one engine process after a round of the engine's own, where the count and the answer are as before. Four more
+  of that kind pin the accepted limits: the kept process after a round of the engine's own with the end line of the new
+  session's first run written, which is no round
+  (`b1011_in_a_kept_engine_process_after_a_round_of_the_engines_own_an_ended_first_run_of_a_fresh_session_is_no_round`; the
+  same log without that end line is the log of the round numbered 3 above, the user's stop); a later stop beside a claim wait
+  in a new engine process after a round of that engine's own, where the count is 2, the driver's open run numbered 3 reads as
+  the user's stop and the same run with its end line is no round
+  (`b1011_beside_a_claim_wait_in_a_new_engine_process_the_drivers_open_run_after_a_round_of_the_engines_own_is_the_users_stop`,
+  `b1011_beside_a_claim_wait_in_a_new_engine_process_the_drivers_ended_run_after_a_round_of_the_engines_own_is_no_round`); and
+  a log whose last round line is the open start of the engine that died, where the count is 1 and the cancel is the user's
+  stop (`b1011_the_open_start_of_the_engine_that_died_as_the_logs_last_round_line_is_the_users_stop`). One on a stopped clock
+  with a scripted answer holds that a later stop of a fresh session with no wait beside it is not asked about
+  (`b1011_at_a_later_stop_of_a_fresh_session_nothing_is_asked_and_the_run_keeps_the_engines_outcome`). One reads the worker's
+  sources: `fresh::start` is the one place that starts an engine process again and sets the count behind the restart
+  (`b1011_one_place_of_the_worker_starts_an_engine_process_again`).
 - A module that waits keeps its own bound: the hold has no cap of its own beyond the deadline and the silence limit. Tests: `crates/agentd/tests/direct_hold.rs`, `crates/agentd/tests/direct_hooks_unit.rs`.
 
 ### The research module

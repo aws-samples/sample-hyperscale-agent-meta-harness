@@ -2676,11 +2676,12 @@ async fn b995_with_no_change_of_the_session_a_stop_held_for_work_makes_the_cance
 }
 
 /// The cancel is up when the answer of the new session's first prompt has been read, before the modules are asked at that
-/// stop. Nothing of the stop before the session change is handed on, the stop is a later stop of the run with no wait beside it,
-/// and nothing is asked: the run keeps the outcome of the prompt the new engine answered and nothing is written. Before, the work
-/// hold of the stop before the change made it the user's stop with `session/cancel` written once.
+/// stop. Nothing of the stop before the session change is handed on. The stop is a first stop for the question about
+/// an open round, which is put once. With no round open the run keeps the outcome of the prompt the new engine answered and
+/// nothing is written. Before, the work hold of the stop before the change made it the user's stop with `session/cancel`
+/// written once to nothing was asked there.
 #[tokio::test(start_paused = true)]
-async fn b995_a_cancel_before_the_first_ask_of_a_new_session_keeps_the_engines_outcome_and_nothing_is_asked()
+async fn b995_a_cancel_before_the_first_ask_of_a_new_session_keeps_the_engines_outcome_and_is_asked_about_once()
  {
     let goal = Arc::new(ArmedAgain::default());
     let rounds = Rounds::new(false);
@@ -2706,8 +2707,8 @@ async fn b995_a_cancel_before_the_first_ask_of_a_new_session_keeps_the_engines_o
     assert_eq!(run.end.raw.message, "second");
     assert_eq!(
         rounds.questions(),
-        0,
-        "nothing is asked at a later stop with no wait beside it"
+        1,
+        "the question is put once at the first stop of the new session"
     );
     assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
     assert!(!run.end.raw.cancel_sent);
@@ -2796,6 +2797,754 @@ async fn b995_inside_a_new_session_a_stop_held_for_work_makes_the_cancel_at_the_
         rounds.questions(),
         0,
         "a work hold at the stop before, in the same session, needs no question"
+    );
+}
+
+// ---- the first stop of a fresh session is a first stop for the question ---------------------------------------------------
+
+/// The goal module of a run whose engine never claims the goal: at every ask it waits for a sign of its own, the claim wait,
+/// which is not work. It counts its asks in the first session and in the sessions after it.
+#[derive(Default)]
+struct WaitsForAClaim {
+    first: AtomicU32,
+    later: AtomicU32,
+}
+
+impl DirectHook for WaitsForAClaim {
+    fn name(&self) -> &'static str {
+        "goal"
+    }
+
+    fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        Box::pin(async move {
+            let asks = if end.session == 1 {
+                &self.first
+            } else {
+                &self.later
+            };
+            asks.fetch_add(1, Ordering::SeqCst);
+            looks(10_000)
+        })
+    }
+}
+
+/// What the first stop of the run was held for when its engine died.
+#[derive(Clone, Copy, Debug)]
+enum HeldFor {
+    /// A module said that the engine works by itself.
+    Work,
+    /// The goal module's wait for a sign of a claim: not work.
+    TheClaimWait,
+}
+
+/// The rounds log over a restart of the engine, as the observer leaves it: it appends to one file and numbers the runs of
+/// each engine process from 1. First the lines of the engine that died: it answered one prompt and, if it was at work when it
+/// died, it was in a round of its own that never ended. Then the lines of the new engine: the run of its one prompt and, with
+/// `round_open`, a round of its own that is open. Without one the log's last line is the end of the new engine's run 1, and
+/// the open start of the engine that died stands in front of it and says nothing.
+fn log_over_a_restart(died_at_work: bool, round_open: bool) -> Vec<&'static str> {
+    let mut log = vec![START_1, END_1];
+    if died_at_work {
+        log.push(START_2);
+    }
+    log.extend([START_1, END_1]);
+    if round_open {
+        log.push(START_2);
+    }
+    log
+}
+
+/// The run ended as the user's stop, and the engine was told once.
+fn the_users_stop_and_one_cancel(run: &Sessions, engine: &Received) {
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::StoppedByUser);
+    assert!(run.end.raw.cancel_sent);
+    assert_eq!(
+        count(engine, "session/cancel"),
+        1,
+        "the engine is told once"
+    );
+}
+
+/// The run kept the outcome of the prompt the engine answered, and nothing was written to the engine.
+fn the_engines_outcome_and_nothing_written(run: &Sessions, engine: &Received) {
+    assert_eq!(
+        classify(&run.end.raw).outcome,
+        DirectOutcome::ReportedDone,
+        "the run did not keep the outcome of the prompt the engine answered"
+    );
+    assert!(!run.end.raw.cancel_sent);
+    assert_eq!(
+        count(engine, "session/cancel"),
+        0,
+        "session/cancel was written to an engine that had ended its work"
+    );
+}
+
+/// The first stop of the run is held, for an engine at work or for the claim wait, and the engine dies in that hold. The
+/// harness starts it again in a fresh session, whose first prompt the new engine answers. The user's cancel is delivered when
+/// that answer has been read: it is up before the modules are asked at the first stop of the new session. `round_open`: a
+/// round of the new engine's own is open at the cancel. The module that reads the rounds log answers with the product's look
+/// and keeps the count it was handed.
+async fn a_cancel_before_the_first_ask_of_a_new_session(
+    held_for: HeldFor,
+    round_open: bool,
+) -> (Sessions, Received, Arc<RoundsLog>) {
+    let rounds = RoundsLog::new(&log_over_a_restart(
+        matches!(held_for, HeldFor::Work),
+        round_open,
+    ));
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 2);
+    let work = Arc::new(ArmedAgain::default());
+    let claim = Arc::new(WaitsForAClaim::default());
+    let goal: Arc<dyn DirectHook> = match held_for {
+        HeldFor::Work => work.clone(),
+        HeldFor::TheClaimWait => claim.clone(),
+    };
+    let run = drive_sessions(
+        // The engine answers its prompt and its output ends two seconds later: inside the hold that the goal module's vote began.
+        dies_at_work(),
+        vec![vec![vec![chunk("second"), Step::Finish]]],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![at.clone(), goal, rounds.clone()],
+        controls,
+    )
+    .await;
+    // TRIGGER PRESENT: the engine died while the run was held (a run that was not held ends at its first answer and starts no
+    // session), it was started again in one fresh session, the one prompt of that session was answered, the cancel was
+    // delivered at that answer, and no module was asked for a vote at that stop.
+    assert_eq!(run.end.fresh_sessions.len(), 1, "no fresh session began");
+    assert_eq!(run.end.fresh_sessions[0].reason, "engine_died");
+    assert!(
+        run.end.fresh_sessions[0].restarted_process,
+        "the engine process was not started again: the test proves nothing"
+    );
+    let second = run.second();
+    assert_eq!(count(&second, "session/prompt"), 1);
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer of the new session's prompt: the test proves nothing"
+    );
+    match held_for {
+        HeldFor::Work => assert_eq!(work.idle_asks.load(Ordering::SeqCst), 0),
+        HeldFor::TheClaimWait => {
+            assert_eq!(
+                claim.first.load(Ordering::SeqCst),
+                1,
+                "the first stop was not held for the claim wait when the engine died: the test proves nothing"
+            );
+            assert_eq!(claim.later.load(Ordering::SeqCst), 0);
+        }
+    }
+    assert_eq!(run.end.raw.message, "second");
+    assert_eq!(
+        count(&run.first, "session/cancel"),
+        0,
+        "session/cancel was written to the engine that died"
+    );
+    (run, second, rounds)
+}
+
+/// The first stop of a fresh session is a first stop for the question about an open round. The engine died in a hold
+/// for an engine at work, and a round of the new engine's own is open when the cancel is read. The question is put once, with
+/// the one prompt the driver has begun in the new engine process: the run ends as the user's stop and the new engine is told
+/// once. Before, nothing was asked there and the run read as an engine that reported done.
+#[tokio::test(start_paused = true)]
+async fn b1011_a_round_open_at_the_first_stop_of_a_new_session_after_a_stop_held_for_work_is_the_users_stop()
+ {
+    let (run, second, rounds) =
+        a_cancel_before_the_first_ask_of_a_new_session(HeldFor::Work, true).await;
+    the_users_stop_and_one_cancel(&run, &second);
+    assert_eq!(
+        rounds.counts(),
+        [1],
+        "the question is put once, with the count of the prompts begun in the new engine process"
+    );
+}
+
+/// The same instant with no round of the new engine's own open. The question is put once and changes nothing: the run
+/// keeps the outcome of the prompt the new engine answered, and nothing is written to it.
+#[tokio::test(start_paused = true)]
+async fn b1011_no_round_open_at_the_first_stop_of_a_new_session_after_a_stop_held_for_work_keeps_the_engines_outcome()
+ {
+    let (run, second, rounds) =
+        a_cancel_before_the_first_ask_of_a_new_session(HeldFor::Work, false).await;
+    assert_eq!(
+        rounds.counts(),
+        [1],
+        "the question is put once, with the count of the prompts begun in the new engine process"
+    );
+    the_engines_outcome_and_nothing_written(&run, &second);
+}
+
+/// The engine died in a hold for the claim wait, a wait that is not work, and a round of the new engine's own is open
+/// when the cancel is read at the first stop of the fresh session: the user's stop, and the new engine is told once.
+#[tokio::test(start_paused = true)]
+async fn b1011_a_round_open_at_the_first_stop_of_a_new_session_after_a_stop_held_for_the_claim_wait_is_the_users_stop()
+ {
+    let (run, second, rounds) =
+        a_cancel_before_the_first_ask_of_a_new_session(HeldFor::TheClaimWait, true).await;
+    the_users_stop_and_one_cancel(&run, &second);
+    assert_eq!(
+        rounds.counts(),
+        [1],
+        "the question is put once, with the count of the prompts begun in the new engine process"
+    );
+}
+
+/// The engine died in a hold for the claim wait, and no round of the new engine's own is open: the question is put
+/// once, the run keeps the outcome of the prompt the new engine answered, and nothing is written to it.
+#[tokio::test(start_paused = true)]
+async fn b1011_no_round_open_at_the_first_stop_of_a_new_session_after_a_stop_held_for_the_claim_wait_keeps_the_engines_outcome()
+ {
+    let (run, second, rounds) =
+        a_cancel_before_the_first_ask_of_a_new_session(HeldFor::TheClaimWait, false).await;
+    assert_eq!(
+        rounds.counts(),
+        [1],
+        "the question is put once, with the count of the prompts begun in the new engine process"
+    );
+    the_engines_outcome_and_nothing_written(&run, &second);
+}
+
+/// The count of begun prompts is taken per engine process, also where the question was put before. A cancel wakes the
+/// claim wait's hold of a new session whose engine was started anew, and that engine has a round of its own open (its observer
+/// numbers its runs from 1 again: the round is its run 2). The look is handed 1, the one prompt begun in the new process, and
+/// says yes: the user's stop, and the engine is told once. Before, the look was handed the run's count of 2, a start numbered 2
+/// was not above it, and the run read as an engine that reported done.
+#[tokio::test(start_paused = true)]
+async fn b1011_in_the_claim_wait_of_a_new_session_the_look_is_handed_the_prompts_of_the_new_engine_process()
+ {
+    let goal = Arc::new(ArmedAgain::default());
+    let rounds = RoundsLog::new(&log_over_a_restart(true, true));
+    let (controls, _) = TurnControls::new();
+    let at = CancelIntoTheHold::new(&controls, 2);
+    let run = drive_sessions(
+        dies_at_work(),
+        vec![vec![vec![chunk("second"), Step::Finish]]],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![goal.clone(), at.clone(), rounds.clone()],
+        controls,
+    )
+    .await;
+    // TRIGGER PRESENT: one fresh session in an engine process that was started again, its one prompt answered, and the cancel
+    // came while its first stop was held for the wait that is not work.
+    assert_eq!(run.end.fresh_sessions.len(), 1, "no fresh session began");
+    assert!(
+        run.end.fresh_sessions[0].restarted_process,
+        "the engine process was not started again: the test proves nothing"
+    );
+    let second = run.second();
+    assert_eq!(count(&second, "session/prompt"), 1);
+    assert_eq!(
+        at.session.load(Ordering::SeqCst),
+        2,
+        "the cancel was not aimed at the first stop of the new session: the test proves nothing"
+    );
+    assert_eq!(goal.idle_asks.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        rounds.counts(),
+        [1],
+        "the look was not handed the count of the prompts begun in the new engine process"
+    );
+    the_users_stop_and_one_cancel(&run, &second);
+}
+
+/// The provider's words for a conversation that no longer fits the model's context window.
+const CONTEXT_FULL: &str = "Internal error: Input is too long for requested model.";
+
+/// A fresh session that keeps the engine process. The first prompt ends with the provider's refusal of a conversation
+/// that is too long. The harness starts a fresh session in the live process (`session/new`, no restart), whose first prompt the
+/// engine answers, and the user's cancel is delivered at that answer. `log` is the rounds log as the observer of the one
+/// engine process left it at the cancel: its run 1 is the refused prompt's and its run 2 the new session's first prompt's.
+async fn a_cancel_before_the_first_ask_of_a_new_session_in_the_same_engine_process(
+    log: &[&str],
+) -> (Sessions, Arc<RoundsLog>) {
+    let rounds = RoundsLog::new(log);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 2);
+    let goal = Arc::new(WaitsForAClaim::default());
+    let run = drive_sessions(
+        vec![
+            vec![Step::Fail(-32603, CONTEXT_FULL)],
+            vec![chunk("second"), Step::Finish],
+        ],
+        Vec::new(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![at.clone(), goal.clone(), rounds.clone()],
+        controls,
+    )
+    .await;
+    // TRIGGER PRESENT: one fresh session for the full context, in the one engine process (no engine was started again, and
+    // the one engine got both sessions and both prompts), the cancel delivered at the answer of the second prompt, and no
+    // module asked for a vote.
+    assert_eq!(run.end.fresh_sessions.len(), 1, "no fresh session began");
+    assert_eq!(run.end.fresh_sessions[0].reason, "context_full");
+    assert!(
+        !run.end.fresh_sessions[0].restarted_process,
+        "the engine process was started again: the test proves nothing"
+    );
+    assert!(run.later.lock().unwrap().is_empty());
+    assert_eq!(count(&run.first, "initialize"), 1);
+    assert_eq!(count(&run.first, "session/new"), 2);
+    assert_eq!(count(&run.first, "session/prompt"), 2);
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer of the new session's prompt: the test proves nothing"
+    );
+    assert_eq!(goal.first.load(Ordering::SeqCst), 0);
+    assert_eq!(goal.later.load(Ordering::SeqCst), 0);
+    assert_eq!(run.end.raw.message, "second");
+    (run, rounds)
+}
+
+/// In a fresh session that keeps the engine process the count goes on, because the observer's numbers go on in that
+/// process. The log's last line is the start of run 2, the run of the new session's first prompt, whose end line is not
+/// written yet. The look is handed 2, the prompts begun in that process over both sessions, and says no: the run keeps the
+/// engine's outcome and nothing is written. A count that began again with the session would be 1 and would take the driver's
+/// own run for a round of the engine's own.
+#[tokio::test(start_paused = true)]
+async fn b1011_a_fresh_session_that_keeps_the_engine_process_keeps_the_count_and_its_own_run_is_no_round()
+ {
+    let (run, rounds) =
+        a_cancel_before_the_first_ask_of_a_new_session_in_the_same_engine_process(&[
+            START_1,
+            END_1_FAILED,
+            START_2,
+        ])
+        .await;
+    assert_eq!(
+        rounds.counts(),
+        [2],
+        "the question is put once, with the count of the prompts begun in the one engine process"
+    );
+    the_engines_outcome_and_nothing_written(&run, &run.first);
+}
+
+/// The same fresh session in the same engine process, and a round of the engine's own is open (its run 3, after the
+/// runs of the two prompts): the look is handed 2 and says yes, the run ends as the user's stop and the engine is told once.
+#[tokio::test(start_paused = true)]
+async fn b1011_a_round_open_at_the_first_stop_of_a_fresh_session_that_keeps_the_engine_process_is_the_users_stop()
+ {
+    let (run, rounds) =
+        a_cancel_before_the_first_ask_of_a_new_session_in_the_same_engine_process(&[
+            START_1,
+            END_1_FAILED,
+            START_2,
+            END_2,
+            START_3,
+        ])
+        .await;
+    the_users_stop_and_one_cancel(&run, &run.first);
+    assert_eq!(
+        rounds.counts(),
+        [2],
+        "the question is put once, with the count of the prompts begun in the one engine process"
+    );
+}
+
+/// A pin of what stays: one engine process and one session, after a round of the engine's own. The first stop is held
+/// for a wait that is not work and ends with no prompt; the driver's second prompt is answered and the cancel is up before the
+/// modules are asked at its stop, where the question is put. The log shows run 2, a round of the engine's own, ended
+/// and run 3 open: run 3 is the run of the driver's second prompt, whose end line is not written yet. The look is handed 2,
+/// the prompts begun in the one process, as before: the count cannot know of the engine's own round, the start numbered 3 is
+/// above it, and the run reads as the user's stop until that end line is written. The count per engine process leaves this
+/// case as it was.
+#[tokio::test(start_paused = true)]
+async fn b1011_in_one_engine_process_after_a_round_of_the_engines_own_the_count_and_the_answer_are_as_before()
+ {
+    let goal = Votes::new("goal", vec![looks(1_000)]);
+    let rounds = RoundsLog::new(&[START_1, END_1, START_2, END_2, START_3]);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 2);
+    let run = drive(
+        answers_twice(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![
+            at.clone(),
+            goal,
+            Arc::new(PromptAtTheSeal::default()),
+            rounds.clone(),
+        ],
+        Some(controls),
+    )
+    .await;
+    // TRIGGER PRESENT: the second prompt went out in the one session, and the cancel was delivered at its answer.
+    assert_eq!(count(&run.received, "session/prompt"), 2);
+    assert_eq!(count(&run.received, "session/new"), 1);
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer of the second prompt: the test proves nothing"
+    );
+    assert_eq!(
+        rounds.counts(),
+        [2],
+        "the look was not handed the count of the prompts begun in the one engine process"
+    );
+    was_the_users_stop(&run);
+}
+
+/// The goal module of a run whose engine dies at work: in the first session it says that the engine works by itself; in a later
+/// session it has no opinion, so no stop of that session is held. It counts its asks in the later sessions.
+#[derive(Default)]
+struct WorksThenHasNoOpinion {
+    later: AtomicU32,
+}
+
+impl DirectHook for WorksThenHasNoOpinion {
+    fn name(&self) -> &'static str {
+        "goal"
+    }
+
+    fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        Box::pin(async move {
+            if end.session == 1 {
+                TurnVote::Wait {
+                    until: Duration::from_secs(1),
+                }
+            } else {
+                self.later.fetch_add(1, Ordering::SeqCst);
+                TurnVote::Done
+            }
+        })
+    }
+}
+
+/// A pin of what stays: only the FIRST stop of a fresh session is a first stop for the question. The engine dies in a
+/// hold for an engine at work and is started again in a fresh session. The first stop of that session is asked and not held; a
+/// prompt of the last question is answered in the same session, and the user's cancel is up before the modules are asked at
+/// its stop. That stop is a later stop of its session with no wait beside it and nothing handed on: nothing is asked, also with
+/// a round open, the run keeps the outcome of the answered prompt and nothing is written, as
+/// `b988_at_a_later_stop_nothing_is_asked_and_the_run_keeps_the_engines_outcome` has it for the first session of a run.
+#[tokio::test(start_paused = true)]
+async fn b1011_at_a_later_stop_of_a_fresh_session_nothing_is_asked_and_the_run_keeps_the_engines_outcome()
+ {
+    let goal = Arc::new(WorksThenHasNoOpinion::default());
+    let rounds = Rounds::new(true);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 3);
+    let run = drive_sessions(
+        dies_at_work(),
+        vec![vec![
+            vec![chunk("second"), Step::Finish],
+            vec![chunk("third"), Step::Finish],
+        ]],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![
+            at.clone(),
+            goal.clone(),
+            Arc::new(PromptAtTheSeal::default()),
+            rounds.clone(),
+        ],
+        controls,
+    )
+    .await;
+    // TRIGGER PRESENT: one fresh session in an engine that was started again, two prompts answered in it, the first stop of that
+    // session asked once and not held, and the cancel delivered at the answer of its second prompt.
+    assert_eq!(run.end.fresh_sessions.len(), 1, "no fresh session began");
+    assert!(
+        run.end.fresh_sessions[0].restarted_process,
+        "the engine process was not started again: the test proves nothing"
+    );
+    let second = run.second();
+    assert_eq!(
+        count(&second, "session/prompt"),
+        2,
+        "no second prompt went out in the new session: the test proves nothing"
+    );
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer of the new session's second prompt: the test proves nothing"
+    );
+    assert_eq!(goal.later.load(Ordering::SeqCst), 1);
+    assert_eq!(run.end.raw.message, "third");
+    assert_eq!(
+        rounds.questions(),
+        0,
+        "nothing is asked at a later stop of a fresh session with no wait beside it"
+    );
+    the_engines_outcome_and_nothing_written(&run, &second);
+}
+
+/// The end line of a third run, as the pinned engine's observer writes it.
+const END_3: &str =
+    r#"{"ev":"end","n":3,"t":6,"status":"completed","iterations":2,"text":"Done."}"#;
+
+/// The limit of the count in a fresh session that keeps the engine process after a round of the engine's own. The
+/// count counts prompts only, so the run of that session's first prompt is numbered above it. The log of
+/// `b1011_a_round_open_at_the_first_stop_of_a_fresh_session_that_keeps_the_engine_process_is_the_users_stop` is also the log
+/// of that history, and the look cannot tell the two apart: run 2 was a round of the engine's own and run 3 is the run of the
+/// new session's first prompt, with no end line yet. That test pins what a cancel reads in that window: the look is handed 2
+/// and says yes, the user's stop, and `session/cancel` is written once. Here the end line of run 3 is written: the look is
+/// handed 2 and says no, the run keeps the engine's outcome and nothing is written.
+#[tokio::test(start_paused = true)]
+async fn b1011_in_a_kept_engine_process_after_a_round_of_the_engines_own_an_ended_first_run_of_a_fresh_session_is_no_round()
+ {
+    let (run, rounds) =
+        a_cancel_before_the_first_ask_of_a_new_session_in_the_same_engine_process(&[
+            START_1,
+            END_1_FAILED,
+            START_2,
+            END_2,
+            START_3,
+            END_3,
+        ])
+        .await;
+    assert_eq!(
+        rounds.counts(),
+        [2],
+        "the question is put once, with the count of the prompts begun in the one engine process"
+    );
+    the_engines_outcome_and_nothing_written(&run, &run.first);
+}
+
+/// The goal module of a run whose engine dies at work and is started again. In the first session it says that the engine
+/// works by itself. In a later session it waits once for a sign of a claim, the claim wait, which is not work, and has no
+/// opinion after that. It counts its asks in the later sessions.
+#[derive(Default)]
+struct WaitsOnceForAClaimInALaterSession {
+    later: AtomicU32,
+}
+
+impl DirectHook for WaitsOnceForAClaimInALaterSession {
+    fn name(&self) -> &'static str {
+        "goal"
+    }
+
+    fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        Box::pin(async move {
+            if end.session == 1 {
+                TurnVote::Wait {
+                    until: Duration::from_secs(1),
+                }
+            } else if self.later.fetch_add(1, Ordering::SeqCst) == 0 {
+                looks(1_000)
+            } else {
+                TurnVote::Done
+            }
+        })
+    }
+}
+
+/// A later stop beside a claim wait in a new engine process. The engine dies in a hold for an engine at work and is
+/// started again in a fresh session. The first stop of that session is held for the claim wait and ends with no prompt. A
+/// prompt of the last question is answered in the same session, and the user's cancel is up before the modules are asked at
+/// its stop. The stop before was held for nothing but a wait that is not work, so the question is put there.
+/// `new_engine`: the lines of the new engine's observer at the cancel. They stand behind the lines of the engine that died:
+/// its one prompt's run and the round of its own in which it died.
+async fn a_cancel_at_a_later_stop_beside_a_claim_wait_in_a_new_engine_process(
+    new_engine: &[&'static str],
+) -> (Sessions, Received, Arc<RoundsLog>) {
+    let mut log = vec![START_1, END_1, START_2];
+    log.extend_from_slice(new_engine);
+    let rounds = RoundsLog::new(&log);
+    let goal = Arc::new(WaitsOnceForAClaimInALaterSession::default());
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 3);
+    let run = drive_sessions(
+        dies_at_work(),
+        vec![vec![
+            vec![chunk("second"), Step::Finish],
+            vec![chunk("third"), Step::Finish],
+        ]],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![
+            at.clone(),
+            goal.clone(),
+            Arc::new(PromptAtTheSeal::default()),
+            rounds.clone(),
+        ],
+        controls,
+    )
+    .await;
+    // TRIGGER PRESENT: one fresh session in an engine process that was started again; the goal module was asked twice at the
+    // first stop of that session (the claim wait, then no opinion); a second prompt went out in that session, and the cancel
+    // was delivered at its answer.
+    assert_eq!(run.end.fresh_sessions.len(), 1, "no fresh session began");
+    assert!(
+        run.end.fresh_sessions[0].restarted_process,
+        "the engine process was not started again: the test proves nothing"
+    );
+    let second = run.second();
+    assert_eq!(
+        count(&second, "session/prompt"),
+        2,
+        "no second prompt went out in the new session: the test proves nothing"
+    );
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer of the new session's second prompt: the test proves nothing"
+    );
+    assert_eq!(
+        goal.later.load(Ordering::SeqCst),
+        2,
+        "the first stop of the new session was not held for the claim wait and asked again: the test proves nothing"
+    );
+    assert_eq!(run.end.raw.message, "third");
+    assert_eq!(
+        count(&run.first, "session/cancel"),
+        0,
+        "session/cancel was written to the engine that died"
+    );
+    (run, second, rounds)
+}
+
+/// The same limit at a later stop beside a claim wait in a new engine process. After a round of the new engine's own
+/// (its run 2) the run of the driver's second prompt in that process is run 3, numbered above the 2 prompts begun in that
+/// process. Its end line is not written yet: the look is handed 2 and says yes, the cancel reads as the user's stop and the
+/// new engine is told once. Before the count per engine process the look was handed the run's count of 3 there and said no.
+#[tokio::test(start_paused = true)]
+async fn b1011_beside_a_claim_wait_in_a_new_engine_process_the_drivers_open_run_after_a_round_of_the_engines_own_is_the_users_stop()
+ {
+    let (run, second, rounds) =
+        a_cancel_at_a_later_stop_beside_a_claim_wait_in_a_new_engine_process(&[
+            START_1, END_1, START_2, END_2, START_3,
+        ])
+        .await;
+    assert_eq!(
+        rounds.counts(),
+        [2],
+        "the look was not handed the count of the prompts begun in the new engine process"
+    );
+    the_users_stop_and_one_cancel(&run, &second);
+}
+
+/// The same stop with the end line of the driver's run written. The look is handed 2 and says no: the run keeps the
+/// outcome of the answered prompt and nothing is written.
+#[tokio::test(start_paused = true)]
+async fn b1011_beside_a_claim_wait_in_a_new_engine_process_the_drivers_ended_run_after_a_round_of_the_engines_own_is_no_round()
+ {
+    let (run, second, rounds) =
+        a_cancel_at_a_later_stop_beside_a_claim_wait_in_a_new_engine_process(&[
+            START_1, END_1, START_2, END_2, START_3, END_3,
+        ])
+        .await;
+    assert_eq!(
+        rounds.counts(),
+        [2],
+        "the look was not handed the count of the prompts begun in the new engine process"
+    );
+    the_engines_outcome_and_nothing_written(&run, &second);
+}
+
+/// The limit of the look after a restart when the new engine's observer wrote no line. The engine died at work, so
+/// the dead engine's open start, numbered 2, is the log's last round line. At the first stop of the fresh session the look is
+/// handed 1, the one prompt begun in the new engine process, and says yes: the cancel reads as the user's stop and the new
+/// engine is told once. With a working observer it cannot happen: the start line of a prompt's run stands in the log before
+/// the prompt is answered.
+#[tokio::test(start_paused = true)]
+async fn b1011_the_open_start_of_the_engine_that_died_as_the_logs_last_round_line_is_the_users_stop()
+ {
+    let rounds = RoundsLog::new(&[START_1, END_1, START_2]);
+    let goal = Arc::new(ArmedAgain::default());
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 2);
+    let run = drive_sessions(
+        dies_at_work(),
+        vec![vec![vec![chunk("second"), Step::Finish]]],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![at.clone(), goal.clone(), rounds.clone()],
+        controls,
+    )
+    .await;
+    // TRIGGER PRESENT: the engine died while the run was held for it at work, it was started again in one fresh session, the
+    // one prompt of that session was answered, the cancel was delivered at that answer, and no module was asked for a vote at
+    // that stop.
+    assert_eq!(run.end.fresh_sessions.len(), 1, "no fresh session began");
+    assert_eq!(run.end.fresh_sessions[0].reason, "engine_died");
+    assert!(
+        run.end.fresh_sessions[0].restarted_process,
+        "the engine process was not started again: the test proves nothing"
+    );
+    let second = run.second();
+    assert_eq!(count(&second, "session/prompt"), 1);
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer of the new session's prompt: the test proves nothing"
+    );
+    assert_eq!(goal.idle_asks.load(Ordering::SeqCst), 0);
+    assert_eq!(run.end.raw.message, "second");
+    assert_eq!(
+        count(&run.first, "session/cancel"),
+        0,
+        "session/cancel was written to the engine that died"
+    );
+    assert_eq!(
+        rounds.counts(),
+        [1],
+        "the question is put once, with the count of the prompts begun in the new engine process"
+    );
+    the_users_stop_and_one_cancel(&run, &second);
+}
+
+/// The code of the worker's source files under `dir`, each with its path below `root`: every line but a comment line.
+fn code_of_the_worker(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut Vec<(String, String)>,
+) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            code_of_the_worker(root, &path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let code = std::fs::read_to_string(&path)
+                .unwrap()
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let name = path.strip_prefix(root).unwrap().display().to_string();
+            out.push((name, code));
+        }
+    }
+}
+
+/// The files whose code holds `text`, each with how often.
+fn places(all: &[(String, String)], text: &str) -> Vec<(String, usize)> {
+    all.iter()
+        .map(|(name, code)| (name.clone(), code.matches(text).count()))
+        .filter(|(_, times)| *times > 0)
+        .collect()
+}
+
+/// The sources: ONE place of the worker starts an engine process again, `fresh::start`. It calls the host's
+/// `respawn`, hands the new pipes to the client and sets the count the question about an open round is put against
+/// (`Inner::process_began_at`), because the observer of a new engine process numbers its runs from 1. A second place that
+/// started an engine process again would leave that count as it was: the look would be handed the prompts of the processes
+/// before as well. Such a place sets the count as `fresh::start` does and is named here.
+#[test]
+fn b1011_one_place_of_the_worker_starts_an_engine_process_again() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut all = Vec::new();
+    code_of_the_worker(&root, &root, &mut all);
+    all.sort();
+    assert!(all.len() >= 100, "the worker's sources were not found");
+    let one_place = [("direct/fresh.rs".to_string(), 1)];
+    assert_eq!(
+        places(&all, ".respawn("),
+        one_place,
+        "a second place of the worker starts an engine process again: it sets the count as fresh::start does"
+    );
+    assert_eq!(
+        places(&all, ".replace_io("),
+        one_place,
+        "a second place of the worker hands the pipes of a new engine process to the client"
+    );
+    assert_eq!(
+        places(&all, "process_began_at = "),
+        one_place,
+        "the count at the start of the engine process is set in a second place"
+    );
+    let fresh = &all
+        .iter()
+        .find(|(name, _)| name == "direct/fresh.rs")
+        .unwrap()
+        .1;
+    let at = |text: &str| fresh.find(text).unwrap();
+    assert!(
+        at(".respawn(") < at(".replace_io(") && at(".replace_io(") < at("process_began_at = "),
+        "fresh::start does not set the count behind the restart"
     );
 }
 

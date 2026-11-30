@@ -6,6 +6,12 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.41] - 2026-11-30
+
+### Fixed
+
+- A cancel right after a run's session was replaced now stops the engine when it is still at work.
+
 ## [5.40] - 2026-11-29
 
 ### Fixed

@@ -47,8 +47,8 @@ The supervisor runs inside a microVM for one AgentCore session. It serves the ru
   choice, and the report module may signal the one hard create-only upload conflict after recording it and writing its own report over the foreign object.
   A module can cancel the prompt that is open (`DriverCtl::interrupt`, `acp::Interrupt`): one `session/cancel` per prompt, the answer or the grace running
   out reaches the module's `on_turn_end` with `interrupted` set, and the user's cancel stays final and wins when both are up.
-  Once the user's cancel is up no module is asked for a vote. At the first stop of a run, where the driver has held the run at no stop yet, it asks
-  instead whether a round of the engine's own loop is open and hands the question the count of prompts it has begun;
+  Once the user's cancel is up no module is asked for a vote. At the first stop of a run or of a fresh session, where the driver has held the run at no stop of that session yet, it asks
+  instead whether a round of the engine's own loop is open and hands the question the count of prompts it has begun in the engine process that runs now;
   with an open round
   the engine is told once and the stop is the user's, with none the run keeps the outcome of the answered prompt (`src/direct/AGENTS.md`, "The hold").
   `on_summary` lets a module add its own members to `summary.json` (`skills`; `research`, the counters of the research lane) after the driver built it and before it is checked and uploaded; it has the
@@ -499,6 +499,78 @@ the look that the first ended tool call starts with no wait is the only one, and
 precondition of `b884_over_a_whole_run_each_stored_bundle_is_hashed_once` names a run in which a look was cut after all (a bundle
 without its record, or a copy the worker made and numbered that is not in the bucket) as a missing precondition, never as a file
 hashed twice.
+
+**The start of a real `agentd serve` process says which case it was.**
+
+`Direct::start_process` in `tests/direct_support/mod.rs` starts a real `agentd serve` process. 18 test programs use it: 15 call it
+themselves and 3 call it through `tests/b854_support/mod.rs`.
+With `Opts::first_process`, `unshare` (the namespace program) runs the worker as process 1 of its own process-id namespace. The `Process`
+value exists before any wait, so a start that fails ends what it started. If the rig never saw the namespace program's first child, the
+drop stops the program, ends each child it has with KILL, then ends the program.
+
+The first wait looks for the namespace program's first child. The limit of 10 s and one look every 20 ms are unchanged. Each look also reads
+`/proc/<pid>/stat`. A child that lives shorter than one look cannot appear in the list of living children. Field 11 of `stat` counts the
+page faults of the children the program has waited for. It is 0 before the program has waited for a child and above 0 after. If no look
+sees a child, the sentence starts with `agentd under the namespace program <pid>:` and continues with one of these lines. State `T` means
+that a signal stopped the program.
+
+- `that program has ended (<status>) <time> after its start; no look saw a child of it and it waited for none`
+- `a child came and went: that program has ended (<status>) <time> after its start with the status of a child it waited for, and no look saw the child (one look every 20 ms)`
+- `that program is still without a child after 10 s (state <letter>: <words>)`
+
+The first of these sentences says what the rig can know: no look saw a child, and the program waited for none. A namespace program that
+a signal from outside ends after its fork and before a look has a child. Its sentence is the same.
+
+The second wait looks for the worker's first answer. `REAL_WORK_WITHIN` (60 s) is unchanged. The look intervals are unchanged: 5 ms under
+a namespace program and 50 ms otherwise. A start counts as up when `/ping` answers 200 and a whole line of the error output equals the
+worker's own line `agentd: listening on <addr>`. An answer from another process at the address does not count. After each look that is
+not good, the rig checks whether the program it started has ended. Each sentence starts with `agentd serve did not come up:`.
+
+- `<the namespace program | agentd serve> <pid> has ended (<status>) <time> after its start`, with `; another process answers at <url>` if one answers.
+- `no answer from its own listener within 60 s; <the namespace program | agentd serve> <pid> still runs (<state>)`, with `, its first child <pid> (<state>)` under a namespace program.
+
+`says_it_listens` of the rig makes the comparison of the listening line. Under a namespace program, process 1 and the worker both write
+to the error output. Process 1 writes each of its lines with one write, and each begins `agentd (process 1): `; the product builds the
+line in `say` of `src/first.rs`. The worker writes a line in pieces, so a line of process 1 can land between two pieces of the worker's
+line, and no whole line of the file then equals the worker's line. `says_it_listens` first cuts out the text of every line of
+process 1, from its prefix up to and with its line end, wherever it stands, also in the middle of another line, and then compares whole
+lines. A line of process 1 that holds the same words is cut out whole and does not count. The rig holds the prefix as
+`PROCESS_1_PREFIX`. The product holds it in the `format!` of `say` and in no constant, so
+`b1013_the_prefix_of_process_1_in_the_rig_is_the_one_the_product_writes` reads `src/first.rs` and fails when the prefix changes there.
+
+Each sentence ends with the last 40 lines of `agentd.log` in the test's folder or says that the file is empty. The namespace program and
+the worker write to that one file. It is a file and no pipe. The namespace program's own lines begin `unshare:`.
+`b1013_a_sentence_carries_the_last_40_lines_of_a_longer_error_output_and_not_its_first` holds the cut: of 60 lines a sentence carries
+lines 21 to 60 in their order and none of the first 20.
+
+`PortHold` holds the worker's port from before the start until the worker answers. Its socket binds a loopback port with address reuse on
+and never listens. While the hold stands, the kernel gives the port to no bind to port 0 and to no outgoing connection, and refuses a
+bind by number without address reuse. The worker's listener has address reuse on, binds the port by number and listens. THE GAP THAT IS
+LEFT: a process that binds this very port by number with address reuse on and listens before the worker does. The worker then ends with
+`Address already in use` in its error output, and the start's sentence carries it. Closing the gap requires a product change:
+`agentd serve` prints the listen value it was given and not its listener's address, so it cannot be given port 0 and asked which port it
+chose.
+
+After each of the two tests with a taken port, the kernel keeps that port's closed connections in the state TIME-WAIT for up to about
+60 s. No process holds the port then. Meanwhile a plain bind of the port by its number is refused, and a bind with address reuse on
+works at once.
+
+The rig does not end the child of a namespace program that a signal from outside ended after its fork and before a look saw the child:
+the program waited for none, and the child is no longer listed under it. `child_of` is unchanged: 10 s, 20 ms, the bare sentence
+`agentd under the namespace program <pid>`. `Process::worker_pid` and the second rig of `tests/b883_first_process.rs` call it. They look
+for the worker under process 1 and have no program of their own to wait for.
+
+`tests/b1013_rig_start_says_which.rs` has 17 tests. 10 tests each make one case from outside, read the rig's sentence for it and check
+that nothing of the start is left running. 1 test,
+`b1013_a_start_that_fails_before_its_first_look_ends_the_child_the_namespace_program_already_has`, fails a start itself with words of
+its own while the namespace program has a child that no look saw. It reads those words and checks that the rig ends the program and
+that child. It fails when the drop does not call `Process::end_unseen_children`. 4 tests give `says_it_listens` a text and start
+nothing. 1 test reads the prefix of process 1 from the product's source. 1 test,
+`b1013_the_held_port_goes_to_no_other_bind_and_the_worker_can_listen_on_it`, holds the kernel's rule under `PortHold` and reads no
+sentence. Only tests of this file set `Opts::start_test` (`StartTest`): the stand-in for the namespace program
+(`namespace_program`), the `--listen` value (`listen`), a call with the started program's process id before the rig's first look
+(`started`), and the two limits (`child_within`, `up_within`). The default changes nothing of a start. No test of the file asserts a time.
+Two of its tests start the real `unshare` and skip with a `SKIPPED:` line on a machine that cannot make the namespace.
 
 ## Child DOX Index
 
