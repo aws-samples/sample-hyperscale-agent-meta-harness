@@ -296,9 +296,10 @@ class ReadAnswerCase(HelperCase):
                 self.assert_ended_in_the_read(p, name)
 
     # answers that are not one count, each with the words the run shows for it: nothing, a word, a paged answer (one count a line), a number that
-    # no count is written as, 60 letters (shown whole) and 70 letters (shown cut)
+    # no count is written as, 60 letters (shown whole), 61 letters (the first that is shown cut) and 70 letters (shown cut). The pair of 60 and 61
+    # letters holds the limit from both sides: a limit of 59 cuts the 60 letters, and a limit of 61 shows the 61 letters whole.
     NOT_A_COUNT = (("", "nothing"), ("None", "None"), ("abc", "abc"), ("0\n3", "0 3"), ("0\n0", "0 0"), ("100\n37", "100 37"), ("00", "00"),
-                   ("-1", "-1"), ("1.5", "1.5"), ("0 3", "0 3"), ("y" * 60, "y" * 60), ("x" * 70, "x" * 60 + " ..."))
+                   ("-1", "-1"), ("1.5", "1.5"), ("0 3", "0 3"), ("y" * 60, "y" * 60), ("w" * 61, "w" * 60 + " ..."), ("x" * 70, "x" * 60 + " ..."))
 
     def test_b999_an_answer_that_is_not_one_count_ends_as_could_not_read(self) -> None:
         for text, shown in self.NOT_A_COUNT:

@@ -1985,7 +1985,10 @@ class Cli:
             st["status"] = "DELETE_COMPLETE_RETAINED"
             st.pop("failed", None)
             return
-        if st["status"].endswith("_IN_PROGRESS") and st["status"] != "DELETE_IN_PROGRESS":
+        # A stack in REVIEW_IN_PROGRESS is not being changed: a change set made it and was never executed, and it holds no template and no resource. The stand-in
+        # takes a delete call for it as for a settled stack: a run in a test account on 2026-11-30 made one delete call for such a stack, the service took it and
+        # the stack was gone by its name at once. A test that needs the refusal plays it with a fault.
+        if st["status"].endswith("_IN_PROGRESS") and st["status"] not in ("DELETE_IN_PROGRESS", "REVIEW_IN_PROGRESS"):
             raise AwsError(f"An error occurred (ValidationError) when calling the DeleteStack operation: Stack [{name}] cannot be deleted while in status {st['status']}", 254)
         for exported in st.get("exports", {}).values():
             users = sorted(other for other, o in self.world.w["stacks"].items() if other != name and exported in o.get("imports", []) and o["status"] != "DELETE_COMPLETE_RETAINED")

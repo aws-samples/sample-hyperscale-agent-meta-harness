@@ -2018,7 +2018,7 @@ Teardown deletes the stage's results bucket `hamh-direct-harness-<account id>`, 
 
 #### What belongs to the stage
 
-A stack belongs to the stage when its name starts with `hamh-direct-` and it carries the tags `project=hyperscale-agent-meta-harness` and `stage=direct`. A stack with that name and without both tags stays, and so does a stack whose tags cannot be read. A `kept:` line names it.
+A stack belongs to the stage when its name starts with `hamh-direct-` and it carries the tags `project=hyperscale-agent-meta-harness` and `stage=direct`. A stack with that name and without both tags stays, and so does a stack whose tags cannot be read. A `kept:` line names it. One stack without the tags belongs to the stage all the same: a stack with the exact name of one of the nine stacks of the stage that stands in `REVIEW_IN_PROGRESS` and shows no tag at all. A change set that was made for a new stack and never executed leaves a stack so, and CloudFormation shows no tag for it. Teardown reads what such a stack holds: when it holds no resource, the plan names it and teardown deletes it after the question; when it holds a resource, teardown ends with exit 7 and deletes nothing.
 The buckets, image repositories, state machines, EventBridge rules, tables, research secret and AgentCore runtimes of a stage stack come from that stack's own resource list.
 A thing outside every stage stack belongs to the stage only when it carries the stage tags: the AgentCore runtimes named `hamh_direct_*`, the buckets `hamh-direct-harness-<account id>` and `hamh-direct-gomod-<account id>`, VPCs, and the SSM parameters under `/hamh/direct/`.
 Log groups carry no stage tag. Teardown deletes a log group only when its name starts with `/aws/bedrock-agentcore/runtimes/hamh_direct_`, `/aws/lambda/hamh-direct-` or `/aws/codebuild/hamh-direct-`, and only when the function, build project or runtime that writes to it is gone or goes with a stage stack. Other log groups under those prefixes stay, and a `kept:` line counts them.
@@ -2097,7 +2097,7 @@ Exit 1 means the AWS CLI is missing or lacks the AgentCore commands, or the iden
 Exit 2 means no Region is found or the Region is unsupported.
 Exit 4 means you do not confirm: `--yes` without `--acknowledge-teardown`, `--yes --acknowledge-teardown` without `--account-id`, `--no-input` without `--yes`, no terminal, or an answer other than yes.
 Exit 6 means the state of the recorded setup build, or the lease that records it, cannot be read.
-Exit 7 means a build recorded in the deploy lock is in progress, a recorded build has succeeded and a setup under the lock still renews it, the lock records no build and is younger than 30 minutes, a stack of the stage is changing, or `--account-id` names another account than your credentials.
+Exit 7 means a build recorded in the deploy lock is in progress, a recorded build has succeeded and a setup under the lock still renews it, the lock records no build and is younger than 30 minutes, a stack of the stage is changing, a stack of the stage in `REVIEW_IN_PROGRESS` holds a resource, or `--account-id` names another account than your credentials.
 Exit 8 means a stack, a retained resource, the runner or another resource of the stage is left, a step failed, or a read failed.
 A run that stops with exit 1, 2, 4, 6 or 7 deletes nothing.
 A rerun continues from what the account shows.

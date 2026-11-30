@@ -10,6 +10,11 @@
 #                state=legacy and state=legacy-retained come from pf_legacy (LEGACY-TOMBSTONE): a stage of the previous names is never reported as not-deployed.
 #   run_doctor   PASS, WARN and FAIL lines for the AWS CLI, the identity, the stage, the endpoint, the operator tool, a runner that was left behind, and the client's own
 #                doctor. Exit 0, or 3 when a check failed (the same code as setup.sh gives when the client's doctor finds a problem).
+# The runner's line of both is rn_runner_words of runner.sh: the standing sentence for a runner that is installed, and for a runner stack that an interrupted deploy
+# left in REVIEW_IN_PROGRESS its state and what it holds. Both are reads: a stack they cannot read is named on that line, and the other lines and the exit code follow.
+# A stack of the stage in REVIEW_IN_PROGRESS gets one line of its own (status_left; `  left:     ` and `WARN left-stack `): one that holds no resource is not made
+# yet, so the stage's line and the exit code are those of the other stacks (pf_stage_review of preflight.sh); one that holds a resource or cannot be read makes the
+# stage broken, and the line says what was read or what could not be read. Neither command waits, ends early or makes a delete call for such a stack.
 
 # status_client: prints what the client on this machine says about the stage: sets STATUS_CLIENT_STATE to missing, matches, differs or unset,
 # and STATUS_CLIENT_BIN and STATUS_CLIENT_ENDPOINT. The client is compared with the endpoint of the stage; an account that holds only a stage under the previous names has the
@@ -71,8 +76,19 @@ status_lease_build() {
   printf '%s\n' "$RN_LOCK_LINE"
 }
 
+# status_left <label> [running build]: one line for each stack of the stage in REVIEW_IN_PROGRESS that pf_stage read (with the id of a build of this stage that is
+# running, the line of a stack that holds no resource says that the running deploy makes it: pf_left_words): those that hold no resource (STAGE_LEFT), then the one that holds
+# a resource or could not be read (STAGE_REVIEW).
+status_left() {
+  local name
+  for name in $STAGE_LEFT; do
+    say "$1$(pf_left_words "$name" "${2:-}")"
+  done
+  [ -z "$STAGE_REVIEW" ] || say "$1$STAGE_REVIEW_WORDS"
+}
+
 run_status() {
-  local state code=0 lease build_id build_status phase retained failed_phase failed_detail last unfinished
+  local state code=0 lease build_id build_status phase retained failed_phase failed_detail last unfinished running
   pf_region
   pf_profile
   pf_aws_cli
@@ -120,6 +136,10 @@ run_status() {
     deploying) say "  stage:    deploying ($(printf '%s\n' "$STAGE_STACKS" | awk -F'\t' 'NF == 2 { n++ } END { print n + 0 }') stacks; being changed: $STAGE_BAD)" ;;
     *) say "  stage:    $STAGE_STATE ($(printf '%s\n' "$STAGE_STACKS" | awk -F'\t' 'NF == 2 { n++ } END { print n + 0 }') stacks)${STAGE_BAD:+; not healthy: $STAGE_BAD}${STAGE_FAILED:+; made again by the next deploy: $STAGE_FAILED}${unfinished}" ;;
   esac
+  # while the deploy lock records a running build, the line of a left stack says that the running deploy makes it
+  running=""
+  [ "$build_status" != IN_PROGRESS ] || running=$build_id
+  status_left "  left:     " "$running"
   [ -z "$STAGE_ENDPOINT" ] || say "  endpoint: $STAGE_ENDPOINT"
   if [ "$LEGACY_STATE" != none ]; then
     [ "$STAGE_STATE" = none ] || say "  previous: $(pf_legacy_head)"
@@ -129,7 +149,9 @@ run_status() {
     say "  build:    $build_id ${build_status:-unknown}${phase:+ ($phase)}"
   fi
   if [ "$RN_EXISTS" = 1 ]; then
-    say "  runner:   $(rn_standing_text)"
+    # a runner stack that an interrupted deploy left in REVIEW_IN_PROGRESS is no installed runner: it is named by its state and by what it holds (rn_runner_words)
+    rn_runner_words
+    say "  runner:   $RN_RUNNER_WORDS"
   else
     say "  runner:   not installed"
   fi
@@ -161,7 +183,7 @@ run_status() {
 }
 
 run_doctor() {
-  local bad=0 bin out rc line
+  local bad=0 bin out rc line lease running=""
   pf_region
   pf_profile
   aws_cli_check
@@ -198,6 +220,13 @@ run_doctor() {
     deploying) say "FAIL stage $STAGE is being changed right now: $STAGE_BAD"; bad=1 ;;
     *) say "FAIL stage $STAGE has a stack that is not healthy: $STAGE_BAD"; bad=1 ;;
   esac
+  # a left stack gets its line. While the deploy lock records a running build, the line says that the running deploy makes the stack; the lock is read only when a
+  # left stack is named, so a doctor without one makes the calls it made before.
+  if [ -n "$STAGE_LEFT" ]; then
+    lease=$(status_lease_build)
+    [ "$(printf '%s' "$lease" | cut -f2)" != IN_PROGRESS ] || running=${lease%%"$TAB"*}
+  fi
+  status_left "WARN left-stack " "$running"
   if [ "$LEGACY_STATE" != none ] && [ "$STAGE_STATE" != none ]; then
     say "FAIL previous-stage $(pf_legacy_head)"
     bad=1
@@ -227,7 +256,8 @@ run_doctor() {
     say "WARN operator-tool $HAMH_ADMIN_BIN is not installed beside $STATUS_CLIENT_BIN: $(status_admin_advice doctor)"
   fi
   if [ "$RN_EXISTS" = 1 ]; then
-    say "WARN runner $(rn_standing_text)"
+    rn_runner_words
+    say "WARN runner $RN_RUNNER_WORDS"
   fi
   bin=$STATUS_CLIENT_BIN
   if [ -n "$bin" ]; then

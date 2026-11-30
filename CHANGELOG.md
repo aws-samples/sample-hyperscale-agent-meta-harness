@@ -6,6 +6,17 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.42] - 2026-11-30
+
+### Changed
+
+- Setup writes a line to the run's log when it keeps the deploy lock because the run ended while the build of the stage was starting. After a closed terminal it also shows the line while the terminal is there.
+
+### Fixed
+
+- `./setup.sh --full` on a deployed stage, and `./setup.sh --update` that installs a client an earlier update downloaded, no longer end with exit 8 when an interrupted deploy left the runner stack empty. They name the stack and remove nothing, and `--status` and `--doctor` no longer call such a stack an installed runner.
+- `./setup.sh --status`, `--doctor`, `--full` and `--update` no longer wait for or stop at a stage stack that an interrupted deploy left empty. The next deploy makes it, and `./setup.sh --teardown` removes it.
+
 ## [5.41] - 2026-11-30
 
 ### Fixed

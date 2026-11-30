@@ -53,9 +53,18 @@ RES_FLAT=""
 RES_SHA256=""
 RN_EXPIRES=""
 RN_STATUS=""
-# The state of the runner stack as the look before the confirmation read it (rn_runner_check). rn_note_installed is its one reader: a stack in REVIEW_IN_PROGRESS
-# was made by a change set that was never executed and has installed no runner. RN_EXISTS stays 1 for such a stack, so everything else reads it as before.
+# The state of the runner stack as the look before the confirmation read it (rn_runner_check), or as rn_runner_in_review looked at it where no such look was made
+# (the local route, --status, --doctor). A stack in REVIEW_IN_PROGRESS was made by a change set that was never executed and has installed no runner. RN_EXISTS stays 1
+# for such a stack. These readers ask for its state before they name or remove a runner: rn_note_installed and rn_runner_now_text read this value as the look left
+# it, and rn_runner_left_empty and rn_runner_words call rn_runner_in_review.
 RN_RUNNER_STATE=""
+# What the last rn_stack_in_review found in a stack that is in REVIEW_IN_PROGRESS: RN_REVIEW is `empty`, `resources`, `failed` or `unclear`; RN_REVIEW_COUNT is the answer
+# of the read and RN_REVIEW_SHOWN an answer that is not one count, as a line shows it.
+RN_REVIEW=""
+RN_REVIEW_COUNT=""
+RN_REVIEW_SHOWN=""
+# What --status and --doctor say of the runner stack (rn_runner_words).
+RN_RUNNER_WORDS=""
 INSTALLER_P1=""
 INSTALLER_P2=""
 AUTH_HOURS=12
@@ -192,28 +201,43 @@ rn_stack_status() {
 # sign or a leading 0, or more than one line (the AWS CLI prints one count for each page of a paged answer, so a first line 0 says nothing of the pages after it).
 # Its lines point to the CloudFormation console of this run's account and Region and print no command to type: a typed
 # `aws cloudformation delete-stack` without the profile of this run goes to the default profile, which can be another account with a CDKToolkit of its own.
+# Every reader of this state shares this one read; its second argument says what the caller is. Without one (the run that installs a runner or makes the bootstrap
+# stack) it is as described above. With `stays` (a run that installs no runner: rn_runner_left_empty) it ends the run in the same three ways and says nothing of a
+# stack that holds nothing: its caller says what becomes of it. With `read` (--status and --doctor: rn_runner_words) it says nothing and ends nothing. It always sets
+# RN_REVIEW: `empty` (the whole answer is 0), `resources` (one count above 0; RN_REVIEW_COUNT), `failed` (the call failed; AWS_ERR holds why until the next call) or
+# `unclear` (an answer that is not one count; RN_REVIEW_SHOWN is that answer on one line, cut after 60 characters, `nothing` for no answer).
+# The readers of the stage's own stacks call it with `read` too and say their own words: pf_stage_review of preflight.sh and td_busy of teardown.sh.
 rn_stack_in_review() {
-  local name=$1 count shown
+  local name=$1 mode=${2:-} count shown
+  RN_REVIEW=failed
   if ! aws_run cloudformation list-stack-resources --stack-name "$name" --query 'length(StackResourceSummaries)' --output text; then
+    [ "$mode" != read ] || return 0
     setup_exit 1 "could not read what the stack $name holds (it is REVIEW_IN_PROGRESS): ${AWS_ERR:-no answer}" \
       "A stack in this state was made by a change set that has not been executed (a deploy that was interrupted leaves a stack so). CloudFormation is not changing it, so setup did not wait for it, and it changed nothing in it." \
       "Check that your credentials may call cloudformation:ListStackResources, then run $(rn_retry_command) again." \
       "Or look at the stack in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region $REGION): if it holds no resource and no one still needs its change set, delete it there, then run $(rn_retry_command) again."
   fi
   count=$AWS_OUT
+  RN_REVIEW_COUNT=$count
   case $count in
-    0) ;;
+    0) RN_REVIEW=empty ;;
     ''|*[!0-9]*|0*)
       shown=${count//"$NL"/ }
       [ "${#shown}" -le 60 ] || shown="${shown:0:60} ..."
+      RN_REVIEW=unclear
+      RN_REVIEW_SHOWN=${shown:-nothing}
+      [ "$mode" != read ] || return 0
       setup_exit 1 "could not read what the stack $name holds (it is REVIEW_IN_PROGRESS): the count of its resources was asked for and the answer is not one number (the answer: ${shown:-nothing})" \
         "A stack in this state was made by a change set that has not been executed (a deploy that was interrupted leaves a stack so). CloudFormation is not changing it, so setup did not wait for it, and it changed nothing in it." \
         "Look at the stack in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region $REGION): if it holds no resource and no one still needs its change set, delete it there, then run $(rn_retry_command) again." ;;
     *)
+      RN_REVIEW=resources
+      [ "$mode" != read ] || return 0
       setup_exit 5 "the stack $name is REVIEW_IN_PROGRESS and holds resources (counted: $count)" \
         "A stack in this state normally holds nothing: a change set was made for it and has not been executed. This one is not empty, so setup did not make the stack and changed nothing in it." \
         "Look at the stack in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region $REGION) to see what it holds. Run $(rn_retry_command) again when the stack has settled or is deleted." ;;
   esac
+  [ -z "$mode" ] || return 0
   say_log "The stack $name is REVIEW_IN_PROGRESS and holds no resource: a change set was made for it and has not been executed (a deploy that was interrupted leaves a stack so). CloudFormation is not changing it, so setup does not wait for it and makes the stack now; when setup's change set is executed, CloudFormation removes the one that was left."
 }
 
@@ -271,17 +295,91 @@ rn_standing_text() {
 }
 
 # rn_note_installed: said on every run that finds the runner stack in the account and no build of this checkout using it. A runner stack in REVIEW_IN_PROGRESS
-# (RN_RUNNER_STATE, from the look of rn_runner_check, which runs before this on the route that installs a runner) has installed no runner: a change set made it and
+# (RN_RUNNER_STATE, from the look of rn_runner_check, which runs before this on the runner route) has installed no runner: a change set made it and
 # was never executed, and by CloudFormation's documentation such a stack has no template and no resource. The standing sentence is not true of it; the run names
 # the state instead and says "normally holds nothing", because what this stack holds is read where the runner is installed (rn_stack_in_review), not here.
+# A full setup on a deployed stage installs no runner: it reads the stack itself and names it once (rn_left_read_on_stage), so nothing is said of it here.
 rn_note_installed() {
+  local later=" Before setup installs the runner, it reads what the stack holds."
   [ "$RN_EXISTS" = 1 ] || return 0
   if [ "$RN_RUNNER_STATE" = REVIEW_IN_PROGRESS ]; then
-    warn "the runner stack $SETUP_RUNNER_STACK in account ${ACCOUNT:-this} is REVIEW_IN_PROGRESS: a change set was made for it and has not been executed (a deploy that was interrupted leaves a stack so). A stack in this state normally holds nothing, so it is not counted here as an installed runner. Before setup installs the runner, it reads what the stack holds."
+    ! rn_left_read_on_stage || return 0
+    # An update that may install the client it kept does not know here whether it installs a runner (FULL_NOTE_ROUTE of full.sh is `open`): it keeps the
+    # sentence back, and full_reuse_runner_left calls again when the run knows. A run that installs that client and keeps the stack (`kept`: --keep-runner)
+    # installs no runner and reads nothing, so it names the state without the sentence about an install.
+    case ${FULL_NOTE_ROUTE:-} in
+      open) FULL_NOTE_ROUTE=held; return 0 ;;
+      kept) later="" ;;
+    esac
+    warn "the runner stack $SETUP_RUNNER_STACK in account ${ACCOUNT:-this} is REVIEW_IN_PROGRESS: a change set was made for it and has not been executed (a deploy that was interrupted leaves a stack so). A stack in this state normally holds nothing, so it is not counted here as an installed runner.$later"
     return 0
   fi
   warn "$(rn_standing_text)"
   log_line "runner installed: bucket ${RN_BUCKET:-none}, authority until ${RN_EXPIRES:-unknown}"
+}
+
+# rn_left_read_on_stage: 0 when this run is a full setup on a deployed stage that keeps no runner. Such a run installs no runner and removes one that an earlier
+# setup left (full_existing; its preflight is full_existing_preview), so it is the run that reads a runner stack in REVIEW_IN_PROGRESS itself
+# (rn_runner_left_empty). With --keep-runner nothing is removed and nothing is read, so the sentence of rn_note_installed stays. An update is not this run: one
+# that installs a runner makes the stack and keeps the sentence, and one that installs the client it kept reads the stack itself once its route is known
+# (full_reuse_runner_left of full.sh).
+rn_left_read_on_stage() {
+  [ "${FULL_ACTION:-full}" = full ] && [ "${STAGE_STATE:-}" = complete ] && [ "${KEEP_RUNNER:-0}" != 1 ]
+}
+
+# rn_runner_in_review: for a runner stack that rn_describe found (RN_EXISTS is 1): 0 when it is in REVIEW_IN_PROGRESS, 1 when it is not, 2 when its state could not
+# be looked at (AWS_ERR). The runner route has looked already (rn_runner_check). Where no look was made (the local route, --status, --doctor) a stack that names its
+# bucket costs no call: it was made from the runner's template, and a stack in this state has no template, no resource and no output. Any other stack is looked at once.
+rn_runner_in_review() {
+  if [ -z "$RN_RUNNER_STATE" ]; then
+    [ -z "$RN_BUCKET" ] || return 1
+    rn_stack_status "$SETUP_RUNNER_STACK" || return 2
+    RN_RUNNER_STATE=$RN_STATUS
+  fi
+  [ "$RN_RUNNER_STATE" = REVIEW_IN_PROGRESS ]
+}
+
+# rn_runner_left_empty: for a run that installs no runner and would remove one (a full setup on a deployed stage and its preflight, and an update that installs
+# the client it kept). 0 when the runner stack is in
+# REVIEW_IN_PROGRESS and holds no resource: it is no runner, it has no bucket to empty, and the run removes nothing and deletes nothing (rn_left_empty_text is what it
+# says). A stack in that state that holds a resource, or whose resources cannot be read, is never treated as empty: the run ends at once with the sentences of
+# rn_stack_in_review (exit 5, exit 1), before anything is changed. 1 for no runner stack, for --keep-runner (nothing is removed, so nothing is read) and for a runner
+# stack in any other state, which is removed as before.
+rn_runner_left_empty() {
+  [ "$RN_EXISTS" = 1 ] && [ "${KEEP_RUNNER:-0}" != 1 ] || return 1
+  rn_runner_in_review
+  case $? in
+    0) ;;
+    2) setup_exit 1 "could not look at the stack $SETUP_RUNNER_STACK: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks." ;;
+    *) return 1 ;;
+  esac
+  rn_stack_in_review "$SETUP_RUNNER_STACK" stays
+}
+
+# rn_left_empty_text: the one sentence of a run that installs no runner about a runner stack in REVIEW_IN_PROGRESS that holds no resource.
+rn_left_empty_text() {
+  printf 'The stack %s is REVIEW_IN_PROGRESS and holds no resource: a change set was made for it and has not been executed (a deploy that was interrupted leaves a stack so). It is not a runner, so nothing is removed and no stack is deleted; the next setup that installs a runner makes the stack.' "$SETUP_RUNNER_STACK"
+}
+
+# rn_runner_words: RN_RUNNER_WORDS is what --status and --doctor say of the runner stack that rn_describe found. A runner stack that names its bucket, or one in any
+# state but REVIEW_IN_PROGRESS, gets the standing sentence, as before. A stack in REVIEW_IN_PROGRESS has installed no runner, so it is named by its state and by what
+# rn_stack_in_review read in it: nothing, a count of resources, or what could not be read. Both commands are reads: nothing ends here, and a look or a read that fails is
+# named or leaves the standing sentence (a look that fails shows nothing about the state).
+rn_runner_words() {
+  local name=$SETUP_RUNNER_STACK normally="A stack in this state normally holds nothing: a change set was made for it and has not been executed."
+  local console="in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region $REGION)" why
+  RN_RUNNER_WORDS=$(rn_standing_text)
+  rn_runner_in_review || return 0
+  rn_stack_in_review "$name" read
+  # the line of a read stays one line, whatever the AWS CLI printed
+  why=${AWS_ERR:-no answer}
+  why=${why//"$NL"/ }
+  case $RN_REVIEW in
+    empty) RN_RUNNER_WORDS="not installed: the stack $name is REVIEW_IN_PROGRESS and holds no resource. A change set was made for it and has not been executed (a deploy that was interrupted leaves a stack so). Nothing needs to be removed: the next setup that installs a runner makes the stack." ;;
+    resources) RN_RUNNER_WORDS="the stack $name is REVIEW_IN_PROGRESS and holds resources (counted: $RN_REVIEW_COUNT). $normally Look at the stack $console to see what it holds." ;;
+    failed) RN_RUNNER_WORDS="the stack $name is REVIEW_IN_PROGRESS, and setup could not read what it holds: $why. $normally Check that your credentials may call cloudformation:ListStackResources, or look at the stack $console." ;;
+    *) RN_RUNNER_WORDS="the stack $name is REVIEW_IN_PROGRESS, and setup could not read what it holds: the count of its resources was asked for and the answer is not one number (the answer: $RN_REVIEW_SHOWN). $normally Look at the stack $console." ;;
+  esac
 }
 
 # rn_bootstrap: the CDK bootstrap stack when the account has none. The runner role cannot make one and the desktop has no Node, so the runner's first build
@@ -769,6 +867,9 @@ rn_lease_check() {
 
 # rn_wait_interrupted: the build of an earlier setup ended while it was changing the stage. That setup is named as the cause, and a stack of the
 # stage that is still changing is waited for (HAMH_SETUP_STACK_LOOKS looks, a pause apart) before this run goes on; pf_stage then says what the stage is.
+# A stack that the ended build left in REVIEW_IN_PROGRESS is not changing, so it is not waited for: pf_stage reads what it holds (pf_stage_review of preflight.sh), and
+# the stage does not read as deploying because of it. One that holds no resource is not made yet: the run goes on, and its plan names the stack. One that holds a
+# resource or cannot be read ends the run at once, right after this function (pf_stage_review_end in full_run).
 rn_wait_interrupted() {
   local looks=0 limit=${HAMH_SETUP_STACK_LOOKS:-120}
   warn "$RN_LOCK_INTERRUPTED. CloudFormation may still be finishing or rolling back that change; ./setup.sh --status shows the stacks."
@@ -1240,7 +1341,8 @@ rn_release_said() {
 # rn_lock_on_exit: the EXIT handler of a run that took the deploy lock. The stage's API service starts no new runs
 # while the lock is there, so a run that ends while it holds the lock, with no build of the lock recorded or under way, gives the lock back whichever way it ends (a step
 # that failed before the build, a signal that nothing handles, a closed terminal) and says what became of it. The lock stays when it records a build (the next run attaches
-# to that build or finishes from it), when a start-build call was under way (RN_STARTING: the build may have started, and it carries the token) and while scripts/deploy.sh
+# to that build or finishes from it), when a start-build call was under way (RN_STARTING: the build may have started, and it carries the token; the handler
+# writes one line about that to the log of the run, and to the screen after a hang-up) and while scripts/deploy.sh
 # of the local route runs under it (RN_LOCK_BUSY). The handler never calls exit, so the exit code of the run, or the signal that ended it, stays what it was.
 # From its first line the handler takes no INT, TERM or HUP, and its calls carry the time limits of a stop (SETUP_STOPPING of lib.sh): a further Ctrl-C ended
 # bash in the middle of the release, after the handler had taken itself off, and the lock stayed without a build.
@@ -1250,6 +1352,15 @@ rn_lock_on_exit() {
   trap - EXIT
   [ "$RN_LOCK_HELD" = 1 ] || [ "$RN_LOCK_MAYBE" != 1 ] || rn_lock_maybe_held
   [ "$RN_LOCK_HELD" = 1 ] && [ "$RN_LOCK_LEGACY" != 1 ] || return 0
+  if [ "$RN_STARTING" = 1 ]; then
+    # The lock stays for a build of the stage whose start was under way. One line in the log of the run says so and what to do next: after a
+    # closed terminal nothing else tells later why the lock is there. After a hang-up the same line goes to the screen, for a terminal that is still
+    # there (FUNCNAME[1]: the lock's handler for a hang-up called this function); after Ctrl-C or a TERM signal rn_lock_interrupted has said it.
+    local kept
+    kept="This run ended while it started the build of the stage. The build may have started. The deploy lock stays, so the next run finds that build and attaches to it instead of starting a second one. Run $(rn_retry_command) again to go on."
+    log_line "$kept"
+    [ "${FUNCNAME[1]:-}" != rn_lock_hangup ] || detail "$kept"
+  fi
   [ -z "$RN_LOCK_BUILD" ] && [ "$RN_STARTING" != 1 ] && [ "$RN_LOCK_BUSY" != 1 ] || return 0
   rn_lease_release quiet
   rn_release_said
@@ -1325,11 +1436,21 @@ rn_lock_interrupted() {
   exit 6
 }
 
-# rn_runner_now_text: one sentence on the runner as it is now, for the messages of a run that ends early.
+# rn_runner_now_text: one sentence on the runner as it is now, for the messages of a run that ends early. A runner stack that the look before the confirmation
+# found in REVIEW_IN_PROGRESS and that still names no bucket has had no runner installed onto it by this run (rn_install reads the outputs of the stack it made),
+# so "stays installed" can be untrue of it: what it holds is read once (rn_stack_in_review as a read, which says nothing and ends nothing), and a stack that
+# holds no resource is named as what it is. Any other answer of that read, a count or no count, leaves the sentence as it was.
 rn_runner_now_text() {
   if [ "$RUNNER_LEFT" = 1 ]; then
     printf 'The runner could not be removed and is listed above as RETAINED%s.' "${RN_EXPIRES:+; its role can assume the CDK roles until $RN_EXPIRES UTC}"
   elif [ "$RN_EXISTS" = 1 ]; then
+    if [ -z "$RN_BUCKET" ] && [ "$RN_RUNNER_STATE" = REVIEW_IN_PROGRESS ]; then
+      rn_stack_in_review "$SETUP_RUNNER_STACK" read
+      if [ "$RN_REVIEW" = empty ]; then
+        printf 'The stack %s was REVIEW_IN_PROGRESS when this run looked at it and holds no resource: no runner is installed.' "$SETUP_RUNNER_STACK"
+        return 0
+      fi
+    fi
     printf 'The runner stack %s stays installed%s.' "$SETUP_RUNNER_STACK" "${RN_EXPIRES:+ (its role can assume the CDK roles until $RN_EXPIRES UTC)}"
   else
     printf 'No runner is installed.'

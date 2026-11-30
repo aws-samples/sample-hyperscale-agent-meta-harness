@@ -27,6 +27,9 @@ nothing said so, and the stage started no runs for up to 30 minutes. These cases
    does that was started with hang-ups ignored; `HangupTrapTextCase` holds the two lines of the trap's text, which bash 5.2 needs to run the
    handler while it scans a command substitution, and that the handler makes the release itself.
    `CallFunctionCase` holds what a caller of `awsx` and `aws_run` of scripts/setup/lib.sh gets.
+5. A lock that is kept for a build whose start was under way. The EXIT handler keeps the lock of a run that ends while it starts the build
+   of the stage, because that build may have started. It writes one line to the log of the run that says so and what to do next, and says the same
+   on the screen unless the function that stops the run after Ctrl-C has said it: `LockKeptAtTheStartCase`.
 
 Every signal is sent while setup is held at a known place (`held`, the helper of this file that waits for the pause's stand-in or for the stand-in of one
 call); SignalHoldCase of test_setup_b804_lock_left.py holds the setup tests to that. The tests run `setup.sh` from a stand-in checkout against the stand-in AWS
@@ -767,6 +770,86 @@ class HangupIgnoredCase(StopBase):
         self.assertIn(RELEASED, flat)
 
 
+class LockKeptAtTheStartCase(StopBase):
+    """A run that ends while it starts the build of the stage leaves its lock to that build, and says so.
+
+    From just before the call that starts the build of the stage until its answer is read (`RN_STARTING` of scripts/setup/runner.sh) the build may
+    have started, and it carries the token of the lock: the EXIT handler of the lock (`rn_lock_on_exit`) keeps the lock for it. After Ctrl-C
+    the function that stops the run says so (`rn_lock_interrupted`). After a hang-up nothing said it, on the screen or in the log of the run: the
+    lock stayed, and nobody could read later why. The EXIT handler now writes one line to the log of the run whenever it keeps a lock for that
+    reason, and says the same on the screen unless a function that stops the run has said it already.
+
+    Each case holds the answer to the call that starts the build of the stage (`held_call(..., at="taken")`: the account has started the build),
+    so the signal finds setup in that moment by state."""
+
+    MAY_HAVE_STARTED = "The build may have started."
+    KEPT_UNTIL_THE_COMMAND = ("This run ended while it started the build of the stage. The build may have started. The deploy lock stays, so the next run "
+                              "finds that build and attaches to it instead of starting a second one. Run ")
+    KEPT = KEPT_UNTIL_THE_COMMAND + "./setup.sh --full again to go on."
+
+    def kept_lines(self) -> list:
+        """The lines of the log of the newest run that say the lock was kept for a build whose start was under way, without their time."""
+        logs = sorted((self.receipt_path().parent / "logs").glob("setup-*.log"))
+        self.assertTrue(logs, "TRIGGER PRESENT: the run wrote a log")
+        return [line.split(" ", 1)[1] for line in logs[-1].read_text(encoding="utf-8").splitlines() if self.MAY_HAVE_STARTED in line]
+
+    def stopped_in_the_start(self, start, sig: int, *args: str) -> tuple:
+        """Setup, started by `start` (with `args`, else as a first full setup), is held in the answer of the call that starts the build of the stage
+        and gets `sig` there. Answers what the signal came to, the lock as it was when the signal was sent and the number of calls made until then."""
+        builds = len(self.builds())
+        call = self.held_call("codebuild", "start-build", at="taken", until="signal")
+        proc = start(*(args or self.ARGS))
+        self.held(proc, call, "the start of the build of the stage")
+        lock = self.lock_now()
+        self.assertEqual(lock_lines(lock or "").get("build"), "", "TRIGGER PRESENT: the lock is held, and it records no build")
+        self.assertEqual([b["status"] for b in self.builds().values()][builds:], ["IN_PROGRESS"], "TRIGGER PRESENT: the account has started the build of the stage")
+        self.assertEqual(self.kept_lines(), [], "TRIGGER PRESENT: nothing in the log of the run says yet that a lock was kept")
+        before = len(self.normalized_calls())
+        return proc.interrupt(sig), lock, before
+
+    def test_b1016_a_hangup_while_the_build_of_the_stage_is_started_leaves_the_lock_and_says_so_on_the_screen_and_in_the_log(self) -> None:
+        done, lock, before = self.stopped_in_the_start(self.popen_with_hup_at_its_default, signal.SIGHUP)
+        flat = " ".join(done.output.split())
+        self.assertEqual(done.returncode, -signal.SIGHUP, done.output)
+        self.assertEqual(self.lock_now(), lock, "the lock stays as it was, for the build that has started")
+        self.assertEqual(self.lock_calls_since(before), [], "nothing wrote or deleted the lock")
+        self.assertNotIn("is released", flat)
+        self.assertEqual(self.kept_lines(), [self.KEPT], "the log of the run says once that the lock stays, why, and what to do next")
+        self.assertEqual(flat.count(self.KEPT), 1, "the screen says the same once, while it is there")
+
+    def test_b1016_the_line_of_an_update_that_ended_names_the_command_of_the_update(self) -> None:
+        # the command at the end of the line is the one the run was started with: a line that always named the first setup sent the reader of an
+        # update's log to the wrong command
+        self.deployed()
+        self.commit_more()
+        done, lock, _ = self.stopped_in_the_start(self.popen_with_hup_at_its_default, signal.SIGHUP, *self.UPDATE)
+        self.assertEqual(done.returncode, -signal.SIGHUP, done.output)
+        self.assertEqual(self.lock_now(), lock, "the lock stays as it was, for the build that has started")
+        self.assertEqual(self.kept_lines(), [self.KEPT_UNTIL_THE_COMMAND + "./setup.sh --update again to go on."])
+
+    def test_b1016_ctrl_c_while_the_build_of_the_stage_is_started_says_it_once_on_the_screen_and_writes_it_to_the_log(self) -> None:
+        done, lock, _ = self.stopped_in_the_start(self.popen, signal.SIGINT)
+        flat = " ".join(done.output.split())
+        self.assertEqual(done.returncode, 6, done.output)
+        self.assertIn("Stopped before the build was recorded (you stopped it).", flat)
+        self.assertEqual(self.lock_now(), lock, "the lock stays as it was, for the build that has started")
+        self.assertEqual(flat.count(self.MAY_HAVE_STARTED), 1, "the function that stops the run has said it: the EXIT handler does not say it a second time")
+        self.assertNotIn(self.KEPT, flat)
+        self.assertEqual(self.kept_lines(), [self.KEPT], "the log of the run says once that the lock stays, why, and what to do next")
+
+    def test_b1016_a_hangup_while_the_lock_goes_back_writes_nothing_about_a_kept_lock(self) -> None:
+        # the other way out of the EXIT handler: a lock without a build, and no start of a build under way, goes back, and no line says that it was kept
+        call = self.held_call("cloudformation", "deploy", RUNNER, until="signal")
+        proc = self.popen_with_hup_at_its_default(*self.ARGS)
+        self.held(proc, call, "the install of the runner")
+        done = proc.interrupt(signal.SIGHUP)
+        flat = " ".join(done.output.split())
+        self.assertIsNone(self.lock_now(), "the lock is given back: " + flat[-600:])
+        self.assertIn(RELEASED, flat)
+        self.assertNotIn(self.MAY_HAVE_STARTED, flat)
+        self.assertEqual(self.kept_lines(), [])
+
+
 class HangupTrapTextCase(unittest.TestCase):
     """Ruling 201: the lock's trap for a hang-up as bash runs it. The cases run setup's own handler (`rn_lock_hangup`, read from scripts/setup/runner.sh)
     in a small script, with a stand-in for `rn_lock_on_exit` that says when it releases.
@@ -794,6 +877,35 @@ class HangupTrapTextCase(unittest.TestCase):
     # The substitution's shell stops the script's own shell and then waits a few seconds: the script is collecting the substitution when it goes on.
     # Bash 5.2 takes the two signals there at once; an older bash takes them when the substitution has ended, so the wait is short.
     AT_THE_EXIT = 'word="$(kill -STOP $$; sleep 5)"\necho "bash went on"\n'
+    # Where the lines of the lock's trap for a hang-up stand: for every time the line is in the file, in the order of the file, the function
+    # it stands in, the statement before it and the statement after it. A statement is a line that is neither blank nor a comment, without its indent.
+    # The four lines that set the handler stand right behind the EXIT handler and before the create of the lock (both takes), right behind the look
+    # for active runs and where that look stops the update before the lock goes back; the two that take it off stand right behind the EXIT
+    # handler's own take-off; the third `trap - HUP` is the handler's own. A line that is moved, also behind the answer of the call next to it,
+    # changes one of these texts.
+    SET = 'trap "$RN_LOCK_HANGUP_TRAP" HUP'
+    OFF = "trap - HUP"
+    CREATE = 'if aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "")" \\'
+    PLACES = (
+        ("runner.sh", SET, [("rn_lease_take", "trap rn_lock_on_exit EXIT", CREATE), ("rn_lease_take_soft", "trap rn_lock_on_exit EXIT", CREATE)]),
+        ("runner.sh", OFF, [("rn_lease_take", "trap - EXIT", "case $AWS_ERR in"), ("rn_lease_take_soft", "trap - EXIT", "case $AWS_ERR in"),
+                            ("rn_lock_hangup", "rn_lock_on_exit", "kill -HUP $$")]),
+        ("full.sh", SET, [("full_runs_gate", 'full_gate_own "$poll"', "trap rn_lock_interrupted INT TERM"),
+                          ("full_gate_stop", "trap - INT TERM", "rn_lease_release quiet")]),
+    )
+
+    @staticmethod
+    def places(source: str, line: str) -> list:
+        """Where `line` stands in `source`, once for each time it is there: (the function, the statement before it, the statement after it)."""
+        statements, function = [], ""
+        for text in source.splitlines():
+            started = re.match(r"([a-z_0-9]+)\(\) \{", text)
+            function = started.group(1) if started else function
+            if text.strip() and not text.lstrip().startswith("#"):
+                statements.append((function, text.strip()))
+        last = len(statements) - 1
+        return [(function, statements[n - 1][1] if n else "", statements[n + 1][1] if n < last else "")
+                for n, (function, text) in enumerate(statements) if text == line]
 
     def runner(self) -> str:
         return self.RUNNER_SH.read_text(encoding="utf-8")
@@ -837,6 +949,19 @@ class HangupTrapTextCase(unittest.TestCase):
                          ["trap '' HUP INT TERM", "trap - EXIT", "rn_lock_on_exit", "trap - HUP", "kill -HUP $$", "exit 129"],
                          "the handler takes no further signal, makes the release and ends the run by the hang-up: it never returns, so bash never reads "
                          "the second line of the text in its usual state")
+        for name, line, places in self.PLACES:
+            self.assertEqual(self.places(runner if name == "runner.sh" else full, line), places,
+                             f"where `{line}` stands in scripts/setup/{name}: the function, the statement before it and the statement after it")
+
+    def test_b1016_the_reader_of_a_place_names_the_function_and_the_statements_around_a_line(self) -> None:
+        # the reader itself, on a text of this test: comments and blank lines are no statements, a line is found each time it is there, and a line
+        # that is moved behind the call next to it gets other neighbours
+        source = ("first() {\n  one\n  # a comment\n\n  the line\n  if a call; then\n    two\n  fi\n}\n"
+                  "second() { three; }\nthe line\n")
+        self.assertEqual(self.places(source, "the line"), [("first", "one", "if a call; then"), ("second", "second() { three; }", "")])
+        moved = source.replace("  the line\n  if a call; then\n", "  if a call; then\n    the line\n", 1)
+        self.assertEqual(self.places(moved, "the line")[0], ("first", "if a call; then", "two"))
+        self.assertEqual(self.places(source, "no such line"), [])
 
     def test_r201_a_trap_that_is_due_while_bash_scans_a_command_substitution_runs_the_handler(self) -> None:
         done = self.scan(self.trap_text())

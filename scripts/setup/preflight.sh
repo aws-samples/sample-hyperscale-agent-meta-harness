@@ -18,6 +18,10 @@
 #                   identity it cannot name
 #   pf_stage        the stage in the account: STAGE_STATE (none, partial, complete, deploying, broken), STAGE_UNFINISHED, STAGE_ENDPOINT, STAGE_BAD, STAGE_FAILED, the CDK
 #                   bootstrap (BOOT_VERSION) and the runner stack (RN_EXISTS and its outputs)
+#   pf_stage_review  the stacks of the stage that the list shows in REVIEW_IN_PROGRESS, read once each (rn_stack_in_review of runner.sh): one that holds no resource is
+#                   not made yet (STAGE_LEFT names it and STAGE_STACKS no longer lists it); one that holds a resource or cannot be read is STAGE_REVIEW, with what was
+#                   read in STAGE_REVIEW_WORDS. pf_stage calls it.
+#   pf_stage_review_end  the end of --full and --update for a stack in STAGE_REVIEW: exit 7 (it holds a resource) or exit 1 (it cannot be read), nothing changed
 #   pf_legacy       the stage of the legacy generation, the one deployed under the names of the releases before the rename: LEGACY_STATE (none, legacy, legacy-retained), LEGACY_STACKS,
 #                   LEGACY_ENDPOINT and LEGACY_LEFT. pf_stage calls it. (LEGACY-TOMBSTONE: this detector never ends, so a stage of the previous names is never reported as none)
 #   pf_legacy_refuse  the end of --full and --update on an account that holds such a stage: exit 7 with the message and the four steps, before anything is created
@@ -56,6 +60,17 @@ STAGE_ENDPOINT=""
 STAGE_BAD=""
 STAGE_FAILED=""
 STAGE_UNFINISHED=0
+# The stacks of the stage that an interrupted deploy left in REVIEW_IN_PROGRESS (pf_stage_review). STAGE_LEFT: the names of those that hold no resource, separated by
+# spaces. STAGE_REVIEW: the first one that holds a resource or could not be read; STAGE_REVIEW_KIND is `resources`, `failed` or `unclear` (the words of rn_stack_in_review),
+# STAGE_REVIEW_COUNT the count that was read, STAGE_REVIEW_SHOWN an answer that is not one count, STAGE_REVIEW_WHY the AWS text of a read that failed (on one line), and
+# STAGE_REVIEW_WORDS what --status and --doctor say of that stack.
+STAGE_LEFT=""
+STAGE_REVIEW=""
+STAGE_REVIEW_KIND=""
+STAGE_REVIEW_COUNT=""
+STAGE_REVIEW_SHOWN=""
+STAGE_REVIEW_WHY=""
+STAGE_REVIEW_WORDS=""
 STAGE_OWNER=""
 ACTIVE_RUNS=""
 ACTIVE_RUN_COUNT=0
@@ -1109,6 +1124,9 @@ pf_control_endpoint() {
 #                          after a deploy; scripts/tests/test_setup_contract.py keeps the two lists equal)
 #                deploying a stack of the stage is changing (CREATE_IN_PROGRESS, UPDATE_IN_PROGRESS, ... STAGE_BAD names it); a build of this checkout may explain it
 #                broken    a stack of the stage is in a state nobody can build on (DELETE_FAILED, a failed rollback, ...; STAGE_BAD names it)
+# A stack of the stage in REVIEW_IN_PROGRESS is not being changed (pf_stage_review): one that holds no resource is not made yet, so it is not counted and the stage is
+# what its other stacks say (STAGE_LEFT names it); one that holds a resource, or whose resources cannot be read, is never taken for an empty one or for a stack that is
+# being changed: nobody can build on it, so the stage is broken (STAGE_BAD and STAGE_REVIEW name it).
 pf_stage() {
   local line name status n=0 has_control=0 bad="" working="" failed=""
   local control=hamh-$STAGE-control
@@ -1123,6 +1141,7 @@ pf_stage() {
     setup_exit 1 "could not list the CloudFormation stacks: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:ListStacks."
   fi
   STAGE_STACKS=$AWS_OUT
+  pf_stage_review
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     name=${line%%"$TAB"*}
@@ -1131,6 +1150,7 @@ pf_stage() {
     case $status in
       CREATE_COMPLETE|UPDATE_COMPLETE|IMPORT_COMPLETE|UPDATE_ROLLBACK_COMPLETE) [ "$name" != "$control" ] || has_control=1 ;;
       ROLLBACK_COMPLETE) [ -n "$failed" ] || failed="$name $status" ;;
+      REVIEW_IN_PROGRESS) [ -n "$bad" ] || bad="$name $status" ;;
       *_IN_PROGRESS) [ -n "$working" ] || working="$name $status" ;;
       *) [ -n "$bad" ] || bad="$name $status" ;;
     esac
@@ -1164,6 +1184,112 @@ EOF
   pf_bootstrap_version
   rn_describe
   pf_legacy
+}
+
+# pf_stage_review: the stacks of the stage that the list of pf_stage shows in REVIEW_IN_PROGRESS (STAGE_STACKS). A change set for a new stack makes the stack in this
+# state, without a template and without a resource, and the stack stays so until a change set of it is executed. The deploy of the stage makes a change set and then
+# executes it, so a deploy that ended between the two can leave a stack of the stage so, and nothing changes it afterwards: the state ends in _IN_PROGRESS for a stack
+# that nothing is working on. The tool that deploys the stage reads such a stack as one that does not exist yet and makes it with its next deploy. So each such stack
+# is read once, with the read of the runner stack (rn_stack_in_review of runner.sh with `read`: it says nothing, ends nothing and deletes nothing):
+#   it holds no resource (the whole answer of the count is 0): the stack is not made yet. Its row leaves STAGE_STACKS, so every reader of the list sees the stage by
+#     its other stacks, and its name is added to STAGE_LEFT;
+#   it holds a resource, or what it holds cannot be read: the stack is never treated as empty. Its row stays; the first such stack is STAGE_REVIEW (pf_review_keep).
+# Only a row whose name begins with the stage's own prefix is read: the list asks for that prefix, and a row of another name is no stack of the stage.
+pf_stage_review() {
+  local line name names="" kept=""
+  STAGE_LEFT=""
+  STAGE_REVIEW=""
+  STAGE_REVIEW_KIND=""
+  STAGE_REVIEW_COUNT=""
+  STAGE_REVIEW_SHOWN=""
+  STAGE_REVIEW_WHY=""
+  STAGE_REVIEW_WORDS=""
+  while IFS= read -r line; do
+    [ "${line#*"$TAB"}" = REVIEW_IN_PROGRESS ] || continue
+    case ${line%%"$TAB"*} in
+      "hamh-$STAGE-"*) names="$names ${line%%"$TAB"*}" ;;
+    esac
+  done <<EOF
+$STAGE_STACKS
+EOF
+  for name in $names; do
+    rn_stack_in_review "$name" read
+    if [ "${RN_REVIEW:-}" = empty ]; then
+      STAGE_LEFT="${STAGE_LEFT:+$STAGE_LEFT }$name"
+    elif [ -z "$STAGE_REVIEW" ]; then
+      pf_review_keep "$name"
+    fi
+  done
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case " $STAGE_LEFT " in
+      *" ${line%%"$TAB"*} "*) [ "${line#*"$TAB"}" != REVIEW_IN_PROGRESS ] || continue ;;
+    esac
+    kept="$kept${kept:+$NL}$line"
+  done <<EOF
+$STAGE_STACKS
+EOF
+  STAGE_STACKS=$kept
+}
+
+# pf_review_keep <stack>: keeps what the last rn_stack_in_review read in a stack that is not empty, because the next call overwrites RN_REVIEW and AWS_ERR: STAGE_REVIEW
+# and its companions, and STAGE_REVIEW_WORDS, the sentence --status and --doctor say of the stack. A read that left no outcome is a read that failed.
+pf_review_keep() {
+  local name=$1 normally="A stack in this state normally holds nothing: a change set was made for it and has not been executed."
+  local console="in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region ${REGION:-})"
+  STAGE_REVIEW=$name
+  STAGE_REVIEW_KIND=${RN_REVIEW:-failed}
+  STAGE_REVIEW_COUNT=${RN_REVIEW_COUNT:-}
+  STAGE_REVIEW_SHOWN=${RN_REVIEW_SHOWN:-nothing}
+  STAGE_REVIEW_WHY=${AWS_ERR:-no answer}
+  # the line of a read stays one line, whatever the AWS CLI printed
+  STAGE_REVIEW_WHY=${STAGE_REVIEW_WHY//"$NL"/ }
+  case $STAGE_REVIEW_KIND in
+    resources) STAGE_REVIEW_WORDS="the stack $name is REVIEW_IN_PROGRESS and holds resources (counted: $STAGE_REVIEW_COUNT). $normally Look at the stack $console to see what it holds." ;;
+    unclear) STAGE_REVIEW_WORDS="the stack $name is REVIEW_IN_PROGRESS, and setup could not read what it holds: the count of its resources was asked for and the answer is not one number (the answer: $STAGE_REVIEW_SHOWN). $normally Look at the stack $console." ;;
+    *) STAGE_REVIEW_WORDS="the stack $name is REVIEW_IN_PROGRESS, and setup could not read what it holds: $STAGE_REVIEW_WHY. $normally Check that your credentials may call cloudformation:ListStackResources, or look at the stack $console." ;;
+  esac
+}
+
+# pf_left_words <stack> [running build]: what --status and --doctor say of a stack of the stage that pf_stage_review read as not made yet. Every new stack of the
+# stage passes through this state between the two steps of its deploy. So while the deploy lock records a build of this stage that is running (its id is the second
+# word), the sentence says that the running deploy makes the stack, and does not say that nothing is changing it.
+pf_left_words() {
+  if [ -n "${2:-}" ]; then
+    printf 'the stack %s is REVIEW_IN_PROGRESS and holds no resource: a change set was made for it and has not been executed yet. It is not counted as a stack of the stage; the deploy that is running now (build %s) makes it.' "$1" "$2"
+    return 0
+  fi
+  printf 'the stack %s is REVIEW_IN_PROGRESS and holds no resource: a change set was made for it and has not been executed (a deploy that was interrupted leaves a stack so). It is not counted as a stack of the stage, and nothing is changing it; the next deploy of the stage makes it.' "$1"
+}
+
+# pf_review_exit <who> <what it does not do> <what was left alone> <Run|You run> <the command>: ends a command at once for the stack that pf_review_keep kept. Exit 7
+# for a stack that holds a resource: the state of the stage refuses the command, and nothing was begun. Exit 1 for a stack whose resources could not be read: a read
+# failed. Nothing is waited for. The way out is the CloudFormation console of this run's account and Region and no command to type: a typed delete without the profile
+# of this run goes to the default profile, which can be another account with a stack of the same name.
+pf_review_exit() {
+  local who=$1 does_not=$2 nothing=$3 lead=$4 cmd=$5 name=$STAGE_REVIEW
+  local console="in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region $REGION)"
+  local made="A stack in this state was made by a change set that has not been executed (a deploy that was interrupted leaves a stack so). CloudFormation is not changing it, so $who did not wait for it. $nothing"
+  local there="ook at the stack $console: if it holds no resource and no one still needs its change set, delete it there, then run $cmd again."
+  case $STAGE_REVIEW_KIND in
+    resources)
+      setup_exit 7 "the stack $name is REVIEW_IN_PROGRESS and holds resources (counted: $STAGE_REVIEW_COUNT)" \
+        "A stack in this state normally holds nothing: a change set was made for it and has not been executed. This one is not empty, so $who $does_not. $nothing" \
+        "Look at the stack $console to see what it holds. $lead $cmd again when the stack has settled or is deleted." ;;
+    unclear)
+      setup_exit 1 "could not read what the stack $name holds (it is REVIEW_IN_PROGRESS): the count of its resources was asked for and the answer is not one number (the answer: $STAGE_REVIEW_SHOWN)" \
+        "$made" "L$there" ;;
+    *)
+      setup_exit 1 "could not read what the stack $name holds (it is REVIEW_IN_PROGRESS): $STAGE_REVIEW_WHY" \
+        "$made" "Check that your credentials may call cloudformation:ListStackResources, then run $cmd again." "Or l$there" ;;
+  esac
+}
+
+# pf_stage_review_end: a full setup or an update on a stage with a stack in REVIEW_IN_PROGRESS that holds a resource or cannot be read (STAGE_REVIEW) ends here, at
+# once and before anything is changed. Such a stack is never read as empty and never waited for.
+pf_stage_review_end() {
+  [ -n "$STAGE_REVIEW" ] || return 0
+  pf_review_exit setup "does not build on it" "Nothing was changed." Run "$(rn_retry_command)"
 }
 
 # pf_legacy: LEGACY_STATE, the stage of the legacy generation in this account and Region (LEGACY-TOMBSTONE: the detector for the stages that releases before the rename deployed;

@@ -10,7 +10,9 @@
 #
 # What belongs to the stage is decided by the stage's own tags and its own stacks, never by a name prefix alone:
 #   - a stack is the stage's when its name starts with <prefix>-<stage>- AND it carries the tags project=<project> and stage=<stage> (the CDK app puts both on every stack);
-#     a stack with the name and without the tags is named in the plan and left alone;
+#     a stack with the name and without the tags is named in the plan and left alone. One stack without the tags is the stage's own all the same: a stack with the exact
+#     name of one of the nine stacks of the stage that stands in REVIEW_IN_PROGRESS and shows no tag at all (td_left_bare). A change set that was made for a new stack and
+#     never executed leaves a stack so, and CloudFormation shows no tag for it, also when the change set was made with tags;
 #   - everything found through a stack (buckets, image repositories, state machines, rules, the sessions table, the research secret, the runtimes) comes from the
 #     resource list of that stack, and a thing outside every stack (a runtime, a bucket, a VPC, SSM parameters) is the stage's only with the stage tags;
 #   - log groups have no stage tag: one is removed only under a prefix that ends in the delimiter of the stage's names and only when the function, project or
@@ -115,6 +117,8 @@ TD_UNREAD=""
 TD_CATS_OK=""
 TD_CATS_BAD=""
 TD_STACKS_LISTED=0
+# the stacks of TD_STACKS that td_read_stacks took without a tag (td_left_bare), separated by spaces
+TD_LEFT_BARE=""
 
 # which generations of names this run covers and holds something of; what a pass keeps for the generation it works on (td_slot_set); whether the plan is the limit of the pass
 TD_COVER=""
@@ -381,12 +385,40 @@ td_date_only() {
   esac
 }
 
-# td_read_stacks: TD_STACKS (name, status) are the stacks of the stage: the name starts with <prefix>-<stage>- and the tags are project and stage (of the generation in use). TD_FOREIGN (name, status, why)
-# are stacks that have the name and not the tags (or whose tags could not be read); they are named in the plan and never touched.
+# The nine stacks of the stage by their short names, in the reverse of the order they are deployed in: td_order deletes them in this order, and td_stage_name knows a
+# stack of the stage by its exact name from this list.
+TD_NINE="observability delivery orchestration runtimes control packages data security network"
+
+# td_stage_name <stack name>: 0 when the name is the exact name of one of the nine stacks of the stage, under the prefix of the generation in use.
+td_stage_name() {
+  local n
+  for n in $TD_NINE; do
+    [ "$1" != "$GEN_PREFIX-$STAGE-$n" ] || return 0
+  done
+  return 1
+}
+
+# td_no_tag <tag rows>: 0 when the answer of the tag read holds no tag at all: no row, or the one word the AWS CLI prints for no value. A row of any key is a tag.
+td_no_tag() {
+  [ -z "$(printf '%s\n' "$1" | awk 'NF && $0 != "None"')" ]
+}
+
+# td_left_bare <stack name> <status> <tag rows>: 0 for a stack that a change set made and that was never executed, in the shape CloudFormation shows it: the exact name of
+# one of the nine stacks of the stage, the state REVIEW_IN_PROGRESS and no tag at all. A stack in this state shows no tag, also when its change set was made with tags (a
+# run in a test account showed it), so its tags cannot say whose it is: its name, its state and the missing tags do. A stack of such a name that shows any tag which is
+# not the stage's pair is another's, as in every other state, and so is a stack of another name and a stack in another state.
+td_left_bare() {
+  [ "$2" = REVIEW_IN_PROGRESS ] && td_stage_name "$1" && td_no_tag "$3"
+}
+
+# td_read_stacks: TD_STACKS (name, status) are the stacks of the stage: the name starts with <prefix>-<stage>- and the tags are project and stage (of the generation in use), or
+# the stack is one that td_left_bare takes without a tag (TD_LEFT_BARE names those). TD_FOREIGN (name, status, why) are stacks that have the name and not the tags (or whose
+# tags could not be read); they are named in the plan and never touched.
 td_read_stacks() {
-  local line name status tags rc
+  local line name status tags rc bare
   TD_STACKS=""
   TD_FOREIGN=""
+  TD_LEFT_BARE=""
   TD_STACKS_LISTED=0
   # $_statuses is the list of the statuses that mean a stack exists, split on purpose
   _statuses=$SETUP_LIVE_STATUSES
@@ -407,15 +439,21 @@ td_read_stacks() {
       1) continue ;;
       2) TD_FOREIGN="$TD_FOREIGN$name$TAB$status${TAB}its tags could not be read$NL"; continue ;;
     esac
-    if td_ours "$tags"; then
-      if [ "$TD_PLAN_CUT" = 1 ] && ! td_has "$TD_PLAN_STACKS" "$name"; then
-        td_warn_once "late-stack:$name" "the stack $name appeared after the plan was confirmed and is not touched; run ./setup.sh --teardown again to see it in a plan"
+    # the stage's own by its tags, or without a tag by its exact name and its state (td_left_bare); every other row is another's
+    bare=0
+    if ! td_ours "$tags"; then
+      if ! td_left_bare "$name" "$status" "$tags"; then
+        TD_FOREIGN="$TD_FOREIGN$name$TAB$status$TAB$(td_foreign_reason "$tags")$NL"
         continue
       fi
-      TD_STACKS="$TD_STACKS$name$TAB$status$NL"
-    else
-      TD_FOREIGN="$TD_FOREIGN$name$TAB$status$TAB$(td_foreign_reason "$tags")$NL"
+      bare=1
     fi
+    if [ "$TD_PLAN_CUT" = 1 ] && ! td_has "$TD_PLAN_STACKS" "$name"; then
+      td_warn_once "late-stack:$name" "the stack $name appeared after the plan was confirmed and is not touched; run ./setup.sh --teardown again to see it in a plan"
+      continue
+    fi
+    TD_STACKS="$TD_STACKS$name$TAB$status$NL"
+    [ "$bare" = 0 ] || TD_LEFT_BARE="$TD_LEFT_BARE $name"
   done <<<"$listing"
   return 0
 }
@@ -842,14 +880,30 @@ td_check_cli() {
 # td_busy: a setup that is still running (the deploy lock of the stage names a build that is in progress, or one that succeeded while its setup still renews the lock: that
 # setup downloads its client from the runner's bucket and has not removed its runner yet) or a stack that is being changed stops the teardown before it
 # deletes anything: it would race the build or the update. A stack that a teardown left in DELETE_IN_PROGRESS is fine; the next delete waits for it.
+# A stack of the stage in REVIEW_IN_PROGRESS is not being changed: a change set made it and was never executed (a deploy that was interrupted leaves a stack so), and
+# nothing changes it afterwards, so a wait for it never ends. What it holds is read with the read of the runner stack (rn_stack_in_review of runner.sh with `read`).
+# One that holds no resource does not stop the teardown: TD_LEFT_EMPTY names it, the plan says what it is, and it is deleted after the question with the delete call
+# teardown makes for every stack of the stage (td_delete_one), which says the service's own words and names the stack as left when the call is refused. One that holds
+# a resource, or whose resources cannot be read, is never treated as empty: the teardown ends at once, before its plan, with exit 7 or exit 1 (pf_review_exit of
+# preflight.sh), and nothing is deleted.
+TD_LEFT_EMPTY=""
 td_busy() {
   local line name status build
+  TD_LEFT_EMPTY=""
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     name=${line%%"$TAB"*}
     status=${line#*"$TAB"}
     case $status in
       DELETE_IN_PROGRESS) ;;
+      REVIEW_IN_PROGRESS)
+        rn_stack_in_review "$name" read
+        if [ "$RN_REVIEW" = empty ]; then
+          TD_LEFT_EMPTY="$TD_LEFT_EMPTY $name"
+        else
+          pf_review_keep "$name"
+          pf_review_exit teardown "does not go on" "Nothing is deleted." "You run" "./setup.sh --teardown"
+        fi ;;
       *_IN_PROGRESS) setup_exit 7 "the stack $name is $status: a stack change is in progress" \
         "You wait for the change to finish. You run ./setup.sh --teardown again. Nothing is deleted." ;;
     esac
@@ -1086,7 +1140,17 @@ td_plan() {
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       name=${line%%"$TAB"*}
-      say "  stack $name (${line#*"$TAB"})"
+      if td_has "$TD_LEFT_EMPTY" "$name"; then
+        # td_busy read it: it is not being changed, and it is deleted with the delete call of every other stack. One that td_read_stacks took without a tag says so,
+        # because every other stack of the plan carries the stage's tags.
+        if td_has "$TD_LEFT_BARE" "$name"; then
+          say "  stack $name (REVIEW_IN_PROGRESS: it holds no resource and shows no tag; a deploy that was interrupted left it, and nothing is changing it)"
+        else
+          say "  stack $name (REVIEW_IN_PROGRESS: it holds no resource; a deploy that was interrupted left it, and nothing is changing it)"
+        fi
+      else
+        say "  stack $name (${line#*"$TAB"})"
+      fi
     done <<<"$TD_STACKS"
     for b in $(td_res_ids AWS::S3::Bucket); do say "  bucket $b: every object version and delete marker is deleted, then the bucket"; done
     for r in $(td_res_ids AWS::ECR::Repository); do say "  image repository $r: every image is deleted, then the repository"; done
@@ -1499,7 +1563,7 @@ td_prepare_stack() {
 # td_order: the stacks of the stage that exist, one per line: those this script does not know first, then the nine in the reverse of the order they are deployed in.
 td_order() {
   local name known="" n present
-  for n in observability delivery orchestration runtimes control packages data security network; do
+  for n in $TD_NINE; do
     known="$known${known:+$NL}$GEN_PREFIX-$STAGE-$n"
   done
   present=$(printf '%s\n' "$TD_STACKS" | cut -f1)

@@ -327,7 +327,7 @@ full_zone_words() {
 }
 
 full_plan() {
-  local action=$1 how zone_note runs
+  local action=$1 how zone_note runs left
   step "What setup will do"
   say "  account:       $ACCOUNT ($CALLER_ARN)"
   if [ -n "${OP_CHANGE:-}" ]; then
@@ -410,6 +410,15 @@ full_plan() {
   if [ -n "$STAGE_FAILED" ]; then
     say "  note:          the stack ${STAGE_FAILED%% *} is in ${STAGE_FAILED#* } (an earlier create did not finish); it holds nothing, and the deploy removes it and makes it again"
   fi
+  # a stack of the stage that pf_stage_review read as not made yet: nothing is waited for and nothing is deleted. A run that attaches to a build of its own commit
+  # that is running says that this build makes the stack: every new stack passes through this state between the two steps of its deploy.
+  for left in ${STAGE_LEFT:-}; do
+    if [ "$RN_MODE" = attach ]; then
+      say "  note:          the stack $left is REVIEW_IN_PROGRESS and holds no resource; the build that is running makes it"
+    else
+      say "  note:          the stack $left is REVIEW_IN_PROGRESS and holds no resource (a deploy that was interrupted left it); nothing is changing it, and the next deploy of the stage makes it"
+    fi
+  done
   if [ "$STAGE_UNFINISHED" = 1 ]; then
     say "  note:          the stage is only partly deployed: all CloudFormation stacks exist, but the deploy did not finish. The deploy runs again. Complete stacks stay as they are."
   fi
@@ -694,6 +703,8 @@ full_runner_flow() {
 
 # full_reuse_flow: the runner route of an update that installs the checked client of an earlier update of this commit (FULL_REUSE, full_update_reuse_check): no runner is
 # installed and no build runs; the endpoint comes from the stage's control stack. A runner that an earlier setup left goes at the end, under the deploy lock (full_runner_end).
+# A runner stack that an interrupted deploy left in REVIEW_IN_PROGRESS was read before the plan (full_reuse_runner_left): one that holds no resource is no runner, and
+# nothing of it is removed.
 full_reuse_flow() {
   pf_control_endpoint
   if [ -z "$CTRL_ENDPOINT" ] && [ "$AWS_RC" != 0 ] && ! aws_missing; then
@@ -709,8 +720,9 @@ full_reuse_flow() {
   st_save || true
   ok "$(rn_stage_runs_words): $ENDPOINT"
   ok "client for $CLIENT_PLATFORM: the copy downloaded and checked earlier for this commit, sha256 $CL_SHA"
-  # a runner that an earlier setup left behind goes once the client is configured
-  if [ "$RN_EXISTS" = 1 ] && [ "${KEEP_RUNNER:-0}" != 1 ]; then FULL_REMOVE_RUNNER=1; fi
+  # a runner that an earlier setup left behind goes once the client is configured; a runner stack that was read as REVIEW_IN_PROGRESS without a resource is no
+  # runner and stays as it is (full_reuse_runner_left read it before the plan)
+  if [ "$RN_EXISTS" = 1 ] && [ "${KEEP_RUNNER:-0}" != 1 ] && [ "${FULL_LEFT_EMPTY:-0}" != 1 ]; then FULL_REMOVE_RUNNER=1; fi
   return 0
 }
 
@@ -1229,7 +1241,13 @@ full_verified_copy() {
   return 0
 }
 
+# full_existing: `./setup.sh --full` on a stage that is deployed: nothing is built or deployed, the client is installed and configured for the stage, and a runner
+# that an earlier setup left goes once the client is in place. A runner stack that an interrupted deploy left in REVIEW_IN_PROGRESS is read first, before a word
+# about the stage and the client (rn_runner_left_empty): one that holds no resource is no runner, so it is named by its state and nothing is removed; one that holds
+# a resource, or that cannot be read, ends the run there.
 full_existing() {
+  local left_empty=0
+  if rn_runner_left_empty; then left_empty=1; fi
   step "The stage is already deployed"
   say "The stage $STAGE is already deployed in account $ACCOUNT, Region $REGION."
   if [ -n "$STAGE_ENDPOINT" ] && valid_endpoint "$STAGE_ENDPOINT"; then
@@ -1242,7 +1260,9 @@ full_existing() {
     [ "$FULL_DEST_LATER" != 1 ] || full_dest_writable
     say "No $HAMH_CLIENT_BIN is installed on this machine; the one this setup downloaded and checked earlier (sha256 $CL_SHA) is installed."
   fi
-  if [ "$RN_EXISTS" = 1 ] && [ "${KEEP_RUNNER:-0}" != 1 ]; then
+  if [ "$left_empty" = 1 ]; then
+    say "$(rn_left_empty_text)"
+  elif [ "$RN_EXISTS" = 1 ] && [ "${KEEP_RUNNER:-0}" != 1 ]; then
     # a runner from an earlier setup (its removal was stopped, or the setup was): the stage is deployed and no build is running, so it has no work left
     FULL_REMOVE_RUNNER=1
     say "The runner from an earlier setup is removed once the client is in place (--keep-runner keeps it)."
@@ -1251,10 +1271,14 @@ full_existing() {
   FULL_EXISTING=1
 }
 
-# full_existing_preview: --preflight-only on a stage that is deployed: what would be configured, and nothing is installed or written.
+# full_existing_preview: --preflight-only on a stage that is deployed: what would be configured, and nothing is installed or written. It reads a runner stack in
+# REVIEW_IN_PROGRESS as the run itself does (rn_runner_left_empty), so it says the same sentence or ends the same way.
 full_existing_preview() {
+  local left_empty=0
+  if rn_runner_left_empty; then left_empty=1; fi
   step "Preflight finished"
   say "The stage $STAGE is already deployed in account $ACCOUNT, Region $REGION${STAGE_ENDPOINT:+, endpoint $STAGE_ENDPOINT}."
+  [ "$left_empty" != 1 ] || say "$(rn_left_empty_text)"
   say "Nothing is deployed again. Run again without --preflight-only to install and configure the client for it."
   exit 0
 }
@@ -1270,10 +1294,48 @@ full_update_reuse_check() {
   # While the backend still reports an older version, the client-only build is what writes the release label (rn_label_plan), so the kept copy is not
   # installed alone: without the build the update would end with the older version still reported.
   [ -z "${RN_LABEL_NEXT:-}" ] || [ "${RN_LABEL_KEEP:-0}" = 1 ] || return 0
-  [ "$(st_get clientCommit)" = "$SRC_COMMIT" ] && [ "$(st_get clientConfig)" = "$ACCT_DIGEST" ] && [ "$(st_get state)" != installed ] || return 0
+  full_kept_client || return 0
   full_verified_copy || return 0
   FULL_REUSE=1
   say_log "The client this setup downloaded and checked earlier for this commit (sha256 $CL_SHA) is used again: no runner and no build are needed."
+}
+
+# full_kept_client: 0 when the receipt names a client that an earlier update of this commit and this account file downloaded and checked and did not install.
+# It is what full_update_reuse_check asks of the receipt, and it is known before the deployment of the stage is read.
+full_kept_client() {
+  [ "$(st_get clientCommit)" = "$SRC_COMMIT" ] && [ "$(st_get clientConfig)" = "$ACCT_DIGEST" ] && [ "$(st_get state)" != installed ]
+}
+
+# full_note_route <action>: an update of a deployed stage that has a kept client (full_kept_client) may install that client and no runner;
+# full_update_reuse_check decides it later, when the deployment of the stage is known. Until then the run does not say of a runner stack in REVIEW_IN_PROGRESS
+# what setup does before it installs the runner. An update of a stage that is not deployed, is being changed or is not healthy ends before that decision,
+# so it says its sentence where it said it. FULL_NOTE_ROUTE is `open` from here, `held` once rn_note_installed has kept its sentence back, `kept` once
+# full_reuse_runner_left has the state said for a run that keeps the stack, and empty for every other run.
+FULL_NOTE_ROUTE=""
+full_note_route() {
+  [ "$1" = update ] && [ "${STAGE_STATE:-}" = complete ] || return 0
+  ! full_kept_client || FULL_NOTE_ROUTE=open
+}
+
+# full_reuse_runner_left: called once full_update_reuse_check has decided (FULL_REUSE), before the plan, the lines of a dry run and the question. An update that
+# installs the client it kept installs no runner and would remove one that an earlier setup left (full_reuse_flow), so it reads a runner stack in
+# REVIEW_IN_PROGRESS as the full setup on a deployed stage does (rn_runner_left_empty): one that holds no resource is no runner, it is named once by its state
+# and nothing of it is removed (FULL_LEFT_EMPTY); one that holds a resource, or that cannot be read, ends the run here, before anything is written. With
+# --keep-runner nothing is removed and nothing is read: the state is said without the sentence about an install. An update that installs a runner after all
+# says the sentence that rn_note_installed kept back.
+FULL_LEFT_EMPTY=0
+full_reuse_runner_left() {
+  if [ "${FULL_REUSE:-0}" != 1 ]; then
+    [ "${FULL_NOTE_ROUTE:-}" != held ] || rn_note_installed
+    return 0
+  fi
+  if rn_runner_left_empty; then
+    FULL_LEFT_EMPTY=1
+    say "$(rn_left_empty_text)"
+  elif [ "${FULL_NOTE_ROUTE:-}" = held ]; then
+    FULL_NOTE_ROUTE=kept
+    rn_note_installed
+  fi
 }
 
 # ---- the run -----------------------------------------------------------------------------------------------------------------------------
@@ -1312,6 +1374,7 @@ full_run() {
   # the deploy lock of the stage is read before the question on both routes (C6): a setup that holds it ends this run here, with nothing changed
   if [ "${BUILD_ON:-runner}" != local ]; then
     rn_lease_check
+    full_note_route "$action"
     [ "$RN_MODE" = attach ] || rn_note_installed
     # a build of this checkout is followed or read, and its client is installed: the folder is checked now
     case $RN_MODE in attach|finish) [ "$FULL_DEST_LATER" != 1 ] || full_dest_writable ;; esac
@@ -1323,6 +1386,9 @@ full_run() {
   case $RN_MODE in
     attach|finish) ;;
     *)
+      # a stack of the stage that an interrupted deploy left in REVIEW_IN_PROGRESS: one that holds no resource is not made yet, and the stage is what its other
+      # stacks say (pf_stage_review; the plan names it); one that holds a resource or cannot be read ends the run here, at once and with nothing changed
+      pf_stage_review_end
       case $action in
         full)
           case $STAGE_STATE in
@@ -1373,6 +1439,7 @@ full_run() {
         pf_commit_order
         pf_image_plan
         full_update_reuse_check
+        full_reuse_runner_left
         # an update does not start while a run is active: found here, it costs seconds and leaves the account as it was. --allow-active-runs leaves the decision to the
         # build's own deploy guard, which refuses only an update that changes the worker runtime; the runs are listed in the plan, and a new worker image is refused here.
         if [ "${SETUP_CLIENT_ONLY:-0}" = 1 ]; then
