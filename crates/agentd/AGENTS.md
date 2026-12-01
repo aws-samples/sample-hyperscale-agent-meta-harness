@@ -375,6 +375,12 @@ The supervisor runs inside a microVM for one AgentCore session. It serves the ru
   `new_session_prompt` writes the text a fresh session starts from (the user's words verbatim, the inline summary a prefix of the notes in a fence longer than any backtick run in it,
   the slot for an analyzer's paragraph empty). `needs_input_payload` and `outage_notice_payload` build the event bodies through the protocol's size bound. Reasons are facts about
   how a stop looked and never say whether the work is good. The words that name the engine live in `src/engine/direct_words.rs`, so `input.rs` names no engine.
+  What a new session is given names the engine that runs, never another engine (root invariant 1; `tests/restart_prompt_engine.rs`): `new_session_prompt_for`,
+  `StopWhy::of_for` and `digest_for` take the engine's profile name, and the opening of the prompt, the title and the explanation of the stop and the title of
+  the last message in the notes carry its display name (`new_session_opening`, `reason_title_for`, `reason_explain_for`, `last_message_title`). `new_session_prompt`,
+  `StopWhy::of` and `digest` are the forms with the default engine's words; for the default engine both forms write the same text, byte for byte. The two
+  functions that write a new session's prompt and notes pass the engine: `slice::first_prompt` the invocation's, `Machine::fresh_spec` the prompt plan's. The
+  digest of a question is read for its facts only (the last message, the files) and writes no title.
 - The stage loop of the direct driver.
   `run_direct_prompt` keeps its signature and calls the loop with `input: None` and a host
   that cannot restart the engine (`NoRespawn`): one stage, no remedy, no question. A served run (`mod.rs` `input_wiring`) always has the loop; with no wait asked for (`inputWaitS`

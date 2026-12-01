@@ -29,7 +29,8 @@ nothing said so, and the stage started no runs for up to 30 minutes. These cases
    `CallFunctionCase` holds what a caller of `awsx` and `aws_run` of scripts/setup/lib.sh gets.
 5. A lock that is kept for a build whose start was under way. The EXIT handler keeps the lock of a run that ends while it starts the build
    of the stage, because that build may have started. It writes one line to the log of the run that says so and what to do next, and says the same
-   on the screen unless the function that stops the run after Ctrl-C has said it: `LockKeptAtTheStartCase`.
+   on the screen unless the function that stops the run after Ctrl-C has said it: `LockKeptAtTheStartCase`. The line is for a lock this run holds:
+   `NoLockAtTheStartCase` runs the handler in a small script for a run that holds no lock and for one under a lock of the earlier format.
 
 Every signal is sent while setup is held at a known place (`held`, the helper of this file that waits for the pause's stand-in or for the stand-in of one
 call); SignalHoldCase of test_setup_b804_lock_left.py holds the setup tests to that. The tests run `setup.sh` from a stand-in checkout against the stand-in AWS
@@ -987,6 +988,71 @@ class HangupTrapTextCase(unittest.TestCase):
         self.assertEqual(out, ["the release ran"], f"the release was made, once (wait status {code}; error text: {err})")
         self.assertIn(code, (-signal.SIGTERM, -signal.SIGHUP, 128 + signal.SIGHUP), "the script ended by the TERM signal, by the hang-up, or with the handler's last exit")
         self.assertEqual(err, "")
+
+
+class NoLockAtTheStartCase(unittest.TestCase):
+    """A small point of the check: the EXIT handler of the lock (`rn_lock_on_exit`, read from scripts/setup/runner.sh) in a small
+    script, while the start of the build of the stage is under way (`RN_STARTING` is 1). The line that says the lock stays is for a lock this run
+    holds. A run that holds no lock, and a run under a lock of the earlier format, write nothing about a kept lock: no line in the log of the run
+    and none on the screen, and they release nothing. The handler is run in three ways: called, as the EXIT handler of a script that ends with
+    status 3, and from a function with the name of the lock's handler for a hang-up, which is the caller that shows the line on the screen.
+
+    The stand-ins print what the handler does: `LOG <text>` for a line of the log of the run, `SCREEN <text>` for a line on the screen, `READ` for
+    the read of a lock whose create was under way and `RELEASE` for the release of the lock."""
+
+    RUNNER_SH = REPO / "scripts" / "setup" / "runner.sh"
+    KEPT = LockKeptAtTheStartCase.KEPT
+    SCRIPT = ('set -u\n'
+              'log_line() { echo "LOG $*"; }\n'
+              'detail() { echo "SCREEN $*"; }\n'
+              'rn_retry_command() { printf "%%s" "./setup.sh --full"; }\n'
+              'rn_lock_maybe_held() { echo "READ"; }\n'
+              'rn_lease_release() { echo "RELEASE"; RN_RELEASE=released; }\n'
+              'rn_release_said() { :; }\n'
+              '%s\n'
+              'rn_lock_hangup() { rn_lock_on_exit; }\n'
+              'RN_LOCK_MAYBE=0; RN_LOCK_BUILD=""; RN_LOCK_BUSY=0; RN_RELEASE=none; SETUP_STOPPING=0\n'
+              'RN_LOCK_HELD=$1; RN_LOCK_LEGACY=$2; RN_STARTING=$3\n'
+              'case $4 in\n'
+              '  exit) trap rn_lock_on_exit EXIT; exit 3 ;;\n'
+              '  hangup) rn_lock_hangup; echo "RETURNED $?" ;;\n'
+              '  *) rn_lock_on_exit; echo "RETURNED $?" ;;\n'
+              'esac\n')
+    CALLERS = ("call", "exit", "hangup")
+
+    def handler(self) -> str:
+        found = re.search(r"(?ms)^rn_lock_on_exit\(\) \{\n.*?^\}$", self.RUNNER_SH.read_text(encoding="utf-8"))
+        self.assertIsNotNone(found, "runner.sh has the EXIT handler rn_lock_on_exit")
+        return found.group(0)
+
+    def ended(self, held: str, legacy: str, starting: str, caller: str) -> list:
+        """What the handler did, as the lines of the stand-ins, for a run in that state."""
+        done = bash_script(self.SCRIPT % self.handler(), held, legacy, starting, caller)
+        self.assertEqual(done.stderr, "", "the handler reads no variable that is not set")
+        self.assertEqual(done.returncode, 3 if caller == "exit" else 0, "the handler calls no exit: the status of the run stays what it was")
+        lines = done.stdout.splitlines()
+        if caller != "exit":
+            self.assertEqual(lines[-1:], ["RETURNED 0"])
+            lines = lines[:-1]
+        return lines
+
+    def test_b1020_a_run_that_holds_no_lock_or_a_lock_of_the_earlier_format_writes_nothing_about_a_kept_lock(self) -> None:
+        for held, legacy, what in (("0", "0", "no lock held"), ("1", "1", "a lock of the earlier format"), ("0", "1", "no lock held, the earlier format noted")):
+            for caller in self.CALLERS:
+                with self.subTest(state=what, caller=caller):
+                    self.assertEqual(self.ended(held, legacy, "1", caller), [], "no line in the log, none on the screen, no read and no release")
+
+    def test_b1020_the_same_script_shows_the_line_for_a_lock_this_run_holds(self) -> None:
+        # TRIGGER PRESENT for the case above: in the same script a lock that this run holds is kept for the build whose start was under way, and the
+        # line is written to the log, and to the screen when the lock's handler for a hang-up called the handler
+        for caller in self.CALLERS:
+            with self.subTest(caller=caller):
+                want = ["LOG " + self.KEPT] + (["SCREEN " + self.KEPT] if caller == "hangup" else [])
+                self.assertEqual(self.ended("1", "0", "1", caller), want)
+        # and without a start under way the same lock goes back, with no line about a kept lock
+        lines = self.ended("1", "0", "0", "call")
+        self.assertEqual(lines[:1], ["RELEASE"])
+        self.assertEqual([line for line in lines if "may have started" in line], [])
 
 
 class CallFunctionCase(unittest.TestCase):

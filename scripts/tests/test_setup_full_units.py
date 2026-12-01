@@ -24,6 +24,11 @@ import aws_target  # noqa: E402  the loader of accounts.json that every script u
 EAST = FullBase.ACCOUNT
 AZ_EAST = "us-east-1a\tuse1-az6\nus-east-1b\tuse1-az1\nus-east-1c\tuse1-az2\nus-east-1d\tuse1-az4\nus-east-1e\tuse1-az3\nus-east-1f\tuse1-az5\n"
 AZ_WEST = "us-west-2a\tusw2-az2\nus-west-2b\tusw2-az1\nus-west-2c\tusw2-az3\nus-west-2d\tusw2-az4\n"
+# A function for the snippets below: it prints its whole input without the line ends at its end, which is what a command substitution gives:
+# every line, also a second one, so that a helper that printed more than its value still turns a test red. A snippet prints a helper's value
+# through it, so that no text that a test hands to the shell on its command line holds a command substitution.
+NO_LINE_END = ('no_line_end() { local all= line= nl=$\'\\n\'; while IFS= read -r line || [ -n "$line" ]; do all="$all$line$nl"; done; '
+               'while [ "${all%"$nl"}" != "$all" ]; do all=${all%"$nl"}; done; printf "%s" "$all"; }\n')
 
 
 class HelperCase(FullBase):
@@ -81,8 +86,15 @@ class JsonReaderCase(HelperCase):
         self.assertEqual(self.flat(""), {})
         self.assertEqual(self.flat('{"a": {}, "b": [], "c": ""}'), {"c": ""})
 
+    def test_the_snippets_helper_prints_every_line_and_drops_the_line_ends_at_the_end_as_a_command_substitution_does(self) -> None:
+        for text, want in (("a\n", "a"), ("a", "a"), ("a\nb\n", "a\nb"), ("a\n\n\n", "a"), ("a\n\nb", "a\n\nb"), ("", ""), ("\n", ""), (" a \n", " a "),
+                           ("one\ntwo\nthree", "one\ntwo\nthree")):
+            with self.subTest(text=text):
+                p = self.sh(NO_LINE_END + 'printf "%s" "$TEXT" | no_line_end; printf "|"', "lib", TEXT=text)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, want + "|", ""))
+
     def test_json_value_prints_the_first_value_of_a_path_and_nothing_for_a_missing_one(self) -> None:
-        p = self.sh('printf "%s" "$DOC" | json_value client.linux-amd64.sha256; printf "[%s]\\n" "$(printf "%s" "$DOC" | json_value nope.nothing)"', "json",
+        p = self.sh(NO_LINE_END + 'printf "%s" "$DOC" | json_value client.linux-amd64.sha256; printf "["; printf "%s" "$DOC" | json_value nope.nothing | no_line_end; printf "]\\n"', "json",
                     DOC=json.dumps({"client": {"linux-amd64": {"sha256": "cd" * 32}}}))
         self.assertEqual(p.stdout, "cd" * 32 + "\n[]\n", p.stderr)
 
@@ -259,7 +271,7 @@ class ReceiptCase(HelperCase):
         self.assertEqual(data["region"], "us-east-1")
         self.assertEqual(data["stage"], "direct")
         self.assertEqual(data["schema"], "1")
-        q = self.sh('st_init "$ACCT" us-east-1 direct\nst_load\nprintf "%s|%s" "$(st_get state)" "$(st_get buildId)"', "lib", "json", "state", ACCT=EAST)
+        q = self.sh(NO_LINE_END + 'st_init "$ACCT" us-east-1 direct\nst_load\nst_get state | no_line_end; printf "|"; st_get buildId | no_line_end', "lib", "json", "state", ACCT=EAST)
         self.assertEqual(q.stdout, "started|hamh-setup-runner-build:0000-1")
 
     def test_a_value_is_replaced_not_repeated(self) -> None:
@@ -284,7 +296,7 @@ class ReceiptCase(HelperCase):
                 self.assertNotIn("accepted", p.stdout)
 
     def test_a_missing_receipt_loads_as_empty(self) -> None:
-        p = self.sh('st_init "$ACCT" us-east-1 direct\nst_load\nprintf "[%s]" "$(st_get buildId)"', "lib", "json", "state", ACCT=EAST)
+        p = self.sh(NO_LINE_END + 'st_init "$ACCT" us-east-1 direct\nst_load\nprintf "["; st_get buildId | no_line_end; printf "]"', "lib", "json", "state", ACCT=EAST)
         self.assertEqual(p.stdout, "[]")
         self.assertFalse(self.receipt_path().exists())
 

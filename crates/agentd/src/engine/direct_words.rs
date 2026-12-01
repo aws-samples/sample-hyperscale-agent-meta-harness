@@ -7,11 +7,30 @@
 
 use harness_protocol::direct::NeedsInputReason;
 
-/// The first line of the prompt a fresh session starts from.
+/// The first line of the prompt a fresh session starts from, in the words of the default engine.
 pub const NEW_SESSION_OPENING: &str = "You are continuing a task in this work tree. An earlier Cline session on this task stopped before the work was done.";
 
-/// The title of section 6 of the digest.
+/// [`NEW_SESSION_OPENING`] for a run of `engine` (its profile name): the sentence names the engine that runs by its display name, so a
+/// run of another engine never reads Cline's name in it. For the default engine it is the same text, byte for byte. A caller that
+/// names no engine gets the sentence without a name.
+pub fn new_session_opening(engine: &str) -> String {
+    if engine.trim().is_empty() {
+        return NEW_SESSION_OPENING.replace("Cline session", "session");
+    }
+    NEW_SESSION_OPENING.replace("Cline", &display(engine))
+}
+
+/// The title of section 6 of the digest, in the words of the default engine.
 pub const LAST_MESSAGE_TITLE: &str = "Cline's last message";
+
+/// [`LAST_MESSAGE_TITLE`] for a run of `engine` (its profile name): the title names the engine that runs by its display name. For the
+/// default engine it is the same text, byte for byte. A caller that names no engine gets "The engine's last message".
+pub fn last_message_title(engine: &str) -> String {
+    if engine.trim().is_empty() {
+        return LAST_MESSAGE_TITLE.replace("Cline", "The engine");
+    }
+    LAST_MESSAGE_TITLE.replace("Cline", &display(engine))
+}
 
 /// What the person can do when the session disk is full, as the question of the card and the end of the notice. It names the
 /// engine that ran, so it lives here.
@@ -139,6 +158,20 @@ pub fn reason_explain(reason: NeedsInputReason) -> &'static str {
             "All routes have been down for 30 minutes. No answer is needed; probing continues until the time limit. `ham cancel` stops the run and delivers what exists."
         }
     }
+}
+
+/// [`reason_explain`] for a run of `engine` (its profile name), with the display name of that engine: the prompt of a fresh session tells
+/// the engine in these words why the earlier session stopped. For the default engine it is the same text, byte for byte. A caller that
+/// names no engine gets "the engine" in the name's place, as [`reason_title_for`] says it.
+pub fn reason_explain_for(reason: NeedsInputReason, engine: &str) -> String {
+    let text = reason_explain(reason);
+    if engine.trim().is_empty() {
+        return match text.strip_prefix("Cline") {
+            Some(rest) => format!("The engine{}", rest.replace("Cline", "the engine")),
+            None => text.replace("Cline", "the engine"),
+        };
+    }
+    text.replace("Cline", &display(engine))
 }
 
 /// The name of an engine in the words of a notice: the display name of an engine the protocol knows (`OpenCode`), else the profile name as it is.

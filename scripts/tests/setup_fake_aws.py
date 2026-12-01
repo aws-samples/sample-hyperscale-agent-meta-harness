@@ -1530,7 +1530,11 @@ class Cli:
     def check_events(self) -> None:
         """Scenario `on_call`: [{"match": "<words of a call>", "params": {name: tags}, "log_groups": [name], "bucket": name, "lock_join": {"party": "<host>:<pid>", "ago": 0}}]:
         once, when a call that contains the words is made, these things appear in the account (what another person creates while a run goes on). `lock_join`: another setup
-        that follows the same build writes itself into the deploy lock (World.lock_join)."""
+        that follows the same build writes itself into the deploy lock (World.lock_join). `stack_left`: a stack of that name appears as a deploy that was
+        interrupted between its two steps leaves it: in REVIEW_IN_PROGRESS, without an output, a resource or a tag. The same event plays a stack that changes while
+        a run goes on: `status` puts the stack in that state, `tags` gives it those tags, `resources` those resources and `failed` those rows of resources that it
+        failed to delete (logical id, type, physical id); whatever stood under the name is replaced.
+        `stack_gone`: the stack of that name is gone. `runner_made`: the stack of the runner's name is a runner with its bucket (World.make_runner)."""
         for n, ev in enumerate(self.world.scenario.get("on_call") or []):
             if not ev.get("post") and self.event_due(n, ev):
                 for name, tags in (ev.get("params") or {}).items():
@@ -1545,6 +1549,17 @@ class Cli:
                 if ev.get("bucket"):
                     self.world.seed_entries(ev["bucket"], 1, 0)
                     self.world.w.setdefault("bucket_tags", {})[ev["bucket"]] = dict(GEN_TAGS[ev.get("gen", "current")])
+                if ev.get("stack_left"):
+                    left = {"status": ev.get("status", "REVIEW_IN_PROGRESS"), "outputs": {}, "tags": dict(ev.get("tags") or {})}
+                    if ev.get("resources"):
+                        left["resources"] = list(ev["resources"])
+                    if ev.get("failed"):
+                        left["failed"] = [list(row) for row in ev["failed"]]
+                    self.world.w["stacks"][ev["stack_left"]] = left
+                if ev.get("stack_gone"):
+                    self.world.w["stacks"].pop(ev["stack_gone"], None)
+                if ev.get("runner_made"):
+                    self.world.make_runner(ev.get("gen", "current"))
                 if ev.get("stack"):
                     self.world.w["stacks"][ev["stack"]] = {"status": "DELETE_FAILED", "outputs": {}, "exports": {}, "imports": [], "tags": dict(GEN_TAGS[ev.get("gen", "current")]),
                                                            "resources": [{"logical": "Subnet", "type": "AWS::EC2::Subnet", "id": "subnet-appeared"}],
@@ -1552,9 +1567,14 @@ class Cli:
 
     def event_due(self, n: int, ev: dict) -> bool:
         """An `on_call` event fires once, on the first call that holds its `match` words.: an event with `armed_by` fires only on such a call after a call that held
-        the `armed_by` words (that call itself arms it and does not fire it)."""
+        the `armed_by` words (that call itself arms it and does not fire it). An event with `after_event` (the index of another event of the list) is
+        looked at only on a call after the one on which that event fired, so that a second change of the account can stand behind the first."""
         key, joined = f"event-{n}", " ".join(self.argv)
         if self.world.w["faults_seen"].get(key):
+            return False
+        fired_now = self.__dict__.setdefault("fired_now", set())
+        behind = ev.get("after_event")
+        if behind is not None and (not self.world.w["faults_seen"].get(f"event-{behind}") or behind in fired_now):
             return False
         armed = ev.get("armed_by")
         if armed and not self.world.w["faults_seen"].get(f"armed-{n}"):
@@ -1564,6 +1584,7 @@ class Cli:
         if ev["match"] not in joined:
             return False
         self.world.w["faults_seen"][key] = 1
+        fired_now.add(n)
         return True
 
     def check_post_events(self) -> None:
@@ -1910,7 +1931,9 @@ class Cli:
             return
         retain = self.opts.get("--retain-resources")
         runner_gen = self.world.runner_stack_gen(name)
-        if runner_gen:
+        # A stack of the runner's name in REVIEW_IN_PROGRESS is no runner: a change set made it and was never executed, so it has no bucket, no key and no
+        # role. Nothing of a runner goes with it, and the call is taken as for every stack in that state (below).
+        if runner_gen and st["status"] != "REVIEW_IN_PROGRESS":
             bucket = self.world.runner_names(runner_gen)["SetupBucket"]
             role_name = gen_text("hamh-setup-runner-role", runner_gen)
             key_id = gen_text(RUNNER_KEY_ID, runner_gen)
@@ -2004,6 +2027,12 @@ class Cli:
             first = st["resources"][0]
             st["status"], st["failed"] = "DELETE_FAILED", [[first["logical"], first["type"], first["id"]]]
             return
+        if name in (sc.get("delete_fails") or []):
+            # Scenario `delete_fails`: every delete of the stack ends in DELETE_FAILED on its first resource, which stays: a resource that
+            # CloudFormation cannot delete, however often the call is made. The stack stands in DELETE_FAILED when the run ends.
+            first = st["resources"][0]
+            st["status"], st["failed"] = "DELETE_FAILED", [[first["logical"], first["type"], first["id"]]]
+            return
         if st["status"] == "DELETE_FAILED" and not retain:
             st.pop("failed", None)
         blockers = self.world.stage_blockers(name) if self.world.stage_stack_gen(name) else []
@@ -2020,6 +2049,11 @@ class Cli:
                 keep_ids |= {r["id"] for r in st.get("resources", []) if r["type"] == "AWS::EC2::VPC"}
             st["resources"] = [r for r in st.get("resources", []) if r["id"] in keep_ids]
             return
+        if name in (sc.get("delete_unfinished") or []):
+            # Scenario `delete_unfinished` ([stack names]): the delete call is taken and the stack is still being deleted when the AWS CLI stops waiting. The
+            # stack stays in DELETE_IN_PROGRESS, and the waiter ends as the AWS CLI's waiter ends when its attempts are used up.
+            st["status"] = "DELETE_IN_PROGRESS"
+            return
         if self.world.stage_stack_gen(name):
             self.world.drop_stack_things(name, [])
         del self.world.w["stacks"][name]
@@ -2033,6 +2067,8 @@ class Cli:
             import time
             time.sleep(float(slow[name]))
         st = self.world.w["stacks"].get(name)
+        if st is not None and st["status"] == "DELETE_IN_PROGRESS" and name in (self.world.scenario.get("delete_unfinished") or []):
+            raise AwsError("Waiter StackDeleteComplete failed: Max attempts exceeded", 255)
         if st is not None and st["status"] != "DELETE_COMPLETE_RETAINED":
             raise AwsError("Waiter StackDeleteComplete failed: Waiter encountered a terminal failure state: For expression \"Stacks[].StackStatus\" "
                            f"we matched expected path: \"DELETE_FAILED\" at least once", 255)

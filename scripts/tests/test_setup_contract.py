@@ -172,6 +172,13 @@ class ResultContractCase(units.HelperCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         return dict(line.split("\t", 1) for line in p.stdout.splitlines() if line)
 
+    def flat_text(self, doc: str) -> str:
+        """What `json_flat` prints for a document, without the line ends at its end: the value that a command substitution gives. A snippet takes it
+        from the environment, so that the text handed to the shell holds no command substitution."""
+        p = self.sh('printf "%s" "$DOC" | json_flat', "json", DOC=doc)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.rstrip("\n")
+
     def run_runner(self, **env: str) -> str:
         rig = rb.Rig(self)
         proc = rig.run(**env)
@@ -218,7 +225,8 @@ class ResultContractCase(units.HelperCase):
 
     def test_the_commit_and_digest_compare_the_way_the_wizard_compares_them(self) -> None:
         flat = self.flat(self.run_runner())
-        p = self.sh('printf "%s|%s" "$(rn_first12 "$A")" "$(rn_first12 "$B")"', "lib", "json", "client", "runner", A=flat["sourceCommit"], B=flat["configDigest"])
+        p = self.sh(units.NO_LINE_END + 'rn_first12 "$A" | no_line_end; printf "|"; rn_first12 "$B" | no_line_end', "lib", "json", "client", "runner",
+                    A=flat["sourceCommit"], B=flat["configDigest"])
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout, f"{rb.COMMIT[:12]}|{flat['configDigest'][:12]}")
         full_digest = hashlib.sha256(self.runner_rig.config).hexdigest()
@@ -236,12 +244,12 @@ class ResultContractCase(units.HelperCase):
         doc = self.run_runner(FAKE_DEPLOY="guard")
         flat = self.flat(doc)
         self.assertEqual((flat["state"], flat["failedPhase"]), ("SETUP-FAIL", "guard"))
-        p = self.sh('RN_ACTION=deploy; RES_FLAT=$(printf "%s" "$DOC" | json_flat); rn_fail_code', "lib", "json", "client", "runner", DOC=doc)
+        p = self.sh('RN_ACTION=deploy; RES_FLAT=$FLAT; rn_fail_code', "lib", "json", "client", "runner", FLAT=self.flat_text(doc))
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "7"), p.stderr)
 
     def test_any_other_failed_deploy_is_exit_5(self) -> None:
         deploy = self.run_runner(FAKE_DEPLOY="fail")
-        p = self.sh('RN_ACTION=deploy; RES_FLAT=$(printf "%s" "$DOC" | json_flat); rn_fail_code', "lib", "json", "client", "runner", DOC=deploy)
+        p = self.sh('RN_ACTION=deploy; RES_FLAT=$FLAT; rn_fail_code', "lib", "json", "client", "runner", FLAT=self.flat_text(deploy))
         self.assertEqual(p.stdout.strip(), "5", p.stderr)
 
     def test_the_phase_lines_are_read_by_the_progress_reader(self) -> None:
@@ -249,8 +257,8 @@ class ResultContractCase(units.HelperCase):
         lines = self.runner_rig.phase_lines()
         self.assertEqual([ln["name"] for ln in lines], rb.PHASES)
         for ln in lines:
-            p = self.sh('printf "%s|%s|%s" "$(printf "%s" "$L" | json_value name)" "$(printf "%s" "$L" | json_value state)" "$(printf "%s" "$L" | json_value seconds)"',
-                        "json", L=json.dumps(ln))
+            p = self.sh(units.NO_LINE_END + 'printf "%s" "$L" | json_value name | no_line_end; printf "|"; printf "%s" "$L" | json_value state | no_line_end; printf "|"; '
+                        'printf "%s" "$L" | json_value seconds | no_line_end', "json", L=json.dumps(ln))
             self.assertEqual(p.stdout, f"{ln['name']}|ok|{ln['seconds']}", p.stderr)
 
 
@@ -376,7 +384,13 @@ class StackStateContractCase(units.HelperCase):
 
     def wizard_calls_complete(self, status: str) -> bool:
         body = f"""
-aws_run() {{ AWS_OUT=$(for s in network security data packages control orchestration runtimes delivery observability; do printf 'hamh-direct-%s\\t%s\\n' "$s" "{status}"; done); AWS_ERR=; return 0; }}
+aws_run() {{
+  local s
+  AWS_OUT=
+  for s in network security data packages control orchestration runtimes delivery observability; do AWS_OUT="$AWS_OUT${{AWS_OUT:+$NL}}hamh-direct-$s${{TAB}}{status}"; done
+  AWS_ERR=
+  return 0
+}}
 pf_deploy_record() {{ return 0; }}
 pf_control_endpoint() {{ CTRL_ENDPOINT=; }}
 pf_bootstrap_version() {{ :; }}

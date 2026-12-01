@@ -1254,7 +1254,16 @@ pf_review_keep() {
 # pf_left_words <stack> [running build]: what --status and --doctor say of a stack of the stage that pf_stage_review read as not made yet. Every new stack of the
 # stage passes through this state between the two steps of its deploy. So while the deploy lock records a build of this stage that is running (its id is the second
 # word), the sentence says that the running deploy makes the stack, and does not say that nothing is changing it.
+# A deploy of the stage makes the nine stacks of the stage and no other, and pf_stage_review reads every stack with the stage's prefix. So a stack of another name
+# can stand here (td_stage_name of teardown.sh knows the nine by their exact names; setup.sh sources that file with this one). No deploy makes such a stack, and
+# teardown takes a stack without the stage's tags only by one of the nine names. This sentence is said only of a stack in REVIEW_IN_PROGRESS, and a stack in that
+# state shows no tag (a run in a test account showed it). So the sentence names the stack and its state, promises no deploy and says what is true while it is
+# shown: teardown does not remove the stack while it stands in this state. It is the same with or without a build that is running.
 pf_left_words() {
+  if ! td_stage_name "$1"; then
+    printf 'the stack %s is REVIEW_IN_PROGRESS and holds no resource: a change set was made for it and has not been executed. Its name is not the name of a stack of the stage, so it is not counted as one: no deploy of the stage makes it, and teardown does not remove it while it stands in this state.' "$1"
+    return 0
+  fi
   if [ -n "${2:-}" ]; then
     printf 'the stack %s is REVIEW_IN_PROGRESS and holds no resource: a change set was made for it and has not been executed yet. It is not counted as a stack of the stage; the deploy that is running now (build %s) makes it.' "$1" "$2"
     return 0

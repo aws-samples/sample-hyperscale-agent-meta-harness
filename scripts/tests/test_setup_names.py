@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 from setup_waits import limit
+from test_setup_full_units import NO_LINE_END
 
 REPO = Path(__file__).resolve().parents[2]
 PROBE = "widget"  # a name that is none of the defaults: an override test with a value equal to the default could not fail
@@ -125,7 +126,7 @@ class TableCase(unittest.TestCase):
     def test_each_platform_names_its_rust_target_and_binary_kind(self) -> None:
         for platform, target, kind in PLATFORMS:
             with self.subTest(platform=platform):
-                p = bash(f'printf "%s %s" "$(ham_client_target {platform})" "$(ham_client_kind {platform})"')
+                p = bash(NO_LINE_END + f'ham_client_target {platform} | no_line_end; printf " "; ham_client_kind {platform} | no_line_end')
                 self.assertEqual((p.returncode, p.stdout), (0, f"{target} {kind}"), p.stderr)
 
     def test_an_unknown_platform_is_refused_with_the_known_ones_named(self) -> None:

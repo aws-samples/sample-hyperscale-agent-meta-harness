@@ -51,6 +51,50 @@ NINE = ("network", "security", "data", "packages", "control", "orchestration", "
 OTHER_NAMES = ("other-app-network", "hamh-directory-data", "hamh-prod-network", "hamh-direct")  # no name of this stage
 OTHER_TAGS = ({"owner": "somebody-else"}, {"project": setup_fake_aws.PROJECT_TAGS["project"]}, {"stage": setup_fake_aws.PROJECT_TAGS["stage"]})
 LEFT_RESOURCE = [{"logical": "LeftBucket", "type": "AWS::S3::Bucket", "id": "left-by-something-else"}]
+LEFT_QUEUE = [{"logical": "LeftQueue", "type": "AWS::SQS::Queue", "id": "left-queue-of-something-else"}]
+# what teardown stops before it deletes the stage's stacks: a rule it would disable, and a state machine whose executions it would list and stop
+LEFT_RULE = [{"logical": "LeftRule", "type": "AWS::Events::Rule", "id": "left-rule-of-something-else"}]
+LEFT_MACHINE = [{"logical": "LeftMachine", "type": "AWS::StepFunctions::StateMachine",
+                 "id": f"arn:aws:states:us-east-1:{setup_fake_aws.ACCOUNT}:stateMachine:left-machine-of-something-else"}]
+OBSERVABILITY = "hamh-direct-observability"  # the last of the nine in the order of a deploy: no stack imports what it exports
+STAGE_RULE = "hamh-direct-run-ended"  # the EventBridge rule of the stage of nine stacks, which its orchestration stack lists
+STOPPING = "Stopping what is running"
+# an AgentCore runtime of the account with the stage's name prefix that no stack of the stage lists and that carries no tag
+LEFT_RUNTIME_ID = "hamh_direct_left_by_something_else-abcde00000"
+LEFT_RUNTIME_ARN = f"arn:aws:bedrock-agentcore:us-east-1:{setup_fake_aws.ACCOUNT}:runtime/{LEFT_RUNTIME_ID}"
+OLD_RUNNER = setup_fake_aws.leg("hamh-setup-runner")
+# the twin of the runner stack's warning: the confirmed plan named a stack of the stage for deletion, and the delete pass finds a stack of that
+# name that is not the stage's any more; its kept: line follows in the result
+NOT_AS_PLANNED = "is not deleted, though the plan named it for deletion"
+CHANGED_LEFT = ("The stack {name} " + NOT_AS_PLANNED + ": it is no longer in REVIEW_IN_PROGRESS without a tag, as the plan saw it (it is {state} "
+                "now). Its kept: line below says why it is left alone.")
+# the same warning for a stack that still stands in the state the plan saw: it is not the plan's stack because it shows a tag by now
+CHANGED_LEFT_TAG = ("The stack {name} " + NOT_AS_PLANNED + ": it is no longer in REVIEW_IN_PROGRESS without a tag, as the plan saw it (it is "
+                    "REVIEW_IN_PROGRESS and shows a tag now). Its kept: line below says why it is left alone.")
+CHANGED_TAGS = ("The stack {name} " + NOT_AS_PLANNED + ": it no longer shows the tags project=" + setup_fake_aws.PROJECT_TAGS["project"]
+                + " and stage=direct, as the plan saw it (it is {state} now). Its kept: line below says why it is left alone.")
+CHANGED_UNREAD = ("The stack {name} " + NOT_AS_PLANNED + ": its tags could not be read after the plan was confirmed. Its kept: line below says "
+                  "so.")
+KEPT_UNREAD = "kept: stack {name} was not touched (its tags could not be read)"
+TAGS_DENIED = "An error occurred (AccessDenied) when calling the DescribeStacks operation: this identity may not describe the stack"
+# the row of a left stack whose delete call was taken and that is still there at the last read
+STARTED_ROW = ("stack {name} ({state}): its delete was started and had not finished in the time the AWS CLI waits; look at the stack in the "
+               f"CloudFormation console (account {setup_fake_aws.ACCOUNT}, Region us-east-1) to see whether it is gone by now")
+NOT_FINISHED = "the stack {name} is DELETE_IN_PROGRESS and did not finish deleting in the time the AWS CLI waits"
+# the row of such a stack that stands in DELETE_FAILED at the last read: a delete that failed has ended
+FAILED_ROW = ("stack {name} (DELETE_FAILED): its delete was started and failed; look at the stack in the CloudFormation console "
+              f"(account {setup_fake_aws.ACCOUNT}, Region us-east-1) to see why")
+# What teardown says when the read right before a delete call finds that a stack of the plan no longer holds nothing: the warning, and the
+# reason that the result gives for the stack
+NOT_DELETED = "The stack {name} is not deleted: "
+HELD_NOW = "it holds resources now (counted: {count}), and it held none when the plan was made."
+UNREAD_NOW = "what it holds could not be read right before its delete ({why}). It held nothing when the plan was made."
+WHY_HELD = "it holds resources now (counted: {count}), so it was not deleted"
+WHY_UNREAD = "what it holds could not be read right before its delete, so it was not deleted"
+# what teardown says when that read finds that the stack is gone: nothing is left of it, and nothing says that it could not be read
+GONE_NOW = ("it no longer exists: it was gone at the read right before its delete, and this run made no delete call for it. It held nothing when "
+            "the plan was made.")
+COULD_NOT_BE_READ = "could not be read right before its delete"
 DENIED = "An error occurred (AccessDenied) when calling the ListStackResources operation: this identity may not list the stack's resources"
 REFUSED_DELETE = ("An error occurred (ValidationError) when calling the DeleteStack operation: Stack [{name}] cannot be deleted while in status "
                   "REVIEW_IN_PROGRESS")
@@ -187,6 +231,14 @@ class StageBase(RunnerUpdateBase):
         counts = [c for c in self.later("cloudformation", "list-stack-resources") if "length(StackResourceSummaries)" in c]
         self.assertEqual(counts, [read_call(name)], "one read of the count, of this stack and with these arguments")
 
+    def assert_read_at_the_plan_and_at_the_delete(self, name: str = NETWORK) -> None:
+        """Two reads of what a stack holds since it was seeded, both of this stack: the one before the plan, and one more that is the call
+        right before the delete call of the stack. No other read of a count is made: the whole list of such reads is these two."""
+        self.assertEqual(self.count_reads(), [read_call(name)] * 2, "two reads of a count, both of this stack and with these arguments, and no other")
+        calls = self.normalized_calls()[self.mark:]
+        at = calls.index(["cloudformation", "delete-stack", "--stack-name", name])
+        self.assertEqual(calls[at - 1], read_call(name), "the second read is the call right before the delete call")
+
     def count_reads(self) -> list:
         """The reads of what a stack holds since the last seed (the count of its resources)."""
         return [c for c in self.later("cloudformation", "list-stack-resources") if "length(StackResourceSummaries)" in c]
@@ -247,7 +299,7 @@ class LeftEmptyStatusCase(StageBase):
 
     def test_b1010_status_reads_a_deployed_stage_by_its_other_stacks(self) -> None:
         self.deployed()
-        self.read_names_it(self.STATUS, "  left:     ", REPORTS)
+        self.read_names_it(self.STATUS, "  left:     ", SECURITY)
         p = self.run_full(*self.STATUS)
         self.assertEqual(p.returncode, 0, self.out(p))
         self.assertIn("STATUS stage=direct state=deployed ", p.stdout)
@@ -258,7 +310,7 @@ class LeftEmptyStatusCase(StageBase):
 
     def test_b1010_doctor_on_a_deployed_stage_passes_its_stage_check(self) -> None:
         self.deployed()
-        self.read_names_it(self.DOCTOR, "WARN left-stack ", REPORTS)
+        self.read_names_it(self.DOCTOR, "WARN left-stack ", SECURITY)
         p = self.run_full(*self.DOCTOR)
         self.assertIn("PASS stage direct is deployed (3 stacks complete)", p.stdout, self.out(p))
 
@@ -286,7 +338,7 @@ class LeftEmptyTeardownCase(StageBase):
                          "one delete call, for the stage's own stack by its exact name")
         self.assertIsNone(self.state_of(), "the stack is gone")
         self.assertRegex(p.stdout, r"(?m)^TEARDOWN-INVENTORY 0 stacks stage=direct ")
-        self.assert_read_once()
+        self.assert_read_at_the_plan_and_at_the_delete()
 
     def test_b1010_teardown_does_not_keep_the_stack_and_does_not_say_that_nothing_is_to_tear_down(self) -> None:
         self.left()
@@ -330,7 +382,7 @@ class LeftEmptyTeardownCase(StageBase):
         deleted = [c[c.index("--stack-name") + 1] for c in self.later("cloudformation", "delete-stack")]
         self.assertEqual(deleted, ["hamh-direct-control", "hamh-direct-data", SECURITY, NETWORK], "each stack once, in teardown's order")
         self.assertEqual([n for n in self.world()["stacks"] if n.startswith("hamh-direct-") and self.state_of(n) != "DELETE_COMPLETE_RETAINED"], [])
-        self.assert_read_once(SECURITY)
+        self.assert_read_at_the_plan_and_at_the_delete(SECURITY)
         self.assertRegex(p.stdout, r"(?m)^TEARDOWN-INVENTORY 0 stacks stage=direct ")
 
     def test_b1010_a_dry_run_names_the_stack_in_its_plan_and_changes_nothing(self) -> None:
@@ -438,7 +490,7 @@ class LeftBareTeardownCase(StageBase):
         self.assertIn(TEARDOWN_PLAN_BARE.format(name=NETWORK), said)
         self.assertNotIn(f"stack {REPORTS} (REVIEW_IN_PROGRESS", said, "the plan names only the stage's own")
         self.assertNotIn(f"stack {SECURITY} (REVIEW_IN_PROGRESS", said)
-        self.assertEqual(self.count_reads(), [read_call(NETWORK)], "one read of what a stack holds: the stage's own")
+        self.assertEqual(self.count_reads(), [read_call(NETWORK)] * 2, "the reads of what a stack holds are the stage's own: at the plan and at its delete")
         self.assertEqual(self.later("cloudformation", "delete-stack"), [["cloudformation", "delete-stack", "--stack-name", NETWORK]])
         self.assertIsNone(self.state_of(), "the stage's own stack is gone")
         self.assertRegex(p.stdout, r"(?m)^TEARDOWN-INVENTORY 0 stacks stage=direct ")
@@ -455,7 +507,8 @@ class LeftBareTeardownCase(StageBase):
             self.assertIn(TEARDOWN_PLAN_BARE.format(name=name), said)
             self.assertIsNone(self.state_of(name), f"{name} is gone")
         self.assertEqual(sorted(c[c.index("--stack-name") + 1] for c in self.later("cloudformation", "delete-stack")), sorted(names), "each once")
-        self.assertEqual(sorted(c[c.index("--stack-name") + 1] for c in self.count_reads()), sorted(names), "each read once for what it holds")
+        self.assertEqual(sorted(c[c.index("--stack-name") + 1] for c in self.count_reads()), sorted(names * 2),
+                         "each read for what it holds at the plan and once more at its delete")
         self.assertNotIn("kept: stack hamh-direct-", said)
 
     def test_b1010_a_left_stack_under_the_previous_names_is_removed_the_same_way(self) -> None:
@@ -466,7 +519,7 @@ class LeftBareTeardownCase(StageBase):
         self.assertEqual(p.returncode, 0, self.out(p))
         self.assertIn(TEARDOWN_PLAN_BARE.format(name=old), said)
         self.assertEqual(self.later("cloudformation", "delete-stack"), [["cloudformation", "delete-stack", "--stack-name", old]])
-        self.assertEqual(self.count_reads(), [read_call(old)])
+        self.assertEqual(self.count_reads(), [read_call(old)] * 2, "read at the plan and once more at its delete")
         self.assertIsNone(self.state_of(old), "the stack is gone")
 
     def test_b1010_a_stack_with_the_stage_s_tags_that_holds_a_resource_still_ends_teardown_at_once(self) -> None:
@@ -477,6 +530,486 @@ class LeftBareTeardownCase(StageBase):
         self.assert_no_delete_call()
         self.assertEqual(self.changes(), [])
         self.assertEqual(self.state_of(), "REVIEW_IN_PROGRESS", "the stack is as it was")
+
+
+class LeftCountAtTheDeleteCase(StageBase):
+    """What a stack of the stage that was left holds is read once more right before its delete call, and only a stack that holds nothing by
+    that read is deleted. The confirmed plan names the stack, and by the delete pass it holds a resource, or what it holds cannot be read, while
+    its state and its missing tags are as the plan saw them (the stand-in's event fires at the first list of stacks after the look at the deploy
+    lock, which is the delete pass's). No delete call names the stack, nothing of it is emptied, teardown says what it found, the result lists the
+    stack as left with that reason, and the exit code is 8."""
+
+    def by_its_delete(self, name: str = SECURITY, **event):
+        self.set_scenario(on_call=[{"match": "cloudformation list-stacks", "armed_by": "deploy-lock", "stack_left": name, **event}])
+        self.seed(name)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        self.assertIn(TEARDOWN_PLAN_BARE.format(name=name), said, "TRIGGER PRESENT: the confirmed plan named the stack: it held nothing then")
+        return p, said
+
+    def assert_left_with(self, p, said: str, why: str, name: str = SECURITY) -> None:
+        self.assertEqual(self.state_of(name), "REVIEW_IN_PROGRESS", "the stack stands in the state the plan saw")
+        self.assertEqual([c for c in self.later("cloudformation", "delete-stack") if name in c], [], "no delete call names the stack")
+        self.assertNotIn(f"ok stack {name} deleted", said)
+        self.assertNotIn(f"kept: stack {name}", said, "a stack of the plan that teardown did not delete is not named as kept")
+        self.assertIn("STACKS LEFT: 1 stack(s) of stage direct could not be deleted:", said)
+        self.assertIn(f"stack {name} (REVIEW_IN_PROGRESS): {why}", said, "the result lists the stack as left, with what was found")
+        self.assertRegex(p.stdout, r"(?m)^TEARDOWN-INVENTORY INCOMPLETE stage=direct: see the lines above$")
+        self.assertEqual(p.returncode, 8, self.out(p))
+
+    def test_b1020_a_stage_stack_that_holds_a_resource_by_its_delete_is_not_deleted(self) -> None:
+        p, said = self.by_its_delete(resources=LEFT_QUEUE)
+        self.assert_no_delete_call()
+        self.assertEqual((self.world()["stacks"].get(SECURITY) or {}).get("resources"), LEFT_QUEUE, "TRIGGER PRESENT: the stack holds a resource now")
+        self.assertEqual(self.count_reads(), [read_call(SECURITY)] * 2, "what it holds is read at the plan and once more at its delete")
+        self.assertEqual(self.changes(), [], "nothing was changed in the account")
+        self.assertIn(NOT_DELETED.format(name=SECURITY) + HELD_NOW.format(count=1), said)
+        self.assertEqual(said.count(NOT_DELETED.format(name=SECURITY)), 1, "said once")
+        self.assert_left_with(p, said, WHY_HELD.format(count=1))
+
+    def test_b1020_nothing_of_a_stage_stack_that_holds_a_bucket_by_its_delete_is_emptied(self) -> None:
+        p, said = self.by_its_delete(resources=LEFT_RESOURCE)
+        bucket = LEFT_RESOURCE[0]["id"]
+        self.assertIn(bucket, [r["id"] for r in (self.world()["stacks"].get(SECURITY) or {}).get("resources", [])], "TRIGGER PRESENT: the stack holds a bucket now")
+        self.assertEqual([c for c in self.normalized_calls()[self.mark:] if any(bucket in word for word in c)], [], "no call names the bucket it holds")
+        self.assertNotIn(f"Emptying bucket {bucket}", said)
+        self.assertEqual(self.changes(), [], "nothing was changed in the account")
+        self.assert_left_with(p, said, WHY_HELD.format(count=1))
+
+    def test_b1020_a_stage_stack_whose_resources_cannot_be_read_by_its_delete_is_not_deleted(self) -> None:
+        # the first read of what the stack holds, before the plan, answers 0; every later one is refused
+        self.set_scenario(faults=[{"match": f"list-stack-resources --stack-name {SECURITY} --query length(StackResourceSummaries)", "exit": 254, "stderr": DENIED,
+                                   "after": 1}])
+        p, said = self.by_its_delete()
+        self.assertEqual(self.count_reads(), [read_call(SECURITY)] * 2, "TRIGGER PRESENT: the read before the delete was made, and it was refused")
+        self.assertEqual(self.changes(), [], "nothing was changed in the account")
+        self.assertIn(NOT_DELETED.format(name=SECURITY) + UNREAD_NOW.format(why=DENIED), said)
+        self.assert_left_with(p, said, WHY_UNREAD)
+
+    def test_b1020_beside_a_deployed_stage_the_other_stacks_go_and_the_stack_that_holds_a_resource_stays(self) -> None:
+        self.set_scenario(stage_deployed=True, bootstrap_present=True)
+        p, said = self.by_its_delete(resources=LEFT_QUEUE)
+        deleted = [c[c.index("--stack-name") + 1] for c in self.later("cloudformation", "delete-stack")]
+        self.assertEqual(deleted, ["hamh-direct-control", "hamh-direct-data", NETWORK], "the stacks of the stage that hold what the plan saw are deleted")
+        self.assertEqual({c[c.index("--stack-name") + 1] for c in self.count_reads()}, {SECURITY}, "only the stack that was left is read for what it holds")
+        self.assertEqual(said.count(NOT_DELETED.format(name=SECURITY)), 1, "said once, in whatever round of the delete pass the stack is met again")
+        self.assert_left_with(p, said, WHY_HELD.format(count=1))
+
+    def at_the_read_before_its_delete(self, name: str = SECURITY, **event):
+        """The stack changes at the read right before its delete call: the first read of what it holds after the look at the deploy lock."""
+        self.set_scenario(on_call=[{"match": " ".join(read_call(name)[1:6]), "armed_by": "deploy-lock", **event}])
+        self.seed(name)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        self.assertIn(TEARDOWN_PLAN_BARE.format(name=name), said, "TRIGGER PRESENT: the confirmed plan named the stack: it held nothing then")
+        self.assertEqual(self.count_reads(), [read_call(name)] * 2, "TRIGGER PRESENT: the read at the plan, and the one read right before the delete")
+        self.assertEqual([c for c in self.later("cloudformation", "delete-stack") if name in c], [], "no delete call names the stack")
+        self.assertEqual(self.changes(), [], "nothing was changed in the account")
+        return p, said
+
+    def test_b1020_a_stage_stack_that_is_gone_at_the_read_right_before_its_delete_is_not_left(self) -> None:
+        p, said = self.at_the_read_before_its_delete(stack_gone=SECURITY)
+        self.assertIsNone(self.state_of(SECURITY), "TRIGGER PRESENT: the stack is gone, and teardown made no delete call for it")
+        self.assertIn(NOT_DELETED.format(name=SECURITY) + GONE_NOW, said, "the warning says that the stack no longer exists")
+        self.assertNotIn(COULD_NOT_BE_READ, said, "nothing says that a stack that is gone could not be read")
+        self.assertNotIn("STACKS LEFT", said, "a stack that is gone is not left")
+        self.assertNotIn(f"kept: stack {SECURITY}", said)
+        self.assertNotIn(f"ok stack {SECURITY} deleted", said, "teardown did not delete it and does not say so")
+        self.assertRegex(p.stdout, r"(?m)^TEARDOWN-INVENTORY 0 stacks stage=direct runner=none$")
+        self.assertEqual(p.returncode, 0, self.out(p))
+
+    def test_b1020_beside_a_deployed_stage_a_stack_that_is_gone_at_that_read_is_done_with_and_the_other_stacks_go(self) -> None:
+        self.set_scenario(stage_deployed=True, bootstrap_present=True,
+                          on_call=[{"match": " ".join(read_call(SECURITY)[1:6]), "armed_by": "deploy-lock", "stack_gone": SECURITY}])
+        self.seed(SECURITY)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        self.assertIn(TEARDOWN_PLAN_BARE.format(name=SECURITY), said, "TRIGGER PRESENT: the confirmed plan named the stack: it held nothing then")
+        self.assertIsNone(self.state_of(SECURITY), "TRIGGER PRESENT: the stack is gone")
+        self.assertEqual(self.count_reads(), [read_call(SECURITY)] * 2, "the read at the plan and the one read right before the delete: it is not met again")
+        deleted = [c[c.index("--stack-name") + 1] for c in self.later("cloudformation", "delete-stack")]
+        self.assertEqual(deleted, ["hamh-direct-control", "hamh-direct-data", NETWORK], "the stacks of the stage are deleted, each once")
+        self.assertEqual(said.count(NOT_DELETED.format(name=SECURITY) + GONE_NOW), 1, "said once")
+        self.assertNotIn("STACKS LEFT", said)
+        self.assertRegex(p.stdout, r"(?m)^TEARDOWN-INVENTORY 0 stacks stage=direct ")
+        self.assertEqual(p.returncode, 0, self.out(p))
+
+    def test_b1020_a_stack_that_appears_under_the_name_after_the_stack_of_the_plan_was_gone_is_kept_as_another_s(self) -> None:
+        # the stack of the plan is gone at the read right before its delete, so nothing is noted about it; a stack without the stage's tags that
+        # stands under the name when teardown reads the account for its result is another's. A left runner stack under the previous names gives
+        # the run a delete call after the pass of the first names: it arms the event that makes the new stack appear at the last list of stacks
+        self.set_scenario(on_call=[{"match": " ".join(read_call(SECURITY)[1:6]), "armed_by": "deploy-lock", "stack_gone": SECURITY},
+                                   {"match": "cloudformation list-stacks", "armed_by": f"delete-stack --stack-name {OLD_RUNNER}", "stack_left": SECURITY,
+                                    "status": "CREATE_IN_PROGRESS"}])
+        self.seed(OLD_RUNNER)
+        self.seed(SECURITY)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        self.assertIn(NOT_DELETED.format(name=SECURITY) + GONE_NOW, said, "TRIGGER PRESENT: the stack of the plan was gone at the read right before its delete")
+        self.assertEqual(self.state_of(SECURITY), "CREATE_IN_PROGRESS", "TRIGGER PRESENT: a stack stands under the name at the last read")
+        self.assertEqual(self.later("cloudformation", "delete-stack"), [["cloudformation", "delete-stack", "--stack-name", OLD_RUNNER]],
+                         "the one delete call is the one under the previous names")
+        self.assertIn(KEPT.format(name=SECURITY), said, "the new stack is kept as another's")
+        self.assertNotIn("STACKS LEFT", said, "it is not listed as a stack of the stage that was left")
+        self.assertNotIn("though the plan named it for deletion", said, "and no warning says that a stack of the plan was not deleted: that stack is gone")
+        self.assertEqual(p.returncode, 0, self.out(p))
+
+    def test_b1020_a_stage_stack_that_holds_a_resource_and_left_its_state_by_its_delete_is_listed_as_left(self) -> None:
+        # what the service does when the change set that was left is executed: the stack leaves the state and gets resources. Here it shows no
+        # tag in its new state, so its tags do not say that it is the stage's; the plan named it, and the read at its delete is why it stands
+        p, said = self.at_the_read_before_its_delete(stack_left=SECURITY, status="CREATE_IN_PROGRESS", resources=LEFT_QUEUE)
+        self.assertEqual(self.state_of(SECURITY), "CREATE_IN_PROGRESS", "TRIGGER PRESENT: the stack left the state the plan saw, and it still stands")
+        self.assertEqual(self.world()["stacks"][SECURITY]["tags"], {}, "TRIGGER PRESENT: it shows no tag")
+        self.assertIn(NOT_DELETED.format(name=SECURITY) + HELD_NOW.format(count=1), said)
+        self.assertIn("STACKS LEFT: 1 stack(s) of stage direct could not be deleted:", said)
+        self.assertIn(f"stack {SECURITY} (CREATE_IN_PROGRESS): {WHY_HELD.format(count=1)}", said, "the result lists the stack as left, with what was found")
+        self.assertNotIn("though the plan named it for deletion", said, "the one warning of the stack is that of the read: no later read of the delete pass adds one")
+        self.assertNotIn(f"kept: stack {SECURITY}", said, "a stack of the plan that teardown did not delete is not named as kept")
+        self.assertRegex(p.stdout, r"(?m)^TEARDOWN-INVENTORY INCOMPLETE stage=direct: see the lines above$")
+        self.assertEqual(p.returncode, 8, self.out(p))
+
+    def test_b1020_a_stack_with_the_stage_s_tags_in_this_state_is_read_before_its_delete_too(self) -> None:
+        # not a shape of the service (a stack in this state shows no tag); the stand-in can play it, and the read does not ask for the tags
+        self.set_scenario(on_call=[{"match": "cloudformation list-stacks", "armed_by": "deploy-lock", "stack_left": SECURITY,
+                                    "tags": dict(setup_fake_aws.PROJECT_TAGS), "resources": LEFT_QUEUE}])
+        self.seed(SECURITY, tags=True)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        self.assertIn(TEARDOWN_PLAN.format(name=SECURITY), said, "TRIGGER PRESENT: the confirmed plan named the stack: it held nothing then")
+        self.assertIn(NOT_DELETED.format(name=SECURITY) + HELD_NOW.format(count=1), said)
+        self.assert_left_with(p, said, WHY_HELD.format(count=1))
+
+    def test_b1020_a_stage_stack_that_its_read_holds_after_another_was_found_gone_keeps_its_reason(self) -> None:
+        # two stacks of the stage were left. The delete pass meets the security stack first: it is gone at the read right before its delete.
+        # Then it meets the network stack, which holds a resource at its read. What the first read noted, a stack that is gone, must not
+        # stand at the second: the stack that holds a resource is held, and the result gives its reason
+        self.set_scenario(on_call=[{"match": " ".join(read_call(SECURITY)[1:6]), "armed_by": "deploy-lock", "stack_gone": SECURITY},
+                                   {"match": " ".join(read_call(NETWORK)[1:6]), "armed_by": "deploy-lock", "stack_left": NETWORK, "resources": LEFT_QUEUE}])
+        self.seed(NETWORK)
+        self.seed(SECURITY)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        for name in (NETWORK, SECURITY):
+            self.assertIn(TEARDOWN_PLAN_BARE.format(name=name), said, "TRIGGER PRESENT: the confirmed plan named both stacks: they held nothing then")
+        gone, held = NOT_DELETED.format(name=SECURITY) + GONE_NOW, NOT_DELETED.format(name=NETWORK) + HELD_NOW.format(count=1)
+        self.assertIsNone(self.state_of(SECURITY), "TRIGGER PRESENT: the security stack is gone")
+        self.assertIn(gone, said, "TRIGGER PRESENT: it was gone at the read right before its delete")
+        self.assertIn(held, said, "TRIGGER PRESENT: the read right before its delete held the network stack")
+        self.assertLess(said.index(gone), said.index(held), "TRIGGER PRESENT: the read that found a stack gone stands before the read that held a stack")
+        self.assert_no_delete_call()
+        self.assertEqual(self.changes(), [], "nothing was changed in the account")
+        self.assertEqual(sorted(self.count_reads()), sorted([read_call(NETWORK)] * 2 + [read_call(SECURITY)] * 2),
+                         "each stack is read at the plan and once right before its delete, and not again")
+        self.assert_left_with(p, said, WHY_HELD.format(count=1), NETWORK)
+
+
+class LeftNothingStoppedCase(StageBase):
+    """Before teardown deletes the stacks of the stage it stops what runs in them: it disables the EventBridge rules they list, stops
+    their executions and sessions and deletes the versioned endpoints of their runtimes. Nothing of a stack that was left and that teardown then
+    leaves is touched by that step. When the delete pass's read finds that such a stack lists something, what the stack holds is read before
+    that step, and a stack that holds a resource is left as it is: no rule of it is disabled and no call names what it lists. The rules of a
+    deployed stage are disabled as before."""
+
+    by_its_delete = LeftCountAtTheDeleteCase.by_its_delete
+    assert_left_with = LeftCountAtTheDeleteCase.assert_left_with
+
+    def rules_disabled(self) -> list:
+        return [c[c.index("--name") + 1] for c in self.later("events", "disable-rule")]
+
+    def calls_that_name(self, word: str) -> list:
+        return [c for c in self.normalized_calls()[self.mark:] if any(word in part for part in c)]
+
+    def test_b1020_a_rule_of_a_stage_stack_that_holds_one_by_its_delete_is_not_disabled(self) -> None:
+        p, said = self.by_its_delete(resources=LEFT_RULE)
+        rule = LEFT_RULE[0]["id"]
+        self.assertEqual((self.world()["stacks"].get(SECURITY) or {}).get("resources"), LEFT_RULE, "TRIGGER PRESENT: the stack lists a rule now")
+        self.assertEqual(self.rules_disabled(), [], "no rule is disabled")
+        self.assertEqual(self.world().get("disabled_rules", []), [], "the rule is as it was")
+        self.assertEqual(self.calls_that_name(rule), [], "no call names the rule")
+        self.assertEqual(self.changes(), [], "nothing was changed in the account")
+        self.assertIn("0 stage EventBridge rules have been disabled.", said)
+        self.assertEqual(self.count_reads(), [read_call(SECURITY)] * 2, "what it holds is read at the plan and once more in the delete pass")
+        self.assertLess(said.index(NOT_DELETED.format(name=SECURITY)), said.index(STOPPING), "that read is made before the step that stops what runs")
+        self.assert_left_with(p, said, WHY_HELD.format(count=1))
+
+    def test_b1020_no_call_names_a_state_machine_of_a_stage_stack_that_holds_one_by_its_delete(self) -> None:
+        p, said = self.by_its_delete(resources=LEFT_MACHINE)
+        machine = LEFT_MACHINE[0]["id"]
+        self.assertEqual((self.world()["stacks"].get(SECURITY) or {}).get("resources"), LEFT_MACHINE, "TRIGGER PRESENT: the stack lists a state machine now")
+        self.assertEqual(self.calls_that_name(machine), [], "its executions are not listed and not stopped")
+        self.assertEqual(self.later("stepfunctions"), [], "no call to Step Functions is made")
+        self.assertEqual(self.changes(), [], "nothing was changed in the account")
+        self.assert_left_with(p, said, WHY_HELD.format(count=1))
+
+    def test_b1020_a_stage_stack_that_lists_a_rule_and_whose_resources_cannot_be_counted_by_its_delete_is_left_with_its_rule(self) -> None:
+        # the first read of what the stack holds, before the plan, answers 0; every later one is refused
+        self.set_scenario(faults=[{"match": " ".join(read_call(SECURITY)[1:6]), "exit": 254, "stderr": DENIED, "after": 1}])
+        p, said = self.by_its_delete(resources=LEFT_RULE)
+        self.assertEqual(self.count_reads(), [read_call(SECURITY)] * 2, "TRIGGER PRESENT: the read of the delete pass was made, and it was refused")
+        self.assertEqual(self.rules_disabled(), [], "no rule is disabled")
+        self.assertEqual(self.changes(), [], "nothing was changed in the account")
+        self.assertIn(NOT_DELETED.format(name=SECURITY) + UNREAD_NOW.format(why=DENIED), said)
+        self.assert_left_with(p, said, WHY_UNREAD)
+
+    def test_b1020_beside_a_deployed_stage_its_own_rule_is_disabled_and_the_rule_of_the_stack_that_is_left_is_not(self) -> None:
+        # the stage of nine stacks, whose orchestration stack lists a rule; its observability stack stands as a deploy that was interrupted
+        # left it, and by the delete pass it lists a rule
+        self.set_scenario(stage_deployed=True, nine_stacks=True, bootstrap_present=True)
+        p, said = self.by_its_delete(OBSERVABILITY, resources=LEFT_RULE)
+        self.assertEqual((self.world()["stacks"].get(OBSERVABILITY) or {}).get("resources"), LEFT_RULE, "TRIGGER PRESENT: the stack lists a rule now")
+        self.assertEqual(self.rules_disabled(), [STAGE_RULE], "the rule of the deployed stage is disabled, as before, and no other rule")
+        self.assertEqual(self.calls_that_name(LEFT_RULE[0]["id"]), [], "no call names the rule of the stack that is left")
+        self.assertEqual([c for c in self.later("cloudformation", "delete-stack") if OBSERVABILITY in c], [], "no delete call names the stack")
+        self.assertIn(f"stack {OBSERVABILITY} (REVIEW_IN_PROGRESS): {WHY_HELD.format(count=1)}", said, "the result lists the stack as left, with what was found")
+        self.assertEqual(p.returncode, 8, self.out(p))
+
+    def test_b1020_no_endpoint_of_a_runtime_that_a_stage_stack_lists_by_its_delete_is_listed_or_deleted(self) -> None:
+        # the runtime stands in the account before the run and no stack lists it; by the delete pass the stack that was left lists it
+        w = self.open_world()
+        w.w.setdefault("runtimes", {})[LEFT_RUNTIME_ID] = {"name": LEFT_RUNTIME_ID.rsplit("-", 1)[0], "arn": LEFT_RUNTIME_ARN, "endpoints": ["DEFAULT", "v1"],
+                                                            "tags": {}}
+        w.save()
+        p, said = self.by_its_delete(resources=[{"logical": "LeftRuntime", "type": "AWS::BedrockAgentCore::Runtime", "id": LEFT_RUNTIME_ARN}])
+        self.assertEqual(len((self.world()["stacks"].get(SECURITY) or {}).get("resources") or []), 1, "TRIGGER PRESENT: the stack lists the runtime now")
+        self.assertEqual(self.world()["runtimes"][LEFT_RUNTIME_ID]["endpoints"], ["DEFAULT", "v1"], "the endpoints of the runtime are as they were")
+        named = [c for c in self.later("bedrock-agentcore-control") if "--agent-runtime-id" in c and LEFT_RUNTIME_ID in c]
+        self.assertEqual(named, [], "the endpoints of the runtime are not listed, and none is deleted")
+        self.assertEqual([c for c in self.later("bedrock-agentcore-control", "delete-agent-runtime-endpoint") if "--agent-runtime-id" in c], [],
+                         "no endpoint of any runtime is deleted")
+        self.assert_left_with(p, said, WHY_HELD.format(count=1))
+
+    def test_b1020_a_stack_that_lists_a_rule_and_is_gone_at_the_read_before_the_stop_is_not_held(self) -> None:
+        # by the delete pass the stack lists a rule, at the read that stands before the stop it is gone, and at the last list of stacks a stack
+        # without the stage's tags stands under the name: nothing was noted about the stack of the plan, so the new one is another's
+        self.set_scenario(on_call=[{"match": "cloudformation list-stacks", "armed_by": "deploy-lock", "stack_left": SECURITY, "resources": LEFT_RULE},
+                                   {"match": " ".join(read_call(SECURITY)[1:6]), "armed_by": "deploy-lock", "stack_gone": SECURITY},
+                                   {"match": "cloudformation list-stacks", "armed_by": f"delete-stack --stack-name {OLD_RUNNER}", "stack_left": SECURITY,
+                                    "status": "CREATE_IN_PROGRESS"}])
+        self.seed(OLD_RUNNER)
+        self.seed(SECURITY)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        self.assertIn(NOT_DELETED.format(name=SECURITY) + GONE_NOW, said, "TRIGGER PRESENT: the stack was gone at the read that stands before the stop")
+        self.assertLess(said.index(NOT_DELETED.format(name=SECURITY)), said.index(STOPPING), "TRIGGER PRESENT: that read stood before the stop")
+        self.assertEqual(self.state_of(SECURITY), "CREATE_IN_PROGRESS", "TRIGGER PRESENT: a stack stands under the name at the last read")
+        self.assertEqual(self.rules_disabled(), [], "no rule is disabled")
+        self.assertIn(KEPT.format(name=SECURITY), said, "the new stack is kept as another's")
+        self.assertNotIn("STACKS LEFT", said, "it is not listed as a stack of the stage that was left")
+        self.assertEqual(p.returncode, 0, self.out(p))
+
+    def test_b1020_the_warning_of_a_stack_that_is_gone_at_the_read_before_the_stop_is_said_once(self) -> None:
+        # by the delete pass the stack lists a rule, and at the read that stands before the stop it is gone. The delete pass still holds its
+        # name, so the read right before its delete call is made as well and finds it gone once more: one warning says so, and not two
+        self.set_scenario(on_call=[{"match": "cloudformation list-stacks", "armed_by": "deploy-lock", "stack_left": SECURITY, "resources": LEFT_RULE},
+                                   {"match": " ".join(read_call(SECURITY)[1:6]), "armed_by": "deploy-lock", "stack_gone": SECURITY}])
+        self.seed(SECURITY)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        self.assertIn(TEARDOWN_PLAN_BARE.format(name=SECURITY), said, "TRIGGER PRESENT: the confirmed plan named the stack: it held nothing then")
+        self.assertIsNone(self.state_of(SECURITY), "TRIGGER PRESENT: the stack is gone")
+        self.assertEqual(self.count_reads(), [read_call(SECURITY)] * 3,
+                         "TRIGGER PRESENT: after the read at the plan the stack was read before the stop and once more right before its delete")
+        self.assertEqual(said.count(NOT_DELETED.format(name=SECURITY) + GONE_NOW), 1, "the warning that the stack no longer exists is said once")
+        self.assertEqual(said.count(NOT_DELETED.format(name=SECURITY)), 1, "and no other warning says that the stack is not deleted")
+        self.assertEqual(self.rules_disabled(), [], "no rule is disabled")
+        self.assert_no_delete_call()
+        self.assertEqual(self.changes(), [], "nothing was changed in the account")
+        self.assertNotIn("STACKS LEFT", said, "a stack that is gone is not left")
+        self.assertRegex(p.stdout, r"(?m)^TEARDOWN-INVENTORY 0 stacks stage=direct runner=none$")
+        self.assertEqual(p.returncode, 0, self.out(p))
+
+    def test_b1020_a_rule_that_a_stage_stack_no_longer_lists_at_the_read_before_the_stop_is_not_disabled_and_the_stack_is_deleted(self) -> None:
+        # by the delete pass's read the stack lists a rule; at the read that stands before the stop it holds nothing again, as the plan saw
+        # it. The row that the delete pass read is not the stack's any more: no rule is disabled, and the stack is deleted as a stack that
+        # holds nothing, after one more read right before its delete call
+        self.set_scenario(on_call=[{"match": "cloudformation list-stacks", "armed_by": "deploy-lock", "stack_left": SECURITY, "resources": LEFT_RULE},
+                                   {"match": " ".join(read_call(SECURITY)[1:6]), "armed_by": "deploy-lock", "stack_left": SECURITY}])
+        self.seed(SECURITY)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        self.assertIn(TEARDOWN_PLAN_BARE.format(name=SECURITY), said, "TRIGGER PRESENT: the confirmed plan named the stack: it held nothing then")
+        self.assertEqual(self.count_reads(), [read_call(SECURITY)] * 3,
+                         "TRIGGER PRESENT: the delete pass's read found a row of the stack, so what it holds was read before the stop: the read at the "
+                         "plan, that read, and the read right before the delete call")
+        calls = self.normalized_calls()[self.mark:]
+        self.assertEqual(calls[calls.index(["cloudformation", "delete-stack", "--stack-name", SECURITY]) - 1], read_call(SECURITY),
+                         "the third read is the call right before the delete call")
+        self.assertEqual(self.rules_disabled(), [], "no rule is disabled")
+        self.assertEqual(self.calls_that_name(LEFT_RULE[0]["id"]), [], "no call names the rule that the stack listed for a moment")
+        self.assertIn("0 stage EventBridge rules have been disabled.", said)
+        self.assertEqual(self.later("cloudformation", "delete-stack"), [["cloudformation", "delete-stack", "--stack-name", SECURITY]],
+                         "one delete call, for the stack that holds nothing")
+        self.assertIsNone(self.state_of(SECURITY), "the stack is gone")
+        self.assertNotIn(NOT_DELETED.format(name=SECURITY), said, "nothing says that the stack was not deleted")
+        self.assertNotIn("STACKS LEFT", said)
+        self.assertRegex(p.stdout, r"(?m)^TEARDOWN-INVENTORY 0 stacks stage=direct runner=none$")
+        self.assertEqual(p.returncode, 0, self.out(p))
+
+    def test_b1020_the_stand_in_counts_a_disabled_rule_as_a_call_that_changes_the_account(self) -> None:
+        self.assertTrue(is_mutating(["events", "disable-rule", "--name", "a-rule"]))
+        self.assertTrue(is_mutating(["--profile", "work", "--region", "us-east-1", "events", "disable-rule", "--name", "a-rule", "--event-bus-name", "a-bus"]))
+        self.assertFalse(is_mutating(["events", "list-rules", "--name-prefix", "hamh-direct-"]), "a read of the rules is no change")
+
+
+class ChangedStageStackCase(StageBase):
+    """The stage's twin of the warning for the runner stack: the confirmed plan names a stack of the stage for deletion, and the delete
+    pass finds a stack of that name that is not the stage's any more (another state without the stage's tags, a tag of another, tags that cannot
+    be read). Teardown does not delete it, and one warning says so before the result prints its kept: line. The exit code is the one a kept
+    stack had. The stand-in's event fires at the first list of stacks after the look at the deploy lock, which is the delete pass's."""
+
+    def changed(self, name: str = SECURITY, seed_status: str = "REVIEW_IN_PROGRESS", **event):
+        if event:
+            self.set_scenario(on_call=[{"match": "cloudformation list-stacks", "armed_by": "deploy-lock", **event}])
+        self.seed(name, seed_status)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        plan = TEARDOWN_PLAN_BARE.format(name=name) if seed_status == "REVIEW_IN_PROGRESS" else f"stack {name} ({seed_status})"
+        self.assertIn(plan, said, "TRIGGER PRESENT: the confirmed plan named the stack")
+        self.assertEqual([c for c in self.later("cloudformation", "delete-stack") if name in c], [], "no delete call names the stack that changed")
+        self.assertNotIn(f"ok stack {name} deleted", said)
+        return p, said
+
+    def assert_warned_and_kept(self, p, said: str, warning: str, kept: str, code: int = 0) -> None:
+        self.assertEqual(said.count(warning), 1, "one warning says that a stack that the plan named for deletion was not deleted")
+        self.assertEqual(said.count(NOT_AS_PLANNED), 1, "and no second one")
+        self.assertIn(kept, said, "the stack is kept and named")
+        self.assertLess(said.index(warning), said.index(kept), "the warning stands before the result and its kept: line")
+        self.assertNotIn("STACKS LEFT", said, "it is not listed as a stack of the stage that could not be deleted")
+        self.assertEqual(self.changes(), [], "nothing was changed in the account")
+        self.assertEqual(p.returncode, code, self.out(p))
+
+    def test_b1020_a_left_stage_stack_that_is_in_another_state_by_the_delete_pass_is_warned_of_and_kept(self) -> None:
+        p, said = self.changed(stack_left=SECURITY, status="CREATE_IN_PROGRESS")
+        self.assertEqual(self.state_of(SECURITY), "CREATE_IN_PROGRESS", "TRIGGER PRESENT: the stack changed while teardown ran")
+        self.assert_warned_and_kept(p, said, CHANGED_LEFT.format(name=SECURITY, state="CREATE_IN_PROGRESS"), KEPT.format(name=SECURITY))
+
+    def test_b1020_a_left_stage_stack_that_shows_a_tag_by_the_delete_pass_is_warned_of_and_kept(self) -> None:
+        p, said = self.changed(stack_left=SECURITY, tags={"owner": "somebody-else"})
+        self.assertEqual(self.world()["stacks"][SECURITY]["tags"], {"owner": "somebody-else"}, "TRIGGER PRESENT: the stack shows a tag now")
+        self.assert_warned_and_kept(p, said, CHANGED_LEFT_TAG.format(name=SECURITY), KEPT.format(name=SECURITY))
+        self.assertNotIn("(it is REVIEW_IN_PROGRESS now)", said, "the stack is in the state the plan saw: the words say what changed, the tag")
+
+    def test_b1020_a_stage_stack_that_lost_the_stage_s_tags_by_the_delete_pass_is_warned_of_and_kept(self) -> None:
+        # the plan saw the stack with the stage's two tags; by the delete pass a stack of that name shows another's tag
+        p, said = self.changed(NETWORK, "CREATE_COMPLETE", stack_left=NETWORK, status="CREATE_COMPLETE", tags={"owner": "somebody-else"})
+        self.assertEqual(self.world()["stacks"][NETWORK]["tags"], {"owner": "somebody-else"}, "TRIGGER PRESENT: the stack shows another's tag now")
+        self.assert_warned_and_kept(p, said, CHANGED_TAGS.format(name=NETWORK, state="CREATE_COMPLETE"), KEPT.format(name=NETWORK))
+
+    def test_b1020_a_stage_stack_whose_tags_cannot_be_read_by_the_delete_pass_is_warned_of_and_kept(self) -> None:
+        # the tags are read for the plan, and every later read of them is refused: the delete pass cannot tell whose the stack is, so it leaves it
+        self.set_scenario(faults=[{"match": " ".join(tag_read(SECURITY)[1:6]), "exit": 254, "stderr": TAGS_DENIED, "after": 1}])
+        p, said = self.changed()
+        self.assertEqual(self.state_of(SECURITY), "REVIEW_IN_PROGRESS", "the stack is as it was")
+        self.assert_warned_and_kept(p, said, CHANGED_UNREAD.format(name=SECURITY), KEPT_UNREAD.format(name=SECURITY), code=8)
+
+    def test_b1020_a_stage_stack_that_is_gone_by_the_delete_pass_gets_no_warning(self) -> None:
+        p, said = self.changed(stack_gone=SECURITY)
+        self.assertIsNone(self.state_of(SECURITY), "TRIGGER PRESENT: the stack is gone, and teardown made no delete call for it")
+        self.assertNotIn(NOT_AS_PLANNED, said, "a stack that is gone was not left by the delete pass: there is nothing to warn of")
+        self.assertNotIn(f"kept: stack {SECURITY}", said)
+        self.assertEqual(p.returncode, 0, self.out(p))
+
+    def test_b1020_a_stack_that_was_another_s_at_the_plan_gets_its_kept_line_and_no_warning(self) -> None:
+        # the plan never named it: a stack with the name of a stage stack and another's tag, beside a stack of the stage that was left
+        self.seed(NETWORK, "CREATE_COMPLETE", tags={"owner": "somebody-else"})
+        self.seed(SECURITY)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        self.assertIsNone(self.state_of(SECURITY), "TRIGGER PRESENT: the stack that was left is deleted, so there was a delete pass")
+        self.assertIn(KEPT.format(name=NETWORK), said)
+        self.assertNotIn(NOT_AS_PLANNED, said, "the plan did not name the kept stack for deletion")
+        self.assertEqual(p.returncode, 0, self.out(p))
+
+
+class LeftUnfinishedDeleteCase(StageBase):
+    """The stage's twin of the unfinished delete of the runner stack: the delete call for a stack of the stage that was left is taken,
+    and the stack is still being deleted when the AWS CLI stops waiting (the stand-in's scenario `delete_unfinished`). A stack in
+    DELETE_IN_PROGRESS shows no tag, as it showed none in REVIEW_IN_PROGRESS, so its tags do not say that it is the stage's. Teardown touched it:
+    the result lists it as left, says that its delete was started and had not finished, and the exit code is 8."""
+
+    def unfinished(self, name: str = SECURITY):
+        self.set_scenario(delete_unfinished=[name])
+        self.seed(name)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        self.assertIn(["cloudformation", "delete-stack", "--stack-name", name], self.later("cloudformation", "delete-stack"),
+                      "TRIGGER PRESENT: the delete call was made and taken")
+        self.assertIn(NOT_FINISHED.format(name=name), said, "TRIGGER PRESENT: the wait ended before the stack was gone")
+        return p, said
+
+    def test_b1020_a_left_stage_stack_whose_delete_has_not_finished_is_listed_as_left_and_its_delete_as_started(self) -> None:
+        p, said = self.unfinished()
+        self.assertEqual(self.state_of(SECURITY), "DELETE_IN_PROGRESS", "TRIGGER PRESENT: the stack is still being deleted when teardown ends")
+        self.assertEqual(self.world()["stacks"][SECURITY]["tags"], {}, "TRIGGER PRESENT: it shows no tag")
+        self.assertIn("STACKS LEFT: 1 stack(s) of stage direct could not be deleted:", said)
+        self.assertIn(STARTED_ROW.format(name=SECURITY, state="DELETE_IN_PROGRESS"), said)
+        self.assertNotIn("though the plan named it for deletion", said, "a stack whose delete this run started is not warned of as a stack that was not deleted")
+        self.assertNotIn(f"kept: stack {SECURITY}", said, "teardown does not name a stack whose delete it started as kept")
+        self.assertNotIn(f"stack {SECURITY} was not touched", said, "and does not say that it was not touched")
+        self.assertNotIn(f"ok stack {SECURITY} deleted", said)
+        self.assertEqual(self.count_reads(), [read_call(SECURITY)] * 2, "what it holds is read at the plan and once before its first delete call, and not again")
+        self.assertRegex(p.stdout, r"(?m)^TEARDOWN-INVENTORY INCOMPLETE stage=direct: see the lines above$")
+        self.assertNotRegex(p.stdout, r"(?m)^TEARDOWN-INVENTORY 0 stacks")
+        self.assertEqual(p.returncode, 8, self.out(p))
+
+    def test_b1020_under_the_previous_names_the_unfinished_delete_is_listed_the_same_way(self) -> None:
+        old = setup_fake_aws.leg(SECURITY)
+        p, said = self.unfinished(old)
+        self.assertEqual(self.state_of(old), "DELETE_IN_PROGRESS", "TRIGGER PRESENT: the stack is still being deleted when teardown ends")
+        self.assertIn(STARTED_ROW.format(name=old, state="DELETE_IN_PROGRESS"), said)
+        self.assertNotIn(f"kept: stack {old}", said)
+        self.assertEqual(p.returncode, 8, self.out(p))
+
+    def test_b1020_a_left_stage_stack_whose_delete_has_failed_by_the_last_read_is_listed_as_failed(self) -> None:
+        # the delete had not finished when the wait ended, and by the time teardown reads the account for its result it has failed
+        self.set_scenario(on_call=[{"match": "cloudformation list-stacks", "armed_by": "wait stack-delete-complete", "stack_left": SECURITY,
+                                    "status": "DELETE_FAILED"}])
+        p, said = self.unfinished()
+        self.assertEqual(self.state_of(SECURITY), "DELETE_FAILED", "TRIGGER PRESENT: the stack stands in DELETE_FAILED at the last read")
+        self.assertIn(FAILED_ROW.format(name=SECURITY), said)
+        self.assertNotIn(STARTED_ROW.format(name=SECURITY, state="DELETE_FAILED"), said, "a delete that failed has ended: nothing says that it had not finished")
+        self.assertNotIn(f"kept: stack {SECURITY}", said)
+        self.assertEqual(p.returncode, 8, self.out(p))
+
+    def test_b1020_a_left_stage_stack_whose_delete_ends_before_the_last_read_is_not_listed_as_left(self) -> None:
+        # the delete had not finished when the wait ended, and it has by the time teardown reads the account for its result
+        self.set_scenario(on_call=[{"match": "cloudformation list-stacks", "armed_by": "wait stack-delete-complete", "stack_gone": SECURITY}])
+        p, said = self.unfinished()
+        self.assertIsNone(self.state_of(SECURITY), "TRIGGER PRESENT: the stack is gone at the last read")
+        self.assertNotIn("STACKS LEFT", said, "a stack that is gone is not left")
+        self.assertNotIn(f"kept: stack {SECURITY}", said)
+        self.assertRegex(p.stdout, r"(?m)^TEARDOWN-INVENTORY 0 stacks stage=direct runner=none$")
+        self.assertEqual(p.returncode, 0, self.out(p))
+
+    def test_b1020_a_stack_of_the_name_that_teardown_did_not_start_to_delete_keeps_its_kept_line(self) -> None:
+        # the same state without a delete call of this run: the stack is another's or an earlier run's, and the line says what it always said
+        self.seed(SECURITY, "DELETE_IN_PROGRESS", tags=False)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        self.assert_no_delete_call()
+        self.assertIn(KEPT.format(name=SECURITY), said)
+        self.assertNotIn("STACKS LEFT", said)
+        self.assertEqual(p.returncode, 0, self.out(p))
+
+    def test_b1020_a_deployed_stack_of_the_stage_whose_delete_failed_keeps_the_row_with_its_state_alone(self) -> None:
+        # the words "its delete was started and failed" belong to a stack that was left and whose delete this run started. A stack of the stage
+        # that was deployed, with the stage's tags, and whose delete fails (the stand-in's scenario `delete_fails`) keeps the row it always
+        # had: its name and its state, with the state as what is said of it
+        self.set_scenario(delete_fails=[SECURITY])
+        self.seed(SECURITY, "CREATE_COMPLETE", resources=LEFT_QUEUE)
+        p = self.run_full(*self.TEAR)
+        said = self.flat_all(p)
+        self.assertIn(f"stack {SECURITY} (CREATE_COMPLETE)", said, "TRIGGER PRESENT: the confirmed plan named the stack as a stack of the stage")
+        self.assertEqual(self.world()["stacks"][SECURITY]["tags"], setup_fake_aws.PROJECT_TAGS, "TRIGGER PRESENT: it shows the stage's tags")
+        self.assertIn(["cloudformation", "delete-stack", "--stack-name", SECURITY], self.later("cloudformation", "delete-stack"),
+                      "TRIGGER PRESENT: the delete call was made and taken")
+        self.assertEqual(self.state_of(SECURITY), "DELETE_FAILED", "TRIGGER PRESENT: the stack stands in DELETE_FAILED at the last read")
+        self.assertEqual(self.count_reads(), [], "TRIGGER PRESENT: it is no stack that was left: what it holds was never counted")
+        self.assertIn(f"the stack {SECURITY} could not be deleted (DELETE_FAILED)", said)
+        self.assertIn("STACKS LEFT: 1 stack(s) of stage direct could not be deleted:", said)
+        self.assertRegex(p.stdout, rf"(?m)^\s*stack {SECURITY} \(DELETE_FAILED\): DELETE_FAILED$", "the row holds the state and nothing else")
+        self.assertNotIn("its delete was started and failed", said, "the words of a stack that was left are not said of a stack of the deployed stage")
+        self.assertEqual(p.returncode, 8, self.out(p))
 
 
 class LeftEmptyRunCase(StageBase):
@@ -1264,6 +1797,17 @@ class StandInCase(StageBase):
                 self.assertEqual(p.returncode, 254, p.stdout + p.stderr)
                 self.assertIn(f"Stack [{NETWORK}] cannot be deleted while in status {status}", p.stderr)
                 self.assertEqual(self.state_of(), status, "the stack is as it was")
+
+    def test_b1020_the_stand_in_ends_every_delete_of_a_stack_in_delete_failed_when_the_scenario_says_so(self) -> None:
+        self.set_scenario(delete_fails=[SECURITY])
+        self.seed(SECURITY, "CREATE_COMPLETE", resources=LEFT_QUEUE)
+        for call in (1, 2):
+            with self.subTest(call=call):
+                p = self.aws("cloudformation", "delete-stack", "--stack-name", SECURITY)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                stack = self.world()["stacks"].get(SECURITY) or {}
+                self.assertEqual((stack.get("status"), stack.get("failed")), ("DELETE_FAILED", [["LeftQueue", "AWS::SQS::Queue", LEFT_QUEUE[0]["id"]]]),
+                                 "the call is taken, the delete fails on the stack's first resource, and the stack stays")
 
 
 if __name__ == "__main__":

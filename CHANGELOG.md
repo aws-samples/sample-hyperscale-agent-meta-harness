@@ -6,6 +6,14 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.44] - 2026-12-01
+
+### Fixed
+
+- `./setup.sh --teardown` removes a runner stack that an interrupted setup left empty. Before, it kept the stack and said there was nothing to tear down. `--status` and `--doctor` no longer promise a deploy for a left stack whose name is none of the stage's stacks.
+- `./setup.sh --teardown` reads once more what a stack left by an interrupted deploy holds right before it deletes it. A stack that holds a resource by then is left as it is: teardown stops and empties nothing of it, names it as left and ends with exit 8.
+- The prompt that restarts an OpenCode run after a lost session names OpenCode. The prompt and the notes of a fresh session inside a run name the engine that runs as well.
+
 ## [5.43] - 2026-12-01
 
 ### Added

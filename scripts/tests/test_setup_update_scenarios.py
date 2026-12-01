@@ -36,6 +36,10 @@ OLD_ENDPOINT = "https://old0123456.execute-api.us-west-2.amazonaws.com/direct"
 UPDATE_LOCAL = ("--update", "--build-on", "local", "--profile", "work", "--region", "us-east-1", "--yes")
 # The registry of this checkout: the cases of the keep tag and the stage kind take their two rows from it.
 REAL_REGISTRY = Path(__file__).resolve().parents[2] / "scripts" / "lib" / "stage-settings.tsv"
+# reads the whole of standard input into `whole`: every line, without the line ends at its end, as `no_line_end` of test_setup_full_units.py prints it and as
+# a command substitution would give it. A driver takes a helper's value through it, so that the text handed to the shell holds no command substitution.
+READ_WHOLE = ('whole=; line=; nl=$\'\\n\'; while IFS= read -r line || [ -n "$line" ]; do whole="$whole$line$nl"; done; '
+              'while [ "${whole%"$nl"}" != "$whole" ]; do whole=${whole%"$nl"}; done; ')
 # A stand-in of the deploy engine's registry (C1 of the frozen contract: NAME|KEPT|CHANGE|PATTERN|NOTE; a PATTERN may hold `|`, the NOTE never does).
 REGISTRY = """# stand-in of scripts/lib/stage-settings.tsv for the tests of setup.sh
 HAMH_COMPUTE_INSTANCES|yes|refuse-off|^(on|off)$|Whether the stage has the Instances part (on or off).
@@ -1013,6 +1017,14 @@ class A48CanonicalCase(ScenarioBase):
                 self.assertEqual(self.world().get("n_deploys", 0), deploys + 1)
                 self.assertNotIn("the stage already runs this commit", p.stdout)
 
+    def test_the_driver_of_the_canonical_form_reads_every_line_of_a_value(self) -> None:
+        # the driver of the test below hands pf_canonical what pf_trim printed, whole: a value of more than one line is not cut to its first line
+        for text in ("one", "one\ntwo", "one\ntwo\n\n", "\none\n", "a b\n c", ""):
+            with self.subTest(text=text):
+                p = subprocess.run(["bash", "-c", 'printf "%s" "$1" | { ' + READ_WHOLE + 'printf "[%s]" "$whole"; }', "driver", text], capture_output=True, text=True,  # nosec B603: bash with an argument list, the text is an argument and never part of the script; B607: bash looked up on PATH, as the scripts under test use it
+                                   timeout=limit(60))
+                self.assertEqual((p.returncode, p.stdout), (0, "[" + text.rstrip("\n") + "]"), p.stderr)
+
     def test_b812_fix_the_canonical_form_is_the_one_of_the_deploy(self) -> None:
         sys.path.insert(0, str(REAL_REGISTRY.parent))
         try:
@@ -1030,7 +1042,8 @@ class A48CanonicalCase(ScenarioBase):
                  ("HAMH_SLICE_DEADLINE_S", "000600"), ("HAMH_PR_CHECK_COMPUTE", "2XLarge"), ("HAMH_UTILITY_MODEL", "Haiku"), ("HAMH_UTILITY_PURPOSES", "Run-Name , run-TAGS"),
                  ("HAMH_INSTANCES_TYPES", "m7g.4xlarge , c7g.large"), ("HAMH_AGENTCORE_STORAGE_ACCOUNTS", f", us-east-1={ACCOUNT} ,, us-west-2={ACCOUNT}+999988887777 ,"),
                  ("HAMH_RESEARCH_PROVIDER", "tavily"), ("HAMH_RESEARCH_ALARM_TOPIC_ARN", f"arn:aws:sns:us-east-1:{ACCOUNT}:Alarms"), ("HAMH_STAGE_KIND", "TEST"), ("HAMH_KEEP_TAG", "oFF")]
-        driver = '. "$1/lib.sh"; . "$1/preflight.sh"; pf_canonical "$2" "$(pf_trim "$3")"'
+        # the trimmed value goes to pf_canonical through a pipe: the text handed to the shell on its command line holds no command substitution
+        driver = '. "$1/lib.sh"; . "$1/preflight.sh"; pf_trim "$3" | { ' + READ_WHOLE + 'pf_canonical "$2" "$whole"; }'
         for name, value in cases:
             with self.subTest(setting=name, value=value):
                 p = subprocess.run(["bash", "-c", driver, "driver", str(self.SETUP_DIR), name, value], capture_output=True, text=True, timeout=limit(60))  # nosec B603: bash with an argument list, the value is an argument and never part of the script; B607: bash looked up on PATH, as the scripts under test use it

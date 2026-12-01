@@ -122,6 +122,49 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
   the stage's own without a tag (`td_left_bare`): the state, the exact name of one of the nine stacks of the stage (`TD_NINE`, which `td_order` reads too) and
   no tag at all (`td_no_tag`). `TD_LEFT_BARE` names such a stack, and its plan line says that it shows no tag. A stack of such a name that shows other tags,
   a stack of another name without the stage's tags and a stack whose tags cannot be read are in `TD_FOREIGN`: they are not read and not touched.
+- `td_read_runner` reads the runner stack by its exact name. A runner carries the project tag and its output names the bucket of this account and Region. Every
+  other stack of that name is no runner (`td_runner_no_runner`): its state is read, so that what teardown says of it names the state. The one that an
+  interrupted deploy left is taken as `td_left_bare` takes a stack of the stage: the state `REVIEW_IN_PROGRESS` and no tag at all (`td_no_tag`), and
+  `TD_RUNNER_BARE` is 1. `td_busy` reads what it holds as one more row after the stacks of the stage (`td_runner_row`): a resource ends the teardown with exit 7,
+  a read that fails with exit 1, before the plan and with nothing deleted. One that holds nothing is in the plan (`td_runner_left`) and is deleted after the
+  question at the place of the runner, before the stacks of the stage, with one delete call by the exact name (`td_delete_left_runner`); it has no bucket, so
+  `rn_remove` is not called. A delete that CloudFormation refuses is reported in its words, the result names the stack on a `LEFT:` line and the exit code is 8.
+  A delete that CloudFormation took and that has not finished when the AWS CLI stops waiting is named as left too (`TD_RUNNER_STARTED`): the result says that
+  its delete was started and had not finished, the stack gets no `kept:` line, because teardown touched it, and the exit code is 8. A stack that stands in
+  `DELETE_FAILED` by the last read is said to have failed to delete, and so is one on which the waiter ended.
+  A stack that the confirmed plan did not name is left with a warning. A stack that the plan named for deletion and that the read of the delete pass finds
+  changed (another state, a tag, or a state that cannot be read) is not deleted, and one warning says so before the result prints its `kept:` line; a runner
+  that stands under the name by then has the late warning of a runner, and a stack that is gone gets none. Every other stack of that name stays
+  (`TD_RUNNER_OTHER`), and its `kept:` line names its state. The look at the deploy lock in `td_busy` stands before this delete as before every delete of teardown, and a setup deploys the runner stack only under
+  that lock. Only `./setup.sh --teardown` deletes this stack while it stands in that state: `--full`, `--update`, `--status` and `--doctor` name it and delete
+  nothing. The sentence speaks of the stack as an interrupted deploy left it: a run that installs a runner makes the stack with its own deploy, and a setup
+  that succeeded removes its own runner stack, which is a runner with its bucket by then. The head
+  sentence of the plan (`td_plan`) says which stacks are the stage's by their tags; when the plan holds a line of a stack that shows no tag, of the stage or
+  the runner's, it names those stacks too.
+- What a stack that was left holds is read once more right before its delete call (`td_left_still_empty`, the same read `rn_stack_in_review <stack> read`):
+  by `td_delete_left_runner` for the runner stack, and at the top of `td_delete_one`, before `td_prepare_stack`, for a stack of the stage that stands in
+  `REVIEW_IN_PROGRESS` at the read of the delete pass. Only the whole answer 0 lets the delete go on. A stack that holds a resource by then, or whose resources
+  cannot be read by then, is not deleted and nothing of it is emptied: one warning says what was found, and the stack is held for the rest of the run, with no
+  second read and no delete call (`TD_LEFT_HELD` for a stack of the stage, `TD_RUNNER_LOOK` for the runner stack). `td_retain_stuck` passes a stack of
+  `TD_LEFT_HELD` over as well: when somebody else's delete of a held stack has failed by then, teardown does not read what it failed to delete, retains
+  nothing of it and makes no delete call with retained resources for it. The result goes by the last read of the
+  account: a stack of the name that still stands then is named as left with that reason, whatever state it stands in and whatever tags it shows by then (a
+  `LEFT:` line for the runner stack, which points to the console and promises no plan; a row under `STACKS LEFT:` for a stack of the stage, which
+  `td_read_stacks` lists by `TD_LEFT_HELD`). It gets no `kept:` line, and the exit code is 8. A read that fails because the stack does not exist finds the
+  stack gone (`TD_LEFT_GONE`): the warning says that it no longer exists, nothing is noted, and a stack that is gone is not left. So the rule that a stack
+  that holds a resource is never deleted rests on a read made at the delete, and not on the read that the plan rests on.
+- Nothing of a stack that teardown then leaves is disabled, stopped or emptied. `td_quiesce` and `td_prepare_stack` go by the rows of `TD_RES` and by
+  `TD_RUNTIMES`. Right before `td_quiesce`, `td_hold_left` takes each stack that stands in `REVIEW_IN_PROGRESS` and of which the delete pass read a resource
+  row: it makes the read above there, holds the stack when it is not empty, and takes the rows of the stack out of `TD_RES` and a runtime that only such a
+  stack listed out of `TD_RUNTIMES`. A left stack without a row is not read there: its read stays the call right before its delete call.
+- The stacks of the stage have the two lines of the runner stack. A stack that the confirmed plan named and that the delete pass does not take for the
+  stage's gets one warning before its `kept:` line (`td_plan_changed`; the slot `plan-left` says whether the plan saw it without a tag). A stack that stood
+  in `REVIEW_IN_PROGRESS` and whose delete call was taken is noted in `TD_LEFT_STARTED`: it is not read again before a later delete call, and when it still
+  stands at the last read it is listed under `STACKS LEFT:` whatever tags it shows, as started and not finished, or as failed in `DELETE_FAILED`.
+- `TD_RUNNER_LOOK` and `TD_RUNNER_STARTED` are set back at the start of each generation's delete pass, and the slots `runner-look` and `runner-started`
+  keep them for that generation: the result of a stack under the other names says only what happened to that stack. `TD_LEFT_HELD` and `TD_LEFT_STARTED`
+  hold names, which differ between the generations, and serve the whole run.
+  (`scripts/tests/test_setup_b1020_runner_stack_left_teardown.py`, `scripts/tests/test_setup_b1010_stage_stack_in_review.py`.)
 - When nothing is found across covered generations, teardown prints `No stack, runner, retained resource or bucket of the stage exists under <covers> ... nothing to tear down`; a failed read or remaining VPC instead produces `INCOMPLETE` and exit 8.
 - `td_plan_tail` precedes the single confirmation and reports duration, what stays, what is lost with a removed stage, the CodeCommit repositories under both prefixes that stay, and a note about `--only`.
 - Deletion proceeds generation by generation with reads cut to the saved plan, in the order runner, logging restore, quiesce, stacks, retained resources and secrets; afterward teardown reads every covered generation again, sweeps networks and leftovers per generation, prints pending keys and secrets and each generation's tag index, then prints `td_verdict_gen` for each generation and the final line.
@@ -292,7 +335,9 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
   `  left:     ` and `WARN left-stack `), the plan of `--full` and `--update` carries a note, and the wait after an interrupted build does not look for it
   (`rn_wait_interrupted` looks only while the stage reads `deploying`). While the deploy lock records a build of the stage that is running, the line of
   `--status` and `--doctor` says that the running deploy makes the stack (`pf_left_words` with the build's id; `run_doctor` reads the lock only when it names
-  such a stack), and the plan of a run that attaches to that build says the same (`full_plan`). One that holds a resource, or whose resources cannot be read, is never treated as empty: the
+  such a stack), and the plan of a run that attaches to that build says the same (`full_plan`). A deploy of the stage makes its nine stacks and no
+  other, and `pf_stage_review` reads every name with the stage's prefix: for a name that is none of the nine (`td_stage_name` of `teardown.sh`) the line of
+  `--status` and `--doctor` promises no deploy and says that teardown does not remove the stack while it stands in this state (the line is said only of a stack in this state, which shows no tag, and teardown takes a stack without the stage's tags only by one of the nine names). One that holds a resource, or whose resources cannot be read, is never treated as empty: the
   stage reads `broken`, `STAGE_REVIEW` names the stack and `STAGE_REVIEW_WORDS` says what was read. `--status` and `--doctor` print those words, and `--full` and
   `--update` end at once where the state of the stage decides (`pf_stage_review_end`, `pf_review_exit`: exit 7 for a resource, exit 1 for a read that failed). No
   reader of the stage waits for such a stack or makes a delete call. (`scripts/tests/test_setup_b1010_stage_stack_in_review.py`.)
@@ -417,7 +462,8 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
   runtime, a bucket or a VPC that no stack lists is the stage's only with the stage tags (a runtime is reported with the command that deletes it, never deleted); SSM parameters under `/hamh/<stage>/` are
   the stage's only with the tags (`describe-parameters` with `Path` and `tag:` filters); a log group under `/aws/bedrock-agentcore/runtimes/hamh_<stage>_`, `/aws/lambda/hamh-<stage>-` or
   `/aws/codebuild/hamh-<stage>-` (prefixes that end in the delimiter) is deleted only when the runtime, function or project that writes to it no longer exists or goes with a stack of the stage. The runner
-  stack needs the project tag.
+  stack needs the project tag and the output that names its bucket. The one stack of the runner's exact name that teardown takes without them is the one
+  `td_runner_no_runner` describes: the state `REVIEW_IN_PROGRESS`, no tag at all and, by the read of `td_busy`, no resource.
 - `td_inventory` is the one function that reads the account, and it runs before the plan, after the stacks and after the leftovers; the result is made from the last run. Every read goes through
   `td_read <category> <what> <aws arguments>`: a throttled or transient read is repeated up to 5 times with a growing pause (`HAMH_SETUP_RETRY_SECONDS`, 2 by default; the tests set 0), a missing thing
   is "not there" (`aws_missing` in `lib.sh` reads the error code, `An error occurred (<Code>)`: a code with `NotFound` or `NoSuch` in it, `404`, or a `ValidationError` that ends in "does not exist";

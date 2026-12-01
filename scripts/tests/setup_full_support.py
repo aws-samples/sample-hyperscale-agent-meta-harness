@@ -38,9 +38,10 @@ HOST_PLATFORM = {("Darwin", "arm64"): "darwin-arm64", ("Linux", "x86_64"): "linu
 STUB_ADMIN = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"${STUB_LOG:?}/ham-admin.log\"\necho 'ham-admin v9.99'\n"
 TEMPLATE_RUNNER = "AWSTemplateFormatVersion: '2010-09-09'\nDescription: stand-in for infra/setup-runner.yaml\nResources: {}\n"
 
-# The calls that change the account (the tests assert that a refused or cancelled setup made none).
+# The calls that change the account (the tests assert that a refused or cancelled setup made none). A disabled EventBridge rule is one of them:
+# teardown disables the rules of the stacks it deletes, and a test that says that nothing of a stack was changed has to see such a call.
 MUTATING = {("cloudformation", "deploy"), ("cloudformation", "delete-stack"), ("s3api", "put-object"), ("s3api", "delete-objects"),
-            ("codebuild", "start-build"), ("s3", "rm")}
+            ("codebuild", "start-build"), ("s3", "rm"), ("events", "disable-rule")}
 
 
 def normalize(args: list) -> list:

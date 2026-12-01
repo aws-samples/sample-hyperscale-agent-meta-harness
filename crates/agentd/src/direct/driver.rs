@@ -24,8 +24,8 @@ use crate::direct::hooks::{
 };
 use crate::direct::input::{
     Ask, AssessFacts, Assessment, DigestSource, DigestSources, InputPolicy, RunInputState,
-    ShapeCounters, StopWhy, TreeSource, Window, assess, digest, needs_input_payload_for,
-    new_session_prompt, reason_word,
+    ShapeCounters, StopWhy, TreeSource, Window, assess, digest, digest_for,
+    needs_input_payload_for, new_session_prompt_for, reason_word,
 };
 use crate::direct::recorder::StopContext;
 use crate::direct::retry::{
@@ -1988,6 +1988,7 @@ impl Machine {
                             SessionTrigger::Harness,
                             None,
                             (None, None),
+                            &plan.engine,
                         )
                         .await;
                     return After::Run(Stage::FreshSession(spec));
@@ -2091,11 +2092,12 @@ impl Machine {
         trigger: SessionTrigger,
         request_id: Option<String>,
         (user_text, analyzer_notes): (Option<String>, Option<String>),
+        engine: &str,
     ) -> FreshSpec {
         let sources = self.gather(collector, inner, classified).await;
         // What the user said to the run so far (the message module keeps it in the context directory), for a session that starts
         // without the conversation.
-        let d = digest(&sources, DIGEST_BUDGET_BYTES).with_earlier(
+        let d = digest_for(&sources, DIGEST_BUDGET_BYTES, engine).with_earlier(
             &crate::direct::messages::earlier::read_in(self.w.context.path()),
             &sources.secrets,
         );
@@ -2127,19 +2129,21 @@ impl Machine {
                 scrub_detail(&e)
             ));
         }
-        let why = StopWhy::of(
+        let why = StopWhy::of_for(
             reason,
             &self.evidence(facts, classified, inner),
             Some(classified.outcome.as_str()),
             d.files(),
+            engine,
         );
-        let prompt = new_session_prompt(
+        let prompt = new_session_prompt_for(
             &self.w.task,
             &why,
             &d,
             user_text.as_deref(),
             analyzer_notes.as_deref(),
             self.w.context.path(),
+            engine,
         );
         // The harness's word on how the run delivers comes first in every session, this one included.
         let prompt = crate::direct::delivery_word::with_block(self.w.delivery.as_ref(), &prompt);
@@ -2317,6 +2321,7 @@ impl Machine {
                                 trigger,
                                 Some(request_id.clone()),
                                 texts,
+                                &plan.engine,
                             )
                             .await;
                         Asked::Run(Stage::FreshSession(spec))

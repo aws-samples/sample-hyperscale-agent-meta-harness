@@ -73,7 +73,11 @@ printf '%s' "$old_rc" > "{self.tmp}/old_rc"; printf '%s' "$OLD_OUT" > "{self.tmp
 printf '%s' "$new_rc" > "{self.tmp}/new_rc"; printf '%s' "$AWS_OUT" > "{self.tmp}/new_out"; printf '%s' "$AWS_ERR" > "{self.tmp}/new_err"; printf '%s' "$AWS_RC" > "{self.tmp}/new_aws_rc"
 """
         env = {"PATH": os.environ["PATH"], "HOME": str(self.tmp), "TMPDIR": str(self.scratch), "LC_ALL": "C", **stub}
-        p = subprocess.run([BASH, "-c", script], capture_output=True, text=True, env=env, timeout=limit(60))  # nosec B603: argument list, no shell, the interpreter and a repository script
+        # the script holds the earlier aws_run, command substitutions and all, as the thing this test compares: it is run from a file, so that no
+        # text handed to the shell on its command line holds one
+        driver = self.tmp / "compare-old-and-new.sh"
+        driver.write_text(script, encoding="utf-8")
+        p = subprocess.run([BASH, str(driver)], capture_output=True, text=True, env=env, timeout=limit(60))  # nosec B603: argument list, no shell, the interpreter and a script this test wrote
         self.assertEqual(p.returncode, 0, p.stderr)
         got = {name: (self.tmp / name).read_bytes().decode() for name in ("old_rc", "old_out", "old_err", "new_rc", "new_out", "new_err", "new_aws_rc")}
         got["scratch"] = sorted(os.listdir(self.scratch))

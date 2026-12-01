@@ -10,7 +10,7 @@
 //!   uploaded by the end sequence every run has before that.
 
 use crate::direct::context::{ContextDir, DIGEST_BUDGET_BYTES};
-use crate::direct::input::{DigestSources, StopWhy, digest, new_session_prompt};
+use crate::direct::input::{DigestSources, StopWhy, digest_for, new_session_prompt_for};
 use crate::direct::snapshot::GitSource;
 use crate::workspace::{Worktree, git_with_env};
 use harness_protocol::direct::{
@@ -101,7 +101,8 @@ fn short(sha: &str) -> String {
 /// The first prompt of the new session: the harness's words, the task as the user first wrote it, the messages the user sent to the run that
 /// were delivered in an earlier session, the facts of the work tree (commits since the
 /// base, the changed files, `PROGRESS.md`) and the earlier session's last message as quoted data. The digest and the task are also written to the
-/// context directory outside the work tree, which the prompt names.
+/// context directory outside the work tree, which the prompt names. `engine` is the profile name of the engine that runs: the prompt's
+/// opening names it.
 pub async fn first_prompt(
     agent_data: &Path,
     wt: &Worktree,
@@ -109,6 +110,7 @@ pub async fn first_prompt(
     task: &str,
     r: &Restored,
     secrets: Vec<String>,
+    engine: &str,
 ) -> String {
     let mut src = DigestSources {
         task: task.to_string(),
@@ -123,7 +125,7 @@ pub async fn first_prompt(
     }
     // What the user said to the run in the sessions before this one. The message module read the record those sessions left into the
     // context directory when this session started; no record is no earlier message.
-    let d = digest(&src, DIGEST_BUDGET_BYTES).with_earlier(
+    let d = digest_for(&src, DIGEST_BUDGET_BYTES, engine).with_earlier(
         &crate::direct::messages::earlier::read_local(agent_data),
         &src.secrets,
     );
@@ -170,7 +172,7 @@ pub async fn first_prompt(
             .cloned()
             .collect(),
     };
-    let prompt = new_session_prompt(task, &why, &d, None, None, &context_path);
+    let prompt = new_session_prompt_for(task, &why, &d, None, None, &context_path, engine);
     // The summary in the prompt is cut to fit; the earlier session's last message is the one thing a continuation must not lose, so it is always
     // in the prompt, as quoted data inside a fence that the message itself cannot close.
     match d.last_message() {

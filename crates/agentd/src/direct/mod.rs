@@ -1920,6 +1920,7 @@ async fn start_and_prompt(
                     &start.prompt,
                     r,
                     st.secrets.snapshot(),
+                    &req.engine,
                 )
                 .await,
             ),

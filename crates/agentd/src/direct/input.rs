@@ -15,7 +15,7 @@
 use crate::BoxFuture;
 use crate::direct::classify::{Classified, clean_message, redact_known, scrub_detail};
 use crate::direct::engine_stop::AttemptFacts;
-use crate::engine::direct_words::{LAST_MESSAGE_TITLE, NEW_SESSION_OPENING};
+use crate::engine::direct_words::{DEFAULT_ENGINE, last_message_title, new_session_opening};
 use harness_protocol::direct::{
     DIRECT_TURN, DirectAttempt, DirectOutcome, INLINE_SUMMARY_BYTES, INPUT_MARGIN_S,
     INPUT_MIN_WINDOW_S, InstructAction, InstructOrigin, MAX_AUTO_SESSIONS, MAX_INPUT_REQUESTS,
@@ -681,7 +681,7 @@ impl std::fmt::Debug for DigestSources {
 pub struct DigestSection {
     /// 1 to 9, the memo's priority order.
     pub n: u8,
-    pub title: &'static str,
+    pub title: String,
     pub text: String,
 }
 
@@ -857,11 +857,21 @@ fn newest_lines(lines: &[String], cap: usize) -> String {
 /// file (4 KB), 8 the failing test tail (4 KB), 9 the stderr tail (3 KB). When the total is over the budget, whole sections are dropped
 /// from the end (9 first); a section is never cut except by its own cap. Redacted with the sources' secrets and key-ID patterns.
 pub fn digest(src: &DigestSources, budget: usize) -> Digest {
+    digest_for(src, budget, DEFAULT_ENGINE)
+}
+
+/// [`digest`] for a run of `engine` (its profile name): the title of the section that holds the engine's last message names the engine
+/// that runs. [`digest`] is the form with the default engine's words; for the default engine both write the same text, byte for byte.
+pub fn digest_for(src: &DigestSources, budget: usize, engine: &str) -> Digest {
     let secrets = &src.secrets;
     let mut cands: Vec<DigestSection> = Vec::new();
-    let mut push = |n: u8, title: &'static str, text: String| {
+    let mut push = |n: u8, title: &str, text: String| {
         if !text.trim().is_empty() {
-            cands.push(DigestSection { n, title, text });
+            cands.push(DigestSection {
+                n,
+                title: title.to_string(),
+                text,
+            });
         }
     };
     // 1 the original prompt
@@ -926,7 +936,7 @@ pub fn digest(src: &DigestSources, budget: usize) -> Digest {
     if let Some(m) = &last_message {
         push(
             6,
-            LAST_MESSAGE_TITLE,
+            &last_message_title(engine),
             head_and_tail(m, MESSAGE_HEAD_BYTES, MESSAGE_TAIL_BYTES),
         );
     }
@@ -1002,17 +1012,30 @@ pub struct StopWhy {
 
 impl StopWhy {
     /// The facts of a question: the reason's own words, the evidence (its `sessions` gives the next session number) and the changed paths.
+    /// This is the form with the default engine's words; a run calls [`StopWhy::of_for`].
     pub fn of(
         reason: NeedsInputReason,
         evidence: &NeedsInputEvidence,
         stop_outcome: Option<&str>,
         files: &[String],
     ) -> StopWhy {
+        Self::of_for(reason, evidence, stop_outcome, files, DEFAULT_ENGINE)
+    }
+
+    /// [`StopWhy::of`] for a run of `engine` (its profile name): the reason's words name the engine that runs, so the prompt of a fresh
+    /// session of another engine never says the default engine's name. For the default engine the words are the same, byte for byte.
+    pub fn of_for(
+        reason: NeedsInputReason,
+        evidence: &NeedsInputEvidence,
+        stop_outcome: Option<&str>,
+        files: &[String],
+        engine: &str,
+    ) -> StopWhy {
         StopWhy {
             reason: Some(reason),
             session: evidence.sessions.saturating_add(1),
-            title: reason_title(reason).to_string(),
-            explain: reason_explain(reason).to_string(),
+            title: reason_title_for(reason, engine),
+            explain: reason_explain_for(reason, engine),
             stop_outcome: stop_outcome.map(str::to_string),
             attempts: evidence.attempts,
             tool_calls: evidence.tool_calls,
@@ -1041,6 +1064,8 @@ fn longest_backtick_run(s: &str) -> usize {
 /// an inline summary that is a prefix of the digest,
 /// then quoted data the text declares to be notes, not instructions. At most 12,000 bytes plus the user's text. `context` is the
 /// directory outside the repository that holds `task.md` and `fresh-session-<n>.md`.
+///
+/// This is the form with the default engine's words. A run calls [`new_session_prompt_for`], which names the engine that runs.
 pub fn new_session_prompt(
     task: &str,
     why: &StopWhy,
@@ -1048,6 +1073,28 @@ pub fn new_session_prompt(
     user_text: Option<&str>,
     analyzer_notes: Option<&str>,
     context: &Path,
+) -> String {
+    new_session_prompt_for(
+        task,
+        why,
+        d,
+        user_text,
+        analyzer_notes,
+        context,
+        DEFAULT_ENGINE,
+    )
+}
+
+/// [`new_session_prompt`] for a run of `engine` (its profile name). The opening names the engine that runs by its display name, so the
+/// prompt of a run of another engine never says the default engine's name; for the default engine the text is the same, byte for byte.
+pub fn new_session_prompt_for(
+    task: &str,
+    why: &StopWhy,
+    d: &Digest,
+    user_text: Option<&str>,
+    analyzer_notes: Option<&str>,
+    context: &Path,
+    engine: &str,
 ) -> String {
     let task_text = clean_message(task);
     let mut stopped = format!("{}. {}", why.title, why.explain.trim());
@@ -1079,7 +1126,7 @@ pub fn new_session_prompt(
         notes_file.display(),
         task_file.display()
     );
-    let opening = NEW_SESSION_OPENING;
+    let opening = new_session_opening(engine);
     // What the user said to the run after the task, delivered in an earlier session. The user's words, so they come straight after
     // the task and before anything the harness says; the block is bounded where it is kept (`messages::earlier`).
     let said = match d.earlier_messages() {
@@ -1164,7 +1211,9 @@ pub fn reason_word(
 }
 
 // The plain title and explanation of each reason name the engine, so they live in `engine::direct_words`.
-pub use crate::engine::direct_words::{reason_explain, reason_title, reason_title_for};
+pub use crate::engine::direct_words::{
+    reason_explain, reason_explain_for, reason_title, reason_title_for,
+};
 
 /// The commands the one-line `text` suggests: the offered actions as `ham` commands, `try_model` left out (it needs a model name).
 /// A message in the same session is not suggested when the stop is a rejected or a full conversation: more prompts there fail the
