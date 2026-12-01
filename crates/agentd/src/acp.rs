@@ -191,6 +191,55 @@ struct ActivityState {
     tool_idle: Option<Duration>,
     /// Set by [`watch`] when the tool-idle limit ended the stage: the seconds of silence. Taken by the driver.
     tool_stuck: Option<u32>,
+    /// What the driver holds the run for now ([`Activity::holding`]). Only the log line of a read cancel reads it.
+    held_for: HeldFor,
+}
+
+/// What the driver holds the run for, as the log line of a read cancel names it. It is a note for that line alone:
+/// nothing the worker decides, sends or saves reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeldFor {
+    /// Neither of the two below: no stage is open and the driver holds the run for no module. Before the first stage, at a stop
+    /// while the modules are asked and the driver decides, while a person is asked, and after the driver's last stop.
+    #[default]
+    Nothing,
+    /// A stage is open (the exchange with the engine: the start of its session, a prompt with its retries, to the prompt's
+    /// answer), or the driver holds the run for an engine that works by itself (a module's `Wait`).
+    Engine,
+    /// The driver holds the run for a wait that is not the engine at work: the goal module's
+    /// wait for a sign that the engine claimed the goal.
+    ClaimWait,
+}
+
+impl HeldFor {
+    /// The fixed words of the log line.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Nothing => "nothing",
+            Self::Engine => "the engine at work",
+            Self::ClaimWait => "the claim wait",
+        }
+    }
+
+    /// What a hold of the driver is for: `working` says that a module voted that the engine works by itself.
+    pub fn of_hold(working: bool) -> Self {
+        if working {
+            Self::Engine
+        } else {
+            Self::ClaimWait
+        }
+    }
+}
+
+/// While this lives the driver holds the run for what [`Activity::holding`] was given; when it is dropped, however the
+/// stage or the hold ended, the run is held for nothing again.
+#[derive(Debug)]
+pub struct Holding<'a>(&'a Activity);
+
+impl Drop for Holding<'_> {
+    fn drop(&mut self) {
+        self.0.lock().held_for = HeldFor::Nothing;
+    }
 }
 
 /// How far a tool call got. A status never goes back: an engine may send `in_progress` before the
@@ -237,6 +286,7 @@ impl Activity {
                 held: false,
                 tool_idle: None,
                 tool_stuck: None,
+                held_for: HeldFor::Nothing,
             }),
         })
     }
@@ -328,6 +378,21 @@ impl Activity {
     /// without it did so by itself.
     pub fn cancel_sent(&self) -> bool {
         self.lock().cancel_sent
+    }
+
+    /// The driver holds the run for `what` until the value it gets back is dropped.
+    pub fn holding(&self, what: HeldFor) -> Holding<'_> {
+        self.lock().held_for = what;
+        Holding(self)
+    }
+
+    /// What the driver holds the run for, read while `raise` runs. The read and `raise` stand under the lock every
+    /// change of it takes ([`Self::holding`], the drop of a [`Holding`]), so the answer is the state in which `raise` ran: no
+    /// change of it falls between the two. `raise` must not wait and must not call this object.
+    pub fn held_for_while(&self, raise: impl FnOnce()) -> HeldFor {
+        let s = self.lock();
+        raise();
+        s.held_for
     }
 
     /// agentd wrote `session/cancel` because a module interrupted the prompt ([`Interrupt`]). The cancel counts as agentd's own

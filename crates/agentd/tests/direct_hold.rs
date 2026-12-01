@@ -3508,6 +3508,23 @@ fn places(all: &[(String, String)], text: &str) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// The files whose code calls the function `name`, each with how often: every `name(` of the code less the declarations
+/// `fn name(`. So a call written by its path (`Respawn::respawn(host)`, `AcpClient::replace_io(client, ..)`) is counted as a
+/// method call is.
+fn calls(all: &[(String, String)], name: &str) -> Vec<(String, usize)> {
+    let call = format!("{name}(");
+    let declared = format!("fn {name}(");
+    all.iter()
+        .map(|(file, code)| {
+            (
+                file.clone(),
+                code.matches(&call).count() - code.matches(&declared).count(),
+            )
+        })
+        .filter(|(_, times)| *times > 0)
+        .collect()
+}
+
 /// The sources: ONE place of the worker starts an engine process again, `fresh::start`. It calls the host's
 /// `respawn`, hands the new pipes to the client and sets the count the question about an open round is put against
 /// (`Inner::process_began_at`), because the observer of a new engine process numbers its runs from 1. A second place that
@@ -3522,12 +3539,12 @@ fn b1011_one_place_of_the_worker_starts_an_engine_process_again() {
     assert!(all.len() >= 100, "the worker's sources were not found");
     let one_place = [("direct/fresh.rs".to_string(), 1)];
     assert_eq!(
-        places(&all, ".respawn("),
+        calls(&all, "respawn"),
         one_place,
         "a second place of the worker starts an engine process again: it sets the count as fresh::start does"
     );
     assert_eq!(
-        places(&all, ".replace_io("),
+        calls(&all, "replace_io"),
         one_place,
         "a second place of the worker hands the pipes of a new engine process to the client"
     );

@@ -1961,6 +1961,10 @@ class Cli:
                 return
             del self.world.w["stacks"][name]
             self.world.w.get("buckets", {}).pop(bucket, None)
+            if (st.get("outputs") or {}).get("SetupBucket") == bucket:
+                # a stack that names its bucket holds it: CloudFormation deletes the emptied bucket with the stack, and S3 then answers a look at it
+                # with "not found" (bucket_exists reads the object store too)
+                self.world.w["versions"].pop(bucket, None)
             self.world.w.get("kms", {})[key_id] = {"state": "PendingDeletion", "deletion": "2026-11-06T17:00:00+00:00"}
             return
         if st["status"] == "DELETE_FAILED" and retain:

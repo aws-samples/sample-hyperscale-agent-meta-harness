@@ -12,11 +12,14 @@
 //! - a child that came and went between two looks: a namespace program whose child ends at once, and the real worker with a listen
 //!   value it refuses;
 //! - a taken port: a listener of the test on the worker's port that answers every request with 200;
-//! - a worker that runs and never listens, at the limit.
+//! - a worker that runs and never listens, at the limit;
 //! - an error output of more lines than a sentence carries: a namespace program that writes 60 lines and ends.
 //!
 //! One test fails a start itself, with words of its own, while the namespace program has a child that no look of the rig saw, and
 //! checks that the rig ends the program and that child.
+//!
+//! One test makes a start whose error output holds a line of process 1 between two pieces of the worker's listening line and
+//! checks that the start comes up: the start itself has to use the comparison that cuts the lines of process 1 out.
 //!
 //! Five tests start nothing. Four give the rig's comparison of the worker's listening line a text
 //! (`direct_support::says_it_listens`); one reads, from the product's source, the prefix with which process 1 begins its lines. One
@@ -850,4 +853,67 @@ fn b1013_the_prefix_of_process_1_in_the_rig_is_the_one_the_product_writes() {
         "`say` of crates/agentd/src/first.rs no longer builds a line of process 1 as `{defined}`; \
          `PROCESS_1_PREFIX` and `says_it_listens` of tests/direct_support/mod.rs follow the product's prefix"
     );
+}
+
+/// A START whose error output holds a line of process 1 between two pieces of the worker's listening line comes up. The
+/// stand-in for the namespace program writes that error output itself (the address is the last argument the rig gives it), then has
+/// a child and waits for it; a listener of the test answers `/ping` at the address. The four tests of `says_it_listens` give the
+/// comparison a text; this one makes the case through the rig's start, and fails when the start compares whole lines of the error
+/// output without the cut. It sends no signal and asserts no time.
+#[test]
+fn b1013_a_start_whose_listening_line_a_line_of_process_1_breaks_comes_up() {
+    let dir = common::scratch("b1013-broken-line");
+    let body = format!(
+        "for a in \"$@\"; do addr=$a; done\n\
+         printf 'agentd: listening ' >&2\n\
+         printf '{PROCESS_1_PREFIX}the worker is process 2; ended processes that are handed to process 1 are collected here\\n' >&2\n\
+         printf 'on %s\\n' \"$addr\" >&2\n\
+         sleep 600 &\n\
+         wait"
+    );
+    let program = stand_in(&dir, &body);
+    let listen = a_taken_port();
+    let told = told();
+    let _at_end = AtEnd(told.clone());
+    let tells = told.clone();
+    let outcome = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            // The rig's drop ends what came up.
+            drop(
+                Direct::start_process(Opts {
+                    first_process: true,
+                    start_test: StartTest {
+                        namespace_program: Some(program),
+                        listen: Some(listen),
+                        started: Some(Arc::new(move |started: &Started| {
+                            note(&tells, Seen::of(started.pid));
+                        })),
+                        ..StartTest::default()
+                    },
+                    ..Opts::default()
+                })
+                .await,
+            );
+        });
+    })
+    .join();
+    let words = outcome.err().map(|payload| {
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap_or_default()
+    });
+    assert!(
+        words.is_none(),
+        "a line of process 1 between two pieces of the worker's listening line kept the start from coming up:\n{}",
+        words.unwrap_or_default()
+    );
+    let program = the_started(&told);
+    until("the rig ended the namespace program", || !program.runs());
 }

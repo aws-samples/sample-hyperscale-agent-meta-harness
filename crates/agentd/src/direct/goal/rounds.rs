@@ -44,6 +44,225 @@ pub enum RoundLine {
     End(RoundEnd),
 }
 
+/// The start of one engine run, from its start line: the run's number and the engine's own time of the start (`t`,
+/// milliseconds since the epoch by the engine's clock) when the line gives it as a whole number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoundStart {
+    pub n: u64,
+    pub t_ms: Option<u64>,
+}
+
+/// The number and the time of a start line; `None` for any other line.
+pub fn parse_start(line: &str) -> Option<RoundStart> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    if v.get("ev")?.as_str()? != "start" {
+        return None;
+    }
+    Some(RoundStart {
+        n: v.get("n")?.as_u64()?,
+        t_ms: v.get("t").and_then(Value::as_u64),
+    })
+}
+
+/// Which starts of the rounds log the worker notes as rounds of the engine's own. The observer numbers the runs of one
+/// engine process from 1, and every `session/prompt` of the driver starts at most one run. So a start numbered above the
+/// count of the prompts begun in the engine process that runs now is a run no prompt started, as [`follow_up_open`] reads it:
+/// a count of 0 reads as 1. The count can be too low after rounds of the engine's own in the same process: the run of a later
+/// prompt of the driver is then numbered above it and is noted too. Each number is noted once for one engine process.
+///
+/// The log holds the lines of each engine process in the order the processes ran, and the first line a process writes is its
+/// start numbered 1. So after a restart a start that is read before the next start numbered 1 is a line the process before
+/// left unread. It is judged by the count and the highest number of that process ([`ProcessBefore`]) and gets its line as a
+/// round of that process; it moves nothing of the process that runs now, so no round of the new process is hidden by its
+/// number. A start numbered 1 opens the lines of a process: the highest number starts anew with it. When no start line of
+/// the process before was read, nothing is kept of it: its unread starts stand between two starts numbered 1 and are judged
+/// by the count of the process that runs now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnStarts {
+    /// `session/prompt`s begun in the engine process that runs now.
+    prompts_begun: u32,
+    /// The highest start that was noted of the process whose lines are read now.
+    noted: u64,
+    /// A start line of the engine process that runs now was read.
+    read: bool,
+    /// The engine process before, from a restart until the next start numbered 1 is read.
+    before: Option<ProcessBefore>,
+}
+
+/// An engine process that was replaced after the worker had read a start line of it, so its last start lines may be
+/// unread: the count of the prompts begun in it and the highest start noted of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProcessBefore {
+    prompts_begun: u32,
+    noted: u64,
+}
+
+impl OwnStarts {
+    /// The driver began a `session/prompt`.
+    pub fn prompt_begun(&mut self) {
+        self.prompts_begun = self.prompts_begun.saturating_add(1);
+    }
+
+    /// The engine process was started anew: its runs are numbered from 1 again and no prompt was begun in it. The process
+    /// that ran is kept as the process before when a start line of it was read: its last start lines may be unread. A
+    /// process of which none was read leaves nothing, and an older process whose lines are still awaited stays.
+    pub fn engine_restarted(&mut self) {
+        let before = if self.read {
+            Some(ProcessBefore {
+                prompts_begun: self.prompts_begun,
+                noted: self.noted,
+            })
+        } else {
+            self.before
+        };
+        *self = Self {
+            before,
+            ..Self::default()
+        };
+    }
+
+    /// The starts of one look that are noted now, in the order read: numbered above the count of begun prompts and above
+    /// every start noted before, both of the process that wrote the line.
+    pub fn take(&mut self, starts: &[RoundStart]) -> Vec<RoundStart> {
+        let mut own = Vec::new();
+        for start in starts {
+            if start.n == 1 {
+                // The first line an engine process writes: the lines of the process before have ended and the numbers
+                // start anew. The first run of an engine process is never a round of its own.
+                self.before = None;
+                self.read = true;
+                self.noted = 0;
+                continue;
+            }
+            let (prompts_begun, noted) = match &mut self.before {
+                // A line the process before left unread.
+                Some(before) => (before.prompts_begun, &mut before.noted),
+                None => {
+                    self.read = true;
+                    (self.prompts_begun, &mut self.noted)
+                }
+            };
+            if start.n > u64::from(prompts_begun.max(1)) && start.n > *noted {
+                *noted = start.n;
+                own.push(*start);
+            }
+        }
+        own
+    }
+}
+
+/// The worker's log line for the start of a round of the engine's own: the round's number, the engine's own time of
+/// the start as the log gives it, and the worker's clock when it read the line (`seen_ms`), both in milliseconds since the
+/// epoch. The log is the engine user's to write: only its two whole numbers reach the line.
+pub fn own_start_line(start: &RoundStart, seen_ms: u64) -> String {
+    let engine = match start.t_ms {
+        Some(t) => format!("engine time {t} ms"),
+        None => "engine time unknown".to_string(),
+    };
+    format!(
+        "direct turn goal loop round {} started by the engine itself: {engine}, seen at {seen_ms} ms",
+        start.n
+    )
+}
+
+/// The end of one engine run, from its end line: the run's number and the engine's own time of the end (`t`,
+/// milliseconds since the epoch by the engine's clock) when the line gives it as a whole number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoundEnded {
+    pub n: u64,
+    pub t_ms: Option<u64>,
+}
+
+/// The number and the time of an end line; `None` for any other line.
+pub fn parse_ended(line: &str) -> Option<RoundEnded> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    if v.get("ev")?.as_str()? != "end" {
+        return None;
+    }
+    Some(RoundEnded {
+        n: v.get("n")?.as_u64()?,
+        t_ms: v.get("t").and_then(Value::as_u64),
+    })
+}
+
+/// Which end lines of the rounds log get a line of the worker's log: every one the worker reads, once per number for
+/// one engine process. The observer numbers the ends of one engine process from 1, so an end numbered 1 opens the ends of a
+/// process, and so does a start numbered 1, the first line a process writes ([`EndsNoted::process_began`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EndsNoted {
+    /// The highest end that was noted of the process whose lines are read now.
+    noted: u64,
+}
+
+impl EndsNoted {
+    /// A start numbered 1 was read: the lines of an engine process begin.
+    pub fn process_began(&mut self) {
+        self.noted = 0;
+    }
+
+    /// Whether this end is noted now: its number is above every end noted of its process.
+    pub fn take(&mut self, end: &RoundEnded) -> bool {
+        if end.n == 1 {
+            self.noted = 0;
+        }
+        let new = end.n > self.noted;
+        if new {
+            self.noted = end.n;
+        }
+        new
+    }
+}
+
+/// The worker's log line for the end of a round, in the shape of [`own_start_line`]: the round's number, the engine's
+/// own time of the end as the log gives it, and the worker's clock when it read the line (`seen_ms`), both in milliseconds
+/// since the epoch. Only the two whole numbers of the end line reach the worker's line.
+pub fn round_end_line(end: &RoundEnded, seen_ms: u64) -> String {
+    let engine = match end.t_ms {
+        Some(t) => format!("engine time {t} ms"),
+        None => "engine time unknown".to_string(),
+    };
+    format!(
+        "direct turn goal loop round {} ended: {engine}, seen at {seen_ms} ms",
+        end.n
+    )
+}
+
+/// The worker's lines for the start and end lines of one read of the rounds log, in the order the log holds them:
+/// [`own_start_line`] for each start that is a round of the engine's own ([`OwnStarts::take`]) and [`round_end_line`] for
+/// each end ([`EndsNoted::take`]). A look and the read at the run's end both write what this gives.
+pub fn round_lines(
+    polled: &Polled,
+    starts: &mut OwnStarts,
+    ends: &mut EndsNoted,
+    seen_ms: u64,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let (mut next_start, mut next_end) = (polled.starts.iter(), polled.ends.iter());
+    for line in &polled.lines {
+        match line {
+            RoundLine::Start { .. } => {
+                let Some(start) = next_start.next() else {
+                    continue;
+                };
+                if start.n == 1 {
+                    ends.process_began();
+                }
+                for own in starts.take(std::slice::from_ref(start)) {
+                    lines.push(own_start_line(&own, seen_ms));
+                }
+            }
+            RoundLine::End(_) => {
+                if let Some(end) = next_end.next()
+                    && ends.take(end)
+                {
+                    lines.push(round_end_line(end, seen_ms));
+                }
+            }
+        }
+    }
+    lines
+}
+
 /// The tokens one engine run spent, from its end line: when the run ended, by the engine's clock, in milliseconds since the epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunUsage {
@@ -225,6 +444,10 @@ pub struct Polled {
     pub lines: Vec<RoundLine>,
     /// The tokens of the end lines among them that carry counts ([`parse_usage`]), in the order read.
     pub usage: Vec<RunUsage>,
+    /// The start lines among them with the engine's time of each ([`parse_start`]), in the order read.
+    pub starts: Vec<RoundStart>,
+    /// The end lines among them with the engine's time of each ([`parse_ended`]), in the order read.
+    pub ends: Vec<RoundEnded>,
     /// Lines in this read that were not round lines or were too long.
     pub bad_lines: u32,
     /// The file shrank or is another file than the one first read: nothing it says is trusted from then on.
@@ -376,6 +599,16 @@ impl RoundsReader {
                         && let Some(u) = parse_usage(&text)
                     {
                         out.usage.push(u);
+                    }
+                    if matches!(l, RoundLine::Start { .. })
+                        && let Some(s) = parse_start(&text)
+                    {
+                        out.starts.push(s);
+                    }
+                    if matches!(l, RoundLine::End(_))
+                        && let Some(e) = parse_ended(&text)
+                    {
+                        out.ends.push(e);
                     }
                     out.lines.push(l);
                 }

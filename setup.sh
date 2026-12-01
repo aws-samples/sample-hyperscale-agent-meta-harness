@@ -1930,9 +1930,15 @@ fi
 
 # ---- step 4: config ----------------------------------------------------------------------------------------
 
-cfg_set() { # key value
+# cfg_set <snake_case_key> <value> <camelCaseKey>: the setting is left when it already holds the value, and set otherwise. A dry run runs no client
+# command: it reads the value the settings file holds itself (read_cfg_key, as cfg_get does in a dry run) and says what a run would set.
+cfg_set() {
   local key=$1 val=$2 cur=""
-  if [ -x "$HAM" ]; then cur=$("$HAM" config get "$key" 2>/dev/null) || cur=""; fi
+  if [ "$DRY" = 1 ]; then
+    cur=$(read_cfg_key "$3")
+  elif [ -x "$HAM" ]; then
+    cur=$("$HAM" config get "$key" 2>/dev/null) || cur=""
+  fi
   if [ -n "$cur" ] && [ "$cur" = "$val" ]; then
     ok "$key is already $val"
     return 0
@@ -1959,10 +1965,10 @@ if [ "$HAMH_LEGACY_CONFIG_DIR_NAME" != "$HAMH_CONFIG_DIR_NAME" ] && config_migra
 fi
 if [ -n "$ENDPOINT$PROFILE$REGION$DEFAULT_REPO" ]; then
   say "config file: $CLIENT_CONFIG"
-  [ -z "$ENDPOINT" ] || cfg_set api_endpoint "$ENDPOINT"
-  [ -z "$PROFILE" ] || cfg_set aws_profile "$PROFILE"
-  [ -z "$REGION" ] || cfg_set region "$REGION"
-  [ -z "$DEFAULT_REPO" ] || cfg_set default_repo "$DEFAULT_REPO"
+  [ -z "$ENDPOINT" ] || cfg_set api_endpoint "$ENDPOINT" apiEndpoint
+  [ -z "$PROFILE" ] || cfg_set aws_profile "$PROFILE" awsProfile
+  [ -z "$REGION" ] || cfg_set region "$REGION" region
+  [ -z "$DEFAULT_REPO" ] || cfg_set default_repo "$DEFAULT_REPO" defaultRepo
 else
   say "No --endpoint, --profile, --region or --default-repo given: $CLIENT_CONFIG is not touched."
 fi

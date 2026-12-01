@@ -318,6 +318,47 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
     before its own deploy of the runner stack (the deploy lock could not be taken, Ctrl-C under the lock), the stack still names no bucket:
     `rn_runner_now_text` reads what it holds once and says of a stack that holds no resource that no runner is installed, where it said that the runner stack
     stays installed. A count, or a read that fails, leaves that sentence as it was, and a stack that names its bucket is not read.
+  - A runner stack that names no bucket (no `SetupBucket` output) is not a runner with a bucket. After `rn_runner_left_empty` returned 1,
+    `full_existing`, `full_existing_preview` and `full_reuse_runner_left` call `rn_runner_bare`. The run names the stack once by its state (`rn_bare_text`),
+    empties no bucket and does not end with RETAINED for a bucket that is not there. `ROLLBACK_COMPLETE` with setup's tag is marked for the delete
+    (`RN_BARE_ACT=delete`, `FULL_REMOVE_RUNNER`). Setup's tag is the pair the install writes on its runner stack, `project=<project tag>` and
+    `managed-by=setup.sh`, read by one call (`RN_BARE_TAGS`: `own`, `half` for the project tag without that `managed-by`, `other`, `unread`). `rn_remove`,
+    under the deploy lock that `full_runner_end` takes, looks at the state once more and calls `rn_prepare_stack <stack> gone`, the delete of the run that
+    installs a runner, with no bucket step; a stack that is no longer in that state is not deleted. With `gone`, a delete that CloudFormation refuses or
+    does not finish returns 1 with the reason (`RN_LEFT_WHY`): `rn_remove` names the stack RETAINED with the command that deletes it, writes the receipt's
+    word (a word that already names a bucket stays), and the run goes on to its end with exit 8; the run that installs a runner still ends there with
+    exit 5. Without the pair, or with tags that cannot be read, the stack is named and never touched. `CREATE_FAILED` and `DELETE_FAILED` can
+    hold resources: named, never deleted, with or without the tags. A state that ends in `_IN_PROGRESS` is left alone, and any other state is named. With
+    `--keep-runner` nothing is read. A stack that names its bucket is a runner in every state. `rn_note_installed` says nothing of a stack without a bucket
+    on a full setup on a deployed stage, and it holds its sentence back on an update that may install the client it kept (`FULL_NOTE_ROUTE` goes from
+    `open` to `held`) until `full_reuse_runner_left` knows the route. `--status` and `--doctor` keep their line for such a stack; on a deployed stage its
+    way out (`rn_bare_way`, from `rn_standing_text`) says what `./setup.sh --full` does there for the state that the one look read, and no tag is read.
+    The line then says what a teardown does with such a stack (`rn_bare_teardown`): it removes the stage and leaves the stack, because a teardown
+    removes a runner by its tag and its `SetupBucket` output; when no look read the state, the line says that the teardown says what it does with it.
+    A run that installs a runner stops at such a stack in `DELETE_FAILED` with exit 7 (`rn_runner_check`); it does not offer the full setup on a deployed
+    stage as the way out for it and names no bucket to empty.
+  - A dry run makes no changing call. `full_existing` runs in a dry run too (`setup.sh` calls `full_configured` in every run), so it marks nothing
+    for removal when `DRY` is 1 and says what a run without `--dry-run` does (`rn_bare_text` for the stack that would be deleted, its own sentence for a
+    runner that an earlier setup left). `full_runner_word` returns at once in a dry run. So no deploy lock is taken, no bucket emptied, no stack deleted,
+    and the receipt stays byte for byte as it was. The marks of `full_runner_flow` and `full_reuse_flow` stand behind the question, which a dry run does
+    not reach.
+    A preflight says of the stack that a run would delete what the dry run says (`rn_bare_text`: a run without `--preflight-only` deletes it, and the
+    preflight deletes nothing). A dry run starts no client command: `cfg_set` of `setup.sh` reads the value a setting holds from the client's
+    settings file itself (`read_cfg_key`), where a run without `--dry-run` asks the client.
+  - The receipt's word `retained` says what is true of the runner now. `rn_remove` and `rn_retain_unchecked` write it. `full_runner_word`,
+    called at the end of `full_runner_end`, is the one place that clears a word that names the runner's stack, for every full setup and update: when
+    the run retained no runner (`RUNNER_LEFT`) and no runner stack stands (`RN_EXISTS`) or the stack is no runner (`RN_NO_RUNNER`, set by
+    `rn_runner_left_empty` and, for `ROLLBACK_COMPLETE` alone, by `rn_runner_bare`), the word is cleared and the receipt saved. A stack without a
+    bucket in any other state can still hold what an earlier removal left, so the word stays.
+    A word that names a bucket is cleared only after one look at that bucket (`rn_bucket_exists <bucket>`): while the bucket exists or the look
+    fails, the word stays and the run says so once.
+    `full_state_begin` (every run that passes its confirmation) clears no such word: nothing has looked at the account there, and the update that
+    installs the client it kept installs no runner and removes nothing. So a run that ends before `full_runner_word` (a build that fails) leaves the
+    word as it was, and `--status` prints `RETAINED` with exit 8. A runner that stays because another setup uses it, or because of `--keep-runner`
+    on a run that built nothing, leaves the word. A runner that the run built with and keeps on purpose (`FULL_RUNNER_KEPT`, set by
+    `full_runner_flow`) is installed: a word about its stack and its own bucket is cleared with no look, and a word that names another bucket gets
+    its one look. A word that a teardown wrote about network resources is not the runner's: `full_runner_word` leaves it, `full_state_begin` and a
+    teardown that left nothing clear it. `status.sh` reads the word and is not changed.
   - A full setup on a deployed stage, and its preflight, install no runner and would remove one that an earlier setup left. `full_existing` and `full_existing_preview`
     read the stack first (`rn_runner_left_empty`). A stack that holds no resource is no runner: the run names it once by its state (`rn_left_empty_text`;
     `rn_note_installed` says nothing of it on this run), removes nothing, empties no bucket, deletes no stack, takes no deploy lock and ends with 0 when all else is

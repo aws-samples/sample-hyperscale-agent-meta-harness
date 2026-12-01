@@ -23,6 +23,7 @@ use harness_protocol::direct::s3 as keys;
 use harness_protocol::runtime::TurnOutcome;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -242,11 +243,31 @@ impl CopyWatch {
     }
 }
 
-/// A stand-in for what the measurement met, in a folder that leads the search path of `agentd serve`. While the file `die` is there, the
-/// next `git add` into the index the copies keep takes the mark away, leaves that index's lock and ends on a bus error, as the git that
-/// read a file while it was rewritten in place did. While the file `whole` is there, no `git add` into the index of a copy of the whole
-/// tree works. Every other call is the real git.
-fn dying_git(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+/// What the stand-in writes into the lock it leaves ([`dying_git`]). No git writes it: a git that runs makes its lock file empty and
+/// fills it with the index it is about to put in place.
+const LEFT_BY_THE_DEAD_ADD: &str = "left by the add that died";
+
+/// Whether `lock` is the lock that the add that died left: the file holds the stand-in's text. That a lock file is there says less
+/// while the worker runs: every look's own git holds a lock of the same name while it works on the index (its `git add`, for one),
+/// so a test that asks only whether the file is there can meet the lock of a later look's git and take it for the dead add's.
+fn left_by_the_dead_add(lock: &Path) -> bool {
+    std::fs::read_to_string(lock).is_ok_and(|text| text.starts_with(LEFT_BY_THE_DEAD_ADD))
+}
+
+/// A stand-in for what the measurement met, in a folder that leads the search path of `agentd serve`. The `git add` into the index the
+/// copies keep that stages the file `file` ends as the git that read a file while it was rewritten in place did: the index is as it was
+/// before that add, its lock is left, and the process ends on a bus error. It ends so once: the file `died` is there from then on, and
+/// every later call is the real git. While the file `whole` is there, no `git add` into the index of a copy of the whole tree works.
+/// The lock it leaves holds a text of the stand-in's own ([`LEFT_BY_THE_DEAD_ADD`]), so that a test can tell it from the lock that a
+/// git holds while it runs ([`left_by_the_dead_add`]).
+///
+/// Which add dies is decided by what the add did, not by when it began. Until one has died the stand-in keeps a copy of the index, runs
+/// the real git and reads the index that git left; when that index holds `file`, the stand-in puts the index back as it was and ends
+/// as above. A look whose add began before the test wrote `file` and whose git read the tree after it stages `file` too, and so it is
+/// that add that dies. No save stores `file` before an add has died, whatever look is under way when the test writes the file.
+/// (Before, the stand-in asked for a mark of the test when the add began. An add that was past that question when the mark was set and
+/// read the tree after the test's file was written stored the file, no add had died, and the test's check of its own trigger failed.)
+fn dying_git(dir: &Path, file: &str) -> (PathBuf, PathBuf, PathBuf) {
     let found = std::process::Command::new("sh")
         .args(["-c", "command -v git"])
         .output()
@@ -255,7 +276,8 @@ fn dying_git(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     assert!(real.starts_with('/'), "git on the search path: {real:?}");
     let bin = dir.join("dying-git-bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let die = dir.join("the-next-add-dies");
+    let died = dir.join("the-add-that-staged-the-file-died");
+    let before = dir.join("the-index-before-the-add");
     let whole = dir.join("the-whole-tree-is-not-staged");
     let script = format!(
         r#"#!/bin/sh
@@ -264,9 +286,17 @@ for a in "$@"; do if [ "$a" = add ]; then add=1; fi; done
 if [ "$add" = 1 ]; then
   case "$GIT_INDEX_FILE" in
     */snapshot.git/index)
-      if mv '{die}' '{die}.done' 2>/dev/null; then
-        : > "$GIT_DIR/index.lock"
-        kill -s BUS $$
+      if [ ! -e '{died}' ]; then
+        cp -p "$GIT_INDEX_FILE" '{before}'
+        '{real}' "$@"
+        rc=$?
+        if '{real}' -C "$GIT_WORK_TREE" ls-files --error-unmatch -- '{file}' >/dev/null 2>&1; then
+          cp -p '{before}' "$GIT_INDEX_FILE"
+          : > '{died}'
+          echo '{left}' > "$GIT_DIR/index.lock"
+          kill -s BUS $$
+        fi
+        exit "$rc"
       fi ;;
     */snapshot.git/index-whole)
       if [ -e '{whole}' ]; then echo 'fatal: stand-in: the whole tree is not staged' >&2; exit 128; fi ;;
@@ -274,13 +304,136 @@ if [ "$add" = 1 ]; then
 fi
 exec '{real}' "$@"
 "#,
-        die = die.display(),
+        died = died.display(),
+        before = before.display(),
+        left = LEFT_BY_THE_DEAD_ADD,
         whole = whole.display(),
     );
     let path = bin.join("git");
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    (bin, die, whole)
+    (bin, died, whole)
+}
+
+/// What the worker's log says of the look that stored record `seen` of the bucket (counted from 1): the line that names the number
+/// that record has. The worker writes the line after the store has answered the record, so the line is waited for, 5 s at the most.
+async fn line_of_copy(d: &Direct, seen: usize) -> String {
+    let Some(n) = seen
+        .checked_sub(1)
+        .and_then(|i| records(d).get(i).map(|r| r["count"].to_string()))
+    else {
+        return "no copy is in the bucket".to_string();
+    };
+    let want = format!("direct turn copy look n={n} stored ");
+    let mut line = String::new();
+    wait_for(Duration::from_secs(5), || {
+        line = d
+            .process
+            .as_ref()
+            .unwrap()
+            .log_text()
+            .lines()
+            .find(|l| l.contains(&want))
+            .unwrap_or_default()
+            .to_string();
+        !line.is_empty()
+    })
+    .await;
+    if line.is_empty() {
+        format!("the worker's log has no line of copy {n}")
+    } else {
+        line
+    }
+}
+
+/// The stand-in itself, called as the worker calls git for a look (`-C <tree> add -A`, with the private repository, the tree and the
+/// kept index in the environment). An add that does not stage the named file is the real git and ends with git's own code. The add
+/// that stages the file leaves the index as it was, leaves the lock, writes `died` and ends on a bus error, wherever the stand-in was
+/// started. The add after it is the real git and stages the file. The whole turn below rests on this: the save that stores the file
+/// is the save whose git add died, whenever that add began.
+#[tokio::test]
+async fn b860_the_stand_in_ends_the_add_that_stages_the_file_once_and_leaves_the_index_as_it_was() {
+    let (dir, repo, data, _snap) = setup("b860-stand-in").await;
+    let (bin, died, _whole) = dying_git(&dir, "first.txt");
+    let private = data.join("snapshot.git");
+    let (index, lock) = (private.join("index"), private.join("index.lock"));
+    assert!(
+        index.is_file(),
+        "TRIGGER PRESENT: the index the copies keep is there before the first add"
+    );
+    // The stand-in is read by the shell its first line names: a script that is started by its name while another test of this
+    // program starts a process can be refused as a file that is being written.
+    let call = |started_in: &Path, args: &[&str]| {
+        std::process::Command::new("/bin/sh")
+            .arg(bin.join("git"))
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .env("GIT_DIR", &private)
+            .env("GIT_WORK_TREE", &repo)
+            .env("GIT_INDEX_FILE", &index)
+            .current_dir(started_in)
+            .output()
+            .unwrap()
+    };
+    let tracked = |name: &str| {
+        call(&dir, &["ls-files", "--error-unmatch", "--", name])
+            .status
+            .success()
+    };
+    // An add that git refuses ends with git's own code, and nothing has died.
+    let refused = call(&dir, &["add", "--no-such-option"]);
+    assert_eq!(refused.status.code(), Some(129), "{refused:?}");
+    assert!(!died.exists() && !lock.exists());
+    // An add that stages another file: the real git, and nothing has died.
+    std::fs::write(repo.join("notes.txt"), "work\n").unwrap();
+    let plain = call(&dir, &["add", "-A"]);
+    assert!(plain.status.success(), "{plain:?}");
+    assert!(tracked("notes.txt") && !died.exists() && !lock.exists());
+    // The add that stages the named file. It is started in a folder of the tree here: the stand-in asks the index for the file from
+    // the top of the tree, wherever it was started (the worker starts the git of a look outside the tree).
+    let as_it_was = std::fs::read(&index).unwrap();
+    std::fs::write(repo.join("first.txt"), "the file\n").unwrap();
+    let dying = call(&repo.join("src"), &["add", "-A"]);
+    assert_eq!(
+        dying.status.signal(),
+        Some(libc::SIGBUS),
+        "the add that staged the file ends on a bus error: {dying:?}"
+    );
+    assert!(died.exists(), "the stand-in says that an add has died");
+    assert!(
+        lock.exists(),
+        "the add that died left the lock of the index"
+    );
+    assert!(
+        left_by_the_dead_add(&lock),
+        "the lock that the add that died left holds the stand-in's text: {:?}",
+        std::fs::read_to_string(&lock)
+    );
+    assert!(
+        std::fs::read(&index).unwrap() == as_it_was,
+        "the add that died left the index as it was before it"
+    );
+    assert!(!tracked("first.txt"));
+    // A lock that a git holds while it runs is not taken for the dead add's: git makes the file empty and fills it with the index
+    // it writes.
+    for held in [&b""[..], &as_it_was[..]] {
+        std::fs::write(&lock, held).unwrap();
+        assert!(
+            lock.exists() && !left_by_the_dead_add(&lock),
+            "a lock that holds {} bytes of a git's own was taken for the dead add's",
+            held.len()
+        );
+    }
+    // The add after it, once the lock is gone (the worker removes it): the real git.
+    std::fs::remove_file(&lock).unwrap();
+    let after = call(&dir, &["add", "-A"]);
+    assert!(after.status.success(), "{after:?}");
+    assert!(tracked("first.txt") && !lock.exists());
+    // No second add dies: a later change of the file is staged by the real git.
+    std::fs::write(repo.join("first.txt"), "the file, changed\n").unwrap();
+    let later = call(&dir, &["add", "-A"]);
+    assert!(later.status.success() && !lock.exists(), "{later:?}");
 }
 
 /// A real `agentd serve` process whose engine wrote its files and now works on for `silence_s` seconds without a tool call, on a timer of
@@ -304,7 +457,9 @@ async fn working_process(silence_s: &str, more: Vec<(&'static str, String)>) -> 
         wait_for(Duration::from_secs(30), || !records(&d).is_empty()).await,
         "the copy after the engine's first tool call"
     );
-    // The engine's edits are two tool calls: the copy the second one asks for is stored before the test goes on.
+    // The engine's edits are two tool calls. On a calm machine the look the second one asks for is over by now; on a busy one it can
+    // be under way or still to come (the copy task spaces its looks by the time the last one took). The test does not rest on
+    // either: the add that stages its file dies, whichever look runs it ([`dying_git`]).
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     d
 }
@@ -316,18 +471,16 @@ async fn working_process(silence_s: &str, more: Vec<(&'static str, String)>) -> 
 async fn b860_a_save_whose_git_add_died_stores_its_copy_and_the_save_after_it_does_not_meet_the_lock()
  {
     let scratch = common::scratch("b860-died-add");
-    let (bin, die, whole) = dying_git(&scratch);
+    let (bin, died, whole) = dying_git(&scratch, "first.txt");
     let d = working_process(
         "25",
         vec![("PATH", format!("{}:/usr/bin:/bin", bin.display()))],
     )
     .await;
     let lock = d.agent_data().join("snapshot.git/index.lock");
-    let died = PathBuf::from(format!("{}.done", die.display()));
     let mut watch = CopyWatch::default();
 
-    // The first save: its git add dies and leaves the lock.
-    std::fs::write(&die, "set\n").unwrap();
+    // The first save: the git add that stages first.txt dies and leaves the lock, whichever look runs it.
     std::fs::write(
         d.worktree().join("first.txt"),
         "written before the save whose git add dies\n",
@@ -337,16 +490,30 @@ async fn b860_a_save_whose_git_add_died_stores_its_copy_and_the_save_after_it_do
         watch.new_copy_holds(&d, "first.txt")
     })
     .await;
+    // Whether that save left the lock is read at once, before the worker's log is read.
+    // A lock file that is there would say less: a later look's own git holds a lock of the same name while it runs. The test asks
+    // for the lock that holds the stand-in's text ([`left_by_the_dead_add`]).
+    let lock_left = left_by_the_dead_add(&lock);
+    // The worker's own line of the copy the test looked into last: the copy that holds first.txt, when one came.
+    let line = line_of_copy(&d, watch.seen).await;
     assert!(
         died.exists(),
-        "TRIGGER PRESENT is not shown: the git add of a save did not die (the stand-in was not reached)"
+        "TRIGGER PRESENT is not shown: the git add of a save did not die (the stand-in was not reached); a copy that holds first.txt \
+         was stored: {first_stored}; the worker's line of the newest copy the test looked into: {line}"
     );
     assert!(
         first_stored,
         "the save whose git add died stored no copy: {:?}",
         records(&d)
     );
-    let lock_left = lock.exists();
+    // The line was waited for 5 s at the most ([`line_of_copy`]). The worker writes the line of a look that stored a copy at once,
+    // or, when a keep of the run's commits follows that look, when the keep ends or the next look starts, whichever is first. The
+    // next look starts within the spacing of the looks, and a timer that a test set caps that spacing at five of its periods:
+    // 1.5 s here. The 5 s are more than three times that.
+    assert!(
+        line.contains(" stored by="),
+        "the worker's log names the look that stored the copy with first.txt: {line}"
+    );
 
     // The save after it. A copy of the whole tree cannot be made now, as on the bench, where the same file ended that git too.
     std::fs::write(&whole, "set\n").unwrap();

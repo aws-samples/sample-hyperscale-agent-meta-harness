@@ -241,20 +241,34 @@ rn_stack_in_review() {
   say_log "The stack $name is REVIEW_IN_PROGRESS and holds no resource: a change set was made for it and has not been executed (a deploy that was interrupted leaves a stack so). CloudFormation is not changing it, so setup does not wait for it and makes the stack now; when setup's change set is executed, CloudFormation removes the one that was left."
 }
 
-# rn_prepare_stack <stack>: `aws cloudformation deploy` changes a stack only from a settled state. A stack whose first create rolled back (ROLLBACK_COMPLETE, CREATE_FAILED)
-# holds nothing and can only be deleted, so it is deleted and made again; a stack that is still changing is waited for (HAMH_SETUP_STACK_LOOKS looks, 120 by default, a
+# rn_prepare_stack <stack>: `aws cloudformation deploy` changes a stack only from a settled state. A stack whose first create did not finish is deleted
+# and made again: one in ROLLBACK_COMPLETE holds nothing (CloudFormation removed what the create made) and can only be deleted; one in CREATE_FAILED can
+# still hold what its create made, and the delete takes that with it (the sentence says which); a stack that is still changing is waited for (HAMH_SETUP_STACK_LOOKS looks, 120 by default, a
 # pause apart); a stack CloudFormation can no longer change is named with the way out. A stack in REVIEW_IN_PROGRESS is not changing: rn_stack_in_review reads it.
 rn_prepare_stack() {
-  local name=$1 looks=0 limit=${HAMH_SETUP_STACK_LOOKS:-120}
+  local name=$1 looks=0 limit=${HAMH_SETUP_STACK_LOOKS:-120} again=" and made again" holds
+  # With `gone` as the second word the caller is a run that installs no runner (rn_remove): the same delete, and no stack is made after it
+  [ "${2:-}" != gone ] || again=""
   while :; do
     rn_stack_status "$name" || setup_exit 1 "could not look at the stack $name: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks."
     case $RN_STATUS in
       ROLLBACK_COMPLETE|CREATE_FAILED)
-        say_log "The stack $name is in $RN_STATUS (an earlier create did not finish). It holds nothing, so it is deleted and made again ..."
-        aws_run cloudformation delete-stack --stack-name "$name" || setup_exit 5 "could not delete the stack $name that is in $RN_STATUS: ${AWS_ERR:-no answer}" \
-          "Delete it in the CloudFormation console, then run setup.sh again."
-        aws_run cloudformation wait stack-delete-complete --stack-name "$name" || setup_exit 5 "the stack $name did not finish deleting: ${AWS_ERR:-no answer}" \
-          "Look at it in the CloudFormation console, then run setup.sh again."
+        holds="It holds nothing, so it is deleted"
+        [ "$RN_STATUS" != CREATE_FAILED ] || holds="It can still hold what that create made, so it is deleted with what it holds"
+        say_log "The stack $name is in $RN_STATUS (an earlier create did not finish). $holds$again ..."
+        # The run that installs no runner (`gone`) does not end at a delete that CloudFormation refuses or does not finish: it gets the reason back
+        # (RN_LEFT_WHY, return 1), names the stack RETAINED and goes on to its end (rn_remove). The run that installs a runner cannot go on without the
+        # stack and ends here as before.
+        if ! aws_run cloudformation delete-stack --stack-name "$name"; then
+          [ -n "$again" ] || { RN_LEFT_WHY="the stack could not be deleted: ${AWS_ERR:-no answer}"; return 1; }
+          setup_exit 5 "could not delete the stack $name that is in $RN_STATUS: ${AWS_ERR:-no answer}" \
+            "Delete it in the CloudFormation console, then run setup.sh again."
+        fi
+        if ! aws_run cloudformation wait stack-delete-complete --stack-name "$name"; then
+          [ -n "$again" ] || { RN_LEFT_WHY="the stack did not finish deleting: ${AWS_ERR:-no answer}"; return 1; }
+          setup_exit 5 "the stack $name did not finish deleting: ${AWS_ERR:-no answer}" \
+            "Look at it in the CloudFormation console, then run setup.sh again."
+        fi
         return 0 ;;
       REVIEW_IN_PROGRESS)
         rn_stack_in_review "$name"
@@ -284,14 +298,46 @@ rn_retry_command() {
 # rn_standing_text: the sentence that says a runner is still there, what it can do and until when, said on every run while the stack exists. The way out it names only removes
 # the runner when the stage is deployed: `./setup.sh --full` on a deployed stage builds nothing and removes a runner that no build uses (full_existing); an update or a
 # rebuild would cost a whole build. A stage that is not deployed yet is finished with `./setup.sh --full`.
+# That run removes a runner that names its bucket. A stack that names no bucket it only names by its state, and it deletes just the one whose
+# first create rolled back and that carries setup's two tags (rn_runner_bare). So for such a stack the way out says what that run does for the state
+# (rn_bare_way), where it said that the run removes the runner, and what a teardown does with it (rn_bare_teardown), where it said that a teardown
+# removes the runner.
 rn_standing_text() {
   local way
   case ${STAGE_STATE:-} in
-    complete|deploying|broken) way="To remove only the runner, run ./setup.sh --full: the stage is deployed, so that run builds nothing and removes the runner. ./setup.sh --teardown removes the stage and the runner." ;;
+    complete|deploying|broken)
+      way="To remove only the runner, run ./setup.sh --full: the stage is deployed, so that run builds nothing and removes the runner. ./setup.sh --teardown removes the stage and the runner."
+      [ -n "$RN_BUCKET" ] || way="$(rn_bare_way) $(rn_bare_teardown)" ;;
     *) way="Run ./setup.sh --full to finish the setup, or ./setup.sh --teardown to remove the stage and the runner." ;;
   esac
   printf 'the runner stack %s is still installed in account %s (bucket %s). While it exists, anyone who may start a build of its CodeBuild project (codebuild:StartBuild) runs commands with the authority of the CDK roles through it%s. %s' \
     "$SETUP_RUNNER_STACK" "${ACCOUNT:-this}" "${RN_BUCKET:-none}" "${RN_EXPIRES:+ until $RN_EXPIRES (UTC)}" "$way"
+}
+
+# rn_bare_way: the way out of the standing sentence for a runner stack that names no bucket on a deployed stage: what `./setup.sh --full` does there for
+# the state of the stack. The state is the one a look of this run read (RN_RUNNER_STATE: rn_runner_check on the runner route, rn_runner_words for
+# --status and --doctor); when no look read it, the sentence names what that run does for every state. Nothing is read here: the tags of a stack that
+# rolled back are read by the run that would delete it, so the sentence names the two tags and both outcomes. It does not use the words "names no
+# bucket": those are the words of a run that read the stack itself (rn_bare_text), and a run that keeps the stack says this sentence and not that one.
+rn_bare_way() {
+  local full="./setup.sh --full builds nothing on the deployed stage"
+  local pair="the two tags that setup writes (project=$SETUP_PROJECT_TAG and managed-by=setup.sh)"
+  case ${RN_RUNNER_STATE:-} in
+    ROLLBACK_COMPLETE) printf 'The stack is ROLLBACK_COMPLETE without a bucket: %s and deletes the stack when it carries %s; without them that run names the stack and leaves it.' "$full" "$pair" ;;
+    *_IN_PROGRESS) printf 'The stack is %s without a bucket: something is changing it right now. %s and leaves such a stack alone until it has settled.' "$RN_RUNNER_STATE" "$full" ;;
+    '') printf 'The stack has no bucket: %s and names such a stack by its state. That run deletes one whose first create rolled back (ROLLBACK_COMPLETE) when it carries %s, and removes nothing of any other.' "$full" "$pair" ;;
+    *) printf 'The stack is %s without a bucket: %s, names the stack and removes nothing. Look at the stack in the CloudFormation console (%sRegion %s).' "$RN_RUNNER_STATE" "$full" "${ACCOUNT:+account $ACCOUNT, }" "$REGION" ;;
+  esac
+}
+
+# rn_bare_teardown: what the standing sentence says of a teardown for a runner stack that names no bucket. A teardown removes a runner by its tag and its
+# SetupBucket output, so it leaves a stack without that output, in every state that a look of this run read, and names it in a "kept:" line. When no look
+# read the state, the sentence says only that the teardown says what it does with the stack.
+rn_bare_teardown() {
+  case ${RN_RUNNER_STATE:-} in
+    '') printf './setup.sh --teardown removes the stage and says what it does with this stack.' ;;
+    *) printf './setup.sh --teardown removes the stage and leaves this stack.' ;;
+  esac
 }
 
 # rn_note_installed: said on every run that finds the runner stack in the account and no build of this checkout using it. A runner stack in REVIEW_IN_PROGRESS
@@ -311,9 +357,19 @@ rn_note_installed() {
       open) FULL_NOTE_ROUTE=held; return 0 ;;
       kept) later="" ;;
     esac
+    # A full setup on a deployed stage installs no runner. Without --keep-runner it has returned above; with it the run keeps the stack and reads nothing,
+    # so it names the state without the sentence about an install, as the update that keeps the stack does.
+    if [ "${FULL_ACTION:-full}" = full ] && [ "${STAGE_STATE:-}" = complete ]; then later=""; fi
     warn "the runner stack $SETUP_RUNNER_STACK in account ${ACCOUNT:-this} is REVIEW_IN_PROGRESS: a change set was made for it and has not been executed (a deploy that was interrupted leaves a stack so). A stack in this state normally holds nothing, so it is not counted here as an installed runner.$later"
     return 0
   fi
+  # A full setup on a deployed stage reads a stack that names no bucket itself and names it once (rn_runner_bare of full_existing), so the standing
+  # sentence, which is not true of such a stack, is not said here
+  if [ -z "$RN_BUCKET" ] && rn_left_read_on_stage; then return 0; fi
+  # An update that may install the client it kept reads such a stack itself once it knows its route (rn_runner_bare of full_reuse_runner_left) and names
+  # it by its state, so it keeps the sentence back here as it does for REVIEW_IN_PROGRESS above. That function calls again when the run installs a
+  # runner after all or keeps the stack (--keep-runner: nothing is read): then the sentence is said as before.
+  if [ -z "$RN_BUCKET" ] && [ "${FULL_NOTE_ROUTE:-}" = open ]; then FULL_NOTE_ROUTE=held; return 0; fi
   warn "$(rn_standing_text)"
   log_line "runner installed: bucket ${RN_BUCKET:-none}, authority until ${RN_EXPIRES:-unknown}"
 }
@@ -354,6 +410,7 @@ rn_runner_left_empty() {
     *) return 1 ;;
   esac
   rn_stack_in_review "$SETUP_RUNNER_STACK" stays
+  RN_NO_RUNNER=1
 }
 
 # rn_left_empty_text: the one sentence of a run that installs no runner about a runner stack in REVIEW_IN_PROGRESS that holds no resource.
@@ -361,15 +418,114 @@ rn_left_empty_text() {
   printf 'The stack %s is REVIEW_IN_PROGRESS and holds no resource: a change set was made for it and has not been executed (a deploy that was interrupted leaves a stack so). It is not a runner, so nothing is removed and no stack is deleted; the next setup that installs a runner makes the stack.' "$SETUP_RUNNER_STACK"
 }
 
+# What the last rn_runner_bare found. RN_BARE is the state of a runner stack that names no bucket, empty when the last look found none such. RN_BARE_ACT is
+# what the run does with it: `delete` (ROLLBACK_COMPLETE with setup's tag: deleted under the deploy lock as the run that installs a runner deletes it), `changing`
+# (a state that ends in _IN_PROGRESS: left alone) or `named` (every other state: named, never touched). RN_BARE_TAGS is what the read of the tags of a stack in
+# ROLLBACK_COMPLETE found: `own` (the pair the install writes on its runner stack: project=$SETUP_PROJECT_TAG and managed-by=setup.sh), `half` (the
+# project tag without that managed-by tag: every stack of the stage carries the project tag, so it alone does not make a stack setup's own),
+# `other` (no project tag of that value) or `unread`.
+RN_BARE=""
+RN_BARE_ACT=""
+RN_BARE_TAGS=""
+# RN_NO_RUNNER is 1 once a read of this run found that the runner stack holds nothing of a runner: it is in REVIEW_IN_PROGRESS and holds no resource
+# (rn_runner_left_empty), or it is in ROLLBACK_COMPLETE and names no bucket (rn_runner_bare): of that state alone CloudFormation says that the resources
+# the create made are deleted. A stack without a bucket in any other state can still hold resources (a failed delete keeps the bucket it could not
+# empty), so it stays 0 there. full_runner_word of full.sh reads it for the receipt's word `retained`.
+RN_NO_RUNNER=0
+
+# rn_runner_bare: for a run that installs no runner and would remove one, after rn_runner_left_empty said that the stack is not one that an interrupted deploy
+# left empty. 0 when the runner stack names no bucket (it has no SetupBucket output): it is not a runner with a bucket, so no bucket is emptied for it and the
+# run does not end with RETAINED for a bucket that is not there. What the run does follows the state as CloudFormation documents it. ROLLBACK_COMPLETE: the
+# first create failed, what it had made is deleted and only a delete is possible. A run that installs a runner deletes such a stack under the deploy lock
+# before it makes the stack (rn_prepare_stack), and this run does the same act for a stack that carries setup's tag (rn_remove): the pair the install
+# writes, project=$SETUP_PROJECT_TAG and managed-by=setup.sh, read by the one call. Without that pair (no tag, one of the two, another value), or when
+# the tags cannot be read, the stack is named and never touched. CREATE_FAILED and DELETE_FAILED can still hold resources, so such a
+# stack is named and never treated as empty, with or without the tag. A stack that is being changed is left alone, as the removal leaves a runner that
+# something uses. Any other state is named. 1 for no runner stack, for --keep-runner (nothing is removed, so nothing is read), for a stack that is gone at the
+# look and for a stack that names its bucket, which is a runner in every state and is removed as before.
+rn_runner_bare() {
+  local tag by
+  RN_BARE=""
+  RN_BARE_ACT=""
+  RN_BARE_TAGS=""
+  [ "$RN_EXISTS" = 1 ] && [ "${KEEP_RUNNER:-0}" != 1 ] && [ -z "$RN_BUCKET" ] || return 1
+  if [ -z "$RN_RUNNER_STATE" ]; then
+    rn_stack_status "$SETUP_RUNNER_STACK" || setup_exit 1 "could not look at the stack $SETUP_RUNNER_STACK: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks."
+    RN_RUNNER_STATE=$RN_STATUS
+  fi
+  case $RN_RUNNER_STATE in
+    ''|REVIEW_IN_PROGRESS) return 1 ;;
+  esac
+  RN_BARE=$RN_RUNNER_STATE
+  RN_BARE_ACT=named
+  case $RN_BARE in
+    ROLLBACK_COMPLETE)
+      # the one state in which nothing of an earlier removal can be left in the stack: only here is the receipt's word cleared for it (full_runner_word)
+      RN_NO_RUNNER=1
+      RN_BARE_TAGS=unread
+      if aws_run cloudformation describe-stacks --stack-name "$SETUP_RUNNER_STACK" --query 'Stacks[0].Tags[].[Key,Value]' --output text; then
+        tag=$(printf '%s\n' "$AWS_OUT" | awk -F"$TAB" '$1 == "project" { print $2; exit }')
+        by=$(printf '%s\n' "$AWS_OUT" | awk -F"$TAB" '$1 == "managed-by" { print $2; exit }')
+        RN_BARE_TAGS=other
+        if [ "$tag" = "$SETUP_PROJECT_TAG" ]; then
+          RN_BARE_TAGS=half
+          if [ "$by" = setup.sh ]; then
+            RN_BARE_TAGS=own
+            RN_BARE_ACT=delete
+          fi
+        fi
+      fi ;;
+    *_IN_PROGRESS) RN_BARE_ACT=changing ;;
+  esac
+  return 0
+}
+
+# rn_bare_text: the one sentence of a run that installs no runner about a runner stack that names no bucket (rn_runner_bare returned 0). It prints no command to
+# type, as the sentences of rn_stack_in_review print none: it points to the CloudFormation console of this run's account and Region.
+rn_bare_text() {
+  local nothing="no bucket is emptied, nothing is removed and no stack is deleted" again="a setup that installs a runner deletes it and makes the stack again."
+  local console="in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region $REGION)"
+  printf 'The stack %s is %s and names no bucket: ' "$SETUP_RUNNER_STACK" "$RN_BARE"
+  case $RN_BARE in
+    ROLLBACK_COMPLETE)
+      printf 'its first create failed, and CloudFormation removed what that create had made. It is not a runner, and a stack in this state can only be deleted.'
+      case $RN_BARE_TAGS in
+        own)
+          # a dry run deletes nothing (full_existing marks nothing in it): the sentence says what a run without --dry-run does. A preflight ends
+          # before anything is installed or removed (full_existing_preview, and the end of full_run for an update), so it says the same form
+          if [ "${DRY:-0}" = 1 ]; then
+            printf " It carries setup's tag, so a run without --dry-run deletes it once the client is in place, as a setup that installs a runner deletes it before it makes the stack (--keep-runner keeps it); this dry run deletes nothing."
+          elif [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then
+            printf " It carries setup's tag, so a run without --preflight-only deletes it once the client is in place, as a setup that installs a runner deletes it before it makes the stack (--keep-runner keeps it); this preflight deletes nothing."
+          else
+            printf " It carries setup's tag, so it is deleted once the client is in place, as a setup that installs a runner deletes it before it makes the stack (--keep-runner keeps it)."
+          fi ;;
+        half) printf ' It carries the tag project=%s without the tag managed-by=setup.sh that setup writes beside it, so %s. If the stack is yours, delete it %s; %s' "$SETUP_PROJECT_TAG" "$nothing" "$console" "$again" ;;
+        other) printf " It does not carry setup's tag project=%s, so %s. If the stack is yours, delete it %s; %s" "$SETUP_PROJECT_TAG" "$nothing" "$console" "$again" ;;
+        *) printf ' Setup could not read its tags, so %s. If the stack is yours, delete it %s; %s' "$nothing" "$console" "$again" ;;
+      esac ;;
+    CREATE_FAILED)
+      printf 'its create did not finish, and it can still hold what that create made. It is not a runner with a bucket, so %s. Look at it %s to see what it holds; %s' "$nothing" "$console" "$again" ;;
+    DELETE_FAILED)
+      printf 'an earlier delete of it did not finish, and it can still hold resources. It is not a runner with a bucket, so %s. Its events %s say what is stuck; delete it there. A setup that installs a runner stops at a stack in this state.' "$nothing" "$console" ;;
+    *_IN_PROGRESS)
+      printf 'something is changing it right now, so this run leaves it alone: %s. Run %s again when it has settled.' "$nothing" "$(rn_retry_command)" ;;
+    *)
+      printf 'it has no SetupBucket output, so it is not a runner that setup can remove: %s. Look at it %s.' "$nothing" "$console" ;;
+  esac
+}
+
 # rn_runner_words: RN_RUNNER_WORDS is what --status and --doctor say of the runner stack that rn_describe found. A runner stack that names its bucket, or one in any
-# state but REVIEW_IN_PROGRESS, gets the standing sentence, as before. A stack in REVIEW_IN_PROGRESS has installed no runner, so it is named by its state and by what
+# state but REVIEW_IN_PROGRESS, gets the standing sentence, as before; for a stack that names no bucket its way out follows the state that the one look read. A stack in REVIEW_IN_PROGRESS has installed no runner, so it is named by its state and by what
 # rn_stack_in_review read in it: nothing, a count of resources, or what could not be read. Both commands are reads: nothing ends here, and a look or a read that fails is
 # named or leaves the standing sentence (a look that fails shows nothing about the state).
 rn_runner_words() {
   local name=$SETUP_RUNNER_STACK normally="A stack in this state normally holds nothing: a change set was made for it and has not been executed."
-  local console="in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region $REGION)" why
+  local console="in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region $REGION)" why review=0
+  # The look comes before the words, so that the standing sentence of a stack that names no bucket can say what a full setup does for its state
+  rn_runner_in_review || review=$?
   RN_RUNNER_WORDS=$(rn_standing_text)
-  rn_runner_in_review || return 0
+  [ "$review" = 0 ] || return 0
   rn_stack_in_review "$name" read
   # the line of a read stays one line, whatever the AWS CLI printed
   why=${AWS_ERR:-no answer}
@@ -900,6 +1056,14 @@ rn_runner_check() {
   # a deployed stage with a full setup: full_existing removes the runner, no build needed
   [ "${FULL_ACTION:-full}" != full ] || [ "${STAGE_STATE:-}" != complete ] || return 0
   role="arn:aws:iam::$ACCOUNT:role/cdk-$SETUP_BOOTSTRAP_QUALIFIER-cfn-exec-role-$ACCOUNT-$REGION"
+  # A full setup on a deployed stage only names a stack that names no bucket (rn_runner_bare), so that run is not offered as the way out here, and
+  # there is no bucket to empty by hand; the delete by hand with the CDK CloudFormation execution role stays
+  if [ -z "$RN_BUCKET" ]; then
+    setup_exit 7 "the runner stack $SETUP_RUNNER_STACK is in DELETE_FAILED: an earlier removal did not finish, and CloudFormation cannot install it again" \
+      "The stack names no bucket, so ./setup.sh --full on a deployed stage names it and does not remove it. Its events in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region $REGION) say what is stuck." \
+      "Remove it yourself: run  aws cloudformation delete-stack --stack-name $SETUP_RUNNER_STACK --role-arn $role" \
+      "Then run $(rn_retry_command) again. Nothing was changed."
+  fi
   setup_exit 7 "the runner stack $SETUP_RUNNER_STACK is in DELETE_FAILED: an earlier removal did not finish, and CloudFormation cannot install it again" \
     "On a deployed stage, run ./setup.sh --full: it builds nothing, empties the bucket ${RN_BUCKET:-of the runner} and deletes the stack (with the CDK CloudFormation execution role when your own permissions are refused)." \
     "Or remove it yourself: empty the bucket ${RN_BUCKET:-of the runner} (every version), then run  aws cloudformation delete-stack --stack-name $SETUP_RUNNER_STACK --role-arn $role" \
@@ -2387,10 +2551,12 @@ rn_delete_runner() {
   return 1
 }
 
-# rn_bucket_exists: 0 unless S3 says the runner bucket is not there (a failed look counts as there: the line names it).
+# rn_bucket_exists [bucket]: 0 unless S3 says the runner bucket is not there (a failed look counts as there: the line names it). With a name it looks at
+# that bucket: the one the receipt's word names (full_runner_word of full.sh). After a return of 0, AWS_RC says whether the look itself worked.
 rn_bucket_exists() {
-  [ -n "${RN_BUCKET:-}" ] || return 1
-  aws_run s3api head-bucket --bucket "$RN_BUCKET" --expected-bucket-owner "$ACCOUNT" && return 0
+  local bucket=${1:-${RN_BUCKET:-}}
+  [ -n "$bucket" ] || return 1
+  aws_run s3api head-bucket --bucket "$bucket" --expected-bucket-owner "$ACCOUNT" && return 0
   ! aws_missing
 }
 
@@ -2469,7 +2635,7 @@ rn_retain_unchecked() {
 # because the setup that uses the runner removes it. `unguarded` is the teardown's word: it has looked at the lock and its build before its plan (td_busy), and the
 # stage it removes is the one the runner serves.
 rn_remove() {
-  local why="" role first second="" bucket_part="" status="" status_part="" retried=0
+  local why="" role first second="" bucket_part="" status="" status_part="" retried=0 word=""
   RUNNER_LEFT=0
   RN_LEFT_WHY=""
   RN_LEFT_STATUS=""
@@ -2483,6 +2649,35 @@ rn_remove() {
     warn "the runner stack $SETUP_RUNNER_STACK is not removed: $RN_BLOCKED_WHY. The setup that uses the runner removes it when it ends; ./setup.sh --full removes a runner that stays on a deployed stage."
     log_line "runner not removed: $RN_BLOCKED_WHY"
     return 2
+  fi
+  # A stack in ROLLBACK_COMPLETE that names no bucket and carries setup's tag (rn_runner_bare) is deleted as the run that installs a runner deletes it
+  # (rn_prepare_stack), under the deploy lock that this run holds, with no bucket step: the stack names no bucket. It is looked at once more first, because
+  # the client was installed since the read: a stack that is no longer in that state is not deleted.
+  if [ -z "$RN_BUCKET" ] && [ "$RN_BARE_ACT" = delete ]; then
+    if ! rn_stack_status "$SETUP_RUNNER_STACK" || [ "$RN_STATUS" != ROLLBACK_COMPLETE ]; then
+      warn "the stack $SETUP_RUNNER_STACK is not deleted: it was ROLLBACK_COMPLETE when this run read it, and the look before the delete did not find it so (${RN_STATUS:-no state read}). Run $(rn_retry_command) again."
+      return 2
+    fi
+    if ! rn_prepare_stack "$SETUP_RUNNER_STACK" gone; then
+      # the delete was refused or did not finish: the stack stands. It is named as a removal that failed is named (RETAINED with the reason and the
+      # command, the word in the receipt, exit 8 at the end of the run), and the run goes on to its end. A word that already names a bucket stays as it
+      # stands: this stack names none, and the bucket of that word is not this delete's to judge (full_runner_word of full.sh looks at it later).
+      RUNNER_LEFT=1
+      RN_LEFT_COMMAND="aws cloudformation delete-stack --stack-name $SETUP_RUNNER_STACK"
+      say "RETAINED stack $SETUP_RUNNER_STACK: $RN_LEFT_WHY"
+      say "      You can remove the stack yourself (account $ACCOUNT, Region $REGION) with: $RN_LEFT_COMMAND"
+      log_line "RETAINED $SETUP_RUNNER_STACK none: $RN_LEFT_WHY"
+      word=$(st_get retained) || word=""
+      case $word in
+        "stack $SETUP_RUNNER_STACK and bucket "*) ;;
+        *) st_set retained "stack $SETUP_RUNNER_STACK" || true ;;
+      esac
+      st_save || true
+      return 1
+    fi
+    RN_EXISTS=0
+    ok "the stack $SETUP_RUNNER_STACK is deleted"
+    return 0
   fi
   role="arn:aws:iam::$ACCOUNT:role/cdk-$SETUP_BOOTSTRAP_QUALIFIER-cfn-exec-role-$ACCOUNT-$REGION"
   say_log "Removing the runner stack $SETUP_RUNNER_STACK and its bucket $RN_BUCKET ..."

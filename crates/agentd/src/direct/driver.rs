@@ -7,7 +7,7 @@
 //! as a follow-up prompt after an `end_turn` that did not say DONE, while the tree keeps changing; it never runs by default.
 
 use crate::BoxFuture;
-use crate::acp::{AcpClient, AcpError, Activity, WatchLimits, Watched, read_usage, watch};
+use crate::acp::{AcpClient, AcpError, Activity, HeldFor, WatchLimits, Watched, read_usage, watch};
 use crate::direct::classify::{
     Classified, PromptDone, RawEnd, TreeFacts as MeasuredTree, classify, refine,
     refine_engine_stop, scrub_detail, stopped_by_module, with_disk,
@@ -568,6 +568,8 @@ where
             plan.silence,
         );
         let rec = machine.as_ref().map(|m| m.w.rec.clone());
+        // A stage is the engine at work, for the log line of a read cancel alone.
+        let holding = activity.holding(HeldFor::Engine);
         let watched = if first {
             watch(
                 exchange(client, collector, activity, plan, tree, &mut inner, host),
@@ -593,6 +595,7 @@ where
             )
             .await
         };
+        drop(holding);
         first = false;
         // Read before anything is written to the engine: a write restarts the silence clock. The longest silence of any stage is kept;
         // a person's wait is never part of it.
@@ -814,7 +817,9 @@ where
                     }
                 };
                 held.hold(working);
-                match hold(
+                // What this hold is for, for the log line of a read cancel alone.
+                let holding = activity.holding(HeldFor::of_hold(working));
+                let ended = hold(
                     client,
                     collector,
                     activity,
@@ -824,8 +829,9 @@ where
                     until,
                     working,
                 )
-                .await
-                {
+                .await;
+                drop(holding);
+                match ended {
                     // What the engine said while the run was held is the run's last message.
                     Hold::Again => raw.message = collector.final_message(),
                     Hold::Ended(watched) => {

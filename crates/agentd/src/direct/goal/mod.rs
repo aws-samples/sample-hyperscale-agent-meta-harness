@@ -44,8 +44,8 @@ use crate::BoxFuture;
 use crate::acp::{AcpError, Dir, Watched};
 use crate::direct::classify::scrub_detail;
 use crate::direct::hooks::{
-    DirectHook, DriverCtl, Event, HookEnv, LadderEvent, Shutdown, StartupCtx, TurnEnd, TurnVote,
-    Wire,
+    DirectHook, DriverCtl, EngineStop, Event, HookEnv, LadderEvent, Shutdown, StartupCtx, TurnEnd,
+    TurnVote, Wire,
 };
 use crate::engine::goal::{GoalEngine, LoopKind, goal_engine};
 use crate::time::{format_rfc3339, now_unix};
@@ -550,6 +550,10 @@ pub struct GoalHook {
     nonce: OnceLock<String>,
     /// The prompts and the runs of the engine, for what it spent outside the prompts that reported usage.
     outside: Mutex<OutsideUsage>,
+    /// Which starts of the rounds log are noted as rounds of the engine's own.
+    own_starts: Mutex<rounds::OwnStarts>,
+    /// Which ends of the rounds log are noted.
+    ends_noted: Mutex<rounds::EndsNoted>,
 }
 
 impl std::fmt::Debug for GoalHook {
@@ -675,7 +679,15 @@ impl GoalHook {
             helper_stalls: AtomicU32::new(0),
             nonce: OnceLock::new(),
             outside: Mutex::new(OutsideUsage::default()),
+            own_starts: Mutex::new(rounds::OwnStarts::default()),
+            ends_noted: Mutex::new(rounds::EndsNoted::default()),
         })
+    }
+
+    /// The count of the prompts begun in the engine process that runs now and the highest start noted, as the module
+    /// holds them (tests read it; nothing of the product does).
+    pub fn own_starts(&self) -> rounds::OwnStarts {
+        *lock(&self.own_starts)
     }
 
     /// The settings of this run: the request's `goal` member over the stage's, once `arm` has read the request.
@@ -1298,7 +1310,30 @@ impl GoalHook {
                 o.run_ended(*run);
             }
         }
+        self.note_rounds(&polled);
         polled
+    }
+
+    /// The start of a round of the engine's own and the end of every round get one line of the log each, beside the
+    /// note of a round's end: the round's number, the engine's time of the line and the worker's clock at this read, in the
+    /// order the rounds log holds them ([`rounds::round_lines`]). Nothing else follows from them.
+    /// Every read of the rounds log comes here: a look ([`Self::poll_rounds`]) and the read at the run's end
+    /// ([`DirectHook::usage_outside_prompts`]), which is the first to read what the engine wrote after the last look.
+    fn note_rounds(&self, polled: &rounds::Polled) {
+        if polled.starts.is_empty() && polled.ends.is_empty() {
+            return;
+        }
+        let lines = rounds::round_lines(
+            polled,
+            &mut lock(&self.own_starts),
+            &mut lock(&self.ends_noted),
+            now_ms(),
+        );
+        if let Some(env) = self.env() {
+            for line in &lines {
+                env.log.line(line);
+            }
+        }
     }
 
     /// One look at the loop: the done claim, the rounds log, the tree, the state file; then the rules decide. `armed`: the engine has not
@@ -1622,7 +1657,15 @@ impl DirectHook for GoalHook {
     fn on_event(&self, event: &Event<'_>) {
         // When each prompt went out and whether its answer reported usage.
         match event {
-            Event::PromptSent(p) => lock(&self.outside).prompt_sent(p.no, now_ms()),
+            Event::PromptSent(p) => {
+                lock(&self.outside).prompt_sent(p.no, now_ms());
+                // One more prompt begun in the engine process that runs now.
+                lock(&self.own_starts).prompt_begun();
+            }
+            // The engine process was started anew: its runs are numbered from 1 again.
+            Event::EngineStopped(EngineStop::Restarted) => {
+                lock(&self.own_starts).engine_restarted();
+            }
             Event::PromptReplied(r) => lock(&self.outside).prompt_replied(
                 r.no,
                 now_ms(),
@@ -1681,7 +1724,13 @@ impl DirectHook for GoalHook {
         // The engine is gone: read what it wrote last, a bounded number of reads, then add up.
         let mut found = Vec::new();
         if let Some(reader) = lock(&self.reader).as_mut() {
-            rounds::read_to_end(reader, FINAL_READS, |polled| found.extend(polled.usage));
+            rounds::read_to_end(reader, FINAL_READS, |polled| {
+                // The start and end lines this read is the first to see get their lines as in a look. No module is
+                // asked once the user's cancel is up, and a hold that reaches the run's time limit ends the run, so no look
+                // reads them.
+                self.note_rounds(&polled);
+                found.extend(polled.usage);
+            });
         }
         let mut o = lock(&self.outside);
         for run in found {

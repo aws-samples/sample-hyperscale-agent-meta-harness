@@ -15,9 +15,11 @@ use agentd::config::Config;
 use agentd::direct::Deps;
 use agentd::direct::goal::GoalHook;
 use agentd::direct::goal::files::place_plugins;
+use agentd::direct::goal::rounds::POLL_BYTES;
 use agentd::direct::goal::settings::GoalSettings;
 use agentd::direct::goal::state::{GoalState, pending_state, read_state, write_state};
 use agentd::direct::hooks::{DirectHook, Event, Hooks, StartupCtx, TurnEnd, TurnVote, Wire};
+use agentd::logging::MemoryLog;
 use common::plugin_folder;
 use direct_support::{CfgEdit, Direct, Opts, PROMPT};
 use harness_protocol::api::internal::PendingControl;
@@ -26,7 +28,7 @@ use harness_protocol::direct::{DirectAttemptKind, DirectAttemptResult, DirectOut
 use harness_protocol::runtime::{InvocationResponse, TurnOutcome};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -1290,6 +1292,190 @@ async fn b824_the_run_usage_counts_a_try_the_engine_ended_itself_and_the_harness
     assert_eq!(resp.usage, Some(all));
 }
 
+/// The engine time of the end line that [`WritesARunsEndAtTheLastAnswer`] writes: no engine's clock gives it, so it lies in
+/// the window of no prompt.
+const B824_TAIL_T: u64 = 9_000_000_000_000;
+
+/// What [`WritesARunsEndAtTheLastAnswer`] kept.
+#[derive(Clone, Debug)]
+struct RunsEndWritten {
+    /// The file's start and end lines before the module wrote, as `start <n>` and `end <n>`.
+    file_before: Vec<String>,
+    /// The number of the end it wrote: one above the highest end the file held.
+    n: u64,
+    /// The worker's lines for starts and ends of rounds when the engine process was reaped, as `start <n>` and `end <n>`;
+    /// `None` until then.
+    noted_at_the_reap: Option<Vec<String>>,
+}
+
+/// A module of the test that writes into the observer's file as the engine's user can. When the answer of the run's last
+/// prompt has been read, it appends ONE end line with token counts and the engine time [`B824_TAIL_T`]: a run of the engine
+/// that no prompt reported. The driver stands in this event meanwhile. The engine wrote the end of its last run before it
+/// answered and has nothing left to run, so nothing else writes the file from here on.
+///
+/// When the engine process has been reaped, the module keeps the worker's lines so far. The driver raises that event after
+/// the goal module's last look and right before it asks the modules for the usage outside the prompts, which is the goal
+/// module's read at the run's end.
+struct WritesARunsEndAtTheLastAnswer {
+    log: Arc<MemoryLog>,
+    rounds: PathBuf,
+    last_prompt: u64,
+    wrote: Mutex<Option<RunsEndWritten>>,
+}
+
+impl DirectHook for WritesARunsEndAtTheLastAnswer {
+    fn name(&self) -> &'static str {
+        "writes-a-runs-end-at-the-last-answer"
+    }
+
+    fn on_event(&self, event: &Event<'_>) {
+        use agentd::direct::hooks::EngineStop;
+        let mut wrote = self.wrote.lock().unwrap();
+        match event {
+            Event::PromptReplied(r) if u64::from(r.no) == self.last_prompt && wrote.is_none() => {
+                let lines: Vec<serde_json::Value> = std::fs::read_to_string(&self.rounds)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|l| serde_json::from_str(l).ok())
+                    .collect();
+                let file_before: Vec<String> = lines
+                    .iter()
+                    .filter_map(|r| Some(format!("{} {}", r["ev"].as_str()?, r["n"].as_u64()?)))
+                    .collect();
+                let highest_end = lines
+                    .iter()
+                    .filter(|r| r["ev"] == "end")
+                    .filter_map(|r| r["n"].as_u64())
+                    .max()
+                    .unwrap_or(0);
+                let n = highest_end + 1;
+                let line = format!(
+                    "{{\"ev\":\"end\",\"n\":{n},\"t\":{B824_TAIL_T},\"status\":\"completed\",\"inputTokens\":1207,\"outputTokens\":77,\"cacheReadTokens\":1000,\"cacheWriteTokens\":200}}\n"
+                );
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&self.rounds)
+                    .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()))
+                    .unwrap();
+                *wrote = Some(RunsEndWritten {
+                    file_before,
+                    n,
+                    noted_at_the_reap: None,
+                });
+            }
+            Event::EngineStopped(EngineStop::Reaped) => {
+                if let Some(w) = wrote.as_mut()
+                    && w.noted_at_the_reap.is_none()
+                {
+                    w.noted_at_the_reap = Some(b997_noted(&self.log.lines()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The read at the run's end adds the tokens it reads to the run's usage. No module is asked once the user's cancel is up, and
+/// a hold that reaches the run's time limit ends the run: the end line of the round the engine was in then is read only by the
+/// read at the run's end, and its tokens belong to the run's usage like those of every other run that no prompt reported.
+///
+/// The run is that of `b824_the_run_usage_counts_the_failed_prompt_the_goal_loop_round_and_the_review_round`. When its last
+/// prompt is answered, a module of the test appends one end line with counts: a fifth run. The goal module has ended its looks
+/// by then: the worker has no line for that end when the engine is reaped, so only the read at the run's end reads it. The
+/// usage of the run is the sum of the four runs of the scenario and of the fifth.
+#[tokio::test(flavor = "multi_thread")]
+async fn b824_the_run_usage_counts_a_run_whose_end_only_the_read_at_the_runs_end_reads() {
+    let d = Direct::start(Opts {
+        scenario: "goal_usage_failed_prompt",
+        timeout_s: 900,
+        edit_cfg: b824_stage(),
+        ..Opts::default()
+    })
+    .await;
+    let at = Arc::new(WritesARunsEndAtTheLastAnswer {
+        log: d.log.clone(),
+        rounds: d
+            .agent_data()
+            .join("data/plugins/harness-rounds/rounds.jsonl"),
+        last_prompt: 3,
+        wrote: Mutex::new(None),
+    });
+    let resp = run_goal(&d, settings(&[]), vec![at.clone() as Arc<dyn DirectHook>]).await;
+    let log = d.log.lines();
+    let file = b997_file_lines(&d);
+    let lines = b997_round_lines(&log);
+    let s = d.summary();
+    let wrote = at.wrote.lock().unwrap().clone();
+    println!(
+        "b824 the read at the run's end: the module wrote {wrote:?}\nthe worker's lines {lines:#?}\nthe usage of the run {:?}",
+        s.usage
+    );
+
+    // TRIGGER PRESENT: the module wrote at the answer of the last of three prompts, after the nine lines of the scenario, and
+    // its line is the last line of the file.
+    assert_eq!(
+        d.prompts_received().len(),
+        3,
+        "TRIGGER PRESENT is not shown: the engine did not receive three prompts: {:?}\n{log:#?}",
+        d.prompts_received()
+    );
+    let Some(wrote) = wrote else {
+        panic!(
+            "TRIGGER PRESENT is not shown: the module of the test did not write: the answer of prompt 3 was not seen\n{log:#?}"
+        );
+    };
+    assert_eq!(
+        wrote.file_before,
+        [
+            "start 1", "start 2", "end 1", "start 3", "end 2", "start 4", "end 3", "start 5",
+            "end 4"
+        ],
+        "TRIGGER PRESENT is not shown: the observer's file was not that of the scenario when the module wrote\n{log:#?}"
+    );
+    assert_eq!(wrote.n, 5, "TRIGGER PRESENT is not shown: {wrote:?}");
+    assert_eq!(
+        file.last().map(String::as_str),
+        Some("end 5"),
+        "TRIGGER PRESENT is not shown: the module's line is not the last line of the observer's file: {file:?}\n{log:#?}"
+    );
+    // TRIGGER PRESENT: no look read the module's line. When the engine was reaped, after the goal module's last look and
+    // before the read at the run's end, the worker had no line for the end the module wrote.
+    let Some(noted_at_the_reap) = &wrote.noted_at_the_reap else {
+        panic!(
+            "TRIGGER PRESENT is not shown: the module of the test did not see the engine reaped after it wrote\n{log:#?}"
+        );
+    };
+    assert!(
+        !noted_at_the_reap.contains(&"end 5".to_string()),
+        "TRIGGER PRESENT is not shown: a look read the end the test wrote before the engine was reaped, so the read at the run's end is not the only read of it: {noted_at_the_reap:?}\n{log:#?}"
+    );
+
+    // The read at the run's end read the module's line: the end has its line in the worker's log.
+    let ended = format!("direct turn goal loop round 5 ended: engine time {B824_TAIL_T} ms, ");
+    assert!(
+        lines.iter().any(|l| l.starts_with(&ended)),
+        "the end the test wrote has no line in the worker's log: the read at the run's end did not read it\n{log:#?}"
+    );
+    // And it added that run's tokens to the usage of the run.
+    let four = b824_sum(&[
+        b824_run(3, 4100, 91_000, 21_000),
+        b824_run(5, 7300, 402_000, 31_000),
+        b824_run(4, 900, 120_000, 60_000),
+        b824_run(2, 1500, 150_000, 2500),
+    ]);
+    let all = b824_sum(&[four, b824_run(7, 77, 1000, 200)]);
+    assert_eq!(
+        s.usage,
+        Some(all),
+        "summary.json: the tokens of the run whose end only the read at the run's end read are not in the run's usage; the four runs of the scenario alone are {four:?}\n{log:#?}"
+    );
+    assert_eq!(
+        resp.usage,
+        Some(all),
+        "turn-complete carries the same usage as the summary"
+    );
+}
+
 /// What the user guide says about the totals: with the goal loop off, or with OpenCode (whose loop the harness drives and which writes no
 /// rounds log), a prompt that ended in an error is not counted; nothing is added outside the answered prompts.
 #[test]
@@ -1315,4 +1501,380 @@ fn b824_without_the_goal_loop_or_with_opencode_nothing_is_counted_outside_the_pr
         error: Some(&AcpError::Closed),
     }));
     assert_eq!(hook.usage_outside_prompts(), None);
+}
+
+// ----: the goal module judges the lines of the rounds log with its own records ---------------------------------------------------
+
+/// The start and end lines of the observer's file, in its order, as `start <n>` and `end <n>`.
+fn b997_file_lines(d: &Direct) -> Vec<String> {
+    rounds(d)
+        .iter()
+        .filter_map(|r| {
+            let ev = r["ev"]
+                .as_str()
+                .filter(|ev| matches!(*ev, "start" | "end"))?;
+            Some(format!("{ev} {}", r["n"].as_u64()?))
+        })
+        .collect()
+}
+
+/// The worker's lines for the starts and the ends of rounds, in the order of its log.
+fn b997_round_lines(log: &[String]) -> Vec<String> {
+    log.iter()
+        .filter(|l| {
+            l.strip_prefix("direct turn goal loop round ")
+                .and_then(|rest| rest.split_once(' '))
+                .is_some_and(|(n, rest)| {
+                    n.parse::<u64>().is_ok()
+                        && (rest.starts_with("started by the engine itself: ")
+                            || rest.starts_with("ended: engine time "))
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+/// The worker's lines for the starts and the ends of rounds as `start <n>` and `end <n>`.
+fn b997_noted(log: &[String]) -> Vec<String> {
+    b997_round_lines(log)
+        .iter()
+        .filter_map(|l| {
+            let (n, rest) = l
+                .strip_prefix("direct turn goal loop round ")?
+                .split_once(' ')?;
+            let what = if rest.starts_with("started") {
+                "start"
+            } else {
+                "end"
+            };
+            Some(format!("{what} {n}"))
+        })
+        .collect()
+}
+
+/// What [`AtEachPrompt`] kept when the driver began a prompt.
+#[derive(Clone, Debug)]
+struct PromptBegun {
+    /// The prompt's number.
+    no: u32,
+    /// The start and end lines the observer's file held, as `start <n>` and `end <n>`.
+    file: Vec<String>,
+    /// The worker's lines for starts and ends of rounds so far, as `start <n>` and `end <n>`.
+    noted: Vec<String>,
+}
+
+/// A module of the test that only looks: at each prompt the driver begins it keeps the prompt's number, the lines the observer's
+/// file holds and the lines the worker has written for starts and ends of rounds.
+struct AtEachPrompt {
+    log: Arc<MemoryLog>,
+    rounds: PathBuf,
+    seen: Mutex<Vec<PromptBegun>>,
+}
+
+impl DirectHook for AtEachPrompt {
+    fn name(&self) -> &'static str {
+        "at-each-prompt"
+    }
+
+    fn on_event(&self, event: &Event<'_>) {
+        if let Event::PromptSent(p) = event {
+            let file = std::fs::read_to_string(&self.rounds)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .filter_map(|r| Some(format!("{} {}", r["ev"].as_str()?, r["n"].as_u64()?)))
+                .collect();
+            self.seen.lock().unwrap().push(PromptBegun {
+                no: p.no,
+                file,
+                noted: b997_noted(&self.log.lines()),
+            });
+        }
+    }
+}
+
+/// The driver begins more than one prompt in one engine process: the first try of the prompt fails, the retry ladder resumes
+/// it, the engine goes on with a round of its own, and the review round follows. The engine simulator writes two start lines
+/// for the failed first run (one when the run begins and one for its scripted round), so its file holds five starts and four
+/// ends, and the start numbered 2 stands before the end numbered 1.
+///
+/// The modules are asked only when a prompt with its retries has ended, and the goal module reads the rounds log only when it
+/// is asked. So two prompts were begun when the start numbered 2 is first read: by the module's own count it may be the run of
+/// a prompt of the driver's and has no line. The starts numbered 3, 4 and 5 are above the count and have theirs, and every end
+/// has its line. A judge that does not know the module's count reads a count of 0 as 1 and writes a line for the start
+/// numbered 2.
+#[tokio::test(flavor = "multi_thread")]
+async fn b997_the_goal_module_judges_a_start_by_its_own_count_of_the_prompts_begun_in_the_engine_process()
+ {
+    let d = Direct::start(Opts {
+        scenario: "goal_usage_failed_prompt",
+        timeout_s: 900,
+        edit_cfg: b824_stage(),
+        ..Opts::default()
+    })
+    .await;
+    let at = Arc::new(AtEachPrompt {
+        log: d.log.clone(),
+        rounds: d
+            .agent_data()
+            .join("data/plugins/harness-rounds/rounds.jsonl"),
+        seen: Mutex::new(Vec::new()),
+    });
+    let _ = run_goal(&d, settings(&[]), vec![at.clone() as Arc<dyn DirectHook>]).await;
+    let log = d.log.lines();
+    let file = b997_file_lines(&d);
+    let noted = b997_noted(&log);
+    let seen = at.seen.lock().unwrap().clone();
+    println!(
+        "b997 the module's count: the observer's file {:?}\nthe worker's lines {:#?}\nat each prompt {seen:?}",
+        rounds(&d)
+            .iter()
+            .map(|r| format!("{} {} t={}", r["ev"], r["n"], r["t"]))
+            .collect::<Vec<_>>(),
+        b997_round_lines(&log)
+    );
+
+    // TRIGGER PRESENT: three prompts were begun in ONE engine process (the prompt, the resume, the review), and the observer's
+    // file holds the start numbered 2 of that process.
+    assert_eq!(
+        d.prompts_received().len(),
+        3,
+        "TRIGGER PRESENT is not shown: the engine did not receive three prompts (the prompt, the resume, the review): {:?}\n{log:#?}",
+        d.prompts_received()
+    );
+    assert_eq!(
+        file,
+        [
+            "start 1", "start 2", "end 1", "start 3", "end 2", "start 4", "end 3", "start 5",
+            "end 4"
+        ],
+        "TRIGGER PRESENT is not shown: the observer's file is not that of one engine process with five starts and four ends\n{log:#?}"
+    );
+    // TRIGGER PRESENT: when the driver began its second prompt the file held the start numbered 2 and the worker had judged no
+    // line of the log yet: the start numbered 2 was first read with two prompts begun.
+    let second = seen.iter().find(|p| p.no == 2);
+    assert!(
+        second.is_some_and(|p| p.file.contains(&"start 2".to_string())),
+        "TRIGGER PRESENT is not shown: the observer's file did not hold the start numbered 2 when the second prompt was begun: {seen:?}\n{log:#?}"
+    );
+    assert!(
+        second.is_some_and(|p| p.noted.is_empty()),
+        "TRIGGER PRESENT is not shown: the worker had judged lines of the rounds log before the second prompt was begun: {seen:?}\n{log:#?}"
+    );
+
+    // The start numbered 2 is judged by the module's count of two begun prompts: it has no line.
+    assert!(
+        !noted.contains(&"start 2".to_string()),
+        "the start numbered 2 has a line though two prompts were begun in its engine process: the lines were not made with the goal module's own count of begun prompts: {noted:?}\n{log:#?}"
+    );
+    assert_eq!(
+        noted,
+        [
+            "end 1", "start 3", "end 2", "start 4", "end 3", "start 5", "end 4"
+        ],
+        "{log:#?}"
+    );
+}
+
+/// The engine time the test writes into its own lines of the rounds log: no engine's clock gives it.
+const B997_REPEATED_T: u64 = 9_000_000_000_000;
+
+/// What [`RepeatsEndsAtTheLastAnswer`] wrote into the observer's file.
+#[derive(Clone, Debug)]
+struct Repeated {
+    /// The file's start and end lines before the module wrote, as `start <n>` and `end <n>`.
+    file_before: Vec<String>,
+    /// The numbers of the ends it wrote again, in the order written.
+    again: Vec<u64>,
+    /// The number of the end it wrote last, which the file did not hold: its line in the worker's log shows that a read
+    /// reached the module's lines.
+    mark: u64,
+    /// The bytes between the engine's last line and the first end that is written again.
+    between: usize,
+}
+
+/// A module of the test that writes into the observer's file as the engine's user can. When the answer of the run's last
+/// prompt has been read, it appends lines that are no round lines, more of them than one read of the log takes
+/// ([`POLL_BYTES`]), then one end line for every end numbered 2 or more that the file holds, and at last an end with a number
+/// the file did not hold. The driver stands in this event meanwhile. The engine wrote the end of its last run before it
+/// answered and has nothing left to run, so nothing else writes the file from here on.
+struct RepeatsEndsAtTheLastAnswer {
+    rounds: PathBuf,
+    last_prompt: u64,
+    wrote: Mutex<Option<Repeated>>,
+}
+
+impl DirectHook for RepeatsEndsAtTheLastAnswer {
+    fn name(&self) -> &'static str {
+        "repeats-ends-at-the-last-answer"
+    }
+
+    fn on_event(&self, event: &Event<'_>) {
+        let Event::PromptReplied(r) = event else {
+            return;
+        };
+        let mut wrote = self.wrote.lock().unwrap();
+        if u64::from(r.no) != self.last_prompt || wrote.is_some() {
+            return;
+        }
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&self.rounds)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        let file_before: Vec<String> = lines
+            .iter()
+            .filter_map(|r| Some(format!("{} {}", r["ev"].as_str()?, r["n"].as_u64()?)))
+            .collect();
+        let ends: Vec<u64> = lines
+            .iter()
+            .filter(|r| r["ev"] == "end")
+            .filter_map(|r| r["n"].as_u64())
+            .collect();
+        // An end numbered 1 opens the ends of an engine process and is written again by the rule: it is not repeated here.
+        let again: Vec<u64> = ends.iter().copied().filter(|n| *n >= 2).collect();
+        let mark = ends.iter().copied().max().unwrap_or(0) + 1;
+        let pad = format!(
+            "{{\"ev\":\"pad\",\"n\":0,\"pad\":\"{}\"}}\n",
+            "x".repeat(1000)
+        );
+        let mut tail = String::new();
+        while tail.len() <= POLL_BYTES {
+            tail.push_str(&pad);
+        }
+        let between = tail.len();
+        for n in again.iter().chain([&mark]) {
+            tail.push_str(&format!(
+                "{{\"ev\":\"end\",\"n\":{n},\"t\":{}}}\n",
+                B997_REPEATED_T + n
+            ));
+        }
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.rounds)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, tail.as_bytes()))
+            .unwrap();
+        *wrote = Some(Repeated {
+            file_before,
+            again,
+            mark,
+            between,
+        });
+    }
+}
+
+/// The rounds log repeats the numbers of ends in a later read, with no new engine process. The engine's user can write the
+/// file, so the log can hold an end's number twice. The reader hands every line once; what keeps a repeated number from a
+/// second line is the goal module's own record of the ends it noted, which lasts from read to read.
+///
+/// The run is that of the test above. When its last prompt is answered, a module of the test appends more than one read's
+/// worth of lines that are no round lines, then the ends numbered 2, 3 and 4 again, then an end numbered 5. The worker reads
+/// the tail in reads of at most [`POLL_BYTES`] bytes each (the goal module has ended its looks by then, so it is the read at
+/// the run's end): no read can take an engine's end and the end that repeats its number, because more bytes than one read
+/// takes lie between. Each repeated number keeps its one line, with the engine's own time, and the end numbered 5 has its
+/// line.
+#[tokio::test(flavor = "multi_thread")]
+async fn b997_an_end_whose_number_the_log_repeats_in_a_later_read_has_one_line() {
+    let d = Direct::start(Opts {
+        scenario: "goal_usage_failed_prompt",
+        timeout_s: 900,
+        edit_cfg: b824_stage(),
+        ..Opts::default()
+    })
+    .await;
+    let at = Arc::new(RepeatsEndsAtTheLastAnswer {
+        rounds: d
+            .agent_data()
+            .join("data/plugins/harness-rounds/rounds.jsonl"),
+        last_prompt: 3,
+        wrote: Mutex::new(None),
+    });
+    let _ = run_goal(&d, settings(&[]), vec![at.clone() as Arc<dyn DirectHook>]).await;
+    let log = d.log.lines();
+    let file = b997_file_lines(&d);
+    let lines = b997_round_lines(&log);
+    let noted = b997_noted(&log);
+    let wrote = at.wrote.lock().unwrap().clone();
+    println!("b997 repeated ends: the module wrote {wrote:?}\nthe worker's lines {lines:#?}");
+
+    // TRIGGER PRESENT: the module wrote at the answer of the last of three prompts; the file held the lines of one engine
+    // process then, and holds no start numbered 1 after them: no new engine process.
+    assert_eq!(
+        d.prompts_received().len(),
+        3,
+        "TRIGGER PRESENT is not shown: the engine did not receive three prompts: {:?}\n{log:#?}",
+        d.prompts_received()
+    );
+    let Some(wrote) = wrote else {
+        panic!(
+            "TRIGGER PRESENT is not shown: the module of the test did not write: the answer of prompt 3 was not seen\n{log:#?}"
+        );
+    };
+    assert_eq!(
+        wrote.file_before,
+        [
+            "start 1", "start 2", "end 1", "start 3", "end 2", "start 4", "end 3", "start 5",
+            "end 4"
+        ],
+        "TRIGGER PRESENT is not shown: the observer's file was not that of one engine process with four ends when the module wrote\n{log:#?}"
+    );
+    assert_eq!(
+        (wrote.again.as_slice(), wrote.mark),
+        ([2, 3, 4].as_slice(), 5),
+        "TRIGGER PRESENT is not shown: {wrote:?}"
+    );
+    assert_eq!(
+        file,
+        [
+            "start 1", "start 2", "end 1", "start 3", "end 2", "start 4", "end 3", "start 5",
+            "end 4", "end 2", "end 3", "end 4", "end 5"
+        ],
+        "TRIGGER PRESENT is not shown: the observer's file does not end with the repeated ends, or something else wrote after them\n{log:#?}"
+    );
+    // TRIGGER PRESENT: the repeated ends stand in a later read than the engine's own: more bytes than one read takes lie
+    // between the engine's last line and the first of them.
+    assert!(
+        wrote.between > POLL_BYTES,
+        "TRIGGER PRESENT is not shown: {} bytes between, one read takes {POLL_BYTES}",
+        wrote.between
+    );
+    // The bytes are in the file by state (the checks above hold that), so from here on a failure is the product's. The
+    // read at the run's end wrote the lines of a later read: the end with the new number, the last line of the file,
+    // which stands behind more than one read's bytes, has its line with its time.
+    let mark = format!(
+        "direct turn goal loop round {} ended: engine time {} ms, ",
+        wrote.mark,
+        B997_REPEATED_T + wrote.mark
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with(&mark)),
+        "the end the test wrote behind more than one read's bytes has no line with its time: the read at the run's end did not write the lines of a later read: the worker's log has no line for the end numbered {} with the engine time {} ms\n{log:#?}",
+        wrote.mark,
+        B997_REPEATED_T + wrote.mark
+    );
+
+    // Each repeated number has one line, and it is the line of the engine's own end, not of the repeated one.
+    for n in &wrote.again {
+        let of_n: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.starts_with(&format!("direct turn goal loop round {n} ended: ")))
+            .collect();
+        assert_eq!(
+            of_n.len(),
+            1,
+            "the end numbered {n} has {} lines: a number that the log repeats in a later read is written once for one engine process; the lines were not made with the goal module's own record of the ends: {of_n:#?}\n{log:#?}",
+            of_n.len()
+        );
+        assert!(
+            !of_n[0].contains(&format!("engine time {} ms", B997_REPEATED_T + n)),
+            "the line of the end numbered {n} is the repeated line's: {of_n:?}\n{log:#?}"
+        );
+    }
+    assert_eq!(
+        noted,
+        [
+            "end 1", "start 3", "end 2", "start 4", "end 3", "start 5", "end 4", "end 5"
+        ],
+        "{log:#?}"
+    );
 }

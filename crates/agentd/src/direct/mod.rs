@@ -1865,6 +1865,8 @@ async fn start_and_prompt(
             pid: hook_env.ctl.engine_pid_cell(),
         };
         let activity = Activity::new();
+        // A cancel read from here on is noted with what the driver holds the run for.
+        controls.install_activity(&activity);
         // A tool call that goes silent is bounded for the engines that ask for it (the default is none for the first engine).
         let tool_idle = crate::engine::watchdog::tool_idle(&req.engine, cfg.direct.tool_idle_s);
         activity.set_tool_idle(tool_idle);
@@ -5052,6 +5054,12 @@ async fn finish(
         late.drain();
     }
     let _pending = flusher.stop().await;
+    // The first read of the user's cancel, noted at this fixed place of the log: what the driver held the run for at
+    // that read, and when. A read can come at any moment of a run; its line stands here so that the log's order is the same
+    // from run to run. It is a note: nothing reads it.
+    if let Some(read) = hook_env.controls.cancel_read() {
+        app.log.line(&read.line());
+    }
     app.log.line(&format!(
         "direct turn ended: run={run} outcome={} label={:?}",
         classified.outcome.as_str(),

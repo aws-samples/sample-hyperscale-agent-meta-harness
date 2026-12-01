@@ -92,6 +92,47 @@ refusal texts. `test_repo_names.py` runs it through `scripts/lib/aws_target.py`,
   0, a sign, a long text shown cut; 60 letters shown whole and 61 shown cut hold the limit of 60 characters from both sides) ends with exit 1 as could not read and shows the answer; a count above 0 ends with exit 5; and none of them reaches the deploy
   call or a delete (`ReadAnswerCase`). The stand-in plays the state as CloudFormation documents it: a stack seeded with the status alone stays in it and holds no resource, and its `cloudformation deploy` makes a stack in that state as the AWS CLI's
   deploy does (held by `LeftEmptyCase`); its queries know the count `length` (`StandInCase`). The looks are 3 and the pause is 0 seconds, as in the other tests of the wait.
+- `test_setup_b1018_runner_stack_no_bucket.py` holds what setup does with a runner stack that names no bucket on a stage that is deployed. Each case
+  asserts the record of calls: no call that empties a bucket, and a delete-stack call only where the stack is deleted. `NamedCase`: the full setup on both
+  routes names `ROLLBACK_COMPLETE` without setup's tag, `CREATE_FAILED`, `DELETE_FAILED`, a state that ends in `_IN_PROGRESS` and any other state, changes
+  nothing and ends with 0; tags that cannot be read, a tag of another project and one of setup's two tags alone leave the stack untouched; a preflight
+  says the same sentence, and of the stack that a run would delete that a run without `--preflight-only` deletes it. `DeletedCase`: `ROLLBACK_COMPLETE` with setup's two tags is deleted with one plain delete-stack call after the deploy lock was
+  taken and before it is given back, on both routes, and without the lock nothing is deleted. `RefusedDeleteCase`: a delete that CloudFormation refuses
+  is named RETAINED, the run goes on to its end with exit 8 and the receipt's word, and the next run deletes the stack once the delete works.
+  `UnchangedCase`: `--keep-runner` reads and deletes nothing, a stack of another name is never read, and a runner that names its bucket is removed as
+  before in every state. `KeptClientCase`: the update that installs the client it kept does the same and holds the standing sentence back for such a
+  stack; an update that keeps the stack or installs a runner after all says that sentence once. `StatusWayCase` and `StandingWayCase`: the runner's line
+  of `--status` and `--doctor` for such a stack ends with what a full setup on the deployed stage does for its state, after one look and no read of the
+  tags, and then with what a teardown does (it removes the stage and leaves this stack); a runner that names its bucket and a stage that is not deployed keep their way out. `StuckCase`: a run that installs a runner stops at such a
+  stack in `DELETE_FAILED` with exit 7 and does not offer the full setup on a deployed stage as the way out. `BareCase` and `RemoveCase` run
+  `rn_runner_bare`, `rn_bare_text`, `rn_prepare_stack` and the delete of `rn_remove` at the level of the helper over answers the stand-in account does
+  not give.
+- `test_setup_b1018_dry_run.py` holds that a dry run makes no changing call. Each case reads the stand-in's record of calls and compares the
+  stand-in account and every file under the home folder before and after the run. `LeftRunnerCase`, `RolledBackCase` and `ReceiptCase`:
+  `./setup.sh --full --dry-run` on a deployed stage removes no runner that an earlier setup left, deletes no rolled-back stack and leaves the receipt
+  byte for byte; the same run without `--dry-run` then makes the change. `DeployedRoutesCase`, `UpdateRoutesCase`, `FreshRoutesCase` and
+  `KeptClientRoutesCase`: every other preview only reads (`--keep-runner`, `--preflight-only`, `--update`, `--teardown`, the client-only setup, both
+  routes, a stage that is deployed or not, an update with a kept client).
+- `test_setup_b1019_receipt_retained.py` holds the receipt's word `retained`. `ClearedCase`: a full setup on a deployed stage that removed the
+  runner, that finds no runner stack or that finds a stack that is no runner leaves a receipt without the word, on both routes, and `--status` ends as on a
+  stage without a leftover. `NoBucketCase` and `BareWordCase`: a stack without a bucket in any state but `ROLLBACK_COMPLETE` leaves the word, and status
+  ends as before. `BucketWordCase`: a word that names a bucket stays while that bucket exists or the look at it fails, and is cleared once the bucket is
+  gone. `StaysCase`: a run that retains again writes the word again, `--keep-runner` leaves the word of a runner that stands, a refused delete of a
+  rolled-back stack writes the word and keeps one that names a bucket, and a word of a teardown about network resources stays. `KeptClientUpdateCase`:
+  the update that installs the kept client clears the runner's word at its end by one look at the bucket, and a teardown's word when it begins.
+  `NoReceiptCase` runs `full_runner_word`, the one place that clears the word for that run, at the level
+  of the helper: without a receipt, and each condition alone.
+- `test_setup_b1012_small_points.py` holds three small points: `rn_runner_now_text` over answers of the read that are not one count
+  (`NowTextCase`), the full setup that keeps the runner on a deployed stage, which names the state of a stack in `REVIEW_IN_PROGRESS` without the sentence
+  about an install (`KeepRunnerCase`), and the three conditions of `full_kept_client` (`KeptClientConditionCase`).
+- `test_setup_b1019_word_at_the_begin.py` holds that no run clears a word that names the runner's stack when it begins. `KeptClientBeginCase`:
+  the update that installs the kept client keeps the word beside a stack that can hold resources, while the bucket it names stands and beside a
+  rolled-back stack without setup's tags, and clears it at its end when nothing of the runner stands. `UpdateBuildsBeginCase`: an update that builds
+  judges the word after it removed its runner, a runner it keeps on purpose is no leftover, and a teardown's word is cleared at the begin.
+  `MiddleCase`: an update and a full setup that fail after the confirmation leave the word, and `--status` names it with exit 8.
+- `test_setup_b1025_preview_promises.py` holds two promises of a preview. `DeployedDryRunCase`, `FreshDryRunCase` and `KeptClientDryRunCase`
+  read the stand-in client's record of calls: no dry run adds a line to it, and the plan says the same lines. `PreflightSentenceCase` and
+  `KeptClientPreflightCase`: a preflight says of the stack that a run would delete that a run without `--preflight-only` deletes it.
 - `test_setup_b1012_runner_stack_left_deployed.py` holds what setup does with a runner stack in `REVIEW_IN_PROGRESS` on a stage that is deployed, where no runner is installed. Each case deploys a stage with a full setup first
   and reads the record of calls from that moment on. A stack that holds no resource is no runner: `./setup.sh --full`, on the runner route and on the local route, and its preflight read it once, name it once by its state, say
   nothing of a removal, make no delete-stack call, no call that empties a bucket and no deploy, take no deploy lock and end with 0, and the receipt names nothing as retained; `--status` and `--doctor` print `not installed` with

@@ -6,6 +6,20 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.43] - 2026-12-01
+
+### Added
+
+- The session program's log has a line for the first read of a cancel with what the run was held for, a line for the start of each round the engine begins by itself, and a line for the end of every round, the last two with the engine's own time.
+
+### Fixed
+
+- `./setup.sh --full` on a deployed stage, and `./setup.sh --update` that installs a client an earlier update downloaded, no longer end with exit 8 when the runner stack names no bucket. They name the stack by its state, delete one whose first create rolled back and that carries setup's two tags, and leave any other untouched.
+- `./setup.sh --status` no longer prints RETAINED and ends with exit 8 after a later `./setup.sh --full` on the deployed stage removed the runner.
+- `./setup.sh --full --dry-run` on a deployed stage no longer removes a runner that an earlier setup left. It says what a run without `--dry-run` removes and changes nothing in the account.
+- `./setup.sh --status` keeps its RETAINED line and exit 8 after `./setup.sh --update` or `./setup.sh --full` while the runner stack or the bucket that the receipt names still stands. Setup no longer clears that word when a run begins. Each run judges it at its end, and a run that fails leaves it as it was.
+- `./setup.sh --dry-run` starts no `ham` command. Its config step reads the settings file itself.
+
 ## [5.42] - 2026-11-30
 
 ### Changed

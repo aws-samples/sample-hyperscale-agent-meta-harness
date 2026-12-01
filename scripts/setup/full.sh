@@ -588,7 +588,14 @@ full_state_begin() {
   st_set mode "${BUILD_ON:-runner}" || true
   # where the client is installed: the next update replaces the client there (C10)
   st_set bindir "$BINDIR" || true
-  st_set retained "" || true
+  # A word that names the runner's stack, or the stack and a bucket, is not cleared here, where nothing has looked at the account: the stack or
+  # the bucket can still stand (an update that installs the client it kept installs no runner and removes nothing). full_runner_word judges such a
+  # word at the end of the run, and a run that ends before that leaves it as it was. A word of another kind (a teardown's, about the stage's network
+  # resources) is cleared as before.
+  case $(st_get retained) in
+    "stack $SETUP_RUNNER_STACK"|"stack $SETUP_RUNNER_STACK and bucket "*) ;;
+    *) st_set retained "" || true ;;
+  esac
   # what the last run left about its failure and its build is not true of this one
   st_set failedPhase "" || true
   st_set detail "" || true
@@ -694,6 +701,8 @@ full_runner_flow() {
   FROM=$CL_DIR
   if [ "${KEEP_RUNNER:-0}" = 1 ]; then
     FULL_MODE_NOTE="the runner stack $SETUP_RUNNER_STACK and its bucket $RN_BUCKET are kept (--keep-runner)"
+    # this run built with the runner and keeps it on purpose: it is installed, not left behind (full_runner_word)
+    FULL_RUNNER_KEPT=1
   else
     # The checked client is nowhere but in the bucket that is emptied with the runner, and in the download folder of the receipt. The runner goes after the client is
     # installed and its config names the stage (full_configured), so a setup that is stopped in between still has a configured client.
@@ -722,7 +731,10 @@ full_reuse_flow() {
   ok "client for $CLIENT_PLATFORM: the copy downloaded and checked earlier for this commit, sha256 $CL_SHA"
   # a runner that an earlier setup left behind goes once the client is configured; a runner stack that was read as REVIEW_IN_PROGRESS without a resource is no
   # runner and stays as it is (full_reuse_runner_left read it before the plan)
-  if [ "$RN_EXISTS" = 1 ] && [ "${KEEP_RUNNER:-0}" != 1 ] && [ "${FULL_LEFT_EMPTY:-0}" != 1 ]; then FULL_REMOVE_RUNNER=1; fi
+  if [ -n "$RN_BARE" ]; then
+    # A stack that names no bucket (full_reuse_runner_left read it): no bucket is emptied for it, and only the one that is deleted is marked
+    [ "$RN_BARE_ACT" != delete ] || FULL_REMOVE_RUNNER=1
+  elif [ "$RN_EXISTS" = 1 ] && [ "${KEEP_RUNNER:-0}" != 1 ] && [ "${FULL_LEFT_EMPTY:-0}" != 1 ]; then FULL_REMOVE_RUNNER=1; fi
   return 0
 }
 
@@ -758,6 +770,61 @@ full_runner_end() {
     rn_remove || true
     rn_lease_release
   fi
+  full_runner_word
+}
+
+# full_runner_word: the receipt's word `retained` says what is true of the runner now. A run that ends with a runner RETAINED writes it (rn_remove,
+# rn_retain_unchecked). This is the one place that clears a word that names the runner's stack, at the end of full_runner_end, the last step of
+# every full setup and update about the runner. No run clears such a word when it begins (full_state_begin), so a run that ends before this step
+# (a build that fails after the confirmation) leaves the word as it was, and --status goes on printing RETAINED with exit 8. The word is cleared
+# when this run retained no runner (RUNNER_LEFT) and no runner stack stands (RN_EXISTS) or the stack holds nothing of a runner (RN_NO_RUNNER:
+# REVIEW_IN_PROGRESS without a resource, or ROLLBACK_COMPLETE without a bucket), a word that names the runner stack is cleared and the receipt saved.
+# A stack without a bucket in any other state can still hold what an earlier removal left, so the word stays as it stands.
+# A runner that stays on purpose (--keep-runner) or because another setup uses it leaves the word. A word that
+# a teardown wrote about the stage's network resources is not the runner's and is not this run's to judge: it stays as it was.
+# A word that names a bucket is not cleared on "no runner stack stands" alone: a removal that failed on the bucket wrote it, and the stack can go
+# another way while the bucket stays. So the run makes one look at the bucket the word names, the look the removal makes (rn_bucket_exists). While
+# the bucket exists, or while the look fails, the word stays for the bucket and the run says so once; a word that names only the stack costs no look.
+# A runner that this run built with and keeps on purpose (--keep-runner on a run that builds: FULL_RUNNER_KEPT of full_runner_flow) is installed, not
+# left behind: a word about its stack and its own bucket is no longer true and is cleared with no look, because that bucket is in use. A word that
+# names another bucket gets its one look there too.
+FULL_RUNNER_KEPT=0
+full_runner_word() {
+  local word bucket why kept=0
+  # a dry run writes nothing: the receipt stays byte for byte as it was
+  [ "${DRY:-0}" != 1 ] || return 0
+  [ "$RUNNER_LEFT" != 1 ] || return 0
+  if [ "$RN_EXISTS" = 1 ] && [ "$RN_NO_RUNNER" != 1 ]; then
+    # a runner stands: only the one this run built with and keeps on purpose is no leftover
+    [ "${FULL_RUNNER_KEPT:-0}" = 1 ] || return 0
+    kept=1
+  fi
+  # a run without a receipt holds no word: st_get prints nothing, so nothing is cleared and nothing is written
+  word=$(st_get retained)
+  case $word in
+    "stack $SETUP_RUNNER_STACK") ;;
+    "stack $SETUP_RUNNER_STACK and bucket "*)
+      bucket=${word#"stack $SETUP_RUNNER_STACK and bucket "}
+      # a text that is no name is put into no call: such a word is not this run's to judge
+      setup_safe_word "$bucket" || return 0
+      # the bucket of the runner this run keeps is in use, not left: no look is made at it
+      if [ "$kept" = 1 ] && [ "$bucket" = "$RN_BUCKET" ]; then
+        :
+      elif rn_bucket_exists "$bucket"; then
+        if [ "${AWS_RC:-0}" = 0 ]; then
+          warn "the bucket $bucket of a runner that an earlier setup could not remove still exists, so the receipt keeps listing it as RETAINED and ./setup.sh --status ends with exit 8. Empty and delete the bucket in the S3 console (account ${ACCOUNT:-this}), then run $(rn_retry_command) again: that run clears the word."
+        else
+          why=${AWS_ERR:-no answer}
+          why=${why//"$NL"/ }
+          warn "setup could not look at the bucket $bucket of a runner that an earlier setup could not remove ($why), so the receipt keeps listing it as RETAINED and ./setup.sh --status ends with exit 8. Run $(rn_retry_command) again once the look works."
+        fi
+        log_line "the receipt's word stays for the bucket $bucket"
+        return 0
+      fi ;;
+    *) return 0 ;;
+  esac
+  st_set retained "" || true
+  st_save || true
 }
 
 # full_runner_cleanup: a run whose build succeeded and that ends before full_configured (a client that does not run here, a settings file the client refuses, a failed step of
@@ -1246,8 +1313,9 @@ full_verified_copy() {
 # about the stage and the client (rn_runner_left_empty): one that holds no resource is no runner, so it is named by its state and nothing is removed; one that holds
 # a resource, or that cannot be read, ends the run there.
 full_existing() {
-  local left_empty=0
+  local left_empty=0 bare=0
   if rn_runner_left_empty; then left_empty=1; fi
+  if [ "$left_empty" != 1 ] && rn_runner_bare; then bare=1; fi
   step "The stage is already deployed"
   say "The stage $STAGE is already deployed in account $ACCOUNT, Region $REGION."
   if [ -n "$STAGE_ENDPOINT" ] && valid_endpoint "$STAGE_ENDPOINT"; then
@@ -1262,10 +1330,22 @@ full_existing() {
   fi
   if [ "$left_empty" = 1 ]; then
     say "$(rn_left_empty_text)"
+  elif [ "$bare" = 1 ]; then
+    # A stack that names no bucket is not a runner with a bucket: it is named once by its state and no bucket is emptied for it. Only one in
+    # ROLLBACK_COMPLETE that carries setup's tag goes, by the delete of the run that installs a runner, without a bucket step (rn_remove)
+    # A dry run marks nothing for removal: rn_bare_text says what a run without --dry-run does, and no lock is taken and no stack deleted
+    say "$(rn_bare_text)"
+    [ "$RN_BARE_ACT" != delete ] || [ "${DRY:-0}" = 1 ] || FULL_REMOVE_RUNNER=1
   elif [ "$RN_EXISTS" = 1 ] && [ "${KEEP_RUNNER:-0}" != 1 ]; then
-    # a runner from an earlier setup (its removal was stopped, or the setup was): the stage is deployed and no build is running, so it has no work left
-    FULL_REMOVE_RUNNER=1
-    say "The runner from an earlier setup is removed once the client is in place (--keep-runner keeps it)."
+    # a runner from an earlier setup (its removal was stopped, or the setup was): the stage is deployed and no build is running, so it has no work left.
+    # A dry run marks nothing for removal (setup.sh calls full_configured in a dry run too): it says what a run without --dry-run does, takes no
+    # deploy lock, empties no bucket and deletes no stack
+    if [ "${DRY:-0}" = 1 ]; then
+      say "A run without --dry-run removes the runner from an earlier setup once the client is in place (--keep-runner keeps it); this dry run removes nothing."
+    else
+      FULL_REMOVE_RUNNER=1
+      say "The runner from an earlier setup is removed once the client is in place (--keep-runner keeps it)."
+    fi
   fi
   say "To deploy a newer revision of the code run  ./setup.sh --update ."
   FULL_EXISTING=1
@@ -1274,11 +1354,13 @@ full_existing() {
 # full_existing_preview: --preflight-only on a stage that is deployed: what would be configured, and nothing is installed or written. It reads a runner stack in
 # REVIEW_IN_PROGRESS as the run itself does (rn_runner_left_empty), so it says the same sentence or ends the same way.
 full_existing_preview() {
-  local left_empty=0
+  local left_empty=0 bare=0
   if rn_runner_left_empty; then left_empty=1; fi
+  if [ "$left_empty" != 1 ] && rn_runner_bare; then bare=1; fi
   step "Preflight finished"
   say "The stage $STAGE is already deployed in account $ACCOUNT, Region $REGION${STAGE_ENDPOINT:+, endpoint $STAGE_ENDPOINT}."
   [ "$left_empty" != 1 ] || say "$(rn_left_empty_text)"
+  [ "$bare" != 1 ] || say "$(rn_bare_text)"
   say "Nothing is deployed again. Run again without --preflight-only to install and configure the client for it."
   exit 0
 }
@@ -1332,6 +1414,9 @@ full_reuse_runner_left() {
   if rn_runner_left_empty; then
     FULL_LEFT_EMPTY=1
     say "$(rn_left_empty_text)"
+  elif rn_runner_bare; then
+    # A stack that names no bucket is named once by its state; full_reuse_flow marks a removal only for the one that is deleted (RN_BARE_ACT)
+    say "$(rn_bare_text)"
   elif [ "${FULL_NOTE_ROUTE:-}" = held ]; then
     FULL_NOTE_ROUTE=kept
     rn_note_installed

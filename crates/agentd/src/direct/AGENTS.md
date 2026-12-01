@@ -303,7 +303,76 @@ The engine's own goal plugin runs the goal loop by default; agentd places it, wa
   delivery depends on it; the line bound `MAX_RUN_TOKENS` is a sanity limit and not a measure of what a run can spend, and no tighter bound is certain (every field of every line is the writer's, and a ceiling on tokens per second of the engine's life that never undercounts a real run lies above that limit for any run longer than a quarter of an hour), so a changed log can raise the figure, which the user guide says. Not covered: a call the engine never got an answer for, a run cut off before its end line, a helper agent's tokens inside a run no prompt reported, and
   a run with the goal loop off. The loop the harness drives (`LoopKind::Harness`) has no rounds log: its usage is what its answered prompts reported. Tests: `b824_usage.rs`, `direct_goal.rs`
   (`b824_the_run_usage_counts_the_failed_prompt_the_goal_loop_round_and_the_review_round`, scenario `goal_usage_failed_prompt`;
-  `b824_the_run_usage_counts_a_try_the_engine_ended_itself_and_the_harness_resumed`, scenario `goal_usage_engine_stop`).
+  `b824_the_run_usage_counts_a_try_the_engine_ended_itself_and_the_harness_resumed`, scenario `goal_usage_engine_stop`;
+  `b824_the_run_usage_counts_a_run_whose_end_only_the_read_at_the_runs_end_reads`, the first scenario with one more end
+  line that no look reads: the read at the run's end adds its counts).
+- The start of a round of the engine's own and the end of every round.
+  Beside the note of a round's end the module writes two log lines from the observer's rounds log. For the start line of a
+  follow-up round of the engine's own, when it first reads it:
+  `direct turn goal loop round <n> started by the engine itself: engine time <t> ms, seen at <ms> ms`. For every end line it
+  reads, the end of the run of a prompt of the driver's too:
+  `direct turn goal loop round <n> ended: engine time <t> ms, seen at <ms> ms`. `<n>` is the number the observer wrote into
+  the line: `started` and `ended` in `engine/plugins/harness-rounds/index.js` count the starts and the ends of one engine
+  process apart, each from 1, so `<n>` is the `started` value on a start's line and the `ended` value on an end's line.
+  Equal numbers name the same round while the observer counted exactly one start and one end for every run of the
+  process. The counts part when it counted otherwise: a run with a `beforeRun` and no `afterRun` or the other way, and,
+  in the engine simulator, the scripted first run, for which the simulator writes two start lines; equal numbers then
+  name different rounds. A line whose write failed is still counted (the observer raises the number before it writes),
+  so a line that is missing from the log parts nothing. `<t>` is the time the observer wrote into the line, the
+  engine's clock in milliseconds since the epoch (`engine time unknown` when the line has no whole-number `t`). `<ms>` is
+  the worker's clock when it read the line. `<ms>` stands behind `<t>`. The module looks only when it is asked, and it
+  is not asked while a prompt with its retries is open: a line the engine wrote in that time waits for the look at that
+  prompt's end, so at the first look after a prompt `<ms>` can stand behind `<t>` by the whole time the prompt and its
+  retries were open. At a look that follows another look with no prompt between them, `<ms>` stands behind by up to the
+  time between the two looks; for a line the read at the run's end writes, by the whole time from the engine's write to
+  that read, which has no bound. `<t>` is the time to measure with in every case. The gap from a round's end to the
+  start of the next round is read from the start's line of a round the engine began by itself and the end's line that
+  stands right before it in the worker's log, as `<t>` of that start less `<t>` of that end, and never from equal
+  numbers. When two ends' lines stand one after the other, the round that the second one ends has no start's line (the
+  run of a prompt of the driver's has none) and no gap is read for it. For the engine's first answer and its follow-up
+  round these are the start's line of the engine's own round and the end's line right before it. A try that failed has
+  an end's line too, so after a retry the first end's line is the failed try's and is not the answer's. In the rounds
+  log of the scenario `fixtures/engines/fake-acp/transcripts/direct/goal_usage_failed_prompt/goal.json` the lines are
+  start 1, start 2, end 1, start 3, end 2, start 4, end 3, start 5, end 4. The end numbered 1 is the end of the failed
+  first try and is not used for the first answer. The start numbered 3 is the run of the resume, a prompt of the
+  driver's: the worker writes it as the engine's own only because the simulator's two start lines for the scripted
+  first run put its number above the count of two begun prompts; with the pinned observer that run is numbered 2 and
+  has no line. The engine's own round is the start numbered 4, and the end's line right before it is the end numbered
+  2, the end of the answer: the gap of the follow-up round is `<t>` of the start numbered 4 less `<t>` of the end
+  numbered 2. The lines of one read are written in the order the log holds them (`rounds::round_lines`).
+  - Every read of the log writes them (`GoalHook::note_rounds`): a look (`GoalHook::poll_rounds`) and the read at the run's
+    end (`usage_outside_prompts`), which is the first to read what the engine wrote after the last look. No module is asked
+    once the user's cancel is up, and a hold that reaches the run's time limit ends the run, so a round the engine began
+    right before a cancel or the time limit, and every round of a run cancelled before its first ask, is read only there.
+    Its lines stand before the line `direct turn ended:`. The reader's place and the highest numbers noted keep a line from
+    being written twice. After an engine's death in a hold the worker starts the engine again while an automatic session is
+    left, and the next look reads the dead engine's last lines.
+  - A start is the engine's own when it is numbered above the count of the prompts the driver began in the engine process
+    that runs now (a count of 0 reads as 1): the rule of the question about an open round. The module counts
+    from what it is shown: `Event::PromptSent` adds one, and `Event::EngineStopped(Restarted)`, which the host raises where
+    `fresh::start` starts the engine anew, starts the count and the numbers anew. Each number is noted once for one engine
+    process, also when one look reads several start lines.
+  - The lines an engine process left unread when it was started anew. The observer appends to one log and numbers the runs
+    of one engine process from 1, so the first line a process writes is its start numbered 1, and the lines of the process
+    before stand in the log before it (the host raises `Restarted` when the old process is gone and before the new one is
+    started). A start that is read after a restart and before the next start numbered 1 is a line of the process before. It
+    is judged by the count and the highest number of that process, which `rounds::OwnStarts` keeps from the restart until
+    that start numbered 1, and gets its line as a round of that process. It moves nothing of the new process, so no round of
+    the new process is hidden by its number; one number can stand twice in a run's log, once for each process. The record is
+    kept only when the worker had read a start line of the process before. When it had read none, the unread starts of that
+    process stand between two starts numbered 1 and are judged by the count of the process that runs now. The highest number
+    starts anew at every start numbered 1. An end is noted once per number for one engine process (`rounds::EndsNoted`): an
+    end numbered 1 and a start numbered 1 each open the lines of a process.
+  - The count has two limits, and the line of a start cannot tell either from a round of the engine's own. It is too low
+    after rounds of the engine's own in one engine process, as it is for that question: the run of a later prompt of the
+    driver (the first prompt of a fresh session that keeps the process, a continue, a final message, a review round) is
+    numbered above the count, and its start is written as a round of the engine's own. It is too high after a begun prompt
+    that started no run (a prompt the engine did not take): the engine's first own round is then numbered at the count, and
+    its start gets no line. The line of an end is written for every round and has neither limit.
+  - Only the two whole numbers of a start line or an end line reach the log: the file is the engine user's to write. The
+    lines are no events; no outcome, vote or decision reads them, and the note of a round's end that the events carry is as
+    it was. The loop the harness drives has no rounds log and writes neither line; its own line for a round's end
+    (`crates/agentd/src/direct/goal/harness.rs`) begins with the same words and goes on `ended: stop`.
 - Not built: restarting the engine with `session/load` after a silence (the ladder's resume is used), a persistent `goal: off` line in `continue.md`. The card of a brake is the client's (`ham_core::goal_card`). Tests: `crates/agentd/tests/direct_goal_machine.rs`, `direct_goal_files.rs`, `direct_goal_tree.rs`, `direct_goal.rs`.
 
 ### The hold
@@ -391,7 +460,7 @@ that sees this (the `goal` module) votes `Wait { until }` at `on_turn_end` inste
   engine process of a run: the observer appends to it. The question is put only about an answered prompt, and the pinned engine
   has written the start line of that prompt's run by then (its end line may not be written yet), so the log's last round line is
   of the process that runs now, also when the engine that died left a start line open; a new engine whose observer wrote no
-  line is in the accepted rest below. The
+  line is in the accepted rest below. As far as the repository shows, the
   pinned engine writes a run's end line before it answers the prompt of that run, so none of its prompts' own runs stands open at
   the stop. The rule does not rest on that order, with one exception: an engine that started a round of its own before a later
   prompt of the driver and wrote that prompt's end line after its answer would have the prompt's own run read as a round, because
@@ -464,7 +533,7 @@ that sees this (the `goal` module) votes `Wait { until }` at `on_turn_end` inste
   and a real engine's timing there is not measured. The reason for the rule: an
   engine that reads as one that reported done while a round of its own is open would have unfinished work called done; a
   user's stop that is read by mistake names a cancel the user did make, and the work is kept either way. After a restart,
-  when the new engine's observer wrote no line, the dead engine's open start is the log's last round line, and a cancel at
+  when the new engine's observer wrote no line, the dead engine's open start numbered 2 or more is the log's last round line, and a cancel at
   the first stop of the fresh session reads as the user's stop with `session/cancel` written once; with a working observer it
   cannot happen. Tests: the sixteen tests of `crates/agentd/tests/b995_cancel_in_the_claim_wait_today.rs`.
 - A hold for a `WaitIdle` is not the engine at work, and the driver keeps the two facts of a stop apart (`driver::Held`: held at
@@ -519,7 +588,33 @@ that sees this (the `goal` module) votes `Wait { until }` at `on_turn_end` inste
   with a scripted answer holds that a later stop of a fresh session with no wait beside it is not asked about
   (`b1011_at_a_later_stop_of_a_fresh_session_nothing_is_asked_and_the_run_keeps_the_engines_outcome`). One reads the worker's
   sources: `fresh::start` is the one place that starts an engine process again and sets the count behind the restart
-  (`b1011_one_place_of_the_worker_starts_an_engine_process_again`).
+  (`b1011_one_place_of_the_worker_starts_an_engine_process_again`). It counts every call of `respawn` and of `replace_io`
+  that is not a declaration, so a call written by its path counts as a method call does.
+- The line of a read cancel.
+  The user's cancel reaches the worker in the answer to its own events call,
+  and the service tells it again on every later answer while it is recorded. The first read, the one that raises the
+  cancel signal, is noted: what the driver held the run for when the signal was raised, and the worker's clock at the read
+  in milliseconds since the epoch. A later read finds the signal up, changes nothing and is not noted. The run writes one log
+  line of the noted read, right before the line `direct turn ended:`:
+  `direct turn cancel read: the run was held for <word>, at <ms> ms`. A read can come at any moment of a run; the line has a
+  fixed place so that a run's log has the same order from run to run (`crates/agentd/tests/golden/user_cancel.json` holds the
+  line, and `b853_a_repeated_cancel_does_not_disturb_the_worker` of `crates/agentd/tests/direct_golden.rs` holds a run that
+  hears the cancel on every answer to the same log). The golden document holds the line with its word masked (`Norm::log_line`
+  of `crates/agentd/tests/direct_golden.rs`): in those runs the answer that carries the cancel is read while the run starts
+  up, and nothing in the code forces that read to come before the first prompt is open. Each of the three words is held by
+  the driver's state in `crates/agentd/tests/b1015_cancel_read_line.rs`. A session that ends before `finish` writes no line.
+  `<word>` is one of three fixed words:
+  - `the engine at work`: a stage is open (the exchange with the engine, from the start of its session through a prompt and
+    its retries to the prompt's answer), or the driver holds the run for a `Wait` (the engine works by itself).
+  - `the claim wait`: the driver holds the run for a `WaitIdle`, which only the goal module's wait for a sign of the claim votes.
+  - `nothing`: neither. Before the engine is started (the controls are given the run's `Activity` where it is made, and know
+    none before), at a stop while the modules are asked and the driver decides, while a person is asked, and after the
+    driver's last stop.
+  The driver says what it holds the run for at two places of `run_direct_stages`, around a stage's `watch` and around `hold`;
+  the value `Activity::holding` hands back sets `nothing` again when it is dropped, however the stage or the hold ended. The
+  word is read and the signal is raised under the lock that every change of the word takes, so the line names the state in
+  which the signal went up. The line is a note for a person who reads the log: no outcome, label, event, vote or decision
+  reads it, it changes no time of a send or a save, and it holds the word and the time and no text of the run.
 - A module that waits keeps its own bound: the hold has no cap of its own beyond the deadline and the silence limit. Tests: `crates/agentd/tests/direct_hold.rs`, `crates/agentd/tests/direct_hooks_unit.rs`.
 
 ### The research module

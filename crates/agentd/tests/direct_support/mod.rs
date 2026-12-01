@@ -2169,7 +2169,8 @@ const ERROR_OUTPUT_LINES: usize = 40;
 
 /// The text with which process 1 of the worker's namespace begins every line it writes to the error output. The product
 /// defines it in `say` of `crates/agentd/src/first.rs`: one `format!` holds this text, the words and the line end, and the line is
-/// written with one call, so a line of process 1 is never split. The text stands in that `format!` and in no constant that a test
+/// written with one call, so a line of process 1 is never split; its words hold no line end inside them, because each text that
+/// `say` is given is one line. The text stands in that `format!` and in no constant that a test
 /// could name. `b1013_the_prefix_of_process_1_in_the_rig_is_the_one_the_product_writes` therefore reads it from that source file,
 /// and a change of the prefix there fails that test.
 pub const PROCESS_1_PREFIX: &str = "agentd (process 1): ";

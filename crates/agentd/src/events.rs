@@ -2,10 +2,11 @@
 //! 2 s with a heartbeat every 60 s. A failed post is logged and never fails the turn.
 
 use crate::BoxFuture;
+use crate::acp::{Activity, HeldFor};
 use crate::creds::CredStore;
 use crate::http::{SignedHttp, SignedRequest};
 use crate::logging::LogSink;
-use crate::time::{format_rfc3339, new_ulid, now_unix};
+use crate::time::{format_rfc3339, new_ulid, now_millis, now_unix};
 use harness_protocol::api::internal::{
     EventsBatchRequest, EventsBatchResponse, HeartbeatRequest, PendingControl, TurnCompleteRequest,
 };
@@ -18,7 +19,7 @@ use harness_protocol::envelope::{
 };
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -374,6 +375,29 @@ pub struct Instruct {
     pub cancelled_in_batch: bool,
 }
 
+/// The first read of the user's cancel, as [`TurnControls::deliver`] made it: the read that raised the cancel signal.
+/// The service tells the cancel again on every later answer while it is recorded; those reads change nothing and are
+/// not noted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CancelRead {
+    /// What the driver held the run for when the cancel signal was raised.
+    pub held: HeldFor,
+    /// The worker's clock at the read: milliseconds since the epoch.
+    pub at_ms: u64,
+}
+
+impl CancelRead {
+    /// The worker's log line of this read. It holds one of the three fixed words of [`HeldFor::word`] and the time: no text of
+    /// the run, no path and no value of the session.
+    pub fn line(&self) -> String {
+        format!(
+            "direct turn cancel read: the run was held for {}, at {} ms",
+            self.held.word(),
+            self.at_ms
+        )
+    }
+}
+
 /// What [`TurnControls::deliver`] did with one batch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeliverReport {
@@ -395,6 +419,11 @@ pub struct TurnControls {
     instructions_rx: Mutex<Option<mpsc::Receiver<Instruct>>>,
     /// The modules of the run (`crate::direct::hooks`): every batch of controls is also shown to them. Set once, before the flusher starts.
     hooks: std::sync::OnceLock<crate::direct::hooks::Hooks>,
+    /// Where the driver says what it holds the run for. Set once, when the engine is about to start; until then a
+    /// read cancel finds the run held for nothing.
+    activity: OnceLock<Arc<Activity>>,
+    /// The first read of the user's cancel.
+    cancel_read: OnceLock<CancelRead>,
 }
 
 impl TurnControls {
@@ -411,7 +440,21 @@ impl TurnControls {
             instructions,
             instructions_rx: Mutex::new(Some(rx)),
             hooks: std::sync::OnceLock::new(),
+            activity: OnceLock::new(),
+            cancel_read: OnceLock::new(),
         }
+    }
+
+    /// The run's [`Activity`], where its driver says what it holds the run for. A cancel read from then on is noted
+    /// with that. Once: a second call changes nothing.
+    pub fn install_activity(&self, activity: &Arc<Activity>) {
+        let _ = self.activity.set(activity.clone());
+    }
+
+    /// The first read of the user's cancel, when one was read: what the driver held the run for at that read, and
+    /// when. The run writes its log line once, at its end.
+    pub fn cancel_read(&self) -> Option<CancelRead> {
+        self.cancel_read.get().copied()
     }
 
     /// Shows every later batch of controls to these modules, whatever the kind. Once: a second call changes nothing.
@@ -441,7 +484,23 @@ impl TurnControls {
         // value when no receiver exists yet.
         let cancel = controls.iter().any(|c| matches!(c, PendingControl::Cancel));
         if cancel {
-            self.cancel.send_replace(true);
+            // What the driver holds the run for is read as the signal is raised, under the lock the driver's changes of
+            // it take: the note names the state in which the signal went up. Only the first read is kept: the service tells
+            // the cancel again on every later answer, and such a read finds the signal up and changes nothing.
+            let raise = || {
+                self.cancel.send_replace(true);
+            };
+            let held = match self.activity.get() {
+                Some(activity) => activity.held_for_while(raise),
+                None => {
+                    raise();
+                    HeldFor::Nothing
+                }
+            };
+            let _ = self.cancel_read.set(CancelRead {
+                held,
+                at_ms: now_millis(),
+            });
         }
         let mut report = DeliverReport {
             cancel,

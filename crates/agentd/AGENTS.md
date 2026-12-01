@@ -434,6 +434,11 @@ The supervisor runs inside a microVM for one AgentCore session. It serves the ru
   `AGENTD_DIRECT_SNAPSHOT_EVERY_MS`. The input settings (all optional; a bad value is the default, above a maximum is the maximum): `AGENTD_DIRECT_INPUT_WAIT_S` (default 0 = never wait, at most the longest run, 2,592,000; the request's `inputWaitS` replaces it), `AGENTD_DIRECT_INPUT_MAX_REQUESTS` (3, at most 8, 0 never asks), `AGENTD_DIRECT_INPUT_MARGIN_S` (900, at most 3600), `AGENTD_DIRECT_INPUT_MIN_WINDOW_S` (300, 1 to 3600), `AGENTD_DIRECT_AUTO_SESSIONS_MAX` (1, at most 3), `AGENTD_DIRECT_USER_SESSIONS_MAX` (3, at most 8) and `AGENTD_DIRECT_OUTAGE_NOTICE_S` (1800, 1 to 86400). Engine-specific parts of the direct
   path (the rules listing command and parser, the locked settings file) live in `src/engine/direct.rs`, so the engine-neutral rule above
   holds.
+- The log line of a read cancel:
+  `src/direct/AGENTS.md` (the hold) says what the line holds, where the driver sets its word and where
+  the line is written. The
+  lines of the start of a round of the engine's own and of the end of every round are the goal module's, in the same
+  file: they are written at a look and at the read of the rounds log at the run's end.
 - A session that follows another one of the same run. The copies of a run are numbered within the run: a session with `turn` 2 or later reads the record of the newest earlier session that left one (`turns/<k>/snapshot.json`, in the worker's own prefix; a 404, or the 403 S3 answers for an absent key to a role that may list the bucket only under its own prefixes, asks the session before; three tries for any other error) and goes on counting from the larger of its `count` and the number of the restored commit (`harness: snapshot <n>`; `copies_counted`, so a session that left bundles without their records gives no number to two copies), so `snapshot.json` and the `savedCopy` event carry one number for one copy and the invocation needs no new member. The summary's `snapshots.count` stays the count of the session. The first look of a session compares the tree with the commit the repository stands at (the base in a first session, the restored commit in a later one), so a session saves no copy before a file changes. When the recorder's newest event is one beat interval old the flusher records a beat (`turn.progress`, `{"turn": 1, "alive": {"session": <turn>}}`, no `kind`; `EventRecorder::beat_due`), so two events of a live session are never further apart than the interval. While a blocking question is open (a `needs-input` with `blocking` true was recorded and neither its `input-received` or `input-closed` nor `turn.ended` has followed; `waits_for_answer`) no beat is written, because control-api finds an open question in the newest 200 events of the agent and the wait may last 30 days. The interval is the heartbeat's and never shorter than a minute (`MIN_BEAT_EVERY`), so a test's short heartbeat fills no event log. `turn.started` carries `beatS` (that interval in whole seconds) and `session` (the turn of the invocation), and the golden transcripts (`tests/golden/`) pin both: a reader of the events can tell a session that stopped answering from one that runs a long command (`ham_core::lost_session`).
 
 ## Work Guidance
@@ -500,13 +505,106 @@ precondition of `b884_over_a_whole_run_each_stored_bundle_is_hashed_once` names 
 without its record, or a copy the worker made and numbered that is not in the bucket) as a missing precondition, never as a file
 hashed twice.
 
+**What the golden stream of the deadline needs of the host.**
+
+`golden_deadline` of `tests/direct_golden.rs` records a run that its time limit ends while the stand-in engine holds the prompt. The
+limit counts from the moment the worker takes the invocation (`received` in `src/direct/mod.rs`;
+`the_deadline_counts_from_the_invocation_not_from_the_prompt` of `tests/direct_invocation.rs` holds that), so the run has to reach its
+prompt inside the limit, and how long that takes is the host's. The recorded document also follows two timers of the product. The
+transcript module stores a chunk one flush period (30 s) after the first message of the chunk, so a run that stays quiet for longer
+than the period after a message holds one chunk more in its document. A quiet session writes a beat when its newest event is 60 s old.
+
+Two tests hold the limit between them. The whole run keeps the real clock: it shows that the limit ends a real run and that
+the document of that run is the recorded one, and its bounds are wide enough for a busy host. So it cannot see a limit that fires
+too late by less than its bound on the cancel, or one that fires too soon by less than the time the host takes from the limit to
+the look that finds the cancel. The exact moment is held on a clock that the test moves, in `tests/b993_limit_moment.rs`. The
+driver arms the limit as one deadline, its own start and the plan's timeout (`run_direct_stages` in `src/direct/driver.rs`), on
+tokio's clock. On a paused clock `b993_the_limit_writes_its_cancel_at_its_moment_and_not_one_tick_sooner` runs `run_direct_prompt`
+against the in-process stand-in of `tests/b790_support/`, which holds the prompt until it reads a `session/cancel`, and looks at
+what the stand-in got one millisecond before the limit (no cancel) and at the limit (the cancel, with the clock still there); the
+run must end as `Watched::TimedOut`. `b993_the_looks_refuse_a_limit_one_tick_or_ten_seconds_from_its_moment` and
+`b993_the_last_look_refuses_a_run_that_did_not_end_for_its_time_limit` show that those looks refuse a limit at another moment and
+another end. That program does not hold how the worker gets the plan's timeout from the invocation: the whole run and
+`the_deadline_counts_from_the_invocation_not_from_the_prompt` hold that on the real clock.
+
+The whole run gives its run these bounds. The limit and the two bounds after it are each one and a half times the largest figure
+measured under a crowd, rounded up to five seconds:
+
+- The limit is `DEADLINE_LIMIT_S` (95 s: the 35 s of the next bound and one and a half times a start of 39.1 s). It was 15 s, and a
+  start slower than that turned the test red with a document that differed at line 13; it was then 75 s. The document holds two
+  transcript chunks: the messages up to the prompt, stored on the timer while the prompt is held, and the cancel with its answer,
+  stored when the engine is gone.
+- The prompt must be held one flush period and 5 s before the limit (35 s): `Deadline::with_limit` reads the period from the
+  transcript's settings.
+- The stand-in must have the run's cancel at the limit. The worker writes the cancel when the limit fires, and the stand-in writes
+  the line `notification session/cancel` to its log when it reads it. A look must find that line not before the limit and less
+  than `CANCEL_WITHIN_S` (25 s) after it. The moment the result came is not taken for the moment the limit fired: the end of a run
+  takes as long as the host makes it.
+- The result must come less than `ENDED_WITHIN_S` (55 s) after the look that found the cancel. This bound is the test's own: the
+  worker has no such limit, and the document does not need one. The transcript stores the cancel's chunk when the engine is gone,
+  which is early in the end of a run.
+- The run writes no beat: `deadline_opts` sets the heartbeat interval of this one run to an hour, as `golden_opts` leaves the looks of
+  the copy task out of every golden stream.
+
+What was measured, on a machine with 64 processors. A crowd holds runs of the test and busy loops to the processors it names.
+
+- The start (from the invocation to the stand-in's line `prompt held until session/cancel`) took 0.15 to 0.22 s alone. On two
+  processors that were each shared by 16 runs of the test and 64 busy loops the largest start was 39.1 s; with 56 busy loops on
+  each it was 38.0 s.
+- A look found the cancel 0.02 to 0.03 s after the limit alone, up to 7.6 s after it under the crowd of 64 busy loops, and 4.2 to
+  6.6 s after it on one processor shared by 16 runs and 96 busy loops. Under the crowd of 56 busy loops, with a test job of another
+  kind beside the first runs, a look found it 11.6 s and 15.1 s after the limit in 2 runs in 100 of a right worker: the bound of
+  10 s that the test first had refused those two runs.
+- The result came up to 24.1 s after the look that found the cancel under the crowd of 64 busy loops and up to 33.6 s after it on
+  the one processor with 96 busy loops, where the document of every run was the recorded one (96 runs that were not asked for this
+  bound). The bound of 25 s that the test first had refused every run there.
+- At these bounds every run passed alone (100 runs; the test takes its limit and about 0.3 s), under the crowd of 56 busy loops
+  with a job of script tests beside the first runs (100 runs; the start up to 38.5 s, the cancel's look up to 6.5 s after
+  the limit, the result up to 17.2 s after that look), under the crowd of 64 busy loops (100 runs; 24.6 s, 3.4 s,
+  20.5 s) and on the one processor with 96 busy loops (32 runs; 33.5 s, 5.9 s, 31.3 s).
+- A worker whose limit fires 10 s too soon and a worker whose limit fires 30 s too late were refused in every run, alone and under
+  the crowd of 64 busy loops (20 runs each). So were a worker that ends the run at once and a worker whose limit stops nothing
+  (20 runs each, alone).
+- A worker whose limit fires 10 s too late passed the whole run in every run alone (20 runs; a look found its cancel 10.02 to 10.03 s
+  after the limit): inside the bound a late limit reads as a slow host. The paused-clock program refused that worker, and the one
+  whose limit fires 10 s too soon, in every run.
+
+`run_and_look` runs the scenario and looks beside it every 10 ms for the stand-in's two lines and for the run's result, on a clock
+that starts before the invocation is sent. A look dates what it finds after it found it. `Deadline::kept_by` passes only a run whose
+stand-in had the prompt in time, had the cancel at the limit and whose result came in time after that cancel. It refuses every other
+run in a sentence of its own, before the document is compared:
+
+- `the run's time limit of <n> s passed before the stand-in engine had the prompt: ...` (the host started the run too slowly);
+- `the run ended <t> s after the invocation was sent, before its time limit of <n> s, and the stand-in engine never had the prompt: ...`;
+- `the stand-in engine had the prompt only <t> s after the invocation was sent, less than 35 s before the run's time limit of <n> s: ...`;
+- `the run ended <t> s after the invocation was sent while the stand-in engine held the prompt (...), and the stand-in engine never had a cancel: ...`;
+- `the stand-in engine had the run's cancel <t> s after the invocation was sent, before its time limit of <n> s, while the stand-in engine held the prompt ...`;
+- `the stand-in engine had the run's cancel only <t> s after the invocation was sent, 25 s or longer after its time limit of <n> s: ...`;
+- `the run's result came <t> s after the invocation was sent, 55 s or longer after the stand-in engine had the run's cancel ...`.
+
+Every refusal ends with the three moments the looks saw, so that a red run can be read whole:
+`The looks saw, in seconds after the invocation was sent: prompt <t>, cancel <t>, result <t>` (`none` for a moment that no look
+found; `Looks::moments`). The first, the third, the sixth and the seventh are what a slow host gets, and they say so; none of the
+seven is a pass. Four tests named `b993_` hold the refusals: a run whose limit of 1 s passes during a restore of 3 s, a run that the
+user's cancel ends while the prompt is held (the looks find the stand-in's line of that cancel, and the verdict refuses the run by
+it), a run whose setup fails, and a table of what the looks can see, 23 rows with a name each, which asks for the three moments at
+the end of every refusal and for the bounds that `golden_deadline` runs with. A fifth,
+`b993_the_steps_of_golden_deadline_refuse_a_run_that_ended_before_its_limit`, runs the steps of `golden_deadline` (`deadline_stream`)
+on a run that the user's cancel ends and expects the verdict's sentence. It fails when those steps no longer ask the verdict before
+they compare the document: a worker that ends the held run before its limit, after the transcript's first chunk, writes the recorded
+document, and only the verdict refuses it. The test runner gives `golden_deadline` no time limit. A worker
+whose limit stops nothing is ended by the worker's guard 60 s past the limit, and the test then fails with the fourth sentence; without
+that guard the rig's wait for the result ends the test 90 s past the limit. A run that the verdict passes has its result less than
+80 s past the limit, inside that wait.
+
 **The start of a real `agentd serve` process says which case it was.**
 
 `Direct::start_process` in `tests/direct_support/mod.rs` starts a real `agentd serve` process. 18 test programs use it: 15 call it
 themselves and 3 call it through `tests/b854_support/mod.rs`.
 With `Opts::first_process`, `unshare` (the namespace program) runs the worker as process 1 of its own process-id namespace. The `Process`
 value exists before any wait, so a start that fails ends what it started. If the rig never saw the namespace program's first child, the
-drop stops the program, ends each child it has with KILL, then ends the program.
+drop stops the program, ends each child it has with KILL, then ends the program; no test holds the stop before the KILL,
+because it guards a fork between the read of the list of children and the KILL, which a test cannot make without a time.
 
 The first wait looks for the namespace program's first child. The limit of 10 s and one look every 20 ms are unchanged. Each look also reads
 `/proc/<pid>/stat`. A child that lives shorter than one look cannot appear in the list of living children. Field 11 of `stat` counts the
@@ -551,17 +649,20 @@ LEFT: a process that binds this very port by number with address reuse on and li
 `agentd serve` prints the listen value it was given and not its listener's address, so it cannot be given port 0 and asked which port it
 chose.
 
-After each of the two tests with a taken port, the kernel keeps that port's closed connections in the state TIME-WAIT for up to about
-60 s. No process holds the port then. Meanwhile a plain bind of the port by its number is refused, and a bind with address reuse on
-works at once.
+After a test with a taken port in which the rig asked the test's listener, the kernel keeps that port's closed connections in the
+state TIME-WAIT for up to about 60 s, in which no process holds the port, a plain bind of the port by its number is refused and a
+bind with address reuse on works at once; after a test in which the rig made no connection to the port, the port is free at once.
 
 The rig does not end the child of a namespace program that a signal from outside ended after its fork and before a look saw the child:
 the program waited for none, and the child is no longer listed under it. `child_of` is unchanged: 10 s, 20 ms, the bare sentence
 `agentd under the namespace program <pid>`. `Process::worker_pid` and the second rig of `tests/b883_first_process.rs` call it. They look
 for the worker under process 1 and have no program of their own to wait for.
 
-`tests/b1013_rig_start_says_which.rs` has 17 tests. 10 tests each make one case from outside, read the rig's sentence for it and check
+`tests/b1013_rig_start_says_which.rs` has 18 tests. 10 tests each make one case from outside, read the rig's sentence for it and check
 that nothing of the start is left running. 1 test,
+`b1013_a_start_whose_listening_line_a_line_of_process_1_breaks_comes_up`, makes a start whose error output holds a line of process 1
+between two pieces of the worker's listening line and checks that the start comes up. It fails when the start compares whole lines
+without `says_it_listens`. 1 test,
 `b1013_a_start_that_fails_before_its_first_look_ends_the_child_the_namespace_program_already_has`, fails a start itself with words of
 its own while the namespace program has a child that no look saw. It reads those words and checks that the rig ends the program and
 that child. It fails when the drop does not call `Process::end_unseen_children`. 4 tests give `says_it_listens` a text and start
