@@ -441,3 +441,27 @@ fn the_question_cards_of_the_recovery_ladder_are_unchanged() {
     );
     assert_eq!(only(&q).kind, NoticeKind::NeedsInput);
 }
+
+// ----: the goal line of a run whose first prompt is the goal -------------------------------------------------------------------
+
+/// Regression: passes before the change. The line the run screen shows when the goal loop starts is the worker's own sentence, whole and
+/// on one line: the client adds nothing to it and takes nothing from it, for the engine's own loop and for the loop the harness drives.
+#[test]
+fn b869_the_on_line_is_the_workers_own_sentence() {
+    for sentence in [
+        "Goal loop on: your prompt is the goal, and the engine checks it after each round.",
+        "Goal loop on: your prompt is the goal, and the harness asks OpenCode whether it is met after each round.",
+    ] {
+        let n = only(&goal(1, "on", json!({"text": sentence})));
+        assert_eq!(n.kind, NoticeKind::GoalLoop);
+        assert_eq!(n.text, sentence);
+        assert!(!n.text.contains('\n'));
+        assert!(!n.kind.is_run_notice());
+    }
+    // An event that carries no sentence of its own still reads as the loop being on.
+    let bare = only(&goal(1, "on", json!({})));
+    assert_eq!(
+        bare.text,
+        "Goal loop on: the engine checks the goal after each round."
+    );
+}

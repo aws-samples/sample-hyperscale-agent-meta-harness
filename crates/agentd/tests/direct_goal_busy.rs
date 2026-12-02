@@ -520,6 +520,7 @@ fn the_users_switch_for_running_commands_turns_the_cpu_signal_off_too() {
         final_message: None,
         new_calls: None,
         outside_checkout_note: None,
+        prompt_as_goal: None,
     });
     assert!(!s.busy_signal());
     // the limits of the brake keep their meaning

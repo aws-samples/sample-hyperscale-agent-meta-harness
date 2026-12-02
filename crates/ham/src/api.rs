@@ -203,6 +203,13 @@ pub fn predates_remove_earlier_records_words() -> String {
     "this stage predates the switch for the earlier run's records, so it leaves them in place anyway; run `ham config unset run.remove_earlier_records` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
 }
 
+/// What `ham` says when the stage predates the switch of the goal text: the key that put the member into the request, with its
+/// value, and the two ways out. Such a stage gives every run the fixed goal text, so the run would behave as the key asks; the request
+/// is still not sent again without the member, because the stage that refused it is not the one the key was written for.
+pub fn predates_prompt_as_goal_words() -> String {
+    "this stage predates the switch of the goal text, so it gives every run the fixed goal text anyway; run `ham config unset run.prompt_as_goal` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
+}
+
 /// What `ham` says when the stage predates the copy interval of a run: the key that put the member into the request, with its value, and
 /// the two ways out.
 ///
@@ -537,6 +544,9 @@ impl<P: ControlPlane> Api<P> {
     ///
     /// And for the switch of the delivery note: the code
     /// `stage-predates-delivery-note` and the words of [`predates_delivery_note_words`].
+    ///
+    /// And for the switch of the goal text: the code
+    /// `stage-predates-prompt-as-goal` and the words of [`predates_prompt_as_goal_words`].
     pub async fn start_direct_run(
         &self,
         req: &StartDirectRunRequest,
@@ -650,6 +660,22 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-remove-earlier-records".into(),
                         message: predates_remove_earlier_records_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // The switch of the goal text, `promptAsGoal` in the `goal` member of `run.prompt_as_goal = false`.
+        let result = match (result, req.goal.and_then(|g| g.prompt_as_goal)) {
+            (Err(ApiError::Http { status: 400, error }), Some(false))
+                if names_member(&error, &body, "promptAsGoal") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-prompt-as-goal".into(),
+                        message: predates_prompt_as_goal_words(),
                         request_id: error.request_id,
                     },
                 });

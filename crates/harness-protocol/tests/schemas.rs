@@ -726,6 +726,15 @@ const FROZEN: &[(&str, &str)] = &[
         "1.65.0",
         "f62913f4382d5aeaeb0d077581d8c08a734df012262026d5548563d0701f250b",
     ),
+    // 1.66.0, the first prompt of a run as the engine's goal. `GoalOptions` gains the optional `promptAsGoal`
+    // (`openapi-v1.json`): `false` gives the engine the fixed goal text of the releases before, absent and `true` leave the worker's
+    // default. A `goal` object without the member is byte for byte the object of 1.65.0. A service or a worker of 1.65.0 refuses a
+    // request that holds the member (`GoalOptions` denies unknown fields), so a client sends it only for the choice `false`. Both
+    // OpenAPI documents change their info.version. The wire format of every other member is unchanged.
+    (
+        "1.66.0",
+        "196674a10601e7d86152ca53e0a3340065d7b4ae5d826730c3419c496efc51e0",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -1464,8 +1473,7 @@ fn b866_frozen_1_64_0_is_a_new_line_and_the_1_63_0_line_did_not_move() {
     assert_ne!(v163[0].1, v164[0].1);
 }
 
-/// 1.65.0 follows the 1.64.0 line: that line keeps its hash, the new line differs from it,
-/// and it is the newest.
+/// 1.65.0 follows the 1.64.0 line: that line keeps its hash and the new line differs from it.
 #[test]
 fn b981_frozen_1_65_0_is_a_new_line_and_the_1_64_0_line_did_not_move() {
     let v164: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.64.0").collect();
@@ -1480,7 +1488,25 @@ fn b981_frozen_1_65_0_is_a_new_line_and_the_1_64_0_line_did_not_move() {
         "a67b00291436d38c1b0c46fe3701f28301943b0937472dbd15b8404e114a2b66"
     );
     assert_ne!(v164[0].1, v165[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.65.0"));
+}
+
+/// 1.66.0 follows the 1.65.0 line: that line keeps its hash, the new line differs
+/// from it, and it is the newest.
+#[test]
+fn b869_frozen_1_66_0_is_a_new_line_and_the_1_65_0_line_did_not_move() {
+    let v165: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.65.0").collect();
+    let v166: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.66.0").collect();
+    assert_eq!(
+        (v165.len(), v166.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v165[0].1,
+        "f62913f4382d5aeaeb0d077581d8c08a734df012262026d5548563d0701f250b"
+    );
+    assert_ne!(v165[0].1, v166[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.66.0"));
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.

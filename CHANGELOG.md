@@ -6,6 +6,22 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.45] - 2026-12-01
+
+### Added
+
+- Your first prompt is now the goal the engine works toward in the goal loop, on Cline and on OpenCode. A prompt over about 1,450 bytes is named in the goal and not repeated. Your prompt still reaches the engine as typed, and a message to a working run leaves the goal as it is.
+- Set `run.prompt_as_goal` off with `ham config set run.prompt_as_goal off`, `/config` or the Settings screen row "Prompt as goal" to give the engine the fixed goal sentence of earlier versions. The setting is on by default and takes effect with the next run. A stage that predates the setting refuses a run that turns it off, in one sentence.
+- The lifecycle texts that `ham rules init` installs ask the engine for its own estimate before the work: on a task that takes the eight steps it writes `Estimate: <N> cycles.` on its goal card. A cycle is one change followed by a full test run.
+- The texts ask each message that ends a prompt to say what the work took: "Estimate <N> cycles; the work took <M>." on the eight steps and "The work took <M> cycles." on the quick path. A run of the eight steps says its estimate in its message only when it wrote a goal card.
+- The harness reads nothing of the estimate and ends no run at a number.
+- For the person who runs a stage: the stage variable `AGENTD_GOAL_ESTIMATE_ASK` is off by default. On, the goal of a run whose first prompt is the goal ends with one sentence that asks for a forecast before the first edit.
+
+### Changed
+
+- The goal loop's first line on the run screen reads "Goal loop on: your prompt is the goal, and the engine checks it after each round." On OpenCode it reads "Goal loop on: your prompt is the goal, and the harness asks OpenCode whether it is met after each round."
+- The default review prompt now asks for one revert and one focused test at a time in a scratch copy of the work, never a script over the files. The engine sets the time limit of each try from its own timing of the test on the unchanged work. A run's rules can add their closing line to the review's last message. `ham rules init` replaces a `review.md` that still holds an earlier default, so the next setup or update brings it up to date and says `updated`. A `review.md` you edited is kept.
+
 ## [5.44] - 2026-12-01
 
 ### Fixed

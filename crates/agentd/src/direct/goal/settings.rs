@@ -6,8 +6,8 @@
 use crate::direct::goal::machine::Limits;
 use crate::direct::goal::watch::{HelperLimits, WatchLimits};
 use harness_protocol::direct::{
-    GOAL_COMMAND_GRACE_S, GOAL_NEW_CALLS, GOAL_ROUND_CALLS, GOAL_ROUND_MIN_CALLS,
-    GOAL_ROUND_WINDOW_S, GoalOptions, GoalRange,
+    CONTINUATION_MARK, GOAL_COMMAND_GRACE_S, GOAL_NEW_CALLS, GOAL_ROUND_CALLS,
+    GOAL_ROUND_MIN_CALLS, GOAL_ROUND_WINDOW_S, GoalOptions, GoalRange,
 };
 use std::path::PathBuf;
 use std::time::Duration;
@@ -32,6 +32,72 @@ pub const DEFAULT_GOAL_TEXT: &str = "Finish the task you were given. If this tas
 .ham/records names in place of .ham), its numbered checks are the goal: every check must pass in a run made after your last edit. Answer each question about \
 the goal from the output of those checks, not from memory. If you cannot make progress, end your final message with a line that starts with \
 BLOCKED: and says what is missing. Work outside this checkout is not a blocker: report it as NOT DONE lines and finish the rest.";
+
+/// The first sentence of [`DEFAULT_GOAL_TEXT`]. In a run whose own first prompt is the goal the prompt stands in its place and the
+/// rest of the text is the tail.
+pub const GOAL_FIRST_SENTENCE: &str = "Finish the task you were given. ";
+
+/// What stands in the prompt's place when the prompt and the tail together are longer than [`MAX_GOAL_TEXT`]. It names the request
+/// that started the run, which the first prompt of every session of the run holds.
+pub const GOAL_NAMES_PROMPT: &str =
+    "The goal is the request that started this run; it is too long to repeat here.";
+
+/// A one-line ask for a forecast: the last sentence of the tail when the stage turns it on.
+/// It is text for the engine and nothing else: the harness reads no answer to it.
+pub const GOAL_ESTIMATE_ASK: &str =
+    "Before your first edit, say in one line how many change-and-test cycles you expect.";
+
+/// The clause of [`DEFAULT_GOAL_TEXT`] that says what the goal is, and what the tail says in its place: there the goal is the prompt, and
+/// the checks of the card show when it is met.
+const CHECKS_ARE_THE_GOAL: &str = "its numbered checks are the goal";
+const CHECKS_SHOW_THE_GOAL_MET: &str = "its numbered checks show when this goal is met";
+
+/// The person's prompt of a run: `prompt` up to the paragraph the service adds to a resumed run ([`CONTINUATION_MARK`]), without the white
+/// space at its ends.
+fn persons_prompt(prompt: &str) -> &str {
+    prompt
+        .split(CONTINUATION_MARK)
+        .next()
+        .unwrap_or(prompt)
+        .trim()
+}
+
+/// The first 16 characters of the SHA-256 of a goal text, in hex. The worker's line of the armed goal names it in the text's
+/// place, so a reader of the log can tell which text a run was armed with and the log holds no word of it.
+pub fn goal_checksum(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The goal text of a run whose own first prompt is the goal: the person's prompt, an empty line and the tail.
+///
+/// The person's prompt is `prompt` up to the paragraph the service adds to a resumed run ([`CONTINUATION_MARK`]), without the white space
+/// at its ends. The tail is `todays_text` (the text the run would have had: the default with the run's records folder, with or without
+/// the sentence about work outside the checkout) without [`GOAL_FIRST_SENTENCE`], with the clause "its numbered checks are the goal"
+/// reworded. When the two are longer than [`MAX_GOAL_TEXT`] bytes together, [`GOAL_NAMES_PROMPT`] stands in the prompt's place: a part
+/// of a request is never called the goal.
+///
+/// `None`, and the run keeps `todays_text`, when the person's prompt is blank, when `todays_text` does not start with
+/// [`GOAL_FIRST_SENTENCE`] (the stage named another text), or when not even the naming sentence fits before the tail.
+pub fn goal_from_prompt(prompt: &str, todays_text: &str) -> Option<String> {
+    let person = persons_prompt(prompt);
+    if person.is_empty() {
+        return None;
+    }
+    let tail = todays_text.strip_prefix(GOAL_FIRST_SENTENCE)?.replacen(
+        CHECKS_ARE_THE_GOAL,
+        CHECKS_SHOW_THE_GOAL_MET,
+        1,
+    );
+    [person, GOAL_NAMES_PROMPT]
+        .into_iter()
+        .map(|head| format!("{head}\n\n{tail}"))
+        .find(|text| text.len() <= MAX_GOAL_TEXT)
+}
 
 /// [`DEFAULT_GOAL_TEXT`] names the records folder `.ham`. In a run that works in another folder (COMPAT-CAH-DATA: `.cah`) the default text names that
 /// folder in its place, so the plugin's follow-up prompts agree with the first line of the first prompt. A text the user wrote is returned as it is.
@@ -127,6 +193,12 @@ pub struct GoalSettings {
     pub final_window: Duration,
     /// Whether the goal prompts carry [`OUTSIDE_CHECKOUT_NOTE`].
     pub outside_note: bool,
+    /// Whether the run's own first prompt is the goal.
+    /// [`GoalSettings::with_prompt`] makes the text, and sets this false when the run keeps the fixed text after all.
+    pub prompt_goal: bool,
+    /// `AGENTD_GOAL_ESTIMATE_ASK` (off; `on`, `1`, `true`, `yes` or `enabled` switches it on): the tail of a goal that is the run's own
+    /// prompt ends with [`GOAL_ESTIMATE_ASK`].
+    pub estimate_ask: bool,
 }
 
 fn number(
@@ -273,6 +345,13 @@ impl GoalSettings {
             final_message: on("AGENTD_GOAL_FINAL"),
             final_window: secs("AGENTD_GOAL_FINAL_S", 120, 5, 600),
             outside_note: true,
+            prompt_goal: true,
+            estimate_ask: get("AGENTD_GOAL_ESTIMATE_ASK").is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "on" | "1" | "true" | "yes" | "enabled"
+                )
+            }),
         }
     }
 
@@ -310,7 +389,47 @@ impl GoalSettings {
             s.outside_note = false;
             s.goal_text = strip_outside_note(&s.goal_text);
         }
+        if g.prompt_as_goal == Some(false) {
+            s.prompt_goal = false;
+        }
         s
+    }
+
+    /// These settings for a run whose first prompt is `prompt`. When the prompt is the goal (`prompt_goal`) and
+    /// [`goal_from_prompt`] gives a text, that text is the goal text; otherwise the goal text stays and `prompt_goal` is false. `arm` calls
+    /// it after the request and the records folder have shaped the text, so they act on the tail only.
+    pub fn with_prompt(&self, prompt: &str) -> Self {
+        let mut s = self.clone();
+        let composed = if !s.prompt_goal {
+            None
+        } else if s.estimate_ask {
+            goal_from_prompt(prompt, &format!("{} {GOAL_ESTIMATE_ASK}", s.goal_text))
+        } else {
+            goal_from_prompt(prompt, &s.goal_text)
+        };
+        match composed {
+            Some(text) => s.goal_text = text,
+            None => s.prompt_goal = false,
+        }
+        s
+    }
+
+    /// Which of its three forms the goal text of these settings has for a run whose first prompt is `prompt`, in the words of the
+    /// worker's line of the armed goal: `prompt quoted` (the person's prompt, an empty line, the tail), `prompt named`
+    /// ([`GOAL_NAMES_PROMPT`] in the prompt's place) or `fixed text` (the run keeps the fixed text: the user's switch, a blank prompt, a
+    /// text the stage named). It is called on the settings [`Self::with_prompt`] returned.
+    pub fn goal_form(&self, prompt: &str) -> &'static str {
+        if !self.prompt_goal {
+            "fixed text"
+        } else if self
+            .goal_text
+            .strip_prefix(persons_prompt(prompt))
+            .is_some_and(|rest| rest.starts_with("\n\n"))
+        {
+            "prompt quoted"
+        } else {
+            "prompt named"
+        }
     }
 
     /// The prompt that restarts a quiet loop, with or without the sentence about work outside the checkout.

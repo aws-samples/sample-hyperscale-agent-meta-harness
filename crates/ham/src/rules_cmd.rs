@@ -7,7 +7,7 @@
 //! user believes applies must never be dropped silently. Everything is checked with `ham_core::rules`, the validator
 //! control-api runs again.
 //!
-//! `init` writes the default rules file and `continue.md` once and never overwrites a file the user edited, and installs the lifecycle pack: its contract as the rule
+//! `init` writes the default rules file, `continue.md` and `review.md` once and keeps a file the user edited, and installs the lifecycle pack: its contract as the rule
 //! `10-lifecycle.md` and its seven skills in `~/.config/ham/skills/`.
 //! The contract comes in
 //! three texts, and the setting `run.lifecycle_flow` of `config.toml` picks one: `auto` (the default: the model chooses the
@@ -15,7 +15,8 @@
 //! there is kept, except one that holds exactly an earlier text of the same pack file (`lifecycle/pack.history.json`): nobody edited it, so it is
 //! replaced by the current text and the output says `updated ... (was pack X.Y.Z; not edited by you)`. The same holds for the default rules file: one that holds exactly
 //! an earlier default (`crates/ham-core/assets/default-rules.history.json`) is replaced and the output says `updated ... (was an earlier default; not edited by you)`;
-//! an edited one is kept and the output says so. `edit` opens a file in
+//! an edited one is kept and the output says so. The review file is brought up to date the same way from its own list,
+//! with the same `updated` line; any other `review.md` is kept as it is. `edit` opens a file in
 //! `$VISUAL`, `$EDITOR`, else `vi`, then validates it; `show` prints what the next run would send, the skills included. None of them needs the
 //! network, a config file or AWS credentials.
 
@@ -392,9 +393,9 @@ pub fn next_run_engine(env: Env<'_>) -> &'static ham_core::engines::Engine {
         .map_or_else(ham_core::engines::default_engine, |(engine, _)| engine)
 }
 
-/// `ham rules init`: the default rules file where the directory holds none, and `continue.md` where there is none. A default that is already
-/// there is brought up to date when it holds exactly an earlier default (nobody edited it); an edited one is kept. `engine` is the engine
-/// the line about the nudge file names ([`next_run_engine`]).
+/// `ham rules init`: the default rules file where the directory holds none, and `continue.md` and `review.md` where there is none. A default
+/// rules file or a review file that is already there is brought up to date when it holds exactly an earlier default (nobody edited it); an
+/// edited one is kept. `engine` is the engine the line about the nudge file names ([`next_run_engine`]).
 fn init(p: &Paths, engine: &ham_core::engines::Engine, out: &mut dyn Write) -> Result<(), String> {
     ensure_dir(&p.dir, "the rules")?;
     let default = p.dir.join(DEFAULT_RULES_NAME);
@@ -468,7 +469,8 @@ fn init(p: &Paths, engine: &ham_core::engines::Engine, out: &mut dyn Write) -> R
             ),
         );
     }
-    // The review prompt: written once, never over a file the user edited.
+    // The review prompt: written where there is none. A file that is there and holds exactly an earlier default was never edited and
+    // is brought up to date, as the default rules file is; any other file is the user's and is kept as it is.
     if let Some(parent) = p.review_md.parent() {
         ensure_dir(parent, "the review file")?;
     }
@@ -481,13 +483,22 @@ fn init(p: &Paths, engine: &ham_core::engines::Engine, out: &mut dyn Write) -> R
             ),
         );
     } else {
-        say(
-            out,
-            format!(
-                "kept {} (already there; not changed)",
-                p.review_md.display()
+        match pack::refresh_default_review(&p.review_md)? {
+            Installed::Updated { .. } => say(
+                out,
+                format!(
+                    "updated {} (was an earlier default; not edited by you)",
+                    p.review_md.display()
+                ),
             ),
-        );
+            Installed::Same | Installed::KeptEdited | Installed::Created => say(
+                out,
+                format!(
+                    "kept {} (already there; not changed)",
+                    p.review_md.display()
+                ),
+            ),
+        }
     }
     Ok(())
 }

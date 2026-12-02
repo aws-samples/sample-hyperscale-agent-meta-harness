@@ -765,6 +765,13 @@ expression: value
               "null"
             ]
           },
+          "promptAsGoal": {
+            "description": "Protocol 1.66.0: whether the engine's goal for the run is the run's own first prompt, followed by the harness's short rule on\nthe goal card and on `BLOCKED:`. `false` gives the engine the fixed goal text of the releases before; absent and `true` leave the\nworker's default, which is the prompt.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "roundCalls": {
             "description": "Protocol 1.42.0: tool calls in a row with an unchanged tree and no new text that end the run (5 to 1,000; the stage default is 30).",
             "format": "uint32",
@@ -2568,7 +2575,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.65.0"
+    "version": "1.66.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

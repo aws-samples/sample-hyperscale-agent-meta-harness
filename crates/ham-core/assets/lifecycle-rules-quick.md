@@ -15,6 +15,7 @@ Q4 Update the nearest AGENTS.md and the docs your change makes untrue. Every pat
 Q5 `git status` must show only files the task needs. Commit test and fix together with what, why and the command that proved it; never --no-verify. End the commit message with a blank
    line and then, as its very last line, `Flow: quick`. Your last message quotes the failing line each new test showed, lists each command with its exit code, the level you saw it at and
    the requirement it shows, then a NOT DONE line for each unmet or unchecked requirement and your NOT RUN lines.
+   Each message that ends a prompt also says "The work took <M> cycles." (a cycle: one change followed by a full test run).
 
 Outside this checkout. An item that needs another repository, a deployment, credentials or a person is not a blocker. Do not search for it and change nothing
 outside the repository but scratch files in /tmp; do every part you can here, then write one line per item in your last message: "NOT DONE: <item> - <why>; <what someone must do>". A check you did not

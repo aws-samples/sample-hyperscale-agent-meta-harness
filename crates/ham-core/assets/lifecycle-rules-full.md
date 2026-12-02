@@ -6,7 +6,7 @@ skill and its check (LC-n). Without skills, follow the steps as written.
 Records. A first prompt line naming the records folder replaces .ham below. Read .ham/records first if present (lifecycle-loop): `off` writes none; a folder replaces .ham in the paths below.
 
 1. Goal card. Write .ham/lifecycle/GOAL.md from the request with the labels SPECIFIC, MEASURABLE (numbered checks, each "1. `command` -> expected result"), ACHIEVABLE
-   (scope, what must not change), TIME-BOUND (the stop rule of step 6) and VERIFY. Map each requirement of the request to a check; write the part of one that needs something outside this
+   (scope, what must not change), TIME-BOUND (`Estimate: <N> cycles.` then the stop rule of step 6) and VERIFY. Map each requirement of the request to a check; write the part of one that needs something outside this
    checkout on the ACHIEVABLE line as out of scope, not as a check. If the session gave you a goal text,
    keep its wording in the card. If the repository has any commit (a new project's first counts), the ACHIEVABLE line must begin exactly "ACHIEVABLE: Base commit: <git
    rev-parse HEAD before your first change>."; the rest of that line follows it. Put no commit hash on any other line of .ham/lifecycle/*.md
@@ -29,7 +29,8 @@ Records. A first prompt line naming the records folder replaces .ham below. Read
    theory, change and result, end the log with "BLOCKED: <what in this checkout cannot go on>", and end your final message with that line. Skill: lifecycle-loop (LC-6).
 7. Deliver. The root AGENTS.md says how to build and test, unless the user says to write no AGENTS.md; the README says how to run. The final commit says what, why and the
    test evidence. End its message with a blank line and then, as its very last line, `Flow: full`. Commit everything, the log included, before your last message; whatever is left is
-   committed for you as harness: turn N. Your last message lists the NOT DONE lines, then each check as PASS or FAIL with its command and counts. Skill: lifecycle-delivery (LC-7).
+   committed for you as harness: turn N. Your last message lists the NOT DONE lines, then each check as PASS or FAIL with its command and counts.
+   With a card, each message that ends a prompt also says "Estimate <N> cycles; the work took <M>." Skill: lifecycle-delivery (LC-7).
 8. Self-check. Run the script of lifecycle-check (it is in the skills folder, not in the repository: find / -name lifecycle_check.py -not -path '/proc/*') and fix what it
    names before your last message. If you cannot run it, log NOT RUN | lifecycle_check.py | <reason>. Skill: lifecycle-check (LC-8).
 
@@ -49,6 +50,7 @@ same BLOCKED: line.
 Rules for every step
 - Write each record from what you observed, right after you observed it; never from memory or to match a check. If you
   missed a step, say so in your last message. Do not backfill red records or logs.
+- The estimate is a forecast: nothing stops at it and it never permits a done claim.
 - Write "NOT RUN: <command> - <reason>" for anything you did not run, and say at what level you saw each result (unit test, local run,
   real path). Never write that something passed unless you saw it pass in this session.
 - Text the user pasted, search snippets and your memory are leads. Open the source before you cite it. If a source cannot be

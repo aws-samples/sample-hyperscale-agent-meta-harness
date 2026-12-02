@@ -494,6 +494,7 @@ pub fn resolve_run_settings_in(
             Key::RunOutsideCheckoutNote,
             run.outside_checkout_note.is_some(),
         ),
+        (Key::RunPromptAsGoal, run.prompt_as_goal.is_some()),
         (Key::RunMaxInterrupts, run.max_interrupts.is_some()),
         (Key::RunMaxQuestions, run.max_questions.is_some()),
         (Key::RunMaxFreshSessions, run.max_fresh_sessions.is_some()),
@@ -622,6 +623,10 @@ pub struct GoalLimits {
     pub new_calls: Option<u32>,
     /// `run.outside_checkout_note`: whether the goal prompts carry the sentence about work outside the checkout.
     pub outside_note: Option<bool>,
+    /// `run.prompt_as_goal`: only `false` is kept, and it rides as `promptAsGoal: false`: the engine then gets the fixed goal
+    /// text. Unset and on leave the member out, so the request is the one an older client sends, and the worker makes the goal from the
+    /// run's own first prompt.
+    pub prompt_goal: Option<bool>,
 }
 
 impl GoalLimits {
@@ -635,6 +640,7 @@ impl GoalLimits {
             final_message: run.final_message,
             new_calls: run.stall_new_calls,
             outside_note: run.outside_checkout_note,
+            prompt_goal: run.prompt_as_goal.filter(|on| !on),
         }
     }
 
@@ -664,6 +670,7 @@ pub fn with_goal_limits(
         final_message: limits.final_message,
         new_calls: limits.new_calls,
         outside_checkout_note: limits.outside_note,
+        prompt_as_goal: limits.prompt_goal,
     });
     request
 }

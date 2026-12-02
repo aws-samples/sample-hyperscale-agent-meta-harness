@@ -1091,7 +1091,7 @@ Print every config key.
 ham config
 ```
 
-The keys are `api_endpoint`, `region`, `aws_profile`, `default_repo`, `download_dir`, `default_model`, `input_wait_minutes`, `mouse`, `report_tests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `default_backend`, `customer_content`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib` and `run.container_signals`, `default_engine`, `update_source`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`.
+The keys are `api_endpoint`, `region`, `aws_profile`, `default_repo`, `download_dir`, `default_model`, `input_wait_minutes`, `mouse`, `report_tests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `default_backend`, `customer_content`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib` and `run.container_signals`, `default_engine`, `update_source`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`.
 
 Create your rules file and `continue.md`, the continuation file.
 
@@ -1188,10 +1188,10 @@ You need to change nothing to use the defaults.
 With no file, a run sends the same request as before.
 The file that `setup.sh` writes also leaves that request unchanged.
 
-The file has 52 keys: `apiEndpoint`, `region`, `awsProfile`, `defaultRepo`, `downloadDir`, `defaultModel`, `inputWaitMinutes`, `mouse`, `reportTests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib`, `run.container_signals`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `defaultEngine`, `defaultBackend`, `customerContent` and `updateSource`.
+The file has 53 keys: `apiEndpoint`, `region`, `awsProfile`, `defaultRepo`, `downloadDir`, `defaultModel`, `inputWaitMinutes`, `mouse`, `reportTests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib`, `run.container_signals`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `defaultEngine`, `defaultBackend`, `customerContent` and `updateSource`.
 The first nine and the last four are top-level keys in camelCase.
-The thirty-nine between them sit inside tables.
-The `[run]` table holds `goal`, `rules`, `skills`, `report_command_minutes`, `stall_calls`, `stall_window_minutes`, `stall_min_calls`, `command_grace_minutes`, `final_message`, `lifecycle_flow`, `review_round`, `compute`, `stall_new_calls`, `cargo_no_debug_info`, `cargo_no_incremental`, `exclude_target_dir`, `outside_checkout_note`, `max_run_hours`, `provider_sharing`, `max_interrupts`, `max_questions`, `max_fresh_sessions`, `container_signals`, `copy_every_minutes`, `copy_every_seconds`, `delivery_note`, `recover_after_stop` and `remove_earlier_records`.
+The forty between them sit inside tables.
+The `[run]` table holds `goal`, `rules`, `skills`, `report_command_minutes`, `stall_calls`, `stall_window_minutes`, `stall_min_calls`, `command_grace_minutes`, `final_message`, `lifecycle_flow`, `review_round`, `compute`, `stall_new_calls`, `cargo_no_debug_info`, `cargo_no_incremental`, `exclude_target_dir`, `outside_checkout_note`, `max_run_hours`, `provider_sharing`, `max_interrupts`, `max_questions`, `max_fresh_sessions`, `container_signals`, `copy_every_minutes`, `copy_every_seconds`, `delivery_note`, `recover_after_stop`, `remove_earlier_records` and `prompt_as_goal`.
 The `[research]` table holds `enabled`, `max_file_mib`, `max_unpacked_mib` and `max_run_mib`.
 The `[ui]` table holds `notify`, `bell`, `mascot`, `deprecation_notices`, `mascot_motion`, `copy_limit_kib` and `update_notice`.
 Commands name a key of a table with the table name and a dot, as in the list above.
@@ -1300,6 +1300,7 @@ The Takes effect column says when a change applies.
 | `run.recover_after_stop` | true or false | on | none | none | next run |
 | `ui.update_notice` | true or false | on | none | `HAMH_NO_UPDATE_NOTICE` (forces off) | now |
 | `run.remove_earlier_records` | true or false | on | none | none | next run |
+| `run.prompt_as_goal` | true or false | on | none | none | next run |
 <!-- ham-settings:end -->
 
 The key `ui.deprecation_notices` controls every compatibility notice that `ham` prints and defaults to on.
@@ -1420,6 +1421,10 @@ It is sent as the request member `recoverAfterStop`; `true` and no setting send 
 On, a follow-up of a run that reported done starts without the lifecycle records of that run (see “Start a follow-up run”).
 `run.remove_earlier_records = false` leaves them where they are.
 Off is sent as the request member `removeEarlierRecords: false`, in a follow-up only.
+`run.prompt_as_goal` is an eighth.
+On, the goal the engine works toward is your first prompt (see “The goal loop”).
+`run.prompt_as_goal = false` gives the engine the fixed goal sentence "Finish the task you were given." in its place.
+Off is sent as `promptAsGoal: false` in the request member `goal`; `true` and no setting send nothing.
 `true` and no setting send nothing, and the service then decides from how the earlier run ended.
 A first request never carries the member, so it starts on a stage of any release.
 A run with the goal loop switched off sends no `outsideCheckoutNote`.
@@ -1492,7 +1497,7 @@ Run `ham config check` afterwards.
 
 ### Older and newer versions of ham
 
-Setting any of the thirty-nine table keys adds a table.
+Setting any of the forty table keys adds a table.
 It also adds `configVersion`, and so do `defaultBackend`, `customerContent` and a `[[backend]]` table.
 Older ham builds refuse a file that holds a table.
 They report `unknown field`.
@@ -3025,7 +3030,8 @@ Service notices use the role word `notice`.
 
 When the goal loop is on, its lines appear among the notices, in the order they happened:
 
-- "Goal loop on: the engine checks the goal after each round."
+- "Goal loop on: your prompt is the goal, and the engine checks it after each round." With `run.prompt_as_goal` off the line reads "Goal loop on: the engine checks the goal after each round."
+  On OpenCode, where the harness drives the loop, the line reads "Goal loop on: your prompt is the goal, and the harness asks OpenCode whether it is met after each round." With `run.prompt_as_goal` off it reads "Goal loop on: the harness asks OpenCode whether the goal is met after each round."
 - One counter line, for example "Goal loop: 7 rounds ended, the last one completed." A later round changes this line and does not add another.
 - "Goal loop: continue sent." when the loop had stopped and one continue was sent.
 - "Goal loop: Cline called the goal-complete tool." with "Cline's summary: ..." after it when Cline wrote one. This says what Cline did.
@@ -5168,6 +5174,16 @@ A text cannot make Cline sort every task correctly.
 If you want the same flow on every task, set `full` or `quick`.
 With `quick`, a task that is larger than a quick task still runs on the quick path, and Cline says so in its last message.
 
+The eight steps and the quick path also ask Cline to say what the work took.
+On the eight steps Cline writes its own forecast on the goal card before the work: the card's `TIME-BOUND` line starts with `Estimate: <N> cycles.`
+A cycle is one change followed by a full test run.
+Each message that ends a prompt is then asked to say "Estimate <N> cycles; the work took <M>."
+A run answers more than one prompt: the work, then a goal question or a review.
+The quick path writes no card and gives no forecast: each message that ends a prompt is asked to say "The work took <M> cycles."
+With the records off, a run of the eight steps writes no card, and the `lifecycle-loop` skill asks it for "The work took <M> cycles." and for no estimate.
+The estimate is a forecast and nothing more.
+The harness reads none of these lines, no run ends at a number, and the estimate never makes a run done.
+
 All three texts carry one more rule, for work that lives outside the repository.
 An item that needs another repository, a deployment, credentials or a person is not a blocker.
 Cline does not search for it and changes nothing outside the repository.
@@ -5872,17 +5888,25 @@ The default prompt has six numbered points:
 2. Other users: search for stale copies of every changed name and claim, and run the tests of scripts that copy a changed script.
 3. Clean base: make a scratch worktree of the starting commit outside the repository, run the repository's own checks there and here, and compare the names of the failing tests.
 4. Red first: put the non-test files back to the starting commit in a second scratch worktree and run the new tests there. They must fail on an assertion about the reported problem.
-5. Every rewritten line needs a test that fails when it is reverted.
+5. Every line the review rewrites needs a test that fails when it is reverted. Revert one change at a time in a scratch worktree that holds the work, never in the work tree, and run only the focused test command, never a script over the files, under the shell's `timeout` with a limit chosen from the time that command took on the unchanged work. The final message says the measured time and the limit; a try that reaches the limit is a NOT RUN line, never a pass.
 6. Claims: prove each claim in the commit messages, docs and last message with a command, or remove it.
 
-The scratch worktrees of points 3 and 4 go under the session's temp folder, where `mktemp -d` puts them.
+The default asks for a last message that states only what the engine ran and saw.
+That message may end with any closing line that your run's rules ask of every message that ends a prompt.
+
+The scratch worktrees of points 3, 4 and 5 go under the session's temp folder, where `mktemp -d` puts them.
 The harness tells git that the run's repository and everything under that temp folder are safe to work in, so git does not refuse a command inside such a worktree because of its owner.
 A worktree placed anywhere else in the session, such as under `/tmp` or beside the repository (`../base`), can be refused by git with `detected dubious ownership`.
 No setting switches this off.
 To run one command with git's own owner check, tell the engine in your rules to start it with `env -u GIT_CONFIG_COUNT`, for example `env -u GIT_CONFIG_COUNT git status`.
 
-`ham rules init` writes the default file and never overwrites an edited one.
+`ham rules init` writes the default file where there is none and keeps a file you edited.
 Change it with `ham rules edit review`.
+`ham rules init` replaces `review.md` when it still holds exactly an earlier default that came with `ham`, because nobody edited it.
+The output says `updated` and `(was an earlier default; not edited by you)`.
+Setup runs `ham rules init` at every setup and update, so an unedited review file gets the new default when a new version changes it.
+A file you changed by even one character is kept as it is, and the output says `already there; not changed`.
+To take the default of the installed version in place of your own text, move your `review.md` away and run `ham rules init` again.
 The file may start with frontmatter that has one key:
 
 ```text
@@ -6966,7 +6990,7 @@ A run that ends is over: you cannot type a new prompt into the same session. To 
 
 ## The goal loop
 
-Your first prompt goes to Cline exactly as you typed it, after the harness's short block on how the run delivers. Cline's goal plugin then runs the goal loop by default. When Cline's first run ends, the plugin sends follow-up prompts by itself and asks Cline whether the goal is complete. The goal is short. If this task has a goal card (the lifecycle pack writes it as GOAL.md in `.ham/lifecycle`, or where `.ham/records` says), its numbered checks are the goal. In a follow-up of a run that reported done, the card of that run is not in the work tree, so the task has a card only when Cline writes one. Your run stays open while Cline works through the prompts, and `ham watch` keeps showing Cline's tool calls and messages.
+Your first prompt goes to Cline exactly as you typed it, after the harness's short block on how the run delivers. Cline's goal plugin then runs the goal loop by default. When Cline's first run ends, the plugin sends follow-up prompts by itself and asks Cline whether the goal is complete. The goal is your first prompt: the harness writes it as the goal, followed by a short rule of its own. If this task has a goal card (the lifecycle pack writes it as GOAL.md in `.ham/lifecycle`, or where `.ham/records` says), its numbered checks show when the goal is met. A prompt of more than about 1,450 bytes is not repeated in the goal: the goal then names the request that started the run. `ham resume` adds a paragraph about the earlier run to your prompt, and that paragraph is no part of the goal. A message you send to a working run goes to Cline as you typed it and does not change the goal. `ham config set run.prompt_as_goal off` gives Cline the fixed goal of earlier versions, "Finish the task you were given.", with the same rule. In a follow-up of a run that reported done, the card of that run is not in the work tree, so the task has a card only when Cline writes one. Your run stays open while Cline works through the prompts, and `ham watch` keeps showing Cline's tool calls and messages.
 
 The loop ends when Cline calls its goal-complete tool after one of those prompts and that round ends with a message. The card then says “Cline reported done”, which does not say the work is good.
 
@@ -6991,6 +7015,7 @@ When the harness ends a run by one of the stalls above, the run screen shows a c
 The harness drives the loop.
 Each prompt is one round.
 After a round without a claim, the harness sends "Are you sure you have completed the goal?"
+That prompt and the continue prompt quote the goal, which is your first prompt and the harness's short rule; the first round is your prompt alone.
 It then sends a continue prompt.
 There is no cap on rounds.
 
@@ -7661,7 +7686,7 @@ Find your symptom below, then follow the fix in that row.
 | `Run: aws sso login --profile <name>` | Your IAM Identity Center sign-in has ended. | Run that command, then repeat the command that failed. |
 | `the AWS CLI was not found` or `older than 2.9.0` | SSO and assume-role profiles are read through the AWS CLI. It must be version 2.9.0 or later. | [Install or upgrade the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html). You can also set `HAMH_AWS_CLI` to a newer program's path. |
 | `did not answer within 30 seconds` | The AWS CLI took longer than the 30 seconds `ham` allows. `ham` stopped it. | Run `aws sts get-caller-identity --profile <name>` in a terminal to see why. Sign in again if needed. Then retry. |
-| `ham: config.toml: ...` or `unknown config key "<key>"; the keys are api_endpoint, region, aws_profile, default_repo, download_dir, default_model, input_wait_minutes, mouse, report_tests, run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, default_backend, customer_content, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, default_engine, update_source, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records` | The file has an unknown key or bad TOML, or you typed the wrong key. `ham config set` never overwrites an unreadable file. | Fix ~/.config/ham/config.toml by hand. The thirteen top-level file keys use camelCase: apiEndpoint, region, awsProfile, defaultRepo, downloadDir, defaultModel, defaultEngine, inputWaitMinutes, mouse, reportTests, defaultBackend, customerContent and updateSource. The thirty-nine table keys use the table name and a dot: run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice and run.remove_earlier_records. |
+| `ham: config.toml: ...` or `unknown config key "<key>"; the keys are api_endpoint, region, aws_profile, default_repo, download_dir, default_model, input_wait_minutes, mouse, report_tests, run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, default_backend, customer_content, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, default_engine, update_source, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal` | The file has an unknown key or bad TOML, or you typed the wrong key. `ham config set` never overwrites an unreadable file. | Fix ~/.config/ham/config.toml by hand. The thirteen top-level file keys use camelCase: apiEndpoint, region, awsProfile, defaultRepo, downloadDir, defaultModel, defaultEngine, inputWaitMinutes, mouse, reportTests, defaultBackend, customerContent and updateSource. The forty table keys use the table name and a dot: run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records and run.prompt_as_goal. |
 | `config.toml was written by a newer ham (configVersion 2); update ham (run ham update) to change it. Nothing was written`, or `ham models` or `ham runs` refusing a file with "written by a newer ham" | The file's `configVersion` is higher than your ham knows. A command wants to change the file, or a run would use keys your ham does not know. | Update ham with `ham update`. If someone else runs your stage, update ham the way you installed it (see "Client only"). Or run `ham config check`, which still runs, and remove the keys your ham does not know. |
 | `config.toml changed on disk; reloaded; nothing written` | Another program or another ham changed the file after ham read it and before ham replaced it. | Run the command again. Nothing was lost. When two writers meet, the last write wins. |
 | ``line 5, column 1: unknown key `goall` in [run]; did you mean `goal`?`` or `line 6, column 2: unknown table [serch]; did you mean [research]?` from `ham config check`, `ham doctor`, `ham models` or a start | ham does not know a key or table in the file, often because of a typo. A top-level key typed below a `[table]` line belongs to that table. | Correct the line the message names, or run `ham config unset <key>` or `ham config edit`. `ham config get`, `show`, `check`, `edit`, `docs` and `ham doctor` still run on a file with a bad key. |
@@ -7688,6 +7713,7 @@ Find your symptom below, then follow the fix in that row.
 | ``this stage predates the switch of the delivery note, so it cannot start a run with run.delivery_note = false; run `ham config unset run.delivery_note` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the switch existed, and it refused the request. ham does not send the run again without the switch, because such a stage cannot leave the block out. | Run `ham config unset run.delivery_note`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | ``this stage predates the switch of reading a stopped session's storage back, so it cannot start a run with run.recover_after_stop = false; run `ham config unset run.recover_after_stop` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the switch existed, and it refused the request. ham does not send the run again without the switch. | Run `ham config unset run.recover_after_stop`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | ``this stage predates the switch for the earlier run's records, so it leaves them in place anyway; run `ham config unset run.remove_earlier_records` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the switch existed, and it refused the request. Such a stage takes no records out of a follow-up's work tree, so the run would behave as the key asks. ham does not send the run again without the switch. | Run `ham config unset run.remove_earlier_records`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
+| ``this stage predates the switch of the goal text, so it gives every run the fixed goal text anyway; run `ham config unset run.prompt_as_goal` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the switch existed, and it refused the request. Such a stage gives every run the fixed goal sentence, so the run would behave as the key asks. ham does not send the run again without the switch. | Run `ham config unset run.prompt_as_goal`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | ``this stage predates the copy interval of a run, so it cannot start a run with run.copy_every_seconds = <n>; run `ham config unset run.copy_every_seconds` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the copy interval of a run existed, and it refused the request. ham does not send the run again without the interval. The sentence names the key your config sets: for `run.copy_every_minutes` it reads `run.copy_every_minutes = <m>` and `ham config unset run.copy_every_minutes`. | Run `ham config unset` for the key your config sets, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | ``this stage predates copy intervals under one minute, so it cannot start a run with run.copy_every_seconds = <n>; set it to 60 or more, run `ham config unset run.copy_every_seconds` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage runs a release whose shortest copy interval is one minute, and it refused the request. ham does not send the run again with another interval. | Set `run.copy_every_seconds` to 60 or more, or unset it, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | ``this stage predates engine settings; run `ham engine cline unset <key>` or update the stage (run ham update; ask the person who runs the stage if that is not you) (keys set: <list>)`` | The stage was deployed before engine settings existed, and it refused the request. ham does not send the run again without the settings. | Remove the keys with `ham engine cline unset <key>`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |

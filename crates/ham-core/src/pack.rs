@@ -18,7 +18,7 @@
 //! An install is brought up to date by `ham rules init`: a file in the user's own folders that equals an earlier text of the same pack
 //! path (`lifecycle/pack.history.json`, [`History`]) was never edited and is replaced; every other file is the user's and is kept. A
 //! repository (`ham lifecycle init`) is never changed this way. The user's default rules file (`00-my-rules.md`) is brought up to date the same
-//! way from its own list of earlier texts (`assets/default-rules.history.json`, [`refresh_default_rules`]).
+//! way from its own list of earlier texts (`assets/default-rules.history.json`, [`refresh_default_rules`]), and so is the user's review file.
 
 use crate::config::LifecycleFlow;
 use crate::rules::{self, RuleError, rule_file, validate_rule};
@@ -49,6 +49,10 @@ pub const HISTORY: &str = include_str!("../../../lifecycle/pack.history.json");
 /// `assets/default-rules.history.json`: for `00-my-rules.md`, the SHA-256 of every text the default rules had before the current one and the date
 /// that text became the default. Same form as [`HISTORY`] with a date for the label.
 pub const DEFAULT_RULES_HISTORY: &str = include_str!("../assets/default-rules.history.json");
+/// `assets/default-review.history.json`: for `review.md`, the SHA-256 of every text the default review file had before the current one (the
+/// frontmatter and the review prompt of that time, as `ham rules init` wrote them) and the date that text became the default. The form of
+/// [`DEFAULT_RULES_HISTORY`].
+pub const DEFAULT_REVIEW_HISTORY: &str = include_str!("../assets/default-review.history.json");
 /// Where the skills sit in the pack and in a repository.
 pub const SKILLS_DIR: &str = ".agents/skills";
 /// The kind of skill folder a pack skill has: `lifecycle-<step>`.
@@ -394,6 +398,13 @@ impl<'a> History<'a> {
         DEFAULTS.get_or_init(|| History::parse_dated(DEFAULT_RULES_HISTORY).unwrap_or_default())
     }
 
+    /// The default review file's own history, from [`DEFAULT_REVIEW_HISTORY`] (read once). A history that does not parse leaves it empty, so
+    /// no file is ever replaced on the strength of a damaged list; the tests hold the embedded file to the parser.
+    pub fn default_review() -> &'static History<'static> {
+        static REVIEW: OnceLock<History<'static>> = OnceLock::new();
+        REVIEW.get_or_init(|| History::parse_dated(DEFAULT_REVIEW_HISTORY).unwrap_or_default())
+    }
+
     /// The last pack version whose lock held exactly `content` as the text of `path`, when `content` is an earlier text of that path (for the
     /// default rules' history: the date the text became the default).
     pub fn earlier_version(&self, path: &str, content: &[u8]) -> Option<&'a str> {
@@ -505,6 +516,38 @@ pub fn refresh_default_rules_with(
     path: &Path,
     content: &str,
 ) -> Result<Installed, String> {
+    refresh_default_file(history, rules::DEFAULT_RULES_NAME, path, content)
+}
+
+/// Brings the user's review file `path` (`~/.config/ham/review.md`, which must be there) up to date with the current default
+/// ([`rules::default_review_file`]), exactly as [`refresh_default_rules`] does for the default rules file: a file that holds exactly an
+/// earlier default ([`History::default_review`]) was never edited and is replaced (`Updated`, `was` the date that text became the default);
+/// the current text is `Same`; any other file is the user's and is `KeptEdited`. The whole file is compared byte for byte, the frontmatter
+/// included: one changed blank, line end or key makes it the user's. A link and a folder are the user's whatever they hold.
+pub fn refresh_default_review(path: &Path) -> Result<Installed, String> {
+    refresh_default_review_with(
+        History::default_review(),
+        path,
+        &rules::default_review_file(),
+    )
+}
+
+/// [`refresh_default_review`] with the history and the current text given, so a test can name an earlier text of its own.
+pub fn refresh_default_review_with(
+    history: &History<'_>,
+    path: &Path,
+    content: &str,
+) -> Result<Installed, String> {
+    refresh_default_file(history, rules::REVIEW_NAME, path, content)
+}
+
+/// The compare of [`refresh_default_rules`] and [`refresh_default_review`] for the file that `history` lists under `name`.
+fn refresh_default_file(
+    history: &History<'_>,
+    name: &str,
+    path: &Path,
+    content: &str,
+) -> Result<Installed, String> {
     let shown = path.display();
     let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{shown}: {e}"))?;
     if !meta.is_file() {
@@ -520,7 +563,7 @@ pub fn refresh_default_rules_with(
     if have == content.as_bytes() {
         return Ok(Installed::Same);
     }
-    if let Some(was) = history.earlier_version(rules::DEFAULT_RULES_NAME, &have) {
+    if let Some(was) = history.earlier_version(name, &have) {
         replace_file(path, content)?;
         return Ok(Installed::Updated {
             was: was.to_string(),

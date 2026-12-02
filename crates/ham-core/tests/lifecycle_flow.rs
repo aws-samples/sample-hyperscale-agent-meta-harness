@@ -101,22 +101,30 @@ const OLD_FULL_1_17_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.17.0-AGENTS-full.md.txt");
 const OLD_QUICK_1_17_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.17.0-AGENTS-quick.md.txt");
+// The three texts of the contract in pack 1.18.0, before the eight steps asked for a forecast of the work and each message that ends a prompt for
+// what the work took: the pack lists `auto`, and `lock.py --earlier` lists `full` and `quick`.
+const OLD_AUTO_1_18_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.18.0-AGENTS.md.txt");
+const OLD_FULL_1_18_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.18.0-AGENTS-full.md.txt");
+const OLD_QUICK_1_18_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.18.0-AGENTS-quick.md.txt");
 
 const PINS: [(LifecycleFlow, usize, &str); 3] = [
     (
         LifecycleFlow::Full,
-        9366,
-        "e49debcb5294d1fe5340d5e46dcb66d3e5e51d3060f80365ef9d0e4e44391b29",
+        9580,
+        "864448d117909ba0d9e3b01a80d94133b5f4f2dc26e88dd3cbeb960a6125e783",
     ),
     (
         LifecycleFlow::Quick,
-        6861,
-        "22b5198b58fa64b5a4e658372933bfb29c6e0bb9f020e6fa67a25c2b58a4de71",
+        6985,
+        "006eb2f1363661a4743fda558bec984da7ef5d406a3ea7469f06811dcd52c914",
     ),
     (
         LifecycleFlow::Auto,
-        11886,
-        "7bb0e66890535ccc78233f49bb095156a68f4c00488fda39c77854032ea60301",
+        12224,
+        "7500de9430cdfffbe7d76c8439340008f546f242fdf7056f297884cddf34c3b6",
     ),
 ];
 
@@ -150,9 +158,9 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_final_message_row() {
-    assert_eq!(Key::ALL.len(), 52);
-    assert_eq!(ROWS.len(), 52);
-    assert_eq!(KEYS.len(), 52);
+    assert_eq!(Key::ALL.len(), 53);
+    assert_eq!(ROWS.len(), 53);
+    assert_eq!(KEYS.len(), 53);
     assert_eq!(Key::ALL[21], Key::RunFinalMessage);
     assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
     let row = Key::RunLifecycleFlow.row();
@@ -348,9 +356,9 @@ fn the_texts_differ_and_stay_inside_their_caps() {
         pack::contract_text(LifecycleFlow::Quick),
     );
     assert!(auto != full && auto != quick && full != quick);
-    assert!(full.len() <= 9400, "{}", full.len());
-    assert!(quick.len() <= 6900, "{}", quick.len());
-    assert!(auto.len() <= 11900, "{}", auto.len());
+    assert!(full.len() <= 9600, "{}", full.len());
+    assert!(quick.len() <= 7000, "{}", quick.len());
+    assert!(auto.len() <= 12300, "{}", auto.len());
     // Rendering is a pure function of the setting: the same word, the same bytes.
     for flow in LifecycleFlow::ALL {
         assert_eq!(pack::contract_text(flow), pack::contract_text(flow));
@@ -511,8 +519,8 @@ fn the_history_names_the_1_2_0_contract_and_an_install_of_any_flow_replaces_it()
 }
 
 #[test]
-fn the_pack_is_version_1_18_0_and_its_contract_is_the_auto_text() {
-    assert_eq!(pack::version(), "1.18.0");
+fn the_pack_is_version_1_19_0_and_its_contract_is_the_auto_text() {
+    assert_eq!(pack::version(), "1.19.0");
     let lock: serde_json::Value = serde_json::from_str(pack::LOCK).unwrap();
     assert_eq!(
         lock["files"]["AGENTS.md"].as_str(),
@@ -824,6 +832,74 @@ fn b826_the_history_names_the_three_1_17_0_texts_and_an_install_of_any_flow_repl
                 pack::install_rule(&mine, pack::CONTRACT_RULE, pack::contract_text(flow)).unwrap(),
                 Installed::KeptEdited,
                 "an edited 1.17.0 {label} text, asked for {}",
+                flow.word()
+            );
+            assert_eq!(
+                std::fs::read_to_string(mine.join(pack::CONTRACT_RULE)).unwrap(),
+                edited
+            );
+        }
+    }
+}
+
+#[test]
+fn b869_the_history_names_the_three_1_18_0_texts_and_an_install_of_any_flow_replaces_them() {
+    // Pack 1.19.0 changed all three texts: the eight steps put a forecast of the work on the goal card and repeat it, in each message that
+    // ends a prompt, with what the work took, and the quick path says what the work took and gives no forecast. A machine that holds an unedited 1.18.0
+    // text of any flow gets the new one from `ham rules init`, whichever flow it asks for, and an edited copy is kept.
+    for (label, old) in [
+        ("auto", OLD_AUTO_1_18_0),
+        ("full", OLD_FULL_1_18_0),
+        ("quick", OLD_QUICK_1_18_0),
+    ] {
+        assert_eq!(
+            History::pack().earlier_version("AGENTS.md", old.as_bytes()),
+            Some("1.18.0"),
+            "{label}"
+        );
+        assert!(!old.contains("Estimate"), "{label}");
+        assert!(!old.contains("The work took"), "{label}");
+        for flow in LifecycleFlow::ALL {
+            let rule = scratch(&format!("rule-1-18-0-{label}-{}", flow.word()));
+            std::fs::write(rule.join(pack::CONTRACT_RULE), old).unwrap();
+            assert_eq!(
+                pack::install_rule(&rule, pack::CONTRACT_RULE, pack::contract_text(flow)).unwrap(),
+                Installed::Updated {
+                    was: "1.18.0".to_string()
+                },
+                "an unedited 1.18.0 {label} text, asked for {}",
+                flow.word()
+            );
+            let now = std::fs::read_to_string(rule.join(pack::CONTRACT_RULE)).unwrap();
+            assert_eq!(now, pack::contract_text(flow));
+            // The eight steps carry the forecast; the quick path carries what the work took and no forecast.
+            let eight_steps = flow != LifecycleFlow::Quick;
+            let quick_path = flow != LifecycleFlow::Full;
+            assert_eq!(
+                now.contains("`Estimate: <N> cycles.` then the stop rule of step 6"),
+                eight_steps,
+                "{label} to {}",
+                flow.word()
+            );
+            assert_eq!(
+                now.contains("\"Estimate <N> cycles; the work took <M>.\""),
+                eight_steps,
+                "{label} to {}",
+                flow.word()
+            );
+            assert_eq!(
+                now.contains("\"The work took <M> cycles.\""),
+                quick_path,
+                "{label} to {}",
+                flow.word()
+            );
+            let mine = scratch(&format!("rule-edited-1-18-0-{label}-{}", flow.word()));
+            let edited = format!("{old}\nMy own line.\n");
+            std::fs::write(mine.join(pack::CONTRACT_RULE), &edited).unwrap();
+            assert_eq!(
+                pack::install_rule(&mine, pack::CONTRACT_RULE, pack::contract_text(flow)).unwrap(),
+                Installed::KeptEdited,
+                "an edited 1.18.0 {label} text, asked for {}",
                 flow.word()
             );
             assert_eq!(

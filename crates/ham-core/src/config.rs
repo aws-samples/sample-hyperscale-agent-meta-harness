@@ -264,6 +264,10 @@ pub struct RunTable {
     /// worker takes the records of a run that reported done out before the first prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remove_earlier_records: Option<bool>,
+    /// `false` keeps the fixed goal text of the engine's goal loop; the request carries it as `goal.promptAsGoal: false`. Unset
+    /// and `true` send no member: the worker then makes the goal from the run's own first prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_as_goal: Option<bool>,
 }
 
 /// The keys of `[research]`.
@@ -426,7 +430,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 52] = [
+pub const KEYS: [(&str, &str); 53] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -479,6 +483,7 @@ pub const KEYS: [(&str, &str); 52] = [
     ("run.recover_after_stop", "run.recover_after_stop"),
     ("ui.update_notice", "ui.update_notice"),
     ("run.remove_earlier_records", "run.remove_earlier_records"),
+    ("run.prompt_as_goal", "run.prompt_as_goal"),
 ];
 
 /// What `ham` says of a config that sets both keys of the copy interval, when it reads the file and when `ham config set` would

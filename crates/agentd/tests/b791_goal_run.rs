@@ -484,3 +484,245 @@ async fn b791_edits_that_undo_each_other_are_no_progress() {
     assert_eq!(brakes.len(), 1, "{:?}", phases(&d));
     assert_eq!(brakes[0]["rule"], "no-progress");
 }
+
+// ----: the run's own first prompt is the goal -----------------------------------------------------------------------------------
+
+/// The sentences of the `on` notes of the goal loop, in order.
+fn on_notes(d: &Direct) -> Vec<String> {
+    events(d, "on")
+        .iter()
+        .map(|v| v["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn b869_harness_loop_quotes_the_prompt_after_round_1() {
+    use agentd::direct::goal::harness::{continue_prompt, verification_prompt};
+    use agentd::direct::goal::settings::{DEFAULT_GOAL_TEXT, goal_from_prompt};
+    let d = start("oc_goal_claim_round3", &[]).await;
+    let resp = run(&d, settings(&[])).await;
+    assert_eq!(
+        resp.outcome,
+        TurnOutcome::Completed,
+        "{resp:?}\n{}",
+        d.engine_trace()
+    );
+    let goal = goal_from_prompt(direct_support::PROMPT, DEFAULT_GOAL_TEXT)
+        .expect("the test prompt gives a goal");
+    let got = d.prompts_received();
+    assert_eq!(got.len(), 3, "{got:#?}");
+    // Round 1 is the user's prompt alone: the goal text first reaches the engine after it.
+    assert_eq!(got[0], direct_support::PROMPT);
+    // The worker's prompts after a round quote the prompt as the goal, followed by the tail.
+    assert_eq!(got[1], verification_prompt(&goal, NONCE, true));
+    assert_eq!(got[2], continue_prompt(&goal, NONCE, true));
+    let quoted = format!(
+        "The goal: {}\n\nIf this task has a lifecycle goal card",
+        direct_support::PROMPT.trim()
+    );
+    assert!(got[1].contains(&quoted), "{}", got[1]);
+    for p in &got[1..] {
+        assert!(!p.contains("Finish the task you were given."), "{p}");
+        assert!(
+            p.contains("its numbered checks show when this goal is met"),
+            "{p}"
+        );
+    }
+    // The note of the loop says so, with the engine's name.
+    assert_eq!(
+        on_notes(&d),
+        [
+            "Goal loop on: your prompt is the goal, and the harness asks OpenCode whether it is met after each round."
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn b869_with_the_switch_off_the_harness_loop_quotes_the_fixed_goal_text() {
+    use agentd::direct::goal::harness::verification_prompt;
+    use agentd::direct::goal::settings::DEFAULT_GOAL_TEXT;
+    let d = Direct::start(Opts {
+        scenario: "oc_goal_claim_round2",
+        timeout_s: 90,
+        goal: Some(serde_json::json!({"enabled": true, "promptAsGoal": false})),
+        ..Opts::default()
+    })
+    .await;
+    let resp = run(&d, settings(&[])).await;
+    assert_eq!(
+        resp.outcome,
+        TurnOutcome::Completed,
+        "{resp:?}\n{}",
+        d.engine_trace()
+    );
+    let got = d.prompts_received();
+    assert_eq!(got.len(), 2, "{got:#?}");
+    assert_eq!(got[0], direct_support::PROMPT);
+    // The fixed text of the releases before, byte for byte, and the note they wrote.
+    assert_eq!(got[1], verification_prompt(DEFAULT_GOAL_TEXT, NONCE, true));
+    assert_eq!(
+        on_notes(&d),
+        ["Goal loop on: the harness asks OpenCode whether the goal is met after each round."]
+    );
+}
+
+/// The same two steps of `arm` for the loop the harness drives (see the plugin loop's twin in `direct_goal.rs`): the repository holds
+/// the log of the earlier records folder and none of the current one, and the prompt names the current folder itself. Every prompt the
+/// worker sends after round 1 quotes the prompt as typed, followed by the tail with the folder of the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn b869_in_the_earlier_records_folder_the_harness_loop_quotes_the_prompt_and_the_tail_of_that_folder()
+ {
+    use agentd::direct::goal::settings::DEFAULT_GOAL_TEXT;
+    use agentd::direct::records::{DEFAULT_BASE, EARLIER_BASE, prompt_line};
+    let own = format!(
+        "Move the card from {DEFAULT_BASE}/lifecycle to docs/, and leave {DEFAULT_BASE}/records as it is."
+    );
+    let log: &'static str = Box::leak(format!("{EARLIER_BASE}/lifecycle/LOG.md").into_boxed_str());
+    let d = Direct::start(Opts {
+        scenario: "oc_goal_claim_round3",
+        timeout_s: 90,
+        prompt: own.clone(),
+        repo_files: vec![(log, "# log\n")],
+        ..Opts::default()
+    })
+    .await;
+    let resp = run(&d, settings(&[])).await;
+    assert_eq!(
+        resp.outcome,
+        TurnOutcome::Completed,
+        "{resp:?}\n{}",
+        d.engine_trace()
+    );
+    let got = d.prompts_received();
+    assert_eq!(got.len(), 3, "{got:#?}");
+    // TRIGGER PRESENT: the run works in the earlier folder: round 1 opens with the line that names that folder, and the user's text
+    // follows as typed.
+    let line = prompt_line(EARLIER_BASE).expect("a run in the earlier records folder gets a line");
+    assert!(got[0].starts_with(line.trim_end()), "{}", got[0]);
+    assert!(got[0].ends_with(&own), "{}", got[0]);
+    // The tail a run in the earlier folder must get: the fixed text of the releases before with that folder's name, without its first
+    // sentence and with the one clause reworded. Derived here from the fixed text and not taken from the function `arm` calls.
+    let fixed = DEFAULT_GOAL_TEXT.replace(DEFAULT_BASE, EARLIER_BASE);
+    assert_eq!(fixed.matches(EARLIER_BASE).count(), 3, "{fixed}");
+    let tail = fixed
+        .strip_prefix("Finish the task you were given. ")
+        .expect("the fixed text starts with its first sentence")
+        .replacen(
+            "its numbered checks are the goal",
+            "its numbered checks show when this goal is met",
+            1,
+        );
+    // The verification prompt says "The goal: <goal>" and the continue prompt "... toward the goal: <goal>".
+    let quoted = format!("oal: {own}\n\n{tail}");
+    for (i, p) in got.iter().enumerate().skip(1) {
+        assert!(
+            p.contains(&quoted),
+            "prompt {}: the worker quotes the prompt as typed and the tail of the run's folder: {p}",
+            i + 1
+        );
+        assert!(
+            !p.contains(&format!("{DEFAULT_BASE}/lifecycle/GOAL.md")),
+            "prompt {}: {p}",
+            i + 1
+        );
+    }
+}
+
+// ----, the second pass: the worker's line of the armed goal names the checksum and the form of the goal text ---------------------
+
+/// The first 16 characters of the SHA-256 of a text, in hex, computed here and not by the worker's function.
+fn sha16(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A whole run of each of the three forms of the goal text in the loop the harness drives. The worker's one line of the armed goal names
+/// the size of the text, the first 16 characters of its SHA-256 and the form, and it holds no word of the prompt or of the goal text.
+#[tokio::test(flavor = "multi_thread")]
+async fn b869_the_armed_line_of_the_harness_loop_names_the_checksum_and_the_form_of_the_goal_text()
+{
+    use agentd::direct::goal::harness::verification_prompt;
+    use agentd::direct::goal::settings::{DEFAULT_GOAL_TEXT, GOAL_NAMES_PROMPT, goal_from_prompt};
+    const MARKER: &str = "ZEBRAFINCH";
+    let long = format!("{}{MARKER}", "Add percent_change with tests. ".repeat(80));
+    let off = serde_json::json!({"enabled": true, "promptAsGoal": false});
+    let cases = [
+        ("prompt quoted", direct_support::PROMPT.to_string(), None),
+        ("prompt named", long, None),
+        ("fixed text", direct_support::PROMPT.to_string(), Some(off)),
+    ];
+    for (form, prompt, goal) in cases {
+        let switched_off = goal.is_some();
+        let d = Direct::start(Opts {
+            scenario: "oc_goal_claim_round2",
+            timeout_s: 90,
+            prompt: prompt.clone(),
+            goal,
+            ..Opts::default()
+        })
+        .await;
+        let resp = run(&d, settings(&[])).await;
+        assert_eq!(
+            resp.outcome,
+            TurnOutcome::Completed,
+            "{form}: {resp:?}\n{}",
+            d.engine_trace()
+        );
+        // The text the loop must have been armed with for this case.
+        let text = if switched_off {
+            DEFAULT_GOAL_TEXT.to_string()
+        } else {
+            goal_from_prompt(&prompt, DEFAULT_GOAL_TEXT).expect("the prompt gives a goal")
+        };
+        // TRIGGER PRESENT: the worker's prompt after round 1 quotes exactly that text, and the text has the form this case is about.
+        let got = d.prompts_received();
+        assert_eq!(got.len(), 2, "{form}: {got:#?}");
+        assert_eq!(got[1], verification_prompt(&text, NONCE, true), "{form}");
+        match form {
+            "prompt quoted" => assert!(
+                got[1].contains(&format!("The goal: {}\n\n", prompt.trim())),
+                "{form}: {}",
+                got[1]
+            ),
+            "prompt named" => {
+                assert!(
+                    got[1].contains(&format!("The goal: {GOAL_NAMES_PROMPT}\n\n")),
+                    "{form}: {}",
+                    got[1]
+                );
+                assert!(!got[1].contains(MARKER), "{form}: {}", got[1]);
+            }
+            _ => assert!(
+                got[1].contains("The goal: Finish the task you were given. "),
+                "{form}: {}",
+                got[1]
+            ),
+        }
+        let lines: Vec<String> = d
+            .log
+            .lines()
+            .into_iter()
+            .filter(|l| l.starts_with("direct turn goal loop armed: "))
+            .collect();
+        assert_eq!(
+            lines,
+            [format!(
+                "direct turn goal loop armed: the harness drives the loop, goal text {} bytes, sha256 {}, form {form}",
+                text.len(),
+                sha16(&text)
+            )],
+            "{form}: the line names the size, the checksum and the form of the text the worker quotes"
+        );
+        for word in ["percent_change", MARKER, "Finish", "lifecycle", "BLOCKED"] {
+            assert!(
+                !lines[0].contains(word),
+                "{form}: the line holds no word of the prompt or of the goal text: {}",
+                lines[0]
+            );
+        }
+    }
+}

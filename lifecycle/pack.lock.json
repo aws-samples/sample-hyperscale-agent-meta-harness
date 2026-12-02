@@ -8,10 +8,10 @@
     ".agents/skills/lifecycle-delivery/SKILL.md": "0285ba2569db939619173f844f82d611af1ff80e6cb04f0684e83a6cc94a7fb9",
     ".agents/skills/lifecycle-delivery/references/dox-notice.md": "7ff5732faba87a06ce37306b6fffeb1614d480afe716a2598efeeb651923c1fa",
     ".agents/skills/lifecycle-delivery/references/dox-root.md": "07e648cd043f1ebac311a67acf717a7a13fda764df236a86113db20d60e12e50",
-    ".agents/skills/lifecycle-loop/SKILL.md": "1f2319af55d3e86ee12112303b1367c22485fcd26693193d6f39889ab1526227",
+    ".agents/skills/lifecycle-loop/SKILL.md": "463d4b15b4d4a35e45d5090d6630e23a6d5c21a0097fb1d440a3da96281b8334",
     ".agents/skills/lifecycle-research/SKILL.md": "273440420e126a48e66c07b6417bf8a38b648f96554a92b03fd6c1edaf408e30",
     ".agents/skills/lifecycle-tdd/SKILL.md": "884cd99857f0a154ea0eca5ebfd30ded725a6e071c17db59677d0272a2b572e8",
-    "AGENTS.md": "7bb0e66890535ccc78233f49bb095156a68f4c00488fda39c77854032ea60301"
+    "AGENTS.md": "7500de9430cdfffbe7d76c8439340008f546f242fdf7056f297884cddf34c3b6"
   },
-  "version": "1.18.0"
+  "version": "1.19.0"
 }

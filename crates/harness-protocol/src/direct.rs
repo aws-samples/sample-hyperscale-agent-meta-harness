@@ -740,6 +740,12 @@ impl DirectOutcome {
 /// The sentence a detail begins with when the harness ended the run itself.
 pub const HARNESS_STOP_PREFIX: &str = "The harness ended the run:";
 
+/// The opening words of the paragraph the service adds to the prompt of a resumed run, up to the id of the stopped run. The
+/// service builds the paragraph from these words. The worker cuts a run's first prompt at them when it makes the run's goal from the
+/// prompt: the paragraph is the harness's text about the earlier run and no part of what the person asked for.
+pub const CONTINUATION_MARK: &str =
+    "\n\n---\nThis is a continuation. An earlier run of this task (run ";
+
 /// The longest reason [`DirectOutcome::label_for`] puts in a label.
 const LABEL_REASON_CHARS: usize = 120;
 

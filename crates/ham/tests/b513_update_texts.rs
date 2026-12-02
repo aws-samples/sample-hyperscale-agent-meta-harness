@@ -8,7 +8,7 @@
 
 use ham::api::{
     ApiError, TAGS_UNSUPPORTED, predates_copy_interval_words, predates_delivery_note_words,
-    predates_engine_choice_words, predates_recover_after_stop_words,
+    predates_engine_choice_words, predates_prompt_as_goal_words, predates_recover_after_stop_words,
     predates_remove_earlier_records_words, predates_short_copy_interval_words, predates_words,
     tags_failure,
 };
@@ -38,6 +38,13 @@ fn b513_every_text_of_a_stage_that_predates_a_setting_ends_with_ham_update_and_w
         predates_remove_earlier_records_words(),
         format!(
             "this stage predates the switch for the earlier run's records, so it leaves them in place anyway; run `ham config unset run.remove_earlier_records` or update the stage {STAGE}"
+        )
+    );
+    // The switch of the goal text ends the same way.
+    assert_eq!(
+        predates_prompt_as_goal_words(),
+        format!(
+            "this stage predates the switch of the goal text, so it gives every run the fixed goal text anyway; run `ham config unset run.prompt_as_goal` or update the stage {STAGE}"
         )
     );
     assert_eq!(

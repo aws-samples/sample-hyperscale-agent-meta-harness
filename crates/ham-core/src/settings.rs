@@ -27,6 +27,9 @@
 //! prompt. It is on unless the file says `false`, which is the only value that reaches a request (the `removeEarlierRecords` member), and only the request of a
 //! follow-up. The key can only keep the records: whether they go is the service's decision, from how the earlier run ended.
 //!
+//! The row `run.prompt_as_goal` is the switch of the goal text: on, the worker makes the engine's goal from the run's own first prompt. It is on unless the
+//! file says `false`, which is the only value that reaches a request (`promptAsGoal` in the `goal` member); the engine then gets the fixed goal text.
+//!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
 //! `run.report_command_minutes`) live in the tables `[run]`,
@@ -116,11 +119,12 @@ pub enum Key {
     RunRecoverAfterStop,
     UiUpdateNotice,
     RunRemoveEarlierRecords,
+    RunPromptAsGoal,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 52] = [
+    pub const ALL: [Key; 53] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -173,6 +177,7 @@ impl Key {
         Key::RunRecoverAfterStop,
         Key::UiUpdateNotice,
         Key::RunRemoveEarlierRecords,
+        Key::RunPromptAsGoal,
     ];
 
     /// The row of this key.
@@ -362,6 +367,9 @@ impl Key {
                     .get_or_insert_with(RunTable::default)
                     .remove_earlier_records,
             ),
+            Key::RunPromptAsGoal => {
+                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).prompt_as_goal)
+            }
             Key::RunProviderSharing => Slot::Bool(
                 &mut cfg
                     .run
@@ -685,7 +693,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 52] = [
+pub static ROWS: [Row; 53] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1544,6 +1552,21 @@ pub static ROWS: [Row; 52] = [
             Kind::Bool,
             "Earlier records",
             "On, a follow-up of a run that reported done (ham continue, or a follow-up typed on a finished run) starts without the lifecycle records of that run: before the first prompt the harness takes the goal card, the run log, the red records and the research notes that runs wrote under .ham out of the work tree in a commit of its own. They stay in the history of the code and in the earlier run's zip. Off, they stay where they are and the engine may take them for its own. A follow-up of a run that did not report done, ham resume, a records folder that .ham/records names and a file you committed yourself always keep them.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(true),
+        default_text: "on",
+        wire: Some("goal"),
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunPromptAsGoal,
+            ("run", "prompt_as_goal"),
+            "run.prompt_as_goal",
+            Kind::Bool,
+            "Prompt as goal",
+            "On, the engine's goal for the run is your first prompt, followed by the harness's short rule on the goal card and on BLOCKED:; a prompt over about 1,450 bytes is named and not repeated. Off, the goal is 'Finish the task you were given.'",
         )
     },
 ];

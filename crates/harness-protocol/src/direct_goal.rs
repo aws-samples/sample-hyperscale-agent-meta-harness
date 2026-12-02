@@ -1,5 +1,6 @@
 //! The goal-loop switch of a direct run, and its stall
 //! limits and final-message switch. Protocol 1.46.0 adds the allowance of calls that bring something new.
+//! Protocol 1.66.0 adds the switch that keeps the fixed goal text.
 //!
 //! The engine's own goal plugin runs the goal loop by default. `ham ... --goal off` sends `goal: {"enabled": false}` and agentd then places
 //! nothing for the plugin, writes no goal and starts no loop: the run is the plain run it was before the goal plugin (the nudge, which is off
@@ -109,6 +110,11 @@ pub struct GoalOptions {
     /// that restarts a quiet loop); absent and `true` keep it. Stage default: on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside_checkout_note: Option<bool>,
+    /// Protocol 1.66.0: whether the engine's goal for the run is the run's own first prompt, followed by the harness's short rule on
+    /// the goal card and on `BLOCKED:`. `false` gives the engine the fixed goal text of the releases before; absent and `true` leave the
+    /// worker's default, which is the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_as_goal: Option<bool>,
 }
 
 impl GoalOptions {
@@ -126,6 +132,7 @@ impl GoalOptions {
             final_message: None,
             new_calls: None,
             outside_checkout_note: None,
+            prompt_as_goal: None,
         }
     }
 
@@ -138,6 +145,7 @@ impl GoalOptions {
             || self.final_message.is_some()
             || self.new_calls.is_some()
             || self.outside_checkout_note.is_some()
+            || self.prompt_as_goal.is_some()
     }
 }
 

@@ -31,11 +31,11 @@ fn items() -> Value {
 }
 
 #[test]
-fn b787_the_protocol_is_1_65_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.65.0");
+fn b787_the_protocol_is_1_66_0_in_both_openapi_documents() {
+    assert_eq!(PROTOCOL_VERSION, "1.66.0");
     let docs: std::collections::BTreeMap<&str, Value> = all_schemas().into_iter().collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.65.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.65.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.66.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.66.0");
 }
 
 #[test]

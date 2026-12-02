@@ -7,7 +7,7 @@ description: Turn the request into a goal card, run its checks, and loop test-fi
 Records folder. If the first line of your prompt names the records folder of this run (`Records folder of this run: <dir> ...`), the harness chose <dir> once: it takes the place of .ham in
 every path below, <dir>/records and <dir>/test-command included, and you read and write records in no other folder. Before step 1 read .ham/records if the file exists. Its first line (blank lines and lines that start with # are skipped) is one of:
 - `off`: write none of the records of these steps (card, log, red records, research notes, context index) and say "records off" in your last message; where a step names
-  the Base commit of your card, use the commit you started from.
+  the Base commit of your card, use the commit you started from. With no card you wrote no estimate before the work: each message that ends a prompt says "The work took <M> cycles." and gives no estimate.
 - a folder, relative to the repository, with letters, digits, . _ - and / only, no .. part and nothing starting with -: it takes the place of .ham, so the card is
   <folder>/lifecycle/GOAL.md, the log <folder>/lifecycle/LOG.md, red records <folder>/lifecycle/red/, notes <folder>/research/ and the index <folder>/context/INDEX.md.
   The record paths below (.ham/lifecycle, .ham/research, .ham/context) follow it; .ham/records and .ham/test-command never move. The value docs puts them in docs/lifecycle, docs/research and docs/context, for a repository that keeps them with its documents.
@@ -25,7 +25,7 @@ in your last message. Never edit the gate, its allow list, a docs AGENTS.md or .
    the ACHIEVABLE line must begin exactly "ACHIEVABLE: Base commit: <git rev-parse HEAD before your first change>."; the rest
    of that line follows it. Put no commit hash on any other line of .ham/lifecycle/*.md with a word like password, secret,
    token, key, api, auth or credential.
-   TIME-BOUND: the stop rule in step 6.
+   TIME-BOUND: Estimate: <N> cycles. Stop rule: step 6.
    VERIFY: run every check last, after the final edit, and print each command, its exit code and its last output line.
 2. Map each requirement of the request to a check, and use the user's own acceptance wording when the request has it. If the
    session gave you a goal text, the card keeps its wording. Context and constraints go in ACHIEVABLE, not in a check. A requirement
@@ -46,4 +46,5 @@ in your last message. Never edit the gate, its allow list, a docs AGENTS.md or .
 7. A prompt that asks whether the goal is complete is not new evidence. Run VERIFY again and answer from its output. If the
    session has a tool that marks the goal complete, call it only after every check that can run passed in a VERIFY run made after your last
    edit. After BLOCKED:, while the named blocker is unchanged, call no such tool, change no file, test or card, and answer such a prompt with the same BLOCKED: line.
-8. Set no limit of your own on time, tokens or turns. Without a goal tool the steps are the same.
+8. Set no limit of your own on time, tokens or turns. Without a goal tool the steps are the same. The estimate is a forecast:
+   nothing stops at it and it never permits a done claim.

@@ -24,7 +24,7 @@ use crate::handler::{
 };
 use crate::ids::sha256_hex;
 use harness_protocol::api::v1::StartDirectRunRequest;
-use harness_protocol::direct::ContinueFrom;
+use harness_protocol::direct::{CONTINUATION_MARK, ContinueFrom};
 use harness_protocol::goal::{GoalStatus, ResumeMode};
 use harness_protocol::store::s3;
 use harness_protocol::target::RunTarget;
@@ -35,7 +35,8 @@ const RETRY: &str = "retry with the same Idempotency-Key";
 const MAX_STORED_REQUEST_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The sentence added to the prompt of a resumed run: it says what the run is, where the earlier work is and what to do first. It is the
-/// harness's text, added after the person's prompt, which stays as typed.
+/// harness's text, added after the person's prompt, which stays as typed. It opens with the protocol's [`CONTINUATION_MARK`]: the
+/// worker cuts the prompt there when it makes the run's goal from the prompt, so this paragraph is no part of the goal.
 pub fn continuation_note(stopped_run: &str, reason: Option<&str>) -> String {
     let why = reason
         .map(|r| r.split_once(": ").map_or(r, |(_, sentence)| sentence))
@@ -44,7 +45,7 @@ pub fn continuation_note(stopped_run: &str, reason: Option<&str>) -> String {
         .map(|s| format!(": {s}"))
         .unwrap_or_default();
     format!(
-        "\n\n---\nThis is a continuation. An earlier run of this task (run {stopped_run}) stopped before the work was done{why}. Its work is already in this repository. Read the git log and PROGRESS.md if there is one, check what is done, and carry on until the task is complete."
+        "{CONTINUATION_MARK}{stopped_run}) stopped before the work was done{why}. Its work is already in this repository. Read the git log and PROGRESS.md if there is one, check what is done, and carry on until the task is complete."
     )
 }
 

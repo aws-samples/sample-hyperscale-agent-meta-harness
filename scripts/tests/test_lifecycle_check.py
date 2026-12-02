@@ -672,6 +672,18 @@ BROKEN["goal card bans AGENTS.md after a long run of article words and the run w
     card_says_and_the_run_writes("Do not write " + LONG_ARTICLES + "AGENTS.md.", root=True), "LC-7")
 
 
+def m_card_with_the_estimate_line(specs: list) -> None:
+    """The card's TIME-BOUND line as step 1 of the loop skill words it, with the forecast before the stop rule."""
+    hits = 0
+    for spec in specs:
+        for rel, text in list(spec["files"].items()):
+            if rel.endswith("lifecycle/GOAL.md"):
+                lines = ["TIME-BOUND: Estimate: 2 cycles. Stop rule: step 6." if line.startswith("TIME-BOUND:") else line for line in text.split("\n")]
+                spec["files"][rel] = "\n".join(lines)
+                hits += 1
+    assert hits, "the golden history writes a goal card"
+
+
 def git_env(home: str) -> dict:
     env = dict(os.environ)
     env.update({"HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
@@ -735,6 +747,19 @@ class SelfCheckCase(unittest.TestCase):
 
     def test_the_golden_repository_passes_every_check(self) -> None:
         repo = build(self.root)
+        code, out, err = run(repo)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(verdicts(out), {"LC-%d" % n: "PASS" for n in range(1, 9)}, out)
+        self.assertEqual(out.strip().split("\n")[-1], "LIFECYCLE-CHECK PASS pass=8 na=0 fail=0")
+
+    def test_b869_self_check_passes_a_card_with_the_estimate_line(self) -> None:
+        """Regression: passes before the change. The self-check reads the labels of the card and not the words behind TIME-BOUND, so a card
+        that carries the forecast passes every check."""
+        repo = build(self.root, m_card_with_the_estimate_line)
+        # TRIGGER PRESENT: the delivered card holds the line.
+        cards = [p for p in repo.rglob("GOAL.md") if ".git" not in p.parts]
+        self.assertEqual(len(cards), 1, cards)
+        self.assertIn("\nTIME-BOUND: Estimate: 2 cycles. Stop rule: step 6.\n", cards[0].read_text(encoding="utf-8"))
         code, out, err = run(repo)
         self.assertEqual((code, err), (0, ""), out)
         self.assertEqual(verdicts(out), {"LC-%d" % n: "PASS" for n in range(1, 9)}, out)

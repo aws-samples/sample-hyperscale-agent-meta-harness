@@ -129,3 +129,62 @@ async fn the_allowance_of_new_calls_is_stored_as_sent_and_zero_stays_zero() {
         );
     }
 }
+
+// ----: the switch of the goal text ---------------------------------------------------------------------------------------------
+
+/// The stored request of a run, as the bytes say it.
+fn stored_value(w: &World, run_id: &str) -> Value {
+    let g = w.objects.lock().unwrap();
+    serde_json::from_slice(&g[&s3::request_key(run_id)]).unwrap()
+}
+
+#[tokio::test]
+async fn b869_the_switch_of_the_goal_text_is_stored_as_sent() {
+    // Off, on, and off beside a loop that is switched off: the one check takes each, and the worker reads what the user sent.
+    let w = World::new();
+    for (key, sent) in [
+        ("k-off", json!({"enabled": true, "promptAsGoal": false})),
+        ("k-on", json!({"enabled": true, "promptAsGoal": true})),
+        (
+            "k-beside",
+            json!({"enabled": true, "roundCalls": 45, "promptAsGoal": false}),
+        ),
+        (
+            "k-loop-off",
+            json!({"enabled": false, "promptAsGoal": false}),
+        ),
+    ] {
+        let (status, v) = start(&w, key, &body(sent.clone())).await;
+        assert_eq!(status, 201, "{key}: {v}");
+        let run = v["runId"].as_str().unwrap();
+        assert_eq!(stored_value(&w, run)["goal"], sent, "{key}");
+        // The request the worker parses holds the same member.
+        let typed = stored(&w, run).goal.unwrap();
+        assert_eq!(serde_json::to_value(typed).unwrap(), sent, "{key}");
+        assert_eq!(
+            typed.prompt_as_goal,
+            sent["promptAsGoal"].as_bool(),
+            "{key}"
+        );
+    }
+
+    // A goal member without the switch is stored without it: the request of the releases before.
+    let (status, v) = start(&w, "k-plain", &body(json!({"enabled": true}))).await;
+    assert_eq!(status, 201, "{v}");
+    assert_eq!(
+        stored_value(&w, v["runId"].as_str().unwrap())["goal"],
+        json!({"enabled": true})
+    );
+
+    // A value that is no switch is refused before anything is written.
+    let fresh = World::new();
+    let (status, v) = start(
+        &fresh,
+        "k-bad",
+        &body(json!({"enabled": true, "promptAsGoal": "no"})),
+    )
+    .await;
+    assert_eq!(status, 400, "{v}");
+    assert_eq!(v["code"], "bad-request");
+    untouched(&fresh);
+}

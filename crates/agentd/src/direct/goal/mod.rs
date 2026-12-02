@@ -213,6 +213,24 @@ fn runs_here(engine: &GoalEngine, settings: &GoalSettings) -> bool {
     engine.kind == LoopKind::Harness || settings.plugin_dir.join("lock.json").is_file()
 }
 
+/// The worker's line that says the goal loop is armed: how the loop runs, the size of the goal text, the first 16 characters of
+/// its SHA-256 in hex ([`settings::goal_checksum`]) and which of its three forms it is ([`GoalSettings::goal_form`]). It holds no word
+/// of the prompt or of the goal text. The scripted goal row compares the checksum with the text it expects for the run; nothing in the
+/// product reads the line.
+pub fn armed_line(plugin: bool, cfg: &GoalSettings, prompt: &str) -> String {
+    let how = if plugin {
+        "plugins placed"
+    } else {
+        "the harness drives the loop"
+    };
+    format!(
+        "direct turn goal loop armed: {how}, goal text {} bytes, sha256 {}, form {}",
+        cfg.goal_text.len(),
+        settings::goal_checksum(&cfg.goal_text),
+        cfg.goal_form(prompt)
+    )
+}
+
 /// The limits of the machine for this engine's loop.
 fn limits_of(engine: &GoalEngine, settings: &GoalSettings) -> Limits {
     match engine.kind {
@@ -746,6 +764,9 @@ impl GoalHook {
         if let Ok(folder) = crate::direct::records::choose(ctx.repo) {
             eff.goal_text = settings::goal_text_in(folder, &eff.goal_text);
         }
+        // The run's own first prompt is the goal, and the text above is its tail. A run that keeps the fixed text (the user's
+        // switch, a blank prompt, a text the stage named) says so in `prompt_goal`.
+        let eff = eff.with_prompt(&ctx.request.prompt);
         let _ = self.effective.set(eff);
         let cfg = self.cfg();
         let plugin = self.engine.kind == LoopKind::Plugin;
@@ -848,22 +869,23 @@ impl GoalHook {
         // A loop the harness drives has no claim to wait for: the first turn end is the end of its first round.
         c.phase = if plugin { Phase::Armed } else { Phase::Running };
         drop(c);
-        if plugin {
-            ctx.env.log.line(&format!(
-                "direct turn goal loop armed: plugins placed, goal text {} bytes",
-                self.cfg().goal_text.len()
-            ));
-        } else {
-            ctx.env.log.line(&format!(
-                "direct turn goal loop armed: the harness drives the loop, goal text {} bytes",
-                self.cfg().goal_text.len()
-            ));
+        ctx.env
+            .log
+            .line(&armed_line(plugin, self.cfg(), &ctx.request.prompt));
+        if !plugin {
             self.note(
                 "on",
-                &format!(
-                    "Goal loop on: the harness asks {} whether the goal is met after each round.",
-                    self.engine.label
-                ),
+                &if self.cfg().prompt_goal {
+                    format!(
+                        "Goal loop on: your prompt is the goal, and the harness asks {} whether it is met after each round.",
+                        self.engine.label
+                    )
+                } else {
+                    format!(
+                        "Goal loop on: the harness asks {} whether the goal is met after each round.",
+                        self.engine.label
+                    )
+                },
             );
         }
         Ok(())
@@ -1445,7 +1467,11 @@ impl GoalHook {
         if promoted {
             self.note(
                 "on",
-                "Goal loop on: the engine checks the goal after each round.",
+                if self.cfg().prompt_goal {
+                    "Goal loop on: your prompt is the goal, and the engine checks it after each round."
+                } else {
+                    "Goal loop on: the engine checks the goal after each round."
+                },
             );
             // The observer writes its first line when the first run starts, before that run's answer: no file then means no observer.
             if !polled_present {

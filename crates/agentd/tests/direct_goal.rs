@@ -594,11 +594,28 @@ async fn a_request_that_turns_the_outside_sentence_off_gets_the_plain_continue_a
     assert_eq!(prompts[1], plain);
     assert!(!prompts[1].to_lowercase().contains("outside this checkout"));
     assert!(phases(&d).contains(&"kick".to_string()), "{:?}", phases(&d));
-    // TRIGGER PRESENT: the loop was armed with the goal text the request left the sentence out of.
-    let bytes = agentd::direct::goal::settings::strip_outside_note(
-        agentd::direct::goal::settings::DEFAULT_GOAL_TEXT,
+    // TRIGGER PRESENT: the loop was armed with the goal text the request left the sentence out of: the run's prompt and the tail without
+    // it.
+    let bytes = agentd::direct::goal::settings::goal_from_prompt(
+        PROMPT,
+        &agentd::direct::goal::settings::strip_outside_note(
+            agentd::direct::goal::settings::DEFAULT_GOAL_TEXT,
+        ),
     )
+    .expect("the test prompt gives a goal")
     .len();
+    assert_eq!(
+        bytes,
+        PROMPT.trim().len()
+            + 2
+            + agentd::direct::goal::settings::strip_outside_note(
+                agentd::direct::goal::settings::DEFAULT_GOAL_TEXT,
+            )
+            .len()
+            - agentd::direct::goal::settings::GOAL_FIRST_SENTENCE.len()
+            + "show when this goal is met".len()
+            - "are the goal".len()
+    );
     let armed = format!("goal text {bytes} bytes");
     assert!(
         d.log.lines().iter().any(|l| l.contains(&armed)),
@@ -1877,4 +1894,447 @@ async fn b997_an_end_whose_number_the_log_repeats_in_a_later_read_has_one_line()
         ],
         "{log:#?}"
     );
+}
+
+// ----: the run's own first prompt is the goal -----------------------------------------------------------------------------------
+
+/// Reads the goal plugin's state file each time the wire moves and keeps every goal text it saw, by where it stood: `pending` (written by
+/// the worker, waiting to be claimed) or the id of the session that claimed it. The engine keeps a claimed goal in the file until the
+/// goal is complete, so what each session was given is seen however the two processes interleave.
+struct GoalSpy {
+    state: std::path::PathBuf,
+    seen: Mutex<BTreeMap<String, std::collections::BTreeSet<String>>>,
+}
+
+impl GoalSpy {
+    fn of(d: &Direct) -> Arc<Self> {
+        Arc::new(Self {
+            state: d.agent_data().join("data/plugins/goal/goals.json"),
+            seen: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    fn look(&self) {
+        let Some(v) = std::fs::read(&self.state)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        else {
+            return;
+        };
+        let mut seen = self.seen.lock().unwrap();
+        if let Some(text) = v["pendingGoal"]["goal"].as_str() {
+            seen.entry("pending".to_string())
+                .or_default()
+                .insert(text.to_string());
+        }
+        for (sid, goal) in v["activeGoals"].as_object().into_iter().flatten() {
+            if let Some(text) = goal["goal"].as_str() {
+                seen.entry(sid.clone())
+                    .or_default()
+                    .insert(text.to_string());
+            }
+        }
+    }
+
+    /// Every goal text seen at `place`.
+    fn at(&self, place: &str) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .get(place)
+            .map(|texts| texts.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Every goal text seen anywhere.
+    fn all(&self) -> Vec<String> {
+        let seen = self.seen.lock().unwrap();
+        let all: std::collections::BTreeSet<String> = seen.values().flatten().cloned().collect();
+        all.into_iter().collect()
+    }
+}
+
+impl DirectHook for GoalSpy {
+    fn name(&self) -> &'static str {
+        "goal-spy"
+    }
+    fn on_wire(&self, _w: &Wire<'_>) {
+        self.look();
+    }
+}
+
+/// The goal a run of the test prompt is armed with by default: the prompt, an empty line, the tail.
+fn prompt_goal() -> String {
+    agentd::direct::goal::settings::goal_from_prompt(
+        PROMPT,
+        agentd::direct::goal::settings::DEFAULT_GOAL_TEXT,
+    )
+    .expect("the test prompt gives a goal")
+}
+
+/// The sentences of the `on` notes of the goal loop, in order.
+fn on_notes(d: &Direct) -> Vec<String> {
+    d.aws
+        .progress("goal-loop")
+        .into_iter()
+        .filter(|(_, v)| v["phase"] == "on")
+        .map(|(_, v)| v["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+const ON_PROMPT_IS_GOAL: &str =
+    "Goal loop on: your prompt is the goal, and the engine checks it after each round.";
+const ON_FIXED_GOAL: &str = "Goal loop on: the engine checks the goal after each round.";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn b869_plugin_state_holds_the_prompt_as_pending_goal() {
+    let d = Direct::start(Opts {
+        scenario: "goal_fresh_session",
+        timeout_s: 60,
+        engine_env: vec![
+            ("FAKE_ACP_NEW_SESSION_SCENARIO", "fresh_session_done".into()),
+            ("FAKE_ACP_RESTART_SCENARIO", "fresh_session_done".into()),
+        ],
+        edit_cfg: Some(Box::new(|c| {
+            c.direct.provider_retries = 3;
+            c.direct.engine_stop_resumes = 1;
+            c.direct.provider_retry_pause = std::time::Duration::from_millis(10);
+            c.direct.input_margin = std::time::Duration::ZERO;
+            c.direct.input_min_window = std::time::Duration::from_secs(1);
+        })),
+        ..Opts::default()
+    })
+    .await;
+    let spy = GoalSpy::of(&d);
+    let resp = run_goal(&d, settings(&[]), vec![spy.clone()]).await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    // TRIGGER PRESENT: the harness started a second session and wrote the goal again for it.
+    assert_eq!(d.summary().fresh_sessions.len(), 1, "{}", d.engine_trace());
+    assert!(
+        phases(&d).contains(&"rearm".to_string()),
+        "{:?}",
+        phases(&d)
+    );
+
+    // The goal is the run's own first prompt, then an empty line and the tail.
+    let want = prompt_goal();
+    assert!(want.starts_with(PROMPT.trim()), "{want}");
+    assert!(
+        want.contains("\n\nIf this task has a lifecycle goal card"),
+        "{want}"
+    );
+    assert!(!want.contains("Finish the task you were given."), "{want}");
+    // What `arm` wrote for the engine to claim, and what `rearm` wrote for the new session: the same text.
+    assert_eq!(
+        spy.at("pending"),
+        std::slice::from_ref(&want),
+        "written by arm"
+    );
+    assert_eq!(
+        spy.at("fake-session-0002"),
+        std::slice::from_ref(&want),
+        "claimed by the new session after rearm: {:?}",
+        spy.all()
+    );
+    assert_eq!(
+        spy.all(),
+        std::slice::from_ref(&want),
+        "no other goal text was ever written"
+    );
+    // The engine's own log keeps the first characters of each goal it claimed: both sessions claimed the prompt.
+    let first_line = PROMPT.lines().next().unwrap();
+    let log = d.fake_engine_log();
+    let claims = log
+        .lines()
+        .filter(|l| l.starts_with("goal claimed for ") && l.ends_with(first_line))
+        .count();
+    assert_eq!(claims, 2, "{log}");
+    // The run's log names the size of the text the loop was armed with.
+    let armed = format!("goal text {} bytes", want.len());
+    assert!(
+        d.log.lines().iter().any(|l| l.contains(&armed)),
+        "{armed}: {:?}",
+        d.log.lines()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn b869_on_note_says_the_prompt_is_the_goal() {
+    let d = start("goal_loop_passes").await;
+    let spy = GoalSpy::of(&d);
+    let _ = run_goal(&d, settings(&[]), vec![spy.clone()]).await;
+    assert_eq!(
+        d.summary().outcome,
+        DirectOutcome::ReportedDone,
+        "{}",
+        d.engine_trace()
+    );
+    assert_eq!(on_notes(&d), [ON_PROMPT_IS_GOAL]);
+    assert_eq!(spy.all(), [prompt_goal()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn b869_with_the_switch_off_the_engine_gets_the_fixed_goal_text_and_the_note_of_before() {
+    let d = Direct::start(Opts {
+        scenario: "goal_loop_passes",
+        timeout_s: 60,
+        goal: Some(serde_json::json!({"enabled": true, "promptAsGoal": false})),
+        ..Opts::default()
+    })
+    .await;
+    let spy = GoalSpy::of(&d);
+    let _ = run_goal(&d, settings(&[]), vec![spy.clone()]).await;
+    assert_eq!(
+        d.summary().outcome,
+        DirectOutcome::ReportedDone,
+        "{}",
+        d.engine_trace()
+    );
+    // The fixed text of the releases before, byte for byte, and the note they wrote.
+    let fixed = agentd::direct::goal::settings::DEFAULT_GOAL_TEXT;
+    assert_eq!(spy.all(), [fixed.to_string()]);
+    assert_eq!(on_notes(&d), [ON_FIXED_GOAL]);
+    let armed = format!("goal text {} bytes", fixed.len());
+    assert!(
+        d.log.lines().iter().any(|l| l.contains(&armed)),
+        "{armed}: {:?}",
+        d.log.lines()
+    );
+    // The first prompt is the user's text, as in every run.
+    assert_eq!(d.prompts_received()[0], PROMPT);
+}
+
+/// Regression: passes before the change. The session's first prompt is what it was: the harness's block on how the run delivers, an empty
+/// line and the user's text byte for byte. The goal's tail is no part of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn b869_first_prompt_of_the_session_is_sent_as_before() {
+    let d = Direct::start(Opts {
+        scenario: "goal_loop_passes",
+        timeout_s: 60,
+        // The user kept the default of the delivery note, so the worker writes the block.
+        delivery_note: None,
+        ..Opts::default()
+    })
+    .await;
+    let _ = run_goal(&d, settings(&[]), vec![]).await;
+    assert_eq!(
+        d.summary().outcome,
+        DirectOutcome::ReportedDone,
+        "{}",
+        d.engine_trace()
+    );
+    let block = agentd::direct::delivery_word::block(Some(
+        &harness_protocol::direct::DirectDelivery::zip(),
+    ))
+    .expect("a zip run has a block");
+    let first = d.prompts_received()[0].clone();
+    assert_eq!(first, format!("{block}\n\n{PROMPT}"));
+    for words in [
+        "its numbered checks",
+        "BLOCKED:",
+        "Finish the task you were given.",
+    ] {
+        assert!(!first.contains(words), "{words}: {first}");
+    }
+    // And without the block (the default of these tests) it is the user's text alone.
+    let plain = start("goal_loop_passes").await;
+    let _ = run_goal(&plain, settings(&[]), vec![]).await;
+    assert_eq!(plain.prompts_received()[0], PROMPT);
+}
+
+/// Regression: passes before the change. A message to a working run goes to the engine as typed and leaves the goal alone: the goal is
+/// claimed once, it is not written again, and it holds no word of the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn b869_a_message_goes_as_typed_and_leaves_the_goal() {
+    let d = start("goal_user_message").await;
+    let m = Arc::new(Messenger {
+        sent: AtomicBool::new(false),
+        asks: AtomicU32::new(0),
+    });
+    let spy = GoalSpy::of(&d);
+    let _ = run_goal(&d, settings(&[]), vec![m.clone(), spy.clone()]).await;
+    assert_eq!(
+        d.summary().outcome,
+        DirectOutcome::ReportedDone,
+        "{}",
+        d.engine_trace()
+    );
+    // TRIGGER PRESENT: the message reached the engine while a round ran.
+    assert!(
+        d.fake_engine_log().contains("prompt queued during a round"),
+        "{}",
+        d.fake_engine_log()
+    );
+    assert_eq!(
+        d.prompts_received(),
+        [
+            PROMPT.to_string(),
+            "Please also add a README line.".to_string()
+        ],
+        "the user's prompt and the message, each as typed"
+    );
+    // One goal for the whole run: written once, claimed once, never armed again, and without a word of the message.
+    let goals = spy.all();
+    assert_eq!(goals.len(), 1, "{goals:?}");
+    assert!(!goals[0].contains("README"), "{}", goals[0]);
+    let claims = d
+        .fake_engine_log()
+        .lines()
+        .filter(|l| l.starts_with("goal claimed for "))
+        .count();
+    assert_eq!(claims, 1, "{}", d.fake_engine_log());
+    assert!(
+        !phases(&d).contains(&"rearm".to_string()),
+        "{:?}",
+        phases(&d)
+    );
+    assert_eq!(on_notes(&d).len(), 1, "{:?}", phases(&d));
+}
+
+/// What the tail of the goal must be in a run that works in the earlier records folder: the fixed goal text of the releases before with
+/// that folder's name, without its first sentence and with the one clause reworded. Derived here from the fixed text and not taken from
+/// the function `arm` calls.
+fn tail_in_the_earlier_folder() -> String {
+    use agentd::direct::goal::settings::DEFAULT_GOAL_TEXT;
+    use agentd::direct::records::{DEFAULT_BASE, EARLIER_BASE};
+    let fixed = DEFAULT_GOAL_TEXT.replace(DEFAULT_BASE, EARLIER_BASE);
+    assert_eq!(
+        fixed.matches(EARLIER_BASE).count(),
+        3,
+        "the fixed text names the folder three times"
+    );
+    fixed
+        .strip_prefix("Finish the task you were given. ")
+        .expect("the fixed text starts with its first sentence")
+        .replacen(
+            "its numbered checks are the goal",
+            "its numbered checks show when this goal is met",
+            1,
+        )
+}
+
+/// `arm` has two steps whose order matters only here: the records folder of the run shapes the fixed text, and then the goal is made
+/// from the prompt with that text as its tail. The repository holds the log of the earlier records folder and none of the current one,
+/// and the prompt names the current folder itself. The tail names the folder of the run and the prompt keeps its own words.
+#[tokio::test(flavor = "multi_thread")]
+async fn b869_in_the_earlier_records_folder_the_plugin_goal_names_that_folder_in_its_tail_and_keeps_the_prompts_own_words()
+ {
+    use agentd::direct::records::{DEFAULT_BASE, EARLIER_BASE, prompt_line};
+    let own = format!(
+        "Move the card from {DEFAULT_BASE}/lifecycle to docs/, and leave {DEFAULT_BASE}/records as it is."
+    );
+    let log: &'static str = Box::leak(format!("{EARLIER_BASE}/lifecycle/LOG.md").into_boxed_str());
+    let d = Direct::start(Opts {
+        scenario: "goal_loop_passes",
+        timeout_s: 60,
+        prompt: own.clone(),
+        repo_files: vec![(log, "# log\n")],
+        ..Opts::default()
+    })
+    .await;
+    let spy = GoalSpy::of(&d);
+    let resp = run_goal(&d, settings(&[]), vec![spy.clone()]).await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    spy.look();
+    // TRIGGER PRESENT: the run works in the earlier folder: its first prompt opens with the line that names that folder, and the user's
+    // text follows as typed.
+    let line = prompt_line(EARLIER_BASE).expect("a run in the earlier records folder gets a line");
+    let first = d.prompts_received()[0].clone();
+    assert!(first.starts_with(line.trim_end()), "{first}");
+    assert!(first.ends_with(&own), "{first}");
+    // One goal text was written for the engine: the prompt, an empty line, the tail.
+    let goals = spy.all();
+    assert_eq!(goals.len(), 1, "{goals:#?}");
+    let (head, tail) = goals[0]
+        .split_once("\n\n")
+        .expect("the goal is the prompt, an empty line and the tail");
+    assert_eq!(head, own, "the prompt keeps the folder it named itself");
+    assert_eq!(
+        tail,
+        tail_in_the_earlier_folder(),
+        "the tail names the folder of the run"
+    );
+    assert!(!tail.contains(DEFAULT_BASE), "{tail}");
+}
+
+// ----, the second pass: the worker's line of the armed goal names the checksum and the form of the goal text ---------------------
+
+/// The first 16 characters of the SHA-256 of a text, in hex, computed here and not by the worker's function.
+fn sha16(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A whole run of each of the three forms of the goal text. The worker's one line of the armed goal names the size of the text, the first
+/// 16 characters of its SHA-256 and the form, and it holds no word of the prompt or of the goal text. The text is read from the plugin's
+/// state file, as the engine was given it.
+#[tokio::test(flavor = "multi_thread")]
+async fn b869_the_armed_line_of_the_plugin_loop_names_the_checksum_and_the_form_of_the_goal_text() {
+    use agentd::direct::goal::settings::{DEFAULT_GOAL_TEXT, GOAL_NAMES_PROMPT};
+    const MARKER: &str = "ZEBRAFINCH";
+    let long = format!("{}{MARKER}", "Add percent_change with tests. ".repeat(80));
+    let off = serde_json::json!({"enabled": true, "promptAsGoal": false});
+    let cases = [
+        ("prompt quoted", PROMPT.to_string(), None),
+        ("prompt named", long, None),
+        ("fixed text", PROMPT.to_string(), Some(off)),
+    ];
+    for (form, prompt, goal) in cases {
+        let d = Direct::start(Opts {
+            scenario: "goal_loop_passes",
+            timeout_s: 60,
+            prompt: prompt.clone(),
+            goal,
+            ..Opts::default()
+        })
+        .await;
+        let spy = GoalSpy::of(&d);
+        let resp = run_goal(&d, settings(&[]), vec![spy.clone()]).await;
+        assert_eq!(resp.outcome, TurnOutcome::Completed, "{form}: {resp:?}");
+        spy.look();
+        // TRIGGER PRESENT: one goal text was written for the engine, and it has the form this case is about.
+        let goals = spy.all();
+        assert_eq!(goals.len(), 1, "{form}: {goals:#?}");
+        let text = &goals[0];
+        match form {
+            "prompt quoted" => assert!(
+                text.starts_with(&format!("{}\n\n", prompt.trim())),
+                "{form}: {text}"
+            ),
+            "prompt named" => {
+                assert!(
+                    text.starts_with(&format!("{GOAL_NAMES_PROMPT}\n\n")),
+                    "{form}: {text}"
+                );
+                assert!(!text.contains(MARKER), "{form}: {text}");
+            }
+            _ => assert_eq!(text, DEFAULT_GOAL_TEXT, "{form}"),
+        }
+        let lines: Vec<String> = d
+            .log
+            .lines()
+            .into_iter()
+            .filter(|l| l.starts_with("direct turn goal loop armed: "))
+            .collect();
+        assert_eq!(
+            lines,
+            [format!(
+                "direct turn goal loop armed: plugins placed, goal text {} bytes, sha256 {}, form {form}",
+                text.len(),
+                sha16(text)
+            )],
+            "{form}: the line names the size, the checksum and the form of the text the engine was given"
+        );
+        for word in ["percent_change", MARKER, "Finish", "lifecycle", "BLOCKED"] {
+            assert!(
+                !lines[0].contains(word),
+                "{form}: the line holds no word of the prompt or of the goal text: {}",
+                lines[0]
+            );
+        }
+    }
 }
