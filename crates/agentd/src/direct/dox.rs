@@ -298,12 +298,38 @@ pub struct Settled {
     pub base: String,
     /// One line for agentd's log, when a starter was in play.
     pub note: Option<String>,
+    /// The starter commit when it is the base: made by this invocation or found in the restored history (issue 1095).
+    pub made: Option<Made>,
+}
+
+/// Issue 1095: the starter commit the run's work is measured from, the head it was made on, and the root files it wrote. The engine is told
+/// all three (`delivery_word::block_with`), because a delivery compares with `origin`, and the summary counts only the files that differ
+/// from `origin` as well (`mod.rs`, the end sequence).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    pub commit: String,
+    pub origin: String,
+    pub files: Vec<String>,
 }
 
 fn settled(base: &str, note: Option<String>) -> Settled {
     Settled {
         base: base.to_string(),
         note,
+        made: None,
+    }
+}
+
+/// The base is the starter commit `seed`, made on `origin` with `puts`.
+fn settled_on(seed: &str, origin: &str, puts: &[Put], note: String) -> Settled {
+    Settled {
+        base: seed.to_string(),
+        note: Some(note),
+        made: Some(Made {
+            commit: seed.to_string(),
+            origin: origin.to_string(),
+            files: puts.iter().map(|p| p.path.to_string()).collect(),
+        }),
     }
 }
 
@@ -367,12 +393,11 @@ pub async fn settle(
         )
         .await;
         return Ok(match answer.map(|o| o.status.code()) {
-            Ok(Some(0)) => settled(
+            Ok(Some(0)) => settled_on(
                 &seed,
-                Some(format!(
-                    "the run's base is the starter commit {}",
-                    short(&seed)
-                )),
+                origin,
+                &puts,
+                format!("the run's base is the starter commit {}", short(&seed)),
             ),
             Ok(Some(1)) => settled(origin, None),
             Ok(other) => settled(
@@ -393,9 +418,11 @@ pub async fn settle(
         return Ok(skipped(origin, &Why::ReusedCheckout));
     }
     match apply(wt, origin, &seed, &puts).await {
-        Ok(Ok(())) => Ok(settled(
+        Ok(Ok(())) => Ok(settled_on(
             &seed,
-            Some(format!("written, commit {}", short(&seed))),
+            origin,
+            &puts,
+            format!("written, commit {}", short(&seed)),
         )),
         Ok(Err(why)) => Ok(skipped(origin, &why)),
         Err(fatal) => Err(fatal),

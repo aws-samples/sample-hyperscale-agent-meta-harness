@@ -16,6 +16,7 @@ ham · Settings · config.toml
    Data sharing (3P)    off                               default  next run
    Engine               cline                             default  next run
    Prompt as goal       on                                default  next run
+   Prompt help          on                                default  next run
  Cline engine
    Reasoning effort     model default                     default  next run
    Command time limit   600 s                             default  next run
@@ -23,6 +24,5 @@ ham · Settings · config.toml
    Compaction trigger   0.90                              default  next run
    Tools switched off   none                              default  next run
  Interface
-   Mouse                on                                default  restart
 
 Enter change · u use the default · e edit the file · Esc back · q quit

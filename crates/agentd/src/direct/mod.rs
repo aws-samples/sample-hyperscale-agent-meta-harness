@@ -37,6 +37,9 @@ pub mod hooks;
 pub mod input;
 pub mod local_fault;
 pub mod marker;
+pub mod memory_guard;
+pub mod memory_procs;
+pub mod memory_words;
 pub mod messages;
 pub mod observe;
 pub mod placement;
@@ -681,6 +684,9 @@ struct State {
     /// when the engine was told nothing about the delivery, which includes a session that ended before its first prompt was written.
     delivery_note: Option<String>,
     base: Option<String>,
+    /// Issue 1095: the DOX starter commit when it is `base` ([`dox::Settled::made`]): the engine is told of it, and the count of changed
+    /// files leaves out a path that is as it was on the head the starter was made on.
+    starter: Option<dox::Made>,
     hidden: Option<Hidden>,
     git_state: Option<GitState>,
     /// The watch of the session's storage, when the session has one. The end sequence tells it what its own write of the git
@@ -731,6 +737,8 @@ struct State {
     disk_full: Option<disk::DiskFull>,
     /// What the review round did, or why it did not run.
     review: Option<harness_protocol::direct::DirectReview>,
+    /// The engine's last message of the turn before the review round, when the run did not fall back to that turn (protocol 1.69.0).
+    message_before_review: Option<String>,
     /// The run's secret values: the invocation's ([`secret_values`]) and every secret key, session token and nonce a credential refresh
     /// mints after it (the credential store adds them, `CredStore::watch_secrets`). The collector, the recorder, the digest sources and the
     /// end sequence redact with what it holds at the moment they redact; nothing is removed from it.
@@ -931,6 +939,21 @@ fn record_started(
     rec.record_urgent(EventType::TurnStarted, started);
 }
 
+/// Issue 1095: the paths changed since the starter commit that differ from the head the starter was made on as well, which a delivery
+/// compares with. A starter file the engine put back as it was there is not the run's change; a starter file it left untouched was never
+/// in `set`. Without a starter, or when the second comparison cannot be read, `set` as it is.
+async fn delivered_too(
+    wt: &Worktree,
+    set: std::collections::BTreeSet<String>,
+    starter: Option<&dox::Made>,
+) -> std::collections::BTreeSet<String> {
+    let Some(made) = starter else { return set };
+    match workspace::changed_between(wt, &made.origin).await {
+        Ok(from_origin) => set.intersection(&from_origin).cloned().collect(),
+        Err(_) => set,
+    }
+}
+
 /// The base commit of the run's own work, settled once in step 4 before anything reads it, with the one commit the harness may make on
 /// the restored head first. A first request gets the DOX starter. A follow-up gets the commit that takes the
 /// earlier request's lifecycle records out of the work tree when the stored request asks for it
@@ -944,7 +967,7 @@ async fn settle_base(
     agent_data: &Path,
     origin: &str,
     fresh: bool,
-) -> Result<(String, Option<String>), String> {
+) -> Result<(String, Option<String>, Option<dox::Made>), String> {
     if let Some(from) = &start.continue_from {
         let outcome = earlier_records::settle(
             wt,
@@ -966,7 +989,7 @@ async fn settle_base(
             app.log
                 .line(&format!("direct turn earlier records: {note}"));
         }
-        return Ok((outcome.settled.base, outcome.commit));
+        return Ok((outcome.settled.base, outcome.commit, None));
     }
     let starter = dox::settle(
         wt,
@@ -984,7 +1007,7 @@ async fn settle_base(
     if let Some(note) = &starter.note {
         app.log.line(&format!("direct turn DOX starter: {note}"));
     }
-    Ok((starter.base, None))
+    Ok((starter.base, None, starter.made))
 }
 
 /// Steps 2 to 13 of the startup sequence. An `Err` is a failure before the prompt (`stopped_setup_failed`).
@@ -1075,6 +1098,8 @@ async fn start_and_prompt(
     let user_settings = request::engine_settings(&start, &req.engine)?;
     // The user's review member (protocol 1.44.0): checked again with the one check `ham` and control-api call, before anything is placed.
     review::check_member(start.review.as_ref())?;
+    // The settings of the memory guard: checked again here, before anything is placed; `None` when the run switched it off.
+    let memory_guard_cfg = request::memory_guard(&start)?;
     st.request_sha = req.request.sha256.clone();
     st.prompt_bytes = start.prompt.len() as u64;
     st.nudge_max = start.nudge.as_ref().map(|n| n.max_nudges);
@@ -1333,9 +1358,10 @@ async fn start_and_prompt(
     let found_head = workspace::head(&wt)
         .await
         .map_err(|e| format!("worktree: {e}"))?;
-    let (base, earlier_records_commit) =
+    let (base, earlier_records_commit, starter_made) =
         settle_base(app, &wt, &start, folder, &agent_data, &origin, fresh).await?;
     st.base = Some(base.clone());
+    st.starter = starter_made;
     st.git_state = Some(GitState::snapshot(&wt).map_err(|e| format!("worktree: {e}"))?);
 
     // 5. repository hooks, plugins and agents set aside
@@ -1867,6 +1893,26 @@ async fn start_and_prompt(
         let activity = Activity::new();
         // A cancel read from here on is noted with what the driver holds the run for.
         controls.install_activity(&activity);
+        // The memory guard, a thread of its own beside the engine. It ends the command of the engine that uses up the
+        // machine's memory and stops with the stage loop, below. On the nobody route the process started above is the identity
+        // helper, which stays as the engine's parent: the guard is told so and takes the helper's one child as the engine.
+        let memory_guard = memory_words::start_launch(
+            memory_guard_cfg,
+            app.memory_parts.get(),
+            hook_env.ctl.engine_pid_cell(),
+            crate::engine::starts_behind_helper(&host.spec),
+            memory_words::RunSay {
+                rec: rec.clone(),
+                log: app.log.clone(),
+                secrets: st.secrets.clone(),
+                activity: activity.clone(),
+                run_id: run.to_string(),
+                engine: Engine::new(&req.engine)
+                    .unwrap_or(Engine::DEFAULT)
+                    .display_name()
+                    .to_string(),
+            },
+        );
         // A tool call that goes silent is bounded for the engines that ask for it (the default is none for the first engine).
         let tool_idle = crate::engine::watchdog::tool_idle(&req.engine, cfg.direct.tool_idle_s);
         activity.set_tool_idle(tool_idle);
@@ -1937,7 +1983,7 @@ async fn start_and_prompt(
         }
         // The block as the engine reads it, for the summary: the run's records say what the engine was told. It becomes a member of the
         // summary only once the first prompt was written (after the stage loop, below).
-        let delivery_note = delivery_word::block(delivery.as_ref());
+        let delivery_note = delivery_word::block_with(delivery.as_ref(), st.starter.as_ref());
         let plan = PromptPlan {
             cwd: top,
             engine: req.engine.clone(),
@@ -1945,8 +1991,9 @@ async fn start_and_prompt(
             // The user's text as typed; a run in the earlier records folder gets one line before it (COMPAT-CAH-DATA). The
             // harness's word on how the run delivers comes first, in every session of the run; a run that switched the block off
             // gets nothing before its text.
-            prompt: delivery_word::with_block(
+            prompt: delivery_word::with_block_and(
                 delivery.as_ref(),
+                st.starter.as_ref(),
                 &match &st.records_line {
                     Some(line) => format!("{line}\n\n{first}"),
                     None => first.to_string(),
@@ -2015,6 +2062,7 @@ async fn start_and_prompt(
             review_plan,
             start.limits.unwrap_or_default(),
             delivery,
+            st.starter.clone(),
         )
         .await;
         let end = run_direct_stages(
@@ -2027,6 +2075,10 @@ async fn start_and_prompt(
             &mut host,
         )
         .await;
+        // The memory guard stops with the stage loop: what follows is the worker's own work, and the engine is reaped.
+        if let Some(guard) = memory_guard {
+            let _ = tokio::task::spawn_blocking(move || guard.stop()).await;
+        }
         // The snapshot task stops before the engine is reaped and the tree is committed: no git of its own may overlap them.
         if let Some(mut h) = snapshots {
             h.0.abort();
@@ -2087,6 +2139,7 @@ async fn start_and_prompt(
         st.hook_stop = end.hook_stop;
         st.disk_full = end.disk_full;
         st.review = end.review;
+        st.message_before_review = end.message_before_review;
         Ok(end.raw)
     }
     .await;
@@ -2368,6 +2421,7 @@ async fn input_wiring(
     review: ReviewPlan,
     limits: harness_protocol::direct::RunLimits,
     delivery: Option<harness_protocol::direct::DirectDelivery>,
+    starter: Option<dox::Made>,
 ) -> Option<InputWiring> {
     let d = &app.cfg.direct;
     let wait = req
@@ -2429,6 +2483,7 @@ async fn input_wiring(
         context,
         task: task.to_string(),
         delivery,
+        starter,
         engine_label: crate::engine::direct::engine_label(&req.engine).to_string(),
         routes: if routes.len() > 1 {
             routes
@@ -4471,6 +4526,56 @@ pub fn report_step_applies(outcome: DirectOutcome) -> bool {
     )
 }
 
+/// The words that begin every line the end sequence writes about [`workspace::commit_missed_edits`] (issue 1119).
+const BY_CONTENT: &str = "direct turn commit by content: ";
+
+/// Issue 1119: [`workspace::commit_missed_edits`] after the turn commit `head`. Returns the head to deliver: the commit of the edits the
+/// engine's index did not show when one was made, else `head`. The worker's log names the files committed and the files left; a check
+/// that failed keeps `head` and says that the tree was not compared with it.
+async fn commit_by_content(
+    app: &App,
+    wt: &Worktree,
+    turn: u32,
+    author: &workspace::TurnAuthor<'_>,
+    state: Option<&GitState>,
+    agent_data: &Path,
+    head: String,
+) -> String {
+    let named = |files: &[String]| {
+        files
+            .iter()
+            .map(|f| f.escape_debug().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match workspace::commit_missed_edits(wt, turn, author, state, agent_data).await {
+        Ok(found) => {
+            if let Some(sha) = &found.commit {
+                let n = found.committed.len();
+                app.log.line(&format!(
+                    "{BY_CONTENT}{n} {} that the engine's index showed as unchanged committed in {sha}: {}",
+                    if n == 1 { "file" } else { "files" },
+                    named(&found.committed)
+                ));
+            }
+            if !found.left.is_empty() {
+                app.log.line(&format!(
+                    "{BY_CONTENT}left as the commit holds them: {}",
+                    named(&found.left)
+                ));
+            }
+            found.commit.unwrap_or(head)
+        }
+        Err(e) => {
+            app.log.line(&format!(
+                "{BY_CONTENT}the tree was not compared with the commit {head}: {}",
+                scrub_detail(&e.to_string())
+            ));
+            head
+        }
+    }
+}
+
 /// The end sequence and the result.
 #[allow(clippy::too_many_arguments)]
 async fn finish(
@@ -4606,7 +4711,7 @@ async fn finish(
     let pause = app.cfg.direct.upload_retry_pause;
     if let Some(wt) = st.wt.as_ref().filter(|_| no_git.is_none()) {
         let before = workspace::head(wt).await.ok();
-        // Read before the harness makes its own commit below: the final task commit is the one the engine left last.
+        // Read before the harness makes its own commit below: `before` is the commit the engine left last, the newest of the run's own.
         flow = Some(flow::of_run(wt, before.as_deref(), st.base.as_deref(), &raw.message).await);
         let author = workspace::TurnAuthor {
             role: DIRECT_ROLE,
@@ -4627,6 +4732,23 @@ async fn finish(
                 None
             }
         };
+        // Issue 1119: a file whose edit the engine's index did not show is committed in a commit of its own, before the copy of the end
+        // and the bundle read the head.
+        let head = match head {
+            Some(sha) => Some(
+                commit_by_content(
+                    app,
+                    wt,
+                    req.turn,
+                    &author,
+                    st.git_state.as_ref(),
+                    &st.agent_data,
+                    sha,
+                )
+                .await,
+            ),
+            None => None,
+        };
         git.committed_by_harness = head.is_some() && head != before;
         // The copy of the end, before the session's own bundle is written and before anything that can refuse a delivery. Without a
         // head (the commit failed) it is the tree as it is.
@@ -4641,12 +4763,19 @@ async fn finish(
         if let Some(base) = &st.base
             && let Ok(set) = workspace::changed_between(wt, base).await
         {
+            let set = delivered_too(wt, set, st.starter.as_ref()).await;
             git.files_changed = u32::try_from(set.len()).unwrap_or(u32::MAX);
             // Measured only against a head the commit step produced: after a failed commit HEAD can lag the tree, and a count of
             // zero would then name a stop by a fact that is not true.
             if head.is_some() {
                 tree_files = Some(git.files_changed);
             }
+        }
+        // The paths outside `.ham/` that differ between the head when the review round began and the delivered head, which the pull request
+        // and EVIDENCE.md name: only for a round that ran and changed the work tree, and only against a head the commit step produced. A
+        // comparison that fails leaves the record without them, never with a count of zero.
+        if let Some(rv) = st.review.as_mut() {
+            review::record_delivered(rv, wt, head.is_some()).await;
         }
         // Under agentd's own (root-owned) data directory, never under the worktree root the engine user owns: a `turns` link the
         // engine planted there would make root write the bundle where the model chose.
@@ -4883,6 +5012,9 @@ async fn finish(
     summary.turn = req.turn;
     // What the review round did, or why it did not run: a fact the driver recorded, not a part of the classification.
     summary.review = st.review.clone();
+    // The engine's last message of the turn before the review round (protocol 1.69.0): its own words; `fit_summary` below cuts it as it
+    // cuts the last message.
+    summary.message_before_review = st.message_before_review.clone();
     // The flow the run declared: a fact read from the commits, never a part of the classification.
     summary.flow = flow;
     // What the harness told the engine about the delivery: its own block, as it was written before the first prompt.

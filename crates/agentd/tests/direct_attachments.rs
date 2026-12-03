@@ -311,3 +311,83 @@ fn a_name_that_collides_with_the_index_is_refused_even_if_the_caller_skipped_the
     assert!(e.contains("name"), "{e}");
     assert!(!ctx.path().join("attachments").exists(), "nothing was made");
 }
+
+// Issue 1074: a file that is not text (a small data file a run's tests need, from a host the run's network allowlist blocks) travels as base64
+// and is placed as its own bytes, never as the base64 text.
+fn data_bytes() -> Vec<u8> {
+    let mut b = b"PAR1".to_vec();
+    b.extend([0x00, 0xff, 0xfe, 0x15, 0x80]);
+    b
+}
+
+#[test]
+fn i1074_a_file_that_is_not_text_is_placed_as_its_bytes_and_marked_in_both_indexes() {
+    let (ctx, _root) = context("binary");
+    let mut set = items();
+    set.push(Attachment::binary("data.parquet", &data_bytes()));
+    let placed = place::place(&ctx, RUN, &set, "2026-12-02T23:00:00Z").unwrap();
+    assert_eq!(placed.items[2].bytes, data_bytes().len() as u64);
+    assert_eq!(placed.items[2].sha256, sha(&data_bytes()));
+    let dir = ctx.path().join("attachments");
+    assert_eq!(
+        std::fs::read(dir.join("data.parquet")).unwrap(),
+        data_bytes()
+    );
+    assert_eq!(mode(&dir.join("data.parquet")), 0o444);
+    let index: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("INDEX.json")).unwrap()).unwrap();
+    let rows = index["items"].as_array().unwrap();
+    assert_eq!(rows[2]["name"], "data.parquet");
+    assert_eq!(rows[2]["bytes"], data_bytes().len());
+    assert_eq!(rows[2]["sha256"], sha(&data_bytes()));
+    assert_eq!(rows[2]["binary"], true);
+    assert!(
+        rows[0].get("binary").is_none(),
+        "a text row is unchanged: {}",
+        rows[0]
+    );
+    let md = std::fs::read_to_string(dir.join("INDEX.md")).unwrap();
+    let row = md.lines().find(|l| l.contains("data.parquet")).unwrap();
+    assert!(
+        row.contains("not text: use the file by its path, do not read it as text"),
+        "{row}"
+    );
+    let text_row = md.lines().find(|l| l.contains("notes.md")).unwrap();
+    assert!(!text_row.contains("not text"), "{text_row}");
+}
+
+#[test]
+fn i1074_an_item_that_does_not_decode_is_refused_and_leaves_no_directory() {
+    let (ctx, _root) = context("bad-base64");
+    let mut bad = Attachment::binary("data.parquet", &data_bytes());
+    bad.content = "not base64!".to_string();
+    let e = place::place(&ctx, RUN, &[bad], "2026-12-02T23:00:00Z").unwrap_err();
+    assert!(e.contains("base64"), "{e}");
+    assert!(
+        !e.contains("not base64!"),
+        "the words never hold the content: {e}"
+    );
+    assert!(!ctx.path().join("attachments").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1074_a_run_places_a_file_that_is_not_text_and_counts_its_bytes() {
+    let mut d = Direct::start(Opts::default()).await;
+    let item = Attachment::binary("data.parquet", &data_bytes());
+    with_members(&mut d, json!({"attachments": [item]}));
+    let resp = run(&d).await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let dir = dir_of(&d);
+    assert_eq!(
+        std::fs::read(dir.join("data.parquet")).unwrap(),
+        data_bytes()
+    );
+    let ev = events(&d);
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0]["bytes"], data_bytes().len());
+    assert_eq!(ev[0]["names"], json!(["data.parquet"]));
+    println!(
+        "ATTACHMENTS TRIGGER PRESENT: a base64 item placed as its {} bytes",
+        data_bytes().len()
+    );
+}

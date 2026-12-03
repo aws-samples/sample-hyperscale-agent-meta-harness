@@ -1,12 +1,13 @@
 //! Lambda entry point for the public `/v1` API (API Gateway REST, AWS_IAM auth).
 //! Environment: `TABLE_NAME`, `BUCKET_NAME`, `RUN_STATE_MACHINE_ARN`, `ACCOUNT_ID`, `DEPLOYMENT_PARAMETER_PREFIX`
 //! (`/hamh/<stage>`) and `OPERATOR_PRINCIPALS` (comma-separated ARN patterns allowed on `/v1/admin/*`). `HAMH_REPO_NAMES` (optional, comma-separated) is the stage's rule for the
-//! CodeCommit repository names an operator may allow; without it the rule is the default `hamh-e2e-*`.
+//! CodeCommit repository names an operator may allow; without it the rule is the default `hamh-e2e-*`. `RUN_SESSION_FUNCTION` (optional) names the
+//! function that prompt help invokes; without it the route `POST /v1/prompt-help` answers `off`.
 //! The version every answer reports is the release label of the stage when it holds one for the source tree it runs, else the
 //! version compiled in; `lambda::serve` is the whole path of a request, and this file only builds what it needs.
 
 use control_api::aws::SsmReleaseLabel;
-use control_api::aws::{DynamoStore, S3Blobs, SfnExecution};
+use control_api::aws::{DynamoStore, RunSessionHelper, S3Blobs, SfnExecution};
 use control_api::handler::Deps;
 use control_api::lambda::{operators_setting, serve};
 use control_api::repo_names::RepoNames;
@@ -35,6 +36,7 @@ async fn main() -> Result<(), Error> {
             state_machine_arn: env("RUN_STATE_MACHINE_ARN")?,
             ssm: aws_sdk_ssm::Client::new(&config),
             deployment_prefix: env("DEPLOYMENT_PARAMETER_PREFIX")?,
+            helper: RunSessionHelper::from_lookup(&config, |k| std::env::var(k).ok()),
         },
         account: env("ACCOUNT_ID")?,
         operators: operators_setting(&env("OPERATOR_PRINCIPALS")?).map_err(Error::from)?,

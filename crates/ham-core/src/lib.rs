@@ -41,6 +41,7 @@ pub mod notice;
 pub mod pack;
 pub mod paste;
 pub mod poll;
+pub mod prompthelp;
 pub mod push;
 pub mod redact;
 pub mod registry;

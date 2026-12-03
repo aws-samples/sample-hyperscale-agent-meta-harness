@@ -114,7 +114,7 @@ fn b600_a_step_that_ran_without_postgres_keeps_its_exit_code_and_counts_and_says
     assert_eq!(s.claim(), None);
     assert_eq!(
         s.sentence(),
-        "`bash scripts/test-integration.sh` exited 1 in a clean checkout while postgres was not available; the runner reported 42 passed, 6 failed."
+        "1 of 2 test commands failed in a clean checkout. `bash scripts/test-integration.sh` exited 1 while postgres was not available; the runner reported 0 passed, 6 failed for it."
     );
     // The step itself is as the command left it, plus the head line.
     let step = &r.steps[2];

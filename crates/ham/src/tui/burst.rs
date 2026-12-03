@@ -6,7 +6,15 @@
 //! - no key within [`AFTER_BURST`] after a paste event or a burst can send or confirm;
 //! - a confirming key less than [`AFTER_PREVIEW`] after the preview frame was drawn is ignored.
 //!
-//! The first key of a paste cannot be told from a typed key; every later one can, and the Enter that would send is one of the later ones.
+//! The first key of a paste cannot be told from a typed key at the instant it is read; every later one can. So a key the terminal sent
+//! that is calm by the keys before it is not handled at once: the app holds it until [`held_until`], which is [`KEY_GAP`] after
+//! it was read. A key or a paste event read inside that window ([`follows_inside`]) makes it the first key of a burst, and it is then
+//! handled as a key that is not calm; else it is handled as a calm key when the window has passed. The hold has no number of its own:
+//! its length is the gap that makes two keys a burst.
+//!
+//! What the guard cannot tell: it judges the instants at which the keys were read. A paste that a link delivers in parts [`KEY_GAP`] or
+//! more apart is several bursts, and the first key of each part is held and then calm; a key typed less than [`KEY_GAP`] behind a key
+//! that would send turns that key into the first key of a burst.
 
 use std::time::{Duration, Instant};
 
@@ -17,6 +25,18 @@ pub const KEY_GAP: Duration = Duration::from_millis(30);
 pub const AFTER_BURST: Duration = Duration::from_millis(150);
 /// The time after a preview frame was drawn in which a confirming key is ignored.
 pub const AFTER_PREVIEW: Duration = Duration::from_millis(300);
+
+/// The instant until which a key read at `read` is held: the end of the window in which a following key makes it the first key of a
+/// burst.
+pub fn held_until(read: Instant) -> Instant {
+    read + KEY_GAP
+}
+
+/// Input read at `next` follows a key read at `first` inside the burst window: the first is the first key of a burst. An instant that
+/// is not later than `first` counts as inside.
+pub fn follows_inside(first: Instant, next: Instant) -> bool {
+    next.saturating_duration_since(first) < KEY_GAP
+}
 
 /// What the guard remembers between keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,6 +61,14 @@ impl Burst {
             self.quiet_until = Some(at + AFTER_BURST);
         }
         self.last_key = Some(at);
+        !burst && self.quiet_until.is_none_or(|q| at >= q)
+    }
+
+    /// Whether a key press at `at` would be calm by the keys before it: what [`Burst::key`] would answer, without counting the key.
+    pub fn would_be_calm(&self, at: Instant) -> bool {
+        let burst = self
+            .last_key
+            .is_some_and(|last| at.saturating_duration_since(last) < KEY_GAP);
         !burst && self.quiet_until.is_none_or(|q| at >= q)
     }
 

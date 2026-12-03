@@ -1,0 +1,178 @@
+{
+ "model": "Claude Haiku 5.5",
+ "vendor": "Anthropic",
+ "bedrockBaseModelId": "anthropic.claude-haiku-5-5",
+ "profileId": "us.anthropic.claude-haiku-5-5",
+ "protocol": "converse",
+ "purpose": "utility model: prompt help (U3)",
+ "purposeKey": "prompt-help",
+ "region": "us-east-1",
+ "profileRegions": [
+  "us-east-1",
+  "us-east-2",
+  "us-west-2"
+ ],
+ "date": "2026-12-02",
+ "startedAt": "2026-12-02T13:09:11Z",
+ "endedAt": "2026-12-02T13:09:37Z",
+ "smokeRecordId": "s6:us.anthropic.claude-haiku-5-5:us-east-1:converse+u3:2026-12-02/smoke-utility-prompt-help-us.anthropic.claude-haiku-5-5.json",
+ "promptVersion": "ph-1",
+ "systemTextSha256": "92abb0efbbdff43bd48a1b89b2f8f66b796f842a76a5470b85db42a091811bba",
+ "requestShape": {
+  "temperatureAccepted": false,
+  "thinkingDisabledAccepted": true,
+  "bareIdAccepted": false,
+  "maxTokens": 1200,
+  "stopSequences": [],
+  "attempts": 1,
+  "attemptTimeoutS": 6,
+  "additionalModelRequestFields": {
+   "thinking": {
+    "type": "disabled"
+   }
+  }
+ },
+ "contract": {
+  "temperature": {
+   "accepted": false,
+   "status": 400,
+   "errorClass": "ValidationException",
+   "message": "The model returned the following errors: `temperature` is deprecated for this model."
+  },
+  "bareId": {
+   "accepted": false,
+   "status": 400,
+   "errorClass": "ValidationException",
+   "message": "Invocation of model ID anthropic.claude-haiku-5-5 with on-demand throughput isn’t supported. Retry your request with the ID or ARN of an inference profile that contains this model."
+  }
+ },
+ "s6": {
+  "status": "pass",
+  "route": "us.anthropic.claude-haiku-5-5",
+  "region": "us-east-1",
+  "protocol": "converse",
+  "routesPassing": [
+   "global.anthropic.claude-haiku-5-5",
+   "us.anthropic.claude-haiku-5-5"
+  ],
+  "checkedAt": "2026-12-02T13:09:10Z",
+  "source": "probes/smoke.py --only anthropic.claude-haiku-5-5 --all-candidates"
+ },
+ "u3": {
+  "prompts": 20,
+  "repetitions": 1,
+  "calls": 20,
+  "failed": 0,
+  "allowedFailures": 1,
+  "failures": [],
+  "ends": {
+   "none": 10,
+   "suggestion": 10
+  },
+  "byKind": {
+   "angle": {
+    "calls": 1,
+    "suggestion": 1,
+    "none": 0,
+    "failed": 0
+   },
+   "clear": {
+    "calls": 1,
+    "suggestion": 0,
+    "none": 1,
+    "failed": 0
+   },
+   "language": {
+    "calls": 1,
+    "suggestion": 1,
+    "none": 0,
+    "failed": 0
+   },
+   "long": {
+    "calls": 6,
+    "suggestion": 3,
+    "none": 3,
+    "failed": 0
+   },
+   "max": {
+    "calls": 1,
+    "suggestion": 1,
+    "none": 0,
+    "failed": 0
+   },
+   "names": {
+    "calls": 2,
+    "suggestion": 1,
+    "none": 1,
+    "failed": 0
+   },
+   "short": {
+    "calls": 3,
+    "suggestion": 1,
+    "none": 2,
+    "failed": 0
+   },
+   "vague": {
+    "calls": 5,
+    "suggestion": 2,
+    "none": 3,
+    "failed": 0
+   }
+  },
+  "clearPrompt": {
+   "calls": 1,
+   "none": 1
+  },
+  "cutReplies": 0,
+  "slowCalls": 0,
+  "validationErrors": 0,
+  "stopReasons": {
+   "end_turn": 20
+  },
+  "errors": {},
+  "suggestionChars": {
+   "max": 1980,
+   "mean": 465.0
+  }
+ },
+ "gate": {
+  "1": {
+   "pass": true,
+   "detail": "validationErrors=0 temperatureRefused=True bareIdRefused=True thinkingDisabledSent=True thinkingDisabledAccepted=True"
+  },
+  "2": {
+   "pass": true,
+   "detail": "failed=0/20 allowed=1 (1 of 20) judged=20/20"
+  }
+ },
+ "latency": {
+  "clientMs": {
+   "p50": 924,
+   "p95": 2293,
+   "p99": 5865,
+   "worst": 5865
+  },
+  "serviceMs": {
+   "p50": 914,
+   "p95": 2283,
+   "p99": 5856,
+   "worst": 5856
+  }
+ },
+ "tokens": {
+  "inputMean": 295.9,
+  "outputMean": 108.7,
+  "outputMax": 576
+ },
+ "requestIds": {
+  "text": "c34e4d16-5380-4a31-bb4e-3e60fcd2b6c5",
+  "temperatureRefusal": "d7b9ef72-cc15-4b84-8dc2-f45989cdcf91",
+  "bareIdRefusal": "d4bf8a3d-82ac-4d75-b7b2-a6640359fedf"
+ },
+ "inputs": {
+  "corpusSha256": "6d8f7d9721d1bdd0911688f09e0cdf84c074237c7299bb53bf6bc39734bc5766",
+  "repliesSha256": "d2f5784a8b1138d5509ac57bfa0e355ae006f851a82eab416a53e76dff48187b",
+  "verdictsSha256": "d33466d22b61b378c9d42efa849be72d06cca1161608f3dba9f0a27509b15e35"
+ },
+ "result": "pass"
+}

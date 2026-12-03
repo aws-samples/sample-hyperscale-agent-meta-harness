@@ -23,8 +23,8 @@ use harness_protocol::direct::{
     ComputeMode, ContinueFrom, DEFAULT_MAX_RUN_S, DEFAULT_SNAPSHOT_EVERY_S, DirectOutcome,
     EngineConfigProblem, MAX_INPUT_WAIT_S, MAX_MAX_RUN_S, MAX_REPORT_STEP_S, MAX_SNAPSHOT_EVERY_S,
     MIN_MAX_RUN_S, MIN_SNAPSHOT_EVERY_S, check_attachments, check_continue_from,
-    check_engine_config, check_goal, check_limits, check_review, check_skills, max_run_s_ok,
-    report_step_s_ok, s3 as direct_s3, snapshot_every_s_ok,
+    check_engine_config, check_goal, check_limits, check_memory_guard, check_review, check_skills,
+    check_test_command, max_run_s_ok, report_step_s_ok, s3 as direct_s3, snapshot_every_s_ok,
 };
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};
 use harness_protocol::goal::{GoalPhase, GoalStatus};
@@ -278,12 +278,26 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
     {
         return Some(error(400, "invalid-limits", &p.to_string()));
     }
+    // The settings of the worker's memory guard: the one check that `ham` and agentd also call. A number outside its bounds is
+    // refused with the member, the number and the bounds; nothing is written and nothing is moved to a bound.
+    if let Some(m) = &r.memory_guard
+        && let Err(p) = check_memory_guard(m)
+    {
+        return Some(error(400, "invalid-memory-guard", &p.to_string()));
+    }
     // The review round's member: the one check that `ham` and agentd also call. The reply names the member and the rule and
     // never the text or a hash; nothing is written.
     if let Some(v) = &r.review
         && let Err(p) = check_review(v)
     {
         return Some(error(400, "invalid-review", &p.to_string()));
+    }
+    // The run's own test command file for the clean-checkout test report (protocol 1.69.0): the one check that `ham` and the worker also call.
+    // The reply names the line and the rule and never the text; nothing is written.
+    if let Some(t) = &r.test_command
+        && let Err(why) = check_test_command(t)
+    {
+        return Some(error(400, "invalid-test-command", &why));
     }
     if let Some(c) = &r.continue_from {
         if let Some(why) = continue_target_refusal(r, &c.run_id) {
@@ -638,6 +652,21 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
     // start-session copies it to the Agent item, where the recover op and worker-api read it.
     if request.recover_after_stop == Some(true) {
         request.recover_after_stop = None;
+    }
+    // The worker's memory guard is on with its defaults unless the request says otherwise. What a request says that is the
+    // default (`enabled: true`, the default floor, the default interval) is stored as no member, so the stored request of a default run
+    // is the one of the protocol version before, which a worker image that predates the member reads. What differs is stored as sent.
+    if let Some(m) = request.memory_guard {
+        let kept = harness_protocol::direct::MemoryGuardOptions {
+            enabled: m.enabled.filter(|on| !on),
+            floor_mib: m
+                .floor_mib
+                .filter(|n| *n != harness_protocol::direct::DEFAULT_MEMORY_GUARD_FLOOR_MIB),
+            interval_ms: m
+                .interval_ms
+                .filter(|n| *n != harness_protocol::direct::DEFAULT_MEMORY_GUARD_INTERVAL_MS),
+        };
+        request.memory_guard = (!kept.is_empty()).then_some(kept);
     }
     // The worker takes the earlier run's lifecycle records out of the work tree of a follow-up only when the stored request holds
     // `removeEarlierRecords: true`, and this service is the only writer of that value. An absent member keeps the records, as release 5.24

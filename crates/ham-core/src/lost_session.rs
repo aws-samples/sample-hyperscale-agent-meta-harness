@@ -117,6 +117,11 @@ pub struct SessionLost {
     /// ends ([`THEN_END`]) because of the cancel. Absent for every other lost session and from a service that predates the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancelled_at: Option<String>,
+    /// The service started no new session because the session's storage, read back after the session was lost, was nearly full by the
+    /// worker's disk rule: what the worker read. A new session would clone the same repository and restore the same files into a storage
+    /// of the same size. Absent for every other lost session and from a service that predates the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_full: Option<LostStorage>,
     /// The run of the event, which the sentences name in the command that downloads files read back. It is no member of the payload:
     /// [`SessionLost::parse`] takes it from the event's envelope, and a value built without it is told with the placeholder `<runId>`.
     #[serde(skip)]
@@ -125,6 +130,32 @@ pub struct SessionLost {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+/// The use of a lost session's storage that made the service start no new session ([`SessionLost::storage_full`]): the size of its files
+/// in whole MiB and the stop mark of the worker's disk rule, as the worker read them when the service read the storage back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LostStorage {
+    pub used_mib: u64,
+    pub stop_mark_mib: u64,
+    /// The worker's walk of the storage was cut short: `used_mib` is the least it held.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partial: bool,
+}
+
+/// What the run says after the words about a storage that was nearly full: the way to a workspace folder off that storage.
+pub const STORAGE_FULL_COMPUTE: &str = "A new run with --compute instances, where the stage has such machines, keeps the workspace folder on the machine's own disk.";
+
+impl LostStorage {
+    /// `944 MiB used against a stop mark of 960 MiB`, with `at least` for a walk cut short.
+    pub fn words(&self) -> String {
+        let at_least = if self.partial { "at least " } else { "" };
+        format!(
+            "{at_least}{} MiB used against a stop mark of {} MiB",
+            self.used_mib, self.stop_mark_mib
+        )
+    }
 }
 
 /// The service's decision about the files it read back from a lost session's storage, as the event carries it.
@@ -211,13 +242,16 @@ impl SessionLost {
 
     /// What the notice says of the files read back, the same in both tenses. The bound of about a second was measured for a
     /// session that was stopped from outside ([`CAUSE_END_REQUESTED`]). For every other cause (a session that went silent, an end
-    /// without a result) nothing was measured, so the words name the files and state no bound.
+    /// without a result) the words name the files and state no bound, and they say that files of the last seconds before the end
+    /// can be missing: where a session's worker ended without the stop call, the storage read back lacked closed files of the last
+    /// seconds in 12 of 20 measured ends.
     fn files_read_back(&self) -> &'static str {
         if self.cause == CAUSE_END_REQUESTED {
             "They hold what was written and closed up to about a second before the end; a file that was still being written may lack \
              its last lines."
         } else {
-            "They are the files that storage held; a file that was still being written may lack its last lines."
+            "They are the files that storage held; files of the last seconds before the end can be missing, and a file that was \
+             still being written may lack its last lines."
         }
     }
 
@@ -421,6 +455,12 @@ impl SessionLost {
                         "It was lost session {} in a row, so the run ends",
                         self.lost_in_a_row
                     )
+                } else if let Some(storage) = self.storage_full {
+                    format!(
+                        "Its storage was nearly full, {}, and a new session would start from the same files, so no new session \
+                         starts: the run ends",
+                        storage.words()
+                    )
                 } else {
                     "No new session starts, so the run ends".to_string()
                 };
@@ -441,6 +481,11 @@ impl SessionLost {
                     _ => format!("{why}."),
                 }
             }
+        };
+        // The way to a workspace folder off the session's storage, after the words about a storage that was nearly full.
+        let then = match (self.restart(), self.storage_full) {
+            (None, Some(_)) => format!("{then} {STORAGE_FULL_COMPUTE}"),
+            _ => then,
         };
         self.with_the_read(format!("{head} {then}"))
     }
@@ -556,6 +601,10 @@ impl SessionLost {
             (None, _, _) if self.lost_in_a_row >= self.limit => format!(
                 "it was lost session {} in a row, so the run ended",
                 self.lost_in_a_row
+            ),
+            (None, _, _) if self.storage_full.is_some() => format!(
+                "its storage was nearly full ({}), so no new session started and the run ended",
+                self.storage_full.unwrap_or_default().words()
             ),
             (None, _, _) => "no new session started, so the run ended".to_string(),
         };

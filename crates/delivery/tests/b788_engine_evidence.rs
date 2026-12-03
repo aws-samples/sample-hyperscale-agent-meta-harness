@@ -14,6 +14,7 @@ const HEAD: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
 fn evidence(engine: Engine, message: Option<&str>) -> DirectEvidence {
     DirectEvidence {
+        message_before_review: None,
         outcome: DirectOutcome::ReportedDone,
         label: DirectOutcome::ReportedDone.label_for_engine(engine, None),
         detail: None,
@@ -128,4 +129,51 @@ fn b788_the_evidence_of_a_cline_run_has_no_engine_member() {
     assert!(v.get("engine").is_none());
     let v = serde_json::to_value(evidence(Engine::OPENCODE, Some("m"))).unwrap();
     assert_eq!(v["engine"], "opencode");
+}
+
+/// The heading of the message before the review round names the engine that ran.
+#[test]
+fn i1083_the_heading_of_the_message_before_the_round_names_the_engine() {
+    let mut d = evidence(Engine::OPENCODE, Some("Added pct."));
+    d.message_before_review = Some("| A1 | pytest -q | 0 |".into());
+    let open = md(d);
+    assert!(
+        open.contains("\n## OpenCode's message before the review round\n"),
+        "{open}"
+    );
+    assert!(
+        !open.contains("Cline's message before the review round"),
+        "{open}"
+    );
+}
+
+/// The review round's sentence about the delivered head describes the session's final head: EVIDENCE.md of a delivered snapshot leaves it
+/// out, as the pull request's line does, and EVIDENCE.md of the final head keeps it.
+#[test]
+fn i1102_the_evidence_of_a_snapshot_head_has_no_sentence_about_the_delivered_head() {
+    let review: harness_protocol::direct::DirectReview =
+        serde_json::from_value(serde_json::json!({
+            "status": "ran",
+            "commitBefore": "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0",
+            "commitAfter": "b2c3d4e5f6a7b8c9d0e1b2c3d4e5f6a7b8c9d0e1",
+            "changedFiles": true,
+            "result": "completed",
+            "deliveredChangedPathCount": 1,
+            "deliveredChangedPaths": ["src/app.py"],
+        }))
+        .unwrap();
+    let mut d = evidence(Engine::CLINE, Some("Added pct."));
+    d.review = Some(review);
+    let final_head = md(d.clone());
+    assert!(
+        final_head.contains("The delivered head differs from a1b2c3d4e5f6"),
+        "{final_head}"
+    );
+    d.head_source = HeadSource::Snapshot;
+    let snapshot = md(d);
+    assert!(snapshot.contains("## Review round"), "{snapshot}");
+    assert!(
+        !snapshot.contains("The delivered head differs from"),
+        "{snapshot}"
+    );
 }

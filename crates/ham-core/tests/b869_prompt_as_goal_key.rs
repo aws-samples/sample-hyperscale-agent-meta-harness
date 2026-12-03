@@ -139,15 +139,16 @@ fn b869_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
         row.help,
         "On, the engine's goal for the run is your first prompt, followed by the harness's short rule on the goal card and on BLOCKED:; a prompt over about 1,450 bytes is named and not repeated. Off, the goal is 'Finish the task you were given.'"
     );
-    // The row is the last one, after the row of the earlier run's records.
-    assert_eq!(Key::ALL.len(), 53);
-    assert_eq!(ROWS.len(), 53);
-    assert_eq!(KEYS.len(), 53);
-    assert_eq!(Key::ALL[Key::ALL.len() - 1], Key::RunPromptAsGoal);
-    assert_eq!(Key::ALL[Key::ALL.len() - 2], Key::RunRemoveEarlierRecords);
-    assert_eq!(ROWS[ROWS.len() - 1].key, Key::RunPromptAsGoal);
+    // The row is the fifth from the end,
+    // after the row of the earlier run's records.
+    assert_eq!(Key::ALL.len(), 57);
+    assert_eq!(ROWS.len(), 57);
+    assert_eq!(KEYS.len(), 57);
+    assert_eq!(Key::ALL[Key::ALL.len() - 5], Key::RunPromptAsGoal);
+    assert_eq!(Key::ALL[Key::ALL.len() - 6], Key::RunRemoveEarlierRecords);
+    assert_eq!(ROWS[ROWS.len() - 5].key, Key::RunPromptAsGoal);
     assert_eq!(
-        KEYS[KEYS.len() - 1],
+        KEYS[KEYS.len() - 5],
         ("run.prompt_as_goal", "run.prompt_as_goal")
     );
 }

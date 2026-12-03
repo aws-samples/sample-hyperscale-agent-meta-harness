@@ -16,6 +16,7 @@ pub mod ext;
 mod goal_brake;
 pub mod handoff;
 pub mod head;
+pub mod help_panel;
 pub mod input;
 pub mod keys;
 pub mod markdown;
@@ -40,6 +41,7 @@ pub use app::{
     DownloadState, Effect, Field, ListLine, MouseState, Msg, Opened, OwnerLookup, PickSource,
     Reply, Screen, SharingAsk, Submit, TagsOrigin, TargetKind,
 };
+pub use app::{HELP_FAILED_LINE, HELP_OLD_STAGE_LINE, HeldStart, HelpAnswer, HelpAsk};
 
 use crate::api::Api;
 use crate::http::ControlPlane;
@@ -96,6 +98,34 @@ pub async fn perform<P: ControlPlane>(api: &Api<P>, dir: &Path, effect: Effect) 
     perform_with_env(api, dir, effect, &ham_core::envnames::os_env).await
 }
 
+/// The tags the helper's request is wrapped in (`ham_core::prompthelp::user_turn`). A text that holds one of them is the request
+/// given back, whole or in part, and no wording of the prompt.
+const REQUEST_TAGS: [&str; 2] = ["<request>", "</request>"];
+
+/// What the route of prompt help answered, as the form reads it. A suggestion needs the word `ok` and a text; `ok` without one
+/// is "nothing to add"; `off` is a stage that serves no prompt help; any other word is a failure, whatever text stands beside it. A
+/// text that holds a tag of the helper's request is a failure too: the stage judges the helper's reply and the form shows what it is
+/// given, so a text it must not show whole is not offered. A 404 is a stage of a release before the route; every other error, a
+/// timeout too, is a failure.
+pub fn help_answer(
+    result: Result<harness_protocol::api::v1::PromptHelpResponse, crate::api::ApiError>,
+) -> HelpAnswer {
+    use harness_protocol::api::v1::PromptHelpResponse as Answer;
+    match result {
+        Ok(a) => match (a.state.as_str(), a.suggestion) {
+            (Answer::OK, Some(text)) if REQUEST_TAGS.iter().any(|tag| text.contains(tag)) => {
+                HelpAnswer::Failed
+            }
+            (Answer::OK, Some(text)) if !text.trim().is_empty() => HelpAnswer::Suggestion(text),
+            (Answer::OK, _) => HelpAnswer::Nothing,
+            (Answer::OFF, _) => HelpAnswer::Off,
+            _ => HelpAnswer::Failed,
+        },
+        Err(e) if e.status() == Some(404) => HelpAnswer::OldStage,
+        Err(_) => HelpAnswer::Failed,
+    }
+}
+
 /// [`perform`] with the environment the starts of a run find the user's settings and rules through (a test passes its own): the composer's
 /// start and the jobs of [`ext`]. Every other effect reads the environment of the process, as it always did.
 pub async fn perform_with_env<P: ControlPlane>(
@@ -113,6 +143,20 @@ pub async fn perform_with_env<P: ControlPlane>(
         ),
         Effect::RefreshRuns(how) => {
             Msg::RunsIndexed(api.read_runs_indexed(how).await.map_err(|e| e.to_string()))
+        }
+        Effect::PromptHelp {
+            id,
+            prompt,
+            backend,
+        } => {
+            let on = match &backend {
+                Some(b) => api.on(b),
+                None => api.clone(),
+            };
+            Msg::PromptHelp {
+                id,
+                answer: help_answer(on.prompt_help(&prompt).await),
+            }
         }
         Effect::SubmitDirect { args, nonce } => {
             submit_msg_with_env(api, &args, &nonce, None, env).await
@@ -763,8 +807,9 @@ const HOLD_FLOOR: Duration = Duration::from_millis(5);
 /// What the loop does with one terminal event read at `at`: the effects, and whether the screen may have changed.
 fn on_event(app: &mut App, event: Event, at: Instant) -> (Vec<Effect>, bool) {
     match event {
-        Event::Key(key) => (app.handle_key_at(key, at), true),
-        Event::Paste(text) => (app.handle_paste_at(text, at), true),
+        // A key that may be the first key of a burst is held by the app; a paste event settles a held key first.
+        Event::Key(key) => (app.terminal_key_at(key, at), true),
+        Event::Paste(text) => (app.terminal_paste_at(text, at), true),
         Event::Resize(..) => {
             // A click between a resize and the next draw hits nothing.
             app.resized();
@@ -831,7 +876,9 @@ pub async fn event_loop<P: ControlPlane, B: Backend>(
 /// Draws, then waits for a terminal event (read at the instant it carries), an API answer or the timer, until an effect is `Quit` or the key channel closes.
 /// Effects run as tasks, so a slow call never blocks keys or drawing. Everything already queued is handled before the next draw, and
 /// the screen is drawn only after something that can change it (an event, an answer, a tick), so a paste that arrives as a burst of
-/// keys costs one draw, not one per key.
+/// keys costs one draw, not one per key. A key that may be the first key of a burst is held by the app for the burst window:
+/// the loop wakes when the window ends and lets the key act only when no event is queued, and while a
+/// key is held the answers and the timer rest, so neither changes the screen under a key that was typed before.
 pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
     terminal: &mut Terminal<B>,
     api: Api<P>,
@@ -876,7 +923,17 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
     let mut dirty = true;
     // The last time the loop woke for a drag held outside the pane.
     let mut last_hold = Instant::now();
+    // The wake-up for a key that waits out the burst window: the instant the app holds the key until, and the loop's own
+    // instant for it. The loop sets it when it first sees the key held, before the draw that follows: `burst::KEY_GAP` after it took
+    // the key, by its own clock. A key is read an instant before the loop takes it, so the wake-up is never earlier than the end of
+    // the key's window.
+    let mut held_wake: Option<(Instant, tokio::time::Instant)> = None;
     loop {
+        match app.held_key_due() {
+            None => held_wake = None,
+            Some(due) if held_wake.is_some_and(|(d, _)| d == due) => {}
+            Some(due) => held_wake = Some((due, tokio::time::Instant::now() + burst::KEY_GAP)),
+        }
         if dirty {
             app.set_now(unix_now());
             // The terminal may have lost part of its picture (focus back, Ctrl-L, a continue): the clear and the draw that follows it are one
@@ -901,11 +958,23 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
         let hold_at = tokio::time::Instant::from_std(
             hold.unwrap_or_else(|| Instant::now() + Duration::from_secs(3600)),
         );
+        let held = held_wake.map(|(due, _)| due);
+        let held_at = held_wake.map_or_else(
+            || tokio::time::Instant::now() + Duration::from_secs(3600),
+            |(_, wake)| wake,
+        );
         tokio::select! {
             ev = events.recv() => match ev {
                 // The key reader ended (the terminal is gone): nobody can type any more, so the loop ends as a quit does. Without
-                // this arm the loop would draw and poll for ever, with no key left to stop it.
-                None => quit = true,
+                // this arm the loop would draw and poll for ever, with no key left to stop it. A key that is still held is
+                // handled first, as the first key of a burst cut short: it agrees to nothing and sends nothing.
+                None => {
+                    let effects = app.held_key_last();
+                    dirty = true;
+                    let effects = run_edits(terminal, &mut app, effects);
+                    dispatch(effects, &mut quit);
+                    quit = true;
+                }
                 Some((mut event, mut at)) => loop {
                     if matches!(event, Event::Key(_)) {
                         test_hook_key(&mut keys_left);
@@ -942,15 +1011,34 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
                     match events.try_recv() {
                         Ok(more) => (event, at) = more,
                         Err(TryRecvError::Empty) => break,
-                        // The reader ended with events still queued: they were handled, and nobody can type any more.
+                        // The reader ended with events still queued: they were handled, and nobody can type any more. A key that
+                        // is still held is handled first, as above.
                         Err(TryRecvError::Disconnected) => {
+                            let effects = app.held_key_last();
+                            let effects = run_edits(terminal, &mut app, effects);
+                            dispatch(effects, &mut quit);
                             quit = true;
                             break;
                         }
                     }
                 },
             },
-            Some(m) = msg_rx.recv() => {
+            // The window of the held key has passed. An event that is queued by now was read before now: a key among them settles
+            // the held key by its own instant (read inside the window it makes a burst), so the key acts by the clock only when
+            // nothing is queued.
+            _ = tokio::time::sleep_until(held_at), if held.is_some() => {
+                if events.is_empty() && let Some(due) = held {
+                    let effects = app.held_key_time_at(due);
+                    dirty = true;
+                    let effects = run_edits(terminal, &mut app, effects);
+                    dispatch(effects, &mut quit);
+                    // A preview the key armed finds no queued key to drop; its mark is taken so that it drops no later key.
+                    let _ = app.take_flush();
+                }
+            }
+            // While a key is held the answers and the timer rest: neither changes the screen under it. The step of a drag held outside
+            // the pane goes on: it follows the terminal's own held button and shows no question.
+            Some(m) = msg_rx.recv(), if held.is_none() => {
                 let mut effects = app.update(m);
                 while let Ok(more) = msg_rx.try_recv() {
                     effects.extend(app.update(more));
@@ -959,7 +1047,7 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
                 let effects = run_edits(terminal, &mut app, effects);
                 dispatch(effects, &mut quit);
             }
-            _ = ticker.tick() => {
+            _ = ticker.tick(), if held.is_none() => {
                 let effects = app.tick();
                 dirty = true;
                 let effects = run_edits(terminal, &mut app, effects);

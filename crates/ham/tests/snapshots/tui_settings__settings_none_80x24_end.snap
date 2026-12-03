@@ -3,9 +3,6 @@ source: crates/ham/tests/tui_settings.rs
 expression: "screen_text(&app, 80, 24)"
 ---
 ham · Settings · config.toml (no file yet)
-   Total run time       24 hours                          default  next run
-   Interrupts           5 interrupts                      default  next run
-   Questions            3 questions                       default  next run
    Fresh sessions       3 fresh sessions                  default  next run
    Research file size   1 MiB                             default  next run
    Research repo size   200 MiB                           default  next run
@@ -16,6 +13,9 @@ ham · Settings · config.toml (no file yet)
    Delivery note        on                                default  next run
    Read back on stop    on                                default  next run
    Earlier records      on                                default  next run
+   Memory guard         on                                default  next run
+   Memory floor         1024 MiB                          default  next run
+   Memory interval      100 ms                            default  next run
  Connection
    Service address      none                              default  restart
    Region               AWS chain                         default  restart

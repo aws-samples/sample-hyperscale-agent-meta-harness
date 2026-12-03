@@ -735,6 +735,59 @@ const FROZEN: &[(&str, &str)] = &[
         "1.66.0",
         "196674a10601e7d86152ca53e0a3340065d7b4ae5d826730c3419c496efc51e0",
     ),
+    // 1.67.0, prompt help. The public API gains `POST /v1/prompt-help` (`helpPrompt`) with `PromptHelpRequest {prompt}` and
+    // `PromptHelpResponse {suggestion, state}` (`openapi-v1.json`): the New run form asks for a clearer wording of a prompt, and the
+    // answer is a suggestion or `null` with one of the words `ok`, `off` and `failed`. A service of 1.66.0 answers the route with 404,
+    // which a client reads as "prompt help needs a newer backend". Both OpenAPI documents change their info.version. The wire format
+    // of every other member is unchanged.
+    (
+        "1.67.0",
+        "6a5966d4f03efa168667b3fed832def022c9e3c988043c7c659611916f2c00bf",
+    ),
+    // 1.68.0, the settings of the worker's memory guard. `StartDirectRunRequest` gains the optional `memoryGuard`
+    // (`MemoryGuardOptions`: `enabled`, `floorMib`, `intervalMs`; `openapi-v1.json`). A request that keeps the defaults has no such
+    // member and is byte for byte the request of 1.67.0. A service of 1.67.0 or earlier refuses a request that holds the member,
+    // and a worker image of 1.67.0 or earlier refuses a stored request that holds it. Both OpenAPI documents change their
+    // info.version. With it two descriptions of `runtime.schema.json` say where the worker reads a run's flow: in
+    // the newest of the run's own commits whose message declares one (the word `none` of `DirectFlow`, and
+    // `DirectSummary.flow`). No member and no word of the flow changes. The wire format of every other member is unchanged.
+    (
+        "1.68.0",
+        "7e64bebdd923ce6b8925d7cf3d51fac24cbcfcfec8d2d64f90e83330e8d626e4",
+    ),
+    // 1.69.0, an attachment that is not text. `Attachment` gains the optional `encoding` (`AttachmentEncoding`, one value `base64`):
+    // `content` is then the standard base64 of the file's bytes, and `size` and `sha256` describe those bytes. A text item has no such
+    // member, so a request with text attachments only is byte for byte the request of 1.68.0. A service of 1.68.0 or earlier refuses
+    // an item that holds the member, and a worker image of 1.68.0 or earlier refuses a stored request that holds it. Both OpenAPI
+    // documents change their info.version. The wire format of every other member is unchanged.
+    // With it, 1.69.0 carries the message before the review round. `DirectSummary` gains the optional `messageBeforeReview` (`runtime.schema.json`), and
+    // the packager's evidence carries it: the engine's last message of the turn before the review round, kept when the round ran and the
+    // run did not fall back to that turn. A summary without it has no such member and is byte for byte the summary of 1.68.0, and a
+    // reader of 1.68.0 ignores the member. Both OpenAPI documents change their info.version. The wire format of every other member is
+    // unchanged.
+    // With it, 1.69.0 carries the paths of the delivered head in the review round's record. `DirectReview` gains the optional
+    // `deliveredChangedPathCount` and `deliveredChangedPaths` (`runtime.schema.json`): how many paths outside `.ham/` differ between
+    // the head when the round began and the delivered head, and the first twelve. A summary without them is byte for byte the summary
+    // of 1.68.0, and a reader that predates them leaves them out. Both OpenAPI documents change their info.version. The wire format of
+    // every other member is unchanged.
+    // With it, 1.69.0 carries the counts of the clean-checkout test report. `TestReportSummary` gains the optional `collectionErrors`, the errors
+    // pytest printed when it stopped while collecting the tests (`runtime.schema.json`), and the description of its `counts` says that
+    // pytest steps which each name their own test files are added. It also gains the optional `testCommandOutcomes` (how many test
+    // commands ran and how many failed), `failedCommandCounts` (the counts of the command `failedCommand` names) and `partialCounts`
+    // (the counts of the test commands that have counts, when some have none), present only when more than one test command ran. A
+    // summary without such a stop and with one test command has none of these members and is byte for byte the summary of 1.68.0. A
+    // reader of 1.68.0 ignores the members. `StartDirectRunRequest` gains the optional `testCommand`,
+    // the run's own test command file (`openapi-v1.json`); a service or a worker of 1.68.0 refuses a request that holds it. The wire
+    // format of every other member is unchanged.
+    // With it, 1.69.0 carries the reading of a stopped session's storage. `RecoveryAnswer` gains the optional `storage` (`RecoveryStorage`: the size
+    // of the files on the storage in whole MiB, whether the walk was cut short, the stop mark of the worker's disk rule and whether the
+    // size is at or above its early mark). A worker that gives no reading sends the answer of 1.68.0 byte for byte, and a service of
+    // 1.68.0 or earlier ignores the member. Both OpenAPI documents change their info.version. The wire format of every other member
+    // is unchanged.
+    (
+        "1.69.0",
+        "7d66fb785a2c9b7d751ac7745b6f70170fbe9cccd35c3ab70c61bb4d46cad733",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -1490,8 +1543,8 @@ fn b981_frozen_1_65_0_is_a_new_line_and_the_1_64_0_line_did_not_move() {
     assert_ne!(v164[0].1, v165[0].1);
 }
 
-/// 1.66.0 follows the 1.65.0 line: that line keeps its hash, the new line differs
-/// from it, and it is the newest.
+/// 1.66.0 follows the 1.65.0 line: that line keeps its hash and the new line differs
+/// from it.
 #[test]
 fn b869_frozen_1_66_0_is_a_new_line_and_the_1_65_0_line_did_not_move() {
     let v165: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.65.0").collect();
@@ -1506,7 +1559,133 @@ fn b869_frozen_1_66_0_is_a_new_line_and_the_1_65_0_line_did_not_move() {
         "f62913f4382d5aeaeb0d077581d8c08a734df012262026d5548563d0701f250b"
     );
     assert_ne!(v165[0].1, v166[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.66.0"));
+}
+
+/// 1.67.0 follows the 1.66.0 line: that line keeps its hash and the new line differs from it.
+#[test]
+fn b668_frozen_1_67_0_is_a_new_line_and_the_1_66_0_line_did_not_move() {
+    let v166: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.66.0").collect();
+    let v167: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.67.0").collect();
+    assert_eq!(
+        (v166.len(), v167.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v166[0].1,
+        "196674a10601e7d86152ca53e0a3340065d7b4ae5d826730c3419c496efc51e0"
+    );
+    assert_ne!(v166[0].1, v167[0].1);
+}
+
+/// 1.68.0 follows the 1.67.0
+/// line: that line keeps its hash and the new line differs from it. It is no longer the newest line: 1.69.0 follows it.
+#[test]
+fn b1034_frozen_1_68_0_is_a_new_line_and_the_1_67_0_line_did_not_move() {
+    let v167: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.67.0").collect();
+    let v168: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.68.0").collect();
+    assert_eq!(
+        (v167.len(), v168.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v167[0].1,
+        "6a5966d4f03efa168667b3fed832def022c9e3c988043c7c659611916f2c00bf"
+    );
+    assert_ne!(v167[0].1, v168[0].1);
+}
+
+/// 1.69.0 (an attachment that is not text: `Attachment.encoding`) follows the 1.68.0 line: that line keeps its hash, the new line
+/// differs from it, and it is the newest.
+#[test]
+fn i1074_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
+    let v168: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.68.0").collect();
+    let v169: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.69.0").collect();
+    assert_eq!(
+        (v168.len(), v169.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v168[0].1,
+        "7e64bebdd923ce6b8925d7cf3d51fac24cbcfcfec8d2d64f90e83330e8d626e4"
+    );
+    assert_ne!(v168[0].1, v169[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.69.0"));
+}
+
+/// 1.69.0 (the message before the review round) follows the 1.68.0 line: that line keeps its hash, the new line differs from it, and it is
+/// the newest.
+#[test]
+fn i1083_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
+    let v168: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.68.0").collect();
+    let v169: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.69.0").collect();
+    assert_eq!(
+        (v168.len(), v169.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v168[0].1,
+        "7e64bebdd923ce6b8925d7cf3d51fac24cbcfcfec8d2d64f90e83330e8d626e4"
+    );
+    assert_ne!(v168[0].1, v169[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.69.0"));
+}
+
+/// 1.69.0 (the paths of the delivered head in the review round's record: `DirectReview.deliveredChangedPathCount` and
+/// `deliveredChangedPaths`) follows the 1.68.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1102_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
+    let v168: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.68.0").collect();
+    let v169: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.69.0").collect();
+    assert_eq!(
+        (v168.len(), v169.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v168[0].1,
+        "7e64bebdd923ce6b8925d7cf3d51fac24cbcfcfec8d2d64f90e83330e8d626e4"
+    );
+    assert_ne!(v168[0].1, v169[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.69.0"));
+}
+
+/// 1.69.0 (the counts of the clean-checkout test report) follows the 1.68.0 line: that line keeps its hash, the new line differs
+/// from it, and it is the newest.
+#[test]
+fn i1076_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
+    let v168: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.68.0").collect();
+    let v169: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.69.0").collect();
+    assert_eq!(
+        (v168.len(), v169.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v168[0].1,
+        "7e64bebdd923ce6b8925d7cf3d51fac24cbcfcfec8d2d64f90e83330e8d626e4"
+    );
+    assert_ne!(v168[0].1, v169[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.69.0"));
+}
+
+/// 1.69.0 (the reading of a stopped session's storage: `RecoveryAnswer.storage`) follows the 1.68.0 line: that line keeps its hash,
+/// the new line differs from it, and it is the newest.
+#[test]
+fn i1101_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
+    let v168: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.68.0").collect();
+    let v169: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.69.0").collect();
+    assert_eq!(v168.len(), 1);
+    assert_eq!(v169.len(), 1);
+    assert_eq!(
+        v168[0].1,
+        "7e64bebdd923ce6b8925d7cf3d51fac24cbcfcfec8d2d64f90e83330e8d626e4"
+    );
+    assert_ne!(v168[0].1, v169[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.69.0"));
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.

@@ -376,8 +376,10 @@ fn every_command_variant_round_trips_through_to_argv() {
             attach: vec![],
             compute: None,
             max_run_hours: None,
+            stall_window_minutes: None,
             engine: None,
             provider_sharing: None,
+            test_command_file: None,
         }),
         Command::Say {
             run_id: "R1".into(),
@@ -479,8 +481,10 @@ fn direct_args() -> impl Strategy<Value = DirectArgs> {
                 attach: vec![],
                 compute: None,
                 max_run_hours: None,
+                stall_window_minutes: None,
                 engine: None,
                 provider_sharing: None,
+                test_command_file: None,
             },
         )
 }

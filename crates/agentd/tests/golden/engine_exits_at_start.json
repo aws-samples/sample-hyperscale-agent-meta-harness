@@ -8,6 +8,7 @@
     "direct turn config directory protected: given_to_root=false owner_uid=<n>",
     "direct turn copies: the first reading of the tree took <n>s",
     "direct turn engine starting",
+    "direct turn memory guard on floor_mib=1024 interval_ms=100",
     "direct turn automatic recovery on, no answer window",
     "direct turn copy look n=1 stored by=final engine=unread ms total=<n> tidy=<n> tree=<n> head=<n> commit=<n> bundle=<n> hash=<n> store=<n> keep=0 bytes=<n> kept=<n>",
     "direct turn ended: run=01M4XTESTRUNDIRECT00000001 outcome=stopped_setup_failed label=\"Cline did not start\"",
@@ -146,7 +147,7 @@
     "usage": null,
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.66.0"
+      "protocol": "1.69.0"
     }
   },
   "wire": []

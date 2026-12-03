@@ -1,0 +1,34 @@
+# EVIDENCE: kata run 01K5ZQ4T8M3N6P7R9S0V1W2X3Y
+
+| Field | Value |
+| --- | --- |
+| Run | `01K5ZQ4T8M3N6P7R9S0V1W2X3Y` |
+| Repository | `kata` |
+| Base | `d60cff9e85f6faaf7e107d64ce726082a50fdad7` |
+| Head | `d0f83c1aa9b27537e2e00a4e0f2bd1f38d225393` |
+| Pull request | none |
+| Outcome | Cline reported done |
+| Cline stop reason | `end_turn` |
+| Model | us.anthropic.claude-sonnet-5-5 |
+| Rules | none |
+| Wall time | 3m 10s |
+| Delivered from | final bundle |
+
+## Objective
+
+> Write the kata's modules with their tests
+
+## Cline's last message
+
+> Repaired digits and started on the run-length module.
+
+## What the harness did
+
+The harness hosted the session, committed what Cline left in the tree, scanned the commits for secrets and packaged this zip. It ran no test and made no judgment on the work.
+
+## Contents
+
+- `src/`: `git archive` of `d0f83c1aa9b27537e2e00a4e0f2bd1f38d225393`, verbatim (in-tree export attributes are ignored)
+- `repo.bundle`: full history of `refs/heads/harness/01K5ZQ4T8M3N6P7R9S0V1W2X3Y`
+- `evidence/`: the run's evidence objects, among them the session summary
+- `MANIFEST.sha256`: SHA-256 of every other file, `sha256sum -c` format

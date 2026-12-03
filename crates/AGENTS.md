@@ -69,6 +69,10 @@ Owned by the root contract. Each crate's `AGENTS.md` owns its local rules.
 - A row of `.config/nextest.toml` names its test program as `binary(=<name>)`, a term of its own that `&` joins to the rest of the filter.
   cargo-nextest reads the file before it builds anything and refuses it when a `binary()` or `package()` term selects no test program or package of the
   tree.
+- A string of a test holds no bracket that the public export would take out of a line of code: no id in the form of a real run (write a made-up
+  id; the message of the check below shows the form), no item label and no dated note. This holds for a test file and for a unit test in a
+  `#[cfg(test)]` module of a source file. A comment on a line of its own may hold such a bracket; a comment that trails a line of code is part
+  of that line.
 - A test that prints what it measured keeps those lines in the log of a full run through a row in `.config/nextest.toml` with `success-output = 'immediate'`: nextest shows the output
   of a test that passed only when a row asks for it. One row names the thirty-one tests of a look of the copy task that hangs in `agentd/tests/b823_stop_copy.rs`. Three run a real
   worker: `b823_a_look_that_hangs_in_git_add_is_said_late_and_copies_when_the_tree_answers_again`,

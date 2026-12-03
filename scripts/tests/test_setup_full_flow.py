@@ -487,6 +487,79 @@ class FullRunNamesPlanCase(FullBase):
         for fact in ("off in us-west-2", "Claude Haiku 5.5", "only in us-east-1", "--region us-east-1"):
             self.assertIn(fact, lines[0])
 
+    def test_b668_the_line_names_prompt_help_beside_names_and_tags_where_the_model_runs(self) -> None:
+        self.with_catalog()
+        catalog = json.loads((REPO / "crates" / "ham-core" / "assets" / "utility-models.json").read_text(encoding="utf-8"))
+        row = next(m for m in catalog["models"] if m["alias"] == catalog["default"])
+        self.assertTrue(((row.get("purposes") or {}).get("prompt-help") or {}).get("smokeRecordId"), "TRIGGER PRESENT: the shipped row holds a record of prompt help")
+        self.assertEqual(row["region"], "us-east-1")
+        lines = self.lines(self.plan("us-east-1"))
+        self.assertEqual(len(lines), 1, lines)
+        line = " ".join(lines[0].split())
+        self.assertIn("on: Claude Haiku 5.5 writes a short name and tags for each run in this Region and suggests a clearer wording of a prompt before a run starts (prompt help).", line)
+        self.assertIn("You export HAMH_UTILITY_MODEL=off before setup to turn names, tags and prompt help off.", line)
+
+    def test_b668_the_line_says_that_prompt_help_is_off_too_where_the_model_does_not_run(self) -> None:
+        self.with_catalog()
+        lines = self.lines(self.plan("us-west-2"))
+        self.assertEqual(len(lines), 1, lines)
+        line = " ".join(lines[0].split())
+        self.assertIn("off in us-west-2: Claude Haiku 5.5 writes run names and tags and gives prompt help only in us-east-1.", line)
+        self.assertIn("You deploy in us-east-1 with --region us-east-1 to enable run names, tags and prompt help.", line)
+
+    def with_registry(self) -> None:
+        """The repository's settings registry in the clone, so that setup reads an exported stage setting."""
+        dest = self.repo / "scripts" / "lib"
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / "scripts" / "lib" / "stage-settings.tsv", dest / "stage-settings.tsv")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "the settings registry")
+
+    def line_with(self, region: str, **env: str) -> str:
+        """The one `run names:` line of a first plan in `region` with the settings in `env` exported, its spaces joined."""
+        self.set_scenario(region=region)
+        p = self.run_full("--full", "--profile", "work", "--region", region, "--dry-run", **env)
+        self.assertEqual(p.returncode, 0, self.out(p))
+        lines = self.lines(p.stdout)
+        self.assertEqual(len(lines), 1, lines)
+        return " ".join(lines[0].split())
+
+    def test_b668_an_exported_list_without_prompt_help_names_names_and_tags_alone(self) -> None:
+        self.with_catalog()
+        self.with_registry()
+        line = self.line_with("us-east-1", HAMH_UTILITY_PURPOSES="run-name,run-tags")
+        self.assertIn("on: Claude Haiku 5.5 writes a short name and tags for each run in this Region. The name appears in your run list.", line)
+        self.assertIn("You export HAMH_UTILITY_MODEL=off before setup to turn names and tags off.", line)
+        self.assertNotIn("prompt help", line)
+
+    def test_b668_an_exported_list_of_run_names_alone_names_neither_tags_nor_prompt_help(self) -> None:
+        self.with_catalog()
+        self.with_registry()
+        line = self.line_with("us-east-1", HAMH_UTILITY_PURPOSES="run-name")
+        self.assertIn("on: Claude Haiku 5.5 writes a short name for each run in this Region. The name appears in your run list.", line)
+        self.assertIn("You export HAMH_UTILITY_MODEL=off before setup to turn names off.", line)
+        self.assertNotIn("tags", line)
+        self.assertNotIn("prompt help", line)
+
+    def test_b668_an_exported_list_without_tags_names_names_and_prompt_help(self) -> None:
+        self.with_catalog()
+        self.with_registry()
+        line = self.line_with("us-east-1", HAMH_UTILITY_PURPOSES="run-name,prompt-help")
+        self.assertIn(
+            "on: Claude Haiku 5.5 writes a short name for each run in this Region and suggests a clearer wording of a prompt before a run starts (prompt help).",
+            line,
+        )
+        self.assertIn("You export HAMH_UTILITY_MODEL=off before setup to turn names and prompt help off.", line)
+        self.assertNotIn("tags", line)
+
+    def test_b668_an_exported_list_is_followed_where_the_model_does_not_run_too(self) -> None:
+        self.with_catalog()
+        self.with_registry()
+        line = self.line_with("us-west-2", HAMH_UTILITY_PURPOSES="run-name,run-tags")
+        self.assertIn("off in us-west-2: Claude Haiku 5.5 writes run names and tags only in us-east-1.", line)
+        self.assertIn("You deploy in us-east-1 with --region us-east-1 to enable run names and tags.", line)
+        self.assertNotIn("prompt help", line)
+
     def test_the_line_is_in_the_plan_before_the_confirmation_and_stands_once(self) -> None:
         self.with_catalog()
         text = self.plan("us-west-2")

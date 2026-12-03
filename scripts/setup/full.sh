@@ -92,12 +92,13 @@ full_local_check() {
 }
 
 # full_run_names: one line of the plan that says whether this Region gets run names. A small model (the default row of crates/ham-core/assets/utility-models.json, Claude Haiku 5.5)
-# writes the name and the tags of every run, and its row is available in one Region. Nothing is printed when the clone has no catalog or the catalog does not read.
+# writes the name and the tags of every run and gives prompt help, and its row is available in one Region. Nothing is printed when the clone has no catalog or the catalog does not read.
 # The line follows the value of HAMH_UTILITY_MODEL that applies (A4.14): the one you exported, else the one the stage's record keeps, else the default; for an update of a
 # stage without a record the deploy keeps what the live stage has, and the line says that. An exported setting reaches the deploy on both routes, so the line names the
-# export alone as the way to turn names off.
+# export alone as the way to turn names off. The purposes the line names follow the HAMH_UTILITY_PURPOSES that applies in the same order (full_purposes).
 full_run_names() {
   local file=$SELF_DIR/crates/ham-core/assets/utility-models.json flat def alias n=0 row="" name region label="run names:" value="" from="" note=""
+  local names=0 tags=0 help=0 live=0 does="" turn="" gives="" enable=""
   [ -f "$file" ] || return 0
   flat=$(json_flat <"$file" 2>/dev/null) || return 0
   def=$(cl_flat_get "$flat" default)
@@ -119,21 +120,82 @@ full_run_names() {
     value=$(pf_rec_get set.HAMH_UTILITY_MODEL)
     from="kept: the stage's record"
   elif [ "${FULL_ACTION:-}" = update ]; then
-    say "  $label     kept as the live stage has them: the stage has no record of its settings yet, so the deploy reads HAMH_UTILITY_MODEL from the live stage and keeps it. You export HAMH_UTILITY_MODEL=off before the update to turn run names and tags off, or HAMH_UTILITY_MODEL=default for the default of this Region."
+    say "  $label     kept as the live stage has them: the stage has no record of its settings yet, so the deploy reads HAMH_UTILITY_MODEL from the live stage and keeps it. You export HAMH_UTILITY_MODEL=off before the update to turn run names, tags and prompt help off, or HAMH_UTILITY_MODEL=default for the default of this Region."
     return 0
   fi
   case $value in
     off)
-      say "  $label     off: HAMH_UTILITY_MODEL=off ($from). No model writes run names and tags, and each run shows a short label cut from the prompt. You export HAMH_UTILITY_MODEL=default before setup to return to the default of this Region."
+      say "  $label     off: HAMH_UTILITY_MODEL=off ($from). No model writes run names and tags or gives prompt help, and each run shows a short label cut from the prompt. You export HAMH_UTILITY_MODEL=default before setup to return to the default of this Region."
       return 0 ;;
     ''|default) ;;
     *) note=" HAMH_UTILITY_MODEL=$value ($from)." ;;
   esac
-  if [ "$region" = "$REGION" ]; then
-    say "  run names:     on: $name writes a short name and tags for each run in this Region. The name appears in your run list.$note You export HAMH_UTILITY_MODEL=off before setup to turn names and tags off."
-  else
-    say "  run names:     off in $REGION: $name writes run names and tags only in $region. Your runs work the same and show a short label cut from the prompt. You deploy in $region with --region $region to enable run names."
+  full_purposes "$flat" "$row"
+  if [ "$live" = 1 ] && [ "$region" = "$REGION" ]; then
+    say "  $label     on: $name serves in this Region what the live stage's purpose list names: run names, tags or prompt help. The stage has no record of its settings yet, so the deploy reads HAMH_UTILITY_PURPOSES from the live stage and keeps it.$note You export HAMH_UTILITY_MODEL=off before the update to turn run names, tags and prompt help off."
+    return 0
   fi
+  if [ "$live" = 1 ]; then names=1; tags=1; help=1; fi
+  [ "$names$tags$help" != 000 ] || return 0
+  if [ "$names$tags" = 11 ]; then does="writes a short name and tags for each run in this Region"; gives="writes run names and tags"
+  elif [ "$names" = 1 ]; then does="writes a short name for each run in this Region"; gives="writes run names"
+  elif [ "$tags" = 1 ]; then does="writes tags for each run in this Region"; gives="writes run tags"
+  fi
+  if [ "$help" = 1 ] && [ -n "$does" ]; then does="$does and suggests a clearer wording of a prompt before a run starts (prompt help)"; gives="$gives and gives prompt help"
+  elif [ "$help" = 1 ]; then does="suggests a clearer wording of a prompt before a run starts in this Region (prompt help)"; gives="gives prompt help"
+  fi
+  turn=$(full_and "$names" names "$tags" tags "$help" "prompt help")
+  enable=$(full_and "$names" "run names" "$tags" tags "$help" "prompt help")
+  if [ "$region" = "$REGION" ]; then
+    if [ "$names" = 1 ]; then does="$does. The name appears in your run list"; fi
+    say "  run names:     on: $name $does.$note You export HAMH_UTILITY_MODEL=off before setup to turn $turn off."
+  else
+    say "  run names:     off in $REGION: $name $gives only in $region. Your runs work the same and show a short label cut from the prompt. You deploy in $region with --region $region to enable $enable."
+  fi
+}
+
+# full_purposes <flat catalog> <row>: sets names, tags and help (1 or 0) of full_run_names from the HAMH_UTILITY_PURPOSES that applies, in the order of the
+# model (A4.14): the list you exported, else the list the stage's record keeps, else the words of the row (a purpose whose smoke record the row holds, as the deploy's
+# default). For an update of a stage without a record the deploy keeps the list of the live stage, which the plan does not read: live is set to 1.
+full_purposes() {
+  local list word
+  list=$(pf_explicit_get HAMH_UTILITY_PURPOSES)
+  if [ -z "$list" ] && [ "${REC_HAVE:-0}" = 1 ]; then
+    list=$(pf_rec_get set.HAMH_UTILITY_PURPOSES)
+  elif [ -z "$list" ] && [ "${FULL_ACTION:-}" = update ]; then
+    live=1
+    return 0
+  fi
+  list=$(printf '%s' "$list" | tr 'A-Z' 'a-z' | tr -d ' ')
+  if [ -z "$list" ] || [ "$list" = default ]; then
+    [ -z "$(cl_flat_get "$1" "models.$2.smokeRecordId")" ] || names=1
+    [ -z "$(cl_flat_get "$1" "models.$2.purposes.run-tags.smokeRecordId")" ] || tags=1
+    [ -z "$(cl_flat_get "$1" "models.$2.purposes.prompt-help.smokeRecordId")" ] || help=1
+    return 0
+  fi
+  for word in $(printf '%s' "$list" | tr ',' ' '); do
+    case $word in
+      run-name) names=1 ;;
+      run-tags) tags=1 ;;
+      prompt-help) help=1 ;;
+    esac
+  done
+}
+
+# full_and <flag> <words> ...: the words whose flag is 1, as a list in a sentence: a; a and b; a, b and c.
+full_and() {
+  local out="" last="" count=0
+  while [ "$#" -ge 2 ]; do
+    if [ "$1" = 1 ]; then
+      if [ -n "$last" ]; then
+        if [ -n "$out" ]; then out="$out, $last"; else out=$last; fi
+      fi
+      last=$2
+      count=$((count + 1))
+    fi
+    shift 2
+  done
+  if [ "$count" -ge 2 ]; then printf '%s and %s' "$out" "$last"; else printf '%s' "$last"; fi
 }
 
 full_authority() {

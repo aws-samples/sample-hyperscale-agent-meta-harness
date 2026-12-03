@@ -24,7 +24,7 @@ use crate::pinned::{self, Read, Trust};
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use crate::prepare::{read_request, repo_name};
 use crate::slices::{self, EndReason, LoopState};
-use crate::text::{self, Continues, OBJECTIVE_MAX_CHARS, PrFacts};
+use crate::text::{self, Continues, OBJECTIVE_MAX_CHARS, PrFacts, StarterCommit};
 use harness_protocol::api::internal::TurnCompleteRequest;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::common::{Engine, parse_utc_unix};
@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 use worker_api::handler::Minter;
 
 /// The 40 lowercase hex characters of a git object id.
-fn sha_ok(s: &str) -> bool {
+pub(crate) fn sha_ok(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -706,6 +706,7 @@ fn evidence(
     match summary {
         Some(s) => s.to_evidence(head_source),
         None => DirectEvidence {
+            message_before_review: None,
             outcome,
             label: outcome.label_for_engine(engine, detail.map(String::as_str)),
             detail: detail.cloned(),
@@ -1126,10 +1127,25 @@ where
     }
     // The message sits in the state twice (the turn result and the evidence the packager gets), so the package carries a preview inside the state
     // budget. The whole message is in `evidence/direct.json`, which the zip holds.
+    // A run whose summary kept the message before the review round (protocol 1.69.0) carries two messages: they share the budget of one, so
+    // the state holds no more than it held before.
+    let (room_last, room_before) = text::share_room(
+        ev.cline_message
+            .as_deref()
+            .map_or(0, harness_protocol::direct::json_len),
+        ev.message_before_review
+            .as_deref()
+            .map_or(0, harness_protocol::direct::json_len),
+        MAX_STATE_MESSAGE_BYTES,
+    );
     ev.cline_message = ev
         .cline_message
         .take()
-        .map(|m| message_preview(&m, MAX_STATE_MESSAGE_BYTES, STATE_PREVIEW_NOTE));
+        .map(|m| message_preview(&m, room_last, STATE_PREVIEW_NOTE));
+    ev.message_before_review = ev
+        .message_before_review
+        .take()
+        .map(|m| message_preview(&m, room_before, STATE_PREVIEW_NOTE));
     // The clean-checkout test report: a summary beside the label, never a part of it.
     let (test_report, report_note) =
         test_report_summary(&deps.blobs, run_id, slice, &head_sha, &request, &trust).await;
@@ -1198,6 +1214,7 @@ where
                     model_id: &request.model,
                     wall_s: ev.wall_s,
                     message,
+                    message_before_review: ev.message_before_review.as_deref(),
                     detail: detail.as_deref(),
                     from_snapshot: head_source == HeadSource::Snapshot,
                     snapshot_at: snapshot_words.as_deref(),
@@ -1205,6 +1222,15 @@ where
                         run_id: &c.run_id,
                         pull_request_url: url.as_deref(),
                     }),
+                    // Issue 1095: a first request that agentd measured from another commit than the staged base was measured from the DOX
+                    // starter commit; the other commit of a follow-up is the one that took the earlier records out, and says nothing here.
+                    starter: match (&request.continue_from, measured_from, base_sha.as_deref()) {
+                        (None, Some(commit), Some(base)) if commit != base => {
+                            Some(StarterCommit { commit, base })
+                        }
+                        _ => None,
+                    },
+                    review: ev.review.as_ref(),
                 };
                 let target = serde_json::to_value(repo)
                     .map_err(|e| RunSessionError::Invalid(e.to_string()))?;
@@ -1212,7 +1238,7 @@ where
                     "operation": "push-pr", "runId": run_id, "target": target, "headSha": head_sha,
                     "title": text::title(&request.prompt),
                     "description": text::description_with(&facts, report_sentence.is_some()),
-                    "comments": text::comments_for(engine, message, report_sentence.as_deref()),
+                    "comments": text::comments_for_run(engine, ev.message_before_review.as_deref(), message, report_sentence.as_deref()),
                 });
                 if let Some((c, old_url)) = &follow_up {
                     let mut member = json!({"runId": c.run_id, "headSha": c.head_sha});

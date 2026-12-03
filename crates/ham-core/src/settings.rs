@@ -30,6 +30,15 @@
 //! The row `run.prompt_as_goal` is the switch of the goal text: on, the worker makes the engine's goal from the run's own first prompt. It is on unless the
 //! file says `false`, which is the only value that reaches a request (`promptAsGoal` in the `goal` member); the engine then gets the fixed goal text.
 //!
+//! The row `run.prompt_help` is the switch of prompt help: on, the New run form of the terminal app asks the helper model for a clearer wording of the
+//! prompt when it is sent and shows it beside the typed text. It is on unless the file says `false`. It adds nothing to a request and the command line reads it
+//! nowhere (`config::prompt_help_on` is its one reader).
+//!
+//! The rows `run.memory_guard`, `run.memory_guard_floor_mib` and `run.memory_guard_every_ms` are the settings of the worker's memory guard,
+//! which ends the engine's command that holds the most memory when the session machine runs low. The guard is on unless the file says `false`. The bounds
+//! of the two numbers are the protocol's, and they are the floors and the intervals that the guard was measured with. What the user set reaches a request
+//! in the `memoryGuard` member: the switch only as `false`, a number only when it is not the default.
+//!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
 //! `run.report_command_minutes`) live in the tables `[run]`,
@@ -120,11 +129,15 @@ pub enum Key {
     UiUpdateNotice,
     RunRemoveEarlierRecords,
     RunPromptAsGoal,
+    RunPromptHelp,
+    RunMemoryGuard,
+    RunMemoryGuardFloorMib,
+    RunMemoryGuardEveryMs,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 53] = [
+    pub const ALL: [Key; 57] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -178,6 +191,10 @@ impl Key {
         Key::UiUpdateNotice,
         Key::RunRemoveEarlierRecords,
         Key::RunPromptAsGoal,
+        Key::RunPromptHelp,
+        Key::RunMemoryGuard,
+        Key::RunMemoryGuardFloorMib,
+        Key::RunMemoryGuardEveryMs,
     ];
 
     /// The row of this key.
@@ -370,6 +387,24 @@ impl Key {
             Key::RunPromptAsGoal => {
                 Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).prompt_as_goal)
             }
+            Key::RunPromptHelp => {
+                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).prompt_help)
+            }
+            Key::RunMemoryGuard => {
+                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).memory_guard)
+            }
+            Key::RunMemoryGuardFloorMib => Slot::Number(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .memory_guard_floor_mib,
+            ),
+            Key::RunMemoryGuardEveryMs => Slot::Number(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .memory_guard_every_ms,
+            ),
             Key::RunProviderSharing => Slot::Bool(
                 &mut cfg
                     .run
@@ -693,7 +728,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 53] = [
+pub static ROWS: [Row; 57] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -981,6 +1016,8 @@ pub static ROWS: [Row; 53] = [
     Row {
         default: DefaultValue::Number(GOAL_ROUND_WINDOW_S.default / 60),
         default_text: "20 minutes",
+        flag: "--stall-window-minutes <minutes>",
+        order: Order::FlagFile,
         wire: Some("goal"),
         since: 1,
         group: Group::Limits,
@@ -994,7 +1031,7 @@ pub static ROWS: [Row; 53] = [
                 unit: "minutes",
             },
             "Stall: minutes",
-            "Minutes with no changed file that end the run when at least the least calls came in them. The time a command ran is left out.",
+            "Minutes with no changed file that end the run when at least the least calls came in them. The time a command ran is left out. Only a change in the checkout counts. --stall-window-minutes sets it for one run.",
         )
     },
     Row {
@@ -1567,6 +1604,73 @@ pub static ROWS: [Row; 53] = [
             Kind::Bool,
             "Prompt as goal",
             "On, the engine's goal for the run is your first prompt, followed by the harness's short rule on the goal card and on BLOCKED:; a prompt over about 1,450 bytes is named and not repeated. Off, the goal is 'Finish the task you were given.'",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(true),
+        default_text: "on",
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunPromptHelp,
+            ("run", "prompt_help"),
+            "run.prompt_help",
+            Kind::Bool,
+            "Prompt help",
+            "On, the New run form asks the helper model for a clearer wording of your prompt when you send it and shows it beside yours: Enter sends yours, s sends the suggestion. The helper reads the typed prompt and nothing else. Off, the prompt goes as typed.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(true),
+        default_text: "on",
+        wire: Some("memoryGuard"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunMemoryGuard,
+            ("run", "memory_guard"),
+            "run.memory_guard",
+            Kind::Bool,
+            "Memory guard",
+            "On, the worker in the session machine watches how much memory that machine has left and ends the engine's command that holds the most memory when less than the floor is left. Off, the worker does not watch memory and a command that uses it up can stop the session. The guard does not protect a run when the engine itself holds the memory.",
+        )
+    },
+    Row {
+        default: DefaultValue::Number(harness_protocol::direct::DEFAULT_MEMORY_GUARD_FLOOR_MIB),
+        default_text: "1024 MiB",
+        wire: Some("memoryGuard"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunMemoryGuardFloorMib,
+            ("run", "memory_guard_floor_mib"),
+            "run.memory_guard_floor_mib",
+            Kind::Number {
+                min: harness_protocol::direct::MIN_MEMORY_GUARD_FLOOR_MIB,
+                max: harness_protocol::direct::MAX_MEMORY_GUARD_FLOOR_MIB,
+                unit: "MiB",
+            },
+            "Memory floor",
+            "The amount of available memory on the session machine, in MiB, below which the guard ends a command. A higher floor acts earlier and can end a command that would have fitted. The floor must hold what a command can take in one interval between two reads plus one look at the processes. With a lower floor, a command that fills memory fast can use up the memory before the guard ends it.",
+        )
+    },
+    Row {
+        default: DefaultValue::Number(harness_protocol::direct::DEFAULT_MEMORY_GUARD_INTERVAL_MS),
+        default_text: "100 ms",
+        wire: Some("memoryGuard"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunMemoryGuardEveryMs,
+            ("run", "memory_guard_every_ms"),
+            "run.memory_guard_every_ms",
+            Kind::Number {
+                min: harness_protocol::direct::MIN_MEMORY_GUARD_INTERVAL_MS,
+                max: harness_protocol::direct::MAX_MEMORY_GUARD_INTERVAL_MS,
+                unit: "ms",
+            },
+            "Memory interval",
+            "The time in ms between two reads of the available memory. A longer interval lets a command take more memory between two reads. What it takes in one interval plus one look at the processes must fit under the floor.",
         )
     },
 ];

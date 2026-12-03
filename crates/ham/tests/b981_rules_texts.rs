@@ -149,8 +149,10 @@ fn b981_a_start_refuses_a_rules_file_named_agents_md_in_the_words_of_the_engine_
             attach: Vec::new(),
             compute: None,
             max_run_hours: None,
+            stall_window_minutes: None,
             engine: engine.map(str::to_string),
             provider_sharing: None,
+            test_command_file: None,
         };
         let refusal = match ham::rules_cmd::direct_inputs_for(&env, &args) {
             Err(e) => e.to_string(),

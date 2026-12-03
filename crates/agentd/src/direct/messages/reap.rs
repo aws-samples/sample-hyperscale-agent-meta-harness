@@ -76,7 +76,7 @@ pub struct Report {
 /// `name` as a log line may carry it: a plain printable ASCII character stays, every other (a newline, a tab, a control character, a character
 /// outside ASCII, a backslash) is written as its escape (`\n`, `\u{e9}`). The name of a process is text the engine's tools choose, and the log is
 /// read line by line.
-fn loggable(name: &str) -> String {
+pub(crate) fn loggable(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for c in name.chars() {
         if (c.is_ascii_graphic() || c == ' ') && c != '\\' {

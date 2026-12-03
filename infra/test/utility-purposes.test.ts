@@ -61,7 +61,7 @@ describe("the words", () => {
   test("the purposes the infra knows are the purposes the Rust build knows, in the same order", () => {
     const rust = readFileSync(new URL("../../crates/ham-core/src/utility.rs", import.meta.url), "utf8");
     const words = [...rust.matchAll(/UtilityPurpose::\w+ => "([a-z-]+)"/g)].map((m) => m[1]);
-    expect(words).toEqual(["run-name", "run-tags"]);
+    expect(words).toEqual(["run-name", "run-tags", "prompt-help"]);
     expect([...UTILITY_PURPOSE_WORDS]).toEqual(words);
   });
 });
@@ -85,6 +85,23 @@ describe("resolveUtilityPurposes, against a catalog it is given", () => {
       expect(got.value, setting).toBe(value);
       expect(got.purposes.join(","), setting).toBe(value);
     }
+  });
+
+  test("b668 prompt-help is a purpose the build knows and is served only with its own record", () => {
+    const helpPurpose = { smokeRecordId: `s6:${HAIKU}:us-east-1:converse+u3:2026-11-30/smoke-utility-prompt-help-${HAIKU}.json`, smokedAt: "2026-11-30T00:00:00Z" };
+    // A row without the record: the default leaves the purpose out, and naming it stops the deploy.
+    const without = source([row()]);
+    expect(resolveUtilityPurposes(undefined, modelOf(without), without)).toEqual({ value: "run-name,run-tags", purposes: ["run-name", "run-tags"] });
+    expect(() => resolveUtilityPurposes("run-name,prompt-help", modelOf(without), without)).toThrow(/HAMH_UTILITY_PURPOSES.*prompt-help.*smoke record/);
+    // With the record it is served, in the catalog's order, and a list may leave it out.
+    const withRecord = source([row({ purposes: { "run-tags": tagsPurpose, "prompt-help": helpPurpose } })]);
+    expect(resolveUtilityPurposes(undefined, modelOf(withRecord), withRecord))
+      .toEqual({ value: "run-name,run-tags,prompt-help", purposes: ["run-name", "run-tags", "prompt-help"] });
+    expect(resolveUtilityPurposes("Prompt-Help, run-name", modelOf(withRecord), withRecord).value).toBe("run-name,prompt-help");
+    expect(resolveUtilityPurposes("run-name,run-tags", modelOf(withRecord), withRecord).value).toBe("run-name,run-tags");
+    // The record's file must be beside the catalog.
+    const missing = source([row({ purposes: { "run-tags": tagsPurpose, "prompt-help": helpPurpose } })], (file) => !file.includes("prompt-help"));
+    expect(() => resolveUtilityPurposes(undefined, modelOf(missing), missing)).toThrow(/prompt-help.*not beside utility-models\.json/);
   });
 
   test("a row without a purposes object serves the run name only, and an explicit request for tags is refused for want of a record", () => {
@@ -163,9 +180,9 @@ describe("resolveUtilityPurposes, with the model off", () => {
 });
 
 describe("resolveUtilityPurposes, against the committed catalog", () => {
-  test("the default is both purposes; the run name alone is allowed", () => {
+  test("the default is every purpose, since the row holds a record for each; the run name alone is allowed", () => {
     const model = resolveUtilityModel(undefined, REGION);
-    expect(resolveUtilityPurposes(undefined, model)).toEqual({ value: "run-name,run-tags", purposes: ["run-name", "run-tags"] });
+    expect(resolveUtilityPurposes(undefined, model)).toEqual({ value: "run-name,run-tags,prompt-help", purposes: ["run-name", "run-tags", "prompt-help"] });
     expect(resolveUtilityPurposes("run-name", model)).toEqual({ value: "run-name", purposes: ["run-name"] });
   });
 });
@@ -268,16 +285,20 @@ describe("UTILITY_PURPOSES", () => {
       }
     }
     expect(withVariable).toEqual([RUN_SESSION]);
-    expect(functionOf(orch, RUN_SESSION).Environment.Variables.UTILITY_PURPOSES).toBe("run-name,run-tags");
+    expect(functionOf(orch, RUN_SESSION).Environment.Variables.UTILITY_PURPOSES).toBe("run-name,run-tags,prompt-help");
     // it sits beside UTILITY_MODEL and does not replace it
     expect(functionOf(orch, RUN_SESSION).Environment.Variables.UTILITY_MODEL).toBe(HAIKU);
   });
 
-  test("an explicit list of both purposes, in any case and order, synthesizes the same stack as the default", () => {
+  test("an explicit list of every purpose, in any case and order, synthesizes the same stack as the default", () => {
     const base = JSON.stringify(built().get("hamh-direct-orchestration")!.toJSON());
-    for (const opts of [{ utilityPurposes: "run-name,run-tags" }, { utilityPurposes: " run-tags , RUN-NAME " }, { utilityPurposes: "" }, { utilityPurposes: undefined }]) {
+    for (const opts of [{ utilityPurposes: "run-name,run-tags,prompt-help" }, { utilityPurposes: " prompt-help , run-tags , RUN-NAME " }, { utilityPurposes: "" }, { utilityPurposes: undefined }]) {
       expect(JSON.stringify(built(opts).get("hamh-direct-orchestration")!.toJSON()), JSON.stringify(opts)).toBe(base);
     }
+    // A list that leaves prompt help out differs from the default in the variable alone.
+    const without = JSON.stringify(built({ utilityPurposes: "run-name,run-tags" }).get("hamh-direct-orchestration")!.toJSON());
+    expect(without).not.toBe(base);
+    expect(without.split('"UTILITY_PURPOSES":"run-name,run-tags"').join('"UTILITY_PURPOSES":"run-name,run-tags,prompt-help"')).toBe(base);
   });
 });
 

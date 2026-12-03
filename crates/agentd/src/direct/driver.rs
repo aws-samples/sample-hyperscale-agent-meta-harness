@@ -264,6 +264,10 @@ pub struct DriverEnd {
     pub disk_full: Option<crate::direct::disk::DiskFull>,
     /// What the review round did, or why it did not run; `None` for a run without the stage loop.
     pub review: Option<DirectReview>,
+    /// The engine's last message of the turn before the review round, when the round ran and the run did not fall back to that turn (the
+    /// round's result is completed or cancelled): `raw.message` is then the last message of a later turn, and the summary keeps this one
+    /// beside it (protocol 1.69.0). `None` for every other run.
+    pub message_before_review: Option<String>,
 }
 
 /// A failure in the inner future: before the prompt (a setup failure) or during it.
@@ -552,6 +556,8 @@ where
     let mut round: Option<Round> = None;
     let mut round_ran = false;
     let mut review_note: Option<DirectReview> = None;
+    // The work turn's last message, kept when the round's turn ends without putting that turn back.
+    let mut message_before_review: Option<String> = None;
     // Why the round did not run, as the last end of the run found it (read when the run was about to end, not recomputed after the loop).
     let mut review_skipped: Option<&'static str> = None;
     // The files the harness counted at the last stage end: every way out of the loop passes the assignment below.
@@ -688,9 +694,11 @@ where
         let (round_ended, round_failed) = match (round.take(), review.as_ref()) {
             (Some(r), Some(rp)) => {
                 let rec = machine.as_ref().map(|m| m.w.rec.clone());
-                let note = end_round(r, rp, &mut raw, plan, &inner, tree, rec.as_deref()).await;
+                let (note, before) =
+                    end_round(r, rp, &mut raw, plan, &inner, tree, rec.as_deref()).await;
                 let failed = note.result.as_deref() == Some(REVIEW_FAILED);
                 review_note = Some(note);
+                message_before_review = before;
                 (true, failed)
             }
             _ => (false, false),
@@ -1072,6 +1080,7 @@ where
         hook_stop,
         disk_full,
         review: review_note,
+        message_before_review,
     }
 }
 
@@ -1532,6 +1541,8 @@ pub struct InputWiring {
     /// again, because that session starts without the earlier conversation. `None`: the run switched the block off, or the worker
     /// stands behind no delivery, and nothing is said.
     pub delivery: Option<harness_protocol::direct::DirectDelivery>,
+    /// Issue 1095: the DOX starter commit the run's work is measured from, said again after the block in the first prompt of a fresh session.
+    pub starter: Option<crate::direct::dox::Made>,
     /// How the engine is named in the texts of the events (`engine::direct::engine_label`): the driver itself names no engine.
     pub engine_label: String,
     /// The routes `try_model` may name: the invocation's own, which the session credentials cover.
@@ -1706,7 +1717,8 @@ fn tree_part(f: &str) -> &str {
 /// The round's turn ended. A turn that ended with a message is the run's last turn, and its message is the run's last message. Any other end
 /// of it (the provider failed, the engine died or stalled, the deadline came, the turn had no message or ended for length) puts back the turn
 /// before the round, so the run ends with the outcome it would have had without the round. The user's cancel is the one exception: the user
-/// stopped the run, and it ends as that.
+/// stopped the run, and it ends as that. When the turn before is not put back, its message (the work turn's report) is returned beside the
+/// record, so that the summary keeps it.
 async fn end_round(
     r: Round,
     rp: &ReviewPlan,
@@ -1715,7 +1727,7 @@ async fn end_round(
     inner: &Inner,
     tree: &dyn TreeProbe,
     rec: Option<&EventRecorder>,
-) -> DirectReview {
+) -> (DirectReview, Option<String>) {
     let clean = classify(raw).outcome == DirectOutcome::ReportedDone;
     // The user's stop only when the engine was told to cancel: a cancel that came after the round had failed for its own reason does not make
     // the failure the user's.
@@ -1727,14 +1739,19 @@ async fn end_round(
     } else {
         REVIEW_FAILED
     };
-    if result == REVIEW_FAILED {
+    // The turn before the round: put back when the round failed; else its message is kept beside the round's end, because the run's last
+    // message is now a later turn's (protocol 1.69.0). That turn was reported done, so its message is not blank (`classify`).
+    let before = if result == REVIEW_FAILED {
         *raw = RawEnd {
             watched: Watched::Done(Ok(r.done)),
             cancel_sent: false,
             message: r.message,
             setup_error: None,
         };
-    }
+        None
+    } else {
+        Some(r.message)
+    };
     let fp_after = tree.fingerprint().await;
     let after = inner.usage.total();
     // Tokens only when the engine reported something for the round; a total that did not move says nothing, it is not zero.
@@ -1759,6 +1776,8 @@ async fn end_round(
         input_tokens,
         output_tokens,
         result: Some(result.to_string()),
+        delivered_changed_path_count: None,
+        delivered_changed_paths: None,
     };
     if let Some(rec) = rec {
         rec.record(
@@ -1772,7 +1791,7 @@ async fn end_round(
             }),
         );
     }
-    note
+    (note, before)
 }
 
 /// The text of the `review-round` progress event: the round's sentence with the display name of the run's engine (`engine` is the profile name of the
@@ -2146,7 +2165,11 @@ impl Machine {
             engine,
         );
         // The harness's word on how the run delivers comes first in every session, this one included.
-        let prompt = crate::direct::delivery_word::with_block(self.w.delivery.as_ref(), &prompt);
+        let prompt = crate::direct::delivery_word::with_block_and(
+            self.w.delivery.as_ref(),
+            self.w.starter.as_ref(),
+            &prompt,
+        );
         FreshSpec {
             restart,
             prompt,
@@ -2653,6 +2676,9 @@ where
         inner.prompt_started = Some(Instant::now());
     }
     inner.stage_kind = first_kind;
+    // After the memory guard ended a command, the next prompt the harness writes says so in one sentence.
+    let noted = crate::direct::memory_words::with_note(activity, text);
+    let text: &str = &noted;
     let (mut done, reported) = prompt_with_retry_from(
         client,
         collector,
@@ -2688,7 +2714,8 @@ where
         }
         inner.nudges += 1;
         disk_boundary(&plan.retry, collector, &mut inner.failover).await;
-        let (next, reported) = send_prompt(client, collector, session_id, &nudge.text)
+        let nudge_text = crate::direct::memory_words::with_note(activity, &nudge.text);
+        let (next, reported) = send_prompt(client, collector, session_id, &nudge_text)
             .await
             .map_err(fail)?;
         inner.usage.after_prompt(reported, collector.usage());

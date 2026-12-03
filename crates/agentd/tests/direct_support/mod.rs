@@ -1922,6 +1922,9 @@ pub struct Opts {
     /// `StartDirectRunRequest.report_step_s` (protocol 1.41.0): the seconds one command of the report may run. `None` leaves the member out of
     /// `request.json`, so the request of every other test is byte for byte what it was.
     pub report_step_s: Option<u32>,
+    /// `StartDirectRunRequest.testCommand` (protocol 1.69.0): the run's own test command file. `None` leaves the member out of
+    /// `request.json`, so the request of every other test is byte for byte what it was.
+    pub test_command: Option<String>,
     /// The test `cline` profile keeps the `[mcp]` table of the real profile (protocol 1.40.0, the tool layer) and its fake engine reads the
     /// registration file (`HAMH_FAKE_MCP_SETTINGS`). `false` strips the table, so every other test runs a profile that has none (an engine the
     /// layer has not been wired to) and the tool hook, which is in the product's list, has nothing to do: the 13 golden streams and the
@@ -1971,8 +1974,58 @@ pub struct Opts {
     /// PUT of the worker leaves as one write or as two is a race between the thread that reads the file and the connection that
     /// writes the head; on one processor it falls otherwise than on all of them, and how differs from machine to machine.
     pub one_processor: bool,
+    /// The parts of the memory guard for a run in process (`App::memory_parts`). `None` gives [`PlentyOfMemory`], so a run
+    /// of the rig never reads the memory of the machine it runs on. A real `agentd serve` process takes none; its request
+    /// switches the guard off instead ([`Opts::memory_guard`]).
+    pub memory: Option<Arc<dyn agentd::direct::memory_guard::PartsMaker>>,
+    /// `StartDirectRunRequest.memoryGuard` as the JSON of the request member. `None` leaves the member out of the
+    /// `request.json` of a run in process, so that request is byte for byte what it was. For a real `agentd serve` process `None`
+    /// sends `{"enabled": false}`: that process would read the memory of the machine the test runs on.
+    pub memory_guard: Option<serde_json::Value>,
     /// The parameters of the tests of the rig's own start ([`StartTest`]); the default changes nothing.
     pub start_test: StartTest,
+}
+
+/// The parts of the memory guard that a run of the rig gets unless its test gives its own ([`Opts::memory`]): the
+/// available memory always reads 64 GiB, the process table is empty and no signal is sent.
+pub struct PlentyOfMemory;
+
+impl agentd::direct::memory_guard::PartsMaker for PlentyOfMemory {
+    fn make(
+        &self,
+    ) -> Result<agentd::direct::memory_guard::Parts, agentd::direct::memory_guard::Unreadable> {
+        use agentd::direct::memory_guard::{MemSource, Parts, Unreadable};
+        use agentd::direct::memory_procs::{Ended, Scanner, Signals, Table};
+        struct Plenty;
+        impl MemSource for Plenty {
+            fn available_kb(&mut self) -> Result<u64, Unreadable> {
+                Ok(64 * 1024 * 1024)
+            }
+        }
+        struct NoProcesses;
+        impl Scanner for NoProcesses {
+            fn scan(&self, _engine: u32) -> Option<Table> {
+                Some(Table::new())
+            }
+            fn same(&self, _pid: u32, _start: u64) -> Option<bool> {
+                None
+            }
+            fn command(&self, _pid: u32) -> Option<String> {
+                None
+            }
+        }
+        struct NoSignals;
+        impl Signals for NoSignals {
+            fn end(&mut self, _pid: u32, _same: &dyn Fn() -> Option<bool>) -> Ended {
+                Ended::Gone
+            }
+        }
+        Ok(Parts {
+            mem: Box::new(Plenty),
+            procs: Box::new(NoProcesses),
+            signals: Box::new(NoSignals),
+        })
+    }
 }
 
 impl Default for Opts {
@@ -1998,6 +2051,7 @@ impl Default for Opts {
             input_wait_s: None,
             report_tests: None,
             report_step_s: None,
+            test_command: None,
             mcp: false,
             agentd_env: Vec::new(),
             first_process: false,
@@ -2012,6 +2066,8 @@ impl Default for Opts {
             target: None,
             holds_acks: false,
             one_processor: false,
+            memory: None,
+            memory_guard: None,
             start_test: StartTest::default(),
         }
     }
@@ -2621,6 +2677,10 @@ const PRELUDES: &str = concat!(
     // WRAP_COMMIT_MESSAGE: the engine commits one new file with this message before it works, as Cline commits its own work.
     "if [ -n \"$WRAP_COMMIT_MESSAGE\" ]; then echo note > NOTES.md; git add NOTES.md; \
      git -c user.name=t -c user.email=t@example.com commit -q -m \"$WRAP_COMMIT_MESSAGE\"; fi\n",
+    // WRAP_LATER_COMMIT_MESSAGE: the engine commits one more new file with this message after the commit of WRAP_COMMIT_MESSAGE, as a
+    // review round commits its repairs above the work commit.
+    "if [ -n \"$WRAP_LATER_COMMIT_MESSAGE\" ]; then echo later > LATER.md; git add LATER.md; \
+     git -c user.name=t -c user.email=t@example.com commit -q -m \"$WRAP_LATER_COMMIT_MESSAGE\"; fi\n",
     // WRAP_REDIRECT_TURNS: a link where agentd's end sequence once wrote the bundle (the worktree root belongs to the engine).
     "if [ -n \"$WRAP_REDIRECT_TURNS\" ]; then mkdir -p \"$HOME/redirect\"; ln -s \"$HOME/redirect\" ../turns; fi\n",
     // WRAP_CONFIG_WRITES: the engine user tries to change its configuration directory and writes each exit code. The one-line writer is a
@@ -2806,8 +2866,19 @@ impl Direct {
         if let Some(on) = opts.report_tests {
             request_value["reportTests"] = serde_json::json!(on);
         }
+        if let Some(member) = &opts.memory_guard {
+            request_value["memoryGuard"] = member.clone();
+        } else if as_process {
+            // A real `agentd serve` process takes no parts from a test, so its guard would read the memory of the machine
+            // the test runs on. The request switches it off: a machine that is low on memory must not end a child of the stand-in
+            // engine and fail a test for a cause outside it. A test that gives the member itself is taken at its word.
+            request_value["memoryGuard"] = serde_json::json!({"enabled": false});
+        }
         if let Some(s) = opts.report_step_s {
             request_value["reportStepS"] = serde_json::json!(s);
+        }
+        if let Some(t) = &opts.test_command {
+            request_value["testCommand"] = serde_json::json!(t);
         }
         if let Some(r) = &opts.review {
             request_value["review"] = r.clone();
@@ -2870,6 +2941,14 @@ impl Direct {
                 .map(|(k, v)| ((*k).to_string(), v.clone())),
         );
         let app = App::new(cfg, log.clone());
+        // A run in process gets the test's parts of the memory guard, or parts that read plenty of memory.
+        if !as_process {
+            let own = opts
+                .memory
+                .clone()
+                .unwrap_or_else(|| Arc::new(PlentyOfMemory));
+            assert!(app.memory_parts.set(own).is_ok());
+        }
         // The in-process server keeps its listener. A real process gets a port that the rig holds for it until it listens.
         let (listener, hold, addr) = if as_process {
             let hold = PortHold::take();

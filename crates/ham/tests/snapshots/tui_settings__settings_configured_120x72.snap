@@ -16,6 +16,7 @@ ham · Settings · config.toml
    Data sharing (3P)    off                                                                      default  next run
    Engine               cline                                                                    default  next run
    Prompt as goal       on                                                                       default  next run
+   Prompt help          on                                                                       default  next run
  Cline engine
    Reasoning effort     model default                                                            default  next run
    Command time limit   600 s                                                                    default  next run
@@ -60,6 +61,9 @@ ham · Settings · config.toml
    Delivery note        on                                                                       default  next run
    Read back on stop    on                                                                       default  next run
    Earlier records      on                                                                       default  next run
+   Memory guard         on                                                                       default  next run
+   Memory floor         1024 MiB                                                                 default  next run
+   Memory interval      100 ms                                                                   default  next run
  Connection
    Service address      https://abc.execute-api.us-east-1.amazonaws.com/direct/v1                file     restart
    Region               us-east-1                                                                file     restart

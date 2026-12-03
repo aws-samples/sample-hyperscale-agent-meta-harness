@@ -78,6 +78,9 @@ pub const REPORT_LIMIT_SETTING: &str = "run.report_command_minutes";
 pub const REPORT_LIMIT_VARIABLE: &str = "AGENTD_REPORT_STEP_S";
 /// Steps in one report: setup and test steps together.
 pub const MAX_REPORT_STEPS: usize = 32;
+
+/// Most test commands of one test command file the report runs (`.ham/test-command`, or [`crate::api::v1::StartDirectRunRequest::test_command`]).
+pub const MAX_TEST_STEPS: usize = 12;
 /// The most bytes of output a step may carry: the ceiling that [`TestReport::validate`] accepts and the stage variable `AGENTD_REPORT_TAIL_KIB`
 /// may reach. The end of the output is the part kept.
 pub const MAX_REPORT_TAIL_BYTES: usize = 4 * 1024 * 1024;
@@ -107,6 +110,10 @@ pub const NOT_RUN_PREFIX: &str = "NOT RUN: ";
 /// command names no file or directory of the clean checkout, which agentd checked itself, so a repository's output alone cannot make such a step.
 /// The step is no failure of the repository's tests, it keeps the claim away, and the sentence names it after the commands that ran.
 pub const NOT_AS_WRITTEN: &str = "could not run as written";
+/// The reason of a step whose command agentd could not read: nothing to run, a quote that is never closed, a control character, or a line
+/// that `sh -n` refuses. The second line of the step's output says what the reader or the shell found, and the summary shows it beside the
+/// reason ([`TestReport::summary`]).
+pub const COULD_NOT_READ: &str = "could not read the command";
 /// How the reason of a step starts when the install step it needs failed and it was not started: `skipped: the setup step `npm ci` failed`.
 pub const SKIPPED_FOR_SETUP: &str = "skipped: the setup step ";
 /// The most characters of a setup command that the reason of a step it stopped carries.
@@ -285,7 +292,7 @@ pub enum TestStepRole {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TestCommandSource {
-    /// A line of `.ham/test-command` in the delivered tree.
+    /// A line of `.ham/test-command` in the delivered tree, or of the test command file the run's request sent (`testCommand`).
     TestCommandFile,
     /// A `RUN` line of `docs/lifecycle/LOG.md`.
     LifecycleLog,
@@ -685,6 +692,28 @@ pub struct TimedOutCommand {
     pub after_s: u32,
 }
 
+/// How many test commands of a report ran and how many of them failed (protocol 1.69.0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TestCommandOutcomes {
+    /// The test steps that ran: they exited or were stopped at their time limit. A step that was not run is not one of them.
+    pub run: u32,
+    /// The test steps among them that did not exit 0, or were stopped at their time limit.
+    pub failed: u32,
+}
+
+/// The counts of the test commands that have counts, when more than one test command ran and some of them have none (protocol 1.69.0).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialCounts {
+    /// The test steps that ran and have counts.
+    pub counted: u32,
+    /// Their counts, combined by the rule of [`TestReportSummary::counts`].
+    pub counts: TestCounts,
+    /// The command of the first test step that ran and has no counts, at most [`MAX_REPORT_COMMAND_CHARS`] characters.
+    pub uncounted_command: String,
+}
+
 /// What a reader needs without the steps: carried in `DirectEvidence.testReport`, in the pull request comment and by `ham pull`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -711,9 +740,28 @@ pub struct TestReportSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timed_out: Option<TimedOutCommand>,
     /// The counts of the test steps, present only when every test step has counts.
-    /// Steps of one runner stand for the largest of each count among them. The counts of different runners are added, and runners that report the same counts count once.
+    /// Steps of one runner stand for the largest of each count among them, except pytest steps that each name test files and no file twice
+    /// (protocol 1.69.0), which are added. The counts of different runners are added, and runners that report the same counts count once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counts: Option<TestCounts>,
+    /// Protocol 1.69.0: the errors pytest printed when it stopped while collecting the tests (`Interrupted: 381 errors during
+    /// collection`), for the first failing test step that has no counts and whose output says so ([`collection_stop`]). pytest ran no test
+    /// then, so the errors are said as errors and never as failed tests. Absent for every other report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_errors: Option<u32>,
+    /// Protocol 1.69.0: how many test commands ran and how many of them failed, present only when more than one test command ran. The
+    /// sentence then counts the commands that failed and gives the counts of the first of them alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_command_outcomes: Option<TestCommandOutcomes>,
+    /// Protocol 1.69.0: the counts of the step `failedCommand` names, when more than one test command ran and that step is a test step
+    /// with counts. `counts` stands for all the test steps; these are that one command's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_command_counts: Option<TestCounts>,
+    /// Protocol 1.69.0: the counts of the test steps that have counts, present only when more than one test command ran, `counts` is absent
+    /// because some test step has none, and at least one test step has counts. `counts` and the claim still need the counts of every test
+    /// step; the sentence shows these and names the first command without counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_counts: Option<PartialCounts>,
     /// The first test command, at most [`MAX_REPORT_COMMAND_CHARS`] characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
@@ -754,9 +802,11 @@ impl TestReport {
 
     /// The summary of the steps. Pure: the same steps always give the same summary, whatever `summary` holds.
     ///
-    /// Counts are present only when every test step has counts.
+    /// Counts are present only when every test step has counts. When more than one test command ran and only some have counts, those
+    /// counts are in `partial_counts`, combined by the same rule, with the first test command that has none.
     /// Steps are grouped by runner name, with unnamed steps forming a separate group.
-    /// Each group's passed, failed, and skipped counts are the largest corresponding values reported by its steps.
+    /// Each group's passed, failed, and skipped counts are the largest corresponding values reported by its steps, except a pytest group
+    /// whose steps each name test files and no file twice: its counts are added ([`pytest_files`]).
     /// Group counts are added, with identical triples included once.
     /// Step order does not affect the result.
     /// The result is bounded by the largest step and the sum of all steps.
@@ -784,6 +834,9 @@ impl TestReport {
             .or_else(|| tests.last().and_then(|s| s.exit_code));
         let all_tests_counted = !tests.is_empty() && tests.iter().all(|s| s.counts.is_some());
         let counts = all_tests_counted.then(|| combine_counts(&tests));
+        let collection_errors = first_failing
+            .filter(|s| s.role == TestStepRole::Test && s.counts.is_none() && !s.timed_out)
+            .and_then(|s| collection_stop(&s.output_tail));
         // A command stopped while the end of its output showed build work gives the report its reason: the worker's "a command was
         // stopped" says less. That no test began is said only for a command whose runners announce their tests, and only when the report
         // kept the whole output: a line of a test that began may have been in a start that was cut off.
@@ -828,11 +881,17 @@ impl TestReport {
                     0 | 1 => String::new(),
                     n => format!(", and {} more", n - 1),
                 };
+            // For a command that could not be read, what the reader or the shell found follows the reason, so the author knows what to
+            // rewrite. The grouping reads the reason alone.
             let named_with_reason = |s: &TestStep, chars: usize| {
+                let why = match not_read_detail(s) {
+                    Some(detail) => format!("{}: {detail}", why_of(s)),
+                    None => why_of(s).to_string(),
+                };
                 format!(
                     "`{}` ({})",
                     quoted(&cut_chars(&s.command, MAX_REPORT_COMMAND_CHARS)),
-                    cut_chars(why_of(s), chars)
+                    cut_chars(&why, chars)
                 )
             };
             if !by_setup {
@@ -891,6 +950,31 @@ impl TestReport {
             .filter_map(|s| s.command.strip_prefix(SERVICE_COMMAND_PREFIX))
             .map(|n| n.split_whitespace().next().unwrap_or(n).to_string())
             .collect();
+        // More than one test command: the sentence counts the commands that failed and gives the counts of the first of them alone.
+        let test_command_outcomes = (tests.len() > 1).then(|| TestCommandOutcomes {
+            run: u32::try_from(tests.len()).unwrap_or(u32::MAX),
+            failed: u32::try_from(tests.iter().copied().filter(|s| !zero(s)).count())
+                .unwrap_or(u32::MAX),
+        });
+        let failed_command_counts = test_command_outcomes
+            .and(first_failing)
+            .filter(|s| s.role == TestStepRole::Test)
+            .and_then(|s| s.counts);
+        // More than one test command and some without counts: the counts that were read, so that the sentence shows them. `counts` is
+        // absent exactly when a test step has none, the first of which the member names.
+        let counted: Vec<&TestStep> = tests
+            .iter()
+            .copied()
+            .filter(|s| s.counts.is_some())
+            .collect();
+        let partial_counts = test_command_outcomes
+            .filter(|_| !counted.is_empty())
+            .and_then(|_| tests.iter().find(|s| s.counts.is_none()))
+            .map(|s| PartialCounts {
+                counted: u32::try_from(counted.len()).unwrap_or(u32::MAX),
+                counts: combine_counts(&counted),
+                uncounted_command: cut_chars(&s.command, MAX_REPORT_COMMAND_CHARS),
+            });
         TestReportSummary {
             status: self.status,
             reason,
@@ -902,6 +986,10 @@ impl TestReport {
             failed_command: first_failing.map(|s| cut_chars(&s.command, MAX_REPORT_COMMAND_CHARS)),
             timed_out,
             counts,
+            collection_errors,
+            test_command_outcomes,
+            failed_command_counts,
+            partial_counts,
             command: tests
                 .first()
                 .map(|s| cut_chars(&s.command, MAX_REPORT_COMMAND_CHARS)),
@@ -977,8 +1065,18 @@ impl TestReport {
                         .exit_code
                         .map_or_else(|| "no code".to_string(), |c| format!("exit {c}"));
                     match s.counts {
+                        Some(c) if c.skipped > 0 => format!(
+                            "{code}, {} passed, {} failed, {} skipped",
+                            c.passed, c.failed, c.skipped
+                        ),
                         Some(c) => format!("{code}, {} passed, {} failed", c.passed, c.failed),
-                        None => format!("{code}, counts not read"),
+                        None => match collection_stop(&s.output_tail) {
+                            Some(n) => format!(
+                                "{code}, stopped while collecting the tests ({})",
+                                collection_words(n)
+                            ),
+                            None => format!("{code}, counts not read"),
+                        },
                     }
                 };
                 let mut line = format!("`{}`: {result}", quoted(&s.command));
@@ -1169,25 +1267,285 @@ fn cut_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-/// The counts of test steps that all have counts, as [`TestReport::summary`] states: the largest of each count among the steps of one runner, the groups
-/// added, and groups with exactly the same counts taken once (two runners that report the same counts ran the same tests, as `pytest` does for a `unittest`
-/// suite). A count is never more than the sum of the steps and never less than the largest step, so it never exceeds the tests that exist.
-fn combine_counts(tests: &[&TestStep]) -> TestCounts {
-    let mut groups: Vec<(Option<&str>, TestCounts)> = Vec::new();
-    for step in tests {
-        let Some(c) = step.counts else { continue };
-        let runner = step.counts_from.as_deref();
-        match groups.iter_mut().find(|(r, _)| *r == runner) {
-            Some((_, g)) => {
-                g.passed = g.passed.max(c.passed);
-                g.failed = g.failed.max(c.failed);
-                g.skipped = g.skipped.max(c.skipped);
-            }
-            None => groups.push((runner, c)),
+/// One line of a test command file (`.ham/test-command`, or the file a run sends): `None` for a blank line or a `#` comment, else the role
+/// and the command, without the spaces around it (`setup:` marks an install line).
+pub fn test_command_line(line: &str) -> Option<(TestStepRole, &str)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    Some(match line.strip_prefix("setup:") {
+        Some(c) => (TestStepRole::Setup, c.trim()),
+        None => (TestStepRole::Test, line),
+    })
+}
+
+/// The one check of the test command file a run sends (`StartDirectRunRequest.testCommand`, protocol 1.69.0) in `ham`, control-api
+/// (400 `invalid-test-command`) and the worker: the text is read as `.ham/test-command` is ([`test_command_line`]), and every line the report
+/// would not run as written is refused with its number, where the reader of the repository's file passes over it: a `setup:` line with no
+/// command, a command over [`MAX_REPORT_COMMAND_CHARS`] characters or with a control character, more than [`MAX_TEST_STEPS`] test commands or
+/// [`MAX_REPORT_STEPS`] commands in all, and a file with no test command. The request as a whole is held to the request limit.
+pub fn check_test_command(text: &str) -> Result<(), String> {
+    let (mut tests, mut steps) = (0usize, 0usize);
+    for (i, line) in text.lines().enumerate() {
+        let Some((role, command)) = test_command_line(line) else {
+            continue;
+        };
+        let n = i + 1;
+        if command.is_empty() {
+            return Err(format!(
+                "line {n} of the test command file names no command"
+            ));
+        }
+        if command.chars().count() > MAX_REPORT_COMMAND_CHARS {
+            return Err(format!(
+                "line {n} of the test command file is longer than {MAX_REPORT_COMMAND_CHARS} characters"
+            ));
+        }
+        if command.chars().any(char::is_control) {
+            return Err(format!(
+                "line {n} of the test command file holds a control character"
+            ));
+        }
+        steps += 1;
+        if role == TestStepRole::Test {
+            tests += 1;
         }
     }
+    if tests == 0 {
+        return Err(
+            "the test command file names no test command (a line without `setup:`)".to_string(),
+        );
+    }
+    if tests > MAX_TEST_STEPS {
+        return Err(format!(
+            "the test command file names {tests} test commands; the report runs at most {MAX_TEST_STEPS}"
+        ));
+    }
+    if steps > MAX_REPORT_STEPS {
+        return Err(format!(
+            "the test command file names {steps} commands; the report runs at most {MAX_REPORT_STEPS}"
+        ));
+    }
+    Ok(())
+}
+
+/// Options of pytest that take no value: a word right after one of them is still a file the command names ([`pytest_files`]).
+const PYTEST_FLAGS: [&str; 10] = [
+    "-q",
+    "-qq",
+    "-v",
+    "-vv",
+    "-x",
+    "-s",
+    "--quiet",
+    "--verbose",
+    "--exitfirst",
+    "--no-header",
+];
+
+/// The options of pytest and of its common plugins that take the next word as their value (`-k slow`, `--ignore tests/test_c.py`, and
+/// `--cov`, whose value is optional and which takes the next word that is no option): that word is no file of the command, also when it ends
+/// in `.py`.
+const PYTEST_VALUE_OPTIONS: [&str; 33] = [
+    "-k",
+    "-m",
+    "-p",
+    "-o",
+    "-c",
+    "-r",
+    "-n",
+    "-W",
+    "--tb",
+    "--maxfail",
+    "--durations",
+    "--durations-min",
+    "--ignore",
+    "--ignore-glob",
+    "--deselect",
+    "--rootdir",
+    "--basetemp",
+    "--confcutdir",
+    "--junitxml",
+    "--junit-xml",
+    "--cov",
+    "--cov-report",
+    "--cov-config",
+    "--cov-fail-under",
+    "--log-level",
+    "--log-cli-level",
+    "--capture",
+    "--import-mode",
+    "--override-ini",
+    "--dist",
+    "--timeout",
+    "--reruns",
+    "--color",
+];
+
+/// The options of the words before the `pytest` word that run it in another folder (`env -C api pytest ...`, `uv run --directory api
+/// pytest ...`): the files are then read from there.
+const FOLDER_OPTIONS: [&str; 4] = ["-C", "--chdir", "--directory", "--project"];
+
+/// The test files a pytest command names as its own arguments, without a test id after `::`, written by their parts ([`normal_path`]): the
+/// words after the `pytest` word (`pytest`, `py.test`, `python -m pytest`) that end in `.py`, are no option and are not the value of an option
+/// (a word right after a flag of [`PYTEST_FLAGS`], after an option written with `=`, or after another file counts; the word after an option
+/// of [`PYTEST_VALUE_OPTIONS`] is its value). Empty for a command with shell syntax (`cd api && pytest ...`, a pipe, a subshell) or a word
+/// before the `pytest` word that runs it in another folder ([`FOLDER_OPTIONS`]), which may read the files from there, and for a command with a
+/// word that may name tests another step names too: a word after an option the reading does not know (`pytest -rA tests/unit`: the reading
+/// cannot tell whether it is the option's value or a test path; `--`, which ends pytest's options, is such an option), a word in the place of a
+/// file that is no `.py` file (a folder such as `tests/unit`), or a file that the reading cannot write one way ([`normal_path`]).
+pub fn pytest_files(command: &str) -> Vec<String> {
+    if command.contains(['&', '|', ';', '(', ')', '$', '`', '<', '>']) {
+        return Vec::new();
+    }
+    let words: Vec<&str> = command.split_whitespace().collect();
+    if words.contains(&"cd") {
+        return Vec::new();
+    }
+    let Some(at) = words.iter().position(|w| {
+        let name = w.rsplit('/').next().unwrap_or(w);
+        name == "pytest" || name == "py.test"
+    }) else {
+        return Vec::new();
+    };
+    if words[..at].iter().any(|w| {
+        FOLDER_OPTIONS
+            .iter()
+            .any(|o| w == o || w.strip_prefix(o).is_some_and(|rest| rest.starts_with('=')))
+    }) {
+        return Vec::new();
+    }
+    let mut files: Vec<String> = Vec::new();
+    let mut i = at + 1;
+    while i < words.len() {
+        let word = words[i];
+        i += 1;
+        // An option the reading does not know is followed by no word it reads: `--`, which ends pytest's options, is one.
+        if word.starts_with('-') {
+            if word.contains('=') || PYTEST_FLAGS.contains(&word) {
+                continue;
+            }
+            if PYTEST_VALUE_OPTIONS.contains(&word) {
+                i += 1;
+                continue;
+            }
+            if words.get(i).is_some_and(|next| !next.starts_with('-')) {
+                return Vec::new();
+            }
+            continue;
+        }
+        let file = word.split("::").next().unwrap_or(word);
+        let Some(file) = normal_path(file) else {
+            return Vec::new();
+        };
+        if !file.ends_with(".py") {
+            return Vec::new();
+        }
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    files
+}
+
+/// `path` written by its parts, without empty and `.` parts (`tests//test_a.py` and `./tests/./test_a.py` are `tests/test_a.py`). `None` for
+/// a path that may name a file another step names in another way: one from the root or the home folder, one with a `..` part, and a pattern
+/// the shell expands (`*`, `?`, `[`).
+fn normal_path(path: &str) -> Option<String> {
+    if path.starts_with(['/', '~']) || path.contains(['*', '?', '[']) {
+        return None;
+    }
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    if parts.is_empty() || parts.contains(&"..") {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+/// Whether every step names test files of its own ([`pytest_files`]) and no file is named by two steps.
+fn files_apart(steps: &[&TestStep]) -> bool {
+    let mut seen: Vec<String> = Vec::new();
+    for s in steps {
+        let files = pytest_files(&s.command);
+        if files.is_empty() || files.iter().any(|f| seen.contains(f)) {
+            return false;
+        }
+        seen.extend(files);
+    }
+    true
+}
+
+/// The errors of a pytest stop while it collected the tests, from one line of output: `Interrupted: 381 errors during collection`, with
+/// pytest's border of `!` around it (it prints the line right before its last summary line and runs no test). `None` for any other line.
+pub fn collection_stop_line(line: &str) -> Option<u32> {
+    let rest = line
+        .trim()
+        .trim_matches('!')
+        .trim()
+        .strip_prefix("Interrupted: ")?;
+    let (n, words) = rest.split_once(' ')?;
+    let n: u32 = n.parse().ok()?;
+    matches!(
+        words,
+        "error during collection" | "errors during collection"
+    )
+    .then_some(n)
+}
+
+/// The errors of the last pytest stop during collection in the output `tail` of a step ([`collection_stop_line`]).
+pub fn collection_stop(tail: &str) -> Option<u32> {
+    tail.lines().rev().find_map(collection_stop_line)
+}
+
+/// `1 error during collection` or `N errors during collection`.
+fn collection_words(n: u32) -> String {
+    if n == 1 {
+        "1 error during collection".to_string()
+    } else {
+        format!("{n} errors during collection")
+    }
+}
+
+/// The counts of test steps that all have counts, as [`TestReport::summary`] states: the largest of each count among the steps of one runner, the groups
+/// added, and groups with exactly the same counts taken once (two runners that report the same counts ran the same tests, as `pytest` does for a `unittest`
+/// suite). A pytest group whose steps each name test files and no file twice ([`pytest_files`]) ran different tests in each step: its counts are added.
+/// A count is never more than the sum of the steps and never less than the largest step. Two pytest steps whose commands name other files
+/// can still share tests the commands do not name (an `addopts` path of the settings, a test module that imports another's tests): the
+/// reading follows only the words of the commands.
+fn combine_counts(tests: &[&TestStep]) -> TestCounts {
+    let mut groups: Vec<(Option<&str>, Vec<&TestStep>)> = Vec::new();
+    for step in tests {
+        if step.counts.is_none() {
+            continue;
+        }
+        let runner = step.counts_from.as_deref();
+        match groups.iter_mut().find(|(r, _)| *r == runner) {
+            Some((_, g)) => g.push(step),
+            None => groups.push((runner, vec![step])),
+        }
+    }
+    let add = |a: TestCounts, b: TestCounts| TestCounts {
+        passed: a.passed.saturating_add(b.passed),
+        failed: a.failed.saturating_add(b.failed),
+        skipped: a.skipped.saturating_add(b.skipped),
+    };
+    let largest = |a: TestCounts, b: TestCounts| TestCounts {
+        passed: a.passed.max(b.passed),
+        failed: a.failed.max(b.failed),
+        skipped: a.skipped.max(b.skipped),
+    };
     let mut distinct: Vec<TestCounts> = Vec::new();
-    for (_, c) in groups {
+    for (runner, steps) in groups {
+        let apart = runner == Some("pytest") && files_apart(&steps);
+        let c = steps
+            .iter()
+            .filter_map(|s| s.counts)
+            .reduce(|a, b| if apart { add(a, b) } else { largest(a, b) })
+            .unwrap_or_default();
         if !distinct.contains(&c) {
             distinct.push(c);
         }
@@ -1288,6 +1646,18 @@ fn also_stopped(line: &str) -> Option<(&str, &str, usize)> {
     let (_, group) = line.rsplit_once(ALSO_STOPPED)?;
     let (command, why, more) = group_parts(group)?;
     Some((command, setup_named(why)?, more))
+}
+
+/// What the reader or the shell found in a command that could not be read ([`COULD_NOT_READ`]): the first line of the step's output after the
+/// `NOT RUN:` line and the plan notes, which agentd writes. Backquotes become apostrophes, so the quoted command stays the only quoted text
+/// of the line [`TestReport::summary`] writes; its count stays readable, because it is read from the end of the line. `None` for a step with
+/// another reason or no such line.
+fn not_read_detail(step: &TestStep) -> Option<String> {
+    if step.not_run_reason() != Some(COULD_NOT_READ) {
+        return None;
+    }
+    let line = plain(step.head_lines().next()?.trim());
+    (!line.is_empty()).then(|| line.replace('`', "'"))
 }
 
 /// `` `<command>` `` or `` `<command>` and N more ``.
@@ -1502,14 +1872,51 @@ fn names_a_part(more: usize) -> &'static str {
 }
 
 impl TestReportSummary {
-    /// What the runner reported for the test commands that ran, as the end of a sentence.
+    /// The start of the sentence when more than one test command ran and at least one of them failed (protocol 1.69.0):
+    /// ``1 of 3 test commands failed in a clean checkout. `<command>` `` or ``3 of 8 test commands failed in a clean checkout. The first,
+    /// `<command>`, ``. `None` for a summary without [`Self::test_command_outcomes`], when no test command failed and when no command
+    /// failed.
+    fn several_failed_lead(&self, failed: &str) -> Option<String> {
+        let o = self
+            .test_command_outcomes
+            .filter(|o| o.run > 1 && o.failed > 0)?;
+        self.failed_command.as_ref()?;
+        Some(if o.failed == 1 {
+            format!(
+                "1 of {} test commands failed in a clean checkout. `{failed}`",
+                o.run
+            )
+        } else {
+            format!(
+                "{} of {} test commands failed in a clean checkout. The first, `{failed}`,",
+                o.failed, o.run
+            )
+        })
+    }
+
+    /// What the runner reported for the test commands that ran, as the end of a sentence. When only some of them have counts
+    /// ([`Self::partial_counts`]), those counts with how many commands they cover, and the first command whose counts could not be read.
     fn counts_words(&self) -> String {
-        match self.counts {
-            Some(c) => format!(
+        match (self.counts, &self.partial_counts) {
+            (Some(c), _) => format!(
                 "the runner reported {} passed, {} failed",
                 c.passed, c.failed
             ),
-            None => "the runner's test counts could not be read".to_string(),
+            (None, Some(p)) => {
+                let run = self.test_command_outcomes.map_or(0, |o| o.run);
+                let more = match run.saturating_sub(p.counted).saturating_sub(1) {
+                    0 => String::new(),
+                    n => format!(" and {n} more"),
+                };
+                format!(
+                    "the runner reported {} passed, {} failed for {} of them; the test counts of `{}`{more} could not be read",
+                    p.counts.passed,
+                    p.counts.failed,
+                    p.counted,
+                    quoted(&p.uncounted_command)
+                )
+            }
+            (None, None) => "the runner's test counts could not be read".to_string(),
         }
     }
 
@@ -1621,6 +2028,10 @@ impl TestReportSummary {
             command: None,
             duration_ms: 0,
             needs: Vec::new(),
+            collection_errors: None,
+            test_command_outcomes: None,
+            failed_command_counts: None,
+            partial_counts: None,
             services_started: Vec::new(),
             details: Vec::new(),
         }
@@ -1835,6 +2246,28 @@ impl TestReportSummary {
                 ),
             };
         }
+        // More than one test command ran and at least one of them failed: the sentence counts the commands that failed and names the first
+        // with what is its own, never with the counts of the other steps. A summary without the member (one test command, an older build)
+        // keeps the words below.
+        if let Some(lead) = self.several_failed_lead(&failed) {
+            let without = if self.needs.is_empty() {
+                String::new()
+            } else {
+                format!(" while {} was not available", self.needs.join(" and "))
+            };
+            let own = match (self.collection_errors, self.failed_command_counts) {
+                (Some(n), _) => format!(
+                    "; pytest stopped while collecting its tests, with {}, so none of its tests ran",
+                    collection_words(n)
+                ),
+                (None, Some(c)) => format!(
+                    "; the runner reported {} passed, {} failed for it",
+                    c.passed, c.failed
+                ),
+                (None, None) => "; its test counts could not be read".to_string(),
+            };
+            return format!("{lead} exited {code}{without}{own}.");
+        }
         // A step that exited non-zero while a service it needs was not available keeps its exit code and counts; the sentence says what it ran without,
         // and does not say the tests failed for that reason.
         if !self.needs.is_empty() {
@@ -1848,6 +2281,28 @@ impl TestReportSummary {
                     c.passed, c.failed
                 ),
             };
+        }
+        if let Some(n) = self.collection_errors {
+            return format!(
+                "`{failed}` exited {code} in a clean checkout; pytest stopped while collecting the tests, with {}, so that command ran no test.",
+                collection_words(n)
+            );
+        }
+        // More than one test command ran, every one exited 0 and some have no counts (protocol 1.69.0): the sentence speaks of all of
+        // them, with the counts that were read and the first command whose counts could not be read, never of the first command alone.
+        if self.counts.is_none()
+            && let Some(o) = self
+                .test_command_outcomes
+                .filter(|o| o.run > 1 && o.failed == 0)
+        {
+            let all = match o.run {
+                2 => "Both test commands".to_string(),
+                n => format!("All {n} test commands"),
+            };
+            return format!(
+                "{all} exited 0 in a clean checkout; {}.",
+                self.counts_words()
+            );
         }
         match self.counts {
             None => format!(

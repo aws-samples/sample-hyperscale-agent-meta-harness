@@ -161,8 +161,8 @@ The documentation set is `README.md` and `docs/` (`docs/AGENTS.md`). `setup.sh` 
    STS, SigV4, IAM database authentication, OIDC); a throwaway container uses trust authentication on 127.0.0.1 or a random secret made at run time.
 9. A run never loses its work: "we must never lose code, always have at least a checkpoint style mechanism on s3 while running so we can
    always get back latest state of the working codebase up to the most recent write". It binds agentd, run-session, control-api and `ham`:
-   while a run works, agentd saves a copy of the work tree to the stage's bucket when it changed (every `DEFAULT_SNAPSHOT_EVERY_S` seconds
-   and after a tool call); when the engine has stopped, it saves the end state before the session's bundle and before anything can refuse
+   while a run works, agentd saves a copy of the work tree to the stage's bucket when it changed, every `DEFAULT_SNAPSHOT_EVERY_S` seconds;
+   under a timer the user lengthened, a tool call brings the next copy forward; when the engine has stopped, it saves the end state before the session's bundle and before anything can refuse
    a delivery; no check that refuses or fails a delivery removes or hides that copy; and however a run ends, `ham pull <runId> --snapshot`
    downloads the latest copy and every text about the run says so. A session that dies while the engine works can lose up to
    about 15 seconds of file changes (the interval of `run.copy_every_seconds` or `run.copy_every_minutes` when one of them is set) plus the time one copy takes, or more for a repository whose copies take long or while the run says that a copy is late or could not be saved. The 15 seconds are the default of the timer: a user may lengthen it for their runs

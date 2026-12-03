@@ -96,10 +96,21 @@ expression: value
       },
       "Attachment": {
         "additionalProperties": false,
-        "description": "One attachment of the `attachments` member of `StartDirectRunRequest` (protocol 1.38.0). `name` is a plain file name: a letter or a digit,\nthen letters, digits, `.`, `_` or `-`, at most [`MAX_ATTACHMENT_NAME_BYTES`] bytes, with no directory part; `INDEX.md` and `INDEX.json` are reserved, whatever the letter case. `content` is UTF-8 text with\nno NUL byte and at least one byte; `size` is its length in bytes and `sha256` is the lowercase hex SHA-256 of those bytes.",
+        "description": "One attachment of the `attachments` member of `StartDirectRunRequest` (protocol 1.38.0). `name` is a plain file name: a letter or a digit,\nthen letters, digits, `.`, `_` or `-`, at most [`MAX_ATTACHMENT_NAME_BYTES`] bytes, with no directory part; `INDEX.md` and `INDEX.json` are reserved, whatever the letter case. Without\n`encoding`, `content` is UTF-8 text with no NUL byte; with `encoding: \"base64\"` (protocol 1.69.0) it is the standard base64 of the file's bytes.\nThe file holds at least one byte; `size` is its length in bytes and `sha256` is the lowercase hex SHA-256 of those bytes.",
         "properties": {
           "content": {
             "type": "string"
+          },
+          "encoding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttachmentEncoding"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.69.0: `base64` for a file that is not text. Left out for a text file."
           },
           "name": {
             "type": "string"
@@ -120,6 +131,16 @@ expression: value
           "content"
         ],
         "type": "object"
+      },
+      "AttachmentEncoding": {
+        "description": "How the `content` of an [`Attachment`] holds the file (protocol 1.69.0). An item without `encoding` holds the file itself as UTF-8 text.",
+        "oneOf": [
+          {
+            "const": "base64",
+            "description": "`content` is the standard base64 (RFC 4648, with padding) of the file's bytes.",
+            "type": "string"
+          }
+        ]
       },
       "Authority": {
         "description": "Who wrote an event: the deterministic harness or an (untrusted) agent.",
@@ -959,6 +980,38 @@ expression: value
         ],
         "type": "object"
       },
+      "MemoryGuardOptions": {
+        "additionalProperties": false,
+        "description": "`StartDirectRunRequest.memoryGuard` (protocol 1.68.0): the user's settings of the worker's memory guard. The request type\nrefuses an unknown member before anything is stored; [`check_memory_guard`] is the one check of the two numbers, called by\n`ham`, control-api (400 `invalid-memory-guard`) and the worker.",
+        "properties": {
+          "enabled": {
+            "description": "`false` switches the guard off for the run: the worker reads no memory and ends no command. Absent and `true` leave it on.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "floorMib": {
+            "description": "The floor of available memory in MiB under which the guard ends a command: [`MIN_MEMORY_GUARD_FLOOR_MIB`] to\n[`MAX_MEMORY_GUARD_FLOOR_MIB`]. Absent means [`DEFAULT_MEMORY_GUARD_FLOOR_MIB`].",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "intervalMs": {
+            "description": "The milliseconds between two reads of the available memory: [`MIN_MEMORY_GUARD_INTERVAL_MS`] to\n[`MAX_MEMORY_GUARD_INTERVAL_MS`]. Absent means [`DEFAULT_MEMORY_GUARD_INTERVAL_MS`].",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "MessageMode": {
         "description": "When a message is delivered.",
         "oneOf": [
@@ -1404,6 +1457,40 @@ expression: value
             "type": "object"
           }
         ]
+      },
+      "PromptHelpRequest": {
+        "additionalProperties": false,
+        "description": "The body of `POST /v1/prompt-help`: the prompt as it stands in the New run form of the terminal app. A member\nthe service does not know is refused. The service stores nothing of it.",
+        "properties": {
+          "prompt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "PromptHelpResponse": {
+        "description": "The answer of `POST /v1/prompt-help`: a clearer wording of the prompt from the helper model, or none, and a state word. The\ntext becomes a prompt only when a person reads it and chooses it.",
+        "properties": {
+          "state": {
+            "description": "`ok`, `off` or `failed`. A reader treats a word it does not know as `failed`.",
+            "type": "string"
+          },
+          "suggestion": {
+            "default": null,
+            "description": "The suggested wording. `null` when the helper has nothing to add, when prompt help is not served on the stage, and after a failure.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
       },
       "Protocol": {
         "description": "Bedrock inference protocol of a catalog row.",
@@ -2299,6 +2386,17 @@ expression: value
               "null"
             ]
           },
+          "memoryGuard": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryGuardOptions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.68.0: the user's settings of the worker's memory guard, which ends the command of the engine that holds\nthe most memory when the session machine runs low, so that the session does not go silent. Absent (the default) leaves the\nguard on with its defaults; `ham` sends only what the user set (`enabled` only as `false`), so a request that keeps the\ndefaults is byte for byte the request of protocol 1.65.0. [`crate::direct::check_memory_guard`] is the one check of `ham`,\ncontrol-api (400 `invalid-memory-guard`) and the worker: a number outside its bounds is refused, never moved to a bound.\nThe worker reads the member of the stored request; a stage that predates the member refuses a request that holds it."
+          },
           "model": {
             "description": "An `id` of the static model list (`engine/catalog/models.json`); anything else is 422 `unknown-model`.",
             "type": "string"
@@ -2403,6 +2501,13 @@ expression: value
           },
           "target": {
             "$ref": "#/components/schemas/RunTarget"
+          },
+          "testCommand": {
+            "description": "Protocol 1.69.0: the user's own test command file for the clean-checkout test report of this run (`ham ... --test-command <file>`), sent\nunread in the form of `.ham/test-command` (`setup:` marks an install line, `#` a comment). The worker runs its commands in place of the\ntree's `.ham/test-command` and every other source for that run. Absent (the default) leaves the report's own order and is left out of the stored\nrequest. [`crate::direct::check_test_command`] is the one check of `ham`, control-api (400 `invalid-test-command`) and the worker. A\nstage that predates the member refuses a request that holds it.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "thirdParty": {
             "anyOf": [
@@ -2575,7 +2680,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.66.0"
+    "version": "1.69.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
@@ -2744,6 +2849,49 @@ expression: value
           }
         ],
         "summary": "Catalog with exclusions"
+      }
+    },
+    "/v1/prompt-help": {
+      "post": {
+        "operationId": "helpPrompt",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptHelpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptHelpResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sigv4": []
+          }
+        ],
+        "summary": "A clearer wording of a prompt from the helper model, for the New run form to show beside the typed text: a suggestion or none, with a state word; nothing is stored"
       }
     },
     "/v1/repos": {

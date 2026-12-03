@@ -641,6 +641,51 @@ class PlanLinesCase(IntBase):
         self.assertIn("HAMH_UTILITY_MODEL=off", line)
         self.assertNotIn("--build-on local", line)
 
+    def test_b668_the_run_names_line_names_prompt_help_when_it_is_kept_and_when_it_is_off(self) -> None:
+        self.with_registry()
+        flow.FullRunNamesPlanCase.with_catalog(self)
+        self.deployed()
+        self.commit_more()
+        self.drop_record()
+        # a stage without a record: the way to turn the model off names every purpose it stops
+        line = self.names_line(self.run_full(*self.DRY))
+        self.assertIn("kept as the live stage has them", line)
+        self.assertIn("You export HAMH_UTILITY_MODEL=off before the update to turn run names, tags and prompt help off,", line)
+        # the model off: no purpose is served
+        self.seed_record(HAMH_UTILITY_MODEL="off")
+        line = self.names_line(self.run_full(*self.DRY))
+        self.assertIn("off: HAMH_UTILITY_MODEL=off (kept: the stage's record). No model writes run names and tags or gives prompt help, and each run shows a short label cut from the prompt.", line)
+
+    def test_b668_the_run_names_line_follows_the_purpose_list_that_applies(self) -> None:
+        self.with_registry(REAL_REGISTRY.read_text())
+        flow.FullRunNamesPlanCase.with_catalog(self)
+        self.deployed()
+        self.commit_more()
+        # the record keeps a list without prompt help
+        self.seed_record(HAMH_UTILITY_PURPOSES="run-name,run-tags")
+        line = self.names_line(self.run_full(*self.DRY))
+        self.assertIn("on: Claude Haiku 5.5 writes a short name and tags for each run in this Region. The name appears in your run list.", line)
+        self.assertNotIn("prompt help", line)
+        # the record keeps run names alone
+        self.seed_record(HAMH_UTILITY_PURPOSES="run-name")
+        line = self.names_line(self.run_full(*self.DRY))
+        self.assertIn("on: Claude Haiku 5.5 writes a short name for each run in this Region. The name appears in your run list.", line)
+        self.assertNotIn("tags", line)
+        self.assertNotIn("prompt help", line)
+        # an exported list, on a stage whose record names no purpose list
+        self.seed_record()
+        line = self.names_line(self.run_full(*self.DRY, HAMH_UTILITY_PURPOSES="run-name,prompt-help"))
+        self.assertIn(
+            "on: Claude Haiku 5.5 writes a short name for each run in this Region and suggests a clearer wording of a prompt before a run starts (prompt help).",
+            line,
+        )
+        self.assertNotIn("tags", line)
+        # a stage without a record keeps the list it runs: the line does not claim to know it
+        self.drop_record()
+        line = self.names_line(self.run_full(*self.DRY, HAMH_UTILITY_MODEL="haiku"))
+        self.assertIn("the deploy reads HAMH_UTILITY_PURPOSES from the live stage and keeps it", line)
+        self.assertNotIn("writes a short name and tags for each run", line)
+
     def test_b812_fix_a_stage_without_a_record_gets_no_image_and_commit_comparison_and_the_plan_says_so(self) -> None:
         self.with_registry()
         self.deployed()

@@ -136,8 +136,10 @@ pub fn delivery_note_ok(note: &str) -> bool {
 /// The longest path [`zip_holds`] names; a longer one is cut and ends with three dots.
 pub const ZIP_NOTICE_PATH_CHARS: usize = 120;
 
-/// A path as the notice shows it: the engine chose the file name, so a control character becomes a space and a long path is cut.
-fn shown_path(path: &str) -> String {
+/// A path as a text of the harness shows it: the engine chose the file name, so a control character becomes a space and a long path is
+/// cut ([`ZIP_NOTICE_PATH_CHARS`]) and ends with three dots. [`zip_holds`] names its path this way, and so do the texts about a delivered
+/// copy of the work tree.
+pub fn shown_path(path: &str) -> String {
     let clean: String = path
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })

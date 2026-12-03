@@ -103,6 +103,16 @@ pub fn command_argv(spec: &LaunchSpec) -> std::io::Result<Vec<String>> {
     Ok(argv)
 }
 
+/// Whether the process that a launch of `spec` starts stays in front of the engine as its parent. The identity helper of the
+/// nobody route does: [`crate::sandbox::Sandbox::wrap`] puts it first, and it makes the engine as its one child and waits for it.
+/// `setpriv` and the Landlock launcher replace themselves by the engine. What reads the engine by the pid of the started process
+/// (the memory guard) is told so.
+pub fn starts_behind_helper(spec: &LaunchSpec) -> bool {
+    spec.sandbox
+        .as_ref()
+        .is_some_and(|sandbox| sandbox.identity_helper.is_some())
+}
+
 /// Starts a process with its stderr in a new `stderr_log` that truncates the one there (a short-lived command; the engine
 /// uses [`spawn_captured`]).
 pub fn spawn(spec: &LaunchSpec) -> std::io::Result<Child> {

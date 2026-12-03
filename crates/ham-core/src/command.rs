@@ -187,6 +187,10 @@ pub struct DirectArgs {
     pub no_rules: bool,
     /// `--continue <file>`: a nudge file instead of `~/.config/ham/continue.md`.
     pub continue_file: Option<String>,
+    /// `--test-command <file>`: the run's own test command file for the clean-checkout test report, in the form of `.ham/test-command`; `ham`
+    /// reads it, checks it and sends its text as the request's `testCommand`, which the worker runs in place of the tree's
+    /// `.ham/test-command` and every other source for that run.
+    pub test_command_file: Option<String>,
     /// `--input-wait <minutes>` (0 to 43200): how long the run waits for the user's answer when Cline needs input. `None` means the
     /// weaker layers decide (`HAMH_INPUT_WAIT`, `input_wait_minutes` in `config.toml`, then 30 minutes in the TUI and none elsewhere);
     /// `Some(0)` asks for no wait.
@@ -215,6 +219,10 @@ pub struct DirectArgs {
     /// `--max-run-hours <hours>`: the most hours this run may take in all, across the sessions it renews. `None` leaves `run.max_run_hours`
     /// of the file, then the stage's own 24 hours.
     pub max_run_hours: Option<u32>,
+    /// `--stall-window-minutes <minutes>`: the window of the stall rule `round-no-progress` for this run, in whole minutes within the bounds of
+    /// `run.stall_window_minutes`. `None` leaves the key of the file, then the stage's own 20 minutes. It needs the goal loop: `--goal off` with
+    /// it is a usage error, and `run.goal = false` of the file with it is refused by `request::resolve_run_settings`.
+    pub stall_window_minutes: Option<u32>,
     /// `--engine <name>`: the engine of this run, an id of `crate::engines` in lower case. `None` leaves `default_engine` of the file, then
     /// the default engine.
     pub engine: Option<String>,
@@ -256,7 +264,7 @@ pub enum RulesCommand {
 pub enum Pack {
     /// The lifecycle pack v1 (`lifecycle/pack/` in this repository): the development flow as a contract and seven skills.
     Lifecycle,
-    /// No pack: `ham rules init --pack none` writes the pointer-only default rules and the nudge file, as it did before the pack existed.
+    /// No pack: `ham rules init --pack none` writes the pointer-only default rules, the nudge file and the review file, and no file of a pack.
     None,
 }
 
@@ -428,6 +436,21 @@ fn parse_max_run_hours(v: &str) -> Result<u32, ParseError> {
     }
 }
 
+/// `--stall-window-minutes <minutes>`: a whole number of minutes within the bounds of `run.stall_window_minutes` (the protocol's
+/// `GOAL_ROUND_WINDOW_S` in minutes), so the flag and the key take the same numbers and the control plane's check passes for each.
+fn parse_stall_window(v: &str) -> Result<u32, ParseError> {
+    let min = harness_protocol::direct::GOAL_ROUND_WINDOW_S
+        .min
+        .div_ceil(60);
+    let max = harness_protocol::direct::GOAL_ROUND_WINDOW_S.max / 60;
+    match v.parse::<u32>() {
+        Ok(m) if (min..=max).contains(&m) => Ok(m),
+        _ => err(format!(
+            "--stall-window-minutes takes whole minutes from {min} to {max}, got {v:?}"
+        )),
+    }
+}
+
 /// `--engine <name>`: the id of an engine a person can choose, read in any case and stored in lower case. The table of
 /// `crate::engines` decides, so a new engine needs no change here.
 fn parse_engine(v: &str) -> Result<String, ParseError> {
@@ -496,6 +519,7 @@ fn parse_start_mode(
     let mut skills: Option<String> = None;
     let mut no_skills = false;
     let mut continue_file: Option<String> = None;
+    let mut test_command_file: Option<String> = None;
     let mut input_wait: Option<u32> = None;
     let mut goal: Option<bool> = None;
     let mut research_on = false;
@@ -504,6 +528,7 @@ fn parse_start_mode(
     let mut attach: Vec<String> = Vec::new();
     let mut compute: Option<ComputeMode> = None;
     let mut max_run_hours: Option<u32> = None;
+    let mut stall_window_minutes: Option<u32> = None;
     let mut engine: Option<String> = None;
     let mut provider_sharing: Option<bool> = None;
     let mut pending = first;
@@ -550,6 +575,14 @@ fn parse_start_mode(
             "--no-skills" => no_skills = true,
             "--skills" => skills = Some(a.value("--skills")?),
             "--continue" => continue_file = Some(a.value("--continue")?),
+            "--test-command" => {
+                if test_command_file
+                    .replace(a.value("--test-command")?)
+                    .is_some()
+                {
+                    return err("--test-command is given twice");
+                }
+            }
             "--rules" => rules = Some(a.value("--rules")?),
             "--input-wait" => {
                 let minutes = parse_input_wait(&a.value("--input-wait")?)?;
@@ -586,6 +619,12 @@ fn parse_start_mode(
                 let hours = parse_max_run_hours(&a.value("--max-run-hours")?)?;
                 if max_run_hours.replace(hours).is_some() {
                     return err("--max-run-hours is given twice");
+                }
+            }
+            "--stall-window-minutes" => {
+                let minutes = parse_stall_window(&a.value("--stall-window-minutes")?)?;
+                if stall_window_minutes.replace(minutes).is_some() {
+                    return err("--stall-window-minutes is given twice");
                 }
             }
             "--engine" => {
@@ -651,9 +690,11 @@ fn parse_start_mode(
             (skills.is_some(), "--skills"),
             (no_skills, "--no-skills"),
             (continue_file.is_some(), "--continue"),
+            (test_command_file.is_some(), "--test-command"),
             (input_wait.is_some(), "--input-wait"),
             (compute.is_some(), "--compute"),
             (max_run_hours.is_some(), "--max-run-hours"),
+            (stall_window_minutes.is_some(), "--stall-window-minutes"),
             (engine.is_some(), "--engine"),
             (provider_sharing.is_some(), "--provider-sharing"),
         ] {
@@ -672,6 +713,9 @@ fn parse_start_mode(
     if research_on && research_off {
         return err("--research and --no-research say opposite things; give one");
     }
+    if goal == Some(false) && stall_window_minutes.is_some() {
+        return err("--stall-window-minutes needs the goal loop; drop --goal off");
+    }
     let args = DirectArgs {
         prompt,
         target,
@@ -680,6 +724,7 @@ fn parse_start_mode(
         rules,
         no_rules,
         continue_file,
+        test_command_file,
         input_wait,
         skills,
         no_skills,
@@ -694,6 +739,7 @@ fn parse_start_mode(
         attach,
         compute,
         max_run_hours,
+        stall_window_minutes,
         engine,
         provider_sharing,
     };
@@ -1302,7 +1348,8 @@ fn update_command(s: &Sub) -> Result<Command, ParseError> {
 }
 
 /// Options of a new run that take a value (the target flags and `--prompt` are told apart in [`mistyped_command`]).
-const START_VALUE_OPTIONS: [&str; 12] = [
+const START_VALUE_OPTIONS: [&str; 14] = [
+    "--test-command",
     "--base",
     "--model",
     "--rules",
@@ -1313,6 +1360,7 @@ const START_VALUE_OPTIONS: [&str; 12] = [
     "--attach",
     "--compute",
     "--max-run-hours",
+    "--stall-window-minutes",
     "--engine",
     "--provider-sharing",
 ];
@@ -1359,7 +1407,8 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 20] = [
+pub const VALUE_OPTIONS: [&str; 22] = [
+    "--test-command",
     "--prompt",
     "--repo",
     "--new-repo",
@@ -1378,6 +1427,7 @@ pub const VALUE_OPTIONS: [&str; 20] = [
     "--attach",
     "--compute",
     "--max-run-hours",
+    "--stall-window-minutes",
     "--engine",
     "--provider-sharing",
 ];
@@ -1474,6 +1524,9 @@ fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs) {
     if let Some(h) = d.max_run_hours {
         push(&["--max-run-hours", &h.to_string()]);
     }
+    if let Some(m) = d.stall_window_minutes {
+        push(&["--stall-window-minutes", &m.to_string()]);
+    }
     if let Some(e) = &d.engine {
         push(&["--engine", e]);
     }
@@ -1542,6 +1595,9 @@ impl Invocation {
                 if let Some(c) = &d.continue_file {
                     push(&["--continue", c]);
                 }
+                if let Some(t) = &d.test_command_file {
+                    push(&["--test-command", t]);
+                }
                 if let Some(w) = d.input_wait {
                     push(&["--input-wait", &w.to_string()]);
                 }
@@ -1575,6 +1631,9 @@ impl Invocation {
                 }
                 if let Some(c) = &d.continue_file {
                     push(&["--continue", c]);
+                }
+                if let Some(t) = &d.test_command_file {
+                    push(&["--test-command", t]);
                 }
                 if let Some(w) = d.input_wait {
                     push(&["--input-wait", &w.to_string()]);

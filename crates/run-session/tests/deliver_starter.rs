@@ -149,3 +149,36 @@ async fn b766_the_zip_only_target_is_unaffected_by_the_starter() {
         "{p}"
     );
 }
+
+// Issue 1095: the pull request said nothing of the starter, so a reader could not tell which of its files the harness wrote.
+
+/// A pull request of a run that agentd measured from the starter commit says, in the harness's own words, that the harness committed the DOX
+/// starter on top of the head the repository had and that the pull request shows the net changes from that head.
+#[tokio::test]
+async fn i1095_the_pull_request_names_the_starter_commit_and_the_head_it_was_made_on() {
+    let (mem, session) = run_ending_at(HEAD, Some(STARTER), 3);
+    let p = plan(&mem, session).await;
+    let d = p["pushPr"]["description"].as_str().unwrap();
+    println!(
+        "I1095 TRIGGER PRESENT: the summary was measured from a commit that is not the staged base: {}",
+        STARTER != BASE
+    );
+    for want in [
+        format!("`{}`", &STARTER[..12]),
+        format!("`{}`", &BASE[..12]),
+        "DOX starter".to_string(),
+    ] {
+        assert!(d.contains(&want), "{want} in: {d}");
+    }
+}
+
+/// A run measured from the head the repository had, or a summary with no base, has no starter to name.
+#[tokio::test]
+async fn i1095_a_run_measured_from_the_staged_base_names_no_starter() {
+    for measured_from in [Some(BASE), None] {
+        let (mem, session) = run_ending_at(HEAD, measured_from, 3);
+        let p = plan(&mem, session).await;
+        let d = p["pushPr"]["description"].as_str().unwrap();
+        assert!(!d.contains("DOX starter"), "{measured_from:?}: {d}");
+    }
+}

@@ -115,10 +115,15 @@ impl Drop for FakeServer {
     }
 }
 
-/// An address nothing listens on.
+/// An address nothing listens on and nothing can take for as long as the test process lives: the port is bound, never listens and is
+/// never given back. (A listener that is dropped gives its port back, and the stand-in of another test can get it and answer there.)
 pub async fn closed_addr() -> SocketAddr {
-    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    l.local_addr().unwrap()
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let addr = held.local_addr().unwrap();
+    std::mem::forget(held);
+    addr
 }
 
 async fn serve_one(

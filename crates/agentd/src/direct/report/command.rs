@@ -12,8 +12,11 @@
 //!   subshell, a line break), a word the shell expands (`$HOME`, a backquote, `*`, `?`, `[`, `{`, a `~` at the start of a word or after `=` or
 //!   `:`), an assignment of `PATH`, a first word the shell owns (a builtin such as `echo` or `exit`, a keyword such as `if` or `time`: a file of
 //!   that name on the search path is not what `sh -c` runs), and a line with no program. The caller runs it with `sh -c` after the shell
-//!   itself has read it to the end (`sh -n`), so a line that does not parse is not run.
-//! - [`Unreadable`]: nothing to run (empty, only a comment), a quote that is never closed, or a control character anywhere (a carriage return
+//!   itself has read it to the end (`sh -n`), so a line that does not parse is not run. From the first command substitution (`$(`, `$((`,
+//!   a backquote) outside single quotes, and from a parameter expansion with braces inside double quotes (`"${`), the reader reads no
+//!   further: the text inside has quotes of its own, which only the shell reads as the author meant (issue 1084: a setup line with both
+//!   kinds of quote inside a double-quoted `$( )` was refused, and the tests after it were skipped).
+//! - [`Unreadable`]: nothing to run (empty, only a comment), a quote that is never closed ahead of the first substitution, or a control character anywhere (a carriage return
 //!   included: the shell would take it for a character of the word). The step is marked not run with the reason [`UNREADABLE`] and is no
 //!   result of the suite.
 //!
@@ -31,7 +34,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// The reason a command that could not be read is marked not run with (the step's output starts `NOT RUN: could not read the command`).
-pub const UNREADABLE: &str = "could not read the command";
+/// The summary shows the second line of the step's output beside it.
+pub const UNREADABLE: &str = harness_protocol::direct::COULD_NOT_READ;
 
 /// The longest log column [`strip_notes`] reads. A longer one is left as it is (the planner refuses a command of over 400 characters).
 const MAX_COLUMN_CHARS: usize = 2000;
@@ -133,8 +137,14 @@ pub fn classify(command: &str) -> Result<Parsed, Unreadable> {
                             }
                             None => return unreadable("a double quote is never closed"),
                         },
+                        // A command substitution or a parameter expansion with braces holds quotes of its own (issue 1084): the shell
+                        // reads the rest of the line.
+                        Some('`') => return Ok(Parsed::Shell),
+                        Some('$') if matches!(it.peek(), Some('(' | '{')) => {
+                            return Ok(Parsed::Shell);
+                        }
                         Some(ch) => {
-                            if matches!(ch, '$' | '`') {
+                            if ch == '$' {
                                 w.expands = true;
                             }
                             w.text.push(ch);
@@ -163,7 +173,11 @@ pub fn classify(command: &str) -> Result<Parsed, Unreadable> {
                 words.extend(cur.take());
                 shell = true;
             }
-            '$' | '`' | '*' | '?' | '[' | '{' => {
+            // The same outside quotes for a command substitution (a here-document in it holds text that is no text of the line). A
+            // parameter expansion with braces outside quotes reads its quotes as the line does, so the reader goes on.
+            '`' => return Ok(Parsed::Shell),
+            '$' if it.peek() == Some(&'(') => return Ok(Parsed::Shell),
+            '$' | '*' | '?' | '[' | '{' => {
                 let w = cur.get_or_insert_with(Word::default);
                 w.expands = true;
                 w.text.push(c);

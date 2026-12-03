@@ -102,7 +102,7 @@ pub struct Deps<S, T, M, R, B, P> {
     pub sessions: R,
     pub blobs: B,
     pub packages: P,
-    /// The utility model's client and limits for the helper ops (`name-run`).
+    /// The utility model's client and limits for the helper ops (`name-run`; `help-prompt` uses its client and its log).
     pub namer: Namer,
     pub cfg: Config,
 }
@@ -204,6 +204,11 @@ pub enum Op {
     NameRun {
         run_id: String,
     },
+    /// Asks the utility model for a clearer wording of a prompt before a run starts. The op has no run: control-api invokes it
+    /// and waits for the answer.
+    HelpPrompt {
+        prompt: String,
+    },
 }
 
 impl Op {
@@ -217,9 +222,11 @@ impl Op {
             Op::Finalize { .. } => "finalize",
             Op::MarkBlocked { .. } => "mark-blocked",
             Op::NameRun { .. } => "name-run",
+            Op::HelpPrompt { .. } => "help-prompt",
         }
     }
 
+    /// The run of the op; empty for `help-prompt`, which has none.
     pub fn run_id(&self) -> &str {
         match self {
             Op::Prepare { run_id }
@@ -230,6 +237,7 @@ impl Op {
             | Op::Finalize { run_id, .. }
             | Op::MarkBlocked { run_id, .. }
             | Op::NameRun { run_id } => run_id,
+            Op::HelpPrompt { .. } => "",
         }
     }
 }
@@ -244,7 +252,8 @@ where
     B: Blobs,
     P: PackageTokens,
 {
-    if !harness_protocol::common::is_ulid(op.run_id()) {
+    // `help-prompt` has a prompt and no run, so it is answered before the run-id check.
+    if !matches!(op, Op::HelpPrompt { .. }) && !harness_protocol::common::is_ulid(op.run_id()) {
         return Err(RunSessionError::Invalid(format!(
             "runId {:?} is not a run id",
             op.run_id()
@@ -305,6 +314,7 @@ where
             to_value(finalize::mark_blocked(deps, run_id, state).await?)
         }
         Op::NameRun { run_id } => name_run::name_run(deps, run_id).await,
+        Op::HelpPrompt { prompt } => crate::help_prompt::help_prompt(deps, prompt).await,
     }
 }
 

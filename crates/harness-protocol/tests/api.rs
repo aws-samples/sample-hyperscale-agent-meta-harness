@@ -32,12 +32,13 @@ fn route_tables_list_every_documented_route() {
         ),
         ("GET", "/v1/models"),
         ("GET", "/v1/whoami"),
+        ("POST", "/v1/prompt-help"),
         ("GET", "/v1/repos"),
         ("POST", "/v1/admin/repos"),
     ] {
         assert!(v1.contains(&want), "missing {want:?}");
     }
-    assert_eq!(v1.len(), 17);
+    assert_eq!(v1.len(), 18);
     let internal: Vec<&str> = INTERNAL_ROUTES.iter().map(|r| r.path).collect();
     assert_eq!(
         internal,
@@ -66,7 +67,7 @@ fn route_tables_list_every_documented_route() {
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 31, "operation ids are unique");
+    assert_eq!(ids.len(), 32, "operation ids are unique");
 }
 
 #[test]

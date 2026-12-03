@@ -110,6 +110,7 @@ fn working_run() -> Vec<Envelope> {
 fn lost(session: u32, decided: i64) -> SessionLost {
     SessionLost {
         cancelled_at: None,
+        storage_full: None,
         kind: KIND.to_string(),
         session,
         decided_at: at(decided),

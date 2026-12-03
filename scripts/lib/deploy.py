@@ -545,7 +545,7 @@ LIST_SETTINGS = ("HAMH_INSTANCES_TYPES", "HAMH_UTILITY_PURPOSES", "HAMH_AGENTCOR
 # The settings the deploy hands to the CDK app as a concrete word, never left out (the tool layer and the Instances part).
 CONCRETE_SETTINGS = ("HAMH_TOOLS_MODE", "HAMH_COMPUTE_INSTANCES")
 UTILITY_CATALOG = Path("crates") / "ham-core" / "assets" / "utility-models.json"
-UTILITY_PURPOSE_WORDS = ("run-name", "run-tags")
+UTILITY_PURPOSE_WORDS = ("run-name", "run-tags", "prompt-help")
 TAVILY_PROVIDERS = ("tavily", "auto")
 # The steps whose failure before the first stack change is a refusal (DEPLOY-REFUSED, exit 3), with whether waiting cures it.
 # Waiting cures the first two (wait=yes); the others need an action (wait=no).

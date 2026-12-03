@@ -155,6 +155,7 @@ fn kept(base: &str, why: &str, commit: Option<String>) -> Outcome {
         settled: Settled {
             base: base.to_string(),
             note: Some(format!("not removed: {why}")),
+            made: None,
         },
         commit,
     }
@@ -165,6 +166,7 @@ fn based(base: &str, note: String, commit: &str) -> Outcome {
         settled: Settled {
             base: base.to_string(),
             note: Some(note),
+            made: None,
         },
         commit: Some(commit.to_string()),
     }

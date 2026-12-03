@@ -2,7 +2,7 @@
 //! the harness checked nothing: no sentence here claims the work was verified, tested, gated or evaluated.
 
 use harness_protocol::common::Engine;
-use harness_protocol::direct::{DirectOutcome, head_chars};
+use harness_protocol::direct::{DirectOutcome, DirectReview, REVIEW_RAN, head_chars};
 
 /// CodeCommit limits (`delivery::checks`): a title of 150 characters, a description or comment of 10,240.
 pub const PR_TITLE_MAX_CHARS: usize = 150;
@@ -76,6 +76,9 @@ pub struct PrFacts<'a> {
     pub model_id: &'a str,
     pub wall_s: Option<u64>,
     pub message: Option<&'a str>,
+    /// The engine's last message of the turn before the review round (protocol 1.69.0), when the summary kept one: the description quotes it
+    /// first, under its own heading, and `message` after it.
+    pub message_before_review: Option<&'a str>,
     /// The specifics behind the outcome; a stop by the harness reads in the label (`DirectOutcome::label_for`).
     pub detail: Option<&'a str>,
     /// The head is the session's last saved snapshot, not its final bundle (a lost session).
@@ -84,6 +87,30 @@ pub struct PrFacts<'a> {
     pub snapshot_at: Option<&'a str>,
     /// The earlier run this run continues.
     pub continues: Option<Continues<'a>>,
+    /// Issue 1095: the DOX starter commit agentd measured the run from and the head the repository had, which the pull request
+    /// compares with. `None` for a run measured from that head and for a follow-up.
+    pub starter: Option<StarterCommit<'a>>,
+    /// What the review round did, from the summary: when it changed files and paths outside `.ham/` differ between the head when it began and
+    /// the delivered head, the header says so ([`review_line`]).
+    pub review: Option<&'a DirectReview>,
+}
+
+/// The commit the harness made on the repository's head before the first prompt, and that head.
+#[derive(Clone, Copy, Debug)]
+pub struct StarterCommit<'a> {
+    pub commit: &'a str,
+    pub base: &'a str,
+}
+
+/// Issue 1095: the harness's sentence on the starter commit. The pull request holds every change from the head the repository had, the
+/// starter's own files among them unless the engine took them out, and the reader learns which files those are from the commit.
+fn starter_sentence(s: &StarterCommit<'_>) -> String {
+    let short = |sha: &str| sha.chars().take(12).collect::<String>();
+    let (commit, base) = (short(s.commit), short(s.base));
+    format!(
+        "Before the first prompt the harness committed the DOX starter `{commit}` on top of the repository's head `{base}`. This pull \
+         request shows the net changes from `{base}`; `git show --stat {commit}` lists the files the starter wrote."
+    )
 }
 
 /// The earlier run a follow-up run continues, and the link of its pull request when it opened one.
@@ -93,10 +120,33 @@ pub struct Continues<'a> {
     pub pull_request_url: Option<&'a str>,
 }
 
-/// The description: the label on its own line; `Run <runId>. Model <modelId>. Wall time <h m s>.`; a blank line; for a follow-up run, the sentence
+/// The header line about the review round: when the round ran and changed files, and paths outside `.ham/` differ between the head when it
+/// began and the delivered head, the user learns that the delivered head is not the head the work turn ended on, how many paths differ and
+/// which. Never for a head that is a snapshot: the record describes the session's final head. The label does not change because of it.
+pub fn review_line(f: &PrFacts<'_>) -> Option<String> {
+    let r = f.review?;
+    if f.from_snapshot
+        || r.status != REVIEW_RAN
+        || r.changed_files != Some(true)
+        || r.delivered_changed_path_count.unwrap_or(0) == 0
+    {
+        return None;
+    }
+    let sentence = r.delivered_sentence()?;
+    Some(format!(
+        "After {}'s work turn, the review round changed files. {sentence} Files that the work turn left uncommitted are among \
+         them too.",
+        f.engine.display_name()
+    ))
+}
+
+/// The description: the label on its own line; `Run <runId>. Model <modelId>. Wall time <h m s>.`; a blank line; the line about the review
+/// round ([`review_line`]) and a blank line when there is one; for a follow-up run, the sentence
 /// that names the run it continues and that run's pull request, and a blank line;
 /// `Cline's last message:` and the message as a quote, cut to [`DESCRIPTION_MESSAGE_CHARS`]; a blank line; for a head that is
-/// a snapshot, the sentence that says so and when it was taken, and a blank line; and the sentence that the harness checked nothing. At most [`PR_DESCRIPTION_MAX_CHARS`] characters.
+/// a snapshot, the sentence that says so and when it was taken, and a blank line; for a run measured from the DOX starter commit, the sentence
+/// that names it and the head it was made on (issue 1095), and a blank line; and the sentence that the harness checked nothing. At most
+/// [`PR_DESCRIPTION_MAX_CHARS`] characters.
 pub fn description(f: &PrFacts<'_>) -> String {
     description_with(f, false)
 }
@@ -120,6 +170,10 @@ pub fn description_with(f: &PrFacts<'_>, with_report: bool) -> String {
         out.push_str(&format!(" Wall time {}.", wall_time(w)));
     }
     out.push_str("\n\n");
+    if let Some(line) = review_line(f) {
+        out.push_str(&line);
+        out.push_str("\n\n");
+    }
     if let Some(c) = &f.continues {
         match c.pull_request_url {
             Some(url) => out.push_str(&format!(
@@ -133,17 +187,38 @@ pub fn description_with(f: &PrFacts<'_>, with_report: bool) -> String {
         }
         out.push_str("\n\n");
     }
-    match f.message.map(str::trim).filter(|m| !m.is_empty()) {
-        Some(m) => {
-            out.push_str(&format!("{name}'s last message:\n"));
-            if m.chars().count() > DESCRIPTION_MESSAGE_CHARS {
-                out.push_str(&quote(head_chars(m, DESCRIPTION_MESSAGE_CHARS)));
-                out.push_str("\n> … (cut here; the whole message is in the first comment and in EVIDENCE.md)");
-            } else {
-                out.push_str(&quote(m));
+    let last = f.message.map(str::trim).filter(|m| !m.is_empty());
+    match f
+        .message_before_review
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        None => match last {
+            Some(m) => {
+                out.push_str(&format!("{name}'s last message:\n"));
+                if m.chars().count() > DESCRIPTION_MESSAGE_CHARS {
+                    out.push_str(&quote(head_chars(m, DESCRIPTION_MESSAGE_CHARS)));
+                    out.push_str("\n> … (cut here; the whole message is in the first comment and in EVIDENCE.md)");
+                } else {
+                    out.push_str(&quote(m));
+                }
+            }
+            None => out.push_str(&format!("{name} left no final message.")),
+        },
+        // A run whose summary kept the message before the review round (protocol 1.69.0): the work turn's message first, then the last one.
+        Some(before) => {
+            let (room_before, room_last) = message_rooms(before, last);
+            out.push_str(&format!("{name}'s message before the review round:\n"));
+            push_cut_quote(&mut out, before, room_before);
+            out.push_str("\n\n");
+            match last {
+                Some(m) => {
+                    out.push_str(&format!("{name}'s last message:\n"));
+                    push_cut_quote(&mut out, m, room_last);
+                }
+                None => out.push_str(&format!("{name} left no final message.")),
             }
         }
-        None => out.push_str(&format!("{name} left no final message.")),
     }
     if f.from_snapshot {
         out.push_str("\n\nThis pull request holds the last saved snapshot of the work");
@@ -151,6 +226,10 @@ pub fn description_with(f: &PrFacts<'_>, with_report: bool) -> String {
             out.push_str(&format!(", taken at {t}"));
         }
         out.push_str(&format!(", not {name}'s final result."));
+    }
+    if let Some(s) = &f.starter {
+        out.push_str("\n\n");
+        out.push_str(&starter_sentence(s));
     }
     out.push_str("\n\n");
     out.push_str(&if with_report {
@@ -166,13 +245,13 @@ pub fn description_with(f: &PrFacts<'_>, with_report: bool) -> String {
 /// The whole message, quoted, as comments of at most [`COMMENT_MAX_CHARS`] characters each: one comment headed `Cline's last message, whole:` when it
 /// fits, else parts headed `Cline's last message, whole (part i of n):`, each filled to the limit. Joined without their headers the parts are the
 /// quoted message.
-fn whole_message_comments(name: &str, m: &str) -> Vec<String> {
+fn whole_message_comments(title: &str, m: &str) -> Vec<String> {
     let quoted: Vec<char> = quote(m).chars().collect();
-    let one = format!("{name}'s last message, whole:\n");
+    let one = format!("{title}, whole:\n");
     if one.chars().count() + quoted.len() <= COMMENT_MAX_CHARS {
         return vec![format!("{one}{}", quoted.iter().collect::<String>())];
     }
-    let header = |i: usize, n: usize| format!("{name}'s last message, whole (part {i} of {n}):\n");
+    let header = |i: usize, n: usize| format!("{title}, whole (part {i} of {n}):\n");
     // The fewest parts whose room, after their headers, holds the message.
     let mut n = 2;
     while (1..=n)
@@ -197,6 +276,41 @@ fn whole_message_comments(name: &str, m: &str) -> Vec<String> {
     out
 }
 
+/// Two texts share `total`: the shorter takes what it needs, up to half, and the longer the rest. `a` and `b` are what each needs (0 for one
+/// that is absent), and the answer is the room of `a` and of `b`, in that order.
+pub fn share_room(a: usize, b: usize, total: usize) -> (usize, usize) {
+    let half = total / 2;
+    if a <= b {
+        let ra = a.min(half);
+        (ra, total - ra)
+    } else {
+        let rb = b.min(half);
+        (total - rb, rb)
+    }
+}
+
+/// The rooms of the message before the review round and of the last message in the description: they share the
+/// [`DESCRIPTION_MESSAGE_CHARS`] characters one message had, so the description does not grow.
+fn message_rooms(before: &str, last: Option<&str>) -> (usize, usize) {
+    share_room(
+        before.chars().count(),
+        last.map_or(0, |m| m.chars().count()),
+        DESCRIPTION_MESSAGE_CHARS,
+    )
+}
+
+/// `m` as a quote, cut to `room` characters with a line that says where the whole message is (a run with two messages).
+fn push_cut_quote(out: &mut String, m: &str, room: usize) {
+    if m.chars().count() > room {
+        out.push_str(&quote(head_chars(m, room)));
+        out.push_str(
+            "\n> … (cut here; the whole message is in a comment below and in EVIDENCE.md)",
+        );
+    } else {
+        out.push_str(&quote(m));
+    }
+}
+
 /// Comments with the whole message when the description had to cut it; none otherwise.
 pub fn comments(message: Option<&str>) -> Vec<String> {
     comments_with_report(message, None)
@@ -208,19 +322,54 @@ pub fn comments_with_report(message: Option<&str>, report: Option<&str>) -> Vec<
     comments_for(Engine::CLINE, message, report)
 }
 
-/// [`comments_with_report`] for a run of `engine`: the headings of the whole message name the engine. For Cline it is byte for byte the same.
-pub fn comments_for(engine: Engine, message: Option<&str>, report: Option<&str>) -> Vec<String> {
-    let mut out = match message.map(str::trim) {
-        Some(m) if m.chars().count() > DESCRIPTION_MESSAGE_CHARS => {
-            whole_message_comments(engine.display_name(), m)
+/// [`comments_for`] for a run whose summary kept the message before the review round (protocol 1.69.0).
+pub fn comments_for_run(
+    engine: Engine,
+    before: Option<&str>,
+    message: Option<&str>,
+    report: Option<&str>,
+) -> Vec<String> {
+    let name = engine.display_name();
+    let mut out = Vec::new();
+    match before.map(str::trim).filter(|m| !m.is_empty()) {
+        None => {
+            if let Some(m) = message
+                .map(str::trim)
+                .filter(|m| m.chars().count() > DESCRIPTION_MESSAGE_CHARS)
+            {
+                out.extend(whole_message_comments(&format!("{name}'s last message"), m));
+            }
         }
-        _ => Vec::new(),
-    };
+        // Each message the description cut goes whole under its own heading, the one before the round first.
+        Some(b) => {
+            let last = message.map(str::trim).filter(|m| !m.is_empty());
+            let (room_before, room_last) = message_rooms(b, last);
+            if b.chars().count() > room_before {
+                out.extend(whole_message_comments(
+                    &format!("{name}'s message before the review round"),
+                    b,
+                ));
+            }
+            if let Some(m) = last.filter(|m| m.chars().count() > room_last) {
+                out.extend(whole_message_comments(&format!("{name}'s last message"), m));
+            }
+        }
+    }
     if let Some(sentence) = report {
-        let body = format!(
-            "Clean-checkout test report: {sentence}\nIt records what the repository's own test commands did in a clean checkout of this head. It does not say the tests are meaningful."
-        );
-        out.push(head_chars(&body, COMMENT_MAX_CHARS).to_string());
+        out.push(report_comment(sentence));
     }
     out
+}
+
+/// [`comments_with_report`] for a run of `engine`: the headings of the whole message name the engine. For Cline it is byte for byte the same.
+pub fn comments_for(engine: Engine, message: Option<&str>, report: Option<&str>) -> Vec<String> {
+    comments_for_run(engine, None, message, report)
+}
+
+/// The comment with the sentence of the clean-checkout test report.
+fn report_comment(sentence: &str) -> String {
+    let body = format!(
+        "Clean-checkout test report: {sentence}\nIt records what the repository's own test commands did in a clean checkout of this head. It does not say the tests are meaningful."
+    );
+    head_chars(&body, COMMENT_MAX_CHARS).to_string()
 }

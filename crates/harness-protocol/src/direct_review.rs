@@ -6,7 +6,9 @@
 //! sends `continue.md`. The harness fills in `{{base}}` (the commit the run started from) and `{{facts}}` (lines it computed from the work
 //! tree), sends the prompt once, accepts the turn that follows under the normal rules and records the round in the summary
 //! ([`DirectReview`]). The label of the run does not change because of the round: it is still "Cline reported done" only when Cline ends its
-//! turn with a message and the tree has a changed file, and a round that fails leaves the outcome the turn before it had.
+//! turn with a message and the tree has a changed file, and a round that fails leaves the outcome the turn before it had. Since protocol 1.69.0
+//! the record also names the paths outside `.ham/` that differ between the head when the round began and the delivered head, so that the pull
+//! request and EVIDENCE.md say that what the work turn ran ran on an earlier head.
 //!
 //! `StartDirectRunRequest.review` ([`ReviewOptions`]) is the user's switch and file. Absent means the stage default, which is on (`auto`);
 //! `ham` sends the member only when the user switched the round off (`run.review_round = off`) or has a review file. [`check_review`] is the
@@ -49,6 +51,21 @@ Scratch worktrees live outside the repository: remove them (git worktree remove,
 pub const REVIEW_TOKEN_BASE: &str = "{{base}}";
 /// The token the harness replaces with the lines it computed from the work tree.
 pub const REVIEW_TOKEN_FACTS: &str = "{{facts}}";
+
+/// How many paths `DirectReview.deliveredChangedPaths` keeps (protocol 1.69.0): as many as a facts line of the round lists before "and N more".
+pub const REVIEW_DELIVERED_PATHS: usize = 12;
+/// The longest path the record keeps, in characters: the longest path a facts line of the round shows.
+pub const REVIEW_PATH_CHARS: usize = 160;
+/// The folder whose paths `DirectReview.deliveredChangedPathCount` leaves out: the records the harness reads (the lifecycle log, the test command).
+pub const REVIEW_RECORDS_DIR: &str = ".ham";
+
+/// Whether `path` is the records folder [`REVIEW_RECORDS_DIR`] or a path under it (`.hamlet/x` is not).
+pub fn under_review_records(path: &str) -> bool {
+    path == REVIEW_RECORDS_DIR
+        || path
+            .strip_prefix(REVIEW_RECORDS_DIR)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
 
 /// `run.review_round`: whether the round runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -254,6 +271,16 @@ pub struct DirectReview {
     /// A round that ran: [`REVIEW_COMPLETED`], [`REVIEW_FAILED`] or [`REVIEW_CANCELLED`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    /// Protocol 1.69.0: how many paths outside `.ham/` differ between `commitBefore` and the delivered head, the commit the zip and the pull
+    /// request carry once the harness has committed what the tree held. The worker sets it only for a round that ran and changed the work tree,
+    /// together with `deliveredChangedPaths`, and leaves both out when it could not compare the two commits (never a zero for "not known").
+    /// What the engine left uncommitted before the round counts too: the harness commits it with the round's changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_changed_path_count: Option<u32>,
+    /// Protocol 1.69.0: the first [`REVIEW_DELIVERED_PATHS`] of those paths in sorted order, each on one line and cut to [`REVIEW_PATH_CHARS`]
+    /// characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_changed_paths: Option<Vec<String>>,
 }
 
 /// A word of the summary: 1 to 32 lowercase letters, digits or underscores.
@@ -277,10 +304,13 @@ impl DirectReview {
             input_tokens: None,
             output_tokens: None,
             result: None,
+            delivered_changed_path_count: None,
+            delivered_changed_paths: None,
         }
     }
 
-    /// The record holds no more than the rules allow: plain words, and commit ids in the form git writes them.
+    /// The record holds no more than the rules allow: plain words, commit ids in the form git writes them, and the paths of the delivered head
+    /// in their limits.
     pub fn is_valid(&self) -> bool {
         plain_word(&self.status)
             && self.reason.as_deref().is_none_or(plain_word)
@@ -289,6 +319,79 @@ impl DirectReview {
                 .into_iter()
                 .flatten()
                 .all(|c| is_commit_id(c) || is_long_commit_id(c))
+            && self.delivered_fits()
+    }
+
+    /// The two members of the delivered head (protocol 1.69.0) are set together. The paths are the first of the count, at most
+    /// [`REVIEW_DELIVERED_PATHS`], each a line of 1 to [`REVIEW_PATH_CHARS`] characters with no control character, outside `.ham/`.
+    fn delivered_fits(&self) -> bool {
+        match (
+            self.delivered_changed_path_count,
+            &self.delivered_changed_paths,
+        ) {
+            (None, None) => true,
+            (Some(n), Some(paths)) => {
+                let n = usize::try_from(n).unwrap_or(usize::MAX);
+                paths.len() == n.min(REVIEW_DELIVERED_PATHS)
+                    && paths.iter().all(|p| {
+                        !p.is_empty()
+                            && p.chars().count() <= REVIEW_PATH_CHARS
+                            && !p.chars().any(char::is_control)
+                            && !under_review_records(p)
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Records the paths outside `.ham/` among `changed`, every path that differs between `commitBefore` and the delivered head as git names
+    /// them (protocol 1.69.0): their count, and the first [`REVIEW_DELIVERED_PATHS`] in sorted order, each put on one line (a control character
+    /// reads `?`) and cut to [`REVIEW_PATH_CHARS`] characters.
+    pub fn set_delivered<I: IntoIterator<Item = String>>(&mut self, changed: I) {
+        let mut outside: Vec<String> = changed
+            .into_iter()
+            .filter(|p| !p.is_empty() && !under_review_records(p))
+            .collect();
+        outside.sort();
+        outside.dedup();
+        self.delivered_changed_path_count = Some(u32::try_from(outside.len()).unwrap_or(u32::MAX));
+        self.delivered_changed_paths = Some(
+            outside
+                .iter()
+                .take(REVIEW_DELIVERED_PATHS)
+                .map(|p| one_line_path(p))
+                .collect(),
+        );
+    }
+
+    /// The sentence about the delivered head (protocol 1.69.0), for EVIDENCE.md and the pull request: how many paths outside `.ham/` differ between
+    /// the head when the round began and the delivered head, and the first of them. `None` when the record holds no count or no commit before. A
+    /// fact the harness read from git, never a claim about the work.
+    pub fn delivered_sentence(&self) -> Option<String> {
+        let n = self.delivered_changed_path_count?;
+        let before: String = self.commit_before.as_deref()?.chars().take(12).collect();
+        if n == 0 {
+            return Some(format!(
+                "No path outside .ham/ differs between {before}, the head when the round began, and the delivered head."
+            ));
+        }
+        let listed = self.delivered_changed_paths.as_deref().unwrap_or_default();
+        let mut list = listed.join(", ");
+        let more = usize::try_from(n)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(listed.len());
+        if more > 0 && !list.is_empty() {
+            list.push_str(&format!(", and {more} more"));
+        }
+        let word = if n == 1 { "path" } else { "paths" };
+        let named = if list.is_empty() {
+            String::new()
+        } else {
+            format!(": {list}")
+        };
+        Some(format!(
+            "The delivered head differs from {before}, the head when the round began, in {n} {word} outside .ham/{named}."
+        ))
     }
 
     /// The one or two sentences EVIDENCE.md and the card carry. They say what the round was and what it did, and claim nothing about the work:
@@ -357,6 +460,10 @@ impl DirectReview {
                 ));
             }
         }
+        if let Some(d) = self.delivered_sentence() {
+            s.push(' ');
+            s.push_str(&d);
+        }
         match self.result.as_deref() {
             Some(REVIEW_FAILED) => {
                 s.push_str(&format!(
@@ -372,6 +479,15 @@ impl DirectReview {
         s.push_str(" The harness made no judgment of the result.");
         s
     }
+}
+
+/// A path on one line, as the record keeps it: a control character reads `?`, and the path is cut to [`REVIEW_PATH_CHARS`] characters.
+fn one_line_path(path: &str) -> String {
+    let line: String = path
+        .chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect();
+    crate::direct::head_chars(&line, REVIEW_PATH_CHARS).to_string()
 }
 
 fn is_long_commit_id(s: &str) -> bool {

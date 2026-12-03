@@ -478,7 +478,7 @@ fn error_messages_name_the_rule_and_never_a_value() {
 
 #[test]
 fn the_body_limit_and_the_constants_are_the_contract_values() {
-    assert_eq!(PROTOCOL_VERSION, "1.66.0");
+    assert_eq!(PROTOCOL_VERSION, "1.69.0");
     assert_eq!(DIRECT_AGENT_ID, "direct");
     assert_eq!(DIRECT_TURN, 1);
     assert_eq!(DIRECT_TASK_ID, "root");
@@ -872,6 +872,7 @@ fn the_evidence_the_packager_renders_is_taken_from_the_summary() {
 #[test]
 fn direct_evidence_round_trips_and_leaves_unset_members_out() {
     let e = DirectEvidence {
+        message_before_review: None,
         outcome: DirectOutcome::StoppedSilence,
         label: DirectOutcome::StoppedSilence.label().into(),
         detail: Some("no output for 900 s".into()),
@@ -906,6 +907,7 @@ fn direct_evidence_round_trips_and_leaves_unset_members_out() {
     assert_eq!(serde_json::from_value::<DirectEvidence>(v).unwrap(), e);
     // The full form.
     let full = DirectEvidence {
+        message_before_review: None,
         usage: Some(Usage {
             input_tokens: 1,
             output_tokens: 2,

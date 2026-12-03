@@ -358,12 +358,17 @@ async fn a_hang_past_the_limit_is_a_timeout_and_a_closed_port_is_a_service_fault
     );
     assert_eq!(seen.lock().unwrap().len(), 1, "the call reached the stub");
 
-    // Nothing listens: the connection is refused at once, which is weather, so a retry is worth one more try.
-    let closed = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        format!("http://{}", l.local_addr().unwrap())
-    };
-    let client = BedrockConverse::new(credentials()).with_base(closed);
+    // Nothing listens: the port is bound, never listens and stays held to the end of this test, so the connection is refused at once and
+    // no other process can take the port and answer there. A refused connection is weather, so a retry is worth one more try.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let closed = held.local_addr().unwrap();
+    assert!(
+        std::net::TcpListener::bind(closed).is_err(),
+        "the port that must refuse can be taken"
+    );
+    let client = BedrockConverse::new(credentials()).with_base(format!("http://{closed}"));
     let got = converse(&client, HAIKU, &model_body(), Duration::from_secs(5)).await;
     assert_eq!(got, Err(UtilityFault::Service));
 }

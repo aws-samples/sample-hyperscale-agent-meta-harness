@@ -1063,3 +1063,146 @@ fn the_open_anything_box_finds_a_run_by_a_word_of_its_tag() {
     assert!(text.contains(&ids[2]), "{text}");
     assert!(!text.contains(&ids[1]), "{text}");
 }
+
+// ----: the removal question inside a burst of keys ----------------------------------------------------------------------------
+
+/// A key the terminal sent, read at `at`: the entry the event loop gives the terminal's keys to.
+fn b1039_key(app: &mut ham::tui::App, c: char, at: std::time::Instant) -> Vec<Effect> {
+    app.terminal_key_at(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), at)
+}
+
+fn b1039_removals(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter(|e| matches!(e, Effect::EditTags { .. }))
+        .count()
+}
+
+/// An instant for the first timed key of a test: far behind every untimed key.
+fn b1039_later() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(5)
+}
+
+/// The explorer over four runs with the removal question up for the tag under the cursor, and the question's text.
+fn b1039_asked() -> (ham::tui::App, String) {
+    let (mut app, _) = small();
+    ch(&mut app, 't');
+    assert!(ch(&mut app, 'd').is_empty());
+    let question = bottom_two(&screen(&app)).0;
+    assert!(
+        question.starts_with("Remove ") && question.ends_with("y/n"),
+        "{question}"
+    );
+    (app, question)
+}
+
+/// The keys of `text` one millisecond apart from `t` on, then the clock two seconds later: the removals of each key and of the clock.
+fn b1039_burst(app: &mut ham::tui::App, text: &str, t: std::time::Instant) -> Vec<usize> {
+    let ms = std::time::Duration::from_millis;
+    let mut per = Vec::new();
+    for (i, c) in text.chars().enumerate() {
+        per.push(b1039_removals(&b1039_key(app, c, t + ms(i as u64))));
+    }
+    per.push(b1039_removals(&app.held_key_time_at(t + ms(2000))));
+    per
+}
+
+/// The check's order on the other question that `y` answers: a pasted text that begins with y removes the tag from no run, and the
+/// question stays for a key that is typed alone.
+#[test]
+fn b1039_y_e_s_one_millisecond_apart_on_the_removal_question_removes_nothing() {
+    let (mut app, question) = b1039_asked();
+    let t = b1039_later();
+    let per = b1039_burst(&mut app, "yes", t);
+    println!(
+        "B1039 TRIGGER PRESENT: y e s one millisecond apart on {question:?}: removals per key and at the end of the window {per:?}"
+    );
+    assert_eq!(
+        per,
+        [0, 0, 0, 0],
+        "y e s one millisecond apart on {question:?} removed the tag"
+    );
+    assert_eq!(
+        bottom_two(&screen(&app)).0,
+        question,
+        "the question stays up after the burst"
+    );
+    // The question still answers a key that is typed alone, long after the burst.
+    let alone = t + std::time::Duration::from_secs(3);
+    assert!(b1039_key(&mut app, 'y', alone).is_empty());
+    let effects = app.held_key_time_at(alone + ham::tui::burst::KEY_GAP);
+    assert_eq!(b1039_removals(&effects), 1, "{effects:?}");
+}
+
+/// A y that is typed alone removes the tag when its window has passed, and not before.
+#[test]
+fn b1039_a_y_typed_alone_on_the_removal_question_removes_at_the_bound() {
+    let (mut app, question) = b1039_asked();
+    let t = b1039_later();
+    let gap = ham::tui::burst::KEY_GAP;
+    assert!(
+        b1039_key(&mut app, 'y', t).is_empty(),
+        "the y acted when it was read"
+    );
+    assert_eq!(app.held_key_due(), Some(t + gap), "the y is held");
+    assert!(
+        app.held_key_time_at(t + gap - std::time::Duration::from_millis(1))
+            .is_empty(),
+        "the y acted one millisecond early"
+    );
+    let effects = app.held_key_time_at(t + gap);
+    let [
+        Effect::EditTags {
+            origin: TagsOrigin::Remove { tag },
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("one removal, got {effects:?}");
+    };
+    assert!(question.contains(tag.as_str()), "{question} / {tag}");
+}
+
+/// A pasted text that holds d and y while the explorer is open: the d asks, and the y, a later key of the same burst, answers nothing.
+#[test]
+fn b1039_d_then_y_in_one_burst_removes_nothing() {
+    let (mut app, _) = small();
+    ch(&mut app, 't');
+    let per = b1039_burst(&mut app, "dy", b1039_later());
+    assert_eq!(
+        per,
+        [0, 0, 0],
+        "d y one millisecond apart in the open explorer removed the tag"
+    );
+    let question = bottom_two(&screen(&app)).0;
+    assert!(
+        question.starts_with("Remove ") && question.ends_with("y/n"),
+        "the d of the burst asked, and the question waits for a key typed alone: {question}"
+    );
+}
+
+/// No key of a burst answers the question: a pasted text that holds no y does not withdraw it either. A letter that is typed alone
+/// withdraws it when its window has passed, as before.
+#[test]
+fn b1039_a_burst_without_a_y_leaves_the_removal_question_up_and_a_letter_typed_alone_withdraws_it()
+{
+    let (mut app, question) = b1039_asked();
+    let t = b1039_later();
+    let per = b1039_burst(&mut app, "abc", t);
+    assert_eq!(per, [0, 0, 0, 0]);
+    assert_eq!(
+        bottom_two(&screen(&app)).0,
+        question,
+        "a burst withdrew the question"
+    );
+    let alone = t + std::time::Duration::from_secs(3);
+    assert!(b1039_key(&mut app, 'a', alone).is_empty());
+    assert_eq!(bottom_two(&screen(&app)).0, question, "the letter is held");
+    let effects = app.held_key_time_at(alone + ham::tui::burst::KEY_GAP);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(
+        !bottom_two(&screen(&app)).0.contains("Remove"),
+        "a letter typed alone withdraws the question: {}",
+        screen(&app)
+    );
+}

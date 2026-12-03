@@ -346,6 +346,11 @@ pub struct RunView {
     /// `notice::MAX_DISK_NOTICES`. They are in `notices` too. The run screen shows them in the conversation; `ham watch` prints
     /// these, each once by its event, and its JSON view carries them as `diskNotices`.
     pub disk_notices: Vec<crate::notice::DiskNotice>,
+    /// What the run said about the memory of its session machine, in event order and in the worker's own sentences: a
+    /// command of the engine that the memory guard ended, a crossing at which it ended nothing, a guard that is off. The newest
+    /// `notice::MAX_MEMORY_NOTICES`. They are in `notices` too. The run screen shows them in the conversation; `ham watch` prints
+    /// these, each once by its event, and its JSON view carries them as `memoryNotices`.
+    pub memory_notices: Vec<crate::notice::MemoryNotice>,
     /// The route in use and a retry or wait in progress.
     pub route: RouteStatus,
     /// The card of a goal-loop brake: which stopping rule ended the run, how far the loop got and the follow-up command.
@@ -872,6 +877,7 @@ impl RunState {
             notices: Vec::new(),
             copy_notices: Vec::new(),
             disk_notices: Vec::new(),
+            memory_notices: Vec::new(),
             route: RouteStatus::default(),
             goal_brake: None,
             harness_prompts: 0,
@@ -1084,6 +1090,17 @@ fn fold_progress(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                 ts: n.ts.clone(),
                 reason,
                 text: n.text.clone(),
+            });
+        }
+        // What the run said about the memory of its session machine is kept apart as well, for `ham watch`.
+        if crate::notice::is_memory_notice(e) {
+            if v.memory_notices.len() >= crate::notice::MAX_MEMORY_NOTICES {
+                v.memory_notices.remove(0);
+            }
+            v.memory_notices.push(crate::notice::MemoryNotice {
+                event_id: n.event_id.clone(),
+                ts: n.ts.clone(),
+                lines: crate::notice::memory_lines(e).unwrap_or_else(|| vec![n.text.clone()]),
             });
         }
         if crate::notice::is_copy_notice(e) {

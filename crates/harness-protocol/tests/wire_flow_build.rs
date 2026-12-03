@@ -1,6 +1,7 @@
 //! The flow a run declared and the session's build settings on the wire.
 //!
-//! - `DirectFlow`: `quick`, `full` or `none`, read from the `Flow:` trailer of the run's final commit message, else from the first line of the
+//! - `DirectFlow`: `quick`, `full` or `none`, read from the `Flow:` trailer of the newest of the run's own commits that declares one,
+//!   else from the first line of the
 //!   engine's last message. It is a fact recorded beside the label (`DirectSummary.flow`, `DirectEvidence.flow`); no label, check or outcome
 //!   reads it.
 //! - `StartDirectRunRequest.build` (`BuildOptions`) and `GoalOptions.outsideCheckoutNote`: switches that let a user turn off four defaults of the
@@ -48,6 +49,49 @@ fn the_protocol_version_is_1_48_0_or_later() {
     assert!(major == 1 && minor >= 48, "{PROTOCOL_VERSION}");
 }
 
+// ---- the two descriptions of the flow in the runtime schema ---------------------------------------------------
+
+/// The runtime schema as the crate exports it, as one text.
+fn runtime_schema() -> String {
+    harness_protocol::export::all_schemas()
+        .into_iter()
+        .find(|(name, _)| *name == "runtime.schema.json")
+        .map(|(_, schema)| schema.to_string())
+        .unwrap()
+}
+
+/// The word `none`: the description speaks of the run's own commits, not of one final commit.
+#[test]
+fn b1038_the_description_of_the_word_none_speaks_of_the_runs_own_commits() {
+    let schema = runtime_schema();
+    assert!(
+        schema.contains(
+            "Neither the message of one of the run's own commits nor the last message declared a flow. The wire word is `none`."
+        ),
+        "the description of the word `none`"
+    );
+    assert!(
+        !schema.contains("Neither the final commit message"),
+        "the description still names one final commit"
+    );
+}
+
+/// The summary's member: the description names the newest of the run's own commits whose message declares a flow.
+#[test]
+fn b1038_the_description_of_the_summarys_flow_names_the_newest_commit_that_declares_one() {
+    let schema = runtime_schema();
+    assert!(
+        schema.contains(
+            "the `Flow:` trailer of the newest of the run's own commits whose message declares `quick` or `full`, else from the"
+        ),
+        "the description of `DirectSummary.flow`"
+    );
+    assert!(
+        !schema.contains("trailer of the final task commit's message"),
+        "the description still names the final task commit"
+    );
+}
+
 // ---- the flow words --------------------------------------------------------------------------------------------------
 
 #[test]
@@ -77,7 +121,7 @@ fn the_three_words_round_trip_and_nothing_else_is_a_flow() {
     }
 }
 
-// ---- the trailer of the final commit message --------------------------------------------------------------------------
+// ---- the trailer of a commit message --------------------------------------------------------------------------
 
 #[test]
 fn a_flow_trailer_after_a_blank_line_is_read() {

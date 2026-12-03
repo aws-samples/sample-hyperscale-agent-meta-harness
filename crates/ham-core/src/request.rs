@@ -37,6 +37,8 @@ pub struct DirectInputs {
     /// The user's review file as `rules::parse_review` read it; `None` when the user has none, and the request
     /// then carries no text and agentd uses its built-in prompt.
     pub review: Option<ReviewOptions>,
+    /// The text of the file `--test-command` named, read by `ham` and checked with `check_test_command`; `None` sends no `testCommand` member.
+    pub test_command: Option<String>,
 }
 
 /// The direct run's request: the prompt exactly as typed, the target, the one model and the inputs. The model is the first set of
@@ -96,6 +98,9 @@ pub fn direct_run_request(
         recover_after_stop: None,
         // Left out here too: `ResolvedRun::request` lays the user's switch of the earlier run's records in.
         remove_earlier_records: None,
+        // Left out here too: `ResolvedRun::request` lays the user's settings of the memory guard in.
+        memory_guard: None,
+        test_command: inputs.test_command,
     })
 }
 
@@ -245,6 +250,10 @@ pub enum SettingsError {
     /// `--engine` or `default_engine` names no engine a person can choose; the layer is named.
     #[error(transparent)]
     Engine(#[from] engines::LayerError),
+    /// `--stall-window-minutes` on a run whose goal loop is off: the window belongs to the loop's stall rule, so the flag would change
+    /// nothing. The words name the layer that switched the loop off.
+    #[error("--stall-window-minutes needs the goal loop, and {0}")]
+    StallWindowGoalOff(&'static str),
 }
 
 /// What the flags, the environment and `config.toml` decide for one run (see [`resolve_run_settings`]).
@@ -295,6 +304,10 @@ pub struct ResolvedRun {
     /// The three build switches of the file: only a `false`
     /// reaches the request, as the `build` member.
     pub build: BuildOptions,
+    /// The three keys of the worker's memory guard: what the user
+    /// set reaches the request as the `memoryGuard` member, the switch only as `false` and a number only when it is not the default. Nothing set sends no
+    /// member, so the request is the one an older client sends and a stage of an older release starts it.
+    pub memory_guard: harness_protocol::direct::MemoryGuardOptions,
     /// The six keys that move limits of the worker:
     /// what is set reaches the request as the `limits` member, the
     /// research budgets in bytes. Nothing set sends no member.
@@ -352,6 +365,7 @@ impl ResolvedRun {
             .map(|r| with_remove_earlier_records_setting(r, self.remove_earlier_records))
             .map(|r| with_provider_sharing_setting(r, self.provider_sharing))
             .map(|r| with_build_settings(r, &self.build))
+            .map(|r| with_memory_guard_settings(r, &self.memory_guard))
             .map(|r| with_limits_setting(r, &self.limits))
             .map(|r| with_engine_choice(r, self.engine))
     }
@@ -413,6 +427,15 @@ pub fn resolve_run_settings_in(
     let mut out = args.clone();
     out.input_wait = Some(minutes);
     out.goal = args.goal.or(run.goal);
+    if args.stall_window_minutes.is_some() && out.goal == Some(false) {
+        return Err(SettingsError::StallWindowGoalOff(
+            if args.goal == Some(false) {
+                "--goal off switches it off; drop --goal off"
+            } else {
+                "run.goal = false in config.toml switches it off; give --goal on or drop --stall-window-minutes"
+            },
+        ));
+    }
     out.research = args.research.or(research.enabled);
     out.no_rules = args.no_rules || (args.rules.is_none() && run.rules == Some(false));
     out.no_skills = args.no_skills || (args.skills.is_none() && run.skills == Some(false));
@@ -469,13 +492,13 @@ pub fn resolve_run_settings_in(
         ),
     ];
     let mut origins = origins;
-    let goal_limits = GoalLimits::of(&run);
+    // `--stall-window-minutes` wins over `run.stall_window_minutes` of the file for this run; the other limits are the file's.
+    let goal_limits = GoalLimits {
+        window_minutes: args.stall_window_minutes.or(run.stall_window_minutes),
+        ..GoalLimits::of(&run)
+    };
     for (key, set) in [
         (Key::RunStallCalls, run.stall_calls.is_some()),
-        (
-            Key::RunStallWindowMinutes,
-            run.stall_window_minutes.is_some(),
-        ),
         (Key::RunStallMinCalls, run.stall_min_calls.is_some()),
         (
             Key::RunCommandGraceMinutes,
@@ -495,6 +518,7 @@ pub fn resolve_run_settings_in(
             run.outside_checkout_note.is_some(),
         ),
         (Key::RunPromptAsGoal, run.prompt_as_goal.is_some()),
+        (Key::RunPromptHelp, run.prompt_help.is_some()),
         (Key::RunMaxInterrupts, run.max_interrupts.is_some()),
         (Key::RunMaxQuestions, run.max_questions.is_some()),
         (Key::RunMaxFreshSessions, run.max_fresh_sessions.is_some()),
@@ -507,6 +531,13 @@ pub fn resolve_run_settings_in(
     ] {
         origins.push((key, layer(false, set)));
     }
+    origins.push((
+        Key::RunStallWindowMinutes,
+        layer(
+            args.stall_window_minutes.is_some(),
+            run.stall_window_minutes.is_some(),
+        ),
+    ));
     let compute = args.compute.or(run.compute);
     origins.push((
         Key::RunCompute,
@@ -566,6 +597,18 @@ pub fn resolve_run_settings_in(
         Key::RunRemoveEarlierRecords,
         layer(false, run.remove_earlier_records.is_some()),
     ));
+    origins.push((
+        Key::RunMemoryGuard,
+        layer(false, run.memory_guard.is_some()),
+    ));
+    origins.push((
+        Key::RunMemoryGuardFloorMib,
+        layer(false, run.memory_guard_floor_mib.is_some()),
+    ));
+    origins.push((
+        Key::RunMemoryGuardEveryMs,
+        layer(false, run.memory_guard_every_ms.is_some()),
+    ));
     origins.sort_by_key(|(k, _)| *k);
     Ok(ResolvedRun {
         args: out,
@@ -597,6 +640,17 @@ pub fn resolve_run_settings_in(
             cargo_no_incremental: run.cargo_no_incremental.filter(|on| !on),
             exclude_target_dir: run.exclude_target_dir.filter(|on| !on),
         },
+        // Only off is a choice the request carries for the switch; a number is carried when it is not the default, which is what
+        // the stage does by itself.
+        memory_guard: harness_protocol::direct::MemoryGuardOptions {
+            enabled: run.memory_guard.filter(|on| !on),
+            floor_mib: run
+                .memory_guard_floor_mib
+                .filter(|n| *n != harness_protocol::direct::DEFAULT_MEMORY_GUARD_FLOOR_MIB),
+            interval_ms: run
+                .memory_guard_every_ms
+                .filter(|n| *n != harness_protocol::direct::DEFAULT_MEMORY_GUARD_INTERVAL_MS),
+        },
         limits: RunLimits {
             interrupts: run.max_interrupts,
             questions: run.max_questions,
@@ -611,7 +665,8 @@ pub fn resolve_run_settings_in(
     })
 }
 
-/// The stall limits, the allowance of calls that bring something new and the final-message switch of `[run]` in the file.
+/// The stall limits, the allowance of calls that bring something new and the final-message switch of `[run]` in the file;
+/// the window is `--stall-window-minutes` over the file's key when the flag is given.
 /// Unset members stay unset: the request then leaves them out and the stage's own value applies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GoalLimits {
@@ -825,6 +880,17 @@ pub fn with_build_settings(
 ) -> StartDirectRunRequest {
     let mut request = request;
     request.build = (!build.is_empty()).then_some(*build);
+    request
+}
+
+/// `request` with the user's settings of the worker's memory guard: what the user set becomes a member of `memoryGuard`; a
+/// request that keeps the defaults has no `memoryGuard` member and is byte for byte the one an older client sends.
+pub fn with_memory_guard_settings(
+    request: StartDirectRunRequest,
+    memory_guard: &harness_protocol::direct::MemoryGuardOptions,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    request.memory_guard = (!memory_guard.is_empty()).then_some(*memory_guard);
     request
 }
 

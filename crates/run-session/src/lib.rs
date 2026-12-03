@@ -11,6 +11,7 @@
 //! | [`finalize`](ops::Op::Finalize) | publishes the delivery events, moves the run to `complete`, stops the session (and deletes an Instances session's provider session) |
 //! | [`mark-blocked`](ops::Op::MarkBlocked) | ends a run that delivered nothing: `blocked` with the reason |
 //! | [`name-run`](ops::Op::NameRun) | asks the utility model for the 5 to 7 word name of the run and stores it on the run's search item, and, when `UTILITY_PURPOSES` lists `run-tags`, for its topic and tech tags ([`tag_run`]); the machine does not wait for it |
+//! | [`help-prompt`](ops::Op::HelpPrompt) | asks the utility model once for a clearer wording of a prompt and answers the suggestion; it has no run and stores nothing ([`help_prompt`]) |
 //! | `run-ended` (EventBridge) | clears a run whose execution ended ABORTED, FAILED or TIMED_OUT and stops its session |
 //!
 //! The harness never judges the work. The label of a run is agentd's: `Cline reported done` only when Cline said so,
@@ -25,6 +26,7 @@ pub mod compute;
 pub mod error;
 pub mod events;
 pub mod finalize;
+pub mod help_prompt;
 pub mod index;
 pub mod lambda;
 pub mod name_run;

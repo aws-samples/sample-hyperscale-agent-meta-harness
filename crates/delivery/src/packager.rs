@@ -13,7 +13,8 @@
 //! ```
 //!
 //! EVIDENCE.md shows what Cline reported and what the harness did: the harness checked nothing about the work and says
-//! so. Every package also writes the evidence archive (`<top>-evidence/`: EVIDENCE.md, `evidence/`, MANIFEST.sha256;
+//! so. A delivery from a saved copy of the work tree (a lost session) also says which files of the copy differ from the engine's last
+//! commit. Every package also writes the evidence archive (`<top>-evidence/`: EVIDENCE.md, `evidence/`, MANIFEST.sha256;
 //! `s3::evidence_archive_key`), each with its `ART#` item, so `ham pull --artifact evidence` finds it.
 //!
 //! Entries carry the head's commit time in UTC on a machine in any time zone (those of `src/` are written by the sandbox's git,
@@ -24,6 +25,7 @@
 
 use crate::bundle::load_verified;
 use crate::checks::{check_head_sha, harness_ref};
+use crate::copy_differs::{CopyAnswer, CopyDiffers, HEADING};
 use crate::credential::civil;
 use crate::error::DeliveryError;
 use crate::files::{scratch, sha256_file, sha256_hex};
@@ -169,6 +171,17 @@ fn detail_row(detail: Option<&str>, zip_holds: Option<&str>) -> Option<String> {
 /// [`render_evidence`] with the sentence on what the zip holds that a repository would have refused,
 /// which the packager reads from the bundle it packages. The sentence ends the Detail row, as it ends the Detail of the run card.
 pub fn render_evidence_with(r: &PackageRequest, zip_holds: Option<&str>) -> String {
+    render_evidence_for(r, zip_holds, None)
+}
+
+/// [`render_evidence_with`] with the section on a delivered copy of the work tree: which of its files differ from the
+/// engine's last commit, as the packager read it from the bundle it packages ([`CopyDiffers`]). The section stands before "What the
+/// harness did". Without `copy` (every run that is delivered from its final bundle) the file is the one [`render_evidence_with`] writes.
+pub fn render_evidence_for(
+    r: &PackageRequest,
+    zip_holds: Option<&str>,
+    copy: Option<&CopyDiffers>,
+) -> String {
     let d = &r.direct;
     // The engine that ran the session: every line that says who reported, left, stopped or worked takes its name from here.
     let name = d.engine_or_default().display_name().to_string();
@@ -240,7 +253,8 @@ pub fn render_evidence_with(r: &PackageRequest, zip_holds: Option<&str>) -> Stri
     if let Some(u) = &d.usage {
         line(tokens_row(u));
     }
-    // The flow the run declared: a fact read from the final commit message, beside the others and never in the label.
+    // The flow the run declared: a fact read from the newest of the run's own commits that declares one, beside the
+    // others and never in the label.
     if let Some(flow) = d.flow {
         line(format!("| Flow | {} |", flow.word()));
     }
@@ -264,6 +278,18 @@ pub fn render_evidence_with(r: &PackageRequest, zip_holds: Option<&str>) -> Stri
         ));
         line(String::new());
         line(quote(note));
+        line(String::new());
+    }
+    // The engine's last message of the turn before the review round, when the summary kept one (protocol 1.69.0): the work turn's report,
+    // under its own heading and before the last message, which is then a later turn's. A run without it has no section.
+    if let Some(before) = d
+        .message_before_review
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+    {
+        line(format!("## {name}'s message before the review round"));
+        line(String::new());
+        line(quote(before));
         line(String::new());
     }
     line(format!("## {name}'s last message"));
@@ -307,9 +333,25 @@ pub fn render_evidence_with(r: &PackageRequest, zip_holds: Option<&str>) -> Stri
     }
     // The review round: one sentence from the summary's record, which holds the allowed wording. It sits beside the label and never in it.
     if let Some(rv) = &d.review {
+        // The sentence about the delivered head describes the session's final head: a delivered snapshot leaves it out, as the pull
+        // request's line does (issue 1102).
+        let mut rv = rv.clone();
+        if matches!(d.head_source, HeadSource::Snapshot) {
+            rv.delivered_changed_path_count = None;
+            rv.delivered_changed_paths = None;
+        }
         line("## Review round".into());
         line(String::new());
         line(rv.sentence_for(&name).replace(['\n', '\r'], " "));
+        line(String::new());
+    }
+    // A delivery from a saved copy of the work tree says which files of the copy differ from the engine's last commit.
+    if let Some(copy) = copy {
+        line(HEADING.into());
+        line(String::new());
+        for l in copy.lines(&name) {
+            line(l);
+        }
         line(String::new());
     }
     let ran_tests = report
@@ -395,6 +437,17 @@ fn check_request(r: &PackageRequest) -> Result<(), DeliveryError> {
     Ok(())
 }
 
+/// What the packager answers: the `delivery.ready` payload, member for member, and for a delivery from a saved copy of the work tree
+/// one member more, `copyDiffers`. The member is no part of the
+/// payload: `run-session` reads it from this answer for the run card and writes the event from the payload's own members.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Packaged {
+    #[serde(flatten)]
+    pub ready: DeliveryReadyPayload,
+    #[serde(rename = "copyDiffers", skip_serializing_if = "Option::is_none")]
+    pub copy_differs: Option<CopyAnswer>,
+}
+
 /// The plan's record as the zip names it (`runs/<run>/evidence/direct.json` in the bucket).
 const PLAN_RECORD: &str = "evidence/direct.json";
 
@@ -443,6 +496,11 @@ enum Body {
 
 impl<B: Blobs, T: Artifacts> Packager<B, T> {
     pub async fn package(&self, r: &PackageRequest) -> Result<DeliveryReadyPayload, DeliveryError> {
+        Ok(Box::pin(self.package_all(r)).await?.ready)
+    }
+
+    /// [`Self::package`] with everything the packager answers ([`Packaged`]).
+    pub async fn package_all(&self, r: &PackageRequest) -> Result<Packaged, DeliveryError> {
         check_request(r)?;
         let work = scratch(&self.work_root, "package-")?;
         let loaded = load_verified(
@@ -477,9 +535,11 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         rest.insert("repo.bundle".into(), Body::File(bundle));
         // What the zip of a zip-only run holds that a repository would have refused, in the words of the run card.
         let zip_holds = self.zip_holds(repo, r).await;
+        // What a delivered copy of the work tree holds beyond the engine's last commit.
+        let copy = self.copy_differs(repo, r).await;
         rest.insert(
             "EVIDENCE.md".into(),
-            Body::Bytes(render_evidence_with(r, zip_holds.as_deref()).into_bytes()),
+            Body::Bytes(render_evidence_for(r, zip_holds.as_deref(), copy.as_ref()).into_bytes()),
         );
         let prefix = s3::evidence_prefix(&r.run_id);
         let mut keys = self.blobs.list(&prefix).await?;
@@ -546,12 +606,36 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         )
         .await?;
 
-        Ok(DeliveryReadyPayload {
-            artifact_id: id,
-            sha256,
-            size_bytes,
-            pr_url: r.pr_url.clone(),
+        Ok(Packaged {
+            ready: DeliveryReadyPayload {
+                artifact_id: id,
+                sha256,
+                size_bytes,
+                pr_url: r.pr_url.clone(),
+            },
+            copy_differs: copy.map(|c| c.answer()),
         })
+    }
+
+    /// Which files of the delivered head differ from the engine's last commit, for a run that is delivered from a saved copy of
+    /// the work tree (`direct.headSource` is `snapshot`: the last copy the worker saved, or the files the service read back). The copy is
+    /// one commit on top of the engine's `HEAD`, so the bundle being packaged holds both. `None` for a run that is delivered from its
+    /// final bundle: nothing is compared and nothing is said. The comparison is an aid to the reader of the zip and of the run card: one
+    /// that cannot be made is logged, said in one sentence ([`CopyDiffers::Unknown`]) and never fails the package.
+    async fn copy_differs(&self, repo: &Path, r: &PackageRequest) -> Option<CopyDiffers> {
+        if r.direct.head_source != HeadSource::Snapshot {
+            return None;
+        }
+        Some(
+            CopyDiffers::read(
+                &self.git,
+                repo,
+                &r.run_id,
+                &r.head_sha,
+                r.base_sha.as_deref(),
+            )
+            .await,
+        )
     }
 
     /// The sentence on a workflow file or a root build specification that the zip of a zip-only run holds

@@ -314,3 +314,38 @@ fn b688_a_max_run_hours_option_with_no_value_names_the_range_and_starts_nothing(
         );
     }
 }
+
+// ---- `--stall-window-minutes <minutes>`: the window of the stall rule for one run, from the Options box --------------------------------
+// issue 1072
+
+#[test]
+fn i1072_the_stall_window_option_makes_the_command_lines_request() {
+    let mut app = at_options();
+    type_text(&mut app, "--stall-window-minutes 60");
+    let args = submitted(&mut app);
+    assert_eq!(args, from_argv(&["--stall-window-minutes", "60"]));
+}
+
+#[test]
+fn i1072_a_stall_window_option_with_no_value_names_the_range_and_starts_nothing() {
+    for typed in ["--stall-window-minutes", "--stall-window-minutes --goal on"] {
+        let mut app = at_options();
+        type_text(&mut app, typed);
+        let effects = ctrl_s(&mut app);
+        assert!(effects.is_empty(), "{typed:?} started a run: {effects:?}");
+        let text = draw(&app, 200, 40);
+        assert!(
+            text.contains("whole minutes from 1 to 240"),
+            "{typed:?}:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn i1072_a_stray_word_lists_the_stall_window_among_the_words_the_box_takes() {
+    let mut app = at_options();
+    type_text(&mut app, "stray");
+    assert!(ctrl_s(&mut app).is_empty());
+    let text = draw(&app, 400, 40);
+    assert!(text.contains("--stall-window-minutes <minutes>"), "{text}");
+}

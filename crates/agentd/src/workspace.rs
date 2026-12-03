@@ -995,6 +995,236 @@ async fn commit_turn_with(
     git(&wt.repo, &["rev-parse", "HEAD"]).await
 }
 
+/// What [`commit_missed_edits`] found when it compared the work tree with HEAD by content (issue 1119).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MissedEdits {
+    /// The commit that holds the edits, when there were any: one commit of its own on top of the turn commit.
+    pub commit: Option<String>,
+    /// The files whose content differs from HEAD although the engine's index showed no change: committed in `commit`.
+    pub committed: Vec<String>,
+    /// The paths left as HEAD holds them: a file HEAD has and the work tree lacks, whose removal the index did not show (an entry behind
+    /// the skip-worktree or the assume-unchanged bit), and an entry that is no file and no link (a submodule).
+    pub left: Vec<String>,
+}
+
+/// The private index of [`commit_missed_edits`], in agentd's own data directory.
+const BY_CONTENT_INDEX: &str = "by-content.index";
+/// The entries [`commit_missed_edits`] hands to `update-index --index-info`, in the same directory.
+const BY_CONTENT_ENTRIES: &str = "by-content.entries";
+
+/// The paragraph of [`by_content_message`] that leads the list of files.
+pub const BY_CONTENT_LEAD: &str = "The engine's git index showed no change to these files; their content differs from the commit before:";
+
+/// The message of the commit of [`commit_missed_edits`]: the subject of the turn commit (`harness: turn <n>`), a paragraph that names each
+/// file on a line of its own, and the trailers of [`turn_message`]. A name is escaped (`str::escape_debug`): a line break, a control
+/// character, a quote or a backslash in it cannot start a line, a paragraph or a trailer of its own.
+pub fn by_content_message(turn: u32, by: &TurnAuthor<'_>, files: &[String]) -> String {
+    let message = turn_message(turn, Some(by));
+    let (subject, trailers) = message.split_once("\n\n").unwrap_or((message.as_str(), ""));
+    let mut m = format!("{subject}\n\n{BY_CONTENT_LEAD}\n");
+    for file in files {
+        m.push_str("- ");
+        m.push_str(&file.escape_debug().to_string());
+        m.push('\n');
+    }
+    if !trailers.is_empty() {
+        m.push('\n');
+        m.push_str(trailers);
+    }
+    m
+}
+
+/// One entry of `git diff-index --raw -z`: the new mode and object of a path, and its status letter.
+struct Difference {
+    mode: String,
+    object: String,
+    status: u8,
+    path: Vec<u8>,
+}
+
+/// The entries of `git diff-index --raw -z --no-renames` (`:<old mode> <new mode> <old object> <new object> <status>` NUL `<path>` NUL).
+fn raw_differences(raw: &[u8]) -> Result<Vec<Difference>, WsError> {
+    let bad = || WsError::Git("git diff-index: an entry that is not of the raw form".into());
+    let mut found = Vec::new();
+    let mut parts = raw.split(|b| *b == 0);
+    while let Some(head) = parts.next() {
+        if head.is_empty() {
+            continue;
+        }
+        let path = parts.next().filter(|p| !p.is_empty()).ok_or_else(bad)?;
+        let head = std::str::from_utf8(head).map_err(|_| bad())?;
+        let fields: Vec<&str> = head.strip_prefix(':').ok_or_else(bad)?.split(' ').collect();
+        let [_, mode, _, object, status] = fields[..] else {
+            return Err(bad());
+        };
+        found.push(Difference {
+            mode: mode.to_string(),
+            object: object.to_string(),
+            status: status.bytes().next().ok_or_else(bad)?,
+            path: path.to_vec(),
+        });
+    }
+    Ok(found)
+}
+
+/// One git call of [`commit_missed_edits`] with agentd's guards, in the private index `index` when one is given: its output, or the error
+/// that names the command and what git wrote to its standard error.
+async fn by_content_git(
+    repo: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+) -> Result<Vec<u8>, WsError> {
+    let out = git_plumbing(repo, args, &[], index).await?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(WsError::Git(format!(
+            "git {}: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+}
+
+/// The paths whose content in the work tree differs from `head`, read in the private index `index`: `read-tree` gives entries without
+/// stat data, so `add -A` hashes every file again whatever the engine's index holds, and `diff-index --cached` names the differences.
+async fn by_content_differences(
+    repo: &Path,
+    head: &str,
+    index: &Path,
+) -> Result<Vec<Difference>, WsError> {
+    let _ = std::fs::remove_file(index);
+    by_content_git(repo, &["read-tree", head], Some(index)).await?;
+    by_content_git(repo, &["add", "-A"], Some(index)).await?;
+    let raw = by_content_git(
+        repo,
+        &[
+            "diff-index",
+            "--cached",
+            "--raw",
+            "-z",
+            "--no-renames",
+            head,
+        ],
+        Some(index),
+    )
+    .await?;
+    raw_differences(&raw)
+}
+
+/// Issue 1119: commits each file whose content differs from HEAD although the engine's index showed no change, in a commit of its own.
+///
+/// The turn commit ([`commit_turn_as`]) stages with `git add -A` on the engine's own index, and that index decides by its cached stat
+/// data and its bits whether a file changed: an entry behind the assume-unchanged or the skip-worktree bit is not read, and an entry
+/// whose size and time still match a file edited in place reads as clean. Here the tree is read again in an index of agentd's own under
+/// `scratch`, agentd's root-owned data directory ([`by_content_differences`]). A file or a link that differs or is new is copied into the
+/// engine's index with `update-index --index-info`: a new entry, so no bit and no stat data of the old one stays. The staged set is then
+/// checked to be exactly those paths (otherwise the index is put back to HEAD's tree and nothing is committed), and they are committed as
+/// [`AGENT_AUTHOR`] with [`by_content_message`]. A path HEAD has that the tree lacks is not removed, and an entry of another kind is not
+/// touched: both are named in [`MissedEdits::left`]. With `state` the repository's settings are compared with it before the reading that
+/// applies clean filters and before the commit, as the turn commit does. A repository with no commit has nothing to compare with.
+pub async fn commit_missed_edits(
+    wt: &Worktree,
+    turn: u32,
+    by: &TurnAuthor<'_>,
+    state: Option<&GitState>,
+    scratch: &Path,
+) -> Result<MissedEdits, WsError> {
+    let ready = || -> Result<(), WsError> {
+        match state {
+            Some(s) => s.verify(wt),
+            None => check_git_dir(&wt.repo),
+        }
+    };
+    ready()?;
+    let Ok(head) = git(&wt.repo, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).await else {
+        return Ok(MissedEdits::default());
+    };
+    std::fs::create_dir_all(scratch).map_err(io)?;
+    let index = scratch.join(BY_CONTENT_INDEX);
+    let read = by_content_differences(&wt.repo, &head, &index).await;
+    let _ = std::fs::remove_file(&index);
+    let read = read?;
+    let shown = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
+    let (take, left): (Vec<&Difference>, Vec<&Difference>) = read.iter().partition(|d| {
+        matches!(d.status, b'M' | b'T' | b'A')
+            && matches!(d.mode.as_str(), "100644" | "100755" | "120000")
+            && full_commit_id(&d.object)
+    });
+    let mut found = MissedEdits {
+        commit: None,
+        committed: Vec::new(),
+        left: left.iter().map(|d| shown(&d.path)).collect(),
+    };
+    if take.is_empty() {
+        return Ok(found);
+    }
+    found.committed = take.iter().map(|d| shown(&d.path)).collect();
+    let mut entries = Vec::new();
+    for d in &take {
+        entries.extend_from_slice(format!("{} {}\t", d.mode, d.object).as_bytes());
+        entries.extend_from_slice(&d.path);
+        entries.push(0);
+    }
+    let list = scratch.join(BY_CONTENT_ENTRIES);
+    let _ = std::fs::remove_file(&list);
+    std::fs::write(&list, &entries).map_err(io)?;
+    let fed = git_plumbing_fed(
+        &wt.repo,
+        &["update-index", "-z", "--index-info"],
+        &[],
+        &list,
+    )
+    .await;
+    let _ = std::fs::remove_file(&list);
+    let fed = fed?;
+    if !fed.status.success() {
+        return Err(WsError::Git(format!(
+            "git update-index: {}",
+            String::from_utf8_lossy(&fed.stderr).trim()
+        )));
+    }
+    let staged = git_bytes(
+        &wt.repo,
+        &[
+            "diff-index",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            &head,
+        ],
+    )
+    .await?;
+    let staged: BTreeSet<&[u8]> = staged
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let wanted: BTreeSet<&[u8]> = take.iter().map(|d| d.path.as_slice()).collect();
+    if staged != wanted {
+        let back = git(&wt.repo, &["read-tree", &head]).await;
+        return Err(WsError::Git(format!(
+            "the index held other changes once the edits were staged, so nothing was committed{}",
+            back.err()
+                .map(|e| format!("; the index was not put back: {e}"))
+                .unwrap_or_default()
+        )));
+    }
+    ready()?;
+    git(
+        &wt.repo,
+        &[
+            "commit",
+            "-q",
+            "-m",
+            &by_content_message(turn, by, &found.committed),
+        ],
+    )
+    .await?;
+    found.commit = Some(git(&wt.repo, &["rev-parse", "HEAD"]).await?);
+    Ok(found)
+}
+
 /// The engine user of each worktree under the uid split, by repository path, as [`set_engine_uid`] last
 /// recorded it. Like [`HIDDEN_NAMES`] it lives in agentd's memory, which the engine user cannot write.
 static ENGINE_UIDS: LazyLock<Mutex<HashMap<PathBuf, u32>>> =
@@ -1197,13 +1427,52 @@ fn full_commit_id(sha: &str) -> bool {
 }
 
 /// The message of commit `sha` (`git show -s --format=%B`), which must be a full commit id: a name, a revision expression or an option is
-/// refused before git is run. The message is the engine's text; it is read for the flow it declares and nothing else.
+/// refused before git is run. The message is the engine's text. The worker reads the flow a run declared from the messages of a range;
+/// this read of one commit is what the tests of that call compare it with.
 pub async fn commit_message(wt: &Worktree, sha: &str) -> Result<String, WsError> {
     if !full_commit_id(sha) {
         return Err(WsError::Git("show: not a full commit id".to_string()));
     }
     check_git_dir(&wt.repo)?;
     git(&wt.repo, &["show", "-s", "--no-patch", "--format=%B", sha]).await
+}
+
+/// The messages of the commits that `head` has and `base` has not, newest first (`git rev-list --date-order <base>..<head>`): no commit
+/// comes before one that descends from it, and commits that are not in line with each other come by their commit time. Both names must
+/// be full commit ids, as for [`commit_message`], and each message is the text that function gives for its commit. It is one git call
+/// whatever the number of commits, and it has no count: the list ends where the commits of the range end. The call names the output's
+/// encoding (`--encoding=UTF-8`), so the repository's own `i18n.logOutputEncoding` does not change what is read; other state of the
+/// repository, such as a replace ref, can. agentd puts the repository's configuration back before it reads the flow. The messages are the
+/// engine's text; they are read for the flow the run declared and nothing else.
+pub async fn commit_messages_between(
+    wt: &Worktree,
+    base: &str,
+    head: &str,
+) -> Result<Vec<String>, WsError> {
+    if !full_commit_id(base) || !full_commit_id(head) {
+        return Err(WsError::Git("rev-list: not a full commit id".to_string()));
+    }
+    check_git_dir(&wt.repo)?;
+    let range = format!("{base}..{head}");
+    // A record of the output is `commit <id>`, a line end, a NUL, the message, a NUL and a line end. Git writes no commit whose message
+    // holds a NUL, so of the pieces between the NULs every second one is a message, the first of them behind the first NUL.
+    let raw = git_bytes(
+        &wt.repo,
+        &[
+            "rev-list",
+            "--date-order",
+            "--encoding=UTF-8",
+            "--format=%x00%B%x00",
+            &range,
+        ],
+    )
+    .await?;
+    Ok(raw
+        .split(|b| *b == 0)
+        .skip(1)
+        .step_by(2)
+        .map(|m| String::from_utf8_lossy(m).trim().to_string())
+        .collect())
 }
 
 /// The repository's local config and info/attributes as the turn found them. The engine can

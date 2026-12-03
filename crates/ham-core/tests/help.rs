@@ -569,3 +569,25 @@ fn the_options_of_a_run_are_accepted_by_the_parser_as_the_top_help_lists_them() 
         assert!(t.contains(opt), "{opt} is not in the top help");
     }
 }
+
+/// The help of `--stall-window-minutes` says what the user guide says: when neither the flag nor `run.stall_window_minutes` is set, the
+/// stage's own value applies, which is 20 minutes unless an operator changed it.
+#[test]
+fn i1072_the_help_of_the_stall_window_names_the_stages_own_value() {
+    let texts: Vec<String> = std::iter::once(help::top_text())
+        .chain(SUBCOMMANDS.iter().filter_map(|n| help::command_text(n)))
+        .map(|t| squash(&t))
+        .filter(|t| t.contains("--stall-window-minutes"))
+        .collect();
+    assert!(
+        !texts.is_empty(),
+        "no help text names --stall-window-minutes"
+    );
+    for t in &texts {
+        assert!(
+            t.contains("the default is run.stall_window_minutes, then the stage's own value (20 minutes unless an operator changed it)"),
+            "{t}"
+        );
+        assert!(!t.contains("run.stall_window_minutes, then 20."), "{t}");
+    }
+}

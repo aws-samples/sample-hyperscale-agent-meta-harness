@@ -216,3 +216,92 @@ async fn a_run_that_changed_no_file_records_why_the_round_did_not_run() {
         "{r:?}"
     );
 }
+
+/// Issue 1083: the work turn ends with "I made a start." and the round's turn with "DONE: everything is finished.". The summary keeps both,
+/// the first as the message before the round.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1083_the_summary_keeps_the_message_of_the_turn_before_the_round_beside_its_answer() {
+    let d = Direct::start(opts()).await;
+    d.invoke().await;
+    let s = d.summary();
+    s.validate().unwrap();
+    let v = serde_json::to_value(&s).unwrap();
+    assert_eq!(v["clineMessage"], "DONE: everything is finished.");
+    assert_eq!(v["messageBeforeReview"], "I made a start.");
+}
+
+/// Issue 1083: a run whose round did not run writes no such member; its summary is the one it always was.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1083_a_run_without_the_round_writes_no_message_before_it() {
+    let d = Direct::start(Opts {
+        review: Some(json!({"mode": "off"})),
+        ..opts()
+    })
+    .await;
+    d.invoke().await;
+    let v = serde_json::to_value(d.summary()).unwrap();
+    assert!(v.get("messageBeforeReview").is_none(), "{v}");
+}
+
+// Issue 1102 of the tracker: the review round changed files after the work turn.
+/// The work turn of `review_round_edits` leaves `src/calc.py` and `tests/test_calc.py` changed and uncommitted; the review answer writes
+/// `docs/review.md` and `.ham/review-notes.md` and ends with a message. The summary's record names the paths outside `.ham/` that differ between
+/// the head when the round began and the delivered head, and the label is the one it always was.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1102_the_summary_names_the_paths_outside_ham_that_differ_from_the_head_the_round_began_at()
+ {
+    let d = Direct::start(Opts {
+        scenario: "review_round_edits",
+        ..opts()
+    })
+    .await;
+    d.invoke().await;
+    let sent = d.prompts_received();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let s = d.summary();
+    assert_eq!(s.outcome, DirectOutcome::ReportedDone);
+    assert_eq!(s.label, "Cline reported done");
+    s.validate().unwrap();
+    let base = s
+        .git
+        .base_sha
+        .clone()
+        .expect("the run started from a commit");
+    let r = s.review.expect("the summary records the round");
+    assert_eq!(r.status, REVIEW_RAN);
+    assert_eq!(r.result.as_deref(), Some(REVIEW_COMPLETED));
+    assert_eq!(r.commit_before.as_deref(), Some(base.as_str()));
+    assert_eq!(r.changed_files, Some(true));
+    assert_eq!(r.delivered_changed_path_count, Some(3), "{r:?}");
+    assert_eq!(
+        r.delivered_changed_paths.as_deref(),
+        Some(
+            &[
+                "docs/review.md".to_string(),
+                "src/calc.py".to_string(),
+                "tests/test_calc.py".to_string()
+            ][..]
+        ),
+        "{r:?}"
+    );
+    // The note under .ham/ is in the delivered head, and the record leaves it out.
+    assert_eq!(s.git.files_changed, 4);
+    let sentence = r.sentence();
+    assert!(
+        sentence
+            .contains("in 3 paths outside .ham/: docs/review.md, src/calc.py, tests/test_calc.py."),
+        "{sentence}"
+    );
+}
+
+/// A round that changed no file leaves the record without the paths of the delivered head: what differs then is the work turn's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1102_a_round_that_changed_no_file_records_no_delivered_paths() {
+    let d = Direct::start(opts()).await;
+    d.invoke().await;
+    let r = d.summary().review.expect("the summary records the round");
+    assert_eq!(r.status, REVIEW_RAN);
+    assert_eq!(r.changed_files, Some(false));
+    assert_eq!(r.delivered_changed_path_count, None);
+    assert_eq!(r.delivered_changed_paths, None);
+}

@@ -421,3 +421,17 @@ fn debug_output_never_shows_a_header_value_a_query_or_a_body_byte() {
     // The comparison of responses is unchanged.
     assert_eq!(response.clone(), response);
 }
+
+/// The address that the tests of a refused connection use: nobody listens there and no listener can take it.
+#[tokio::test]
+async fn the_address_that_must_refuse_cannot_be_taken_by_a_listener() {
+    let dead = closed_addr().await;
+    assert!(
+        std::net::TcpListener::bind(dead).is_err(),
+        "a listener took the address that must refuse"
+    );
+    assert_eq!(
+        std::net::TcpStream::connect(dead).err().map(|e| e.kind()),
+        Some(std::io::ErrorKind::ConnectionRefused)
+    );
+}

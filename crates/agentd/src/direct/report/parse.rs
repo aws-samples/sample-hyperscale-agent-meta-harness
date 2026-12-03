@@ -13,7 +13,7 @@
 //! gotestsum prints a `DONE 80 tests, 2 skipped, 1 failure in 1.065s` line at the end of a run and no such line in its default format, which is read
 //! by [`gotestsum_line`]. When both are in one stream the gotestsum line wins, because it counts subtests and the other lines do not.
 
-use harness_protocol::direct::TestCounts;
+use harness_protocol::direct::{TestCounts, collection_stop_line};
 
 /// The longest line the scanner reads; the rest of a longer line is dropped.
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
@@ -389,7 +389,10 @@ pub struct OutputScan {
     line: Vec<u8>,
     line_cut: bool,
     pytest: Option<TestCounts>,
+    /// pytest said it stopped while collecting the tests (`collection_stop_line`); its next summary line counts no test.
+    pytest_stopped: bool,
     unittest_ran: Option<u32>,
+    /// The unittest summaries of the stream, added: a step may run several unittest commands, one summary each.
     unittest: Option<TestCounts>,
     jest: Option<TestCounts>,
     vitest: Option<TestCounts>,
@@ -425,6 +428,7 @@ impl OutputScan {
             line: Vec::new(),
             line_cut: false,
             pytest: None,
+            pytest_stopped: false,
             unittest_ran: None,
             unittest: None,
             jest: None,
@@ -534,8 +538,13 @@ impl OutputScan {
         {
             self.refused_ports.push(port);
         }
+        if collection_stop_line(line).is_some() {
+            self.pytest_stopped = true;
+        }
         if let Some(c) = pytest_line(line) {
-            self.pytest = Some(c);
+            // The summary after a stop during collection holds its errors and no test that ran (no counts).
+            self.pytest = (!self.pytest_stopped).then_some(c);
+            self.pytest_stopped = false;
         }
         self.unittest_line(line);
         if let Some(c) = jest_line(line) {
@@ -614,8 +623,11 @@ impl OutputScan {
         if !result {
             return;
         }
+        // A key stands after `(` or `, `: `expected failures=` is not `failures=`.
         let key = |name: &str| -> u32 {
-            line.find(&format!("{name}="))
+            line.match_indices(&format!("{name}="))
+                .map(|(i, _)| i)
+                .find(|&i| line[..i].ends_with('(') || line[..i].ends_with(", "))
                 .and_then(|i| {
                     let digits: String = line[i + name.len() + 1..]
                         .chars()
@@ -627,10 +639,13 @@ impl OutputScan {
         };
         let failed = key("failures").saturating_add(key("errors"));
         let skipped = key("skipped");
+        let before = self.unittest.unwrap_or_default();
         self.unittest = Some(TestCounts {
-            passed: ran.saturating_sub(failed).saturating_sub(skipped),
-            failed,
-            skipped,
+            passed: before
+                .passed
+                .saturating_add(ran.saturating_sub(failed).saturating_sub(skipped)),
+            failed: before.failed.saturating_add(failed),
+            skipped: before.skipped.saturating_add(skipped),
         });
         self.unittest_ran = None;
     }
@@ -849,6 +864,10 @@ fn pairs<'a>(text: &'a str, sep: &str) -> Vec<(u32, &'a str)> {
         .collect()
 }
 
+/// pytest's summary line: comma-separated `<n> <word>` parts, then `in <time>`. A word the reader does not know leaves the whole line unread.
+/// pytest's subtests (pytest 9, and the pytest-subtests plugin before it) add `<n> subtests passed`, which is left out of the counts like
+/// the warnings. pytest 9 prints a subtest that fails, is skipped or is xfailed under those ordinary words, and they are counted as they
+/// are; the plugin prints `subtests xfailed` and `subtests xpassed`, which leave the line unread like any other word after `subtests`.
 fn pytest_line(line: &str) -> Option<TestCounts> {
     let s = line.trim_matches(|c| c == '=' || c == '-' || c == ' ');
     let idx = s.rfind(" in ")?;
@@ -882,6 +901,7 @@ fn pytest_line(line: &str) -> Option<TestCounts> {
                 any = true;
             }
             "warning" | "warnings" | "deselected" | "rerun" | "reruns" => {}
+            "subtests" if it.clone().eq(["passed"]) => {}
             _ => return None,
         }
     }

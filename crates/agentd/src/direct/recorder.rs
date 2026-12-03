@@ -300,7 +300,7 @@ fn head_chars(s: &str, max: usize) -> String {
 
 /// `text` with the value of every `name=value`, `name: value`, `"name": "value"` secret (value of 6 or more characters) and every
 /// `Bearer <token>` replaced by `<redacted>`. A name inside a longer word (`tokenizer`, `PASSWORD_FILE`) is not a secret name.
-fn redact_named_secrets(text: &str) -> String {
+pub(crate) fn redact_named_secrets(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let bytes = text.as_bytes();
     let mut spans: Vec<(usize, usize)> = Vec::new();

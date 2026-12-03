@@ -7,7 +7,7 @@ use harness_protocol::common::Usage;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines};
@@ -168,6 +168,9 @@ pub const STALL_TICK: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 pub struct Activity {
     state: Mutex<ActivityState>,
+    /// The ends of the memory guard since the last prompt the harness wrote into the session
+    /// ([`Activity::note_memory_end`]). It stands beside the state and takes no lock: the guard's thread writes it.
+    memory_ends: AtomicU32,
 }
 
 #[derive(Debug)]
@@ -288,7 +291,19 @@ impl Activity {
                 tool_stuck: None,
                 held_for: HeldFor::Nothing,
             }),
+            memory_ends: AtomicU32::new(0),
         })
+    }
+
+    /// The memory guard ended a command of the engine. The next prompt the harness writes into the session says so
+    /// ([`Activity::take_memory_ends`]).
+    pub fn note_memory_end(&self) {
+        self.memory_ends.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The ends of the memory guard since this was last asked; asking clears the count.
+    pub fn take_memory_ends(&self) -> u32 {
+        self.memory_ends.swap(0, Ordering::SeqCst)
     }
 
     fn lock(&self) -> MutexGuard<'_, ActivityState> {

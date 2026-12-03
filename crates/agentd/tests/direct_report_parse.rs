@@ -452,3 +452,31 @@ fn a_scan_keeps_the_first_line_that_says_the_disk_is_full_even_when_it_left_the_
     quiet.feed(b"12 passed in 0.31s\n");
     assert_eq!(quiet.finish("pytest").out_of_disk, None);
 }
+
+const PILOT_COLLECTION_STOP: &str = "ImportError while importing test module '/w/tests/test_a.py'.\nHint: make sure your test modules/packages have valid Python names.\n=========================== short test summary info ============================\nERROR tests/test_a.py\n!!!!!!!!!!!!!!!!!!! Interrupted: 381 errors during collection !!!!!!!!!!!!!!!!!!!\n381 errors in 21.45s\n";
+
+#[test]
+fn i1076_a_pytest_stop_during_collection_gives_no_counts() {
+    assert_eq!(
+        count_in("python3 -m pytest -q", PILOT_COLLECTION_STOP),
+        None
+    );
+    // The same with the colours a terminal gets.
+    let coloured =
+        PILOT_COLLECTION_STOP.replace("381 errors in", "\u{1b}[31m381 errors\u{1b}[0m in");
+    assert_eq!(count_in("python3 -m pytest -q", &coloured), None);
+    // Errors of tests that ran keep their place in the failures, as before.
+    assert_eq!(
+        count_in(
+            "python3 -m pytest -q",
+            "===== 5 passed, 2 errors in 1.20s =====\n"
+        ),
+        Some(("pytest", counts(5, 2, 0)))
+    );
+    // A later run in the same output that collected its tests gives its counts.
+    let twice = format!("{PILOT_COLLECTION_STOP}===== 3 passed in 0.50s =====\n");
+    assert_eq!(
+        count_in("sh run.sh", &twice),
+        Some(("pytest", counts(3, 0, 0)))
+    );
+}

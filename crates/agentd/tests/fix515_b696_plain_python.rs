@@ -135,7 +135,7 @@ fn fix515_b696_a_plain_python_tree_whose_packages_the_report_does_not_install_is
         assert_eq!(
             why,
             format!(
-                "it found Python test files (tests/test_app.py), and {manifest} names packages that the report does not install (it installs only the packages of requirements.txt); a .ham/test-command file in the repository names the install and test commands"
+                "it found Python test files (tests/test_app.py), and {manifest} names packages that the report does not install (it installs only the packages of requirements.txt); a .ham/test-command file in the repository, or a file sent with --test-command, names the install and test commands"
             ),
             "{manifest}: {text}"
         );
@@ -423,7 +423,7 @@ fn fix515b_assert_not_run(label: &str, file: &str, text: &str) {
     assert_eq!(
         why,
         format!(
-            "it found Python test files (tests/test_app.py), and {file} names packages that the report does not install (it installs only the packages of requirements.txt); a .ham/test-command file in the repository names the install and test commands"
+            "it found Python test files (tests/test_app.py), and {file} names packages that the report does not install (it installs only the packages of requirements.txt); a .ham/test-command file in the repository, or a file sent with --test-command, names the install and test commands"
         ),
         "{file}: {text}"
     );
@@ -617,5 +617,532 @@ fn fix515b_a_file_that_names_no_package_leaves_the_plain_layout_as_it_was() {
             ["test detected python3 -m pytest -q"],
             "{file}: {text}"
         );
+    }
+}
+
+// ---- a file that names pytest only as a package holds no pytest setting -----------------------------------------
+// pytest reads its settings from pytest.toml,.pytest.toml, pytest.ini,.pytest.ini, a [tool.pytest] or [tool.pytest.ini_options] table of
+// pyproject.toml, the [pytest] section of tox.ini and the [tool:pytest] section of setup.cfg.
+
+/// The pilot's layout: `pyproject.toml` names the project's packages, and pytest only in an extra, in a dependency group and in comments; there is
+/// no pytest table and no `requirements.txt`.
+const PILOT_PYPROJECT: &str = "[project]\nname = \"x\"\ndependencies = [\n    # the base packages\n    \"flask>=3.0\",\n]\n\n[project.optional-dependencies]\ndev = [\n    \"pytest>=8.3\",\n    \"pytest-asyncio>=0.24\",\n]\n\n# The pytest configuration moved to another repository.\n# [tool.pytest.ini_options]\n\n[dependency-groups]\ndev = [\"pytest-timeout>=2.4.0\"]\n";
+
+#[test]
+fn i1076_a_pyproject_that_names_pytest_only_as_a_package_holds_no_pytest_setting() {
+    fix515b_assert_not_run("i1076-pyproject", "pyproject.toml", PILOT_PYPROJECT);
+}
+
+#[test]
+fn i1076_a_requirements_dev_txt_that_names_pytest_is_a_package_list_and_no_setting() {
+    fix515b_assert_not_run(
+        "i1076-req-dev",
+        "requirements-dev.txt",
+        "pytest>=8.3\nflask==3.0.3\n",
+    );
+}
+
+#[test]
+fn i1076_a_tox_ini_without_a_pytest_section_holds_no_setting() {
+    let root = tree(
+        "i1076-tox",
+        &[
+            ("tox.ini", "[testenv]\ndeps = pytest\ncommands = pytest\n"),
+            (
+                "pyproject.toml",
+                "[project]\nname = \"x\"\ndependencies = [\"flask>=3.0\"]\n",
+            ),
+            ("app.py", APP),
+            ("tests/test_app.py", PYTEST_FILE),
+        ],
+    );
+    let why = no_command(&root);
+    assert!(
+        why.contains("pyproject.toml names packages that the report does not install"),
+        "{why}"
+    );
+}
+
+/// Each place pytest reads its settings from still plans pytest for a tree whose `pyproject.toml` names packages, as before: the settings say
+/// how the suite runs.
+#[test]
+fn i1076_each_place_pytest_reads_its_settings_from_still_plans_pytest() {
+    let deps = "[project]\nname = \"x\"\ndependencies = [\"flask>=3.0\"]\n";
+    for (label, file, text) in [
+        (
+            "i1076-ini-options",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = [\"flask>=3.0\"]\n\n[tool.pytest.ini_options]\naddopts = \"-q\"\n",
+        ),
+        (
+            "i1076-native",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = [\"flask>=3.0\"]\n\n[tool.pytest]\naddopts = [\"-q\"]\n",
+        ),
+        (
+            "i1076-spaced",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = [\"flask>=3.0\"]\n\n[ tool.pytest.ini_options ]  # the settings\n",
+        ),
+        ("i1076-pytest-toml", "pytest.toml", "[pytest]\n"),
+        ("i1076-hidden-toml", ".pytest.toml", "[pytest]\n"),
+        ("i1076-pytest-ini", "pytest.ini", "[pytest]\n"),
+        ("i1076-hidden-ini", ".pytest.ini", "[pytest]\n"),
+        (
+            "i1076-tox-section",
+            "tox.ini",
+            "[tox]\nenvlist = py312\n\n[pytest]\ntestpaths = tests\n",
+        ),
+        (
+            "i1076-setup-cfg",
+            "setup.cfg",
+            "[metadata]\nname = x\n\n[tool:pytest]\ntestpaths = tests\n",
+        ),
+        // The project's own conftest.py at the root.
+        ("i1076-conftest", "conftest.py", ""),
+    ] {
+        let mut files = vec![
+            (file, text),
+            ("tests/test_a.py", "def test_a():\n    pass\n"),
+        ];
+        if file != "pyproject.toml" {
+            files.push(("pyproject.toml", deps));
+        }
+        let root = tree(label, &files);
+        assert_eq!(
+            lines(&root),
+            ["test detected python3 -m pytest -q"],
+            "{label}"
+        );
+    }
+}
+
+// ---- a tree that names no package but those the image carries runs pytest (re-review of the fix of the pilot's tree) -----------------------
+// The worker image's python3 carries pytest and the packages pytest needs (images/worker-python/Dockerfile), so a file that names only these
+// needs no install step.
+
+/// Trees whose files name pytest and no package outside the image: the layout `uv add --dev pytest` writes (`dependencies = []` and a `dev`
+/// group), an extra with packages pytest needs, a `requirements-dev.txt` with pytest alone, a Poetry group, a Pipfile and the deps of `tox.ini`. Each runs
+/// `python3 -m pytest -q` from the root, with its tests in `tests/` and in a folder below it, which no plain layout finds.
+#[test]
+fn i1076_a_tree_that_names_only_the_packages_of_the_image_runs_pytest() {
+    for (label, file, text) in [
+        (
+            "i1076-uv-dev",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n\n[dependency-groups]\ndev = [\n    \"pytest>=8.3.5\",\n]\n",
+        ),
+        (
+            "i1076-extra",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\n\n[project.optional-dependencies]\ndev = [\"pytest>=8\", \"pluggy>=1.5\", \"Pygments\"]\n",
+        ),
+        (
+            "i1076-req-dev-alone",
+            "requirements-dev.txt",
+            "# the test tools\npytest\n",
+        ),
+        (
+            "i1076-poetry-dev",
+            "pyproject.toml",
+            "[tool.poetry.dependencies]\npython = \"^3.12\"\n\n[tool.poetry.group.dev.dependencies]\nPyTest = \"^8.0\"\niniconfig = \"*\"\n",
+        ),
+        (
+            "i1076-pipfile",
+            "Pipfile",
+            "[packages]\n\n[dev-packages]\npytest = \"*\"\n",
+        ),
+        (
+            "i1076-tox-deps",
+            "tox.ini",
+            "[tox]\nenvlist = py312\n\n[testenv]\ndeps =\n    pytest>=8\n    packaging\ncommands = pytest\n",
+        ),
+        (
+            "i1076-setup-py",
+            "setup.py",
+            "from setuptools import setup\n\nsetup(name=\"x\", install_requires=[\"pytest>=8\"])\n",
+        ),
+        (
+            "i1076-setup-cfg",
+            "setup.cfg",
+            "[options]\ninstall_requires =\n    pytest\n",
+        ),
+        (
+            "i1076-setup-cfg-line",
+            "setup.cfg",
+            "[options]\ninstall_requires = pytest\n",
+        ),
+    ] {
+        for (n, test) in ["tests/test_a.py", "tests/unit/test_a.py"]
+            .iter()
+            .enumerate()
+        {
+            let root = tree(
+                &format!("{label}-{n}"),
+                &[(file, text), (test, "def test_a():\n    pass\n")],
+            );
+            assert_eq!(
+                lines(&root),
+                ["test detected python3 -m pytest -q"],
+                "{label} {test}"
+            );
+        }
+    }
+}
+
+/// A package outside the image beside pytest still keeps the tests from running, a line that points at another file counts as one, and a
+/// `tox.ini` whose deps name another package does not run pytest: tests below `tests/` then give no command, as before.
+#[test]
+fn i1076_a_package_outside_the_image_beside_pytest_still_keeps_the_tests_from_running() {
+    fix515b_assert_not_run(
+        "i1076-uv-dev-more",
+        "pyproject.toml",
+        "[project]\nname = \"x\"\ndependencies = []\n\n[dependency-groups]\ndev = [\"pytest>=8.3.5\", \"hypothesis>=6\"]\n",
+    );
+    fix515b_assert_not_run(
+        "i1076-req-dev-more",
+        "requirements-dev.txt",
+        "pytest\n-r requirements-base.txt\n",
+    );
+    // An array that never closes is read as naming a package, as before: the reading is not sure.
+    fix515b_assert_not_run(
+        "i1076-unclosed",
+        "pyproject.toml",
+        "[project]\nname = \"x\"\ndependencies = [\n    \"pytest>=8\",\n",
+    );
+    // A string of a setup.py list that never closes is read as naming a package too.
+    fix515b_assert_not_run(
+        "i1076-setup-py-unclosed",
+        "setup.py",
+        "from setuptools import setup\n\nsetup(name=\"x\", install_requires=[\"pytest\", 'flask])\n",
+    );
+    // A tox.ini whose deps hold no pytest does not run pytest either.
+    let root = tree(
+        "i1076-tox-no-pytest",
+        &[
+            (
+                "tox.ini",
+                "[testenv]\ndeps = coverage\ncommands = coverage run -m unittest\n",
+            ),
+            ("tests/unit/test_a.py", "def test_a():\n    pass\n"),
+        ],
+    );
+    match plan(&root) {
+        Plan::NoCommand(_) => {}
+        Plan::Steps(s) => panic!("a plan: {s:?}"),
+    }
+    let root = tree(
+        "i1076-tox-more",
+        &[
+            (
+                "tox.ini",
+                "[testenv]\ndeps =\n    pytest\n    flask\ncommands = pytest\n",
+            ),
+            ("tests/unit/test_a.py", "def test_a():\n    pass\n"),
+        ],
+    );
+    match plan(&root) {
+        Plan::NoCommand(_) => {}
+        Plan::Steps(s) => panic!("a plan: {s:?}"),
+    }
+}
+
+/// The packages the readings leave out are the packages the worker image's python3 carries: the image installs pytest from the tool set's
+/// wheels (`images/worker-python/Dockerfile`), which brings the packages pytest needs, as `images/tools/runtime.txt` records them (`# via`),
+/// less those of another platform (`sys_platform == 'win32'`). pytest-cov and coverage are wheels of the tool set that python3 does not get.
+#[test]
+fn i1076_the_packages_left_out_are_the_packages_the_image_installs() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let docker = std::fs::read_to_string(repo.join("images/worker-python/Dockerfile")).unwrap();
+    let installs: Vec<&str> = docker
+        .lines()
+        .filter(|l| l.contains("python3.12 -m pip install") && l.contains("--find-links"))
+        .collect();
+    assert_eq!(installs.len(), 1, "{installs:?}");
+    let wanted: Vec<&str> = installs[0]
+        .split("--find-links")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .skip(1)
+        .take_while(|w| *w != "\\" && *w != "&&")
+        .collect();
+    assert_eq!(wanted, ["pytest"], "{}", installs[0]);
+    // runtime.txt: a record `name==version [; marker] \`, its hash lines, then its `# via` lines.
+    let text = std::fs::read_to_string(repo.join("images/tools/runtime.txt")).unwrap();
+    let mut records: Vec<(String, bool, Vec<String>)> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("--hash") {
+            continue;
+        }
+        if !line.starts_with([' ', '#']) {
+            let name = t.split(['=', ' ', ';']).next().unwrap().to_lowercase();
+            records.push((name, t.contains("sys_platform == 'win32'"), Vec::new()));
+        } else if line.starts_with("    #") {
+            let c = t.trim_start_matches('#').trim();
+            let via = c.strip_prefix("via").map(str::trim).unwrap_or(c);
+            if !via.is_empty() {
+                records.last_mut().unwrap().2.push(via.to_string());
+            }
+        }
+    }
+    let mut closure: Vec<String> = wanted.iter().map(|w| w.to_string()).collect();
+    loop {
+        let more: Vec<String> = records
+            .iter()
+            .filter(|(n, other, via)| {
+                !other && !closure.contains(n) && via.iter().any(|v| closure.contains(v))
+            })
+            .map(|r| r.0.clone())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        closure.extend(more);
+    }
+    closure.sort();
+    let mut ours: Vec<String> = agentd::direct::report::plan::IMAGE_PYTHON_PACKAGES
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
+    ours.sort();
+    assert_eq!(ours, closure);
+    assert!(!ours.contains(&"pytest-cov".to_string()) && !ours.contains(&"coverage".to_string()));
+}
+
+/// The reason of a plan with no command names both places a run's test commands can come from: the repository's `.ham/test-command` and a
+/// file sent with the run.
+#[test]
+fn i1069_a_plan_with_no_command_names_the_file_sent_with_the_run() {
+    let root = tree("i1069-no-command", &[("README.md", "# notes\n")]);
+    let why = no_command(&root);
+    assert!(
+        why.ends_with(
+            "a .ham/test-command file in the repository, or a file sent with --test-command, names the command"
+        ),
+        "{why}"
+    );
+}
+
+/// A value the readings cannot follow is no pytest: beside a `requirements.txt`, which the report installs, a `setup.py` whose
+/// `install_requires` is a variable leaves unittest files to their own runner.
+#[test]
+fn i1076_a_value_the_reading_cannot_follow_is_no_pytest() {
+    let root = tree(
+        "i1076-variable",
+        &[
+            ("requirements.txt", "flask\n"),
+            (
+                "setup.py",
+                "from setuptools import setup\n\nREQUIRES = open(\"requirements.txt\").read().split()\nsetup(name=\"x\", install_requires=REQUIRES)\n",
+            ),
+            ("tests/test_a.py", PLAIN_UNITTEST),
+        ],
+    );
+    assert_eq!(
+        lines(&root),
+        [
+            format!("setup detected {VENV_INSTALL}"),
+            "test detected .ham-venv/bin/python -m unittest discover -s tests -v".to_string(),
+        ]
+    );
+}
+
+// ---- more layouts that name only the packages of the image run pytest (second re-review of the fix of the pilot's tree) ----------------
+// Release 5.45 ran pytest for each of these trees, and each names pytest and no package outside the image.
+
+/// The layouts: `uv`'s older `[tool.uv] dev-dependencies`, a group that includes another group, Poetry's older
+/// `[tool.poetry.dev-dependencies]`, PDM's `[tool.pdm.dev-dependencies]`, a Hatch environment, an extra that names the project itself with
+/// another extra, a requirement with its hash on the next line, a constraints line, and a requirements file that pins pytest with the packages
+/// pytest needs, and a constraints option whose value stands on the next line, after a backslash.
+const IMAGE_ONLY_LAYOUTS: [(&str, &str, &str); 10] = [
+    (
+        "i1076-uv-legacy-dev",
+        "pyproject.toml",
+        "[project]\nname = \"x\"\nversion = \"0.1.0\"\ndependencies = []\n\n[tool.uv]\ndev-dependencies = [\n    \"pytest>=8.3.3\",\n]\n",
+    ),
+    (
+        "i1076-include-group",
+        "pyproject.toml",
+        "[project]\nname = \"x\"\ndependencies = []\n\n[dependency-groups]\ntest = [\"pytest>=8\"]\ndev = [{include-group = \"test\"}]\n",
+    ),
+    (
+        "i1076-poetry-legacy-dev",
+        "pyproject.toml",
+        "[tool.poetry]\nname = \"x\"\n\n[tool.poetry.dependencies]\npython = \"^3.12\"\n\n[tool.poetry.dev-dependencies]\npytest = \"^8.0\"\n",
+    ),
+    (
+        "i1076-pdm-dev",
+        "pyproject.toml",
+        "[project]\nname = \"x\"\ndependencies = []\n\n[tool.pdm.dev-dependencies]\ntest = [\"pytest>=8\"]\n",
+    ),
+    (
+        "i1076-hatch-env",
+        "pyproject.toml",
+        "[project]\nname = \"x\"\ndependencies = []\n\n[tool.hatch.envs.default]\ndependencies = [\"pytest\"]\n",
+    ),
+    (
+        "i1076-self-extra",
+        "pyproject.toml",
+        "[project]\nname = \"x\"\ndependencies = []\n\n[project.optional-dependencies]\ntest = [\"pytest\"]\nall = [\"x[test]\"]\n",
+    ),
+    (
+        "i1076-req-hash",
+        "requirements-dev.txt",
+        "pytest==9.1.1 \\\n    --hash=sha256:0000\n",
+    ),
+    (
+        "i1076-req-constraint",
+        "requirements-dev.txt",
+        "-c constraints.txt\npytest\n",
+    ),
+    (
+        "i1076-req-closure",
+        "requirements-dev.txt",
+        "iniconfig==2.1.0\npackaging==25.0\npluggy==1.6.0\npygments==2.19.2\npytest==9.1.1\n",
+    ),
+    (
+        "i1076-req-constraint-next-line",
+        "requirements-dev.txt",
+        "-c \\\n    constraints.txt\npytest\n",
+    ),
+];
+
+/// Each runs `python3 -m pytest -q` from the root, with its tests in `tests/` and in a folder below it.
+#[test]
+fn i1076_more_layouts_that_name_only_the_packages_of_the_image_run_pytest() {
+    for (label, file, text) in IMAGE_ONLY_LAYOUTS {
+        for (n, test) in ["tests/test_a.py", "tests/unit/test_a.py"]
+            .iter()
+            .enumerate()
+        {
+            let root = tree(
+                &format!("{label}-{n}"),
+                &[(file, text), (test, "def test_a():\n    pass\n")],
+            );
+            assert_eq!(
+                lines(&root),
+                ["test detected python3 -m pytest -q"],
+                "{label} {test}"
+            );
+        }
+    }
+}
+
+/// Whether the tree with the file `file` and tests below `tests/` gets no plan.
+fn nested_not_run(label: &str, file: &str, text: &str) {
+    let root = tree(
+        label,
+        &[
+            (file, text),
+            ("tests/unit/test_a.py", "def test_a():\n    pass\n"),
+        ],
+    );
+    match plan(&root) {
+        Plan::NoCommand(_) => {}
+        Plan::Steps(s) => panic!("{label}: a plan: {s:?}"),
+    }
+}
+
+/// The same layouts with a package outside the image are not run and say why, and so are a group, extra, requirement or file the reading
+/// cannot follow: a group the file does not have, the project itself without an extra or from a URL, a comment line that ends in a backslash, a file a record
+/// points at, and the inline table of an extra. pytest-cov and coverage, which the image's python3 does not carry, are such packages too.
+#[test]
+fn i1076_those_layouts_with_a_package_outside_the_image_are_not_run() {
+    for (label, file, text) in [
+        (
+            "i1076-uv-legacy-dev-torch",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\nversion = \"0.1.0\"\ndependencies = []\n\n[tool.uv]\ndev-dependencies = [\n    \"pytest>=8.3.3\",\n    \"torch\",\n]\n",
+        ),
+        (
+            "i1076-include-group-torch",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = []\n\n[dependency-groups]\ntest = [\"pytest>=8\", \"torch\"]\ndev = [{include-group = \"test\"}]\n",
+        ),
+        (
+            "i1076-poetry-legacy-dev-torch",
+            "pyproject.toml",
+            "[tool.poetry]\nname = \"x\"\n\n[tool.poetry.dependencies]\npython = \"^3.12\"\n\n[tool.poetry.dev-dependencies]\npytest = \"^8.0\"\ntorch = \"*\"\n",
+        ),
+        (
+            "i1076-pdm-dev-torch",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = []\n\n[tool.pdm.dev-dependencies]\ntest = [\"pytest>=8\", \"torch\"]\n",
+        ),
+        (
+            "i1076-hatch-env-torch",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = []\n\n[tool.hatch.envs.default]\ndependencies = [\"pytest\"]\nextra-dependencies = [\"torch\"]\n",
+        ),
+        (
+            "i1076-self-extra-torch",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = []\n\n[project.optional-dependencies]\ntest = [\"pytest\"]\nall = [\"x[test]\", \"torch\"]\n",
+        ),
+        (
+            "i1076-req-hash-torch",
+            "requirements-dev.txt",
+            "pytest==9.1.1 \\\n    --hash=sha256:0000\ntorch==2.5.1 \\\n    --hash=sha256:1111\n",
+        ),
+        (
+            "i1076-req-constraint-torch",
+            "requirements-dev.txt",
+            "-c constraints.txt\npytest\ntorch\n",
+        ),
+        (
+            "i1076-req-closure-torch",
+            "requirements-dev.txt",
+            "iniconfig==2.1.0\npackaging==25.0\npluggy==1.6.0\npygments==2.19.2\npytest==9.1.1\ntorch==2.5.1\n",
+        ),
+        (
+            "i1076-pytest-cov-only",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = []\n\n[dependency-groups]\ndev = [\"pytest-cov\"]\n",
+        ),
+        (
+            "i1076-coverage-beside-pytest",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = []\n\n[dependency-groups]\ndev = [\"pytest\", \"coverage\"]\n",
+        ),
+        (
+            "i1076-missing-group",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = []\n\n[dependency-groups]\ndev = [\"pytest\", {include-group = \"lint\"}]\n",
+        ),
+        (
+            "i1076-self-without-extra",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = []\n\n[project.optional-dependencies]\ntest = [\"pytest\"]\nall = [\"x\"]\n",
+        ),
+        (
+            "i1076-self-from-url",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = []\n\n[project.optional-dependencies]\ntest = [\"pytest\"]\nall = [\"x[test] @ https://example.org/x-1.0.tar.gz\"]\n",
+        ),
+        (
+            "i1076-req-comment-backslash",
+            "requirements-dev.txt",
+            "pytest\n# the mocks \\\npytest-mock\n",
+        ),
+        (
+            "i1076-req-attached-include",
+            "requirements-dev.txt",
+            "pytest\n-rdev.in\n",
+        ),
+        (
+            "i1076-req-long-include",
+            "requirements-dev.txt",
+            "pytest\n--requirement=dev.in\n",
+        ),
+        (
+            "i1076-inline-extra",
+            "pyproject.toml",
+            "[project]\nname = \"x\"\ndependencies = []\noptional-dependencies = {test = [\"pytest\", \"pytest-mock\"]}\n",
+        ),
+    ] {
+        fix515b_assert_not_run(label, file, text);
+        nested_not_run(&format!("{label}-nested"), file, text);
     }
 }

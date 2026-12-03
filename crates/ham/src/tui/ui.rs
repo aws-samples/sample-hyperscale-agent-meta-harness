@@ -13,6 +13,7 @@ use super::chat::{Band, Card, ChatFacts, ChatView, Header, InputPane};
 use super::chat_search::SearchBar;
 use super::commands::Armed;
 use super::head::{self, Split};
+use super::help_panel::{self, EndSeen};
 use super::input::{ChatBox, Kind};
 use super::keys::{self, Mode};
 use super::matchrow;
@@ -632,13 +633,63 @@ impl App {
         let (first_row, shown) = model_window(v.rows.len(), picked, area.height, backend_rows);
         // The question about provider data sharing takes the place of the model list, with the lines it needs at this width, and no message
         // line below it. It keeps at least the rows the window had, so the boxes above it do not move when it appears.
+        // Prompt help: while the helper is asked the Submit line says so; its suggestion takes the place of the model list, as the
+        // question about provider data sharing does, with the typed text above it.
+        let asking = c.help.as_ref().is_some_and(|a| a.suggestion.is_none());
+        // The rows of the form: the title, the Prompt box, the Target, the Repository and the Base ref, the Backend box, the model list
+        // (or the question or the panel in its place) with `rows` rows of text, the Submit line, the message and the keys line.
+        let split_form = |rows: u16, msg_h: u16| -> [Rect; 10] {
+            Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(3),
+                Constraint::Length(3),
+                Constraint::Length(3),
+                Constraint::Length(backend_rows),
+                Constraint::Length(rows + 2),
+                Constraint::Length(1),
+                Constraint::Length(msg_h),
+                Constraint::Length(1),
+            ])
+            .areas(area)
+        };
+        // The room the panel of prompt help has at the most, asked of this layout itself: the box a panel gets that wants every row
+        // (the Prompt box keeps one row then, and there is no message line). The app keeps the room for an answer that comes while the
+        // form is on the screen and for the keys that scroll.
+        let most = split_form(help_panel::MAX_ROWS as u16, 0)[6];
+        let room = (
+            usize::from(most.width.saturating_sub(2)),
+            usize::from(most.height.saturating_sub(2)).min(help_panel::MAX_ROWS),
+        );
+        self.help_room.set(room);
+        let panel = c.help.as_ref().and_then(|a| {
+            a.suggestion
+                .as_ref()
+                .map(|text| help_panel::view(text, &a.start.args.prompt, room.0, room.1, a.offset))
+        });
+        // `s` sends the suggestion only once its last row was on a frame: this frame shows it, or an earlier one did. A frame that
+        // does not show it takes back what an answer expected of the room of the frame before.
+        let end_seen = match (c.help.as_ref(), panel.as_ref()) {
+            (Some(ask), Some(view)) => {
+                if view.end_shown() {
+                    ask.seen.set(EndSeen::Shown);
+                } else if ask.seen.get() == EndSeen::Fits {
+                    ask.seen.set(EndSeen::No);
+                }
+                ask.seen.get() != EndSeen::No
+            }
+            _ => false,
+        };
         let rows = match &c.sharing {
             Some(ask) => {
                 let width = usize::from(area.width.saturating_sub(2).max(1));
                 let lines = (ask.question.chars().count() * 11 / 10).div_ceil(width) + 1;
                 shown.max(1).max(lines).min(40) as u16
             }
-            None => shown.max(1) as u16,
+            None => match &panel {
+                Some(view) => shown.max(1).max(view.lines.len()).min(help_panel::MAX_ROWS) as u16,
+                None => shown.max(1) as u16,
+            },
         };
         let msg = c
             .error
@@ -646,7 +697,7 @@ impl App {
             .or(c.notice.as_ref())
             .or(v.saved.as_ref())
             .or(v.note.as_ref())
-            .filter(|_| c.sharing.is_none());
+            .filter(|_| c.sharing.is_none() && panel.is_none());
         // On a short terminal the message keeps at most two lines, so the list of models is never squeezed: the five
         // fixed boxes, the list and the message leave the prompt box three rows at 80x24 (one line of text).
         let max_msg = if area.height <= 24 { 2 } else { 3 };
@@ -665,19 +716,7 @@ impl App {
             submit,
             message,
             help,
-        ] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(3),
-            Constraint::Length(3),
-            Constraint::Length(3),
-            Constraint::Length(backend_rows),
-            Constraint::Length(rows + 2),
-            Constraint::Length(1),
-            Constraint::Length(msg_h),
-            Constraint::Length(1),
-        ])
-        .areas(area);
+        ] = split_form(rows, msg_h);
         // The Engine box shares the Target's row, so no row is added and the prompt keeps its height. It shows every engine a person can
         // choose, or only the chosen one when the names do not fit; a narrow terminal has no box and the engine stays what `/engine` and the file say.
         let (target, engine_area) = engine_split(target);
@@ -835,15 +874,29 @@ impl App {
                     )),
                 models,
             ),
-            None => f.render_widget(
-                Paragraph::new(lines).block(block(
-                    &model_box_title(first_row, shown, v.rows.len()),
-                    focus(Field::Model),
-                )),
-                models,
-            ),
+            None => match &panel {
+                // The suggestion first, in rows made for this width; a longer one is a window, and the lower edge says where it stands.
+                Some(view) => {
+                    let mut frame = block(help_panel::TITLE, true);
+                    if let Some(place) = view.place() {
+                        frame =
+                            frame.title_bottom(Line::from(format!(" {place} ")).right_aligned());
+                    }
+                    let rows: Vec<Line> = view.lines.iter().map(|l| Line::from(l.clone())).collect();
+                    f.render_widget(Paragraph::new(rows).block(frame), models);
+                }
+                None => f.render_widget(
+                    Paragraph::new(lines).block(block(
+                        &model_box_title(first_row, shown, v.rows.len()),
+                        focus(Field::Model),
+                    )),
+                    models,
+                ),
+            },
         }
         let submit_text = match (c.submitting, focus(Field::Submit)) {
+            _ if asking => "  Asking the helper for a clearer prompt ...".to_string(),
+            _ if panel.is_some() => String::new(),
             (true, _) => "  submitting…".to_string(),
             (false, true) => "▶ [ Submit ]  (Enter)".to_string(),
             (false, false) => "  [ Submit ]  (Ctrl-S)".to_string(),
@@ -858,7 +911,22 @@ impl App {
         } else if let Some(text) = c.notice.as_ref().or(v.saved.as_ref()).or(v.note.as_ref()) {
             f.render_widget(Paragraph::new(s(text)).wrap(Wrap { trim: false }), message);
         }
-        let help_text = if c.sharing.is_some() {
+        let help_text = if asking {
+            "Enter send yours now · Esc back"
+        } else if let Some(view) = &panel {
+            // A window that leaves the panel no row shows nothing of the suggestion, and no key brings it there: until the last row of
+            // the suggestion was on a screen the line says to make the window taller, and offers no `s`.
+            // Before the last row of a longer suggestion was on the screen the line says how to reach it, and offers no `s`.
+            if view.shown == 0 && !end_seen {
+                help_panel::KEYS_TALLER
+            } else if !view.scrolls() {
+                help_panel::KEYS_WHOLE
+            } else if end_seen {
+                help_panel::KEYS_SCROLL
+            } else {
+                help_panel::KEYS_REACH
+            }
+        } else if c.sharing.is_some() {
             "y agree and start · n or Esc cancel"
         } else if focus(Field::Target) && engine_area.is_some() {
             "←→ pick target · ↑↓ pick engine · Tab next field · Ctrl-S submit · Esc cancel"
@@ -888,7 +956,7 @@ impl App {
             }
             map.push(models, Target::Box(BoxId(BOX_MODEL)), "Tab");
             // The Submit line is a button over its own words only (not the blank to its right), and not while the run is being started.
-            if !c.submitting {
+            if !c.submitting && c.help.is_none() {
                 map.push(
                     Rect::new(submit.x, submit.y, submit_width.min(submit.width), 1),
                     Target::Box(BoxId(BOX_SUBMIT)),

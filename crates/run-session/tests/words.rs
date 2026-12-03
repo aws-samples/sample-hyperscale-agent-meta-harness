@@ -19,10 +19,13 @@ fn facts<'a>(message: Option<&'a str>, wall_s: Option<u64>) -> PrFacts<'a> {
         model_id: MODEL,
         wall_s,
         message,
+        message_before_review: None,
         detail: None,
         from_snapshot: false,
         snapshot_at: None,
         continues: None,
+        starter: None,
+        review: None,
     }
 }
 
@@ -221,4 +224,264 @@ fn a_description_at_its_longest_still_fits_with_the_follow_up_sentence() {
         d.contains("Follow-up of run"),
         "the sentence is not the part that is cut"
     );
+}
+
+// ---- the message before the review round (issue 1083) ----------------------------------------------------------------------------
+
+fn facts_both<'a>(before: &'a str, last: Option<&'a str>) -> PrFacts<'a> {
+    let mut f = facts(last, Some(2_324));
+    f.message_before_review = Some(before);
+    f
+}
+
+#[test]
+fn i1083_the_description_quotes_the_message_before_the_round_first_then_the_last_message() {
+    let d = text::description(&facts_both(
+        "| A1 | pytest -q | 0 |",
+        Some("I fixed one defect."),
+    ));
+    let first = d
+        .find("Cline's message before the review round:\n> | A1 | pytest -q | 0 |\n\n")
+        .unwrap_or_else(|| panic!("{d}"));
+    let second = d
+        .find("Cline's last message:\n> I fixed one defect.\n\n")
+        .unwrap_or_else(|| panic!("{d}"));
+    assert!(first < second, "{d}");
+}
+
+#[test]
+fn i1083_a_run_without_it_keeps_the_description_it_had() {
+    let one = facts(Some("Added pct."), Some(5));
+    let mut blank = facts(Some("Added pct."), Some(5));
+    blank.message_before_review = Some("  \n ");
+    assert_eq!(text::description(&blank), text::description(&one));
+    assert!(!text::description(&one).contains("before the review round"));
+}
+
+#[test]
+fn i1083_two_long_messages_share_the_room_of_one_and_each_goes_whole_into_its_comment() {
+    let before = "\u{2460}".repeat(9_000);
+    let last = "\u{2461}".repeat(9_000);
+    let d = text::description(&facts_both(&before, Some(&last)));
+    assert!(
+        d.chars().count() <= text::PR_DESCRIPTION_MAX_CHARS,
+        "{}",
+        d.chars().count()
+    );
+    assert_eq!(
+        d.matches('\u{2460}').count(),
+        text::DESCRIPTION_MESSAGE_CHARS / 2
+    );
+    assert_eq!(
+        d.matches('\u{2461}').count(),
+        text::DESCRIPTION_MESSAGE_CHARS / 2
+    );
+    assert_eq!(
+        d.matches("(cut here; the whole message is in a comment below and in EVIDENCE.md)")
+            .count(),
+        2,
+        "{d}"
+    );
+    let c = text::comments_for_run(Engine::CLINE, Some(&before), Some(&last), None);
+    assert_eq!(c.len(), 2, "{c:?}");
+    assert!(c[0].starts_with("Cline's message before the review round, whole:\n> "));
+    assert_eq!(c[0].matches('\u{2460}').count(), 9_000);
+    assert!(c[1].starts_with("Cline's last message, whole:\n> "));
+    assert_eq!(c[1].matches('\u{2461}').count(), 9_000);
+}
+
+#[test]
+fn i1083_a_short_last_message_leaves_the_rest_of_the_room_to_the_message_before() {
+    let before = "\u{2460}".repeat(7_000);
+    let last = "I fixed one defect.";
+    let d = text::description(&facts_both(&before, Some(last)));
+    assert_eq!(
+        d.matches('\u{2460}').count(),
+        text::DESCRIPTION_MESSAGE_CHARS - last.chars().count()
+    );
+    assert!(
+        d.contains("Cline's last message:\n> I fixed one defect."),
+        "{d}"
+    );
+    let c = text::comments_for_run(Engine::CLINE, Some(&before), Some(last), None);
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert!(c[0].starts_with("Cline's message before the review round, whole:\n"));
+}
+
+#[test]
+fn i1083_the_shorter_text_takes_what_it_needs_up_to_half_and_the_longer_the_rest() {
+    assert_eq!(text::share_room(100, 9_000, 6_000), (100, 5_900));
+    assert_eq!(text::share_room(9_000, 100, 6_000), (5_900, 100));
+    assert_eq!(text::share_room(9_000, 9_000, 6_000), (3_000, 3_000));
+    assert_eq!(text::share_room(0, 9_000, 6_000), (0, 6_000));
+    assert_eq!(text::share_room(9_000, 0, 6_000), (6_000, 0));
+}
+
+#[tokio::test]
+async fn i1083_the_pull_request_of_a_run_with_a_review_round_quotes_both_messages() {
+    let mem = Mem::default();
+    mem.seed(repo_target(), "p", MODEL);
+    mem.put_bundle();
+    let mut s = summary(
+        DirectOutcome::ReportedDone,
+        Some("I fixed one defect."),
+        true,
+    );
+    s.message_before_review = Some("| A1 | pytest -q | 0 |".into());
+    mem.put_summary(&s);
+    let op: Op = serde_json::from_value(
+        json!({"op": "plan-delivery", "runId": RUN, "staged": staged(),
+        "session": {"turn": turn_output(true), "failure": {}}}),
+    )
+    .unwrap();
+    let p: Value = handle(&mem.deps(), &op).await.unwrap();
+    let d = p["pushPr"]["description"].as_str().unwrap();
+    assert!(
+        d.contains("Cline's message before the review round:\n> | A1 | pytest -q | 0 |"),
+        "{d}"
+    );
+    assert!(
+        d.contains("Cline's last message:\n> I fixed one defect."),
+        "{d}"
+    );
+    assert_eq!(
+        p["package"]["direct"]["messageBeforeReview"],
+        "| A1 | pytest -q | 0 |"
+    );
+}
+
+#[tokio::test]
+async fn i1083_a_long_message_before_the_round_goes_whole_into_the_first_comment() {
+    let mem = Mem::default();
+    mem.seed(repo_target(), "p", MODEL);
+    mem.put_bundle();
+    let before = "\u{2460}".repeat(7_000);
+    let mut s = summary(
+        DirectOutcome::ReportedDone,
+        Some("I fixed one defect."),
+        true,
+    );
+    s.message_before_review = Some(before.clone());
+    mem.put_summary(&s);
+    let op: Op = serde_json::from_value(
+        json!({"op": "plan-delivery", "runId": RUN, "staged": staged(),
+        "session": {"turn": turn_output(true), "failure": {}}}),
+    )
+    .unwrap();
+    let p: Value = handle(&mem.deps(), &op).await.unwrap();
+    let first = p["pushPr"]["comments"][0].as_str().unwrap_or_default();
+    assert!(
+        first.starts_with("Cline's message before the review round, whole:\n> "),
+        "{}",
+        p["pushPr"]["comments"]
+    );
+    assert_eq!(first.matches('\u{2460}').count(), 7_000);
+}
+
+#[test]
+fn i1083_a_blank_message_before_the_round_leaves_the_comments_as_they_were() {
+    let long = "x".repeat(7_000);
+    assert_eq!(
+        text::comments_for_run(Engine::CLINE, Some("  \n"), Some(&long), Some("3 passed.")),
+        text::comments_for(Engine::CLINE, Some(&long), Some("3 passed."))
+    );
+    assert_eq!(
+        text::comments_for_run(Engine::CLINE, None, Some(&long), None),
+        text::comments_for(Engine::CLINE, Some(&long), None)
+    );
+}
+
+// Issue 1102 of the tracker: the header line about the review round.
+
+fn changed_round(count: u32, paths: Vec<String>) -> harness_protocol::direct::DirectReview {
+    serde_json::from_value(json!({
+        "status": "ran",
+        "commitBefore": "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0",
+        "commitAfter": "b2c3d4e5f6a7b8c9d0e1b2c3d4e5f6a7b8c9d0e1",
+        "changedFiles": true,
+        "result": "completed",
+        "deliveredChangedPathCount": count,
+        "deliveredChangedPaths": paths,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn i1102_the_review_line_names_the_engine_and_never_shows_for_a_snapshot() {
+    let r = changed_round(1, vec!["src/app.py".to_string()]);
+    let mut f = facts(Some("m"), Some(61));
+    f.review = Some(&r);
+    assert_eq!(
+        text::review_line(&f).as_deref(),
+        Some(
+            "After Cline's work turn, the review round changed files. The delivered head differs from a1b2c3d4e5f6, the head when the round began, in 1 path outside .ham/: src/app.py. Files that the work turn left uncommitted are among them too."
+        )
+    );
+    f.engine = Engine::new("opencode").unwrap();
+    assert!(
+        text::review_line(&f)
+            .unwrap()
+            .starts_with("After OpenCode's work turn")
+    );
+    f.from_snapshot = true;
+    assert_eq!(text::review_line(&f), None);
+    let skipped = harness_protocol::direct::DirectReview::skipped("off");
+    let mut g = facts(Some("m"), None);
+    g.review = Some(&skipped);
+    assert_eq!(text::review_line(&g), None);
+}
+
+#[test]
+fn i1102_a_long_review_line_leaves_the_closing_sentence_in_the_description() {
+    // The longest line the record allows: twelve paths of 160 characters and a count beyond them, beside the longest message the description
+    // quotes and a follow-up sentence.
+    let paths: Vec<String> = (0..12)
+        .map(|i| format!("src/{i:02}{}", "z".repeat(154)))
+        .collect();
+    assert!(paths.iter().all(|p| p.chars().count() == 160));
+    let r = changed_round(500, paths);
+    let message = "w".repeat(9_000);
+    let mut f = facts(Some(&message), Some(3_731));
+    f.review = Some(&r);
+    f.continues = Some(text::Continues {
+        run_id: RUN,
+        pull_request_url: Some("https://example.com/pull/1"),
+    });
+    let d = text::description_with(&f, true);
+    assert!(d.chars().count() <= text::PR_DESCRIPTION_MAX_CHARS);
+    assert!(d.contains(", and 488 more."), "{d}");
+    assert!(
+        d.ends_with("a comment below gives the report's result."),
+        "{d}"
+    );
+}
+
+/// The heading of the message before the review round in the pull request description names the engine that ran.
+#[test]
+fn i1083_the_description_names_the_engine_in_the_heading_of_the_message_before_the_round() {
+    let mut f = facts_both("| A1 | pytest -q | 0 |", Some("I fixed one defect."));
+    f.engine = Engine::OPENCODE;
+    let d = text::description(&f);
+    assert!(
+        d.contains("OpenCode's message before the review round:\n> | A1 | pytest -q | 0 |"),
+        "{d}"
+    );
+    assert!(
+        !d.contains("Cline's message before the review round"),
+        "{d}"
+    );
+}
+
+/// A message before the review round and no last message (a cancel during the round): the description quotes the message before the
+/// round, then says that the engine left no final message.
+#[test]
+fn i1083_a_message_before_the_round_and_no_last_message() {
+    let d = text::description(&facts_both("| A1 | pytest -q | 0 |", None));
+    let first = d
+        .find("Cline's message before the review round:\n> | A1 | pytest -q | 0 |")
+        .unwrap_or_else(|| panic!("{d}"));
+    let second = d
+        .find("Cline left no final message.")
+        .unwrap_or_else(|| panic!("{d}"));
+    assert!(first < second, "{d}");
 }

@@ -398,6 +398,7 @@ async fn start_follow_up<P: ControlPlane>(
         rules: None,
         no_rules: false,
         continue_file: None,
+        test_command_file: None,
         input_wait: None,
         skills: None,
         no_skills: false,
@@ -408,6 +409,7 @@ async fn start_follow_up<P: ControlPlane>(
         attach: Vec::new(),
         compute: None,
         max_run_hours: None,
+        stall_window_minutes: None,
         engine: engine.map(str::to_string),
         provider_sharing: None,
     };

@@ -9,6 +9,7 @@
     "direct turn config directory protected: given_to_root=false owner_uid=<n>",
     "direct turn copies: the first reading of the tree took <n>s",
     "direct turn engine starting",
+    "direct turn memory guard on floor_mib=1024 interval_ms=100",
     "direct turn automatic recovery on, no answer window",
     "direct turn disk reading: workspace 0 MiB used",
     "direct messages: the control plane cannot serve message control for this run (no-route: /internal/message-session is not served: /internal/message-session returned 405 (final)); the module stayed out of it",
@@ -208,7 +209,7 @@
     "usage": null,
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.66.0"
+      "protocol": "1.69.0"
     }
   },
   "wire": [

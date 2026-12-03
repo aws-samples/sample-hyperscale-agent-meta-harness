@@ -7,6 +7,7 @@
 //!
 //! A helper's text is display text. It never changes what a run does and it is never an outcome label (root invariant 1). A function whose
 //! output would change what a run does does not take the utility model; it names its own model and its own gate.
+//! One helper text can become a prompt: the suggestion of prompt help, and only after a person read it and chose it.
 //!
 //! Each helper function is a [`UtilityPurpose`] and has its own prompt, so it has its own smoke record: the top-level record of a catalog row
 //! is the record of the run name, and the optional `purposes` object of a row holds the records of the others. A purpose is served
@@ -28,12 +29,14 @@ use std::time::Duration;
 
 /// The catalog this build ships: one row today, Claude Haiku 5.5, with the records of its passing smoke runs beside it
 /// (`assets/smoke-utility-us.anthropic.claude-haiku-5-5.json` for the run name, `assets/smoke-utility-tags-us.anthropic.claude-haiku-5-5.json`
-/// for the run tags).
+/// for the run tags, `assets/smoke-utility-prompt-help-us.anthropic.claude-haiku-5-5.json` for prompt help).
 const CATALOG_JSON: &str = include_str!("../assets/utility-models.json");
 
 /// The smoke records this build holds, by file name: the files beside the catalog that a record id may name. A file that is missing here is
 /// a compile error (`include_str!`), and a record id that names a file not listed here fails [`UtilityModels::builtin`].
-const RECORDS: [(&str, &str); 2] = [
+/// The record of prompt help (`smoke-utility-prompt-help-<model>.json`) is the third: the row's `purposes["prompt-help"]` names it, and
+/// `tests/b668_prompthelp.rs` holds it to the code, so a change of the helper's fixed text or of its output cap needs a new record.
+const RECORDS: [(&str, &str); 3] = [
     (
         "smoke-utility-us.anthropic.claude-haiku-5-5.json",
         include_str!("../assets/smoke-utility-us.anthropic.claude-haiku-5-5.json"),
@@ -41,6 +44,10 @@ const RECORDS: [(&str, &str); 2] = [
     (
         "smoke-utility-tags-us.anthropic.claude-haiku-5-5.json",
         include_str!("../assets/smoke-utility-tags-us.anthropic.claude-haiku-5-5.json"),
+    ),
+    (
+        "smoke-utility-prompt-help-us.anthropic.claude-haiku-5-5.json",
+        include_str!("../assets/smoke-utility-prompt-help-us.anthropic.claude-haiku-5-5.json"),
     ),
 ];
 
@@ -96,12 +103,13 @@ pub struct PurposeRecord {
 pub struct PurposeRecords {
     pub run_name: Option<PurposeRecord>,
     pub run_tags: Option<PurposeRecord>,
+    pub prompt_help: Option<PurposeRecord>,
 }
 
 impl<'de> Deserialize<'de> for PurposeRecords {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         use serde::de::{Error, MapAccess, Visitor};
-        const WORDS: &[&str] = &["run-name", "run-tags"];
+        const WORDS: &[&str] = &["run-name", "run-tags", "prompt-help"];
         struct Records;
         impl<'de> Visitor<'de> for Records {
             type Value = PurposeRecords;
@@ -115,6 +123,7 @@ impl<'de> Deserialize<'de> for PurposeRecords {
                         match key.as_str() {
                             "run-name" => ("run-name", &mut out.run_name),
                             "run-tags" => ("run-tags", &mut out.run_tags),
+                            "prompt-help" => ("prompt-help", &mut out.prompt_help),
                             other => return Err(A::Error::unknown_field(other, WORDS)),
                         };
                     if slot.is_some() {
@@ -166,6 +175,11 @@ impl UtilityModel {
                 .run_tags
                 .as_ref()
                 .map(|r| r.smoke_record_id.as_str()),
+            UtilityPurpose::PromptHelp => self
+                .purposes
+                .prompt_help
+                .as_ref()
+                .map(|r| r.smoke_record_id.as_str()),
         }
     }
 
@@ -176,6 +190,11 @@ impl UtilityModel {
             UtilityPurpose::RunTags => self
                 .purposes
                 .run_tags
+                .as_ref()
+                .map(|r| r.smoked_at.as_str()),
+            UtilityPurpose::PromptHelp => self
+                .purposes
+                .prompt_help
                 .as_ref()
                 .map(|r| r.smoked_at.as_str()),
         }
@@ -301,6 +320,7 @@ fn check_purposes(m: &UtilityModel) -> Result<(), UtilityCatalogError> {
     let given = [
         (UtilityPurpose::RunName, m.purposes.run_name.as_ref()),
         (UtilityPurpose::RunTags, m.purposes.run_tags.as_ref()),
+        (UtilityPurpose::PromptHelp, m.purposes.prompt_help.as_ref()),
     ];
     for (purpose, record) in given {
         let Some(record) = record else { continue };
@@ -682,17 +702,24 @@ pub enum UtilityPurpose {
     RunName,
     /// The few topic and tech tags of a run.
     RunTags,
+    /// A clearer wording of a prompt, suggested before a run starts and sent only when a person chose it.
+    PromptHelp,
 }
 
 impl UtilityPurpose {
     /// The purposes the build knows.
-    pub const ALL: [UtilityPurpose; 2] = [UtilityPurpose::RunName, UtilityPurpose::RunTags];
+    pub const ALL: [UtilityPurpose; 3] = [
+        UtilityPurpose::RunName,
+        UtilityPurpose::RunTags,
+        UtilityPurpose::PromptHelp,
+    ];
 
     /// The word logs, metrics, the `purposes` object of the catalog and the setting `UTILITY_PURPOSES` carry.
     pub fn as_str(self) -> &'static str {
         match self {
             UtilityPurpose::RunName => "run-name",
             UtilityPurpose::RunTags => "run-tags",
+            UtilityPurpose::PromptHelp => "prompt-help",
         }
     }
 
@@ -702,11 +729,13 @@ impl UtilityPurpose {
     }
 
     /// The most characters the user turn may hold (`runname::MAX_USER_TEXT_CHARS`; for tags the 40 vocabulary lines and the longest
-    /// escaped excerpt, 3,007 characters that are all `&`, about 16,900 in all).
+    /// escaped excerpt, 3,007 characters that are all `&`, about 16,900 in all; for prompt help the longest prompt the helper reads,
+    /// `prompthelp::HELPER_INPUT_MAX_CHARS` characters that are all `&`, and its two tags).
     pub fn max_input_chars(self) -> usize {
         match self {
             UtilityPurpose::RunName => 12_100,
             UtilityPurpose::RunTags => 17_500,
+            UtilityPurpose::PromptHelp => 10_100,
         }
     }
 
@@ -715,29 +744,34 @@ impl UtilityPurpose {
         match self {
             UtilityPurpose::RunName => 64,
             UtilityPurpose::RunTags => crate::runtag::judge::MAX_TOKENS,
+            UtilityPurpose::PromptHelp => crate::prompthelp::MAX_TOKENS,
         }
     }
 
-    /// The most attempts at one call (one retry for a transient fault).
+    /// The most attempts at one call (one retry for a transient fault; none for prompt help, where a person waits for the answer).
     pub fn attempts(self) -> u32 {
         match self {
             UtilityPurpose::RunName | UtilityPurpose::RunTags => 2,
+            UtilityPurpose::PromptHelp => 1,
         }
     }
 
     /// The time one attempt may take.
     pub fn attempt_timeout(self) -> Duration {
         match self {
-            UtilityPurpose::RunName | UtilityPurpose::RunTags => Duration::from_secs(6),
+            UtilityPurpose::RunName | UtilityPurpose::RunTags | UtilityPurpose::PromptHelp => {
+                Duration::from_secs(6)
+            }
         }
     }
 
     /// The time the whole operation may take, retries included. The tag branch runs beside the name branch inside the 30 seconds of the
-    /// `name-run` operation, so its own budget is 20.
+    /// `name-run` operation, so its own budget is 20. Prompt help answers a person who waits: 8.
     pub fn op_deadline(self) -> Duration {
         match self {
             UtilityPurpose::RunName => Duration::from_secs(30),
             UtilityPurpose::RunTags => Duration::from_secs(20),
+            UtilityPurpose::PromptHelp => Duration::from_secs(8),
         }
     }
 }
@@ -1049,7 +1083,7 @@ fn cut_excerpt(text: &str) -> String {
 }
 
 /// `&`, `<` and `>` as entities, so a prompt cannot close the tag a helper wraps it in or forge a reply tag.
-fn escape_angle(text: &str) -> String {
+pub(crate) fn escape_angle(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     for c in text.chars() {
         match c {

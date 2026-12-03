@@ -1246,3 +1246,101 @@ async fn fix515_a_stand_in_stage_on_this_machine_is_never_read_or_switched() {
     assert!(matches!(msg, Msg::Started(Ok(_))), "{msg:?}");
     assert_eq!(fake.mem.posts(STARTS).len(), 1);
 }
+
+// ----: the first key of a burst agrees to nothing ---------------------------------------------------------------------------------
+
+/// A key the terminal sent, read at `at`: the entry the event loop gives the terminal's keys to.
+fn b1039_key(app: &mut App, c: char, at: std::time::Instant) -> Vec<Effect> {
+    app.terminal_key_at(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), at)
+}
+
+/// The event loop's clock reached `now`.
+fn b1039_time(app: &mut App, now: std::time::Instant) -> Vec<Effect> {
+    app.held_key_time_at(now)
+}
+
+/// The effects go to the runner the event loop uses, with the environment of the stage's config folder.
+async fn b1039_run(s: &Stage, effects: Vec<Effect>) -> Option<Msg> {
+    let mut last = None;
+    for effect in effects {
+        last = ham::tui::perform_with_env(&s.api, &s.home.downloads, effect, &s.env()).await;
+    }
+    last
+}
+
+/// An account in `default` whose switch works: the reads before the question, after `y` and after the switch.
+async fn b1039_stage(label: &str) -> Stage {
+    Stage::new(
+        label,
+        vec![
+            mode("default"),
+            mode("default"),
+            mode("provider_data_share"),
+        ],
+        mode("provider_data_share"),
+    )
+    .await
+}
+
+/// A pasted text that begins with y, on a terminal without bracketed paste, arrives as the keys y e s one millisecond apart. The first y
+/// is the first key of a burst: nothing is agreed, the account's mode is not asked to change, the account is not read again and no run
+/// starts. The question stays up, and a y typed after it still agrees.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b1039_y_e_s_one_millisecond_apart_switches_nothing_and_starts_nothing() {
+    let s = b1039_stage("b1039-yes").await;
+    let (mut app, _) = asked_live(&s).await;
+    let gets = s.gets();
+    let t = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut effects = Vec::new();
+    for (i, c) in "yes".chars().enumerate() {
+        effects.extend(b1039_key(
+            &mut app,
+            c,
+            t + std::time::Duration::from_millis(i as u64),
+        ));
+    }
+    effects.extend(b1039_time(&mut app, t + std::time::Duration::from_secs(1)));
+    let agreed = effects.len();
+    let msg = b1039_run(&s, effects).await;
+    marker("b1039-yes", &s);
+    assert_eq!(agreed, 0, "the first y of a burst agreed: {msg:?}");
+    assert!(
+        s.puts().is_empty(),
+        "the account's mode was asked to change: {:?}",
+        s.puts()
+    );
+    assert!(s.starts().is_empty(), "a run started");
+    assert_eq!(s.gets(), gets, "the account was read again");
+    let fx = press(&mut app, KeyCode::Char('y'));
+    assert!(
+        matches!(fx.as_slice(), [Effect::SubmitAgreed { .. }]),
+        "the question is still up: {fx:?}"
+    );
+}
+
+/// A y typed alone agrees, but not when it is read and not one millisecond before the burst window has passed. At the end of the window the
+/// mode is switched, read back and the run starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b1039_a_single_y_switches_and_starts_when_the_burst_window_has_passed() {
+    let s = b1039_stage("b1039-y").await;
+    let (mut app, _) = asked_live(&s).await;
+    let t = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let gap = ham::tui::burst::KEY_GAP;
+    let read = b1039_key(&mut app, 'y', t);
+    assert!(read.is_empty(), "the y agreed when it was read: {read:?}");
+    let early = b1039_time(&mut app, t + gap - std::time::Duration::from_millis(1));
+    assert!(
+        early.is_empty(),
+        "the y agreed one millisecond early: {early:?}"
+    );
+    assert!(s.puts().is_empty() && s.starts().is_empty());
+    let effects = b1039_time(&mut app, t + gap);
+    let msg = b1039_run(&s, effects).await;
+    marker("b1039-y", &s);
+    let Some(Msg::StartedWith { note, .. }) = msg else {
+        panic!("a y typed alone switches and starts: {msg:?}")
+    };
+    assert_eq!(s.puts(), vec!["provider_data_share".to_string()]);
+    assert_eq!(s.starts().len(), 1);
+    assert!(note.contains("from default"), "{note}");
+}

@@ -44,7 +44,7 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
   // built; the app resolves the same word again.
   const utility = (lookupEnv(env, "UTILITY_MODEL") ?? "").trim();
   const utilityModel = resolveUtilityModel(utility, REGION);
-  // The purposes the utility model serves (a comma list of run-name and run-tags). Absent or blank means every purpose the catalog row has a smoke
+  // The purposes the utility model serves (a comma list of run-name, run-tags and prompt-help). Absent or blank means every purpose the catalog row has a smoke
   // record for; a word that is no purpose, or a purpose with no record, stops the deploy by name here as well.
   const purposes = (lookupEnv(env, "UTILITY_PURPOSES") ?? "").trim();
   resolveUtilityPurposes(purposes, utilityModel);

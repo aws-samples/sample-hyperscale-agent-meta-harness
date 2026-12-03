@@ -25,6 +25,8 @@ const NAME_ID: &str = "s6:fixture/smoke-utility-fixture.json";
 const TAGS_ID: &str = "s6:us.anthropic.claude-haiku-5-5:us-east-1:converse+u2:2026-10-21/smoke-utility-tags-fixture.json";
 const NAME_AT: &str = "2026-10-20T07:00:00Z";
 const TAGS_AT: &str = "2026-10-21T17:00:00Z";
+const HELP_ID: &str = "s6:us.anthropic.claude-haiku-5-5:us-east-1:converse+u3:2026-11-30/smoke-utility-prompt-help-fixture.json";
+const HELP_AT: &str = "2026-11-30T00:00:00Z";
 
 fn tags_record() -> Value {
     json!({"smokeRecordId": TAGS_ID, "smokedAt": TAGS_AT})
@@ -128,7 +130,8 @@ fn purposes_object_is_parsed_and_each_record_is_required() {
     assert_eq!(d.record_id_for(UtilityPurpose::RunName), Some(NAME_ID));
     assert_eq!(d.record_id_for(UtilityPurpose::RunTags), Some(TAGS_ID));
     assert_eq!(d.smoked_at_for(UtilityPurpose::RunTags), Some(TAGS_AT));
-    for p in UtilityPurpose::ALL {
+    // The purposes whose records this catalog holds; prompt help is served only with a record of its own.
+    for p in [UtilityPurpose::RunName, UtilityPurpose::RunTags] {
         assert_eq!(c.resolve_for(p, None), Ok(UtilityChoice::Model(d)), "{p:?}");
         assert_eq!(
             c.resolve_for(p, Some("HAIKU")),
@@ -136,6 +139,32 @@ fn purposes_object_is_parsed_and_each_record_is_required() {
             "{p:?}"
         );
         assert_eq!(c.resolve_for(p, Some("off")), Ok(UtilityChoice::Disabled));
+    }
+    assert!(!d.selectable_for(UtilityPurpose::PromptHelp));
+    // With a record of prompt help beside the two, the row serves every purpose this build knows.
+    let every = catalog_with(|v| {
+        v["models"][0]["purposes"] = json!({
+            "run-tags": tags_record(),
+            "prompt-help": {"smokeRecordId": HELP_ID, "smokedAt": HELP_AT}
+        });
+    });
+    let all = UtilityModels::parse(&every).unwrap();
+    let row = all.default_model();
+    assert_eq!(row.record_id_for(UtilityPurpose::PromptHelp), Some(HELP_ID));
+    assert_eq!(row.smoked_at_for(UtilityPurpose::PromptHelp), Some(HELP_AT));
+    for p in UtilityPurpose::ALL {
+        assert!(row.selectable_for(p), "{p:?}");
+        assert_eq!(
+            all.resolve_for(p, None),
+            Ok(UtilityChoice::Model(row)),
+            "{p:?}"
+        );
+        assert_eq!(
+            all.resolve_for(p, Some("HAIKU")),
+            Ok(UtilityChoice::Model(row)),
+            "{p:?}"
+        );
+        assert_eq!(all.resolve_for(p, Some("off")), Ok(UtilityChoice::Disabled));
     }
 
     // The name record may be repeated inside `purposes` when it is the same record; the infra reader sees only the top level.
@@ -514,7 +543,10 @@ fn run_tags_caps_match_the_tag_module_and_the_worst_request_fits() {
     );
     assert_eq!(UtilityPurpose::from_word("Run-Tags"), None);
     assert_eq!(UtilityPurpose::from_word("run-summary"), None);
-    assert_eq!(UtilityPurpose::ALL, [UtilityPurpose::RunName, p]);
+    assert_eq!(
+        UtilityPurpose::ALL,
+        [UtilityPurpose::RunName, p, UtilityPurpose::PromptHelp]
+    );
     assert_eq!(p.max_output_tokens(), MAX_TOKENS);
     assert_eq!(p.attempts(), 2);
     assert_eq!(p.attempt_timeout(), Duration::from_secs(6));
@@ -574,6 +606,7 @@ fn built_in_row_serves_both_purposes() {
     let row = c.default_model();
     assert!(row.selectable_for(UtilityPurpose::RunName));
     assert!(row.selectable_for(UtilityPurpose::RunTags));
+    // Every purpose this build knows: the shipped row holds a record for each, the record of prompt help among them.
     for p in UtilityPurpose::ALL {
         assert!(row.selectable_for(p), "{p:?}");
         assert_eq!(
@@ -602,6 +635,19 @@ fn built_in_row_serves_both_purposes() {
     );
     assert!(
         row.smoked_at_for(UtilityPurpose::RunTags)
+            .is_some_and(|t| t.ends_with('Z'))
+    );
+    let help = row.record_id_for(UtilityPurpose::PromptHelp).unwrap();
+    assert!(
+        help.starts_with("s6:us.anthropic.claude-haiku-5-5:us-east-1:converse+u3:"),
+        "{help}"
+    );
+    assert!(
+        help.ends_with("/smoke-utility-prompt-help-us.anthropic.claude-haiku-5-5.json"),
+        "{help}"
+    );
+    assert!(
+        row.smoked_at_for(UtilityPurpose::PromptHelp)
             .is_some_and(|t| t.ends_with('Z'))
     );
     // The name record is the one it was: the row's top-level pair.
@@ -669,4 +715,45 @@ fn built_in_tags_record_matches_the_code_it_admits() {
     assert_eq!(record["u2"]["calls"], 152);
     assert_eq!(record["u2"]["conditions"], json!(["cold", "vocab"]));
     assert_eq!(record["u2"]["vocabularyLines"], 40);
+}
+
+/// A committed smoke record is the file its smoke run wrote, byte for byte: an edit of any member by hand fails here, also of a
+/// member that no other test reads. A new smoke run brings a new file and a new hash, in one change with the row's entry.
+#[test]
+fn b668_the_shipped_smoke_records_are_the_files_their_runs_wrote() {
+    let pinned = [
+        (
+            "smoke-utility-us.anthropic.claude-haiku-5-5.json",
+            "d563b8ee195cf805d11f5102a2640d919e83c004437d34de52e4a7c594552c1f",
+        ),
+        (
+            "smoke-utility-tags-us.anthropic.claude-haiku-5-5.json",
+            "392e5dec1e5f820f19d6fe2290b330bc310fd50176442c6868ce11a2db01007a",
+        ),
+        (
+            "smoke-utility-prompt-help-us.anthropic.claude-haiku-5-5.json",
+            "112797b6a6ce9f24e6715fefde9f280f5e9f0da3ae1a5993b29d6dff49cc7ff1",
+        ),
+    ];
+    for (file, want) in pinned {
+        let sha: String = Sha256::digest(std::fs::read(asset_path(file)).unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(sha, want, "{file}");
+    }
+    // Every record the shipped row cites is pinned: the row's own, and the record of each purpose that has one.
+    let row = UtilityModels::builtin().default_model();
+    let cited: Vec<&str> = UtilityPurpose::ALL
+        .iter()
+        .filter_map(|p| row.record_id_for(*p))
+        .map(|id| id.rsplit('/').next().unwrap())
+        .collect();
+    assert!(
+        cited.contains(&"smoke-utility-us.anthropic.claude-haiku-5-5.json"),
+        "TRIGGER PRESENT: the row cites the record of the run name"
+    );
+    for file in cited {
+        assert!(pinned.iter().any(|(name, _)| *name == file), "{file}");
+    }
 }

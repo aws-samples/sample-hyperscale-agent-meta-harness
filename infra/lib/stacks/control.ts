@@ -189,6 +189,9 @@ export class ControlStack extends Stack {
     const bucket = names.bucket(cfg);
     // By naming convention, like the worker-session role: the orchestration stack creates it.
     const runStateMachineArn = `arn:aws:states:${region}:${ACCOUNT}:stateMachine:${names.stateMachine(cfg, "run")}`;
+    // The helper function, by naming convention like the state machine above: the orchestration stack creates it.
+    const runSessionFunction = `${p}-run-session`;
+    const runSessionFunctionArn = `arn:aws:lambda:${region}:${ACCOUNT}:function:${runSessionFunction}`;
     const healthPartitions = {
       "ForAllValues:StringLike": { "dynamodb:LeadingKeys": INFERENCE_REGIONS.map((r) => `HEALTH#${r}#*`) },
     };
@@ -281,6 +284,10 @@ export class ControlStack extends Stack {
               Resource: security.dataKeyArn,
               Condition: { StringEquals: { "kms:ViaService": [`dynamodb.${region}.amazonaws.com`, `s3.${region}.amazonaws.com`] } } },
             { Sid: "StartRun", Effect: "Allow", Action: ["states:StartExecution"], Resource: runStateMachineArn },
+            // POST /v1/prompt-help asks the helper model through the run-session function (its op `help-prompt`), in that
+            // function's role; this role gets no grant on a model. IAM cannot hold an invoke to one op, so the grant is the function, and the
+            // adapter sends that op alone (crates/control-api/src/aws.rs, help_prompt_payload). The ARN is unqualified: the adapter names no version.
+            { Sid: "HelpPromptThroughRunSession", Effect: "Allow", Action: ["lambda:InvokeFunction"], Resource: runSessionFunctionArn },
             // A cancel stops the run's execution (named after the run) only for `?discard=true`; there is no child execution to list or
             // stop (SfnExecution::stop_children answers an empty list).
             { Sid: "CancelRun", Effect: "Allow", Action: ["states:StopExecution"],
@@ -333,6 +340,8 @@ export class ControlStack extends Stack {
       loggingConfig: { logGroup: fnLogs.ref, logFormat: "JSON" },
       environment: { variables: {
         TABLE_NAME: names.table(cfg), BUCKET_NAME: bucket, RUN_STATE_MACHINE_ARN: runStateMachineArn,
+        // The function that prompt help invokes (crates/control-api/src/main.rs); without the variable the route answers `off`.
+        RUN_SESSION_FUNCTION: runSessionFunction,
         // New Run items record the newest signed engine-policy version under policy routing,
         // the bootstrap version when the table holds none.
         ACCOUNT_ID: ACCOUNT, ENGINE_POLICY_VERSION: String(ENGINE_POLICY_VERSION), ENGINE_ROUTING: cfg.engineRouting,

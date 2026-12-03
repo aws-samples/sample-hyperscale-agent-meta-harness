@@ -628,3 +628,36 @@ fn b776_a_detail_and_an_error_keep_a_thousand_characters() {
     assert_eq!(s.error.as_ref().unwrap().chars().count(), 1_000);
     s.validate().unwrap();
 }
+
+/// Issue 1083: the message before the review round shares the size limit of the file with the last message. A message of control
+/// characters takes six bytes of JSON for each; the longer of the two is cut first, so the short last message stays whole and the file fits.
+#[test]
+fn i1083_a_huge_message_before_the_round_is_cut_first_and_the_file_fits() {
+    let mut s = build_summary(inputs(&done_raw("Reviewed it.")));
+    s.message_before_review = Some("\u{1}".repeat(200_000));
+    agentd::direct::summary::fit_summary(&mut s);
+    let bytes = serde_json::to_vec(&s).unwrap();
+    assert!(bytes.len() <= MAX_DIRECT_SUMMARY_BYTES, "{}", bytes.len());
+    s.validate().unwrap();
+    assert_eq!(s.cline_message.as_deref(), Some("Reviewed it."));
+    let kept = s.message_before_review.as_deref().unwrap_or("");
+    assert!(
+        !kept.is_empty() && kept.chars().all(|c| c == '\u{1}'),
+        "the end of the message is kept"
+    );
+}
+
+/// Issue 1083: the message before the review round keeps its last characters within the limit `validate` holds both messages to, as
+/// the last message does; a text of that many plain characters is far below the size limit of the file, so only this rule cuts it.
+#[test]
+fn i1083_a_message_before_the_round_over_the_limit_keeps_its_last_characters() {
+    let limit = harness_protocol::direct::MAX_CLINE_MESSAGE_CHARS;
+    let mut s = build_summary(inputs(&done_raw("Reviewed it.")));
+    s.message_before_review = Some(format!("{}END", "x".repeat(limit)));
+    agentd::direct::summary::fit_summary(&mut s);
+    s.validate().unwrap();
+    let kept = s.message_before_review.as_deref().unwrap();
+    assert_eq!(kept.chars().count(), limit);
+    assert!(kept.ends_with("xEND"));
+    assert_eq!(s.cline_message.as_deref(), Some("Reviewed it."));
+}

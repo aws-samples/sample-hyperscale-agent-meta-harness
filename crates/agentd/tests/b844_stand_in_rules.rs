@@ -1241,3 +1241,80 @@ fn b844_pytest_reads_one_settings_file_and_a_file_that_testpaths_names() {
     assert_eq!(stand_ins(&named), [1]);
     assert_eq!(left_out(&named), []);
 }
+
+/// pytest's newer settings files (`pytest.toml` and `.pytest.toml` since pytest 9, `.pytest.ini`, a `[tool.pytest]` table) come before
+/// `tox.ini`, and a section that only a comment names is no section: the same reading as the detection's settings.
+#[test]
+fn i1076_pytest_reads_its_newer_settings_files_first_and_no_section_of_a_comment() {
+    let rows = log(&[
+        "go test -v ./...",
+        "pytest other/test_x.py",
+        "pytest tests/test_a.py",
+    ]);
+    for (label, file, text) in [
+        (
+            "i1076-so-toml",
+            "pytest.toml",
+            "[pytest]\ntestpaths = [\"tests\"]\n",
+        ),
+        (
+            "i1076-so-hidden-toml",
+            ".pytest.toml",
+            "[pytest]\ntestpaths = [\"tests\"]\n",
+        ),
+        (
+            "i1076-so-hidden-ini",
+            ".pytest.ini",
+            "[pytest]\ntestpaths = tests\n",
+        ),
+        (
+            "i1076-so-native",
+            "pyproject.toml",
+            "[tool.pytest]\ntestpaths = [\"tests\"]\n",
+        ),
+    ] {
+        let root = tree(
+            label,
+            &[
+                (".ham/lifecycle/LOG.md", &rows),
+                ("go.mod", "module example.com/x\n"),
+                (file, text),
+                ("tox.ini", "[pytest]\ntestpaths = other\n"),
+                ("tests/test_a.py", PY_TEST),
+                ("other/test_x.py", PY_TEST),
+            ],
+        );
+        assert_eq!(stand_ins(&root), [1], "{label}");
+        assert_eq!(
+            left_out(&root),
+            [(
+                "pytest other/test_x.py".to_string(),
+                0,
+                LeftOutWhy::NotReached
+            )],
+            "{label}"
+        );
+    }
+    let comment = tree(
+        "i1076-so-comment",
+        &[
+            (".ham/lifecycle/LOG.md", &rows),
+            ("go.mod", "module example.com/x\n"),
+            (
+                "pyproject.toml",
+                "# [tool.pytest.ini_options] moved to tox.ini\n[tool.ruff]\nline-length = 100\n",
+            ),
+            ("tox.ini", "[pytest]\ntestpaths = tests\n"),
+            ("tests/test_a.py", PY_TEST),
+            ("other/test_x.py", PY_TEST),
+        ],
+    );
+    assert_eq!(
+        left_out(&comment),
+        [(
+            "pytest other/test_x.py".to_string(),
+            0,
+            LeftOutWhy::NotReached
+        )]
+    );
+}

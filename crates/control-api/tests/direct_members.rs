@@ -172,6 +172,32 @@ async fn every_bad_attachment_is_400_with_the_validators_words_and_nothing_is_wr
     }
 }
 
+// Issue 1074: a file that is not text travels as base64 (protocol 1.69.0). The service stores the item as sent, and an item whose content
+// does not decode is a 400 with the validator's words and never the content.
+#[tokio::test]
+async fn i1074_a_base64_attachment_is_stored_whole_and_one_that_does_not_decode_is_400() {
+    let w = World::new();
+    let good = vec![Attachment::binary("data.parquet", b"PAR1\x00\xff")];
+    let (status, v) = start(&w, "k-1", &with("attachments", json!(good))).await;
+    assert_eq!(status, 201, "{v}");
+    let run = v["runId"].as_str().unwrap();
+    assert_eq!(stored(&w, run).attachments, good);
+    let text: Value = serde_json::from_str(&stored_text(&w, run)).unwrap();
+    assert_eq!(text["attachments"][0]["encoding"], "base64");
+
+    let w = World::new();
+    let mut bad = good.clone();
+    bad[0].content = "not base64!".into();
+    let expected = check_attachments(&bad).unwrap_err();
+    assert_eq!(expected.problem.code(), "bad_base64");
+    let (status, v) = start(&w, "k-1", &with("attachments", json!(bad))).await;
+    assert_eq!(status, 400, "{v}");
+    assert_eq!(v["code"], "invalid-attachments", "{v}");
+    assert_eq!(v["message"], expected.to_string());
+    assert!(!v.to_string().contains("not base64!"), "{v}");
+    untouched(&w);
+}
+
 #[tokio::test]
 async fn b776_attachments_over_the_old_caps_are_stored_whole() {
     // The old limits were 32 files, 256 KiB a file and 2 MiB in all; the request as a whole is held to the platform's bound instead.

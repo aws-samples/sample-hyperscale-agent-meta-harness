@@ -618,7 +618,7 @@ async fn b875_the_longest_note_and_the_longest_notice_leave_a_stop_its_reason() 
 /// The words the validator writes for a delivered copy of a stored third-party file (`delivery::third_party`): two sentences.
 fn copy_violation(path: &str) -> Value {
     json!({"rule": "third-party-copy", "path": path, "detail": format!(
-        "{path} equals lib/{path} of https://example.org/lib: the bytes are the same. A delivered copy of third-party text is not allowed."
+        "{path} equals lib/{path} of https://example.org/lib (item 01K6A0000000000000000000T3, licence MIT): the bytes are the same. A delivered copy of third-party text is not allowed."
     )})
 }
 
@@ -657,8 +657,8 @@ async fn b875_the_violations_of_a_blocked_run_are_joined_as_sentences() {
     assert_eq!(
         reason,
         "bundle validation failed: \
-         third-party-copy a.c: a.c equals lib/a.c of https://example.org/lib: the bytes are the same. A delivered copy of third-party text is not allowed. \
-         third-party-copy b.c: b.c equals lib/b.c of https://example.org/lib: the bytes are the same. A delivered copy of third-party text is not allowed."
+         third-party-copy a.c: a.c equals lib/a.c of https://example.org/lib (item 01K6A0000000000000000000T3, licence MIT): the bytes are the same. A delivered copy of third-party text is not allowed. \
+         third-party-copy b.c: b.c equals lib/b.c of https://example.org/lib (item 01K6A0000000000000000000T3, licence MIT): the bytes are the same. A delivered copy of third-party text is not allowed."
     );
     // A violation that ends a sentence between two that do not: one space after it, a semicolon after the others.
     let reason = blocked_reason(json!([
@@ -672,7 +672,7 @@ async fn b875_the_violations_of_a_blocked_run_are_joined_as_sentences() {
     assert_eq!(
         reason,
         "bundle validation failed: bundle-size: the bundle is 3 bytes; the limit is 2 bytes; \
-         third-party-copy a.c: a.c equals lib/a.c of https://example.org/lib: the bytes are the same. A delivered copy of third-party text is not allowed. \
+         third-party-copy a.c: a.c equals lib/a.c of https://example.org/lib (item 01K6A0000000000000000000T3, licence MIT): the bytes are the same. A delivered copy of third-party text is not allowed. \
          path-glob x/y: x/y is outside the allowed paths; bundle: is there a source bundle? file-size big.bin: big.bin is 3 GB"
     );
 }

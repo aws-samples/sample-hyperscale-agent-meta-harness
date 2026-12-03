@@ -41,7 +41,7 @@ fn b696_a_report_without_a_reason_reads_as_before() {
 #[test]
 fn fix515_b696_a_reason_that_says_test_files_were_found_gives_the_sentence_that_they_were_not_run()
 {
-    let why = "it found Python test files (tests/test_app.py), and pyproject.toml names packages that the report does not install (it installs only the packages of requirements.txt); a .ham/test-command file in the repository names the install and test commands";
+    let why = "it found Python test files (tests/test_app.py), and pyproject.toml names packages that the report does not install (it installs only the packages of requirements.txt); a .ham/test-command file in the repository, or a file sent with --test-command, names the install and test commands";
     assert!(why.starts_with(harness_protocol::direct::NO_COMMAND_FOUND_TESTS));
     let s = no_command(Some(why)).summary();
     assert_eq!(

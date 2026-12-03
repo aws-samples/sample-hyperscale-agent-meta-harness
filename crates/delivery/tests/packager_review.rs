@@ -15,6 +15,7 @@ const HEAD: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
 fn evidence(review: Option<DirectReview>) -> DirectEvidence {
     DirectEvidence {
+        message_before_review: None,
         outcome: DirectOutcome::ReportedDone,
         label: DirectOutcome::ReportedDone.label().into(),
         detail: None,
@@ -65,6 +66,8 @@ fn ran() -> DirectReview {
         input_tokens: Some(4321),
         output_tokens: Some(876),
         result: Some(REVIEW_COMPLETED.into()),
+        delivered_changed_path_count: None,
+        delivered_changed_paths: None,
     }
 }
 
@@ -134,4 +137,43 @@ fn no_text_of_the_section_claims_a_check_of_the_work() {
         assert_eq!(banned_claim_word(section), None, "{section}");
         assert!(!section.contains('\r'), "{section}");
     }
+}
+
+// ---- the message before the review round (issue 1083) ----------------------------------------------------------------------------
+
+fn md_with(before: Option<&str>) -> String {
+    let mut direct = evidence(Some(ran()));
+    direct.message_before_review = before.map(str::to_string);
+    render_evidence(&PackageRequest {
+        run_id: RUN.into(),
+        repo: "hamh-e2e-python-calc-20260925".into(),
+        base_sha: None,
+        judged_base_sha: None,
+        head_sha: HEAD.into(),
+        objective: "Add percent_change(a, b)".into(),
+        target: Default::default(),
+        pr_url: None,
+        direct,
+    })
+}
+
+#[test]
+fn i1083_the_message_before_the_round_has_its_own_section_before_the_last_message() {
+    let text = md_with(Some("| A1 | pytest -q | 0 |\n| A2 | ruff check | 0 |"));
+    let find = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s:?} in {text}"));
+    let (a, a2, b, c) = (
+        find("## Cline's message before the review round\n\n> | A1 | pytest -q | 0 |\n"),
+        find("> | A2 | ruff check | 0 |"),
+        find("## Cline's last message\n\n> Added pct(a, b)."),
+        find("## Review round"),
+    );
+    assert!(a < a2 && a2 < b && b < c, "{text}");
+}
+
+#[test]
+fn i1083_without_it_the_evidence_is_what_it_was() {
+    let before = md(Some(ran()));
+    assert_eq!(md_with(None), before);
+    assert_eq!(md_with(Some("  \n")), before);
+    assert!(!before.contains("before the review round"), "{before}");
 }

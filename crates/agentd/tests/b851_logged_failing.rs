@@ -802,7 +802,7 @@ async fn b851_a_suite_that_fails_in_the_clean_checkout_still_reads_as_failed() {
     assert_eq!(s.claim(), None);
     assert_eq!(
         s.sentence(),
-        "`python3 -m pytest -q` exited 1 in a clean checkout; the runner reported 6 passed, 1 failed."
+        "2 of 2 test commands failed in a clean checkout. The first, `python3 -m pytest -q`, exited 1; the runner reported 6 passed, 1 failed for it."
     );
 }
 
@@ -833,9 +833,12 @@ async fn b851_a_failed_row_with_no_later_passing_row_runs_and_reads_as_it_ran() 
         "{r:?}"
     );
     assert_eq!(r.steps[0].output_tail, format!("{SEVEN_PASSED}\n"));
+    // The plain `pytest -q` stopped while collecting the tests: its error is no failed test, and no test of that command ran.
+    let s = r.summary();
+    assert_eq!(s.collection_errors, Some(1));
     assert_eq!(
-        r.summary().sentence(),
-        "`pytest -q` exited 2 in a clean checkout; the runner reported 7 passed, 1 failed."
+        s.sentence(),
+        "1 of 2 test commands failed in a clean checkout. `pytest -q` exited 2; pytest stopped while collecting its tests, with 1 error during collection, so none of its tests ran."
     );
 }
 
@@ -881,7 +884,7 @@ async fn b851_a_suite_whose_later_run_left_a_folder_out_still_reads_as_failed() 
     assert_eq!(s.claim(), None);
     assert!(
         s.sentence()
-            .starts_with("`pytest -q` exited 2 in a clean checkout"),
+            .starts_with("1 of 2 test commands failed in a clean checkout. `pytest -q` exited 2"),
         "{}",
         s.sentence()
     );

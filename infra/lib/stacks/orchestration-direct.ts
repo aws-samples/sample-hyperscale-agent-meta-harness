@@ -252,7 +252,7 @@ export class DirectOrchestrationStack extends Stack {
         RESEARCH_TABLE_NAME: names.researchTable(cfg), RESEARCH_PROVIDER: props.researchProvider,
         // The utility model's row id, or `off`; absent, blank or unknown reads as off in the Lambda.
         UTILITY_MODEL: props.utilityModel.value,
-        // The purposes the stage runs, a comma list in catalog order (`run-name,run-tags` by default), or `off` with the model.
+        // The purposes the stage runs, a comma list in catalog order (`run-name,run-tags,prompt-help` by default), or `off` with the model.
         UTILITY_PURPOSES: props.utilityPurposes.value,
         // Built from the names, not referenced: the machine's definition names this function.
         RUN_STATE_MACHINE_ARN: runMachineArn,

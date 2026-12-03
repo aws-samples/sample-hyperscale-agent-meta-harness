@@ -7,6 +7,10 @@
 //!   INDEX.json  INDEX.md            0444, one row per file: name, SHA-256, bytes, path
 //! ```
 //!
+//! A file that is not text arrives as base64 (protocol 1.69.0): what is written is its decoded bytes ([`Attachment::bytes`]), never the
+//! base64 text, and its row in both indexes says so (`"binary": true` in `INDEX.json`, "not text: use the file by its path" in `INDEX.md`),
+//! so the engine points a test at the file and does not read it as context.
+//!
 //! Rules: a link or a file where the directory belongs is refused and never followed; a directory that is there without the marker is not
 //! agentd's, so it is never written into or removed ("already there"); a directory with the marker is what an earlier attempt of this run
 //! placed, so it is replaced (a second invocation of the same run on the same VM starts from what the first one found). Every file is created
@@ -37,6 +41,8 @@ pub struct PlacedItem {
     pub sha256: String,
     pub bytes: u64,
     pub path: PathBuf,
+    /// The file came as base64: it is not text (protocol 1.69.0).
+    pub binary: bool,
 }
 
 /// What was placed.
@@ -153,18 +159,25 @@ fn write_all(dir: &Path, run_id: &str, items: &[Attachment], now: &str) -> Resul
     let mut placed = Vec::with_capacity(items.len());
     for a in items {
         let path = dir.join(&a.name);
-        write_new(&path, a.content.as_bytes())?;
+        // The file's bytes: the decoded content of a base64 item. The words name the rule, never the content.
+        let bytes = a.bytes().map_err(|p| format!("attachments: an item {p}"))?;
+        write_new(&path, &bytes)?;
         placed.push(PlacedItem {
             name: a.name.clone(),
-            sha256: sha256_hex(a.content.as_bytes()),
-            bytes: a.content.len() as u64,
+            sha256: sha256_hex(&bytes),
+            bytes: bytes.len() as u64,
             path,
+            binary: a.is_binary(),
         });
     }
     let rows: Vec<_> = placed
         .iter()
         .map(|p| {
-            json!({"name": p.name, "sha256": p.sha256, "bytes": p.bytes, "path": p.path.display().to_string(), "rel": format!("{DIR}/{}", p.name)})
+            let mut row = json!({"name": p.name, "sha256": p.sha256, "bytes": p.bytes, "path": p.path.display().to_string(), "rel": format!("{DIR}/{}", p.name)});
+            if p.binary {
+                row["binary"] = json!(true);
+            }
+            row
         })
         .collect();
     let mut index =
@@ -176,8 +189,13 @@ fn write_all(dir: &Path, run_id: &str, items: &[Attachment], now: &str) -> Resul
         "| Origin | Date read | sha256 | Licence | Why it matters |\n| --- | --- | --- | --- | --- |\n",
     );
     for p in &placed {
+        let use_it = if p.binary {
+            "; not text: use the file by its path, do not read it as text"
+        } else {
+            ""
+        };
         table.push_str(&format!(
-            "| attached by you: {} | {} | {} | the user's own file | stored copy at {DIR}/{} |\n",
+            "| attached by you: {} | {} | {} | the user's own file | stored copy at {DIR}/{}{use_it} |\n",
             p.name,
             day_of(now),
             p.sha256,

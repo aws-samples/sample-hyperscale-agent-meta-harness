@@ -190,8 +190,9 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
 /// setting adds one line).
 // Added one row, the delivery note one, reading a stopped session's storage back one, the update notice.
 // Added one row, the earlier records.
-// Added one row, the prompt as the goal.
-const WHOLE_LIST_ROWS: u16 = 68;
+// Added one row, the prompt as the goal, and one more, prompt help.
+// Added three, the settings of the memory guard.
+const WHOLE_LIST_ROWS: u16 = 72;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -261,7 +262,7 @@ fn rows_are_generated_from_the_registry_and_the_locked_line_names_the_seven_clas
         ],
         "{text}"
     );
-    assert_eq!(ROWS.len(), 53);
+    assert_eq!(ROWS.len(), 57);
     // The groups of the registry head the rows.
     for g in ["Run", "Interface", "Paths", "Run limits", "Connection"] {
         assert!(
@@ -1645,4 +1646,211 @@ fn a_repository_the_person_typed_in_the_new_run_form_stays_when_the_default_chan
     step(&mut app, &mut clock, KeyCode::Char('n'));
     assert!(screen(&app).contains("cc:typed-here"), "{}", screen(&app));
     assert!(!screen(&app).contains("cc:other"), "{}", screen(&app));
+}
+
+#[test]
+fn b668_the_prompt_help_row_switches_the_ask_of_the_new_run_form_off_and_on_again() {
+    let w = World::new("prompt-help", Some(OWNER));
+    let (mut app, mut clock) = open(&w);
+    // The app was told the default at its start (`cli::apply_ui_settings`; `b668_prompt_help_wiring.rs` holds that call).
+    app.set_prompt_help(true);
+
+    // The row switched off on the Settings screen (the first table of the file waits for a second Enter).
+    goto(&mut app, &mut clock, "Prompt help");
+    assert!(step(&mut app, &mut clock, KeyCode::Enter).is_empty());
+    let effects = step(&mut app, &mut clock, KeyCode::Enter);
+    assert_eq!(effects, vec![set(Key::RunPromptHelp, "false")]);
+    assert!(feed(&mut app, &w, effects).is_empty());
+
+    // On the New run form Ctrl-S now starts the run with the typed text and asks nobody.
+    step(&mut app, &mut clock, KeyCode::Esc);
+    step(&mut app, &mut clock, KeyCode::Char('n'));
+    assert_eq!(app.screen(), Screen::Composer);
+    type_in(&mut app, &mut clock, "add a test");
+    step(&mut app, &mut clock, KeyCode::Tab);
+    step(&mut app, &mut clock, KeyCode::Right);
+    step(&mut app, &mut clock, KeyCode::Right);
+    let effects = chat_support::ctrl(&mut app, &mut clock, 's');
+    assert!(
+        matches!(effects.as_slice(), [Effect::SubmitDirect { args, .. }] if args.prompt == "add a test"),
+        "off: a start and no ask: {effects:?}"
+    );
+    // The test sends nothing: the start comes back with an error and the form is there again.
+    app.update(Msg::Started(Err("not sent by the test".into())));
+
+    // The row switched on again: the same form asks the helper once and starts nothing.
+    step(&mut app, &mut clock, KeyCode::Esc);
+    let effects = step(&mut app, &mut clock, KeyCode::Char('s'));
+    feed(&mut app, &w, effects);
+    assert_eq!(app.screen(), Screen::Settings);
+    goto(&mut app, &mut clock, "Prompt help");
+    let effects = step(&mut app, &mut clock, KeyCode::Enter);
+    assert_eq!(effects, vec![set(Key::RunPromptHelp, "true")]);
+    assert!(feed(&mut app, &w, effects).is_empty());
+    step(&mut app, &mut clock, KeyCode::Esc);
+    step(&mut app, &mut clock, KeyCode::Char('n'));
+    let effects = chat_support::ctrl(&mut app, &mut clock, 's');
+    assert!(
+        matches!(effects.as_slice(), [Effect::PromptHelp { prompt, .. }] if prompt == "add a test"),
+        "on again: one ask and no start: {effects:?}"
+    );
+}
+
+// ----: which keys of the screen wait out the burst window -------------------------------------------------------------------------
+
+/// A text box of the screen has the keyboard: a letter is text there and is handled when the terminal's key is read. On the rows a
+/// letter is a command of the screen and waits out the burst window (`ham::tui::burst::KEY_GAP`), and so does Enter in the box.
+#[test]
+fn b1039_a_letter_in_a_text_box_of_the_screen_is_not_held_and_a_command_letter_is() {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
+    let w = World::new("b1039-box", Some(OWNER));
+    let (mut app, mut clock) = open(&w);
+    goto(&mut app, &mut clock, "Region");
+    // On the row: `u` is the command that brings the default back.
+    let at = clock.after(400);
+    assert!(
+        app.terminal_key_at(key(KeyCode::Char('u')), at).is_empty(),
+        "a command letter acted when it was read"
+    );
+    assert_eq!(
+        app.held_key_due(),
+        Some(at + ham::tui::burst::KEY_GAP),
+        "a command letter is held"
+    );
+    let (mut app, mut clock) = open(&w);
+    goto(&mut app, &mut clock, "Region");
+    assert!(step(&mut app, &mut clock, KeyCode::Enter).is_empty());
+    assert!(screen(&app).contains("us-east-1"), "{}", screen(&app));
+    // In the box: a letter and Backspace are text.
+    for code in [KeyCode::Char('u'), KeyCode::Char('q'), KeyCode::Backspace] {
+        let at = clock.after(400);
+        assert!(app.terminal_key_at(key(code), at).is_empty(), "{code:?}");
+        assert_eq!(
+            app.held_key_due(),
+            None,
+            "{code:?} is text in the box and is handled at once"
+        );
+    }
+    assert!(screen(&app).contains("us-east-1u"), "{}", screen(&app));
+    let at = clock.after(400);
+    assert!(app.terminal_key_at(key(KeyCode::Enter), at).is_empty());
+    assert_eq!(
+        app.held_key_due(),
+        Some(at + ham::tui::burst::KEY_GAP),
+        "the Enter of the box is held"
+    );
+}
+
+// ----: the keys of a row that write or hand the file away, inside a burst of keys --------------------------------------------------
+
+/// The screen with the row `Goal loop` set to off in the file, the cursor on that row, and an instant behind every key so far.
+fn b1039_on_a_set_row(w: &World) -> (App, std::time::Instant) {
+    let (mut app, mut clock) = open(w);
+    goto(&mut app, &mut clock, "Goal loop");
+    step(&mut app, &mut clock, KeyCode::Enter);
+    let effects = step(&mut app, &mut clock, KeyCode::Enter);
+    feed(&mut app, w, effects);
+    assert_eq!(
+        w.read(),
+        format!("{OWNER}{GOAL_OFF}"),
+        "set-up: the row is set"
+    );
+    let at = clock.after(400);
+    (app, at)
+}
+
+/// The letters of `text` one millisecond apart from `at` on through the entry the event loop gives the terminal's keys to, then the
+/// clock one second later: every effect.
+fn b1039_burst(app: &mut App, text: &str, at: std::time::Instant) -> Vec<Effect> {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    let mut effects = Vec::new();
+    for (i, c) in text.chars().enumerate() {
+        let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        effects.extend(app.terminal_key_at(key, at + std::time::Duration::from_millis(i as u64)));
+    }
+    effects.extend(app.held_key_time_at(at + std::time::Duration::from_secs(1)));
+    effects
+}
+
+/// The letter `c` typed alone at `at`: nothing when it is read, nothing one millisecond before its window ends, and its effects at
+/// that instant.
+fn b1039_alone(app: &mut App, c: char, at: std::time::Instant) -> Vec<Effect> {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    let gap = ham::tui::burst::KEY_GAP;
+    let read = app.terminal_key_at(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), at);
+    assert!(read.is_empty(), "{c:?} acted when it was read: {read:?}");
+    assert_eq!(app.held_key_due(), Some(at + gap), "{c:?} is held");
+    let early = app.held_key_time_at(at + gap - std::time::Duration::from_millis(1));
+    assert!(
+        early.is_empty(),
+        "{c:?} acted one millisecond early: {early:?}"
+    );
+    app.held_key_time_at(at + gap)
+}
+
+/// `u` on a row that is set takes the key out of the file. As the first key of a pasted text it writes nothing.
+#[test]
+fn b1039_u_x_z_one_millisecond_apart_on_a_set_row_takes_no_key_out_of_the_file() {
+    let w = World::new("b1039-u-burst", Some(OWNER));
+    let (mut app, at) = b1039_on_a_set_row(&w);
+    let effects = b1039_burst(&mut app, "uxz", at);
+    let said = format!("{effects:?}");
+    println!("B1039 TRIGGER PRESENT: u x z one millisecond apart on a set row: effects {said}");
+    let n = effects.len();
+    feed(&mut app, &w, effects);
+    assert_eq!(
+        (n, w.read()),
+        (0, format!("{OWNER}{GOAL_OFF}")),
+        "u x z one millisecond apart on a set row wrote the file: {said}"
+    );
+}
+
+/// `u` typed alone takes the key out of the file when its window has passed, and not before.
+#[test]
+fn b1039_a_u_typed_alone_takes_the_key_out_of_the_file_at_the_bound() {
+    let w = World::new("b1039-u-alone", Some(OWNER));
+    let (mut app, at) = b1039_on_a_set_row(&w);
+    let effects = b1039_alone(&mut app, 'u', at);
+    assert_eq!(effects, vec![apply(Key::RunGoal, Op::Unset)]);
+    feed(&mut app, &w, effects);
+    assert_eq!(w.read(), OWNER);
+}
+
+/// `e` on a row hands the terminal to the editor on the file. As the first key of a pasted text it starts no editor: the rest of
+/// the text would be typed into it.
+#[test]
+fn b1039_e_x_z_one_millisecond_apart_on_a_row_starts_no_editor() {
+    let w = World::new("b1039-e-burst", Some(OWNER));
+    let (mut app, mut clock) = open(&w);
+    goto(&mut app, &mut clock, "Goal loop");
+    let at = clock.after(400);
+    let effects = b1039_burst(&mut app, "exz", at);
+    println!("B1039 TRIGGER PRESENT: e x z one millisecond apart on a row: effects {effects:?}");
+    assert!(
+        effects.is_empty(),
+        "e x z one millisecond apart on a row started the editor: {effects:?}"
+    );
+    assert!(
+        !screen(&app).contains("the editor has the terminal"),
+        "{}",
+        screen(&app)
+    );
+    assert_eq!(w.read(), OWNER);
+}
+
+/// `e` typed alone starts the editor when its window has passed, and not before.
+#[test]
+fn b1039_an_e_typed_alone_on_a_row_starts_the_editor_at_the_bound() {
+    let w = World::new("b1039-e-alone", Some(OWNER));
+    let (mut app, mut clock) = open(&w);
+    goto(&mut app, &mut clock, "Goal loop");
+    let at = clock.after(400);
+    let effects = b1039_alone(&mut app, 'e', at);
+    assert_eq!(
+        effects,
+        vec![Effect::RunTerminal {
+            argv: vec!["config".into(), "edit".into()]
+        }]
+    );
 }

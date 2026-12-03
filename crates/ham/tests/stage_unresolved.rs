@@ -92,9 +92,15 @@ async fn the_api_error_every_command_prints_carries_the_same_words() {
 
 #[tokio::test]
 async fn a_refused_connection_gets_no_hint() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Bound and never listening: the port refuses every connection, and no other process can take it while this test runs.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let port = held.local_addr().unwrap().port();
+    assert!(
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),
+        "the port that must refuse can be taken"
+    );
     let e = plane(&format!("http://127.0.0.1:{port}/live"))
         .call("GET", "/v1/runs", &[], Vec::new())
         .await

@@ -749,7 +749,8 @@ fn write_new(path: &Path, content: &str, executable: bool) -> Result<(), String>
 
 /// Replaces the plain file at `path` with `content`: the text goes to a new file in the same folder, which gets the permissions of the old one
 /// (a script stays executable) and is renamed over it. At every moment the name holds the old text or the new text, the old inode is never
-/// written into, and a failure leaves the old file and removes the new one.
+/// written into, and a failure leaves the old file and removes the new one. Every sentence of a failure starts with `path`: a new file
+/// that the folder does not take is said with the file and the folder, not with the hidden name.
 fn replace_file(path: &Path, content: &str) -> Result<(), String> {
     let shown = path.display();
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
@@ -774,7 +775,13 @@ fn replace_file(path: &Path, content: &str) -> Result<(), String> {
         let mut file = match opts.open(&tmp) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("{}: {e}", tmp.display())),
+            // The sentence names the file a person knows and the folder that took no new file, never the hidden name.
+            Err(e) => {
+                return Err(format!(
+                    "{shown}: the new text could not be written into {}: {e}",
+                    dir.display()
+                ));
+            }
         };
         let written = file
             .write_all(content.as_bytes())

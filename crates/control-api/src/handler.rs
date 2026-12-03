@@ -623,6 +623,17 @@ pub trait Execution: Send + Sync {
     fn deploy_lock(&self) -> impl Future<Output = Result<Option<DeployLock>, StoreError>> + Send {
         async { Ok(None) }
     }
+    /// Prompt help: asks the helper model for a clearer wording of `prompt` and waits for the answer. The route has checked the
+    /// prompt before it calls this (`crate::prompt_help`). `Ok` is the helper's own answer with its state word; `Err` is a call that did not
+    /// come back with one. Defaults to `off`: an execution client without a helper serves no prompt help.
+    fn help_prompt(
+        &self,
+        prompt: &str,
+    ) -> impl Future<Output = Result<harness_protocol::api::v1::PromptHelpResponse, StoreError>> + Send
+    {
+        let _ = prompt;
+        async { Ok(crate::prompt_help::off()) }
+    }
     /// Stops the `run` execution `name` with `cause`; a name with no execution is a success.
     fn stop(&self, name: &str, cause: &str) -> impl Future<Output = Result<(), StoreError>> + Send {
         let _ = (name, cause);
@@ -793,6 +804,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         }
         (["v1", "search"], "GET") => crate::search::get_search(&req, &caller, deps).await,
         (["v1", "tags", "edit"], "POST") => crate::tags::edit(&req, &caller, deps).await,
+        (["v1", "prompt-help"], "POST") => crate::prompt_help::help(&req, deps).await,
         (["v1", "runs", id, "snapshot", "download-url"], "POST") => {
             crate::snapshot::download_url(&req, id, &caller, deps).await
         }
@@ -845,6 +857,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
             | ["v1", "runs", _, "messages", _, "withdraw"]
             | ["v1", "models" | "whoami" | "repos" | "search"]
             | ["v1", "tags", "edit"]
+            | ["v1", "prompt-help"]
             | ["v1", "admin", "repos"],
             _,
         ) => not_allowed(method),

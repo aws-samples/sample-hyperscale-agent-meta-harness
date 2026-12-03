@@ -20,7 +20,7 @@ use ham_core::run_index::{RunIndexItem, owner_pk, search_sk};
 use ham_core::runsearch::{SK_CEILING, SearchItem, chat_ceiling, chat_floor};
 use ham_core::runtag::dynamo::{Av, UpdateSpec};
 use ham_core::transcript::TRANSCRIPT_FEATURE;
-use harness_protocol::api::v1::DownloadUrlResponse;
+use harness_protocol::api::v1::{DownloadUrlResponse, PromptHelpResponse};
 use harness_protocol::direct::DIRECT_AGENT_ID;
 use harness_protocol::envelope::Envelope;
 use harness_protocol::messages::{MessageView, MessagesPage, SendMessageRequest};
@@ -1804,6 +1804,107 @@ impl Blobs for S3Blobs {
     }
 }
 
+/// The longest this service waits for the op `help-prompt`: the op's own 8 s and one more for the way there and back. `ham` waits 10 s.
+pub const HELP_PROMPT_TIMEOUT: Duration = Duration::from_secs(9);
+
+/// The whole payload of the invocation: the fixed op and the prompt. This service sends the function nothing else, so it can ask it for
+/// no other op.
+pub fn help_prompt_payload(prompt: &str) -> Value {
+    serde_json::json!({"op": "help-prompt", "prompt": prompt})
+}
+
+/// The name of the helper function from the environment (`RUN_SESSION_FUNCTION`), or none: a stage whose function has no such variable
+/// serves no prompt help.
+pub fn run_session_function(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+    lookup("RUN_SESSION_FUNCTION")
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// The run-session function as the helper of prompt help. The helper model is called there, in that function's role; this
+/// service holds no grant on a model.
+#[derive(Clone, Debug)]
+pub struct RunSessionHelper {
+    /// A client that makes one attempt (build it with retries off): a person waits for the answer.
+    pub client: aws_sdk_lambda::Client,
+    /// The function's name.
+    pub function: String,
+}
+
+impl RunSessionHelper {
+    /// The helper the environment names, with a client that does not retry.
+    pub fn from_lookup(
+        config: &aws_config::SdkConfig,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
+        let function = run_session_function(lookup)?;
+        let conf = aws_sdk_lambda::config::Builder::from(config)
+            .retry_config(aws_sdk_lambda::config::retry::RetryConfig::disabled())
+            .build();
+        Some(RunSessionHelper {
+            client: aws_sdk_lambda::Client::from_conf(conf),
+            function,
+        })
+    }
+
+    /// Asks the function for a clearer wording of `prompt` and waits [`HELP_PROMPT_TIMEOUT`] at the most.
+    pub async fn help_prompt(&self, prompt: &str) -> Result<PromptHelpResponse, StoreError> {
+        self.help_prompt_within(prompt, HELP_PROMPT_TIMEOUT).await
+    }
+
+    /// [`Self::help_prompt`] with another limit (tests). One synchronous invocation with [`help_prompt_payload`]. Every error has fixed
+    /// words and, at the most, the service's error code: never the service's message, the function's error text or a word of the prompt.
+    pub async fn help_prompt_within(
+        &self,
+        prompt: &str,
+        limit: Duration,
+    ) -> Result<PromptHelpResponse, StoreError> {
+        use aws_sdk_lambda::error::ProvideErrorMetadata as _;
+        let call = self
+            .client
+            .invoke()
+            .function_name(&self.function)
+            .invocation_type(aws_sdk_lambda::types::InvocationType::RequestResponse)
+            .payload(aws_sdk_lambda::primitives::Blob::new(
+                help_prompt_payload(prompt).to_string(),
+            ))
+            .send();
+        let out = match tokio::time::timeout(limit, call).await {
+            Err(_) => {
+                return Err(StoreError::Unavailable(
+                    "the helper function did not answer in time".into(),
+                ));
+            }
+            Ok(Err(e)) => {
+                return Err(match e.code() {
+                    // No grant, or no such function: the stage's own setup, and a retry cannot help.
+                    Some(code @ ("AccessDeniedException" | "ResourceNotFoundException")) => {
+                        StoreError::NotSetUp(format!(
+                            "the helper function could not be invoked ({code})"
+                        ))
+                    }
+                    Some(code) => StoreError::Unavailable(format!(
+                        "the helper function could not be invoked ({code})"
+                    )),
+                    None => StoreError::Unavailable(
+                        "the helper function could not be invoked (no answer)".into(),
+                    ),
+                });
+            }
+            Ok(Ok(out)) => out,
+        };
+        if out.function_error().is_some() {
+            return Err(StoreError::Unavailable(
+                "the helper function ended with an error".into(),
+            ));
+        }
+        let bytes = out.payload().map(|b| b.as_ref()).unwrap_or_default();
+        serde_json::from_slice::<PromptHelpResponse>(bytes).map_err(|_| {
+            StoreError::Unavailable("the helper function's answer is no prompt-help answer".into())
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SfnExecution {
     pub client: aws_sdk_sfn::Client,
@@ -1812,6 +1913,8 @@ pub struct SfnExecution {
     /// `/hamh/<stage>`: the deploy writes `<prefix>/deployment-digest` and
     /// `<prefix>/deployed-source-tree` after every stack is up.
     pub deployment_prefix: String,
+    /// The helper of prompt help, when the function's environment names one; without it the stage serves no prompt help.
+    pub helper: Option<RunSessionHelper>,
 }
 
 impl Execution for SfnExecution {
@@ -1835,6 +1938,13 @@ impl Execution for SfnExecution {
                 Ok(())
             }
             Err(e) => Err(unavailable(e)),
+        }
+    }
+
+    async fn help_prompt(&self, prompt: &str) -> Result<PromptHelpResponse, StoreError> {
+        match &self.helper {
+            Some(helper) => helper.help_prompt(prompt).await,
+            None => Ok(crate::prompt_help::off()),
         }
     }
 

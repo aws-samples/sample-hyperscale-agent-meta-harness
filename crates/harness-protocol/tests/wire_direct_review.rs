@@ -201,6 +201,8 @@ fn ran() -> DirectReview {
         input_tokens: Some(4321),
         output_tokens: Some(876),
         result: Some(REVIEW_COMPLETED.into()),
+        delivered_changed_path_count: None,
+        delivered_changed_paths: None,
     }
 }
 
@@ -327,6 +329,8 @@ fn the_sentence_says_what_happened_and_claims_nothing_about_the_work() {
         input_tokens: None,
         output_tokens: None,
         result: None,
+        delivered_changed_path_count: None,
+        delivered_changed_paths: None,
     };
     assert!(bare.sentence().starts_with("The harness asked Cline once"));
     assert_eq!(REVIEW_SKIPPED, "skipped");

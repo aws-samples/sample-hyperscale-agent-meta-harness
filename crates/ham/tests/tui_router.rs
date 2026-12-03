@@ -1959,6 +1959,30 @@ fn b688_a_start_form_typed_with_a_total_time_keeps_it_in_the_form_and_the_reques
     assert_eq!(args.max_run_hours, Some(12));
 }
 
+// issue 1072: a start line with the window of the stall rule for one run keeps it in the form and in the request.
+#[test]
+fn i1072_a_start_form_typed_with_a_stall_window_keeps_it_in_the_form_and_the_request() {
+    let mut app = ready(false);
+    let mut clock = Clock::new();
+    let effects = send(
+        &mut app,
+        &mut clock,
+        "ham \"find the order dependency\" --s3-only --direct --stall-window-minutes 60",
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(app.screen(), Screen::Composer);
+    let text = screen(&app, 100, 40);
+    assert!(text.contains("--stall-window-minutes 60"), "{text}");
+    let effects = app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    let [Effect::SubmitDirect { args, .. }] = effects.as_slice() else {
+        panic!("expected a submit from the form, got {effects:?}");
+    };
+    assert!(
+        format!("{args:?}").contains("stall_window_minutes: Some(60)"),
+        "{args:?}"
+    );
+}
+
 // ---- ham update runs from a shell ----------------------------------------------------------------------------------------
 
 #[test]

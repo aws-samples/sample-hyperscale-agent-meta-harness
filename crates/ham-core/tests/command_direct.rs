@@ -287,6 +287,7 @@ fn the_request_carries_the_prompt_unchanged_the_model_and_the_inputs() {
             attachments: vec![],
             review: None,
             engine_config: None,
+            test_command: None,
         },
         &ModelPrefs::default(),
     )
@@ -316,6 +317,7 @@ fn the_idempotency_key_repeats_for_a_retry_and_changes_with_the_rules_or_the_lau
             attachments: vec![],
             review: None,
             engine_config: None,
+            test_command: None,
         },
         &ModelPrefs::default(),
     )
@@ -329,6 +331,7 @@ fn the_idempotency_key_repeats_for_a_retry_and_changes_with_the_rules_or_the_lau
             attachments: vec![],
             review: None,
             engine_config: None,
+            test_command: None,
         },
         &ModelPrefs::default(),
     )
@@ -351,4 +354,52 @@ fn the_idempotency_key_repeats_for_a_retry_and_changes_with_the_rules_or_the_lau
     );
     assert_eq!(k.len(), 64);
     assert!(k.bytes().all(|b| b.is_ascii_hexdigit()));
+}
+
+/// The run's own test command file for the clean-checkout test report.
+#[test]
+fn i1069_a_run_and_a_follow_up_take_their_own_test_command_file() {
+    let d = direct(&[
+        "Fix the loader",
+        "--s3-only",
+        "--direct",
+        "--test-command",
+        "acceptance.txt",
+    ]);
+    assert_eq!(d.test_command_file.as_deref(), Some("acceptance.txt"));
+    assert_eq!(
+        direct(&["Fix the loader", "--s3-only", "--direct"]).test_command_file,
+        None
+    );
+    let inv = parse(&[
+        "Fix the loader",
+        "--s3-only",
+        "--direct",
+        "--test-command",
+        "acceptance.txt",
+    ])
+    .unwrap();
+    assert_eq!(parse(&inv.to_argv()).unwrap(), inv, "{:?}", inv.to_argv());
+    let inv = parse(&[
+        "continue",
+        "01K6A0000000000000000000S7",
+        "--test-command",
+        "a.txt",
+    ])
+    .unwrap();
+    match &inv.command {
+        Command::Continue(c, _) => assert_eq!(c.test_command_file.as_deref(), Some("a.txt")),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(parse(&inv.to_argv()).unwrap(), inv, "{:?}", inv.to_argv());
+    let twice = usage(&[
+        "x",
+        "--s3-only",
+        "--direct",
+        "--test-command",
+        "a",
+        "--test-command",
+        "b",
+    ]);
+    assert!(twice.contains("--test-command is given twice"), "{twice}");
 }

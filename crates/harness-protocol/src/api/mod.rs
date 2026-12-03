@@ -102,6 +102,12 @@ pub const V1_ROUTES: &[Route] = &[
     route("GET", "/v1/models", "listModels", "Catalog with exclusions"),
     route("GET", "/v1/whoami", "whoAmI", "Caller identity"),
     route(
+        "POST",
+        "/v1/prompt-help",
+        "helpPrompt",
+        "A clearer wording of a prompt from the helper model, for the New run form to show beside the typed text: a suggestion or none, with a state word; nothing is stored",
+    ),
+    route(
         "GET",
         "/v1/repos",
         "listRepos",

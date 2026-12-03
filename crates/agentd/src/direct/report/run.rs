@@ -667,11 +667,25 @@ struct Launch {
     env: Vec<(String, String)>,
 }
 
-/// Whether the shell reads `command` to its end (`sh -n`: parse, run nothing). Only a syntax error says no: dash and newer bash end with
-/// exit code 2, bash 4.2 with 1, and say why on standard error; a shell that cannot be started ends with 126 or 127. The text is the first line
-/// the shell printed. A shell that cannot be started, or a check that does not finish, says nothing about the command: the step runs and tells
-/// what happens.
+/// Whether the shell reads `command` to its end: [`shell_check`] within [`READ_LIMIT`].
 async fn shell_reads(env: &RunEnv, command: &str, cwd: &Path) -> Result<(), String> {
+    shell_check(env, command, cwd, READ_LIMIT).await
+}
+
+/// What a check says when its shell could not be started.
+const CHECK_NOT_STARTED: &str = "could not start the shell syntax check";
+
+/// Whether the shell reads `command` to its end within `limit` (`sh -n`: parse, run nothing). `Ok` only when the shell ends with 0. A syntax
+/// error says no with the shell's words: dash and newer bash end with exit code 2, bash 4.2 with 1, and say why on standard error; the text is
+/// the first line the shell printed. Every other outcome is a check that was not made, and the text says which: a shell that cannot be
+/// started, a check that does not end within `limit`, and an end with another code, by a signal, or with 1 or 2 and no words. The step is then
+/// not run, as a command that cannot be read is not.
+pub async fn shell_check(
+    env: &RunEnv,
+    command: &str,
+    cwd: &Path,
+    limit: Duration,
+) -> Result<(), String> {
     // Parsing runs nothing, so it runs as the harness's own user: a change of user that fails (exit 1 from the launcher) is no syntax error.
     let spec = LaunchSpec {
         argv: vec!["sh".into(), "-n".into(), "-c".into(), command.to_string()],
@@ -682,35 +696,48 @@ async fn shell_reads(env: &RunEnv, command: &str, cwd: &Path) -> Result<(), Stri
         run_as: None,
         sandbox: None,
     };
-    let Ok(argv) = command_argv(&spec) else {
-        return Ok(());
+    let started = command_argv(&spec).ok().and_then(|argv| {
+        Command::new(&argv[0])
+            .args(&argv[1..])
+            .env_clear()
+            .env("PATH", std::env::join_paths(&spec.path).ok()?)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()
+    });
+    let Some(child) = started else {
+        return Err(CHECK_NOT_STARTED.to_string());
     };
-    let Ok(joined) = std::env::join_paths(&spec.path) else {
-        return Ok(());
+    let Ok(ended) = tokio::time::timeout(limit, child.wait_with_output()).await else {
+        return Err(format!(
+            "the shell syntax check timed out after {}",
+            limit_words(limit)
+        ));
     };
-    let Ok(child) = Command::new(&argv[0])
-        .args(&argv[1..])
-        .env_clear()
-        .env("PATH", joined)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-    else {
+    // A wait that fails has no code and no words, as an end by a signal.
+    let (code, stderr) = ended.map_or((None, Vec::new()), |out| (out.status.code(), out.stderr));
+    if code == Some(0) {
         return Ok(());
-    };
-    match tokio::time::timeout(READ_LIMIT, child.wait_with_output()).await {
-        Ok(Ok(out)) if matches!(out.status.code(), Some(1 | 2)) => {
-            // A syntax error comes with the shell's message; an exit 1 with no words is nothing to judge a command by.
-            let text = String::from_utf8_lossy(&out.stderr);
-            match text.lines().map(str::trim).find(|l| !l.is_empty()) {
-                Some(first) => Err(first.chars().take(200).collect()),
-                None => Ok(()),
-            }
-        }
-        _ => Ok(()),
+    }
+    let text = String::from_utf8_lossy(&stderr);
+    match text.lines().map(str::trim).find(|l| !l.is_empty()) {
+        Some(first) if matches!(code, Some(1 | 2)) => Err(first.chars().take(200).collect()),
+        _ => Err(match code {
+            Some(c) => format!("the shell syntax check gave no answer (exit {c})"),
+            None => "the shell syntax check gave no answer".to_string(),
+        }),
+    }
+}
+
+/// `limit` in words: whole seconds (`10 s`), or milliseconds below one second.
+fn limit_words(limit: Duration) -> String {
+    match limit.as_secs() {
+        0 => format!("{} ms", limit.as_millis()),
+        secs => format!("{secs} s"),
     }
 }
 

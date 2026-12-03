@@ -103,6 +103,10 @@ fn arrived_ms() -> u64 {
 
 #[derive(Default)]
 pub struct Inner {
+    /// What the helper of prompt help answers; the default is a stage that serves no prompt help.
+    pub help: HelpScript,
+    /// The prompts the helper was asked about, in order.
+    pub help_asked: Vec<String>,
     /// The stage's deploy lock: what `Execution::deploy_lock` answers. `None` is a stage no deploy holds.
     pub deploy_lock: Option<control_api::handler::DeployLock>,
     pub idem: BTreeMap<String, IdempotencyItem>,
@@ -848,7 +852,48 @@ impl Blobs for Mem {
     }
 }
 
+/// What the stand-in of the helper answers to `POST /v1/prompt-help`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum HelpScript {
+    /// The stage serves no prompt help: the default, as a stage whose model row holds no smoke record for the purpose.
+    #[default]
+    Off,
+    /// The helper has a suggestion.
+    Suggest(String),
+    /// The helper has nothing to add.
+    Nothing,
+    /// The helper's reply was refused, or it did not answer in time.
+    Failed,
+    /// The call of the helper function itself fails.
+    Unavailable,
+}
+
 impl Execution for Mem {
+    async fn help_prompt(
+        &self,
+        prompt: &str,
+    ) -> Result<harness_protocol::api::v1::PromptHelpResponse, StoreError> {
+        let script = {
+            let mut g = self.inner.lock().unwrap();
+            g.help_asked.push(prompt.to_string());
+            g.help.clone()
+        };
+        let answer = |suggestion: Option<String>, state: &str| {
+            harness_protocol::api::v1::PromptHelpResponse {
+                suggestion,
+                state: state.to_string(),
+            }
+        };
+        match script {
+            HelpScript::Off => Ok(answer(None, "off")),
+            HelpScript::Suggest(text) => Ok(answer(Some(text), "ok")),
+            HelpScript::Nothing => Ok(answer(None, "ok")),
+            HelpScript::Failed => Ok(answer(None, "failed")),
+            HelpScript::Unavailable => Err(StoreError::Unavailable(
+                "the helper function did not answer".into(),
+            )),
+        }
+    }
     async fn deploy_lock(&self) -> Result<Option<control_api::handler::DeployLock>, StoreError> {
         Ok(self.inner.lock().unwrap().deploy_lock.clone())
     }
@@ -1416,6 +1461,12 @@ pub enum BackendHeader {
 /// Failure injection, consumed one at a time.
 #[derive(Default)]
 pub struct Faults {
+    /// `POST /v1/prompt-help`: answer 404, as a stage of a release before the route does.
+    pub prompt_help_missing: std::sync::atomic::AtomicBool,
+    /// `POST /v1/prompt-help`: wait this many milliseconds before the answer (0 = answer at once).
+    pub prompt_help_delay_ms: AtomicU64,
+    /// `POST /v1/prompt-help`: answer 503 before the handler this many times.
+    pub prompt_help_503: AtomicU32,
     /// The `x-hamh-backend-version` header of every answer to a `/v1` call (not of an object fetch, which is S3's).
     pub backend_header: Mutex<BackendHeader>,
     /// `POST /v1/runs`: answer 503 before the handler this many times.
@@ -1602,6 +1653,18 @@ impl Fake {
                 json!({"code": "forbidden", "message": format!("signature: {e}")}).to_string(),
             )
                 .into_response();
+        }
+        if v1_path == "/v1/prompt-help" {
+            let delay = self.faults.prompt_help_delay_ms.load(Ordering::SeqCst);
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            if self.faults.prompt_help_missing.load(Ordering::SeqCst) {
+                return api_error(404, "not-found", "no such route");
+            }
+            if take(&self.faults.prompt_help_503) {
+                return api_error(503, "unavailable", "the harness is unavailable");
+            }
         }
         if method == Method::POST && v1_path == "/v1/direct/runs" && take(&self.faults.post_503) {
             return api_error(

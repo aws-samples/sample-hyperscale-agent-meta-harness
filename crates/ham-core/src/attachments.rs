@@ -1,6 +1,6 @@
-//! Reading the user's attachments from disk: `ham... --attach <file>`, repeatable. A file the user names is read as
-//! UTF-8 text and sent as an item of the `attachments` member of the start request; agentd places it read-only in the run's context directory,
-//! outside the work tree.
+//! Reading the user's attachments from disk: `ham... --attach <file>`, repeatable. A file the user names is read and
+//! sent as an item of the `attachments` member of the start request: UTF-8 text with no NUL byte as text, any other file as base64 (protocol 1.69.0,
+//! `Attachment::from_bytes`); agentd places the file's bytes read-only in the run's context directory, outside the work tree.
 //!
 //! The shared validator (`harness_protocol::direct::check_attachments`) judges the wire form (the name, the size field, the hash, a name used
 //! twice); the checks that need the disk are here:
@@ -8,7 +8,7 @@
 //! - the path must be a regular file (a link the user names is followed to one; a folder, a device or a pipe is refused);
 //! - an attachment has no size of its own and the set has no count, but a file longer than a whole request can be
 //!   (`harness_protocol::direct::MAX_REQUEST_BYTES`), or files that together are, are refused before they are read, with the bound named: they
-//!   could never be sent. A file that is not UTF-8 text is an error;
+//!   could never be sent;
 //! - the item is named by the file's own name, which must be a plain file name (`.env` and `my notes.md` are refused: rename or copy the file).
 //!
 //! A problem names the path as the user typed it and the rule, never the content of a file.
@@ -22,7 +22,7 @@ use std::path::Path;
 /// What is wrong with an attachment or the set of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// A rule of the shared validator, or a disk check that uses its words (`NotRegular`, `NotText`).
+    /// A rule of the shared validator, or a disk check that uses its words (`NotRegular`, `TooLarge`, `TooLargeTotal`).
     Invalid(AttachmentProblem),
     /// The operating system's reason.
     Unreadable(String),
@@ -104,13 +104,11 @@ pub fn read_attachments(paths: &[String]) -> Result<Vec<Attachment>, Attachments
         }
         let bytes = std::fs::read(path)
             .map_err(|e| error(Some(shown), Why::Unreadable(e.kind().to_string())))?;
-        let text = String::from_utf8(bytes)
-            .map_err(|_| error(Some(shown), Why::Invalid(AttachmentProblem::NotText)))?;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let item = Attachment::new(&name, &text);
+        let item = Attachment::from_bytes(&name, bytes);
         // The rules of one item (name, empty, size), so the error names the path that broke them.
         check_attachments(std::slice::from_ref(&item))
             .map_err(|e| error(Some(shown), Why::Invalid(e.problem)))?;

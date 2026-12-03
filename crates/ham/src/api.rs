@@ -16,6 +16,7 @@ use harness_protocol::api::v1::{
     RepoAdminResponse, RepoAllowView, RunControlResponse, RunDetail, RunSummary,
     StartDirectRunRequest, StartRunResponse, WhoAmIResponse,
 };
+use harness_protocol::api::v1::{PromptHelpRequest, PromptHelpResponse};
 use harness_protocol::envelope::{Envelope, EventType};
 use harness_protocol::store::EVENT_SHARDS;
 use serde::Deserialize;
@@ -208,6 +209,52 @@ pub fn predates_remove_earlier_records_words() -> String {
 /// is still not sent again without the member, because the stage that refused it is not the one the key was written for.
 pub fn predates_prompt_as_goal_words() -> String {
     "this stage predates the switch of the goal text, so it gives every run the fixed goal text anyway; run `ham config unset run.prompt_as_goal` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
+}
+
+/// What `ham` says when the stage predates the settings of the worker's memory guard: the keys that put the member into
+/// the request (`keys`, one to three of them) and the two ways out. Such a stage runs no guard at all. The request is not sent
+/// again without the member, because the stage that refused it is not the one the keys were written for.
+pub fn predates_memory_guard_words(keys: &[&str]) -> String {
+    let named = match keys {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    format!(
+        "this stage predates the memory guard's settings, so it cannot start a run with {named} set; run `ham config unset` for each of them or update the stage (run ham update; ask the person who runs the stage if that is not you)"
+    )
+}
+
+/// What `ham` says when the stage predates attachments that are not text (protocol 1.69.0): the files the request carried as base64
+/// (`names`, their plain file names) and the two ways out. Such a stage cannot place a file's bytes, so the request is not sent again
+/// without them.
+pub fn predates_binary_attachments_words(names: &[&str]) -> String {
+    let named = match names {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    format!(
+        "this stage predates attachments that are not text, so it cannot start a run with {named} attached; attach text files only or update the stage (run ham update; ask the person who runs the stage if that is not you)"
+    )
+}
+
+/// What `ham` says when the stage predates the run's own test command file (`--test-command`): the option that put the member into the request
+/// and the two ways out. Such a stage would run the repository's own commands, so the request is not sent again without the member.
+pub fn predates_test_command_words() -> String {
+    "this stage predates the test commands sent with a run, so it cannot start a run with --test-command; start the run without it or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
+}
+
+/// The keys of the file behind the members of a request's `memoryGuard`, in registry order.
+fn memory_guard_keys(m: &harness_protocol::direct::MemoryGuardOptions) -> Vec<&'static str> {
+    [
+        (m.enabled.is_some(), "run.memory_guard"),
+        (m.floor_mib.is_some(), "run.memory_guard_floor_mib"),
+        (m.interval_ms.is_some(), "run.memory_guard_every_ms"),
+    ]
+    .into_iter()
+    .filter_map(|(set, key)| set.then_some(key))
+    .collect()
 }
 
 /// What `ham` says when the stage predates the copy interval of a run: the key that put the member into the request, with its value, and
@@ -449,6 +496,9 @@ impl<P> std::fmt::Debug for Api<P> {
     }
 }
 
+/// The longest the New run form waits for the answer of prompt help. The service's own limits are shorter.
+pub const PROMPT_HELP_WAIT: Duration = Duration::from_secs(10);
+
 pub(crate) fn json_headers(key: Option<&str>) -> Vec<(String, String)> {
     let mut h = vec![("content-type".to_string(), "application/json".to_string())];
     if let Some(k) = key {
@@ -676,6 +726,63 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-prompt-as-goal".into(),
                         message: predates_prompt_as_goal_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // The settings of the worker's memory guard, the `memoryGuard` member. The request is not sent again without the
+        // member: a stage that predates it runs no guard, and the run must not look as if it had taken the settings.
+        let result = match (result, req.memory_guard) {
+            (Err(ApiError::Http { status: 400, error }), Some(m))
+                if names_member(&error, &body, "memoryGuard") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-memory-guard".into(),
+                        message: predates_memory_guard_words(&memory_guard_keys(&m)),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // Protocol 1.69.0: an attachment that is not text, the `encoding` member of an item of `attachments`. The request is not sent
+        // again without the member: a stage that predates it cannot place the file's bytes.
+        let binary: Vec<&str> = req
+            .attachments
+            .iter()
+            .filter(|a| a.is_binary())
+            .map(|a| a.name.as_str())
+            .collect();
+        let result = match result {
+            Err(ApiError::Http { status: 400, error })
+                if !binary.is_empty() && names_member(&error, &body, "encoding") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-binary-attachments".into(),
+                        message: predates_binary_attachments_words(&binary),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            other => other,
+        };
+        // The run's own test command file, the `testCommand` member. The request is not sent again without the member: a stage that
+        // predates it would run the repository's own commands, and the run must not look as if it had taken the user's.
+        let result = match (result, req.test_command.is_some()) {
+            (Err(ApiError::Http { status: 400, error }), true)
+                if names_member(&error, &body, "testCommand") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-test-command".into(),
+                        message: predates_test_command_words(),
                         request_id: error.request_id,
                     },
                 });
@@ -981,6 +1088,43 @@ impl<P: ControlPlane> Api<P> {
             &body,
         )
         .await
+    }
+
+    /// `POST /v1/prompt-help`: a clearer wording of `prompt` from the helper model, or none, with a state word. One attempt and no
+    /// retry, because a person waits for the answer, and [`PROMPT_HELP_WAIT`] at the most. A stage of a release before the route answers
+    /// 404 ([`ApiError::status`]). Only the New run form of the terminal app calls this; no command does.
+    pub async fn prompt_help(&self, prompt: &str) -> Result<PromptHelpResponse, ApiError> {
+        self.prompt_help_within(prompt, PROMPT_HELP_WAIT).await
+    }
+
+    /// [`Api::prompt_help`] with another limit (tests). An answer that does not come within `limit` is an error.
+    pub async fn prompt_help_within(
+        &self,
+        prompt: &str,
+        limit: Duration,
+    ) -> Result<PromptHelpResponse, ApiError> {
+        let body = serde_json::to_vec(&PromptHelpRequest {
+            prompt: prompt.to_string(),
+        })
+        .map_err(|e| ApiError::Decode {
+            what: "PromptHelpRequest".into(),
+            msg: e.to_string(),
+        })?;
+        let headers = json_headers(None);
+        let call = self.once(
+            "PromptHelpResponse",
+            "POST",
+            "/v1/prompt-help",
+            &headers,
+            &body,
+        );
+        match tokio::time::timeout(limit, call).await {
+            Ok(answer) => answer,
+            Err(_) => Err(ApiError::Decode {
+                what: "PromptHelpResponse".into(),
+                msg: "no answer in time".into(),
+            }),
+        }
     }
 
     pub async fn get_run(&self, run_id: &str) -> Result<RunDetail, ApiError> {

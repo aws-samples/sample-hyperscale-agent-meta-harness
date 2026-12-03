@@ -811,3 +811,82 @@ async fn a_lost_race_is_retried_and_a_stop_failure_fails_the_invocation_so_the_e
         "the run is cleared even when the stop fails; the retry stops"
     );
 }
+
+// ---- the review round in the header ---------------------------------------------------------------------------------------
+// Issue 1102 of the tracker.
+
+/// A review round that changed files after the work turn: the record names the paths outside `.ham/` that differ from the head when it began.
+fn review_changed(count: u32, paths: &[&str]) -> harness_protocol::direct::DirectReview {
+    serde_json::from_value(json!({
+        "status": "ran",
+        "commitBefore": "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0",
+        "commitAfter": "b2c3d4e5f6a7b8c9d0e1b2c3d4e5f6a7b8c9d0e1",
+        "changedFiles": true,
+        "seconds": 912,
+        "result": "completed",
+        "deliveredChangedPathCount": count,
+        "deliveredChangedPaths": paths,
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn i1102_the_header_says_the_delivered_head_differs_from_the_head_the_round_began_at() {
+    let mem = seeded(repo_target());
+    mem.put_bundle();
+    let mut s = summary(
+        DirectOutcome::ReportedDone,
+        Some("Fixed the held note.\nNOT RUN: the four-file check."),
+        true,
+    );
+    s.review = Some(review_changed(2, &["docs/held.md", "src/app/backend.py"]));
+    mem.put_summary(&s);
+    let p = plan(&mem, done_session()).await;
+    let description = p["pushPr"]["description"].as_str().unwrap();
+    let mut lines = description.lines();
+    // The label is the classifier's, as it always was.
+    assert_eq!(lines.next(), Some("Cline reported done"), "{description}");
+    assert!(lines.next().unwrap().starts_with("Run "), "{description}");
+    assert_eq!(lines.next(), Some(""), "{description}");
+    assert_eq!(
+        lines.next(),
+        Some(
+            "After Cline's work turn, the review round changed files. The delivered head differs from a1b2c3d4e5f6, the head when the round began, in 2 paths outside .ham/: docs/held.md, src/app/backend.py. Files that the work turn left uncommitted are among them too."
+        ),
+        "{description}"
+    );
+    assert_eq!(lines.next(), Some(""), "{description}");
+    assert!(
+        description.contains("> NOT RUN: the four-file check."),
+        "{description}"
+    );
+    assert_eq!(banned_claim_word(description), None, "{description}");
+}
+
+#[tokio::test]
+async fn i1102_no_header_line_when_only_records_differ_or_the_round_changed_nothing() {
+    let quiet = {
+        let mut r = review_changed(0, &[]);
+        r.changed_files = Some(true);
+        r
+    };
+    let mut unchanged = review_changed(1, &["src/app.py"]);
+    unchanged.changed_files = Some(false);
+    for review in [None, Some(quiet), Some(unchanged)] {
+        let mem = seeded(repo_target());
+        mem.put_bundle();
+        let mut s = summary(DirectOutcome::ReportedDone, Some("Done."), true);
+        s.review = review.clone();
+        mem.put_summary(&s);
+        let p = plan(&mem, done_session()).await;
+        let description = p["pushPr"]["description"].as_str().unwrap();
+        assert!(
+            !description.contains("the review round changed files"),
+            "{review:?}: {description}"
+        );
+        assert!(
+            !description.contains("delivered head"),
+            "{review:?}: {description}"
+        );
+    }
+}

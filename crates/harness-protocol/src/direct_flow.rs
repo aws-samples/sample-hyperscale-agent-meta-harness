@@ -5,12 +5,13 @@
 //! reads it at the end of the run and records it as a fact beside the label: `DirectSummary.flow` in `summary.json`, `DirectEvidence.flow` in
 //! EVIDENCE.md and `evidence/direct.json`, and one `Flow` row on the delivery card. No label, outcome, check or setting depends on it.
 //!
-//! Three values: `quick`, `full`, and `none` for a run whose final commit message and last message declare neither. The member is absent when
+//! Three values: `quick`, `full`, and `none` for a run whose own commits' messages and last message declare neither. The member is absent when
 //! the harness could not read the run's commits at all (the session ended before any work was saved, or the repository could not be trusted).
 //!
 //! Where the word comes from, first match wins ([`DirectFlow::read`]):
 //!
-//! 1. the trailer block of the final task commit's message: the last paragraph of the message, when it is not the only paragraph and every line
+//! 1. the trailer block of a commit's message: the last paragraph of the
+//!    message, when it is not the only paragraph and every line
 //!    of it has the shape of a Git trailer (`Key: value`, or a continuation line that starts with white space). The last `Flow` line of that
 //!    block counts, its key without regard to case, its value exactly `quick` or `full` without regard to case. This is the block that
 //!    `git interpret-trailers --parse` reads, so a line under a sentence of the same paragraph, or followed by prose, is not a declaration;
@@ -34,7 +35,7 @@ pub enum DirectFlow {
     /// `Flow: full`: the eight steps.
     #[serde(rename = "full")]
     Full,
-    /// Neither the final commit message nor the last message declared a flow. The wire word is `none`.
+    /// Neither the message of one of the run's own commits nor the last message declared a flow. The wire word is `none`.
     #[serde(rename = "none", other)]
     Undeclared,
 }
@@ -124,7 +125,8 @@ impl DirectFlow {
         DirectFlow::declared(value.trim())
     }
 
-    /// The flow of a run: the final task commit's trailer, else the first line of the last message, else [`DirectFlow::Undeclared`].
+    /// The flow of a run: the trailer of the commit message it is given,
+    /// else the first line of the last message, else [`DirectFlow::Undeclared`].
     pub fn read(commit_message: Option<&str>, last_message: Option<&str>) -> DirectFlow {
         commit_message
             .and_then(DirectFlow::from_commit_message)

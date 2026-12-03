@@ -210,6 +210,7 @@ pub fn direct_inputs(
         attachments: Vec::new(),
         engine_config: None,
         review,
+        test_command: None,
     })
 }
 
@@ -281,10 +282,40 @@ pub fn direct_inputs_for(
     .map_err(InputsError::Files)?;
     let mut inputs = with_attachments(inputs, &args.attach).map_err(InputsError::Files)?;
     inputs.engine_config = engine_settings(env, engine)?;
+    inputs.test_command = args
+        .test_command_file
+        .as_deref()
+        .map(read_test_command)
+        .transpose()
+        .map_err(InputsError::Files)?;
     Ok(inputs)
 }
 
-/// `inputs` with the files `--attach` names read from disk: UTF-8 text, as many and as large as one request carries.
+/// The text of the test command file `--test-command` names, read as it is and checked with the protocol's one check
+/// ([`harness_protocol::direct::check_test_command`]) before anything is sent. A path that is no readable UTF-8 file, a file larger than one
+/// request carries, and a text the report could not run as written stop the run with a sentence that names the file.
+pub fn read_test_command(path: &str) -> Result<String, String> {
+    let p = Path::new(path);
+    let meta = std::fs::metadata(p)
+        .map_err(|e| format!("the test command file {path} cannot be read: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("the test command file {path} is not a file"));
+    }
+    let limit = harness_protocol::direct::MAX_REQUEST_BYTES;
+    if meta.len() > limit as u64 {
+        return Err(format!(
+            "the test command file {path} holds {} bytes; a request carries at most {limit}",
+            meta.len()
+        ));
+    }
+    let text = std::fs::read_to_string(p)
+        .map_err(|e| format!("the test command file {path} cannot be read: {e}"))?;
+    harness_protocol::direct::check_test_command(&text).map_err(|why| format!("{path}: {why}"))?;
+    Ok(text)
+}
+
+/// `inputs` with the files `--attach` names read from disk: text as text, any other file as base64 (protocol 1.69.0), as many
+/// and as large as one request carries.
 /// A file that cannot be read, or breaks a rule of the shared validator, stops the run before anything is sent, like a bad rule. `--no-rules` does not
 /// drop them: the user named each one.
 pub fn with_attachments(
@@ -856,11 +887,11 @@ fn edit(p: &Paths, which: Option<&str>, env: Env<'_>, out: &mut dyn Write) -> Re
             .map_err(|pr| RuleError::new(name, pr).words_for(Some(next_run_engine(env).id)))?;
         p.dir.join(name)
     };
-    // A missing file starts from init (the defaults), a new named rule from an empty file.
+    // A missing file starts from init (the defaults), a new named rule from an empty file. The lines of that init are printed: it
+    // also brings an unedited earlier default of the rules file or of the review file up to date, and that is said.
     if !file.exists() {
         if editing_continue || editing_review || which.is_none() {
-            let mut sink = Vec::new();
-            init(p, next_run_engine(env), &mut sink)?;
+            init(p, next_run_engine(env), out)?;
         } else {
             ensure_dir(&p.dir, "the rules")?;
             create_once(&file, "")?;

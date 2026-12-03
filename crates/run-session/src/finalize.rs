@@ -9,13 +9,14 @@ use crate::compute::Compute;
 use crate::error::RunSessionError;
 use crate::events;
 use crate::ops::{Deps, StatesFailure, failure_reason};
-use crate::plan_delivery::{PlannedDelivery, Snapshot, newest_snapshot, utc_words};
+use crate::plan_delivery::{PlannedDelivery, Snapshot, newest_snapshot, sha_ok, utc_words};
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use crate::slices::EndReason;
 use dispatcher::endpoints::session_qualifier;
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{
-    DIRECT_AGENT_ID, DirectOutcome, HARNESS_STOP_PREFIX, MAX_DIRECT_DETAIL_CHARS, head_chars,
+    DIRECT_AGENT_ID, DirectOutcome, HARNESS_STOP_PREFIX, HeadSource, MAX_DIRECT_DETAIL_CHARS,
+    head_chars, shown_path,
 };
 use harness_protocol::goal::{GoalStatus, ResumeMode};
 use harness_protocol::orchestration::DeliveryReadyPayload;
@@ -248,13 +249,133 @@ fn first_sentence_ends(stop: &str) -> bool {
     stop.ends_with('.') || stop.contains(". ")
 }
 
-/// The detail of `run.completed`: a fault of the test report's storage, Cline's specifics, how many sessions the run used, then why no
+/// What the packager found when it compared a delivered copy of the work tree with the engine's last commit, read from the
+/// member `copyDiffers` of its answer (`delivery::copy_differs::CopyAnswer`). The member stands beside the members of the
+/// `delivery.ready` payload and is no part of it.
+#[derive(Debug, PartialEq, Eq)]
+enum CopyNotice {
+    /// The comparison could not be made.
+    Unknown,
+    /// The copy was compared with a commit.
+    Compared {
+        /// The first seven characters of that commit's id.
+        commit: String,
+        /// Whether it is the engine's last commit; `false` when the engine made none, and it is the commit the run started from.
+        engine_commit: bool,
+        /// How many files of the copy differ from it: every one.
+        count: u64,
+        /// The first of them in path order, each as a path is shown (`shown_path`).
+        names: Vec<String>,
+    },
+}
+
+impl CopyNotice {
+    /// The member of `packaged`. `None` without one (the answer of an earlier packager, and of every run that is delivered from its
+    /// final bundle) and for one that does not read as this op knows it: the detail then says what it said before.
+    fn read(packaged: &Value) -> Option<Self> {
+        let member = packaged.get("copyDiffers")?;
+        match member.get("state").and_then(Value::as_str)? {
+            "unknown" => Some(CopyNotice::Unknown),
+            "done" => {
+                let commit = member
+                    .get("commit")
+                    .and_then(Value::as_str)
+                    .filter(|c| sha_ok(c))?;
+                let engine_commit = member.get("engineCommit").and_then(Value::as_bool)?;
+                let count = member.get("count").and_then(Value::as_u64)?;
+                let names: Vec<String> = match member.get("names") {
+                    None => Vec::new(),
+                    Some(list) => list
+                        .as_array()?
+                        .iter()
+                        .map(|name| name.as_str().map(shown_path))
+                        .collect::<Option<_>>()?,
+                };
+                (names.len() as u64 <= count).then(|| CopyNotice::Compared {
+                    commit: commit[..7].to_string(),
+                    engine_commit,
+                    count,
+                    names,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The one sentence of the detail, in at most `room` characters: the count, which is exact, then as many of the first names as the
+    /// room holds, how many more there are, and where the list stands. `engine` is the display name of the run's engine. `None` when the
+    /// sentence without a name is longer than `room`: it is never cut.
+    fn sentence(&self, engine: &str, room: usize) -> Option<String> {
+        const LIST: &str = "(the list is in EVIDENCE.md of the zip)";
+        let fits = |s: String| (s.chars().count() <= room).then_some(s);
+        let (commit, engine_commit, count, names) = match self {
+            CopyNotice::Unknown => {
+                return fits(format!(
+                    "Which files of this copy differ from {engine}'s last commit could not be read."
+                ));
+            }
+            CopyNotice::Compared {
+                commit,
+                engine_commit,
+                count,
+                names,
+            } => (commit, *engine_commit, *count, names),
+        };
+        if count == 0 {
+            return fits(if engine_commit {
+                format!("This copy equals {engine}'s last commit {commit}.")
+            } else {
+                format!(
+                    "{engine} made no commit, and this copy equals the commit the run started from, {commit}."
+                )
+            });
+        }
+        let (files, differ) = if count == 1 {
+            ("file", "differs")
+        } else {
+            ("files", "differ")
+        };
+        let head = if engine_commit {
+            format!("{count} {files} of this copy {differ} from {engine}'s last commit {commit}")
+        } else {
+            format!(
+                "{engine} made no commit; {count} {files} of this copy {differ} from the commit the run started from, {commit}"
+            )
+        };
+        // The most names that fit, down to none.
+        (0..=names.len()).rev().find_map(|shown| {
+            if shown == 0 {
+                return fits(format!("{head} {LIST}."));
+            }
+            let more = match count - shown as u64 {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            fits(format!(
+                "{head}: {}{more} {LIST}.",
+                names[..shown].join(", ")
+            ))
+        })
+    }
+}
+
+/// The parts of the detail of `run.completed` before the limit of a detail is applied to them ([`fit_detail`]).
+struct DetailParts {
+    /// Everything but the notice, joined as sentences.
+    lead: String,
+    /// What the zip holds that a repository would have refused: it comes last and is kept whole.
+    notice: Option<String>,
+}
+
+/// The parts of the detail of `run.completed`: a fault of the test report's storage, Cline's specifics, how many sessions the run used, then why no
 /// pull request was opened, then what the zip holds that a repository would have refused. The parts are joined as sentences.
+/// `copy` is the sentence about a delivered copy of the work tree: it stands directly behind the plan's
+/// detail, whose last sentence says that the work is a copy.
 ///
 /// The label of the event is the plan's, and a reader checks it against this detail (`label == outcome.label_for(detail)`). So a
 /// stop by the harness leads the detail, as it leads the plan's, and its first sentence is closed with a period when more text follows:
 /// the label rule then reads the same reason from this detail as from the plan's.
-fn completed_detail(input: &FinalizeInput<'_>) -> Option<String> {
+fn detail_parts(input: &FinalizeInput<'_>, copy: Option<&str>) -> DetailParts {
     let text = |t: &'_ Option<String>| -> Option<String> {
         t.as_deref()
             .map(str::trim_end)
@@ -285,10 +406,16 @@ fn completed_detail(input: &FinalizeInput<'_>) -> Option<String> {
                 .sum();
             let stop = head_chars(stop, MAX_DIRECT_DETAIL_CHARS.saturating_sub(kept)).trim_end();
             lead.push_str(stop);
-            let more =
-                note.is_some() || sessions.is_some() || pull_request.is_some() || notice.is_some();
+            let more = note.is_some()
+                || sessions.is_some()
+                || pull_request.is_some()
+                || notice.is_some()
+                || copy.is_some();
             if more && !first_sentence_ends(stop) {
                 lead.push('.');
+            }
+            if let Some(c) = copy {
+                push_part(&mut lead, c, true);
             }
             if let Some(n) = &note {
                 push_part(&mut lead, n, true);
@@ -302,11 +429,20 @@ fn completed_detail(input: &FinalizeInput<'_>) -> Option<String> {
             if let Some(d) = &detail {
                 push_part(&mut lead, d, false);
             }
+            if let Some(c) = copy {
+                push_part(&mut lead, c, true);
+            }
         }
     }
     for part in [&sessions, &pull_request].into_iter().flatten() {
         push_part(&mut lead, part, true);
     }
+    DetailParts { lead, notice }
+}
+
+/// The detail from its parts, inside the limit of a detail (`MAX_DIRECT_DETAIL_CHARS`).
+fn fit_detail(parts: DetailParts) -> Option<String> {
+    let DetailParts { lead, notice } = parts;
     let lead = (!lead.is_empty()).then_some(lead);
     let Some(notice) = notice else {
         return lead.map(|l| {
@@ -327,6 +463,31 @@ fn completed_detail(input: &FinalizeInput<'_>) -> Option<String> {
         None => notice,
     };
     Some(head_chars(&whole, MAX_DIRECT_DETAIL_CHARS).to_string())
+}
+
+/// The detail of `run.completed` ([`detail_parts`], [`fit_detail`]). `engine` is the display name of the run's engine.
+///
+/// A run that is delivered from a saved copy of the work tree gets one sentence more, when the packager's answer says what the
+/// copy holds beyond the engine's last commit ([`CopyNotice`]). The sentence takes the room that the limit of a detail leaves once
+/// every other part has its place: the count is always whole, the names are as many of the first as fit, and a sentence that has no
+/// room even without a name is left out. No other part of the detail is cut or moved out by it, so a detail without the sentence is
+/// the detail of before. EVIDENCE.md of the zip names the files whatever the card has room for.
+fn completed_detail(input: &FinalizeInput<'_>, engine: &str) -> Option<String> {
+    let plain = || fit_detail(detail_parts(input, None));
+    if input.plan.head_source != Some(HeadSource::Snapshot) {
+        return plain();
+    }
+    let Some(copy) = CopyNotice::read(input.packaged) else {
+        return plain();
+    };
+    // What every other part and the joiners take, measured with a sentence of one character in the place of the real one.
+    let probe = detail_parts(input, Some("0"));
+    let taken =
+        probe.lead.chars().count() - 1 + probe.notice.as_ref().map_or(0, |n| n.chars().count() + 2);
+    match copy.sentence(engine, MAX_DIRECT_DETAIL_CHARS.saturating_sub(taken)) {
+        Some(sentence) => fit_detail(detail_parts(input, Some(&sentence))),
+        None => plain(),
+    }
 }
 
 pub async fn finalize<S, T, M, R, B, P>(
@@ -421,7 +582,7 @@ where
             to,
             plan.outcome,
             plan.label.clone(),
-            completed_detail(input),
+            completed_detail(input, engine.display_name()),
             plan.observations.clone(),
         ))
         .await?;

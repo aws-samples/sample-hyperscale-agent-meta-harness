@@ -8,9 +8,9 @@ use crate::api::internal::{
 };
 use crate::api::v1::{
     DownloadUrlResponse, EventsPage, InputAccepted, InputAnswer, ListArtifactsResponse,
-    ListReposResponse, ListRunsResponse, ModelList, ModelsResponse, RepoAdminRequest,
-    RepoAdminResponse, RunControlResponse, RunDetail, StartDirectRunRequest, StartRunResponse,
-    WhoAmIResponse,
+    ListReposResponse, ListRunsResponse, ModelList, ModelsResponse, PromptHelpRequest,
+    PromptHelpResponse, RepoAdminRequest, RepoAdminResponse, RunControlResponse, RunDetail,
+    StartDirectRunRequest, StartRunResponse, WhoAmIResponse,
 };
 use crate::api::{ApiError, INTERNAL_ROUTES, Route, V1_ROUTES};
 use crate::engine_profile::EngineProfile;
@@ -132,6 +132,10 @@ fn operation_types(g: &mut SchemaGenerator, operation_id: &str) -> (Option<Schem
         "createDownloadUrl" => (None, g.subschema_for::<DownloadUrlResponse>()),
         "listModels" => (None, g.subschema_for::<ModelsResponse>()),
         "whoAmI" => (None, g.subschema_for::<WhoAmIResponse>()),
+        "helpPrompt" => (
+            Some(g.subschema_for::<PromptHelpRequest>()),
+            g.subschema_for::<PromptHelpResponse>(),
+        ),
         "listRepos" => (None, g.subschema_for::<ListReposResponse>()),
         "adminRepos" => (
             Some(g.subschema_for::<RepoAdminRequest>()),

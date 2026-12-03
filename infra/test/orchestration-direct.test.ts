@@ -62,7 +62,7 @@ describe("the stack", () => {
     // The utility model's row id (the catalog default), which the Lambda reads to decide whether to name a run
     expect(env.UTILITY_MODEL).toBe("us.anthropic.claude-haiku-5-5");
     // The purposes the stage runs (the catalog default is every purpose the row has a smoke record for)
-    expect(env.UTILITY_PURPOSES).toBe("run-name,run-tags");
+    expect(env.UTILITY_PURPOSES).toBe("run-name,run-tags,prompt-help");
     expect(env.HAMH_STAGE).toBe("direct");
     expect(env.TABLE_NAME).toBe("hamh-direct-harness");
     expect(env.BUCKET_NAME).toBe(`hamh-direct-harness-${ACCOUNT}`);
@@ -145,6 +145,23 @@ describe("run-ended", () => {
     expect(m.DefinitionString).toBe(readFileSync(new URL("../../statemachines/direct-run-ended.asl.json", import.meta.url), "utf8"));
     expect(Object.keys(m.DefinitionSubstitutions)).toEqual(["RunSessionArn"]);
     expect(flat(m.DefinitionSubstitutions.RunSessionArn)).toContain("RunSessionFunction");
+  });
+
+  // control-api asks the helper model through the run-session function. Its one grant for that is an invoke of the
+  // function this stack creates; the grant on the model stays in the function's own role, and no role gained one.
+  test("prompt help: control-api may invoke run-session and no other function, and only run-session's role names a model action", () => {
+    const api = rolePolicy(control, "hamh-direct-control-api");
+    const lambdaGrants = api.filter((x) => actions(x).some((a: string) => a.toLowerCase().startsWith("lambda:")));
+    expect(sids(lambdaGrants)).toEqual(["HelpPromptThroughRunSession"]);
+    const grant = byId(api, "HelpPromptThroughRunSession");
+    expect(actions(grant)).toEqual(["lambda:InvokeFunction"]);
+    expect(resources(grant)).toHaveLength(1);
+    expect(resources(grant)[0]).toMatch(/^arn:aws:lambda:[a-z0-9-]+:\d{12}:function:hamh-direct-run-session$/);
+    const functions = Object.values((orch.toJSON().Resources ?? {}) as Record<string, any>)
+      .filter((r) => r.Type === "AWS::Lambda::Function").map((r) => r.Properties.FunctionName);
+    expect(functions).toContain("hamh-direct-run-session");
+    for (const x of api) for (const a of actions(x)) expect(a, `${x.Sid}: ${a}`).not.toMatch(/^bedrock:/i);
+    expect(sids(runSession.filter((x) => actions(x).some((a: string) => a.startsWith("bedrock:"))))).toEqual(["InvokeUtilityModel"]);
   });
 
   test("its role may invoke run-session and nothing else; the rule's role may start this machine and nothing else", () => {

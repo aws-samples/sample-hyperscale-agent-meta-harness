@@ -1,8 +1,13 @@
 //! The attachments of a direct run.
 //!
 //! An attachment is a file of the user's own that Cline may read as context: an API description, a design note, a table of data. `ham` reads the
-//! files named with `--attach <file>` (UTF-8 text only), sends them as the `attachments` member of `StartDirectRunRequest`, and agentd writes each
+//! files named with `--attach <file>`, sends them as the `attachments` member of `StartDirectRunRequest`, and agentd writes each
 //! one read-only into `<agent data>/context/attachments/`, outside the work tree, so nothing in it reaches a snapshot, the zip or a pull request.
+//!
+//! A file that is not UTF-8 text, or that holds a NUL byte, travels as base64 (protocol 1.69.0): the item carries `encoding: "base64"`, its
+//! `content` is the standard base64 of the file's bytes, and `size` and `sha256` describe those bytes. A run's tests may need such a file (a small
+//! data file from a host that the run's network allowlist blocks); the user downloads it and attaches it. A text item has no `encoding`, so a
+//! request with text files only is byte for byte the request of 1.68.0, and a service of 1.68.0 or earlier refuses an item that has one.
 //! The request is stored as `runs/<run>/input/request.json`, so the invocation body does not change. The text of the user's prompt is never
 //! changed: the engine learns that the files exist from the context directory, the environment variable `HAMH_ATTACHMENTS_DIR` and the rules.
 //!
@@ -18,18 +23,30 @@
 //!
 //! Everything here is re-exported from [`crate::direct`].
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 /// The longest attachment name, in bytes: the longest name a file system takes (255 bytes on ext4 and APFS).
 pub const MAX_ATTACHMENT_NAME_BYTES: usize = 255;
 /// The names agentd writes beside the attachments (the index); an attachment cannot have one of them, whatever the letter case.
 pub const RESERVED_NAMES: [&str; 2] = ["INDEX.md", "INDEX.json"];
 
+/// How the `content` of an [`Attachment`] holds the file (protocol 1.69.0). An item without `encoding` holds the file itself as UTF-8 text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentEncoding {
+    /// `content` is the standard base64 (RFC 4648, with padding) of the file's bytes.
+    Base64,
+}
+
 /// One attachment of the `attachments` member of `StartDirectRunRequest` (protocol 1.38.0). `name` is a plain file name: a letter or a digit,
-/// then letters, digits, `.`, `_` or `-`, at most [`MAX_ATTACHMENT_NAME_BYTES`] bytes, with no directory part; `INDEX.md` and `INDEX.json` are reserved, whatever the letter case. `content` is UTF-8 text with
-/// no NUL byte and at least one byte; `size` is its length in bytes and `sha256` is the lowercase hex SHA-256 of those bytes.
+/// then letters, digits, `.`, `_` or `-`, at most [`MAX_ATTACHMENT_NAME_BYTES`] bytes, with no directory part; `INDEX.md` and `INDEX.json` are reserved, whatever the letter case. Without
+/// `encoding`, `content` is UTF-8 text with no NUL byte; with `encoding: "base64"` (protocol 1.69.0) it is the standard base64 of the file's bytes.
+/// The file holds at least one byte; `size` is its length in bytes and `sha256` is the lowercase hex SHA-256 of those bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Attachment {
@@ -37,16 +54,58 @@ pub struct Attachment {
     pub sha256: String,
     pub size: u64,
     pub content: String,
+    /// Protocol 1.69.0: `base64` for a file that is not text. Left out for a text file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<AttachmentEncoding>,
 }
 
 impl Attachment {
-    /// An attachment with its `size` and `sha256` computed from `content`.
+    /// A text attachment with its `size` and `sha256` computed from `content`.
     pub fn new(name: &str, content: &str) -> Attachment {
         Attachment {
             name: name.to_string(),
             sha256: sha256_hex(content.as_bytes()),
             size: content.len() as u64,
             content: content.to_string(),
+            encoding: None,
+        }
+    }
+
+    /// An attachment of a file that is not text: `content` is the standard base64 of `bytes`, and `size` and `sha256` describe `bytes`.
+    pub fn binary(name: &str, bytes: &[u8]) -> Attachment {
+        Attachment {
+            name: name.to_string(),
+            sha256: sha256_hex(bytes),
+            size: bytes.len() as u64,
+            content: BASE64.encode(bytes),
+            encoding: Some(AttachmentEncoding::Base64),
+        }
+    }
+
+    /// The attachment of a file's bytes as `ham` sends it: UTF-8 text with no NUL byte as text ([`Attachment::new`]), any other file as
+    /// base64 ([`Attachment::binary`]).
+    pub fn from_bytes(name: &str, bytes: Vec<u8>) -> Attachment {
+        match String::from_utf8(bytes) {
+            Ok(text) if !text.as_bytes().contains(&0) => Attachment::new(name, &text),
+            Ok(text) => Attachment::binary(name, text.as_bytes()),
+            Err(e) => Attachment::binary(name, e.as_bytes()),
+        }
+    }
+
+    /// Whether the item holds a file that is not text (`encoding` is set).
+    pub fn is_binary(&self) -> bool {
+        self.encoding.is_some()
+    }
+
+    /// The file's bytes: the text of a text item, the decoded `content` of a base64 item ([`AttachmentProblem::BadBase64`] when it does not
+    /// decode). agentd writes these bytes, never the base64 text.
+    pub fn bytes(&self) -> Result<Cow<'_, [u8]>, AttachmentProblem> {
+        match self.encoding {
+            None => Ok(Cow::Borrowed(self.content.as_bytes())),
+            Some(AttachmentEncoding::Base64) => BASE64
+                .decode(self.content.as_bytes())
+                .map(Cow::Owned)
+                .map_err(|_| AttachmentProblem::BadBase64),
         }
     }
 }
@@ -67,16 +126,16 @@ pub enum AttachmentProblem {
     TooLarge { bytes: usize, max: usize },
     /// Read from disks: the files named together are longer than a whole request can be. Not returned by [`check_attachments`] either.
     TooLargeTotal { bytes: usize, max: usize },
-    /// `size` is not the length of `content`.
+    /// `size` is not the length of the file's bytes.
     SizeMismatch,
-    /// `sha256` is not the lowercase SHA-256 of `content`.
+    /// `sha256` is not the lowercase SHA-256 of the file's bytes.
     ShaMismatch,
-    /// `content` holds a NUL byte.
+    /// The `content` of a text item holds a NUL byte.
     Nul,
+    /// The `content` of a base64 item is not standard base64 with padding (protocol 1.69.0).
+    BadBase64,
     /// Read from a disk: the path is a link, a directory or another kind of entry.
     NotRegular,
-    /// Read from a disk: the file is not UTF-8 text.
-    NotText,
 }
 
 impl AttachmentProblem {
@@ -92,8 +151,8 @@ impl AttachmentProblem {
             Self::SizeMismatch => "size_mismatch",
             Self::ShaMismatch => "sha_mismatch",
             Self::Nul => "nul",
+            Self::BadBase64 => "bad_base64",
             Self::NotRegular => "not_regular",
-            Self::NotText => "not_text",
         }
     }
 }
@@ -125,14 +184,17 @@ impl std::fmt::Display for AttachmentProblem {
                 "the attachments together hold {bytes} bytes; a request carries at most {}",
                 crate::direct_request::bound_words()
             ),
-            Self::SizeMismatch => write!(f, "has a size that is not its content's length"),
-            Self::ShaMismatch => write!(f, "has a sha256 that is not its content's"),
+            Self::SizeMismatch => write!(f, "has a size that is not its file's length"),
+            Self::ShaMismatch => write!(f, "has a sha256 that is not its file's"),
             Self::Nul => write!(f, "holds a NUL byte"),
+            Self::BadBase64 => write!(
+                f,
+                "is marked base64 but its content is not standard base64 with padding"
+            ),
             Self::NotRegular => write!(
                 f,
                 "is not a regular file (a link, a directory or another kind of entry)"
             ),
-            Self::NotText => write!(f, "is not UTF-8 text; attach text files only"),
         }
     }
 }
@@ -210,7 +272,8 @@ pub fn is_reserved_attachment_name(name: &str) -> bool {
 /// Checks a set of attachments and returns the first problem. Pure: it reads nothing but the items. No count and no size is judged here:
 /// the request as a whole is held to [`crate::direct::MAX_REQUEST_BYTES`] by [`crate::direct::check_request`].
 ///
-/// Order: each item in turn (name, reserved name, empty, size field, hash, NUL, duplicate name).
+/// Order: each item in turn (name, reserved name, base64, empty, size field, NUL of a text item, hash, duplicate name). The size, the hash and
+/// the empty rule judge the file's bytes: the decoded `content` of a base64 item.
 pub fn check_attachments(items: &[Attachment]) -> Result<(), AttachmentError> {
     let mut seen: std::collections::HashSet<String> =
         std::collections::HashSet::with_capacity(items.len());
@@ -219,20 +282,23 @@ pub fn check_attachments(items: &[Attachment]) -> Result<(), AttachmentError> {
         if !valid_attachment_name(&a.name) {
             return fail(AttachmentProblem::BadName);
         }
-        let bytes = a.content.len();
         if is_reserved_attachment_name(&a.name) {
             return fail(AttachmentProblem::ReservedName);
         }
-        if bytes == 0 {
+        let bytes = match a.bytes() {
+            Ok(b) => b,
+            Err(p) => return fail(p),
+        };
+        if bytes.is_empty() {
             return fail(AttachmentProblem::Empty);
         }
-        if a.size != bytes as u64 {
+        if a.size != bytes.len() as u64 {
             return fail(AttachmentProblem::SizeMismatch);
         }
-        if a.content.as_bytes().contains(&0) {
+        if !a.is_binary() && bytes.contains(&0) {
             return fail(AttachmentProblem::Nul);
         }
-        if a.sha256 != sha256_hex(a.content.as_bytes()) {
+        if a.sha256 != sha256_hex(&bytes) {
             return fail(AttachmentProblem::ShaMismatch);
         }
         if !seen.insert(a.name.to_ascii_lowercase()) {

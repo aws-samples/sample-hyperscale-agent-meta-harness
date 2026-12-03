@@ -4,7 +4,8 @@
 //! - `repo-gateway`, the only holder of git write access: `stage`, `new-repo`, `push-pr`.
 //! - `bundle-validator` (no secrets): branch, path, workflow, buildspec, engine-config, size,
 //!   gitleaks and third-party-copy checks over `base..head`, and the record of what a passing delivery changed (`changes`).
-//! - `packager` (no secrets): the zip with `MANIFEST.sha256` and SHA-256 metadata.
+//! - `packager` (no secrets): the zip with `MANIFEST.sha256` and SHA-256 metadata; for a delivery from a saved copy of the
+//!   work tree it also says which files of the copy differ from the engine's last commit (`copy_differs`).
 //!
 //! Handlers are independent of the Lambda event types; CodeCommit, S3 and DynamoDB sit behind
 //! traits, and `git` and `gitleaks` run as child processes.
@@ -13,6 +14,7 @@ pub mod aws;
 pub mod bundle;
 pub mod changes;
 pub mod checks;
+pub mod copy_differs;
 pub mod credential;
 pub mod error;
 pub mod files;

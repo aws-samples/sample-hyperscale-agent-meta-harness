@@ -1,5 +1,5 @@
-//! The flow a run declared: agentd reads the `Flow:` trailer of the final task commit's message, else the first line of
-//! the engine's last message, and records `quick`, `full` or `none` in `summary.json`. The reading is a fact beside the label: no outcome,
+//! The flow a run declared: agentd reads the `Flow:` trailer of the newest of the run's own commits that declares one,
+//! else the first line of the engine's last message, and records `quick`, `full` or `none` in `summary.json`. The reading is a fact beside the label: no outcome,
 //! label or check depends on it.
 //!
 //! The deliveries here are fakes: a real git repository with the commits a run would have left, and the in-process direct driver with the fake
@@ -206,4 +206,38 @@ async fn the_first_line_of_the_last_message_is_read_when_the_commit_has_no_trail
     .await;
     d.invoke().await;
     assert_eq!(d.summary().flow, Some(DirectFlow::Quick));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn b1038_a_run_whose_later_commit_carries_no_line_records_the_flow_of_its_work_commit() {
+    let d = Direct::start(Opts {
+        engine_env: vec![
+            ("WRAP_COMMIT_MESSAGE", TRAILER_FULL.to_string()),
+            // A commit of the same run above the work commit, as a review round leaves its repairs: it carries no line.
+            (
+                "WRAP_LATER_COMMIT_MESSAGE",
+                "Add a test for the review\n\nWhy.".to_string(),
+            ),
+        ],
+        ..Opts::default()
+    })
+    .await;
+    d.invoke().await;
+    let s = d.summary();
+    // TRIGGER PRESENT: both commits of the engine are in the history, the one without the line above the work commit.
+    let log = git(&d.worktree(), &["log", "--format=%s"]);
+    let (Some(later), Some(work)) = (
+        log.find("Add a test for the review"),
+        log.find("Add percent_change"),
+    ) else {
+        panic!("{log}");
+    };
+    assert!(later < work, "{log}");
+    assert_eq!(s.flow, Some(DirectFlow::Full), "{s:?}");
+    // The label is the one it always was, and the evidence the packager renders carries the same word.
+    assert_eq!(s.outcome, DirectOutcome::ReportedDone);
+    assert_eq!(s.label, "Cline reported done");
+    s.validate().unwrap();
+    let e = s.to_evidence(harness_protocol::direct::HeadSource::Final);
+    assert_eq!(e.flow, Some(DirectFlow::Full));
 }

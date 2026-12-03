@@ -11,17 +11,21 @@ mod common;
 mod direct_support;
 
 use agentd::BoxFuture;
+use agentd::config::Config;
 use agentd::direct::Deps;
 use agentd::direct::dox;
 use agentd::direct::hooks::{DirectHook, Event, Hooks, StartupCtx};
 use agentd::direct::skills::{Settings, Skills};
 use common::{fake_engine_dir, git, repo_root};
-use direct_support::{BUCKET, Direct, Opts, RUN};
-use harness_protocol::direct::{DirectOutcome, DirectSlice, Skill, SkillFile, s3 as keys};
+use direct_support::{Answer, BUCKET, CfgEdit, Direct, Opts, RUN};
+use harness_protocol::direct::{
+    DirectOutcome, DirectSlice, InstructAction, Skill, SkillFile, s3 as keys,
+};
 use harness_protocol::runtime::{InvocationResponse, RepoSource};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const DELIVERY: &str = "lifecycle-delivery";
 const AUTHOR: &str = "ham harness|harness@harness.invalid";
@@ -918,5 +922,274 @@ async fn b847_a_starter_that_says_dox_off_does_not_switch_the_word_on_the_delive
         prompts[0].contains("this run delivers only a zip"),
         "{}",
         prompts[0]
+    );
+}
+
+// ---- the starter commit as the run's base (issue 1095) -----------------------------------------------------------------------------
+
+/// The first twelve characters of a commit id, as the harness writes it into its words to the engine.
+fn short12(sha: &str) -> &str {
+    &sha[..12]
+}
+
+/// The engine took the starter commit for the start of the repository and checked what its run changed against it, so the starter's own files
+/// never showed up and it left them in although the user's rules forbade a root AGENTS.md. The harness's block on the delivery names the
+/// starter commit, the head the repository had and the files the starter wrote, and the summary records the block as the engine read it.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1095_the_engine_is_told_the_starter_commit_the_repository_head_and_the_starter_files() {
+    // The user kept the default of the delivery note, so the worker writes the block of the zip target.
+    let mut d = Direct::start(Opts {
+        delivery_note: None,
+        ..Opts::default()
+    })
+    .await;
+    with_skills(&mut d, &[delivery_skill()]);
+    let orig = original_head(&d);
+    let (_, seen) = run_probed(&d).await;
+    let starter = seen.expect("the engine got a first prompt").head;
+    println!(
+        "I1095 TRIGGER PRESENT: the starter commit {} is not the repository head {}: {}",
+        short12(&starter),
+        short12(&orig),
+        starter != orig
+    );
+    assert_ne!(starter, orig, "the trigger: a starter commit was made");
+    let prompts = d.prompts_received();
+    let (block, rest) = prompts[0]
+        .split_once("\n\n")
+        .expect("the block, an empty line, then the user's text");
+    assert!(
+        block.starts_with(agentd::direct::delivery_word::HEADING),
+        "{block}"
+    );
+    assert!(!block.contains('\n'), "the block is one line: {block}");
+    for want in [
+        format!("`{}`", short12(&starter)),
+        format!("`{}`", short12(&orig)),
+        format!("git diff {}", short12(&orig)),
+        "`AGENTS.md`".to_string(),
+        "`THIRD-PARTY-NOTICES.md`".to_string(),
+        "Base commit".to_string(),
+    ] {
+        assert!(block.contains(&want), "{want} in: {block}");
+    }
+    assert_eq!(
+        rest,
+        direct_support::PROMPT,
+        "the user's text follows byte for byte"
+    );
+    assert_eq!(
+        d.summary().delivery_note.as_deref(),
+        Some(block),
+        "the summary records what the engine read"
+    );
+}
+
+/// A hook that takes the starter's two files out of the work tree when the first prompt is written, as an engine does when the user's rules
+/// forbid them.
+struct TakeOut(Arc<Mutex<Option<PathBuf>>>);
+
+impl DirectHook for TakeOut {
+    fn name(&self) -> &'static str {
+        "i1095-take-out"
+    }
+
+    fn on_startup<'a, 'b: 'a>(
+        &'a self,
+        ctx: &'a mut StartupCtx<'b>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            *self.0.lock().unwrap() = Some(ctx.repo.to_path_buf());
+            Ok(())
+        })
+    }
+
+    fn on_event(&self, event: &Event<'_>) {
+        let Event::PromptSent(p) = event else { return };
+        if p.no != 1 {
+            return;
+        }
+        let Some(repo) = self.0.lock().unwrap().clone() else {
+            return;
+        };
+        for file in ["AGENTS.md", "THIRD-PARTY-NOTICES.md"] {
+            std::fs::remove_file(repo.join(file)).unwrap();
+        }
+    }
+}
+
+/// An engine that takes the starter out again leaves the repository's own files as they were: the count of the summary names the files the
+/// delivery holds against the head the repository had, and the two removals of the starter's files are not counted as the run's changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1095_a_starter_file_the_engine_takes_out_again_is_not_counted_as_a_change() {
+    let mut d = Direct::start(Opts::default()).await;
+    with_skills(&mut d, &[delivery_skill()]);
+    let orig = original_head(&d);
+    let modules: Vec<Arc<dyn DirectHook>> = vec![
+        Arc::new(Skills::new(Settings::from_lookup(|_| None))),
+        Arc::new(TakeOut(Arc::new(Mutex::new(None)))),
+    ];
+    let deps = Deps {
+        hooks: Some(Hooks::new(modules)),
+        ..Deps::default()
+    };
+    agentd::direct::run_with(&d.app, d.req.clone(), &deps).await;
+    let s = d.summary();
+    let wt = d.worktree();
+    let starter = s.git.base_sha.clone().unwrap();
+    let head = s.git.head_sha.clone().unwrap();
+    let since_starter = changed(&wt, &starter, &head);
+    let since_repo = changed(&wt, &orig, &head);
+    let starter_files = [
+        "AGENTS.md".to_string(),
+        "THIRD-PARTY-NOTICES.md".to_string(),
+    ];
+    println!(
+        "I1095 TRIGGER PRESENT: the starter commit is the base and its files were taken out again: {}",
+        starter != orig
+            && starter_files
+                .iter()
+                .all(|f| since_starter.contains(f) && !since_repo.contains(f))
+    );
+    assert_ne!(starter, orig, "the trigger: a starter commit was made");
+    for f in &starter_files {
+        assert!(
+            since_starter.contains(f),
+            "{f} removed since the starter: {since_starter:?}"
+        );
+        assert!(
+            !since_repo.contains(f),
+            "{f} as the repository had it: {since_repo:?}"
+        );
+    }
+    assert!(
+        !since_repo.is_empty(),
+        "the engine changed files of its own"
+    );
+    assert_eq!(
+        s.git.files_changed,
+        since_repo.len() as u32,
+        "the count names the files the delivery holds: {since_repo:?} (since the starter: {since_starter:?})"
+    );
+}
+
+/// A later session of a long run finds the starter commit in the history it restored and measures from it, so its first prompt carries the
+/// sentence on that commit as well, with the head of the original bundle as the head the delivery compares with.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1095_a_later_session_is_told_of_the_starter_commit_it_found_in_the_restored_history() {
+    let one = first_slice("writes_files", true).await;
+    assert_ne!(
+        one.seed, one.orig,
+        "the trigger: slice 1 made the starter commit"
+    );
+    let d2 = second_slice(
+        Opts {
+            delivery_note: None,
+            ..Opts::default()
+        },
+        &one,
+        one.bundle.clone(),
+        &one.head,
+    )
+    .await;
+    let (_, seen) = run_probed(&d2).await;
+    assert!(seen.is_some(), "slice 2 got a first prompt");
+    let prompts = d2.prompts_received();
+    let block = prompts[0]
+        .split_once("\n\n")
+        .map(|(b, _)| b)
+        .unwrap_or_default();
+    println!(
+        "I1095 TRIGGER PRESENT: slice 2 measures from the starter commit {}: {}",
+        short12(&one.seed),
+        summary_of_slice(&d2, 2).git.base_sha.as_deref() == Some(one.seed.as_str())
+    );
+    for want in [
+        format!(
+            "the harness committed the DOX starter `{}`",
+            short12(&one.seed)
+        ),
+        format!("on the repository's head `{}`", short12(&one.orig)),
+    ] {
+        assert!(block.contains(&want), "{want} in: {block}");
+    }
+    assert_eq!(
+        summary_of_slice(&d2, 2).delivery_note.as_deref(),
+        Some(block),
+        "the summary of slice 2 records what its engine read"
+    );
+}
+
+fn quick_input() -> Option<CfgEdit> {
+    Some(Box::new(move |c: &mut Config| {
+        c.direct.provider_retries = 3;
+        c.direct.engine_stop_resumes = 1;
+        c.direct.provider_retry_pause = Duration::from_millis(20);
+        c.direct.failover_wait = Duration::from_millis(100);
+        c.direct.failover_wait_cap = Duration::from_millis(200);
+        c.direct.failover_probe = false;
+        c.direct.input_margin = Duration::ZERO;
+        c.direct.input_min_window = Duration::from_secs(1);
+    }))
+}
+
+/// A fresh engine session inside a session starts without the earlier conversation (the scenario of `b847_delivery_word.rs`), so its first
+/// prompt carries the block and its sentence on the starter commit once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1095_a_fresh_session_inside_a_session_is_told_of_the_starter_commit_again() {
+    let mut d = Direct::start(Opts {
+        delivery_note: None,
+        scenario: "stuck_engine_stop_then_done",
+        engine_env: vec![
+            ("FAKE_ACP_NEW_SESSION_SCENARIO", "fresh_session_done".into()),
+            ("FAKE_ACP_RESTART_SCENARIO", "fresh_session_done".into()),
+        ],
+        input_wait_s: Some(30),
+        edit_cfg: quick_input(),
+        snapshot_every_s: Some(0),
+        ..Opts::default()
+    })
+    .await;
+    with_skills(&mut d, &[delivery_skill()]);
+    d.aws.instruct_on(
+        "needs-input",
+        Answer::new(InstructAction::NewSessionWithPrompt).text("Poll the log file instead."),
+    );
+    let orig = original_head(&d);
+    d.invoke().await;
+    d.wait_healthy().await;
+    let starter = d.summary().git.base_sha.unwrap_or_default();
+    let prompts = d.prompts_received();
+    let fresh: Vec<&String> = prompts
+        .iter()
+        .filter(|p| p.contains("You are continuing a task"))
+        .collect();
+    println!(
+        "I1095 TRIGGER PRESENT: {} prompt(s) of a fresh session among {}; the starter commit was made: {}",
+        fresh.len(),
+        prompts.len(),
+        starter != orig
+    );
+    assert_ne!(starter, orig, "the trigger: a starter commit was made");
+    assert_eq!(
+        fresh.len(),
+        1,
+        "the trigger: one fresh session started: {prompts:?}"
+    );
+    let block = prompts[0]
+        .split_once("\n\n")
+        .map(|(b, _)| b)
+        .unwrap_or_default();
+    assert!(
+        block.contains(&format!(
+            "the harness committed the DOX starter `{}`",
+            short12(&starter)
+        )),
+        "{block}"
+    );
+    assert!(
+        fresh[0].starts_with(&format!("{block}\n\n")),
+        "the fresh session reads the same block, its sentence on the starter included: {}",
+        fresh[0]
     );
 }

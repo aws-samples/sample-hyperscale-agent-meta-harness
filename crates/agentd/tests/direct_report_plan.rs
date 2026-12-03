@@ -1032,3 +1032,80 @@ fn the_log_and_the_goal_card_of_the_earlier_folder_give_their_commands() {
     let got = commands(&dir);
     assert!(got.iter().any(|c| c.2 == "npm test"), "{got:?}");
 }
+
+// ---- the test commands sent with the run ----
+
+#[test]
+fn i1069_the_test_commands_sent_with_the_run_come_before_every_source_of_the_tree() {
+    let dir = tree(
+        "i1069-sent",
+        &[
+            (".ham/test-command", "npm test\n"),
+            (
+                "pyproject.toml",
+                "[project]\nname = \"x\"\ndependencies = [\"flask\"]\n",
+            ),
+            ("tests/test_a.py", "def test_a():\n    pass\n"),
+        ],
+    );
+    let sent = "# the acceptance tests\nsetup: uv sync --frozen\nuv run --frozen --no-sync python -m pytest -q tests/test_a.py\n";
+    let (plan, notes) = agentd::direct::report::plan::plan_with_sent(&dir, Some(sent));
+    let agentd::direct::report::plan::Plan::Steps(steps) = plan else {
+        panic!("no steps")
+    };
+    let got: Vec<(TestStepRole, TestCommandSource, String)> = steps
+        .iter()
+        .map(|s| (s.role, s.source, s.command.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                TestStepRole::Setup,
+                TestCommandSource::TestCommandFile,
+                "uv sync --frozen".to_string()
+            ),
+            (
+                TestStepRole::Test,
+                TestCommandSource::TestCommandFile,
+                "uv run --frozen --no-sync python -m pytest -q tests/test_a.py".to_string()
+            ),
+        ]
+    );
+    assert_eq!(notes, agentd::direct::report::plan::PlanNotes::default());
+    // Without them, the tree's own file is read as before.
+    let (plan, _) = agentd::direct::report::plan::plan_with_sent(&dir, None);
+    assert_eq!(plan, agentd::direct::report::plan::plan(&dir));
+    assert_eq!(
+        commands(&dir),
+        vec![(
+            TestStepRole::Test,
+            TestCommandSource::TestCommandFile,
+            "npm test".to_string()
+        )]
+    );
+}
+
+#[test]
+fn i1069_the_worker_checks_the_sent_commands_again_and_uses_none_it_refuses() {
+    use agentd::direct::report::sent_test_command;
+    let request = |text: Option<&str>| {
+        let mut v = serde_json::json!({
+            "prompt": "Add a function.",
+            "target": {"mode": "s3-only"},
+            "model": "us.anthropic.claude-sonnet-5-5",
+            "rules": []
+        });
+        if let Some(t) = text {
+            v["testCommand"] = serde_json::json!(t);
+        }
+        serde_json::from_value::<harness_protocol::api::v1::StartDirectRunRequest>(v).unwrap()
+    };
+    assert_eq!(sent_test_command(&request(None)), Ok(None));
+    assert_eq!(
+        sent_test_command(&request(Some("pytest -q\n"))),
+        Ok(Some("pytest -q\n"))
+    );
+    let why = sent_test_command(&request(Some("setup: npm ci\n"))).unwrap_err();
+    assert!(why.contains("names no test command"), "{why}");
+}

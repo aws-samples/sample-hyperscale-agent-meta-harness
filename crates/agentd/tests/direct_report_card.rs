@@ -349,3 +349,27 @@ mod progress_events {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1069_the_commands_sent_with_the_run_replace_the_trees_own_in_the_report() {
+    // The tree's own `.ham/test-command` runs `sleep 120`; the run's request sends `echo sent-commands` in its place.
+    let d = Direct::start(Opts {
+        scenario: "report_slow",
+        test_command: Some("# the run's own commands\necho sent-commands\n".into()),
+        timeout_s: 3600,
+        ..Opts::default()
+    })
+    .await;
+    let t = Instant::now();
+    run_with(&d, settings(40, 30), Limits::default()).await;
+    assert!(t.elapsed() < Duration::from_secs(25), "{:?}", t.elapsed());
+    let r = report_of(&d).unwrap();
+    assert_eq!(r.steps.len(), 1, "{r:?}");
+    assert_eq!(r.steps[0].command, "echo sent-commands", "{r:?}");
+    assert_eq!(
+        r.steps[0].source,
+        harness_protocol::direct::TestCommandSource::TestCommandFile
+    );
+    assert_eq!(r.steps[0].exit_code, Some(0), "{r:?}");
+    assert!(r.steps[0].output_tail.contains("sent-commands"), "{r:?}");
+}

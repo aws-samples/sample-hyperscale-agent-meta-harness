@@ -22,6 +22,7 @@
 
 use crate::direct::UPLOAD_RETRIES;
 use crate::direct::classify::scrub_detail;
+use crate::direct::disk::{DiskProbe, HostDisk, Limits, MEASURE_LIMIT, Reading};
 use crate::direct::marker;
 use crate::direct::snapshot::{GiveUp, Snapshotter};
 use crate::s3::{PutNew, S3Objects, sha256_base64};
@@ -30,7 +31,7 @@ use harness_protocol::bundle_header::{self, HEADER_BYTES_MAX};
 use harness_protocol::direct::{
     COMPARISON_DONE, COMPARISON_UNKNOWN, DIRECT_AGENT_ID, MAX_COMPARE_PATHS_SHOWN,
     MAX_PREFIX_CHECK_BYTES, RecoveredCopy, RecoveryAnswer, RecoveryComparison,
-    RecoveryInvocationRequest, s3 as keys,
+    RecoveryInvocationRequest, RecoveryStorage, s3 as keys,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -123,7 +124,37 @@ pub fn no_answer(req: &RecoveryInvocationRequest) -> RecoveryAnswer {
         uptime_s: uptime_s(),
         took_ms: 0,
         agentd_version: env!("CARGO_PKG_VERSION").to_string(),
+        storage: None,
     }
+}
+
+/// The use of the session's storage by the worker's own disk rule, for the service's decision whether another session starts after a
+/// lost one: the walk alone ([`DiskProbe::storage_used`]), which writes nothing and has its own limit; its caller waits for it at most
+/// [`MEASURE_LIMIT`] ([`handle_with_probe`]). `None` when the stage switched
+/// the workspace check off (a stop mark of 0) and when the walk gave no number. A walk cut short below the early mark says nothing
+/// about the rest, so only a number at or above it is nearly full.
+pub async fn storage_reading(app: &App, probe: &dyn DiskProbe) -> Option<RecoveryStorage> {
+    let limit = app.cfg.direct.workspace_limit_mb;
+    if limit == 0 {
+        return None;
+    }
+    let (used, partial) = probe.storage_used().await;
+    let used = used?;
+    let limits = Limits {
+        root_low_mb: 0,
+        workspace_limit_mb: limit,
+    };
+    let reading = Reading {
+        workspace_used_mb: Some(used),
+        workspace_partial: partial,
+        ..Reading::default()
+    };
+    Some(RecoveryStorage {
+        used_mib: used,
+        partial,
+        stop_mark_mib: limit,
+        nearly_full: limits.workspace_high(&reading),
+    })
 }
 
 /// Answers one request to read this machine's storage back. The request is valid (`validate_recovery_invocation`) and this machine
@@ -144,19 +175,50 @@ pub async fn handle_until(
     req: &RecoveryInvocationRequest,
     give_up: &GiveUp,
 ) -> RecoveryAnswer {
+    let probe = HostDisk::new(app.cfg.data_root.clone(), app.cfg.workspace_root.clone());
+    handle_with_probe(app, req, give_up, &probe).await
+}
+
+/// [`handle_until`] with the probe of the storage reading named by the caller ([`storage_reading`]). `handle_until` names the
+/// machine's own disks ([`HostDisk`]); a test names one whose walk does not answer.
+pub async fn handle_with_probe(
+    app: &Arc<App>,
+    req: &RecoveryInvocationRequest,
+    give_up: &GiveUp,
+    probe: &dyn DiskProbe,
+) -> RecoveryAnswer {
     let started = Instant::now();
     let budget = Duration::from_secs(u64::from(req.budget_s));
     // What is stored already when the time ends: from then on the answer names it, whatever else happens.
     let stored: Arc<Mutex<Option<RecoveredCopy>>> = Arc::new(Mutex::new(None));
     let read = read(app, req, &stored, give_up);
-    let outcome = match tokio::time::timeout(budget, read).await {
-        Ok(outcome) => outcome,
-        // The read is dropped here, and every git it started ends with it.
-        Err(_) => match stored.lock().unwrap_or_else(|p| p.into_inner()).take() {
-            Some(copy) => Ok((copy, unknown(REASON_BUDGET))),
-            None => Err(REASON_BUDGET),
-        },
+    let read = async {
+        match tokio::time::timeout(budget, read).await {
+            Ok(outcome) => outcome,
+            // The read is dropped here, and every git it started ends with it.
+            Err(_) => match stored.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                Some(copy) => Ok((copy, unknown(REASON_BUDGET))),
+                None => Err(REASON_BUDGET),
+            },
+        }
     };
+    // The reading of the storage runs beside the read, so it takes nothing from the copy's time. Its wait has a limit inside the
+    // request's (issue 1101): the walk's own budget ends a slow walk before it, and a file call of the walk that does not return leaves
+    // the answer without a reading, which the service reads as none. The answer that names the stored copy waits for the reading at
+    // most until then.
+    let reading_limit = budget.min(MEASURE_LIMIT);
+    let reading = async {
+        let reading = tokio::time::timeout(reading_limit, storage_reading(app, probe)).await;
+        if reading.is_err() {
+            app.log.line(&format!(
+                "direct recover session {}: the storage gave no reading within {} s; the answer has none",
+                req.session,
+                reading_limit.as_secs()
+            ));
+        }
+        reading.ok().flatten()
+    };
+    let (outcome, storage) = tokio::join!(read, reading);
     let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let (recovered, reason, copy, comparison) = match outcome {
         Ok((copy, comparison)) => (true, None, Some(copy), Some(comparison)),
@@ -182,6 +244,7 @@ pub async fn handle_until(
         uptime_s: uptime_s(),
         took_ms,
         agentd_version: env!("CARGO_PKG_VERSION").to_string(),
+        storage,
     }
 }
 

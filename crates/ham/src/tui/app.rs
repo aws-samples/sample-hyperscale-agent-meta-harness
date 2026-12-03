@@ -31,12 +31,13 @@
 //! `POST /v1/runs/{id}/input`), Esc goes back with the question still open and the text kept. The server queues the answer; the
 //! card says "waiting for Cline to take it" until the run's events show it. The non-blocking outage notice has no keys.
 
-use super::burst::Burst;
+use super::burst::{self, Burst};
 use super::chat::{ChatView, ScrollAction, Step};
 use super::chat_search::ChatSearchUi;
 use super::commands::{self, Armed, Bearer, Gesture, Panel};
 use super::ext::{Done, Job};
 use super::head::Head;
+use super::help_panel::{self, EndSeen};
 use super::input::{ChatBox, Kind};
 use super::keys::{self, Action, Mode};
 use super::mouse::{Action as MouseAction, BoxId, HitMap, ListId, Pointer, WheelSettings};
@@ -133,6 +134,13 @@ pub enum Effect {
     /// that fails answers with no name.
     ReadRunName {
         run_id: String,
+    },
+    /// The composer's ask of the helper model before a start: `POST /v1/prompt-help` with the typed prompt on the
+    /// backend the start is aimed at. The answer is [`Msg::PromptHelp`] with the same `id`. Nothing is started by it.
+    PromptHelp {
+        id: u64,
+        prompt: String,
+        backend: Option<String>,
     },
     /// The composer's Submit: `args` names the chosen model, so no default is applied; `perform` reads the
     /// user's rules, builds the request and sends `POST /v1/direct/runs` with a key made from the request and `nonce`.
@@ -309,6 +317,11 @@ pub enum Msg {
     /// What each backend answered last, after a read of the list; `None` for a client with one backend.
     Backends(Option<ham_core::backends::BackendView>),
     Started(Result<StartRunResponse, String>),
+    /// The answer to [`Effect::PromptHelp`]. It acts only on the ask that is up and shows no suggestion yet.
+    PromptHelp {
+        id: u64,
+        answer: HelpAnswer,
+    },
     /// A start on a model that needs provider data sharing while the run has not agreed to it: the question the composer asks. Nothing was
     /// sent and the account was not changed.
     SharingAsk(Box<SharingAsk>),
@@ -633,6 +646,8 @@ pub struct Composer {
     pub engine: EnginePick,
     /// The question about provider data sharing while it waits for `y`, `n` or Esc.
     pub sharing: Option<SharingAsk>,
+    /// The ask of the helper while it waits for the answer or for Enter, `s` or Esc. Keys go to it alone.
+    pub help: Option<HelpAsk>,
 }
 
 /// The engine of the composer's run.
@@ -960,6 +975,20 @@ pub struct App {
     /// The line of provider data sharing of each run this process started, keyed by run id: the switch of the account's Bedrock data
     /// retention mode, or why ham left it alone. The run screen keeps it as a card, because the notice row holds one row and cuts it.
     pub(crate) sharing_notes: HashMap<String, String>,
+    /// Prompt help: whether Ctrl-S on the New run form asks the helper first. Off until the app is told the
+    /// setting ([`App::set_prompt_help`]).
+    prompt_help: bool,
+    /// The id of the last ask.
+    help_next: u64,
+    /// The backends that answered `off` or 404 (`None` is the one backend of a client that holds one): not asked again until the app exits.
+    help_off: HashSet<Option<String>>,
+    /// The line that names `ham update` was shown.
+    help_update_said: bool,
+    /// The line for the run screen of the start that is out, said when the start is answered.
+    help_line: Option<String>,
+    /// The room of the panel of prompt help as the New run form was last drawn: the columns and the rows of text it has, or would have
+    /// (`help_panel.rs`). A draw sets it (it takes `&self`, hence the cell); an answer and the keys that scroll the suggestion read it.
+    pub(crate) help_room: std::cell::Cell<(usize, usize)>,
     /// Why a retry, a follow-up or a resume did not start, keyed by the run it was started from. The run screen keeps it as a card of that
     /// run, wrapped to the width, because the notice row holds one row; a later start from the run that succeeds takes it away.
     pub(crate) start_refusals: HashMap<String, Refusal>,
@@ -983,6 +1012,12 @@ pub struct App {
     burst: Burst,
     /// The key being handled may send or confirm: it is not part of a burst.
     calm: bool,
+    /// A key the terminal sent that is calm by the keys before it and waits out the burst window: the key and
+    /// the instant it was read.
+    held: Option<(KeyEvent, Instant)>,
+    /// The key being handled was held and another key or a paste event followed it inside the window: it began a burst. True only
+    /// while that key is handled (`key_in` clears it).
+    began_burst: bool,
     /// A quit was asked for while text was unsent and the warning was shown: the very next key may quit for real.
     quit_armed: bool,
     /// The value `quit_armed` had when the current key arrived.
@@ -1153,6 +1188,12 @@ impl App {
             opens_typing: false,
             drafts: HashMap::new(),
             sharing_notes: HashMap::new(),
+            prompt_help: false,
+            help_next: 0,
+            help_off: HashSet::new(),
+            help_update_said: false,
+            help_line: None,
+            help_room: std::cell::Cell::new((0, 0)),
             start_refusals: HashMap::new(),
             sink: pass_sink,
             armed: None,
@@ -1164,6 +1205,8 @@ impl App {
             config_rev: no_revision,
             burst: Burst::new(),
             calm: true,
+            held: None,
+            began_burst: false,
             quit_armed: false,
             was_armed: false,
             selected: 0,
@@ -1688,6 +1731,11 @@ impl App {
     fn focus_box(&mut self, n: u16) -> Vec<Effect> {
         match self.screen {
             Screen::Composer => {
+                // While the helper is asked or its suggestion shows, keys alone answer: a press starts nothing, moves no focus and
+                // changes no pick.
+                if self.composer.help.is_some() {
+                    return vec![];
+                }
                 let field = match n {
                     BOX_PROMPT => Field::Prompt,
                     BOX_TARGET => Field::Target,
@@ -1713,7 +1761,8 @@ impl App {
         vec![]
     }
 
-    /// A press on a row of a list. The Runs list selects the run shown at `index`; the composer's list picks that model.
+    /// A press on a row of a list. The Runs list selects the run shown at `index`; the composer's list picks that model, and picks
+    /// nothing while the composer holds an ask of the helper: the held start keeps the model it was checked with.
     fn select_row(&mut self, list: ListId, index: usize) {
         if list == TAGS_LIST && self.tags.open {
             self.tags_select(index);
@@ -1721,7 +1770,10 @@ impl App {
             if let Some(&i) = self.runs_visible().get(index) {
                 self.selected = i;
             }
-        } else if list == MODEL_LIST && self.screen == Screen::Composer {
+        } else if list == MODEL_LIST
+            && self.screen == Screen::Composer
+            && self.composer.help.is_none()
+        {
             let selectable = self
                 .direct
                 .models
@@ -1866,6 +1918,12 @@ impl App {
     pub fn set_bell(&mut self, on: bool) {
         self.bell_on = on;
         self.alerts.set_bell(on);
+    }
+
+    /// Prompt help: whether Ctrl-S on the New run form asks the helper model for a clearer wording first. It
+    /// takes effect at the next Ctrl-S; an ask that is up stays.
+    pub fn set_prompt_help(&mut self, on: bool) {
+        self.prompt_help = on;
     }
 
     /// The ham mascot (`ui.mascot`, `HAMH_NO_MASCOT`): whether the title band may be drawn (on a terminal more than 30 rows tall and at least 72
@@ -2083,12 +2141,135 @@ impl App {
     }
 
     /// [`App::handle_key`] for a key that arrived at `at`: keys that follow each other within the burst gap, or soon after a paste, are
-    /// not calm and cannot send, confirm or run a command (see `burst.rs`).
+    /// not calm and cannot send, confirm or run a command (see `burst.rs`). The key is handled in this call and judged by the keys
+    /// before it only. The keys the terminal sends come through [`App::terminal_key_at`], which holds a key that may be the first
+    /// key of a burst.
     pub fn handle_key_at(&mut self, key: KeyEvent, at: Instant) -> Vec<Effect> {
         self.key_at(key, Some(at))
     }
 
+    /// A key the terminal sent, read at `at`: the event loop's entry. The first key of a paste cannot be told from a typed key
+    /// at the instant it is read, so a key that is calm by the keys before it is not handled at once: it is held until
+    /// [`burst::held_until`]. A key read inside that window settles it as the first key of a burst: it is handled as a key that is not
+    /// calm, and then the new key is handled. Else it is handled as a calm key when the window has passed
+    /// ([`App::held_key_time_at`]). A key that only moves or types is never held ([`App::only_moves_or_types`]), and a key that is not
+    /// calm by the keys before it is handled at once: it is a burst key already.
+    pub fn terminal_key_at(&mut self, key: KeyEvent, at: Instant) -> Vec<Effect> {
+        // The release of a key is no key press: it follows no held key into a burst.
+        if key.kind == KeyEventKind::Release {
+            return self.key_at(key, Some(at));
+        }
+        let flushing = self.flush;
+        let mut effects = self.held_key_followed_at(at);
+        // The held key armed a preview: this key was read before that preview was drawn, so it is dropped as the queued keys
+        // are.
+        if self.flush && !flushing {
+            return effects;
+        }
+        if self.burst.would_be_calm(at) && !self.only_moves_or_types(&key) {
+            self.held = Some((key, at));
+        } else {
+            effects.extend(self.key_at(key, Some(at)));
+        }
+        effects
+    }
+
+    /// The instant at which the held key is handled when nothing follows it: the event loop wakes then.
+    pub fn held_key_due(&self) -> Option<Instant> {
+        self.held.map(|(_, read)| burst::held_until(read))
+    }
+
+    /// The clock reached `now`: a held key whose window has passed is handled as a calm key. Before that instant nothing happens.
+    pub fn held_key_time_at(&mut self, now: Instant) -> Vec<Effect> {
+        match self.held {
+            Some((key, read)) if now >= burst::held_until(read) => {
+                self.held = None;
+                self.key_in(key, Some(read), false)
+            }
+            _ => vec![],
+        }
+    }
+
+    /// A key or a paste event was read at `at`: it settles the held key. Read inside the window it makes the held key the first key
+    /// of a burst, which is handled as a key that is not calm; read later, the held key is handled as a calm key first.
+    pub fn held_key_followed_at(&mut self, at: Instant) -> Vec<Effect> {
+        match self.held.take() {
+            Some((key, read)) => self.key_in(key, Some(read), burst::follows_inside(read, at)),
+            None => vec![],
+        }
+    }
+
+    /// The key reader ended while a key was held: the terminal is gone, and what it sent last may be a paste cut short. Nobody
+    /// sees what an agreement or a send would do then, so the held key is handled as the first key of a burst: it agrees to
+    /// nothing and sends nothing. A key that neither agrees nor sends acts as it does inside a burst.
+    pub fn held_key_last(&mut self) -> Vec<Effect> {
+        match self.held.take() {
+            Some((key, read)) => self.key_in(key, Some(read), true),
+            None => vec![],
+        }
+    }
+
+    /// Whether `key` can only move or type where the keyboard is now: such a key is never held, because no place lets it agree, send
+    /// or confirm. Every other key is held, so a new key that agrees or sends is held without being listed here. The plain keys that
+    /// move are never read with the calm flag; a plain character, Backspace and Delete are text only while a text box has the keyboard
+    /// and no question is up ([`App::typing_text`]).
+    fn only_moves_or_types(&self, key: &KeyEvent) -> bool {
+        let unmodified = key.modifiers.is_empty();
+        match key.code {
+            KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::PageUp
+            | KeyCode::PageDown => unmodified,
+            KeyCode::Char(_) => {
+                key.modifiers.difference(KeyModifiers::SHIFT).is_empty() && self.typing_text()
+            }
+            KeyCode::Backspace | KeyCode::Delete => unmodified && self.typing_text(),
+            _ => false,
+        }
+    }
+
+    /// A text box has the keyboard and no question is up: a plain character is text there and never a command. A state in which a
+    /// letter agrees, sends or confirms must answer false here (the question about provider data sharing and an ask of the helper
+    /// do), or its letter is not held; a text box that is missing here only shows its letters [`burst::KEY_GAP`] later.
+    fn typing_text(&self) -> bool {
+        // The tag explorer takes every key of the Runs screen while it is open: its letters are commands, but for its find line.
+        if self.tags.open && self.screen == Screen::Runs {
+            return self.tags_typing_text();
+        }
+        // The open-anything box takes every key while it is open: a letter is one of its words.
+        if self.find_typing_text() {
+            return true;
+        }
+        match self.screen {
+            Screen::Runs => self.runs_editing,
+            Screen::Composer => {
+                // While the form holds an ask of the helper the keys go to the ask alone and no letter is text: `s` sends
+                // the suggestion there, so it is held like every key that could decide.
+                self.composer.sharing.is_none()
+                    && self.composer.help.is_none()
+                    && matches!(
+                        self.composer.focus,
+                        Field::Prompt | Field::Repo | Field::Base | Field::Options
+                    )
+            }
+            Screen::Dashboard => self.mode == Mode::Typing,
+            Screen::Reply => true,
+            Screen::Settings => self.settings.typing_text(),
+            Screen::Artifacts | Screen::Models => false,
+        }
+    }
+
     fn key_at(&mut self, key: KeyEvent, at: Option<Instant>) -> Vec<Effect> {
+        self.key_in(key, at, false)
+    }
+
+    /// [`App::key_at`] for a key that may have begun a burst (`began`: it was held and another key followed it inside the window).
+    /// Such a key is not calm, whatever the keys before it say.
+    fn key_in(&mut self, key: KeyEvent, at: Option<Instant>, began: bool) -> Vec<Effect> {
         // Two clicks with a key between them are not a double click.
         self.pointer.note_key();
         if key.kind == KeyEventKind::Release {
@@ -2104,7 +2285,8 @@ impl App {
         self.update_said_ends();
         // A quit warning holds for the next key only.
         self.was_armed = std::mem::take(&mut self.quit_armed);
-        self.calm = at.is_none_or(|t| self.burst.key(t));
+        self.began_burst = began;
+        self.calm = at.is_none_or(|t| self.burst.key(t)) && !began;
         self.key_ms = u64::try_from(
             at.unwrap_or_else(Instant::now)
                 .saturating_duration_since(self.epoch)
@@ -2115,7 +2297,27 @@ impl App {
         if self.screen != Screen::Dashboard {
             self.armed = None;
         }
+        let effects = self.key_to_screen(key);
+        // That the key began a burst is a fact of this key alone: a press on [ Submit ] or a paste event that comes later must not
+        // find it.
+        self.began_burst = false;
+        effects
+    }
+
+    /// The key goes to Ctrl-C, to the features that take a key before the screens do, or to the screen that has the keyboard.
+    fn key_to_screen(&mut self, key: KeyEvent) -> Vec<Effect> {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            // While the New run form holds an ask of the helper, Ctrl-C does what Esc does there: the ask is dropped and the
+            // form stays as it was, with the typed text. It empties no box behind the ask and asks for no quit. Like Esc there it
+            // drops the ask only when it is calm: inside a burst it does nothing and the ask stays, so the keys behind it
+            // in a pasted text never reach the form.
+            if self.screen == Screen::Composer && self.composer.help.is_some() {
+                self.composer.notice = None;
+                if self.calm {
+                    self.composer.help = None;
+                }
+                return vec![];
+            }
             return self.ctrl_c();
         }
         if let Some(effects) = self.ext_key(&key) {
@@ -2133,6 +2335,19 @@ impl App {
             Screen::Reply => self.reply_key(key),
             Screen::Settings => self.settings_key(key),
         }
+    }
+
+    /// A paste event the terminal sent at `at` (bracketed paste): the event loop's entry. A held key is settled first, in the order
+    /// the terminal sent them ([`App::held_key_followed_at`]); a paste read before a preview that the held key armed was drawn is
+    /// dropped, as the keys queued then are. With no key held this is [`App::handle_paste_at`].
+    pub fn terminal_paste_at(&mut self, text: String, at: Instant) -> Vec<Effect> {
+        let flushing = self.flush;
+        let mut effects = self.held_key_followed_at(at);
+        if self.flush && !flushing {
+            return effects;
+        }
+        effects.extend(self.handle_paste_at(text, at));
+        effects
     }
 
     /// [`App::handle_paste`] for a paste that arrived at `at`: the keys right after it cannot send or confirm.
@@ -2211,6 +2426,10 @@ impl App {
     }
 
     fn composer_paste(&mut self, text: &str) {
+        // The start is held as it was typed while the helper is asked: a paste changes nothing.
+        if self.composer.help.is_some() {
+            return;
+        }
         let c = &mut self.composer;
         c.notice = None;
         match c.focus {
@@ -4507,6 +4726,103 @@ impl App {
         self.composer.focus = fields[j];
     }
 
+    /// A key while the composer holds an ask of the helper. Enter sends the start with the typed text, at once, whether or not
+    /// the helper has answered. `s` sends the start with the suggestion as its prompt, and only once the last row of the suggestion has
+    /// been on the screen (`help_panel.rs`): before that it starts nothing. Both send only when the key is calm (`burst.rs`), as the `y`
+    /// of the question about provider data sharing does: a key in a burst or right after a paste leaves the ask up and starts nothing,
+    /// so a pasted text that holds an `s` or a line break cannot start a run. The first key of a burst is no exception:
+    /// while the ask is up no letter is text ([`App::typing_text`]), so the event loop's entry holds an `s` as it holds Enter, and a
+    /// key that follows inside the window makes it a key that is not calm. The arrow keys and the page keys scroll a suggestion that
+    /// has more rows than the panel. Esc drops the ask and leaves the form as it was, and only when it is calm, as Ctrl-C does
+    /// there (`key_to_screen`): inside a burst it does nothing and the ask stays, so the keys behind it in a pasted text never
+    /// reach the form, where a later Ctrl-S or a line break on Submit would act. Every other key, Ctrl-S too, leaves the
+    /// ask up and does nothing.
+    fn help_key(&mut self, mut ask: HelpAsk, key: &KeyEvent) -> Vec<Effect> {
+        let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
+        let end_seen = ask.suggestion.is_some() && ask.seen.get() != EndSeen::No;
+        match key.code {
+            KeyCode::Enter if key.modifiers.is_empty() && self.calm => self.send_start(ask.start),
+            KeyCode::Char('s' | 'S') if plain && self.calm && end_seen => {
+                if let Some(text) = ask.suggestion.take() {
+                    ask.start.args.prompt = text;
+                }
+                self.send_start(ask.start)
+            }
+            KeyCode::Esc if self.calm => vec![],
+            _ => {
+                if key.modifiers.is_empty() {
+                    self.help_scroll(&mut ask, key.code);
+                }
+                self.composer.help = Some(ask);
+                vec![]
+            }
+        }
+    }
+
+    /// The arrow keys and the page keys on the panel of prompt help: they move the window onto a suggestion that has more rows than the
+    /// panel, and keep it inside the suggestion. The room is the one of the last draw. Every other key moves nothing.
+    fn help_scroll(&self, ask: &mut HelpAsk, code: KeyCode) {
+        let Some(text) = ask.suggestion.as_deref() else {
+            return;
+        };
+        let (width, rows) = self.help_room.get();
+        let view = help_panel::view(text, &ask.start.args.prompt, width, rows, ask.offset);
+        let page = isize::try_from(view.page()).unwrap_or(isize::MAX);
+        ask.offset = match code {
+            KeyCode::Up => view.moved(-1),
+            KeyCode::Down => view.moved(1),
+            KeyCode::PageUp => view.moved(-page),
+            KeyCode::PageDown => view.moved(page),
+            _ => view.first,
+        };
+    }
+
+    /// The answer to an ask of the helper. It acts only when the composer holds that ask and shows no suggestion yet: an answer
+    /// that comes after Esc, after Enter, after a newer ask or while the panel shows sends nothing and opens nothing.
+    fn help_answered(&mut self, id: u64, answer: HelpAnswer) -> Vec<Effect> {
+        let Some(ask) = self
+            .composer
+            .help
+            .take_if(|a| a.id == id && a.suggestion.is_none())
+        else {
+            return vec![];
+        };
+        match answer {
+            HelpAnswer::Suggestion(text) => {
+                // The form on the screen has room for the whole suggestion: the frame that follows this answer shows it, so `s` may
+                // send it. A longer one is scrolled to its end first.
+                let (width, rows) = self.help_room.get();
+                let whole =
+                    help_panel::view(&text, &ask.start.args.prompt, width, rows, 0).end_shown();
+                let seen = if whole { EndSeen::Fits } else { EndSeen::No };
+                self.composer.help = Some(HelpAsk {
+                    suggestion: Some(text),
+                    offset: 0,
+                    seen: std::cell::Cell::new(seen),
+                    ..ask
+                });
+                vec![]
+            }
+            HelpAnswer::Nothing => self.send_start(ask.start),
+            HelpAnswer::Off => {
+                self.help_off.insert(ask.start.backend.clone());
+                self.send_start(ask.start)
+            }
+            HelpAnswer::Failed => {
+                self.help_line = Some(HELP_FAILED_LINE.to_string());
+                self.send_start(ask.start)
+            }
+            HelpAnswer::OldStage => {
+                self.help_off.insert(ask.start.backend.clone());
+                if !self.help_update_said {
+                    self.help_update_said = true;
+                    self.help_line = Some(HELP_OLD_STAGE_LINE.to_string());
+                }
+                self.send_start(ask.start)
+            }
+        }
+    }
+
     /// A key while the composer asks about provider data sharing. `y` sends the start again with the agreement for this run (the same nonce,
     /// so the same start) and with what the question showed: the start switches the account's mode first, and only while the account is in the
     /// state the person saw; `n` and Esc drop it with one line and send nothing; any other key leaves the question up.
@@ -4576,6 +4892,9 @@ impl App {
 
     fn composer_key(&mut self, key: KeyEvent) -> Vec<Effect> {
         self.composer.notice = None;
+        if let Some(ask) = self.composer.help.take() {
+            return self.help_key(ask, &key);
+        }
         if let Some(ask) = self.composer.sharing.take() {
             return self.sharing_answer(ask, &key);
         }
@@ -4605,6 +4924,8 @@ impl App {
         if ctrl && !text_field {
             return vec![];
         }
+        // `d` on the Model field writes the person's file: only a calm key does, never a key of a burst.
+        let calm = self.calm;
         let c = &mut self.composer;
         match (c.focus, key.code) {
             (Field::Prompt, KeyCode::Enter) => c.prompt.newline(),
@@ -4636,7 +4957,7 @@ impl App {
                 // Confirms the model on the screen (see `DirectPick::fallback`).
                 self.composer.direct.fallback = false;
             }
-            (Field::Model, KeyCode::Char('d')) => {
+            (Field::Model, KeyCode::Char('d')) if calm => {
                 if let Some(id) = self.chosen_model().map(str::to_string) {
                     self.composer.error = None;
                     return vec![Effect::SaveDefaultModel { model_id: id }];
@@ -4711,29 +5032,30 @@ impl App {
 
     /// The composer's Submit: the argv form of the same words (`--direct --model <id>`) goes through the parser, so the
     /// repository is checked as `ham` checks it; the chosen model travels as an explicit choice.
-    fn submit_direct(&mut self) -> Vec<Effect> {
-        let Some(model) = self.chosen_model().map(str::to_string) else {
-            return vec![];
-        };
+    ///
+    /// This is the first half: every check the form can make, in the order it always made them. It returns the checked start, or sets the
+    /// form's error (a model that cannot be named and a command that is no start return nothing, silently, as before).
+    fn start_ready(&mut self) -> Option<HeldStart> {
+        let model = self.chosen_model().map(str::to_string)?;
         if self.composer.direct.fallback {
             let name = self.direct_view().map_or_else(String::new, |v| v.title);
             self.composer.error = Some(format!(
                 "the model setting you made names no supported model, so the composer is on {name}; press Enter on the Model field to confirm it, or pick another, then send"
             ));
-            return vec![];
+            return None;
         }
         let backend = match self.start_backend() {
             Ok(b) => b,
             Err(why) => {
                 self.composer.error = Some(why);
-                return vec![];
+                return None;
             }
         };
         let mut argv = match self.argv() {
             Ok(argv) => argv,
             Err(why) => {
                 self.composer.error = Some(why);
-                return vec![];
+                return None;
             }
         };
         argv.extend(["--direct".to_string(), "--model".to_string(), model]);
@@ -4749,38 +5071,85 @@ impl App {
                     args.rules = args.rules.or_else(|| d.settings.rules.clone());
                     args.no_rules |= d.settings.no_rules;
                     let nonce = format!("{}-{}", self.nonce, d.started);
-                    self.composer.error = None;
-                    self.composer.submitting = true;
-                    self.model_asked(args.model.clone());
-                    // The engine in the Engine box is the one this start runs on: chosen there, or what the file's `default_engine` gave.
-                    self.engine_asked(ham_core::engines::find(self.composer.engine.id));
-                    self.name_asked(&args.prompt);
-                    match backend {
-                        Some(backend) => vec![Effect::SubmitDirectOn {
-                            args,
-                            nonce,
-                            backend,
-                        }],
-                        None => vec![Effect::SubmitDirect { args, nonce }],
-                    }
+                    Some(HeldStart {
+                        args,
+                        nonce,
+                        backend,
+                    })
                 }
-                _ => vec![],
+                _ => None,
             },
             Err(e) => {
                 let text = e.to_string();
                 self.composer.error =
                     Some(text.strip_prefix("usage: ").unwrap_or(&text).to_string());
-                vec![]
+                None
             }
         }
     }
 
+    /// The second half of the composer's Submit: the checked start goes out, with the prompt it holds.
+    fn send_start(&mut self, start: HeldStart) -> Vec<Effect> {
+        let HeldStart {
+            args,
+            nonce,
+            backend,
+        } = start;
+        self.composer.error = None;
+        self.composer.submitting = true;
+        self.model_asked(args.model.clone());
+        // The engine in the Engine box is the one this start runs on: chosen there, or what the file's `default_engine` gave.
+        self.engine_asked(ham_core::engines::find(self.composer.engine.id));
+        self.name_asked(&args.prompt);
+        match backend {
+            Some(backend) => vec![Effect::SubmitDirectOn {
+                args,
+                nonce,
+                backend,
+            }],
+            None => vec![Effect::SubmitDirect { args, nonce }],
+        }
+    }
+
+    /// The composer's Submit. An error the form can know shows at once, before any wait. With prompt help on, a prompt the
+    /// helper is asked about and a backend that serves it, the checked start is held and the helper is asked once, whatever the length
+    /// of the prompt; otherwise the start goes out as it always did.
     fn submit(&mut self) -> Vec<Effect> {
+        // A key that began a burst is the first key of a paste: it starts no run. Ctrl-S and the Enter of the Submit field
+        // never asked whether a key is calm, and a later key of a burst still starts the run here.
+        if self.began_burst {
+            return vec![];
+        }
         if self.composer.prompt.text().trim().is_empty() {
             self.composer.error = Some("a prompt is required".into());
             return vec![];
         }
-        self.submit_direct()
+        self.help_line = None;
+        let Some(start) = self.start_ready() else {
+            return vec![];
+        };
+        let asks = self.prompt_help
+            && !self.help_off.contains(&start.backend)
+            && ham_core::prompthelp::worth_asking(&start.args.prompt);
+        if !asks {
+            return self.send_start(start);
+        }
+        self.help_next += 1;
+        let id = self.help_next;
+        let (prompt, backend) = (start.args.prompt.clone(), start.backend.clone());
+        self.composer.error = None;
+        self.composer.help = Some(HelpAsk {
+            id,
+            start,
+            suggestion: None,
+            offset: 0,
+            seen: std::cell::Cell::new(EndSeen::No),
+        });
+        vec![Effect::PromptHelp {
+            id,
+            prompt,
+            backend,
+        }]
     }
 
     pub fn update(&mut self, msg: Msg) -> Vec<Effect> {
@@ -4935,8 +5304,14 @@ impl App {
                 self.model_started(&r.run_id);
                 self.name_started(&r.run_id);
                 self.engine_started(&r.run_id);
-                self.open_run(&r.run_id)
+                let effects = self.open_run(&r.run_id);
+                // The line of prompt help for this start: the helper failed, or the stage has no prompt help yet.
+                if let Some(line) = self.help_line.take() {
+                    self.say(&line);
+                }
+                effects
             }
+            Msg::PromptHelp { id, answer } => self.help_answered(id, answer),
             Msg::RunName { run_id, name } => {
                 self.name_read(&run_id, name);
                 vec![]
@@ -4978,6 +5353,7 @@ impl App {
             Msg::Started(Err(e)) => {
                 self.composer.submitting = false;
                 self.composer.error = Some(e);
+                self.help_line = None;
                 vec![]
             }
             Msg::SharingAsk(ask) => {
@@ -4989,8 +5365,13 @@ impl App {
             Msg::StartedWith { response, note } => {
                 self.sharing_notes
                     .insert(response.run_id.clone(), note.clone());
+                // The line of prompt help for this start stands before the note of the start.
+                let line = self.help_line.take();
                 let fx = self.update(Msg::Started(Ok(response)));
-                self.say(&note);
+                match line {
+                    Some(line) => self.say(&format!("{line} {note}")),
+                    None => self.say(&note),
+                }
                 fx
             }
             Msg::Pages(result) => {
@@ -5366,6 +5747,53 @@ impl App {
 /// The notice that asks for a second `c` (the run id follows) and the one that asks for a second `f`.
 const ASK_CANCEL: &str = "press c again to cancel run ";
 
+/// What the helper answered to an ask of prompt help, as the form reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HelpAnswer {
+    /// A clearer wording: the form shows it beside the typed text and the person chooses.
+    Suggestion(String),
+    /// The helper has nothing to add: the run starts with the typed text and no line.
+    Nothing,
+    /// The stage serves no prompt help: the run starts with the typed text, and that backend is not asked again until the app exits.
+    Off,
+    /// The helper failed or was slow: the run starts with the typed text and one line says so.
+    Failed,
+    /// The stage has no such route (a release before prompt help): the run starts, one line names `ham update`, once, and that backend
+    /// is not asked again.
+    OldStage,
+}
+
+/// The line of a run that started with the typed text because the helper failed or was slow.
+pub const HELP_FAILED_LINE: &str = "Prompt help was not available; your prompt was sent as typed.";
+
+/// The line, shown once, of a run on a stage that has no prompt help yet.
+pub const HELP_OLD_STAGE_LINE: &str = "Prompt help needs a newer backend: run `ham update`.";
+
+/// A start the composer has checked and not sent yet: what [`App::send_start`] sends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldStart {
+    pub args: DirectArgs,
+    pub nonce: String,
+    /// The backend the start is aimed at, when the client holds several.
+    pub backend: Option<String>,
+}
+
+/// The composer's ask of the helper while it waits for the answer or for the person's choice: the checked start it holds, and the
+/// suggestion once there is one. Nothing is sent while it is up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HelpAsk {
+    /// Counts up and is never used twice, so an answer finds its own ask or none.
+    pub id: u64,
+    pub start: HeldStart,
+    /// The helper's suggestion: with it the panel shows, and `s` sends it once its last row has been on the screen.
+    pub suggestion: Option<String>,
+    /// The first row of the suggestion that the panel shows when the suggestion has more rows than the panel: the arrow keys and the
+    /// page keys move it.
+    pub offset: usize,
+    /// Whether the last row of the suggestion has been on the screen. A draw sets it (it takes `&self`, hence the cell).
+    pub seen: std::cell::Cell<EndSeen>,
+}
+
 /// The composer's question before a run on a model that needs provider data sharing: the start it holds, and its words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharingAsk {
@@ -5697,11 +6125,13 @@ impl App {
         };
         let (notify, bell, mascot) = (snap.notify, snap.bell, snap.mascot);
         let snap_motion = snap.mascot_motion;
+        let snap_help = snap.prompt_help;
         let (model, repo) = (snap.default_model.clone(), snap.default_repo.clone());
         let engine = snap.default_engine.clone();
         match key {
             SettingKey::UiNotify => self.set_notify(notify),
             SettingKey::UiBell => self.set_bell(bell),
+            SettingKey::RunPromptHelp => self.set_prompt_help(snap_help),
             SettingKey::UiMascot => self.head = Head::for_mode(mascot, self.env_look),
             SettingKey::UiMascotMotion => self.set_mascot_motion(snap_motion),
             SettingKey::DefaultModel => self.direct.settings.prefs.config = model,
@@ -5795,6 +6225,10 @@ impl App {
 
     /// Ctrl-S on the typing screen: checks the text the way the server will and sends it.
     fn send_reply(&mut self) -> Vec<Effect> {
+        // A Ctrl-S that began a burst is the first key of a paste: it sends nothing. A later key of a burst still sends here.
+        if self.began_burst {
+            return vec![];
+        }
         let open = self.question().map(|q| q.request_id.clone());
         let run_id = self.focused_run().unwrap_or_default().to_string();
         // The refusal of a text names the engine the run is on.
@@ -5990,6 +6424,7 @@ impl Composer {
             direct: initial_pick(d),
             engine: EnginePick::default_pick(),
             sharing: None,
+            help: None,
         }
     }
 }
@@ -6045,7 +6480,7 @@ fn initial_pick(d: &Direct) -> DirectPick {
 }
 
 /// What the Options box takes, for its error lines and its empty-box hint.
-const OPTIONS_TAKE: &str = "--rules <dir>, --no-rules, --continue <file>, --input-wait <minutes>, --goal on|off, --research, --no-research, --allow-third-party, --compute auto|microvm|instances, --max-run-hours <hours>, --provider-sharing on|off, --attach <file> and --customer-content";
+const OPTIONS_TAKE: &str = "--rules <dir>, --no-rules, --continue <file>, --input-wait <minutes>, --goal on|off, --research, --no-research, --allow-third-party, --compute auto|microvm|instances, --max-run-hours <hours>, --stall-window-minutes <minutes>, --provider-sharing on|off, --attach <file> and --customer-content";
 
 /// The words of the Options box, split as a shell would split them for quotes (single and double quotes keep a word with a space whole;
 /// there are no escapes). An option the box does not take, a word that belongs to no option, and an option that is missing its value
@@ -6096,6 +6531,9 @@ fn option_text(args: &DirectArgs) -> String {
     }
     if let Some(h) = args.max_run_hours {
         words.extend(["--max-run-hours".to_string(), h.to_string()]);
+    }
+    if let Some(m) = args.stall_window_minutes {
+        words.extend(["--stall-window-minutes".to_string(), m.to_string()]);
     }
     if let Some(p) = args.provider_sharing {
         words.extend([
@@ -6164,6 +6602,7 @@ fn option_words(text: &str) -> Result<Vec<String>, String> {
             "--goal" => wants_value = Some("--goal"),
             "--compute" => wants_value = Some("--compute"),
             "--max-run-hours" => wants_value = Some("--max-run-hours"),
+            "--stall-window-minutes" => wants_value = Some("--stall-window-minutes"),
             "--provider-sharing" => wants_value = Some("--provider-sharing"),
             "--attach" => wants_value = Some("--attach"),
             "--engine" => {
@@ -6187,6 +6626,7 @@ fn value_hint(flag: &str) -> &'static str {
         "--goal" | "--provider-sharing" => "on or off",
         "--compute" => "auto, microvm or instances",
         "--max-run-hours" => "whole hours from 1 to 720",
+        "--stall-window-minutes" => "whole minutes from 1 to 240",
         _ => "whole minutes from 0 to 43200",
     }
 }

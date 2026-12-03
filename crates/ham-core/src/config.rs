@@ -268,6 +268,22 @@ pub struct RunTable {
     /// and `true` send no member: the worker then makes the goal from the run's own first prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_as_goal: Option<bool>,
+    /// `false` switches prompt help off: the New run form then starts a run with the prompt as typed and asks no helper. Unset and
+    /// `true` ask. The key never reaches a request: prompt help belongs to the terminal app ([`prompt_help_on`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_help: Option<bool>,
+    /// `false` switches the worker's memory guard off for the run; the request carries it as `memoryGuard.enabled: false`.
+    /// Unset and `true` leave the guard on and send no member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_guard: Option<bool>,
+    /// The available memory in MiB below which the memory guard ends a command; the request carries it as
+    /// `memoryGuard.floorMib`. Unset, or the default, sends no member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_guard_floor_mib: Option<u32>,
+    /// The milliseconds between two reads of the available memory by the memory guard; the request carries it as
+    /// `memoryGuard.intervalMs`. Unset, or the default, sends no member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_guard_every_ms: Option<u32>,
 }
 
 /// The keys of `[research]`.
@@ -430,7 +446,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 53] = [
+pub const KEYS: [(&str, &str); 57] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -484,7 +500,22 @@ pub const KEYS: [(&str, &str); 53] = [
     ("ui.update_notice", "ui.update_notice"),
     ("run.remove_earlier_records", "run.remove_earlier_records"),
     ("run.prompt_as_goal", "run.prompt_as_goal"),
+    ("run.prompt_help", "run.prompt_help"),
+    ("run.memory_guard", "run.memory_guard"),
+    ("run.memory_guard_floor_mib", "run.memory_guard_floor_mib"),
+    ("run.memory_guard_every_ms", "run.memory_guard_every_ms"),
 ];
+
+/// The default of `run.prompt_help`: prompt help is on.
+pub const PROMPT_HELP_DEFAULT: bool = true;
+
+/// Whether prompt help is on: on unless the file says `false`. The New run form of the terminal app is its one reader.
+pub fn prompt_help_on(cfg: &Config) -> bool {
+    cfg.run
+        .as_ref()
+        .and_then(|run| run.prompt_help)
+        .unwrap_or(PROMPT_HELP_DEFAULT)
+}
 
 /// What `ham` says of a config that sets both keys of the copy interval, when it reads the file and when `ham config set` would
 /// make it so. Both keys set the one interval of a run, and `ham` does not choose between them.

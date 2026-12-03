@@ -387,6 +387,7 @@ async fn the_run_execution_is_named_after_the_run_and_a_repeat_start_is_not_an_e
             .into(),
         ssm: client!(aws_sdk_ssm, replay(vec![])),
         deployment_prefix: "/hamh/live".into(),
+        helper: None,
     };
     x.start("R1", &json!({"runId": "R1"})).await.unwrap();
     x.start("R1", &json!({"runId": "R1"})).await.unwrap();
@@ -634,6 +635,7 @@ async fn the_deployment_is_read_from_the_stages_two_ssm_parameters_each_read_fre
             .into(),
         ssm: client!(aws_sdk_ssm, r),
         deployment_prefix: "/hamh/live".into(),
+        helper: None,
     };
     assert_eq!(
         x.deployment().await.unwrap(),
@@ -688,6 +690,7 @@ async fn the_instances_runtime_parameter_is_read_and_each_failure_has_its_own_er
             .into(),
         ssm: client!(aws_sdk_ssm, r),
         deployment_prefix: "/hamh/live".into(),
+        helper: None,
     };
     assert!(x.instances_available().await.unwrap(), "a runtime ARN");
     assert!(
@@ -1579,6 +1582,7 @@ async fn b804_admit_the_adapter_reads_the_one_lock_parameter_with_the_time_ssm_w
             .into(),
         ssm: client!(aws_sdk_ssm, r),
         deployment_prefix: "/hamh/live".into(),
+        helper: None,
     };
     assert_eq!(
         x.deploy_lock().await.unwrap(),

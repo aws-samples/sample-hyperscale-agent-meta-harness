@@ -458,3 +458,67 @@ fn only_a_script_with_an_interpreter_line_or_a_binary_runs_without_the_shell() {
     assert!(!runs_directly(&dir.join("missing")));
     assert!(!runs_directly(&dir));
 }
+
+// ---- quotes inside a command substitution --------------------------------------------------------------------------------------
+// Issue 1084: a setup line of `.ham/test-command` that `sh -n` accepts was "could not read the command", and every command after it was
+// skipped. The text inside `$( )` is a command of its own with its own quotes, which the reader ended at the next double quote.
+
+/// The reader leaves a line to the shell from the first command substitution, parameter expansion with braces or backquote, unquoted or
+/// inside double quotes: the shell reads it to the end with `sh -n` before it runs. Each line here is one `sh -n` accepts
+/// (`direct_report_command.rs` gives them to it on its standard input).
+#[test]
+fn i1084_quotes_inside_a_command_substitution_leave_the_line_to_the_shell() {
+    for command in [
+        r#"pytest "$(echo 'a"b')""#,
+        r#"printf 'pkg==1.0 %s\n' "$(awk '/^name = "pkg"$/{f=1} f' uv.lock | grep -o 'cp312-[^"]*", hash = "sha256:[0-9a-f]*' | sed 's/.*sha256:/--hash=sha256:/' | tr '\n' ' ')" > pkg.txt"#,
+        r#"echo "`printf 'a"b'`""#,
+        r#"echo "$(( 1 + $(printf '%s' "2") ))""#,
+        r#"printf '%s\n' "$(echo 'name = "x"' | tr '"' X)""#,
+    ] {
+        assert!(is_shell(command), "{command}: {:?}", classify(command));
+    }
+}
+
+/// The line of the issue's own steps was read as a shell line before the change too; it stays one.
+#[test]
+fn i1084_the_short_line_of_the_issue_is_a_shell_line() {
+    let command = r#"printf '%s\n' "$(printf 'a"b' | tr '"' x)" > x.txt"#;
+    assert!(is_shell(command), "{:?}", classify(command));
+}
+
+/// Inside single quotes `$(`, `${` and a backquote are plain characters, so a word that holds them stays a plain word.
+#[test]
+fn i1084_a_substitution_inside_single_quotes_is_a_plain_word() {
+    assert_eq!(
+        argv(r#"pytest '$(a"b' '${x' '`y'"#),
+        words(&["pytest", r#"$(a"b"#, "${x", "`y"])
+    );
+}
+
+/// What the shell must judge is still refused when the line cannot be read before the first substitution: an unclosed quote ahead of it,
+/// and a control character anywhere.
+#[test]
+fn i1084_an_unclosed_quote_ahead_of_a_substitution_and_a_control_character_stay_unreadable() {
+    for command in [r#"pytest 'a $(echo b)"#, "pytest \"$(echo a\rb)\""] {
+        assert!(
+            is_unreadable(command),
+            "{command:?}: {:?}",
+            classify(command)
+        );
+    }
+}
+
+/// Outside quotes too, the reader stops at a command substitution: the body of a here-document inside it is no text of the line, so an
+/// apostrophe there opens no quote. Inside double quotes a parameter expansion with braces can hold double quotes of its own as well, and the
+/// shell judges the rest: it reads `"${x:-"a'b"}"` and refuses `"${x:+'a"b'}"`, where it reads the apostrophe as a plain character
+/// (`direct_report_command.rs` gives both to `sh -n`).
+#[test]
+fn i1084_a_here_document_in_a_substitution_and_braces_in_double_quotes_are_the_shells() {
+    for command in [
+        "echo $(cat <<'EOF'\nit's\nEOF\n)",
+        r#"echo "${x:+'a"b'}""#,
+        r#"echo "${x:-"a'b"}""#,
+    ] {
+        assert!(is_shell(command), "{command:?}: {:?}", classify(command));
+    }
+}

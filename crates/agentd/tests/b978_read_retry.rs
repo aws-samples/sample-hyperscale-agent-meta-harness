@@ -173,10 +173,15 @@ async fn b978_no_further_tries_is_the_read_of_before() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn b978_a_store_that_answers_no_connection_is_asked_again_and_the_sentence_names_the_tries() {
-    // A listener that is closed again: its port takes no connection.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Bound and never listening: the port refuses every connection, and no other process can take it while this test runs.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let port = held.local_addr().unwrap().port();
+    assert!(
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),
+        "the port that must refuse can be taken"
+    );
     let s3 = S3Objects::new("us-west-2".into(), Some(format!("http://127.0.0.1:{port}")));
     let file = dest("b978-no-connection");
     let began = Instant::now();

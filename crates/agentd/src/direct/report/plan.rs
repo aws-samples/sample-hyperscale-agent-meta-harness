@@ -79,7 +79,7 @@ use crate::direct::report::command::{strip_notes, strip_timeout};
 use crate::direct::report::parse::{gotestsum_runs_tests, is_gotestsum_word};
 use harness_protocol::direct::{
     LeftOutWhy, LoggedRun, MAX_PLAN_LINE_COMMAND_CHARS, MAX_REPORT_COMMAND_CHARS, MAX_REPORT_STEPS,
-    NO_COMMAND_FOUND_TESTS, PLAN_NOTE_COMMAND, TestCommandSource, TestStepRole,
+    NO_COMMAND_FOUND_TESTS, PLAN_NOTE_COMMAND, TestCommandSource, TestStepRole, test_command_line,
 };
 use std::io::Read;
 use std::path::Path;
@@ -117,14 +117,14 @@ pub enum Plan {
     NoCommand(String),
 }
 
-/// Most test steps one plan holds.
-pub const MAX_TEST_STEPS: usize = 12;
+/// Most test steps one plan holds: the protocol's limit of a test command file.
+pub use harness_protocol::direct::MAX_TEST_STEPS;
 
 /// The largest source file read.
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 
 /// Why a plan has no command: what it looked for, in the order it looked, and how a repository names the command of another layout.
-pub const NO_COMMAND_REASON: &str = "it looked for .ham/test-command, test runs in the lifecycle log, numbered checks on the goal card, scripts/test-all.sh, pytest settings or test_*.py files, a package.json test script, go.mod, Cargo.toml, pom.xml and build.gradle with gradlew; a .ham/test-command file in the repository names the command";
+pub const NO_COMMAND_REASON: &str = "it looked for .ham/test-command, test runs in the lifecycle log, numbered checks on the goal card, scripts/test-all.sh, pytest settings or test_*.py files, a package.json test script, go.mod, Cargo.toml, pom.xml and build.gradle with gradlew; a .ham/test-command file in the repository, or a file sent with --test-command, names the command";
 
 /// The folders of a plain Python layout's tests, besides the root.
 const PLAIN_TEST_DIRS: [&str; 2] = ["tests", "test"];
@@ -472,16 +472,17 @@ fn from_command_file(root: &Path) -> Vec<PlannedStep> {
     else {
         return Vec::new();
     };
+    command_text_steps(&text)
+}
+
+/// The steps of the text of a test command file (`.ham/test-command`, or the file the run's request sent): a line the report cannot run as
+/// written is passed over, test lines after [`MAX_TEST_STEPS`] too, and a text with no test command gives none.
+fn command_text_steps(text: &str) -> Vec<PlannedStep> {
     let mut steps = Vec::new();
     let mut tests = 0;
     for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        let Some((role, command)) = test_command_line(line) else {
             continue;
-        }
-        let (role, command) = match line.strip_prefix("setup:") {
-            Some(c) => (TestStepRole::Setup, c.trim()),
-            None => (TestStepRole::Test, line),
         };
         if command.is_empty()
             || command.chars().count() > MAX_REPORT_COMMAND_CHARS
@@ -794,12 +795,14 @@ fn detect(root: &Path) -> Vec<PlannedStep> {
         return vec![step(Test, Detected, "sh scripts/test-all.sh")];
     }
     let mut steps = Vec::new();
-    // The arguments of the Python test commands: pytest for a tree with pytest settings, else what a plain layout gives, unless a file the report
-    // has no install step for names the packages of the project.
+    // The arguments of the Python test commands: pytest for a tree with pytest settings, none when a file the report has no install step for
+    // names the packages of the project, pytest for a tree that names pytest as one of its packages, else what a plain layout gives.
     let commands = if python_settings(root) {
         vec!["-m pytest -q".to_string()]
     } else if uninstalled_python_manifest(root).is_some() {
         Vec::new()
+    } else if declares_pytest(root) {
+        vec!["-m pytest -q".to_string()]
     } else {
         plain_python_layout(root)
     };
@@ -871,16 +874,48 @@ fn python_steps(root: &Path, commands: &[String]) -> Vec<PlannedStep> {
     steps
 }
 
-/// Whether the tree has pytest settings: a `pytest.ini` or a `conftest.py` at the root, or a settings or requirements file that names pytest.
+/// Whether the tree has pytest settings at its root: a file or table pytest reads its settings from (`pytest.toml` and `.pytest.toml`,
+/// `pytest.ini` and `.pytest.ini`, a `[tool.pytest]` or `[tool.pytest.ini_options]` table of `pyproject.toml`, the `[pytest]` section of
+/// `tox.ini`, the `[tool:pytest]` section of `setup.cfg`), a `conftest.py`, or a `requirements.txt` that names pytest (the report installs
+/// that file). A file that names pytest only as a package or in a comment holds no setting: a `pyproject.toml` with pytest in an extra, or a
+/// `requirements-dev.txt`, which the report does not install, leaves the tree to [`uninstalled_python_manifest`] and [`declares_pytest`].
 fn python_settings(root: &Path) -> bool {
-    let mentions = |rel: &str, word: &str| read_source(root, rel).is_some_and(|t| t.contains(word));
-    has_file(root, "pytest.ini")
-        || has_file(root, "conftest.py")
-        || mentions("tox.ini", "pytest")
-        || mentions("setup.cfg", "[tool:pytest]")
-        || mentions("pyproject.toml", "pytest")
-        || mentions("requirements.txt", "pytest")
-        || mentions("requirements-dev.txt", "pytest")
+    let has =
+        |rel: &str, names: &[&str]| read_source(root, rel).is_some_and(|t| has_section(&t, names));
+    [
+        "pytest.toml",
+        ".pytest.toml",
+        "pytest.ini",
+        ".pytest.ini",
+        "conftest.py",
+    ]
+    .iter()
+    .any(|f| has_file(root, f))
+        || has(
+            "pyproject.toml",
+            &["tool.pytest", "tool.pytest.ini_options"],
+        )
+        || has("tox.ini", &["pytest"])
+        || has("setup.cfg", &["tool:pytest"])
+        || read_source(root, "requirements.txt").is_some_and(|t| t.contains("pytest"))
+}
+
+/// Whether `text` (TOML or INI) has a line that opens one of the tables or sections `names`: `[name]` at the start of the line, with any
+/// spaces inside the brackets and anything after them. An array of tables (`[[name]]`) and a name in a comment or in a value are no header.
+fn has_section(text: &str, names: &[&str]) -> bool {
+    text.lines().any(|line| {
+        let Some(rest) = line.trim_start().strip_prefix('[') else {
+            return false;
+        };
+        if rest.starts_with('[') {
+            return false;
+        }
+        let Some((name, _)) = rest.split_once(']') else {
+            return false;
+        };
+        let name: String = name.chars().filter(|c| !c.is_whitespace()).collect();
+        names.contains(&name.as_str())
+    })
 }
 
 /// Whether the TOML `text` names a package: a string in the array of one of the keys `arrays` (`project.dependencies`) or of a key under one
@@ -889,8 +924,18 @@ fn python_settings(root: &Path) -> bool {
 /// read with its table: `dependencies` under `[project]` and the dotted key `project.dependencies` are the same key. The value of every key is
 /// read to the end of its brackets, so a line of an array that starts with a bracket is not taken for a table header. When an array of
 /// `arrays` never closes it is read as naming a package: the reading is not sure, and tests run without their packages would fail for a reason
-/// that is the report's own. Any other value that never closes ends the reading: nothing after it can be told apart.
-fn names_packages(text: &str, arrays: &[&str], tables: &[&str]) -> bool {
+/// that is the report's own. Any other value that never closes ends the reading: nothing after it can be told apart. Only the requirements
+/// `counts` takes are counted: a string of the arrays, a key of the tables, and for an array that never closes the requirement with no name, `""`.
+/// A `*` in a key of `arrays` stands for one name too (`tool.hatch.envs.*.dependencies`). In a group of `dependency-groups`, an
+/// `{include-group = "<name>"}` of a group the file has is read as that group, which is read on its own; any other inline table there is the
+/// requirement with no name ([`without_included_groups`]).
+fn names_packages(
+    text: &str,
+    arrays: &[&str],
+    tables: &[&str],
+    counts: &dyn Fn(&str) -> bool,
+) -> bool {
+    let groups = dependency_groups(text);
     let mut table = String::new();
     let mut lines = text.lines();
     while let Some(raw) = lines.next() {
@@ -920,14 +965,25 @@ fn names_packages(text: &str, arrays: &[&str], tables: &[&str]) -> bool {
             path.strip_prefix(head)
                 .and_then(|rest| rest.split_once(&format!("{tail}.")))
                 .is_some_and(|(name, key)| {
-                    name.is_empty() == tail.is_empty() && !name.contains('.') && key != "python"
+                    name.is_empty() == tail.is_empty()
+                        && !name.contains('.')
+                        && key != "python"
+                        && counts(key)
                 })
         };
         if tables.iter().any(package_of) {
             return true;
         }
         let wanted = arrays.iter().any(|a| {
-            path.strip_prefix(*a)
+            let (head, tail) = a.split_once('*').unwrap_or((*a, ""));
+            path.strip_prefix(head)
+                .and_then(|rest| match tail.strip_prefix('.') {
+                    None => Some(rest),
+                    Some(tail) => rest
+                        .split_once('.')
+                        .filter(|(name, _)| !name.is_empty())
+                        .and_then(|(_, after)| after.strip_prefix(tail)),
+                })
                 .is_some_and(|k| k.is_empty() || k.starts_with('.'))
         });
         // The value may run over several lines: read on until its brackets close.
@@ -935,14 +991,20 @@ fn names_packages(text: &str, arrays: &[&str], tables: &[&str]) -> bool {
         loop {
             match array_state(&buf) {
                 Some((depth, strings)) if depth <= 0 => {
-                    if wanted && !strings.is_empty() {
+                    let strings = if path.starts_with("dependency-groups.") && buf.contains('{') {
+                        array_state(&without_included_groups(&buf, &groups))
+                            .map_or_else(|| vec![String::new()], |(_, s)| s)
+                    } else {
+                        strings
+                    };
+                    if wanted && strings.iter().any(|s| counts(s)) {
                         return true;
                     }
                     break;
                 }
                 _ => {
                     let Some(next) = lines.next() else {
-                        return wanted;
+                        return wanted && counts("");
                     };
                     buf.push(' ');
                     buf.push_str(without_comment(next).unwrap_or(next).trim());
@@ -953,10 +1015,173 @@ fn names_packages(text: &str, arrays: &[&str], tables: &[&str]) -> bool {
     false
 }
 
+/// The names of the dependency groups of a `pyproject.toml` (the keys of `[dependency-groups]` and the dotted keys `dependency-groups.<name>`),
+/// in their normal form ([`package_name`]). The value of every key is read to the end of its brackets, as in [`names_packages`].
+fn dependency_groups(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut table = String::new();
+    let mut lines = text.lines();
+    while let Some(raw) = lines.next() {
+        let line = without_comment(raw).unwrap_or(raw).trim();
+        if let Some(header) = line.strip_prefix('[') {
+            table = header
+                .trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().trim_matches('"');
+        let path = if table.is_empty() {
+            key.to_string()
+        } else {
+            format!("{table}.{key}")
+        };
+        if let Some(name) = path.strip_prefix("dependency-groups.") {
+            names.push(package_name(name));
+        }
+        let mut buf = value.trim().to_string();
+        while array_state(&buf).is_none_or(|(depth, _)| depth > 0) {
+            let Some(next) = lines.next() else {
+                break;
+            };
+            buf.push(' ');
+            buf.push_str(without_comment(next).unwrap_or(next).trim());
+        }
+    }
+    names
+}
+
+/// `value`, the array of a dependency group, with each `{include-group = "<name>"}` of a group in `groups` taken out (that group is read on
+/// its own) and every other inline table written as the requirement with no name, `""`: a reference to a group the file does not have, or a
+/// table the reading does not know.
+fn without_included_groups(value: &str, groups: &[String]) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let Some(close) = rest[open..].find('}') else {
+            out.push_str("\"\"");
+            return out;
+        };
+        let inner: String = rest[open + 1..open + close]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let group = inner
+            .strip_prefix("include-group=")
+            .and_then(|n| n.strip_prefix('"').and_then(|n| n.strip_suffix('"')))
+            .filter(|n| !n.contains(['"', ',']));
+        if !group.is_some_and(|g| groups.contains(&package_name(g))) {
+            out.push_str("\"\"");
+        }
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The `name` of the `[project]` table of a `pyproject.toml` (or the dotted key `project.name`), in its normal form ([`package_name`]).
+fn project_name(text: &str) -> Option<String> {
+    let mut table = String::new();
+    for raw in text.lines() {
+        let line = without_comment(raw).unwrap_or(raw).trim();
+        if let Some(header) = line.strip_prefix('[') {
+            table = header
+                .trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().trim_matches('"');
+        let path = if table.is_empty() {
+            key.to_string()
+        } else {
+            format!("{table}.{key}")
+        };
+        if path == "project.name" {
+            let (_, strings) = array_state(value.trim())?;
+            return strings
+                .first()
+                .map(|s| package_name(s))
+                .filter(|n| !n.is_empty());
+        }
+    }
+    None
+}
+
+/// Whether the requirement `spec` is the project `own` itself with one of its extras (`x[test]` in project `x`), and not from a URL: it
+/// names the packages of that extra, which are read on their own.
+fn names_own_extra(spec: &str, own: &str) -> bool {
+    let rest = spec
+        .trim()
+        .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    package_name(spec) == own && rest.trim_start().starts_with('[') && !spec.contains('@')
+}
+
+/// The requirements of a requirements file as pip reads its records: a line that ends in a backslash is joined with the next one unless it
+/// holds a comment, a `#` at the start of a record or after a space starts a comment, and empty records are dropped. A record that points at
+/// another file or folder (`-r`, `--requirement`, `-e`, `--editable`, with the value attached or not) is the requirement the reading does not
+/// follow, `""`; any other option (`-c` and `--constraint`, which install nothing, `--hash`, `--index-url` and the other options of pip)
+/// names no package.
+fn requirement_records(text: &str) -> Vec<String> {
+    let comment = |line: &str| {
+        line.char_indices()
+            .find(|&(i, c)| c == '#' && (i == 0 || line[..i].ends_with(char::is_whitespace)))
+            .map(|(i, _)| i)
+    };
+    let mut joined: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in text.lines() {
+        let (part, more) = match line.trim_end().strip_suffix('\\') {
+            Some(part) if comment(line).is_none() => (part, true),
+            _ => (line, false),
+        };
+        if open {
+            if let Some(last) = joined.last_mut() {
+                last.push_str(part);
+            }
+        } else {
+            joined.push(part.to_string());
+        }
+        open = more;
+    }
+    joined
+        .iter()
+        .filter_map(|record| {
+            let record = record[..comment(record).unwrap_or(record.len())].trim();
+            if record.is_empty() {
+                return None;
+            }
+            if !record.starts_with('-') {
+                return Some(record.to_string());
+            }
+            let points_at_a_file = ["-r", "-e"].iter().any(|o| record.starts_with(o))
+                || ["--requirement", "--editable"].iter().any(|o| {
+                    record
+                        .strip_prefix(o)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t', '=']))
+                });
+            points_at_a_file.then(String::new)
+        })
+        .collect()
+}
+
 /// Whether a `setup.py` names a package under `install_requires`: the key is given a list that holds a string, or something that is no
-/// list (a variable, a call), which the reading does not follow and takes for packages. An empty list names none, and neither does the word
-/// in a comment line.
-fn setup_py_names_packages(text: &str) -> bool {
+/// list (a variable, a call), which the reading does not follow and takes for the requirement with no name, `""`. An empty list names none,
+/// and neither does the word in a comment line. Only the requirements `counts` takes are counted.
+fn setup_py_names_packages(text: &str, counts: &dyn Fn(&str) -> bool) -> bool {
     let code: String = text
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
@@ -970,15 +1195,18 @@ fn setup_py_names_packages(text: &str) -> bool {
             Some(list) => list
                 .split(']')
                 .next()
-                .is_some_and(|inner| inner.contains(['\'', '"'])),
-            None => true,
+                .is_some_and(|inner| match array_state(inner) {
+                    Some((_, strings)) => strings.iter().any(|s| counts(s)),
+                    None => counts(""),
+                }),
+            None => counts(""),
         }
     })
 }
 
 /// Whether a `setup.cfg` names a package under `install_requires`: a value on the line of the key, or on the indented lines after it
-/// (comment lines aside).
-fn setup_cfg_names_packages(text: &str) -> bool {
+/// (comment lines aside). Only the requirements `counts` takes are counted.
+fn setup_cfg_names_packages(text: &str, counts: &dyn Fn(&str) -> bool) -> bool {
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
         let Some(value) = line
@@ -988,12 +1216,13 @@ fn setup_cfg_names_packages(text: &str) -> bool {
         else {
             continue;
         };
-        return !value.trim().is_empty()
+        let value = value.trim();
+        return (!value.is_empty() && counts(value))
             || lines
                 .by_ref()
                 .take_while(|l| l.starts_with([' ', '\t']))
                 .map(str::trim)
-                .any(|l| !l.is_empty() && !l.starts_with(['#', ';']));
+                .any(|l| !l.is_empty() && !l.starts_with(['#', ';']) && counts(l));
     }
     false
 }
@@ -1022,49 +1251,131 @@ fn other_requirements(root: &Path) -> Vec<String> {
 }
 
 /// The file that names the packages of a Python project and that the report has no install step for: `pyproject.toml` with a package in the
-/// `[project]` `dependencies` array, in an extra of `[project.optional-dependencies]` or in a group of `[dependency-groups]`, or with an entry
-/// besides `python` under `[tool.poetry.dependencies]` or a `[tool.poetry.group.<name>.dependencies]`; a `Pipfile` with an entry under
-/// `[packages]` or `[dev-packages]`; a `setup.py` or `setup.cfg` whose `install_requires` names one ([`setup_py_names_packages`],
-/// [`setup_cfg_names_packages`]); else the first requirements file besides `requirements.txt` ([`other_requirements`]) with a line that is
-/// neither empty nor a comment (a line that points at another file counts: the reading does not follow it). `None` for a tree with a
-/// `requirements.txt`, which the report installs, and for a tree where none of these files names a package.
+/// `[project]` `dependencies` array, in an extra of `[project.optional-dependencies]`, in a group of `[dependency-groups]`, in
+/// `[tool.uv] dev-dependencies`, in a group of `[tool.pdm.dev-dependencies]` or in the `dependencies` or `extra-dependencies` of a
+/// `[tool.hatch.envs.<name>]`, or with an entry besides `python` under `[tool.poetry.dependencies]`, `[tool.poetry.dev-dependencies]` or a
+/// `[tool.poetry.group.<name>.dependencies]`; a `Pipfile` with an entry under `[packages]` or `[dev-packages]`; a `setup.py` or `setup.cfg`
+/// whose `install_requires` names one ([`setup_py_names_packages`], [`setup_cfg_names_packages`]); else the first requirements file besides
+/// `requirements.txt` ([`other_requirements`]) with a requirement ([`requirement_records`]: a record that points at another file counts, the
+/// reading does not follow it). A package the worker image carries
+/// ([`IMAGE_PYTHON_PACKAGES`]) is no package the report would have to install. `None` for a tree with a `requirements.txt`, which the report
+/// installs, and for a tree where none of these files names a package the image does not carry.
 fn uninstalled_python_manifest(root: &Path) -> Option<String> {
     if has_file(root, "requirements.txt") {
         return None;
     }
+    python_manifest_naming(root, &|spec| !image_package(spec))
+}
+
+/// The Python packages the worker image's python3 carries, in their normal names ([`package_name`]): the image installs pytest from the tool
+/// set's wheels (`images/worker-python/Dockerfile`), with the packages pytest needs on Linux as `images/tools/runtime.txt` records them. A file
+/// that names only these names no package the report would have to install. pytest-cov and coverage are wheels of the tool set that python3
+/// does not get.
+pub const IMAGE_PYTHON_PACKAGES: [&str; 5] =
+    ["pytest", "iniconfig", "packaging", "pluggy", "pygments"];
+
+/// The name of the Python requirement `spec` (`pytest>=8.3.5`, `PyTest[testing]`, `pytest_cov ; python_version > "3.8"`) in its normal form:
+/// lower case, each run of `-`, `_` and `.` written `-` (PEP 503). A line that is no requirement (`-r dev.txt`, `./lib`, `{[base]deps}`)
+/// gives a word that is no package of the image.
+fn package_name(spec: &str) -> String {
+    let spec = spec.trim();
+    let mut name = String::new();
+    for c in spec
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        if c.is_ascii_alphanumeric() {
+            name.push(c.to_ascii_lowercase());
+        } else if !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    name.trim_end_matches('-').to_string()
+}
+
+/// Whether the requirement `spec` names a package the worker image carries ([`IMAGE_PYTHON_PACKAGES`]).
+fn image_package(spec: &str) -> bool {
+    IMAGE_PYTHON_PACKAGES.contains(&package_name(spec).as_str())
+}
+
+/// Whether the tree names pytest as one of its packages, so that pytest runs its tests from the root: in one of the files
+/// [`python_manifest_naming`] reads, or in the deps of `tox.ini` with only packages the image carries ([`tox_deps_of_the_image`]). Read only
+/// when no file names a package the report does not install ([`uninstalled_python_manifest`]); a value the readings cannot follow is no
+/// pytest.
+fn declares_pytest(root: &Path) -> bool {
+    python_manifest_naming(root, &|spec| package_name(spec) == "pytest").is_some()
+        || read_source(root, "tox.ini").is_some_and(|t| tox_deps_of_the_image(&t))
+}
+
+/// Whether the `deps` keys of a `tox.ini` (in `[testenv]` and `[testenv:<name>]`; a key of that name in any section is read) name pytest
+/// and only packages the image carries ([`image_package`]): the value on the line of the key and the indented lines after it, comment lines
+/// aside. A line the reading does not follow (`-r requirements.txt`, `{[base]deps}`) is no package of the image.
+fn tox_deps_of_the_image(text: &str) -> bool {
+    let mut deps: Vec<String> = Vec::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let line = line.trim();
+        let Some(value) = line
+            .strip_prefix("deps")
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
+        else {
+            continue;
+        };
+        deps.push(value.trim().to_string());
+        while let Some(next) = lines.next_if(|l| l.starts_with([' ', '\t'])) {
+            deps.push(next.trim().to_string());
+        }
+    }
+    deps.retain(|d| !d.is_empty() && !d.starts_with(['#', ';']));
+    deps.iter().any(|d| package_name(d) == "pytest") && deps.iter().all(|d| image_package(d))
+}
+
+/// The first file of a Python project, as a path relative to the root, that names a requirement `counts` takes: `pyproject.toml`, `Pipfile`,
+/// `setup.py`, `setup.cfg`, then the requirements files besides `requirements.txt` ([`other_requirements`]), each read as
+/// [`uninstalled_python_manifest`] says. A value a reading cannot follow is the requirement with no name, `""`. In `pyproject.toml` the
+/// project itself with one of its extras ([`names_own_extra`]) names no package: the extra is read on its own.
+fn python_manifest_naming(root: &Path, counts: &dyn Fn(&str) -> bool) -> Option<String> {
     let text = |rel: &str| read_source(root, rel);
     if text("pyproject.toml").is_some_and(|t| {
+        let own = project_name(&t);
+        let counts = |spec: &str| {
+            !own.as_deref().is_some_and(|own| names_own_extra(spec, own)) && counts(spec)
+        };
         names_packages(
             &t,
             &[
                 "project.dependencies",
                 "project.optional-dependencies",
                 "dependency-groups",
+                "tool.uv.dev-dependencies",
+                "tool.pdm.dev-dependencies",
+                "tool.hatch.envs.*.dependencies",
+                "tool.hatch.envs.*.extra-dependencies",
             ],
             &[
                 "tool.poetry.dependencies",
+                "tool.poetry.dev-dependencies",
                 "tool.poetry.group.*.dependencies",
             ],
+            &counts,
         )
     }) {
         return Some("pyproject.toml".into());
     }
-    if text("Pipfile").is_some_and(|t| names_packages(&t, &[], &["packages", "dev-packages"])) {
+    if text("Pipfile")
+        .is_some_and(|t| names_packages(&t, &[], &["packages", "dev-packages"], counts))
+    {
         return Some("Pipfile".into());
     }
-    if text("setup.py").is_some_and(|t| setup_py_names_packages(&t)) {
+    if text("setup.py").is_some_and(|t| setup_py_names_packages(&t, counts)) {
         return Some("setup.py".into());
     }
-    if text("setup.cfg").is_some_and(|t| setup_cfg_names_packages(&t)) {
+    if text("setup.cfg").is_some_and(|t| setup_cfg_names_packages(&t, counts)) {
         return Some("setup.cfg".into());
     }
-    other_requirements(root).into_iter().find(|rel| {
-        text(rel).is_some_and(|t| {
-            t.lines()
-                .map(str::trim)
-                .any(|l| !l.is_empty() && !l.starts_with('#'))
-        })
-    })
+    other_requirements(root)
+        .into_iter()
+        .find(|rel| text(rel).is_some_and(|t| requirement_records(&t).iter().any(|r| counts(r))))
 }
 
 /// Why the test files of a plain Python layout were found and not run, for a tree that gave no test command (so it has no pytest
@@ -1080,7 +1391,7 @@ fn plain_layout_not_run(root: &Path) -> Option<String> {
         n => format!(" and {} more", n - 1),
     };
     Some(format!(
-        "{NO_COMMAND_FOUND_TESTS}Python test files ({first}{more}), and {manifest} names packages that the report does not install (it installs only the packages of requirements.txt); a .ham/test-command file in the repository names the install and test commands"
+        "{NO_COMMAND_FOUND_TESTS}Python test files ({first}{more}), and {manifest} names packages that the report does not install (it installs only the packages of requirements.txt); a .ham/test-command file in the repository, or a file sent with --test-command, names the install and test commands"
     ))
 }
 
@@ -2113,13 +2424,20 @@ fn discovery_reaches(root: &Path, start: &str, folder: &str) -> bool {
         })
 }
 
-/// The files at the root of a tree that may hold pytest's settings, in the order pytest looks for them, each with the words that make
-/// it the file pytest reads: `pytest.ini` whatever it holds, the others when they hold pytest's section.
-const PYTEST_SETTINGS: [(&str, &str); 4] = [
-    ("pytest.ini", ""),
-    ("pyproject.toml", "[tool.pytest.ini_options]"),
-    ("tox.ini", "[pytest]"),
-    ("setup.cfg", "[tool:pytest]"),
+/// The files at the root of a tree that may hold pytest's settings, in the order pytest looks for them, each with the sections that make
+/// it the file pytest reads ([`has_section`]): `pytest.toml`, `.pytest.toml`, `pytest.ini` and `.pytest.ini` whatever they hold, the others
+/// when they hold pytest's section.
+const PYTEST_SETTINGS: [(&str, &[&str]); 7] = [
+    ("pytest.toml", &[]),
+    (".pytest.toml", &[]),
+    ("pytest.ini", &[]),
+    (".pytest.ini", &[]),
+    (
+        "pyproject.toml",
+        &["tool.pytest", "tool.pytest.ini_options"],
+    ),
+    ("tox.ini", &["pytest"]),
+    ("setup.cfg", &["tool:pytest"]),
 ];
 
 /// The value of the setting `key` on `line` (`key = value`): the text behind the `=`. `None` for a line of another key.
@@ -2135,10 +2453,9 @@ fn setting_of<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 /// collects only the files and the folders the setting names (the value is read over the lines it runs on), and with a `python_files`
 /// pattern the reading cannot say, so the answer is no. A tree with neither setting collects the file.
 fn pytest_collects(root: &Path, file: &str) -> bool {
-    let Some(text) = PYTEST_SETTINGS
-        .iter()
-        .find_map(|(name, section)| read_source(root, name).filter(|text| text.contains(section)))
-    else {
+    let Some(text) = PYTEST_SETTINGS.iter().find_map(|(name, sections)| {
+        read_source(root, name).filter(|text| sections.is_empty() || has_section(text, sections))
+    }) else {
         return true;
     };
     let mut paths: Vec<String> = Vec::new();
@@ -2308,6 +2625,21 @@ fn with_left_out(why: String, rows: &[LoggedRow]) -> String {
             "{why}; `{command}` and {n} more of the lifecycle log name test files, tests or filters and were left out"
         ),
     }
+}
+
+/// The plan for the tree at `tree` when the run's request sent a test command file of its own (`StartDirectRunRequest.testCommand`, which
+/// the module checked at startup): its lines come first, before `.ham/test-command` of the tree and every other source, and are run as they
+/// are, so no row of the lifecycle log was left out of the plan. `None` is [`plan_with_notes`].
+pub fn plan_with_sent(tree: &Path, sent: Option<&str>) -> (Plan, PlanNotes) {
+    if let Some(text) = sent
+        && tree.canonicalize().is_ok()
+    {
+        let steps = command_text_steps(text);
+        if steps.iter().any(|s| s.role == TestStepRole::Test) {
+            return (Plan::Steps(steps), PlanNotes::default());
+        }
+    }
+    plan_with_notes(tree)
 }
 
 /// The plan for the tree at `tree`, and what it says of the test commands of the lifecycle log that it left out.

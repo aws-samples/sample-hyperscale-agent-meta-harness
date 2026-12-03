@@ -296,3 +296,57 @@ fn the_ports_the_engine_needs_stay_open_and_the_three_it_must_not_reach_are_clos
         );
     }
 }
+
+// Issue 1089: in the `landlock` mode (`instances` compute) the engine cannot open `/`, and a repository's
+// unchanged tests that open it fail there at the base commit too. That is the design of the domain, not the user nobody: Landlock has no
+// rule for one folder alone, so a grant on `/` would reach agentd's private state beneath it. The user guide's Limits table
+// says so; this test holds the policy to it.
+#[test]
+fn i1089_the_launch_layout_grants_nothing_on_the_root_directory_and_a_root_grant_is_refused() {
+    let run = Path::new("/var/lib/agentd/r");
+    let launch = || {
+        base()
+            .with_read_write(&run.join("direct/repo"))
+            .with_read_write(&run.join("direct/data"))
+            .with_read_write(&run.join("direct/home"))
+            .with_read_write(&run.join("direct/tmp"))
+            .with_read_only(&run.join("config"))
+            .with_private(&run.join("input"))
+            .with_private(&run.join("snapshot.git"))
+            .with_private(Path::new("/run/agentd"))
+    };
+    let (p, left_out) = launch().with_shared_tmp();
+    p.validate().unwrap();
+    assert!(
+        left_out.is_empty(),
+        "the shared scratch folders are granted: {left_out:?}"
+    );
+    for g in p
+        .read_write
+        .iter()
+        .chain(&p.read_exec)
+        .chain(&p.read_only)
+        .chain(&p.devices)
+    {
+        assert_ne!(
+            g.path,
+            Path::new("/"),
+            "no grant of the launch is the root directory: {g:?}"
+        );
+    }
+    let listed = launch()
+        .with_read_only(Path::new("/"))
+        .validate()
+        .unwrap_err()
+        .to_string();
+    assert!(
+        listed.contains("private") && listed.contains("overlap"),
+        "a read-only grant of the root directory reaches agentd's private state: {listed}"
+    );
+    let writable = launch()
+        .with_read_write(Path::new("/"))
+        .validate()
+        .unwrap_err()
+        .to_string();
+    assert!(writable.contains("root directory"), "{writable}");
+}

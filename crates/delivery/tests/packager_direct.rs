@@ -73,6 +73,7 @@ fn world() -> World {
 
 fn evidence(outcome: DirectOutcome) -> DirectEvidence {
     DirectEvidence {
+        message_before_review: None,
         outcome,
         label: outcome.label().to_string(),
         detail: None,

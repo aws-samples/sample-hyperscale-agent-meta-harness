@@ -117,6 +117,7 @@ fn state_of(events: Vec<Envelope>) -> RunState {
 fn lost(session: u32) -> SessionLost {
     SessionLost {
         cancelled_at: None,
+        storage_full: None,
         kind: KIND.to_string(),
         session,
         decided_at: at(850),

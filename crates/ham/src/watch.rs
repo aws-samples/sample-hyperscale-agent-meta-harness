@@ -188,6 +188,18 @@ pub fn view_json(v: &RunView) -> Value {
             .collect();
         o.insert("diskNotices".into(), Value::Array(notices));
     }
+    // Only a view that holds what the run said about the memory of its session machine carries it: each notice with its time,
+    // the worker's sentences as one text and one by one (`lines`). Line mode prints these sentences, each on a line of its own.
+    if let (false, Some(o)) = (v.memory_notices.is_empty(), out.as_object_mut()) {
+        let notices: Vec<Value> = v
+            .memory_notices
+            .iter()
+            .map(|n| {
+                json!({"at": ham_core::sanitize::sanitize_line(&n.ts), "text": n.lines.join(" "), "lines": n.lines})
+            })
+            .collect();
+        o.insert("memoryNotices".into(), Value::Array(notices));
+    }
     // Only a view that holds a notice that the session's storage refused a write carries it: each of the newest notices the
     // view keeps, with its time, its id (which `ham pull <run> --before-refusal` takes when the notice names a copy), its number
     // within its session, its first line and the copy it names. Line mode prints the lines of each notice; a script that follows
@@ -494,6 +506,14 @@ impl InputMemo {
         for n in &v.disk_notices {
             if self.shown.insert(format!("disk:{}", n.event_id)) {
                 out.push(n.text.clone());
+            }
+        }
+        // What the run said about the memory of its session machine (a command the memory guard ended, a crossing at which
+        // it ended nothing, a guard that is off) is told once for each notice, in event order and in the worker's own sentences, each
+        // on a line of its own, so that no sentence and no command is cut.
+        for n in &v.memory_notices {
+            if self.shown.insert(format!("memory:{}", n.event_id)) {
+                out.extend(n.lines.iter().cloned());
             }
         }
         // What the run said about its session's storage refusing a write is told once for each notice, in the client's own

@@ -157,7 +157,7 @@ pub struct PurposesSetting {
 /// The longest piece of the value a warning quotes.
 const PURPOSES_QUOTE_CHARS: usize = 40;
 
-/// `UTILITY_PURPOSES`, a comma list of purpose words (`run-name`, `run-tags`). Absent, blank or only commas mean the run name alone, so a
+/// `UTILITY_PURPOSES`, a comma list of purpose words (`run-name`, `run-tags`, `prompt-help`). Absent, blank or only commas mean the run name alone, so a
 /// function deployed before the tags keeps its behaviour. Blanks around a word and its case do not matter, an empty piece is ignored and a
 /// repeated word counts once. A word the build does not know makes the whole value invalid: the function serves the run name alone (the
 /// tags are off, the fail-closed side), prints one `utility-purposes-invalid` line that names the variable, and still starts, because a
@@ -289,7 +289,12 @@ where
         match serde_json::from_value::<Op>(event.clone()) {
             Ok(op) => {
                 let (name, run_id) = (op.name(), op.run_id().to_string());
-                finish(name, Some(run_id), handle(deps, &op).await)
+                // The op without a run (`help-prompt`) logs no run id; every other op logs the id it was given.
+                let run_id = match op {
+                    Op::HelpPrompt { .. } => None,
+                    _ => Some(run_id),
+                };
+                finish(name, run_id, handle(deps, &op).await)
             }
             Err(e) => finish(
                 event.get("op").and_then(Value::as_str).unwrap_or("unknown"),

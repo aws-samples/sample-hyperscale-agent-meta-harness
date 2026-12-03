@@ -866,6 +866,17 @@ impl Builder {
                 ));
             }
         }
+        // The sentences that follow the first one of a notice of the memory guard, each a line of its own: no sentence and
+        // no command is cut.
+        if let Some(lines) = crate::notice::memory_lines(e) {
+            for (i, line) in lines.iter().enumerate().skip(1) {
+                self.blocks.push(Block::notice(
+                    &format!("n:{}:memory:{i}", e.event_id),
+                    NoticeKind::Notify,
+                    line,
+                ));
+            }
+        }
         // The engine's own BLOCKED line follows the brake that quotes it, on a line of its own.
         if let Some(line) = goal_blocked_line(e) {
             self.blocks.push(Block::notice(

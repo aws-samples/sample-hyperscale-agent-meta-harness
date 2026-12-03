@@ -98,6 +98,23 @@ pub fn check_limits_member(limits: Option<&RunLimits>) -> Result<(), String> {
     }
 }
 
+/// The `memoryGuard` member of the stored request, checked again with the one check `ham` and control-api call
+/// (`harness_protocol::direct::check_memory_guard`), and what the session's guard runs with: `None` when the run switched the guard
+/// off, else its floor and its interval (the defaults for what the member leaves out). The message names the member, the number and
+/// its bounds.
+pub fn memory_guard(
+    start: &StartDirectRunRequest,
+) -> Result<Option<crate::direct::memory_guard::Config>, String> {
+    let options = start.memory_guard.unwrap_or_default();
+    harness_protocol::direct::check_memory_guard(&options).map_err(|e| e.to_string())?;
+    Ok(options
+        .enabled()
+        .then(|| crate::direct::memory_guard::Config {
+            floor_mib: options.floor_mib(),
+            interval: std::time::Duration::from_millis(u64::from(options.interval_ms())),
+        }))
+}
+
 /// The `engineConfig` member of the stored request (protocol 1.39.0), checked again with the one check `ham` and control-api call
 /// (`harness_protocol::direct::check_engine_config`: agentd trusts neither a stale client nor a hand-made request) and typed. A request with no
 /// member has no settings ([`UserSettings::default`], nothing is placed). The member must be for the engine this run uses: settings for another

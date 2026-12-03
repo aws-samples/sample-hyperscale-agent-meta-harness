@@ -34,6 +34,7 @@ pub use crate::direct_flow::*;
 pub use crate::direct_goal::*;
 pub use crate::direct_input::*;
 pub use crate::direct_limits::*;
+pub use crate::direct_memory_guard::*;
 pub use crate::direct_recovery::*;
 pub use crate::direct_request::*;
 pub use crate::direct_review::*;
@@ -1338,7 +1339,8 @@ pub struct DirectSummary {
     /// harness recorded, never a claim about the work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<DirectReview>,
-    /// Protocol 1.48.0: the flow the run declared, read by agentd from the `Flow:` trailer of the final task commit's message, else from the
+    /// Protocol 1.48.0: the flow the run declared, read by agentd from
+    /// the `Flow:` trailer of the newest of the run's own commits whose message declares `quick` or `full`, else from the
     /// first line of the last message (see [`DirectFlow`]). A fact recorded beside the label: nothing reads it to decide an outcome. Left out
     /// when the harness could not read the run's commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1350,6 +1352,13 @@ pub struct DirectSummary {
     /// nothing reads it to decide an outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_note: Option<String>,
+    /// Protocol 1.69.0: the engine's last message of the turn before the review round, when the round ran and the run did not fall back to
+    /// that turn (the round's `result` is `completed` or `cancelled`); `clineMessage` is then the last message of a later turn. Its last
+    /// [`MAX_CLINE_MESSAGE_CHARS`] characters, as for `clineMessage`. Left out when there was no such turn or its message was blank, so the
+    /// summary of a run without a round that ran is byte for byte what it was. The engine's own words as it wrote them: nothing reads them to
+    /// decide an outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_before_review: Option<String>,
 }
 
 /// The first rule of [`DirectSummary::validate`] a summary breaks.
@@ -1401,7 +1410,7 @@ impl fmt::Display for DirectSummaryError {
             ),
             Self::MessageTooLong => write!(
                 f,
-                "clineMessage is at most {MAX_CLINE_MESSAGE_CHARS} characters"
+                "clineMessage and messageBeforeReview are each at most {MAX_CLINE_MESSAGE_CHARS} characters"
             ),
             Self::TooManyAttempts => {
                 write!(f, "attempts lists at most {MAX_DIRECT_ATTEMPTS} tries")
@@ -1426,7 +1435,10 @@ impl fmt::Display for DirectSummaryError {
                 "tools holds plain words, at most {} bare tool names each once, counts only for a module that was on, and only listed tools counted",
                 crate::tools::MAX_TOOLS_LISTED
             ),
-            Self::ReviewInvalid => write!(f, "review holds plain words and full commit ids only"),
+            Self::ReviewInvalid => write!(
+                f,
+                "review holds plain words, full commit ids and delivered paths that fit their count only"
+            ),
             Self::ReasoningInvalid => write!(
                 f,
                 "engine.reasoningEffort and engine.reasoningSource are plain words of 1 to 16 characters of a-z, 0-9, _ and -"
@@ -1515,10 +1527,10 @@ impl DirectSummary {
         if !self.engine.identity_is_valid() {
             return Err(DirectSummaryError::EngineIdentityInvalid);
         }
-        if self
-            .cline_message
-            .as_deref()
-            .is_some_and(|m| m.chars().count() > MAX_CLINE_MESSAGE_CHARS)
+        if [&self.cline_message, &self.message_before_review]
+            .into_iter()
+            .flatten()
+            .any(|m| m.chars().count() > MAX_CLINE_MESSAGE_CHARS)
         {
             return Err(DirectSummaryError::MessageTooLong);
         }
@@ -1536,6 +1548,7 @@ impl DirectSummary {
             detail: self.detail.clone(),
             stop_reason: self.stop_reason.clone(),
             cline_message: self.cline_message.clone(),
+            message_before_review: self.message_before_review.clone(),
             model_id: self.model.id.clone(),
             engine_version: self.engine.version.clone(),
             rules: self.rules.clone(),
@@ -1608,6 +1621,11 @@ pub struct DirectEvidence {
     /// run with no summary. It never changes `outcome` or `label`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_note: Option<String>,
+    /// The engine's last message of the turn before the review round (protocol 1.69.0), from the summary: present when the round ran and the run
+    /// did not fall back to that turn, and `clineMessage` is then the last message of a later turn. At most [`MAX_CLINE_MESSAGE_CHARS`]
+    /// characters. Absent for every other run, so its evidence is byte for byte what it was. It never changes `outcome` or `label`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_before_review: Option<String>,
 }
 
 impl DirectEvidence {

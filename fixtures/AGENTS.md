@@ -37,6 +37,8 @@ Owned by the root contract. `engines/<name>/` is owned with the matching `engine
     session/prompt is answered from the turn whose recorded prompt text equals its text, else from
     the first unused turn in name order (agentd starts a fresh engine per invocation, so a turn
     is reached as the first prompt of a process).
+  - `engines/fake-acp/transcripts/direct/review_round_edits/`: the first turn of `nudge_done` (two edits the engine leaves uncommitted) and a review answer that writes
+    a new page under `docs/` and a note under `.ham/` and ends with a message. The whole-run test of the delivered paths in `crates/agentd/tests/direct_review_run.rs` reads it.
   - `engines/fake-acp/transcripts/direct/four_edits/`: `writes_files` with two more edits, each a new file under `docs/`, so four tool calls end one after the other. The whole-turn test
     `crates/agentd/tests/b860_no_wait.rs` steps the engine through them with `FAKE_ACP_STEP_FILE` while a look of the copy task is held.
   - `engines/fake-acp/transcripts/direct/oc_goal_*/`: the scenarios of the goal loop the harness drives. Each is a handshake and one `turn-N.jsonl` per prompt, in the shape

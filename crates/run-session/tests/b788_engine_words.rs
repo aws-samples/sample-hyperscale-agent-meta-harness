@@ -22,10 +22,13 @@ fn facts(engine: Engine, message: Option<&str>) -> PrFacts<'_> {
         model_id: MODEL,
         wall_s: Some(3_731),
         message,
+        message_before_review: None,
         detail: None,
         from_snapshot: false,
         snapshot_at: None,
         continues: None,
+        starter: None,
+        review: None,
     }
 }
 

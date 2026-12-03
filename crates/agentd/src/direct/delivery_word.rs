@@ -17,7 +17,10 @@
 //! own, so their first prompt is the first case.
 //!
 //! The block is a fact about the run. It is no outcome label and it judges nothing: the engine still decides when the work is done. The
-//! block does not depend on the DOX starter, so `DOX off` as the first line of the starter does not switch it off.
+//! block does not depend on the DOX starter, so `DOX off` as the first line of the starter does not switch it off. When the run's work is
+//! measured from the starter commit the harness made, one sentence more follows it ([`block_with`], issue 1095): the engine took that
+//! commit for the start of the repository and checked what its run changed against it, so the starter's own files never showed up, and it
+//! left them in although the user's rules forbade them. A delivery compares with the head the repository had, and the sentence says so.
 //!
 //! The block is on unless the user switches it off: `run.delivery_note = false` in the client's `config.toml` becomes `deliveryNote: false`
 //! in the stored request, and [`for_run`] then returns no delivery, so nothing is written before the prompt and the first words the engine
@@ -39,6 +42,7 @@
 //! such a file, a removal and a change of type included, so the block says "adds, changes or removes"; the rule of the default rules, which
 //! is the user's file, says "adds or changes".
 
+use crate::direct::dox::{Made, short};
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{
     DirectDelivery, DirectDeliveryKind, REPOSITORY_REFUSES, check_delivery, delivery_to_say,
@@ -78,7 +82,55 @@ pub fn for_run(
 
 /// `prompt` with the block before it and one empty line between the two; `prompt` as it is when there is no block.
 pub fn with_block(delivery: Option<&DirectDelivery>, prompt: &str) -> String {
-    match block(delivery) {
+    with_block_and(delivery, None, prompt)
+}
+
+/// Issue 1095: the sentence on the starter commit `made` that [`block_with`] puts after the block. It names the commit, the head the
+/// repository had and the files the commit wrote, says that the delivery compares with that head and how to put the files back when the
+/// request or the user's rules forbid them, and keeps the commit as the goal card's Base commit, as the delivery skill of the pack says.
+/// `None` when a commit id is not twelve or more hexadecimal characters, or when a file is missing or holds a backquote or a control
+/// character: nothing unchecked is written into a prompt.
+pub fn starter_sentence(made: &Made) -> Option<String> {
+    let hex = |s: &str| s.len() >= 12 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let plain = |f: &String| !f.is_empty() && !f.contains('`') && !f.chars().any(char::is_control);
+    if !hex(&made.commit)
+        || !hex(&made.origin)
+        || made.files.is_empty()
+        || !made.files.iter().all(plain)
+    {
+        return None;
+    }
+    let (commit, origin) = (short(&made.commit), short(&made.origin));
+    let files = made
+        .files
+        .iter()
+        .map(|f| format!("`{f}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "Before this prompt the harness committed the DOX starter `{commit}` ({files}) on the repository's head `{origin}`. The delivery \
+         compares with `{origin}` (`git diff {origin}`): if the request or your rules forbid these files, take them out or reset them to \
+         `{origin}` and commit. Your goal card's Base commit stays `{commit}`."
+    ))
+}
+
+/// The block, with the sentence on the starter commit after it when `made` names one ([`starter_sentence`]), one line in all. `None` when
+/// there is no block: a run that switched the block off reads nothing before its prompt, the sentence on the starter included.
+pub fn block_with(delivery: Option<&DirectDelivery>, made: Option<&Made>) -> Option<String> {
+    let b = block(delivery)?;
+    Some(match made.and_then(starter_sentence) {
+        Some(s) => format!("{b} {s}"),
+        None => b,
+    })
+}
+
+/// `prompt` with [`block_with`] before it and one empty line between the two; `prompt` as it is when there is no block.
+pub fn with_block_and(
+    delivery: Option<&DirectDelivery>,
+    made: Option<&Made>,
+    prompt: &str,
+) -> String {
+    match block_with(delivery, made) {
         Some(b) => format!("{b}\n\n{prompt}"),
         None => prompt.to_string(),
     }
@@ -213,6 +265,128 @@ mod tests {
             for word in ["reported done", "complete"] {
                 assert!(!lower.contains(word), "{word} in: {b}");
             }
+        }
+    }
+
+    // Issue 1095: the sentence on the DOX starter commit.
+
+    fn made(files: &[&str]) -> Made {
+        Made {
+            commit: "3333333333333333333333333333333333333333".to_string(),
+            origin: "2222222222222222222222222222222222222222".to_string(),
+            files: files.iter().map(|f| (*f).to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn i1095_the_block_names_the_starter_commit_the_head_and_the_files_after_its_own_sentences() {
+        let m = made(&["AGENTS.md", "THIRD-PARTY-NOTICES.md"]);
+        for d in [DirectDelivery::zip(), DirectDelivery::pull_request(REPO)] {
+            let alone = block(Some(&d)).unwrap_or_default();
+            let b = block_with(Some(&d), Some(&m)).unwrap_or_default();
+            assert!(b.starts_with(&format!("{alone} ")), "{b}");
+            assert!(!b.contains('\n'), "one line: {b}");
+            for want in [
+                "the harness committed the DOX starter `333333333333`",
+                "(`AGENTS.md`, `THIRD-PARTY-NOTICES.md`) on the repository's head `222222222222`",
+                "The delivery compares with `222222222222` (`git diff 222222222222`)",
+                "take them out or reset them to `222222222222` and commit",
+                "Base commit stays `333333333333`",
+            ] {
+                assert!(b.contains(want), "{want} in: {b}");
+            }
+            assert_eq!(
+                with_block_and(Some(&d), Some(&m), "task"),
+                format!("{b}\n\ntask")
+            );
+        }
+    }
+
+    #[test]
+    fn i1095_without_a_starter_commit_the_block_is_alone_and_without_a_block_nothing_is_said() {
+        let m = made(&["AGENTS.md"]);
+        for d in [DirectDelivery::zip(), DirectDelivery::pull_request(REPO)] {
+            assert_eq!(block_with(Some(&d), None), block(Some(&d)));
+            assert_eq!(
+                with_block_and(Some(&d), None, "task"),
+                with_block(Some(&d), "task")
+            );
+        }
+        assert_eq!(
+            block_with(None, Some(&m)),
+            None,
+            "a run that switched the block off reads nothing"
+        );
+        assert_eq!(with_block_and(None, Some(&m), "task"), "task");
+    }
+
+    #[test]
+    fn i1095_an_unchecked_commit_id_or_file_name_adds_nothing() {
+        let d = DirectDelivery::zip();
+        let alone = block(Some(&d));
+        let mut short_id = made(&["AGENTS.md"]);
+        short_id.commit = "33333".into();
+        let mut not_hex = made(&["AGENTS.md"]);
+        not_hex.origin = "zzzzzzzzzzzzzzzzzzzz".into();
+        for m in [
+            short_id,
+            not_hex,
+            made(&[]),
+            made(&["a`b"]),
+            made(&["a\nb"]),
+            made(&[""]),
+        ] {
+            assert_eq!(block_with(Some(&d), Some(&m)), alone, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn i1095_the_longest_block_with_the_starter_sentence_is_one_line_the_summary_keeps() {
+        // The longest repository the protocol check takes, of either kind of name, with both starter files.
+        let longest = ["cc:", "gl:g/"]
+            .iter()
+            .flat_map(|p| {
+                (1..=harness_protocol::direct::MAX_DELIVERY_REPO_BYTES)
+                    .map(move |n| format!("{p}{}", "r".repeat(n.saturating_sub(p.len()))))
+            })
+            .filter(|r| check_delivery(&DirectDelivery::pull_request(r)))
+            .max_by_key(String::len)
+            .unwrap_or_default();
+        assert!(
+            !longest.is_empty(),
+            "the protocol check takes some repository"
+        );
+        let b = block_with(
+            Some(&DirectDelivery::pull_request(&longest)),
+            Some(&made(&["AGENTS.md", "THIRD-PARTY-NOTICES.md"])),
+        )
+        .unwrap_or_default();
+        println!(
+            "I1095 TRIGGER PRESENT: the longest repository has {} bytes and the block {} characters",
+            longest.len(),
+            b.chars().count()
+        );
+        assert!(
+            harness_protocol::direct::delivery_note_ok(&b),
+            "{} characters: {b}",
+            b.chars().count()
+        );
+    }
+
+    #[test]
+    fn i1095_the_starter_sentence_is_no_outcome_label_and_claims_nothing_about_the_work() {
+        let s =
+            starter_sentence(&made(&["AGENTS.md", "THIRD-PARTY-NOTICES.md"])).unwrap_or_default();
+        assert!(!s.is_empty());
+        let lower = s.to_lowercase();
+        for word in BANNED_CLAIM_WORDS {
+            assert!(!lower.contains(word), "{word} in: {s}");
+        }
+        for (_, shown) in ENGINE_DISPLAY_NAMES {
+            assert!(!s.contains(shown), "{shown} in: {s}");
+        }
+        for word in ["reported done", "complete"] {
+            assert!(!lower.contains(word), "{word} in: {s}");
         }
     }
 }

@@ -1,10 +1,11 @@
 //! Reading the user's attachments from disk: `ham... --attach <file>`, repeatable. The shared validator
-//! (`harness_protocol::direct::check_attachments`) judges the wire form; the checks that need the disk (a file that is not regular or not UTF-8,
-//! a file too large to read) live here. An attachment is named by its file name, and a problem names the path as the user typed it, never content.
+//! (`harness_protocol::direct::check_attachments`) judges the wire form; the checks that need the disk (a file that is not regular, a file too
+//! large to read) live here. A file that is not UTF-8 text goes as base64 (protocol 1.69.0). An attachment is named by its file name, and a
+//! problem names the path as the user typed it, never content.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::attachments::{Why, read_attachments};
-use harness_protocol::direct::{AttachmentProblem, check_attachments};
+use harness_protocol::direct::{AttachmentEncoding, AttachmentProblem, check_attachments};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -61,7 +62,7 @@ fn a_file_over_the_old_256_kib_cap_is_read() {
 }
 
 #[test]
-fn a_missing_file_a_folder_and_a_file_that_is_not_text_are_refused_with_the_path() {
+fn a_missing_file_and_a_folder_are_refused_with_the_path() {
     let t = tmp();
     let missing = t.join("nope.md").display().to_string();
     let e = read_attachments(std::slice::from_ref(&missing)).unwrap_err();
@@ -72,10 +73,67 @@ fn a_missing_file_a_folder_and_a_file_that_is_not_text_are_refused_with_the_path
     std::fs::create_dir_all(&dir).unwrap();
     let e = read_attachments(&[dir.display().to_string()]).unwrap_err();
     assert_eq!(e.why, Why::Invalid(AttachmentProblem::NotRegular));
+}
 
-    let binary = write(&t, "image.png", &[0x89, b'P', b'N', b'G', 0xff, 0xfe, 0x00]);
-    let e = read_attachments(&[binary]).unwrap_err();
-    assert_eq!(e.why, Why::Invalid(AttachmentProblem::NotText));
+// Issue 1074: a run's tests need a small data file that only a host outside the run's network allowlist serves; the user attaches it.
+#[test]
+fn i1074_a_file_that_is_not_text_is_sent_as_base64_with_its_bytes_described() {
+    let t = tmp();
+    let bytes = [0x89, b'P', b'N', b'G', 0xff, 0xfe, 0x00];
+    let binary = write(&t, "image.png", &bytes);
+    let items = read_attachments(&[binary]).unwrap();
+    assert_eq!(items[0].name, "image.png");
+    assert_eq!(items[0].encoding, Some(AttachmentEncoding::Base64));
+    assert_eq!(items[0].bytes().unwrap(), bytes.to_vec());
+    assert_eq!(items[0].size, 7);
+    assert_eq!(check_attachments(&items), Ok(()));
+}
+
+#[test]
+fn i1074_a_text_file_with_a_nul_byte_is_sent_as_base64_and_plain_text_stays_text() {
+    let t = tmp();
+    let nul = write(&t, "nul.txt", b"a\0b\n");
+    let text = write(&t, "notes.md", b"plain\n");
+    let items = read_attachments(&[nul, text]).unwrap();
+    assert_eq!(items[0].encoding, Some(AttachmentEncoding::Base64));
+    assert_eq!(items[0].bytes().unwrap(), b"a\0b\n".to_vec());
+    assert_eq!(items[1].encoding, None);
+    assert_eq!(items[1].content, "plain\n");
+}
+
+#[test]
+fn i1074_the_help_of_attach_says_a_file_that_is_not_text_is_sent() {
+    let text = ham_core::help::top_text()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        text.contains("text, or any other file such as a data file a test needs"),
+        "the help of --attach names files that are not text"
+    );
+    assert!(
+        text.contains("a file that is not text counts about a third more"),
+        "the help of --attach names the cost of base64"
+    );
+    assert!(!text.contains("Send UTF-8 context files"));
+}
+
+#[test]
+fn i1074_a_data_file_of_83_920_bytes_is_read_whole() {
+    // The size of the issue's own file; the bytes are made here and are no real data set.
+    let t = tmp();
+    let bytes: Vec<u8> = (0..83_920u32)
+        .map(|i| (i.wrapping_mul(131) % 251) as u8 | 0x80)
+        .collect();
+    let data = write(&t, "humaneval.parquet", &bytes);
+    let items = read_attachments(&[data]).unwrap();
+    assert_eq!(items[0].size, 83_920);
+    assert_eq!(
+        items[0].content.len(),
+        111_896,
+        "base64 holds 4 bytes for every 3"
+    );
+    assert_eq!(items[0].bytes().unwrap(), bytes);
 }
 
 #[test]

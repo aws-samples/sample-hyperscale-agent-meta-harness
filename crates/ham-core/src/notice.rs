@@ -243,6 +243,72 @@ pub fn disk_reason(e: &Envelope) -> Option<&'static str> {
     }
 }
 
+/// The reason of the worker's notices about the memory of its session machine: a
+/// command of the engine that the memory guard ended, a crossing at which it ended nothing, and a guard that is off for the session.
+pub const MEMORY_GUARD: &str = "memory_guard";
+/// What a [`MEMORY_GUARD`] notice reads when the event carries no sentence.
+pub const MEMORY_GUARD_FALLBACK: &str =
+    "The run said that its session machine was running out of memory.";
+/// The most notices about the session machine's memory the run view keeps ([`is_memory_notice`]): the newest ones.
+pub const MAX_MEMORY_NOTICES: usize = 32;
+
+/// One notice of the memory guard as the run view keeps it: the worker's sentences, each a line of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryNotice {
+    pub event_id: String,
+    pub ts: String,
+    /// The sentences of the notice in the worker's order, each terminal safe and at most [`NOTICE_MAX_CHARS`] characters.
+    pub lines: Vec<String>,
+}
+
+/// The sentences of a memory-guard payload one by one (its `memoryGuard.lines`), each cleaned and cut like every notice line.
+/// Empty when the payload carries none.
+fn memory_lines_of(v: &Value) -> Vec<String> {
+    v.get("memoryGuard")
+        .and_then(|m| m.get("lines"))
+        .and_then(Value::as_array)
+        .map(|lines| {
+            lines
+                .iter()
+                .filter_map(Value::as_str)
+                .map(clean)
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| cut(&l, NOTICE_MAX_CHARS))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The lines of `e` when it is a notice of the memory guard ([`is_memory_notice`]): the worker's sentences one by one,
+/// so that no sentence is cut, or the one line of the notice when the event carries no sentences of its own. The first line is
+/// the text of the event's [`Notice`].
+pub fn memory_lines(e: &Envelope) -> Option<Vec<String>> {
+    if !is_memory_notice(e) {
+        return None;
+    }
+    let Payload::Inline { value } = &e.payload else {
+        return None;
+    };
+    let lines = memory_lines_of(value);
+    if lines.is_empty() {
+        Some(vec![notice_of(e)?.text])
+    } else {
+        Some(lines)
+    }
+}
+
+/// Whether `e` is the worker's word about the memory of its session machine: a `turn.progress` event of kind `notify` with
+/// the reason [`MEMORY_GUARD`]. The run view keeps these apart (`RunView::memory_notices`) for a surface that has no conversation to
+/// show them in.
+pub fn is_memory_notice(e: &Envelope) -> bool {
+    e.event_type == EventType::TurnProgress
+        && matches!(
+            &e.payload,
+            Payload::Inline { value }
+                if string(value, "kind") == Some("notify") && string(value, "reason") == Some(MEMORY_GUARD)
+        )
+}
+
 /// The first words of the worker's sentence for a request to end whose copy could not be saved (`agentd::direct`,
 /// `STOP_COPY_NOT_SAVED`: "The session was asked to end, and a copy of the work could not be saved."). The worker says nothing else
 /// about a request to end, so these words are how the client knows of one; a test holds them to the worker's source.
@@ -292,6 +358,13 @@ fn notify(v: &Value) -> String {
         DISK_LOW => own_detail(v, DISK_LOW_FALLBACK),
         // A row of the worker's note about a large workspace folder, as the worker wrote it.
         DISK_NOTE => own_detail(v, DISK_NOTE_FALLBACK),
+        // The worker's own words about the memory of its session machine: the first of its sentences (the others follow as
+        // lines of their own, `memory_lines`), or its whole paragraph, cut, from a worker that sends no sentences one by one. The
+        // sentence says what was ended and why, so the reason word is not printed in front of it.
+        MEMORY_GUARD => memory_lines_of(v)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| own_detail(v, MEMORY_GUARD_FALLBACK)),
         other => with_detail(
             format!("Notice from the run ({})", clean(other)),
             string(v, "detail"),

@@ -33,6 +33,7 @@ pub mod ids;
 pub mod input;
 pub mod lambda;
 pub mod messages;
+pub mod prompt_help;
 pub mod repo_names;
 pub mod resume;
 pub mod retry;

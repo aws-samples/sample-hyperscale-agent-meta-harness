@@ -9,8 +9,8 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::lost_session::{
-    CAUSE_END_REQUESTED, CAUSE_NO_HEARTBEAT, CAUSE_RESTORE_FAILED, DELIVERS_COPY, FROM_COPY,
-    FROM_RECOVERED, FROM_START, KIND, LostRecovery, SessionLost, THEN_END, THEN_RESTART,
+    CAUSE_END_REQUESTED, CAUSE_NO_HEARTBEAT, CAUSE_NO_RESULT, CAUSE_RESTORE_FAILED, DELIVERS_COPY,
+    FROM_COPY, FROM_RECOVERED, FROM_START, KIND, LostRecovery, SessionLost, THEN_END, THEN_RESTART,
 };
 use harness_protocol::direct::{MAX_LOST_SLICES, SESSION_LOST_AFTER_S};
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload};
@@ -22,6 +22,7 @@ const RUN: &str = "01JABCDEFGHJKMNPQRSTVWXYZ0";
 fn read_back() -> SessionLost {
     SessionLost {
         cancelled_at: None,
+        storage_full: None,
         kind: KIND.to_string(),
         session: 1,
         decided_at: "2026-11-16T14:04:22Z".into(),
@@ -125,7 +126,8 @@ fn b854_silence_that_was_read_back_keeps_its_head_and_names_the_files_read_back(
         lost.sentence(),
         "Session 1 was lost: the service received no heartbeat from it for 600 seconds (the last one came at 2026-11-16 14:02 UTC). \
          Session 2 starts from the files the service read back from session 1's storage after it ended. They are the files that storage \
-         held; a file that was still being written may lack its last lines."
+         held; files of the last seconds before the end can be missing, and a file that was still being written may lack its last \
+         lines."
     );
     assert!(
         lost.card_row()
@@ -289,7 +291,7 @@ fn b854_a_run_that_ends_on_its_third_lost_session_says_that_it_delivers_the_file
 /// without a result in another way, nothing was measured, so the words name the files and state no bound.
 #[test]
 fn b854_only_an_end_that_was_asked_for_states_the_bound_of_a_second() {
-    for cause in [CAUSE_NO_HEARTBEAT, "no-result"] {
+    for cause in [CAUSE_NO_HEARTBEAT, CAUSE_NO_RESULT] {
         let mut lost = read_back();
         lost.cause = cause.to_string();
         lost.ended_at = None;
@@ -297,8 +299,8 @@ fn b854_only_an_end_that_was_asked_for_states_the_bound_of_a_second() {
             assert!(!said.contains("about a second"), "{cause}: {said}");
             assert!(
                 said.ends_with(
-                    "from session 1's storage after it ended. They are the files that storage held; a file that was still being \
-                     written may lack its last lines."
+                    "from session 1's storage after it ended. They are the files that storage held; files of the last seconds \
+                     before the end can be missing, and a file that was still being written may lack its last lines."
                 ),
                 "{cause}: {said}"
             );
@@ -611,4 +613,31 @@ fn b854_the_command_names_the_run_of_the_event() {
     let mut bare = lost.clone();
     bare.run_id = String::new();
     assert_eq!(bare.read_back_command(), "ham pull <runId> --read-back 4");
+}
+
+/// The files read back after a silence or an end without a result. Closed files of the last seconds before such an end were
+/// missing from the storage read back in a measurement, so the words say that such files can be missing. An end that was asked for
+/// keeps its own measured words.
+#[test]
+fn b1032_a_silent_end_says_that_files_of_its_last_seconds_can_be_missing() {
+    for cause in [CAUSE_NO_HEARTBEAT, CAUSE_NO_RESULT] {
+        let mut lost = read_back();
+        lost.cause = cause.to_string();
+        lost.ended_at = None;
+        for said in [lost.sentence(), lost.sentence_started()] {
+            assert!(
+                said.ends_with(
+                    "They are the files that storage held; files of the last seconds before the end can be missing, and a file \
+                     that was still being written may lack its last lines."
+                ),
+                "{cause}: {said}"
+            );
+        }
+    }
+    let asked = read_back();
+    assert!(
+        !asked.sentence().contains("can be missing"),
+        "{}",
+        asked.sentence()
+    );
 }

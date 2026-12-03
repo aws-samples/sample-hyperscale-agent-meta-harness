@@ -42,7 +42,7 @@ use harness_protocol::direct::{
     DEFAULT_REPORT_STEP_S, DEFAULT_REPORT_TAIL_BYTES, DirectOutcome, MAX_REPORT_BYTES,
     MAX_REPORT_STEP_S, MAX_REPORT_TAIL_BYTES, NEEDS_PREFIX, NO_TIME_FOR_CHOICE,
     REPORT_SKIPPED_NO_TIME, STOPPED_CHOICE, TestReport, TestReportStatus, TestStep, TestStepRole,
-    in_place_line, left_out_line_of, report_step_s_ok, s3,
+    check_test_command, in_place_line, left_out_line_of, report_step_s_ok, s3,
 };
 use harness_protocol::envelope::EventType;
 use harness_protocol::output_pins::OutputPin;
@@ -154,6 +154,20 @@ struct Startup {
     engine_home: PathBuf,
     /// The cargo config the package proxy gave the run (`StartupCtx::cargo_config`).
     cargo_config: Option<String>,
+    /// The test command file the run's request sent, when it passed the check again ([`sent_test_command`]); the plan runs it first.
+    test_command: Option<String>,
+}
+
+/// The test command file the run's request sent (`StartDirectRunRequest.testCommand`), checked again with the one check of `ham` and
+/// control-api ([`check_test_command`]): `Ok(None)` when the request holds none, and `Err` with the reason when the text breaks the check;
+/// the module then logs the reason and plans as if no file was sent.
+pub fn sent_test_command(
+    request: &harness_protocol::api::v1::StartDirectRunRequest,
+) -> Result<Option<&str>, String> {
+    match request.test_command.as_deref() {
+        None => Ok(None),
+        Some(t) => check_test_command(t).map(|()| Some(t)),
+    }
 }
 
 /// The module.
@@ -209,6 +223,15 @@ impl DirectHook for ReportHook {
             ));
         }
         let settings = self.settings.with_step_s(step_s);
+        let test_command = match sent_test_command(ctx.request) {
+            Ok(t) => t.map(str::to_string),
+            Err(why) => {
+                ctx.env.log.line(&format!(
+                    "direct report: the request's test command file is not used: {why}"
+                ));
+                None
+            }
+        };
         if let Ok(mut slot) = self.ceiling.lock() {
             *slot = (settings != self.settings).then(|| ceiling_for(&settings));
         }
@@ -225,6 +248,7 @@ impl DirectHook for ReportHook {
                 .collect(),
             engine_home: ctx.home.to_path_buf(),
             cargo_config: ctx.cargo_config.map(str::to_string),
+            test_command,
         };
         if let Ok(mut slot) = self.startup.lock() {
             *slot = Some(kept);
@@ -332,7 +356,7 @@ async fn make_report(
         // The test user owns the checkout it runs in; the report directory itself stays root's.
         crate::engine::chown_tree(&[&checkout_dir], owner).await;
     }
-    let (planned, notes) = plan::plan_with_notes(&checkout_dir);
+    let (planned, notes) = plan::plan_with_sent(&checkout_dir, kept.test_command.as_deref());
     let steps = match planned {
         Plan::Steps(s) => s,
         Plan::NoCommand(why) => {

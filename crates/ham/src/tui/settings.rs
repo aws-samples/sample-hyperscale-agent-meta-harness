@@ -31,7 +31,7 @@ use crate::engine_cmd;
 use crate::output::CmdOutput;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ham_core::config::{
-    Config, MascotMode, bell_on, get_key, mascot_mode, mascot_motion_on, notify_on,
+    Config, MascotMode, bell_on, get_key, mascot_mode, mascot_motion_on, notify_on, prompt_help_on,
 };
 use ham_core::config_write::{door_note, plan_set, plan_unset};
 use ham_core::engines;
@@ -138,6 +138,8 @@ pub struct Snapshot {
     pub mascot: MascotMode,
     /// Whether the smoke under the mascot's feet moves (`ui.mascot_motion`).
     pub mascot_motion: bool,
+    /// Whether the New run form asks the helper for a clearer wording first (`run.prompt_help`).
+    pub prompt_help: bool,
     /// The file's `default_model` and `default_repo`, which the composer reads.
     pub default_model: Option<String>,
     pub default_repo: Option<String>,
@@ -295,6 +297,7 @@ impl Snapshot {
             bell: bell_on(cfg),
             mascot: mascot_mode(env, cfg),
             mascot_motion: mascot_motion_on(cfg),
+            prompt_help: prompt_help_on(cfg),
             default_model: cfg.default_model.clone(),
             default_repo: cfg.default_repo.clone(),
             default_engine: cfg.default_engine.clone(),
@@ -581,6 +584,11 @@ const NO_FILE: &str =
     "no config.toml yet: every setting is at its default; a change makes the file";
 
 impl SettingsState {
+    /// A text box of the screen has the keyboard: a letter is text there (`App::typing_text`).
+    pub(crate) fn typing_text(&self) -> bool {
+        matches!(self.mode, Mode::Text(_))
+    }
+
     /// The screen opens: it remembers where to go back to and asks for the file.
     pub fn open(&mut self, back: Screen, models: &'static Models) {
         *self = SettingsState {
@@ -849,7 +857,9 @@ impl SettingsState {
                 self.step(isize::MAX / 2);
                 stay()
             }
-            KeyCode::Char('e') if !ctrl && !self.locked_open => {
+            // `e` hands the terminal to the editor on the file: a key of a burst is pasted text, and the rest of it would be typed
+            // into the editor.
+            KeyCode::Char('e') if !ctrl && !self.locked_open && cx.calm => {
                 self.editing = true;
                 self.notice = Some("the editor has the terminal…".to_string());
                 // On a row of the engine's settings the editor opens the engine file; elsewhere it opens `config.toml`.
@@ -865,7 +875,8 @@ impl SettingsState {
                 };
                 (vec![Effect::RunTerminal { argv }], Exit::Stay)
             }
-            KeyCode::Char('u') if !ctrl && !self.locked_open => self.unset_current(cx),
+            // `u` takes the key out of the file at once: a key of a burst is pasted text and writes nothing.
+            KeyCode::Char('u') if !ctrl && !self.locked_open && cx.calm => self.unset_current(cx),
             KeyCode::Enter if cx.calm => self.enter_current(cx),
             _ => stay(),
         }

@@ -358,6 +358,8 @@ async fn the_servers_refusal_of_a_model_is_shown_verbatim_and_not_retried() {
         delivery_note: None,
         recover_after_stop: None,
         remove_earlier_records: None,
+        memory_guard: None,
+        test_command: None,
     };
     let e = api
         .start_direct_run(&request, "key-refused")

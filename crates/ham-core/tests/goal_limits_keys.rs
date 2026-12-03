@@ -1,7 +1,8 @@
 //! The stall limits of the goal loop as client settings: five keys of `[run]` in `config.toml` -- `stall_calls`,
 //! `stall_window_minutes`, `stall_min_calls`, `command_grace_minutes` and `final_message` -- that ride in the request's `goal` member. A key that is
 //! not set leaves its member out, so a request that keeps the defaults is byte for byte what it was; the defaults and the bounds are the
-//! protocol's own constants, so the client, the control plane and agentd cannot drift apart.
+//! protocol's own constants, so the client, the control plane and agentd cannot drift apart. The window also has a flag for one run,
+//! `--stall-window-minutes <minutes>`, which wins over the file and rides in the same member.
 
 #![allow(clippy::unwrap_used)]
 
@@ -66,10 +67,12 @@ fn the_five_rows_are_keys_of_the_run_table_that_ride_in_the_goal_member() {
             ("run", Some("goal"), Group::Limits, 1),
             "{k:?}"
         );
-        assert!(
-            r.flag.is_empty() && r.env.is_empty(),
-            "{k:?}: a setting of the file only"
-        );
+        assert!(r.env.is_empty(), "{k:?}: no environment variable");
+        if k == Key::RunStallWindowMinutes {
+            assert_eq!(r.flag, "--stall-window-minutes <minutes>", "{k:?}");
+        } else {
+            assert!(r.flag.is_empty(), "{k:?}: a setting of the file only");
+        }
         assert_eq!(Key::lookup(r.name), Some(k));
         assert_eq!(Key::lookup(&format!("run.{}", r.file.1)), Some(k));
     }
@@ -261,4 +264,213 @@ fn where_a_value_came_from_is_the_file_when_it_is_set_and_the_default_when_it_is
     assert_eq!(run.origin(Key::RunStallCalls), Some(Origin::File));
     assert_eq!(run.origin(Key::RunFinalMessage), Some(Origin::File));
     assert_eq!(run.origin(Key::RunStallMinCalls), Some(Origin::Default));
+}
+
+// ---- The window of the stall rule for one run: `--stall-window-minutes <minutes>` ----------------------------------------------------
+// issue 1072: a diagnosis whose probes live outside the checkout changes no file; a user who needs a longer window for one run had to
+// point XDG_CONFIG_HOME at another config folder.
+
+fn parse_start(extra: &[&str]) -> Result<Command, String> {
+    let mut words = vec![PROMPT, "--s3-only", "--direct"];
+    words.extend_from_slice(extra);
+    parse(&words).map(|i| i.command).map_err(|e| e.to_string())
+}
+
+#[test]
+fn i1072_the_flag_sets_the_window_of_one_run_and_wins_over_the_file() {
+    assert_eq!(
+        request(&Config::default(), &["--stall-window-minutes", "60"])["goal"],
+        json!({"enabled": true, "roundWindowS": 3600})
+    );
+    let cfg = cfg_of("configVersion = 1\n[run]\nstall_window_minutes = 30\nstall_calls = 45\n");
+    assert_eq!(
+        request(&cfg, &["--stall-window-minutes", "90"])["goal"],
+        json!({"enabled": true, "roundCalls": 45, "roundWindowS": 5400})
+    );
+    assert_eq!(request(&cfg, &[])["goal"]["roundWindowS"], 1800);
+    assert_eq!(
+        request(
+            &Config::default(),
+            &["--goal", "on", "--stall-window-minutes", "45"]
+        )["goal"],
+        json!({"enabled": true, "roundWindowS": 2700})
+    );
+    let wire = request(&Config::default(), &[]);
+    assert!(
+        wire.get("goal").is_none(),
+        "no flag and no key send no member: {wire}"
+    );
+}
+
+#[test]
+fn i1072_the_flag_takes_the_keys_range_once_and_only_on_a_direct_start() {
+    for n in ["1", "240"] {
+        assert!(parse_start(&["--stall-window-minutes", n]).is_ok(), "{n}");
+    }
+    for (bad, want) in [
+        (vec!["--stall-window-minutes", "0"], "1 to 240"),
+        (vec!["--stall-window-minutes", "241"], "1 to 240"),
+        (vec!["--stall-window-minutes", "1.5"], "1 to 240"),
+        (vec!["--stall-window-minutes", "soon"], "1 to 240"),
+        (vec!["--stall-window-minutes"], "--stall-window-minutes"),
+        (
+            vec![
+                "--stall-window-minutes",
+                "30",
+                "--stall-window-minutes",
+                "40",
+            ],
+            "twice",
+        ),
+    ] {
+        let e = parse_start(&bad).unwrap_err();
+        assert!(e.contains(want), "{bad:?}: {e}");
+    }
+    let e = parse(&[PROMPT, "--s3-only", "--stall-window-minutes", "60"])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("--stall-window-minutes") && e.contains("--direct"),
+        "{e}"
+    );
+}
+
+#[test]
+fn i1072_every_window_the_flag_accepts_passes_the_check_the_control_plane_and_agentd_run() {
+    let Kind::Number { min, max, .. } = row(Key::RunStallWindowMinutes).kind else {
+        panic!("the window is a number");
+    };
+    for n in [min, 20, max] {
+        let wire = request(
+            &Config::default(),
+            &["--stall-window-minutes", &n.to_string()],
+        );
+        let goal: harness_protocol::direct::GoalOptions =
+            serde_json::from_value(wire["goal"].clone()).unwrap();
+        check_goal(&goal).unwrap_or_else(|e| panic!("{n}: {e}"));
+        assert_eq!(goal.round_window_s, Some(n * 60));
+    }
+}
+
+#[test]
+fn i1072_the_flag_is_refused_when_the_goal_loop_is_off_for_the_run() {
+    let e = parse_start(&["--goal", "off", "--stall-window-minutes", "60"]).unwrap_err();
+    assert!(
+        e.contains("--stall-window-minutes") && e.contains("--goal off"),
+        "{e}"
+    );
+    let cfg = cfg_of("configVersion = 1\n[run]\ngoal = false\n");
+    let e = resolve_run_settings(
+        &cfg,
+        &|_| None,
+        &args(&["--stall-window-minutes", "60"]),
+        false,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("--stall-window-minutes") && e.contains("run.goal = false"),
+        "{e}"
+    );
+    assert_eq!(
+        request(&cfg, &["--goal", "on", "--stall-window-minutes", "60"])["goal"],
+        json!({"enabled": true, "roundWindowS": 3600})
+    );
+}
+
+#[test]
+fn i1072_the_window_comes_from_the_flag_then_the_file_then_the_default() {
+    let cfg = cfg_of("configVersion = 1\n[run]\nstall_window_minutes = 30\n");
+    let run = resolve_run_settings(
+        &cfg,
+        &|_| None,
+        &args(&["--stall-window-minutes", "60"]),
+        false,
+    )
+    .unwrap();
+    assert_eq!(run.origin(Key::RunStallWindowMinutes), Some(Origin::Flag));
+    let run = resolve_run_settings(&cfg, &|_| None, &args(&[]), false).unwrap();
+    assert_eq!(run.origin(Key::RunStallWindowMinutes), Some(Origin::File));
+    let run = resolve_run_settings(
+        &Config::default(),
+        &|_| None,
+        &args(&["--stall-window-minutes", "60"]),
+        false,
+    )
+    .unwrap();
+    assert_eq!(run.origin(Key::RunStallWindowMinutes), Some(Origin::Flag));
+}
+
+#[test]
+fn i1072_the_flag_is_written_back_into_the_command_line_and_a_follow_up_takes_it() {
+    let inv = parse(&[
+        PROMPT,
+        "--s3-only",
+        "--direct",
+        "--stall-window-minutes",
+        "60",
+    ])
+    .unwrap();
+    let argv = inv.to_argv();
+    let at = argv
+        .iter()
+        .position(|w| w == "--stall-window-minutes")
+        .unwrap();
+    assert_eq!(argv[at + 1], "60", "{argv:?}");
+    let again = parse(&argv.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+    assert_eq!(again, inv);
+    let follow = parse(&[
+        "continue",
+        "01K6A0000000000000000000S7",
+        "Check the two leads",
+        "--stall-window-minutes",
+        "60",
+    ])
+    .unwrap();
+    let Command::Continue(a, _) = &follow.command else {
+        panic!("not a follow-up: {follow:?}");
+    };
+    let run = resolve_run_settings(&Config::default(), &|_| None, a, false).unwrap();
+    let wire = serde_json::to_value(run.request(DirectInputs::default()).unwrap()).unwrap();
+    assert_eq!(wire["goal"]["roundWindowS"], 3600, "{wire}");
+    let argv = follow.to_argv();
+    assert!(
+        argv.windows(2)
+            .any(|w| w == ["--stall-window-minutes", "60"]),
+        "{argv:?}"
+    );
+}
+
+// The places that read the flag's name besides the parser: the help texts, the list of options that take a value, and the
+// message for a mistyped command word. Each was found by breaking it alone: no earlier test went red.
+
+#[test]
+fn i1072_the_help_of_a_run_and_of_a_follow_up_lists_the_flag() {
+    let top = ham_core::help::top_text();
+    assert!(top.contains("--stall-window-minutes <minutes>"), "{top}");
+    let follow = ham_core::help::command_text("continue").unwrap();
+    assert!(
+        follow.contains("--stall-window-minutes <minutes>"),
+        "{follow}"
+    );
+}
+
+#[test]
+fn i1072_a_help_flag_right_after_the_flag_is_its_value_and_no_help_request() {
+    let line = [
+        PROMPT,
+        "--s3-only",
+        "--direct",
+        "--stall-window-minutes",
+        "--help",
+    ];
+    assert_eq!(ham_core::help::request(&line), None);
+}
+
+#[test]
+fn i1072_a_mistyped_command_with_the_flag_and_its_value_still_names_the_command() {
+    let e = parse(&["pul", "--stall-window-minutes", "60"])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("pull"), "{e}");
 }

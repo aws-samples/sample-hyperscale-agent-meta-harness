@@ -115,10 +115,14 @@ async fn serve(
     }
 }
 
+/// An address that refuses every connection for as long as the test process lives: the port is bound, never listens and is never given
+/// back, so the stand-in of another test cannot get it from the kernel and answer there.
 async fn closed_port() -> String {
-    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let port = held.local_addr().unwrap().port();
+    std::mem::forget(held);
     format!("http://127.0.0.1:{port}/direct")
 }
 
@@ -437,4 +441,24 @@ async fn b584_two_backends_with_one_address_are_refused_and_a_lone_backend_print
     let r = ham(&h, &["--backend", "work", "runs"]).await;
     assert_eq!(r.code, 1);
     assert!(r.err.contains("no backend is named"), "{}", r.err);
+}
+
+/// The address of the backend that is down: nobody listens there and no listener can take it.
+#[tokio::test]
+async fn b584_the_address_that_must_refuse_cannot_be_taken_by_a_listener() {
+    let url = closed_port().await;
+    let port: u16 = url
+        .trim_start_matches("http://127.0.0.1:")
+        .trim_end_matches("/direct")
+        .parse()
+        .unwrap();
+    assert!(
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),
+        "a listener took the port that must refuse"
+    );
+    let asked = std::net::TcpStream::connect(("127.0.0.1", port));
+    assert_eq!(
+        asked.err().map(|e| e.kind()),
+        Some(std::io::ErrorKind::ConnectionRefused)
+    );
 }

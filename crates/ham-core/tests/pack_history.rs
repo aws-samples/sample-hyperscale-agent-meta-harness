@@ -9,6 +9,7 @@ use ham_core::pack::{self, History, Installed};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const DELIVERY: &str = ".agents/skills/lifecycle-delivery/SKILL.md";
 const CHECK_SCRIPT: &str = ".agents/skills/lifecycle-check/scripts/lifecycle_check.py";
@@ -105,16 +106,68 @@ fn sha(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// A scratch folder under the temp dir (set by the project's env.sh); like the other `ham` tests it is not removed by the test.
-fn scratch(label: &str) -> PathBuf {
+/// A scratch folder of one test under the temp dir (set by the project's env.sh), removed when the value is dropped at the test's end. Its
+/// name carries the clock's nanoseconds beside the process id and a counter, and `create_dir` makes it, which refuses a name that is there:
+/// a folder that an earlier process left is never taken for a new one.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A test that failed between closing a folder for writing and opening it again leaves it closed: every folder is opened first. A
+        // link is removed as a link and never followed.
+        fn open(dir: &Path) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    open(&entry.path());
+                }
+            }
+        }
+        open(&self.0);
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(label: &str) -> Scratch {
     static N: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "ham-pack-history-{label}-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    std::fs::create_dir_all(std::env::temp_dir()).unwrap();
+    loop {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ham-pack-history-{label}-{}-{nanos}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let made = std::fs::create_dir(&dir);
+        if made
+            .as_ref()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
+        {
+            continue;
+        }
+        made.unwrap();
+        return Scratch(dir);
+    }
 }
 
 fn pack_text(path: &str) -> &'static str {
@@ -1257,4 +1310,109 @@ fn b696_the_history_names_the_1_14_0_self_check_script_and_an_install_replaces_i
         pack::install_skill_file(&skills, skill, path, pack_text(&pack_path)).unwrap(),
         Installed::KeptEdited
     );
+}
+
+// ----: the scratch folders of this file -----------------------------------------------------------------------------------------
+
+/// Before a scratch folder was named by its label, the process id and a counter and was taken when it was there: a folder that an
+/// earlier process with the same process id had left was handed to a test with everything in it, and nothing was ever removed.
+#[test]
+fn b1042_a_scratch_folder_is_new_beside_a_kept_one_and_is_removed_at_the_end() {
+    use std::os::unix::fs::PermissionsExt;
+    // What an earlier process with this process id left: a folder under each name the first 256 calls of before would have taken.
+    let kept: Vec<PathBuf> = (0..256)
+        .map(|n| {
+            std::env::temp_dir().join(format!("ham-pack-history-b1042-{}-{n}", std::process::id()))
+        })
+        .collect();
+    for k in &kept {
+        std::fs::create_dir_all(k).unwrap();
+        std::fs::write(k.join("left-by-an-earlier-process"), b"kept").unwrap();
+    }
+    let dir = scratch("b1042");
+    let path = dir.to_path_buf();
+    let second = scratch("b1042");
+    let second_path = second.to_path_buf();
+    let is_new = path.is_dir() && names(&path).is_empty() && !kept.contains(&path);
+    if is_new {
+        // A file, a link to a kept file and a folder that is closed for writing: all of it goes at the end, and the link is not followed.
+        std::fs::write(path.join("a-file"), b"x").unwrap();
+        std::os::unix::fs::symlink(
+            kept[0].join("left-by-an-earlier-process"),
+            path.join("a-link"),
+        )
+        .unwrap();
+        std::fs::create_dir(path.join("closed")).unwrap();
+        std::fs::write(path.join("closed/inside"), b"x").unwrap();
+        std::fs::set_permissions(path.join("closed"), std::fs::Permissions::from_mode(0o555))
+            .unwrap();
+    }
+    drop(dir);
+    drop(second);
+    let gone = !path.exists() && !second_path.exists();
+    let untouched = kept
+        .iter()
+        .all(|k| std::fs::read(k.join("left-by-an-earlier-process")).is_ok_and(|b| b == b"kept"));
+    // The temp dir is put back as it was before anything is asserted.
+    for k in &kept {
+        let _ = std::fs::remove_dir_all(k);
+    }
+    for p in [&path, &second_path] {
+        let _ = std::fs::set_permissions(p.join("closed"), std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::remove_dir_all(p);
+    }
+    assert!(
+        is_new,
+        "a scratch folder is new: it is there, holds nothing and is no folder an earlier process left: {}",
+        path.display()
+    );
+    assert_ne!(path, second_path, "two calls give two folders");
+    assert!(gone, "both folders are removed at the end");
+    assert!(untouched, "what an earlier process left is not touched");
+}
+
+// ----: the sentence of a replacement that cannot be written ---------------------------------------------------------------------
+
+#[test]
+fn b1042_an_update_that_cannot_be_written_names_the_pack_file_and_not_the_hidden_new_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let text = format!(
+        r#"{{"files": {{"{DELIVERY}": {{"{}": "1.0.7"}}}}}}"#,
+        sha(OLD_DELIVERY_1_0_7.as_bytes())
+    );
+    let history = History::parse(&text).unwrap();
+    let dir = scratch("b1042-sentence");
+    let skill = dir.join("lifecycle-delivery");
+    let file = skill.join("SKILL.md");
+    write(&file, OLD_DELIVERY_1_0_7);
+    std::fs::set_permissions(&skill, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // A user who may write into a read-only folder (root) cannot show the failure; the check is skipped for them.
+    let probe = skill.join(".probe");
+    let can_write = std::fs::write(&probe, b"x").is_ok();
+    if can_write {
+        std::fs::remove_file(&probe).unwrap();
+    } else {
+        let said = pack::install_skill_file_with(
+            &history,
+            &dir,
+            "lifecycle-delivery",
+            "SKILL.md",
+            pack_text(DELIVERY),
+        )
+        .unwrap_err();
+        assert!(
+            said.starts_with(&format!("{}: ", file.display())),
+            "the sentence starts with the file a person knows: {said}"
+        );
+        assert!(
+            !said.contains("ham-new"),
+            "the hidden new file is not named: {said}"
+        );
+        assert!(
+            said.contains("os error"),
+            "the system's reason is in the sentence: {said}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), OLD_DELIVERY_1_0_7);
+    }
+    std::fs::set_permissions(&skill, std::fs::Permissions::from_mode(0o755)).unwrap();
 }

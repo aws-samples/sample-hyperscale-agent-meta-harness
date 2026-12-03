@@ -240,8 +240,18 @@ async fn drive(
     probe: &dyn TreeProbe,
     controls: Option<Arc<TurnControls>>,
 ) -> Run {
+    drive_with(script, plan, probe, controls, Activity::new()).await
+}
+
+/// [`drive`] with the session's activity given.
+async fn drive_with(
+    script: Script,
+    plan: PromptPlan,
+    probe: &dyn TreeProbe,
+    controls: Option<Arc<TurnControls>>,
+    activity: Arc<Activity>,
+) -> Run {
     let (client, received) = engine(script);
-    let activity = Activity::new();
     let mut client = client.with_activity(activity.clone());
     if let Some(c) = &controls {
         client = client.with_cancel(c.subscribe(), Duration::from_secs(10));
@@ -1318,4 +1328,87 @@ async fn a_cancel_the_user_asked_for_is_never_resumed_even_with_the_retry_on() {
     assert_eq!(prompt_texts(&run).len(), 1);
     assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::StoppedByUser);
     assert!(run.end.attempts.len() <= 1);
+}
+
+// ----: the sentence of the memory guard in the next prompt -------------------------------------------------------------------
+
+/// A probe that notes an end of the memory guard on the session's activity at its `at`-th call (counted from 1): the driver asks
+/// the probe before the first prompt and after each prompt, so `at` 2 is an end while the first prompt ran.
+struct NotesAnEnd {
+    activity: Arc<Activity>,
+    at: usize,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl TreeProbe for NotesAnEnd {
+    fn fingerprint(&self) -> Pin<Box<dyn Future<Output = String> + Send + '_>> {
+        Box::pin(async move {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if n == self.at {
+                self.activity.note_memory_end();
+            }
+            format!("t{n}")
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn b1034_the_first_prompt_after_an_end_of_the_memory_guard_carries_the_note_once() {
+    let script = Script {
+        prompts: vec![
+            vec![chunk("partial"), Step::Error(-32603, TIMEOUT_TEXT)],
+            reply("Done."),
+        ],
+        ..Script::default()
+    };
+    let activity = Activity::new();
+    // Two ends before the harness writes its next prompt: one note stands for both.
+    activity.note_memory_end();
+    activity.note_memory_end();
+    let run = drive_with(
+        script,
+        retrying(3),
+        &agentd::direct::driver::NoProbe,
+        None,
+        activity.clone(),
+    )
+    .await;
+    assert_eq!(
+        prompt_texts(&run),
+        [
+            format!("{PROMPT}\n\n{}", agentd::direct::memory_words::ENGINE_NOTE),
+            RESUME_PROMPT.to_string()
+        ],
+        "the user's text byte for byte, an empty line and the one sentence; the prompt after it is as it was"
+    );
+    assert_eq!(activity.take_memory_ends(), 0, "the note was taken");
+}
+
+#[tokio::test(start_paused = true)]
+async fn b1034_a_nudge_after_an_end_of_the_memory_guard_carries_the_note() {
+    let script = Script {
+        prompts: vec![reply("Made a start."), reply("DONE. Everything passes.")],
+        ..Script::default()
+    };
+    let mut p = plan(1000, 900);
+    p.nudge = nudge(3);
+    let activity = Activity::new();
+    let probe = NotesAnEnd {
+        activity: activity.clone(),
+        at: 2,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let run = drive_with(script, p, &probe, None, activity).await;
+    assert_eq!(
+        prompts(&run.received),
+        vec![
+            PROMPT.to_string(),
+            format!(
+                "Re-read my request. Reply DONE if it is all done.\n\n{}",
+                agentd::direct::memory_words::ENGINE_NOTE
+            )
+        ]
+    );
+    assert_eq!(run.end.nudges_sent, 1);
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
 }

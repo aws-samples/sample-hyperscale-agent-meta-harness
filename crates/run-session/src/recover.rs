@@ -25,8 +25,8 @@ use harness_protocol::api::internal::TurnCompleteRequest;
 use harness_protocol::direct::{
     CopyMarker, DIRECT_AGENT_ID, RECOVERY_AGENT_ID, RECOVERY_CREDENTIALS_S, RECOVERY_LIMIT_S,
     RECOVERY_SETTLE_S, RECOVERY_STOP_CAP_S, RECOVERY_WORKER_BUDGET_S, RecoverKind, RecoveryAnswer,
-    RecoveryBaseline, RecoveryComparison, RecoveryInvocationRequest, SESSION_END_REQUESTED, s3,
-    validate_recovery_invocation,
+    RecoveryBaseline, RecoveryComparison, RecoveryInvocationRequest, RecoveryStorage,
+    SESSION_END_REQUESTED, s3, validate_recovery_invocation,
 };
 use harness_protocol::goal::GoalStatus;
 use serde::{Deserialize, Serialize};
@@ -143,6 +143,9 @@ pub struct WorkerFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uptime_s: Option<u64>,
     pub agentd_version: String,
+    /// The use of the storage as the worker's disk rule read it beside the read; absent when the worker gave none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<RecoveryStorage>,
 }
 
 /// `runs/<run>/slices/<n>-recovery-result.json`: how the read of session `n`'s storage ended. Written once; a result never replaces
@@ -715,6 +718,7 @@ where
     let worker = Some(WorkerFacts {
         uptime_s: answer.uptime_s,
         agentd_version: answer.agentd_version.chars().take(40).collect(),
+        storage: answer.storage,
     });
     let Some(copy) = answer.copy.as_ref().filter(|_| answer.recovered) else {
         let reason = answer

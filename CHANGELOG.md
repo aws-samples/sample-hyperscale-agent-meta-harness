@@ -6,6 +6,62 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.47] - 2026-12-03
+
+### Added
+
+- The flag `--stall-window-minutes <minutes>` sets the window of the stall rule for one run, from 1 to 240 minutes, and wins over `run.stall_window_minutes`. A new run, `ham continue` and the Options box of the New run screen take it.
+- `--attach` now sends files that are not text, such as a data file a run's tests need from a host the run cannot reach; the run gets the file's own bytes, and when the stage is too old for such a file, ham says to attach text files only or update the stage.
+- `ham ... --test-command <file>` sends a file of your own, in the form of `.ham/test-command`, with one run; the clean-checkout test report runs its commands in place of the repository's `.ham/test-command` and every other source for that run.
+
+### Changed
+
+- When the test report finds no test command, or does not run a project's tests, its reason says that a file sent with `--test-command` can name the commands, beside the repository's `.ham/test-command`.
+- A test command the report cannot read is listed as `NOT RUN` with what the reader or the shell found, for example `could not read the command: a single quote is never closed`.
+- A shell line of the test commands whose syntax check cannot be made (the shell does not start, gives no answer or takes over 10 s) is listed as `NOT RUN` with that cause, and no longer runs unchecked.
+- Each command's line in the clean-checkout test report of EVIDENCE.md now names the tests it skipped when there are any.
+- When the harness commits the DOX starter before the first prompt, its note on how the run delivers now names that commit, the head your repository had and the files the starter wrote, so Cline checks its changes against your repository and takes the files out when your rules forbid them.
+- A pull request of a run that began with the DOX starter says that the harness committed it on top of your repository's head and names both commits.
+- When the review round changes files after Cline's work turn, the pull request now says so below its label and names the paths outside `.ham/` in which the delivered head differs from the head the round began at; `EVIDENCE.md` and `summary.json` (`deliveredChangedPathCount`, `deliveredChangedPaths`) carry the same count and the first twelve paths.
+- The README and the user guide now explain the review round's time box of about 15 minutes: it is text in the review prompt, the harness does not end the round after it, and `ham rules edit review` changes it.
+
+### Fixed
+
+- After the review round, the pull request description and `EVIDENCE.md` quote Cline's message from before the round as well as its answer to the round, and `summary.json` keeps both.
+- The clean-checkout test report no longer runs pytest when the project's files list packages that the report does not install; it says that the tests were not run and why. Packages that the worker's Python already carries (pytest and the packages pytest needs) count as installed.
+- When pytest stops while collecting the tests, the test report says so with the number of errors and no longer counts them as failed tests.
+- The test report adds the tests of pytest commands that each name their own test files, so two such commands that passed 2 and 24 tests read 26 of 26.
+- The clean-checkout test report runs a `.ham/test-command` line that holds quotes inside a command substitution `$( )` through the shell, so such a `setup:` line no longer stops the test commands after it.
+- When more than one test command ran and at least one failed, the report's sentence says how many failed and gives the counts of the first failing command alone, not counts of other commands.
+- The clean-checkout test report reads the counts of a pytest summary that also counts passed subtests (`4 passed, 2 subtests passed`), so the pass claim appears when every command passes.
+- When several test commands pass and only some print counts the report can read, the clean-checkout test report's sentence now gives the counts it read and names the first command whose counts it could not read, in EVIDENCE.md, `ham pull`, the delivery card and the pull request comment.
+- A test command line that runs Python's unittest runner more than once now counts the tests of every run in the clean-checkout test report, not only those of the last run.
+- A starter file that Cline puts back as it was is no longer counted as a changed file of the run.
+- A run whose lost session's storage was nearly full no longer starts new sessions that fill up the same way. It ends after that session, and its notice says how full the storage was and that a new run with `--compute instances`, where the stage has such machines, keeps the workspace folder on the machine's own disk.
+- At the end of a run the session compares the files with its commit by content, so an edit that git's index did not show (one that kept the file's size and time, or a file marked as unchanged) is committed too, in a commit of its own that names the files.
+
+## [5.46] - 2026-12-02
+
+### Added
+
+- The New run form can ask a helper model for a clearer wording of your prompt before a run starts. Enter sends your text, `s` sends the suggestion. A suggestion longer than the panel scrolls, and `s` sends it only once you have seen its end. When the window is too short to show the suggestion, the keys line says to make the window taller. Turn it off with `run.prompt_help`. A stage in `us-east-1` serves it by default; a stage in `us-west-2` runs with the helper off and shows no suggestion.
+- For the person who runs a stage: a stage in `us-east-1` serves prompt help by default after an update. `HAMH_UTILITY_PURPOSES=run-name,run-tags` switches it off for a stage. `HAMH_UTILITY_PURPOSES=run-name` switches tags and prompt help off; `HAMH_UTILITY_PURPOSES=run-name,prompt-help` switches only the tags off. A stage that keeps an earlier purpose list gets prompt help with one update with `HAMH_UTILITY_PURPOSES=default`.
+- When the session machine runs low on memory, a memory guard ends the engine's command that holds the most memory, if it holds more than the engine itself, and the run goes on.
+- The run screen and `ham watch` say when the guard ends a command.
+- The settings `run.memory_guard`, `run.memory_guard_floor_mib` and `run.memory_guard_every_ms` switch the guard off and set its floor and its interval.
+
+### Changed
+
+- `ham rules edit` of a missing default file prints the lines of the init it runs (`created`, `kept`, `updated`), so you see when an unedited earlier default is brought up to date.
+- The `run names:` line of the setup plan now also says whether your Region gets prompt help, and it follows the purpose list a stage sets.
+
+### Fixed
+
+- A run's flow shows `quick` or `full` when commits made after its work commit, such as repairs of the review round, carry no Flow line. The newest commit of the run that carries the line counts, and a commit from before the run never counts.
+- A run that ends as lost delivers the last saved copy of its work, which can come from the middle of an edit. The run card and `EVIDENCE.md` in the zip now say how many files of that copy differ from the engine's last commit and name them, the first ones when there are many.
+- When `ham rules init` cannot write the new text of an unedited earlier default, its error names the file itself (`review.md`, `00-my-rules.md` or a pack file) and the folder. It named a hidden temporary file before.
+- When a run goes on from the files read back from the storage of a session that went silent or ended without a result, `ham` now says that files of that session's last seconds can be missing.
+
 ## [5.45] - 2026-12-01
 
 ### Added

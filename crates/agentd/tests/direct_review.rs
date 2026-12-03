@@ -407,6 +407,7 @@ async fn run(s: Setup) -> Ran {
     let dir = common::scratch("review");
     let wiring = InputWiring {
         delivery: None,
+        starter: None,
         policy: policy(),
         instructions: instr_rx,
         cancel: cancel_rx.clone(),
@@ -1370,4 +1371,193 @@ async fn b902_the_review_round_after_a_held_stop_keeps_its_outcome_when_no_vote_
         cancels, 0,
         "nothing is written to an engine that ended its turn"
     );
+}
+
+// ---- the message of the turn before the round (issue 1083) ---------------------------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn i1083_a_round_that_ended_with_a_message_keeps_the_message_of_the_turn_before() {
+    let r = run(Setup::new(vec![
+        end_turn("Added percent_change."),
+        end_turn("Reviewed it; nothing else to fix."),
+    ]))
+    .await;
+    assert_eq!(r.end.raw.message, "Reviewed it; nothing else to fix.");
+    assert_eq!(
+        r.end.message_before_review.as_deref(),
+        Some("Added percent_change.")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1083_a_failed_round_puts_the_turn_before_back_and_keeps_no_second_copy() {
+    let r = failed_round(vec![Step::ErrorWith(-32603, "Internal error")]).await;
+    assert_eq!(r.end.message_before_review, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1083_a_round_the_user_cancelled_keeps_the_message_of_the_turn_before() {
+    let (tx, rx) = watch::channel(false);
+    let mut s = Setup::new(vec![
+        end_turn("Added percent_change."),
+        vec![chunk("hmm"), Step::Silent],
+    ]);
+    s.cancel = Some(rx);
+    let probe = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        tx.send(true).unwrap();
+        tx
+    });
+    let r = run(s).await;
+    let _tx = probe.await.unwrap();
+    let rec = r.end.review.as_ref().unwrap();
+    assert_eq!(rec.result.as_deref(), Some(REVIEW_CANCELLED), "{rec:?}");
+    assert_eq!(
+        r.end.message_before_review.as_deref(),
+        Some("Added percent_change.")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1083_a_run_whose_round_did_not_run_has_no_message_before_it() {
+    let mut s = Setup::new(vec![end_turn("Done.")]);
+    s.review = Some(ReviewOptions::off());
+    let r = skipped(s, REVIEW_SKIP_OFF).await;
+    assert_eq!(r.end.raw.message, "Done.");
+    assert_eq!(r.end.message_before_review, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1083_a_blank_work_message_gets_no_round_and_no_message_before_it() {
+    let r = run(Setup::new(vec![end_turn("   "), end_turn("Reviewed it.")])).await;
+    assert_eq!(r.end.message_before_review, None);
+}
+
+// Issue 1102 of the tracker: the paths of the delivered head.
+/// The end sequence records the paths of the delivered head only for a round that ran and changed the work tree, whose commit before is a full
+/// commit id, and only once.
+#[test]
+fn i1102_the_end_sequence_records_the_delivered_paths_only_for_a_round_that_changed_the_tree() {
+    use agentd::direct::review::wants_delivered;
+    use harness_protocol::direct::DirectReview;
+    let rec = |extra: serde_json::Value| -> DirectReview {
+        let mut v = json!({
+            "status": "ran",
+            "commitBefore": "a".repeat(40),
+            "commitAfter": "b".repeat(40),
+            "changedFiles": true,
+            "result": "completed",
+        });
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        serde_json::from_value(v).unwrap()
+    };
+    assert!(wants_delivered(&rec(json!({}))));
+    assert!(wants_delivered(&rec(
+        json!({"commitBefore": "c".repeat(64)})
+    )));
+    assert!(!wants_delivered(&rec(json!({"changedFiles": false}))));
+    assert!(!wants_delivered(&rec(json!({"changedFiles": null}))));
+    assert!(!wants_delivered(&rec(json!({"commitBefore": null}))));
+    assert!(!wants_delivered(&rec(json!({"commitBefore": "--all"}))));
+    assert!(!wants_delivered(&rec(
+        json!({"status": "skipped", "reason": "off"})
+    )));
+    assert!(!wants_delivered(&rec(json!({
+        "deliveredChangedPathCount": 1,
+        "deliveredChangedPaths": ["a.md"],
+    }))));
+}
+
+/// The end sequence measures the delivered paths from the round's own commit before, and only against a head the commit step produced: after a
+/// failed commit HEAD can lag the tree, and the paths would then describe a head nobody delivers.
+#[test]
+fn i1102_the_delivered_paths_are_measured_from_the_rounds_commit_before_and_only_after_a_commit() {
+    use agentd::direct::review::delivered_base;
+    use harness_protocol::direct::DirectReview;
+    let r: DirectReview = serde_json::from_value(json!({
+        "status": "ran",
+        "commitBefore": "a".repeat(40),
+        "commitAfter": "b".repeat(40),
+        "changedFiles": true,
+        "result": "completed",
+    }))
+    .unwrap();
+    assert_eq!(delivered_base(&r, true), Some("a".repeat(40)));
+    assert_eq!(delivered_base(&r, false), None);
+    let mut quiet = r.clone();
+    quiet.changed_files = Some(false);
+    assert_eq!(delivered_base(&quiet, true), None);
+}
+
+/// Issue 1102: the end sequence records the paths that differ between the head the review round began at and the delivered head. In the
+/// issue's own history the work turn committed its files before the round; from the run's base its files would be named too.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1102_the_end_sequence_records_the_paths_after_the_head_the_round_began_at() {
+    let root = common::scratch("i1102-history");
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let g = |args: &[&str]| common::git(&repo, args);
+    let w = |p: &str, t: &str| {
+        let f = repo.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, t).unwrap();
+    };
+    g(&["init", "-q", "-b", "main"]);
+    g(&["config", "user.email", "t@example.com"]);
+    g(&["config", "user.name", "t"]);
+    w("src/app/backend.py", "a\n");
+    w("README.md", "r\n");
+    g(&["add", "-A"]);
+    g(&["commit", "-q", "-m", "base"]);
+    let base = g(&["rev-parse", "HEAD"]).trim().to_string();
+    w("src/app/held.py", "h\n");
+    w("tests/test_held.py", "t\n");
+    w(".ham/lifecycle/LOG.md", "checks passed\n");
+    g(&["add", "-A"]);
+    g(&["commit", "-q", "-m", "Record the final verification"]);
+    let checked = g(&["rev-parse", "HEAD"]).trim().to_string();
+    w("src/app/backend.py", "b\n");
+    w("tests/test_backend.py", "t2\n");
+    g(&["add", "-A"]);
+    g(&["commit", "-q", "-m", "fix"]);
+    w("docs/held.md", "d\n");
+    w(".ham/lifecycle/LOG.md", "checks passed\nreview\n");
+    g(&["add", "-A"]);
+    g(&["commit", "-q", "-m", "docs and log"]);
+    let head = g(&["rev-parse", "HEAD"]).trim().to_string();
+    let record = || -> harness_protocol::direct::DirectReview {
+        serde_json::from_value(serde_json::json!({
+            "status": "ran",
+            "commitBefore": checked,
+            "commitAfter": head,
+            "changedFiles": true,
+            "result": "completed",
+        }))
+        .unwrap()
+    };
+    let wt = agentd::workspace::Worktree {
+        root: root.clone(),
+        repo: repo.clone(),
+        branch: "main".to_string(),
+    };
+    let mut r = record();
+    agentd::direct::review::record_delivered(&mut r, &wt, true).await;
+    assert_eq!(r.delivered_changed_path_count, Some(3), "{r:?}");
+    assert_eq!(
+        r.delivered_changed_paths.as_deref(),
+        Some(
+            &[
+                "docs/held.md".to_string(),
+                "src/app/backend.py".to_string(),
+                "tests/test_backend.py".to_string()
+            ][..]
+        ),
+        "only the round's paths, not the work turn's (from {base})"
+    );
+    // A head that the commit step did not produce is no delivered head: nothing is recorded.
+    let mut r = record();
+    agentd::direct::review::record_delivered(&mut r, &wt, false).await;
+    assert_eq!(r.delivered_changed_path_count, None, "{r:?}");
 }

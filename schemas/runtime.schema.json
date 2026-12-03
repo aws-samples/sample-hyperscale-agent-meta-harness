@@ -430,6 +430,13 @@
         "label": {
           "type": "string"
         },
+        "messageBeforeReview": {
+          "description": "The engine's last message of the turn before the review round (protocol 1.69.0), from the summary: present when the round ran and the run\ndid not fall back to that turn, and `clineMessage` is then the last message of a later turn. At most [`MAX_CLINE_MESSAGE_CHARS`]\ncharacters. Absent for every other run, so its evidence is byte for byte what it was. It never changes `outcome` or `label`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "modelId": {
           "type": "string"
         },
@@ -569,7 +576,7 @@
         },
         {
           "const": "none",
-          "description": "Neither the final commit message nor the last message declared a flow. The wire word is `none`.",
+          "description": "Neither the message of one of the run's own commits nor the last message declared a flow. The wire word is `none`.",
           "type": "string"
         }
       ]
@@ -1250,6 +1257,25 @@
             "null"
           ]
         },
+        "deliveredChangedPathCount": {
+          "description": "Protocol 1.69.0: how many paths outside `.ham/` differ between `commitBefore` and the delivered head, the commit the zip and the pull\nrequest carry once the harness has committed what the tree held. The worker sets it only for a round that ran and changed the work tree,\ntogether with `deliveredChangedPaths`, and leaves both out when it could not compare the two commits (never a zero for \"not known\").\nWhat the engine left uncommitted before the round counts too: the harness commits it with the round's changes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "deliveredChangedPaths": {
+          "description": "Protocol 1.69.0: the first [`REVIEW_DELIVERED_PATHS`] of those paths in sorted order, each on one line and cut to [`REVIEW_PATH_CHARS`]\ncharacters.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "inputTokens": {
           "description": "Input tokens the round used, when the engine reported them.",
           "format": "uint64",
@@ -1536,7 +1562,7 @@
               "type": "null"
             }
           ],
-          "description": "Protocol 1.48.0: the flow the run declared, read by agentd from the `Flow:` trailer of the final task commit's message, else from the\nfirst line of the last message (see [`DirectFlow`]). A fact recorded beside the label: nothing reads it to decide an outcome. Left out\nwhen the harness could not read the run's commits."
+          "description": "Protocol 1.48.0: the flow the run declared, read by agentd from\nthe `Flow:` trailer of the newest of the run's own commits whose message declares `quick` or `full`, else from the\nfirst line of the last message (see [`DirectFlow`]). A fact recorded beside the label: nothing reads it to decide an outcome. Left out\nwhen the harness could not read the run's commits."
         },
         "freshSessions": {
           "description": "Every fresh Cline session of the run (protocol 1.37.0); at most [`MAX_DIRECT_INTERVENTIONS`]; left out when there was none.\n`usage` sums over every session.",
@@ -1558,6 +1584,13 @@
         "label": {
           "description": "`outcome.label()`.",
           "type": "string"
+        },
+        "messageBeforeReview": {
+          "description": "Protocol 1.69.0: the engine's last message of the turn before the review round, when the round ran and the run did not fall back to\nthat turn (the round's `result` is `completed` or `cancelled`); `clineMessage` is then the last message of a later turn. Its last\n[`MAX_CLINE_MESSAGE_CHARS`] characters, as for `clineMessage`. Left out when there was no such turn or its message was blank, so the\nsummary of a run without a round that ran is byte for byte what it was. The engine's own words as it wrote them: nothing reads them to\ndecide an outcome.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "model": {
           "$ref": "#/$defs/DirectSummaryModel"
@@ -2520,6 +2553,31 @@
       "description": "A CodeArtifact authorization token the dispatcher minted outside the VM with its own role; agentd writes it only to `package_index_path`, never where the\nengine can read it. `Debug` never shows it.",
       "type": "string"
     },
+    "PartialCounts": {
+      "description": "The counts of the test commands that have counts, when more than one test command ran and some of them have none (protocol 1.69.0).",
+      "properties": {
+        "counted": {
+          "description": "The test steps that ran and have counts.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "counts": {
+          "$ref": "#/$defs/TestCounts",
+          "description": "Their counts, combined by the rule of [`TestReportSummary::counts`]."
+        },
+        "uncountedCommand": {
+          "description": "The command of the first test step that ran and has no counts, at most [`MAX_REPORT_COMMAND_CHARS`] characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "counted",
+        "counts",
+        "uncountedCommand"
+      ],
+      "type": "object"
+    },
     "PingResponse": {
       "description": "`GET /ping` body; field names are the AgentCore contract's own.",
       "properties": {
@@ -2779,6 +2837,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "storage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecoveryStorage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.69.0: the use of the session's storage as the worker's disk rule reads it, from a walk of the storage made beside the\nread (a walk writes nothing). Absent when the stage switched the workspace check off, when the walk gave no number, and in the\nanswer of an earlier worker. After a lost session whose storage is [`RecoveryStorage::nearly_full`] the service starts no\nfurther session: the next one would start from the same files."
+        },
         "tookMs": {
           "format": "uint64",
           "minimum": 0,
@@ -2954,6 +3023,38 @@
         "startHead",
         "baseline",
         "budgetS"
+      ],
+      "type": "object"
+    },
+    "RecoveryStorage": {
+      "description": "The use of a stopped session's storage, as the worker's disk rule reads it ([`RecoveryAnswer::storage`]).",
+      "properties": {
+        "nearlyFull": {
+          "description": "`used_mib` is at or above the early mark of that rule, 90 percent of the stop mark.",
+          "type": "boolean"
+        },
+        "partial": {
+          "description": "The walk was cut short (entries or time): `used_mib` is the least the storage holds.",
+          "type": "boolean"
+        },
+        "stopMarkMib": {
+          "description": "The stop mark of the worker's disk rule in MiB, as the stage sets it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "usedMib": {
+          "description": "The size of the files on the storage in whole MiB, from the walk.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "usedMib",
+        "partial",
+        "stopMarkMib",
+        "nearlyFull"
       ],
       "type": "object"
     },
@@ -3371,12 +3472,34 @@
       ],
       "type": "object"
     },
+    "TestCommandOutcomes": {
+      "description": "How many test commands of a report ran and how many of them failed (protocol 1.69.0).",
+      "properties": {
+        "failed": {
+          "description": "The test steps among them that did not exit 0, or were stopped at their time limit.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "run": {
+          "description": "The test steps that ran: they exited or were stopped at their time limit. A step that was not run is not one of them.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run",
+        "failed"
+      ],
+      "type": "object"
+    },
     "TestCommandSource": {
       "description": "Where a command came from.",
       "oneOf": [
         {
           "const": "test_command_file",
-          "description": "A line of `.ham/test-command` in the delivered tree.",
+          "description": "A line of `.ham/test-command` in the delivered tree, or of the test command file the run's request sent (`testCommand`).",
           "type": "string"
         },
         {
@@ -3524,6 +3647,15 @@
           "description": "Every setup and test step exited 0 and none timed out, and at least one test step exists.",
           "type": "boolean"
         },
+        "collectionErrors": {
+          "description": "Protocol 1.69.0: the errors pytest printed when it stopped while collecting the tests (`Interrupted: 381 errors during\ncollection`), for the first failing test step that has no counts and whose output says so ([`collection_stop`]). pytest ran no test\nthen, so the errors are said as errors and never as failed tests. Absent for every other report.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "command": {
           "description": "The first test command, at most [`MAX_REPORT_COMMAND_CHARS`] characters.",
           "type": [
@@ -3540,7 +3672,7 @@
               "type": "null"
             }
           ],
-          "description": "The counts of the test steps, present only when every test step has counts.\nSteps of one runner stand for the largest of each count among them. The counts of different runners are added, and runners that report the same counts count once."
+          "description": "The counts of the test steps, present only when every test step has counts.\nSteps of one runner stand for the largest of each count among them, except pytest steps that each name test files and no file twice\n(protocol 1.69.0), which are added. The counts of different runners are added, and runners that report the same counts count once."
         },
         "details": {
           "description": "The lines EVIDENCE.md prints under the sentence, one fact each, derived from the steps: what each service step did and what each test\nstep did and needed. At most [`MAX_SUMMARY_DETAILS`] lines of [`MAX_SUMMARY_DETAIL_CHARS`] characters.",
@@ -3569,12 +3701,34 @@
             "null"
           ]
         },
+        "failedCommandCounts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TestCounts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.69.0: the counts of the step `failedCommand` names, when more than one test command ran and that step is a test step\nwith counts. `counts` stands for all the test steps; these are that one command's own."
+        },
         "needs": {
           "description": "The services the first failing step ran without ([`TestStep::needs`]); empty for every other report.",
           "items": {
             "type": "string"
           },
           "type": "array"
+        },
+        "partialCounts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PartialCounts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.69.0: the counts of the test steps that have counts, present only when more than one test command ran, `counts` is absent\nbecause some test step has none, and at least one test step has counts. `counts` and the claim still need the counts of every test\nstep; the sentence shows these and names the first command without counts."
         },
         "reason": {
           "type": [
@@ -3601,6 +3755,17 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "testCommandOutcomes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TestCommandOutcomes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.69.0: how many test commands ran and how many of them failed, present only when more than one test command ran. The\nsentence then counts the commands that failed and gives the counts of the first of them alone."
         },
         "timedOut": {
           "anyOf": [

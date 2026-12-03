@@ -122,6 +122,26 @@ pub struct RecoveryAnswer {
     pub uptime_s: Option<u64>,
     pub took_ms: u64,
     pub agentd_version: String,
+    /// Protocol 1.69.0: the use of the session's storage as the worker's disk rule reads it, from a walk of the storage made beside the
+    /// read (a walk writes nothing). Absent when the stage switched the workspace check off, when the walk gave no number, and in the
+    /// answer of an earlier worker. After a lost session whose storage is [`RecoveryStorage::nearly_full`] the service starts no
+    /// further session: the next one would start from the same files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<RecoveryStorage>,
+}
+
+/// The use of a stopped session's storage, as the worker's disk rule reads it ([`RecoveryAnswer::storage`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryStorage {
+    /// The size of the files on the storage in whole MiB, from the walk.
+    pub used_mib: u64,
+    /// The walk was cut short (entries or time): `used_mib` is the least the storage holds.
+    pub partial: bool,
+    /// The stop mark of the worker's disk rule in MiB, as the stage sets it.
+    pub stop_mark_mib: u64,
+    /// `used_mib` is at or above the early mark of that rule, 90 percent of the stop mark.
+    pub nearly_full: bool,
 }
 
 /// The bundle the worker stored: the tree as the storage held it, as one commit on the ref `refs/heads/snapshot`.

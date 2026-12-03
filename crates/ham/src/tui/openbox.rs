@@ -130,6 +130,11 @@ impl App {
         grouped
     }
 
+    /// The box is open: it takes every key, and a letter is one of its words (`App::typing_text`).
+    pub(crate) fn find_typing_text(&self) -> bool {
+        self.find.active
+    }
+
     /// A key while the box is open (it takes every key): the words, the mark, Enter, Esc.
     pub(crate) fn openbox_key(&mut self, key: &KeyEvent) -> Vec<Effect> {
         let rows = self.find_rows();

@@ -1140,6 +1140,7 @@ version = "0.1.0"
 dependencies = [
  "aws-config",
  "aws-sdk-dynamodb",
+ "aws-sdk-lambda",
  "aws-sdk-s3",
  "aws-sdk-sfn",
  "aws-sdk-ssm",
@@ -2001,8 +2002,9 @@ dependencies = [
 
 [[package]]
 name = "harness-protocol"
-version = "1.66.0"
+version = "1.69.0"
 dependencies = [
+ "base64 0.23.1",
  "insta",
  "proptest",
  "schemars",

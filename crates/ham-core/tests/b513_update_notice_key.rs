@@ -22,9 +22,9 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> +
 
 #[test]
 fn b513_the_switch_is_a_row_of_the_registry() {
-    assert_eq!(Key::ALL.len(), 53);
-    assert_eq!(ROWS.len(), 53);
-    assert_eq!(KEYS.len(), 53);
+    assert_eq!(Key::ALL.len(), 57);
+    assert_eq!(ROWS.len(), 57);
+    assert_eq!(KEYS.len(), 57);
     assert_eq!(Key::ALL[50], Key::UiUpdateNotice);
     assert_eq!(KEYS[50], ("ui.update_notice", "ui.update_notice"));
     assert_eq!(Key::lookup("ui.update_notice"), Some(Key::UiUpdateNotice));
@@ -69,11 +69,11 @@ fn b513_the_switch_is_a_row_of_the_registry() {
     );
 
     // The line `ham config docs` prints for it, which the user guide holds between its two markers.
-    // It is the third row from the end: added the row of the earlier run's records after it, and the row of the prompt as
-    // the goal after that.
+    // It is the seventh row from the end: added the row of the earlier run's records after it the row of the prompt as
+    // the goal after that the row of prompt help, and the three rows of the memory guard last.
     let table = reference_markdown();
     assert_eq!(
-        table.lines().rev().nth(2).unwrap(),
+        table.lines().rev().nth(6).unwrap(),
         "| `ui.update_notice` | true or false | on | none | `HAMH_NO_UPDATE_NOTICE` (forces off) | now |"
     );
 }

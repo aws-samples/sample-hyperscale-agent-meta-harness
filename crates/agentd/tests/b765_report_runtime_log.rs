@@ -151,7 +151,7 @@ fn not_run(s: &TestStep) -> bool {
 /// A shell command that prints the Testcontainers lines, then `n` lines of Maven noise, then exits with `code`.
 fn testcontainers_then_noise(n: usize, code: i32) -> String {
     format!(
-        "printf '%s' '{}' | sed 's/^\\\\t/\\t/'; i=0; while [ $i -lt {n} ]; do echo \"[INFO] Running com.example.catalog.persistence.Test$i in the fixture module\"; i=$((i+1)); done; exit {code}",
+        "printf '%s' '{}' | sed 's/^\\\\t/\\t/'; seq 0 {n} | head -n {n} | sed 's/.*/[INFO] Running com.example.catalog.persistence.Test& in the fixture module/'; exit {code}",
         TESTCONTAINERS.replace('\'', "'\\''")
     )
 }

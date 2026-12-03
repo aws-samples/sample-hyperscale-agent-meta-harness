@@ -97,3 +97,45 @@ async fn b776_the_planned_delivery_with_the_longest_message_leaves_room_in_the_s
         );
     }
 }
+
+/// Issue 1083: the last message and the message before the review round ride in the state together inside the budget of one, and the
+/// evidence file holds both whole.
+#[tokio::test]
+async fn i1083_the_two_messages_share_the_state_budget_of_one_and_the_evidence_file_holds_both() {
+    let mem = seeded(repo_target());
+    mem.put_bundle();
+    for unit in ["\"", "\u{1F680}", "a"] {
+        let mut s = summary(
+            DirectOutcome::ReportedDone,
+            Some(&unit.repeat(150_000)),
+            true,
+        );
+        s.message_before_review = Some(unit.repeat(150_000));
+        mem.put_summary(&s);
+        let p = plan(&mem, json!({"turn": turn_output(true), "failure": {}})).await;
+        let last = p["package"]["direct"]["clineMessage"].as_str().unwrap();
+        let before = p["package"]["direct"]["messageBeforeReview"]
+            .as_str()
+            .unwrap();
+        assert!(
+            json_len(last) + json_len(before) <= MAX_STATE_MESSAGE_BYTES,
+            "{unit:?}: {} + {}",
+            json_len(last),
+            json_len(before)
+        );
+        let plan_bytes = serde_json::to_vec(&p).unwrap().len();
+        assert!(
+            plan_bytes + MAX_STATE_MESSAGE_BYTES * 2 < 192 * 1024,
+            "{unit:?}: the plan is {plan_bytes} bytes"
+        );
+        let written: Value =
+            serde_json::from_slice(&mem.blob(&s3::evidence_key(RUN)).unwrap()).unwrap();
+        assert_eq!(
+            written["summary"]["messageBeforeReview"]
+                .as_str()
+                .map(|m| m.chars().count()),
+            Some(150_000),
+            "{unit:?}"
+        );
+    }
+}

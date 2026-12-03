@@ -371,6 +371,13 @@ impl App {
 
     // ---- keys -----------------------------------------------------------------------------------------------------------------------
 
+    /// The find line of the explorer has the keyboard and no question is up: a letter is text there (`App::typing_text`). Today the
+    /// removal question is never up while the find line is open (`d` asks only outside the find line, and the question takes every
+    /// key before the find line does); the second part keeps a `y` on the question held if that ever changes.
+    pub(crate) fn tags_typing_text(&self) -> bool {
+        self.tags.editing && self.tags.ask.is_none()
+    }
+
     /// A key while the overlay is open. It takes every key; Ctrl-C and Ctrl-L were handled before it.
     pub(crate) fn tags_key(&mut self, key: &KeyEvent) -> Vec<Effect> {
         self.tags.note = None;
@@ -470,8 +477,12 @@ impl App {
         self.tags.ask = Some(Ask { tag, ids });
     }
 
-    /// A key while the question waits: `y` sends; any other key withdraws it and is consumed.
+    /// A key while the question waits: `y` sends; any other key withdraws it and is consumed. A key that is not calm is pasted
+    /// text: it answers nothing, neither way, and the question stays up for a key that is typed alone.
     fn tags_ask_key(&mut self, key: &KeyEvent) -> Vec<Effect> {
+        if !self.calm {
+            return vec![];
+        }
         let Some(ask) = self.tags.ask.take() else {
             return vec![];
         };

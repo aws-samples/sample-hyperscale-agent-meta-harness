@@ -235,10 +235,16 @@ async fn b989_an_answer_200_that_is_no_refresh_stays_what_it_is() {
 
 #[tokio::test]
 async fn b989_a_refresh_that_gets_no_answer_may_be_another_answer_a_moment_later() {
-    // A port nothing listens on: the listener is closed before the refresh is asked.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    // Bound and never listening: the port refuses every connection, and no other process can take it while this test runs.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let addr = held.local_addr().unwrap();
+    assert!(
+        std::net::TcpListener::bind(addr).is_err(),
+        "the port that must refuse can be taken"
+    );
+    let base = format!("http://{addr}");
     let failed = failure_at(&base).await;
     assert!(
         matches!(&failed, CredError::RefreshFailedForNow(said) if said.starts_with("transport: ")),

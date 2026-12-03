@@ -958,6 +958,8 @@ async fn tui_dashboard(api: &CliApi, run_id: &str, dir: PathBuf, cfg: &Config) -
 pub fn apply_ui_settings(app: &mut App, env: EnvFn<'_>, cfg: &Config) {
     app.set_notify(ham_core::config::notify_on(env, cfg));
     app.set_bell(ham_core::config::bell_on(cfg));
+    // Prompt help belongs to the New run form of the app; no command reads it.
+    app.set_prompt_help(ham_core::config::prompt_help_on(cfg));
     app.set_mascot(
         ham_core::config::mascot_mode(env, cfg),
         crate::tui::mascot::look_from_env(|key| env(key)),

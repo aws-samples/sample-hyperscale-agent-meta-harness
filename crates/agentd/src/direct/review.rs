@@ -12,7 +12,8 @@ use crate::BoxFuture;
 use crate::direct::classify::{RawEnd, classify};
 use crate::workspace::git_with_env;
 use harness_protocol::direct::{
-    DEFAULT_REVIEW_PROMPT, DirectOutcome, REVIEW_SKIP_BLOCKED, REVIEW_SKIP_CANCELLED,
+    DEFAULT_REVIEW_PROMPT, DirectOutcome, DirectReview, REVIEW_DELIVERED_PATHS, REVIEW_PATH_CHARS,
+    REVIEW_RAN, REVIEW_RECORDS_DIR, REVIEW_SKIP_BLOCKED, REVIEW_SKIP_CANCELLED,
     REVIEW_SKIP_FILES_UNKNOWN, REVIEW_SKIP_FORCED_STOP, REVIEW_SKIP_NO_CHANGED_FILE,
     REVIEW_SKIP_NO_TIME, REVIEW_SKIP_NOT_DONE, REVIEW_SKIP_OFF, REVIEW_SKIP_QUESTION,
     REVIEW_TOKEN_BASE, REVIEW_TOKEN_FACTS, ReviewMode, ReviewOptions, check_review, head_chars,
@@ -27,14 +28,14 @@ const GIT_READ_LIMIT: Duration = Duration::from_secs(30);
 
 /// How many changed paths the facts ask the tree for (the lists below are cut shorter).
 pub const FACTS_PATHS_ASKED: usize = 200;
-/// How many changed paths the facts line lists before "and N more".
-const LISTED_PATHS: usize = 12;
+/// How many changed paths the facts line lists before "and N more": the number the record of the delivered head keeps too.
+const LISTED_PATHS: usize = REVIEW_DELIVERED_PATHS;
 /// How many folder or record names a facts line lists.
 const LISTED_NAMES: usize = 10;
-/// The longest path a facts line shows.
-const PATH_CHARS: usize = 160;
+/// The longest path a facts line shows, and the record of the delivered head keeps.
+const PATH_CHARS: usize = REVIEW_PATH_CHARS;
 /// The folder of the lifecycle pack's records (and the project's own `test-command`).
-const RECORDS_DIR: &str = ".ham";
+const RECORDS_DIR: &str = REVIEW_RECORDS_DIR;
 /// The folder of the earlier name (COMPAT-CAH-DATA): a repository that keeps its records there is worked in that folder.
 const EARLIER_RECORDS_DIR: &str = crate::direct::records::EARLIER_BASE;
 
@@ -119,6 +120,42 @@ pub trait ReviewRepo: Send + Sync {
 
 fn is_long_hex(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether the end sequence records the paths of the delivered head in the round's record, which the pull request and EVIDENCE.md then name: a
+/// round that ran and changed the work tree, whose commit before is a full commit id (a value that is not one never reaches git), and that has
+/// no such paths yet. A round that changed no file says nothing about the delivered head: what differs then is the work turn's own.
+pub fn wants_delivered(r: &DirectReview) -> bool {
+    r.status == REVIEW_RAN
+        && r.changed_files == Some(true)
+        && r.commit_before.as_deref().is_some_and(is_long_hex)
+        && r.delivered_changed_path_count.is_none()
+}
+
+/// The commit the end sequence compares the delivered head with to record its paths ([`DirectReview::set_delivered`]): the round's own
+/// `commitBefore`, when [`wants_delivered`] holds and the commit step produced the head (`head_made`). After a failed commit HEAD can lag the
+/// tree, and the paths would then describe a head nobody delivers.
+pub fn delivered_base(r: &DirectReview, head_made: bool) -> Option<String> {
+    if head_made && wants_delivered(r) {
+        r.commit_before.clone()
+    } else {
+        None
+    }
+}
+
+/// The end sequence's record of the delivered head: the paths outside `.ham/` that differ between [`delivered_base`] (the head when the round
+/// began) and the work tree's head, written into the round's record. A round that [`delivered_base`] does not measure, or a comparison that
+/// fails, leaves the record without them, never with a count of zero.
+pub async fn record_delivered(
+    rv: &mut DirectReview,
+    wt: &crate::workspace::Worktree,
+    head_made: bool,
+) {
+    if let Some(before) = delivered_base(rv, head_made)
+        && let Ok(set) = crate::workspace::changed_between(wt, &before).await
+    {
+        rv.set_delivered(set);
+    }
 }
 
 /// The real reader: three read-only git calls in the engine's repository, with agentd's guards (hooks, fsmonitor and the global configuration

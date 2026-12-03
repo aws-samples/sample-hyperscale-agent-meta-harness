@@ -86,6 +86,13 @@ pub struct StartDirectRunRequest {
     /// [`crate::direct::MAX_REPORT_STEP_S`]; control-api answers 400 outside it and agentd checks again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_step_s: Option<u32>,
+    /// Protocol 1.69.0: the user's own test command file for the clean-checkout test report of this run (`ham ... --test-command <file>`), sent
+    /// unread in the form of `.ham/test-command` (`setup:` marks an install line, `#` a comment). The worker runs its commands in place of the
+    /// tree's `.ham/test-command` and every other source for that run. Absent (the default) leaves the report's own order and is left out of the stored
+    /// request. [`crate::direct::check_test_command`] is the one check of `ham`, control-api (400 `invalid-test-command`) and the worker. A
+    /// stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_command: Option<String>,
     /// Protocol 1.38.0: the user's goal-loop switch. Absent means the stage default, which is on; `ham ... --goal off`
     /// sends `{"enabled": false}` and agentd then places nothing for the engine's goal plugin and starts no loop. `--goal on` sends
     /// `{"enabled": true}`, which is the stage default said out loud.
@@ -179,6 +186,14 @@ pub struct StartDirectRunRequest {
     /// request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remove_earlier_records: Option<bool>,
+    /// Protocol 1.68.0: the user's settings of the worker's memory guard, which ends the command of the engine that holds
+    /// the most memory when the session machine runs low, so that the session does not go silent. Absent (the default) leaves the
+    /// guard on with its defaults; `ham` sends only what the user set (`enabled` only as `false`), so a request that keeps the
+    /// defaults is byte for byte the request of protocol 1.65.0. [`crate::direct::check_memory_guard`] is the one check of `ham`,
+    /// control-api (400 `invalid-memory-guard`) and the worker: a number outside its bounds is refused, never moved to a bound.
+    /// The worker reads the member of the stored request; a stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_guard: Option<crate::direct::MemoryGuardOptions>,
 }
 
 /// `GET /v1/direct/models` (protocol 1.31.0; served only by the `direct` stage) and `ham models --json`: every
@@ -551,4 +566,33 @@ pub struct ModelsResponse {
 pub struct WhoAmIResponse {
     pub principal_arn: String,
     pub account: String,
+}
+
+/// The body of `POST /v1/prompt-help`: the prompt as it stands in the New run form of the terminal app. A member
+/// the service does not know is refused. The service stores nothing of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PromptHelpRequest {
+    pub prompt: String,
+}
+
+/// The answer of `POST /v1/prompt-help`: a clearer wording of the prompt from the helper model, or none, and a state word. The
+/// text becomes a prompt only when a person reads it and chooses it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptHelpResponse {
+    /// The suggested wording. `null` when the helper has nothing to add, when prompt help is not served on the stage, and after a failure.
+    #[serde(default)]
+    pub suggestion: Option<String>,
+    /// `ok`, `off` or `failed`. A reader treats a word it does not know as `failed`.
+    pub state: String,
+}
+
+impl PromptHelpResponse {
+    /// The helper answered: a suggestion, or `null` when it has nothing to add.
+    pub const OK: &'static str = "ok";
+    /// Prompt help is not served on the stage. A client does not ask that backend again until it starts anew.
+    pub const OFF: &'static str = "off";
+    /// The helper did not answer in time, or its answer was refused.
+    pub const FAILED: &'static str = "failed";
 }

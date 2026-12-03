@@ -235,3 +235,17 @@ async fn a_store_that_cannot_read_the_old_link_fails_the_op_so_the_machine_retri
         "{p}"
     );
 }
+
+/// Issue 1095: the harness's sentence on the DOX starter belongs to a first request. A follow-up that agentd measured from the commit that took
+/// the earlier records out is measured from a commit other than its staged base too, and says nothing of a starter.
+#[tokio::test]
+async fn i1095_a_follow_up_measured_from_another_commit_than_its_base_names_no_starter() {
+    let mem = seeded(None);
+    let mut s = summary(DirectOutcome::ReportedDone, Some("Added pct(a, b)."), true);
+    s.git.base_sha = Some("4444444444444444444444444444444444444444".into());
+    s.git.head_sha = Some(HEAD.into());
+    mem.put_summary(&s);
+    let p = plan(&mem, staged_on_the_source_head()).await.unwrap();
+    let r = push_pr(&p);
+    assert!(!r.description.contains("DOX starter"), "{}", r.description);
+}

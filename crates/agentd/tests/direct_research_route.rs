@@ -219,9 +219,16 @@ async fn a_200_that_is_not_json_is_a_final_internal_failure() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connection_that_cannot_be_made_can_be_tried_again() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    // Bound and never listening: the port refuses every connection, and no other process can take it while this test runs.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let addr = held.local_addr().unwrap();
+    assert!(
+        std::net::TcpListener::bind(addr).is_err(),
+        "the port that must refuse can be taken"
+    );
+    let base = format!("http://{addr}");
     let route = route_to(&base).await;
     let f = route.call(paths::SEARCH, &json!({})).await.unwrap_err();
     assert_eq!(f.kind, FailureKind::Transient);

@@ -270,7 +270,7 @@ fn two_steps_of_one_runner_give_the_larger_counts_never_more_than_either() {
     assert_eq!(failing.claim(), None);
     assert_eq!(
         failing.sentence(),
-        "`python3 -m pytest -q` exited 1 in a clean checkout; the runner reported 11 passed, 2 failed."
+        "2 of 2 test commands failed in a clean checkout. The first, `python3 -m pytest -q`, exited 1; the runner reported 11 passed, 2 failed for it."
     );
 }
 
@@ -1176,4 +1176,434 @@ fn a_summary_from_the_wire_reads_the_same_two_lines() {
     assert_eq!(old.plan_note(), None);
     old.reason = None;
     assert_eq!(old.plan_note(), None);
+}
+
+// ---- pytest stopped while collecting the tests --------------------------------------------------------------------
+
+/// The end of the pilot's output: pytest stopped while it collected the tests and ran none.
+const COLLECTION_STOP_TAIL: &str = "E   ModuleNotFoundError: No module named 'flask'\nHint: make sure your test modules/packages have valid Python names.\n=========================== short test summary info ============================\nERROR tests/test_a.py\n!!!!!!!!!!!!!!!!!!! Interrupted: 381 errors during collection !!!!!!!!!!!!!!!!!!!\n381 errors in 21.45s\n";
+
+fn stopped_in_collection(tail: &str) -> TestStep {
+    let mut s = step(TestStepRole::Test, "python3 -m pytest -q", Some(2), None);
+    s.output_tail = tail.to_string();
+    s
+}
+
+#[test]
+fn i1076_a_pytest_stop_during_collection_is_said_as_errors_and_never_as_failed_tests() {
+    let s = report(vec![stopped_in_collection(COLLECTION_STOP_TAIL)]).summary();
+    assert_eq!(s.collection_errors, Some(381));
+    assert_eq!(s.counts, None);
+    assert_eq!(s.claim(), None);
+    let sentence = s.sentence();
+    assert_eq!(
+        sentence,
+        "`python3 -m pytest -q` exited 2 in a clean checkout; pytest stopped while collecting the tests, with 381 errors during collection, so that command ran no test."
+    );
+    assert_eq!(banned_claim_word(&sentence), None);
+    assert_eq!(
+        s.details,
+        [
+            "`python3 -m pytest -q`: exit 2, stopped while collecting the tests (381 errors during collection)."
+        ]
+    );
+    let one = report(vec![stopped_in_collection(
+        "!!!!!!!! Interrupted: 1 error during collection !!!!!!!!\n1 error in 0.20s\n",
+    )])
+    .summary();
+    assert_eq!(one.collection_errors, Some(1));
+    assert!(
+        one.sentence()
+            .ends_with("with 1 error during collection, so that command ran no test."),
+        "{}",
+        one.sentence()
+    );
+}
+
+#[test]
+fn i1076_errors_of_tests_that_ran_and_other_outputs_are_no_collection_stop() {
+    // A summary with errors of tests that ran has no stop line: the step keeps its counts and the wording of before.
+    let mut ran = step(
+        TestStepRole::Test,
+        "python3 -m pytest -q",
+        Some(1),
+        Some((5, 2, 0)),
+    );
+    ran.output_tail = "===== 5 passed, 2 errors in 1.20s =====\n".into();
+    let s = report(vec![ran]).summary();
+    assert_eq!(s.collection_errors, None);
+    assert_eq!(
+        s.sentence(),
+        "`python3 -m pytest -q` exited 1 in a clean checkout; the runner reported 5 passed, 2 failed."
+    );
+    // A step with counts keeps them even when an earlier run in its output stopped during collection.
+    let mut later = stopped_in_collection(COLLECTION_STOP_TAIL);
+    later.counts = Some(TestCounts {
+        passed: 3,
+        failed: 1,
+        skipped: 0,
+    });
+    assert_eq!(report(vec![later]).summary().collection_errors, None);
+    // A line that only looks like it, and a step that passed, are no stop.
+    for tail in [
+        "Interrupted: 3 errors during setup\n",
+        "Interrupted: many errors during collection\n",
+        "note: Interrupted: 3 errors during collection\n",
+    ] {
+        assert_eq!(
+            report(vec![stopped_in_collection(tail)])
+                .summary()
+                .collection_errors,
+            None,
+            "{tail}"
+        );
+    }
+}
+
+#[test]
+fn i1076_the_collection_errors_member_is_left_out_when_unset_and_round_trips_when_set() {
+    let s = report(vec![stopped_in_collection(COLLECTION_STOP_TAIL)]).summary();
+    let v = serde_json::to_value(&s).unwrap();
+    assert_eq!(v["collectionErrors"], json!(381));
+    let back: TestReportSummary = serde_json::from_value(v).unwrap();
+    assert_eq!(back, s);
+    let plain = report(vec![test_step(0, Some((3, 0, 0)))]).summary();
+    let v = serde_json::to_value(&plain).unwrap();
+    assert!(v.get("collectionErrors").is_none(), "{v}");
+}
+
+// ---- pytest steps over different test files --------------------------------------------------------
+
+#[test]
+fn i1078_pytest_steps_over_different_test_files_add_up() {
+    let s = report(vec![
+        step(TestStepRole::Setup, "uv sync --frozen", Some(0), None),
+        runner_step(
+            "uv run --frozen --no-sync python -m pytest -q tests/test_patched_import_copies.py",
+            "pytest",
+            (2, 0, 0),
+        ),
+        runner_step(
+            "uv run --frozen --no-sync python -m pytest -q tests/test_normal_model_campaign_flow.py",
+            "pytest",
+            (24, 0, 0),
+        ),
+    ])
+    .summary();
+    assert_eq!(s.counts, counts(26, 0, 0));
+    assert_eq!(
+        s.claim().as_deref(),
+        Some("repository tests pass in a clean checkout: 26 of 26")
+    );
+    // Each step may name several files, and failures and skips add up too.
+    let mut failing = report(vec![
+        runner_step(
+            "pytest tests/test_a.py tests/test_b.py",
+            "pytest",
+            (4, 1, 1),
+        ),
+        runner_step("pytest -v ./tests/test_c.py::test_x", "pytest", (1, 1, 0)),
+    ]);
+    for st in &mut failing.steps {
+        st.exit_code = Some(1);
+    }
+    assert_eq!(failing.summary().counts, counts(5, 2, 1));
+}
+
+#[test]
+fn i1078_pytest_steps_that_may_share_tests_keep_the_largest() {
+    for (a, b) in [
+        // The same file, or a test of a file the other step names.
+        (
+            "python3 -m pytest -q tests/test_a.py",
+            "python3 -m pytest -q tests/test_a.py",
+        ),
+        (
+            "python3 -m pytest -q tests/test_a.py",
+            "python3 -m pytest -q ./tests/test_a.py::test_x",
+        ),
+        // A file after an option that takes it as its value, a folder, the whole suite and a settings file.
+        (
+            "python3 -m pytest --ignore tests/test_a.py",
+            "python3 -m pytest --ignore tests/test_b.py",
+        ),
+        (
+            "python3 -m pytest -q tests/test_a.py",
+            "python3 -m pytest -q tests",
+        ),
+        (
+            "python3 -m pytest -q tests/test_a.py",
+            "python3 -m pytest -q",
+        ),
+        (
+            "python3 -m pytest -c tests/pytest.ini",
+            "python3 -m pytest -c tests/other.ini",
+        ),
+        // Shell syntax may move the place a file is read from.
+        (
+            "cd api && pytest tests/test_a.py",
+            "cd web && pytest tests/test_b.py",
+        ),
+        // No pytest word: the runner's own files are not known.
+        ("make test-a", "make test-b"),
+    ] {
+        let s = report(vec![
+            runner_step(a, "pytest", (3, 0, 0)),
+            runner_step(b, "pytest", (5, 0, 0)),
+        ])
+        .summary();
+        assert_eq!(s.counts, counts(5, 0, 0), "{a} | {b}");
+    }
+    // Another runner over two named files keeps the largest, as before.
+    let s = report(vec![
+        runner_step("npx jest src/a.test.js", "jest", (3, 0, 0)),
+        runner_step("npx jest src/b.test.js", "jest", (5, 0, 0)),
+    ])
+    .summary();
+    assert_eq!(s.counts, counts(5, 0, 0));
+}
+
+// ---- the run's own test command file ---------------------------------------
+
+/// The pilot's commands: an install line, then two focused test commands.
+const SENT: &str = "# the acceptance tests of this run\nsetup: uv sync --frozen\nuv run --frozen --no-sync python -m pytest -q tests/test_a.py\nuv run --frozen --no-sync python -m pytest -q tests/test_b.py\n";
+
+#[test]
+fn i1069_the_test_command_member_is_left_out_when_unset_and_round_trips_when_set() {
+    let base = json!({
+        "prompt": "Add a function.",
+        "target": {"mode": "s3-only"},
+        "model": "us.anthropic.claude-sonnet-5-5",
+        "rules": []
+    });
+    let plain: StartDirectRunRequest = serde_json::from_value(base.clone()).unwrap();
+    assert_eq!(plain.test_command, None);
+    assert!(
+        serde_json::to_value(&plain)
+            .unwrap()
+            .get("testCommand")
+            .is_none()
+    );
+    let mut with = base;
+    with["testCommand"] = json!(SENT);
+    let r: StartDirectRunRequest = serde_json::from_value(with.clone()).unwrap();
+    assert_eq!(r.test_command.as_deref(), Some(SENT));
+    assert_eq!(serde_json::to_value(&r).unwrap(), with);
+}
+
+#[test]
+fn i1069_the_test_command_file_of_a_run_is_checked_in_the_form_of_ham_test_command() {
+    use harness_protocol::direct::{MAX_TEST_STEPS, check_test_command};
+    for ok in [
+        "pytest -q\n",
+        SENT,
+        "setup: npm ci\r\nnpm test\r\n",
+        "pytest -q",
+    ] {
+        assert_eq!(check_test_command(ok), Ok(()), "{ok:?}");
+    }
+    let long = format!("pytest {}\n", "x".repeat(MAX_REPORT_COMMAND_CHARS));
+    let tests = "pytest -q\n".repeat(MAX_TEST_STEPS + 1);
+    let steps = format!("{}pytest -q\n", "setup: true\n".repeat(MAX_REPORT_STEPS));
+    for (bad, words) in [
+        ("", "the test command file names no test command"),
+        (
+            "# nothing yet\n\n",
+            "the test command file names no test command",
+        ),
+        (
+            "setup: uv sync --frozen\n",
+            "the test command file names no test command",
+        ),
+        (
+            "pytest -q\nsetup:\n",
+            "line 2 of the test command file names no command",
+        ),
+        (
+            long.as_str(),
+            "line 1 of the test command file is longer than 2000 characters",
+        ),
+        (
+            "pytest\t-q\n",
+            "line 1 of the test command file holds a control character",
+        ),
+        (
+            tests.as_str(),
+            "the test command file names 13 test commands; the report runs at most 12",
+        ),
+        (
+            steps.as_str(),
+            "the test command file names 33 commands; the report runs at most 32",
+        ),
+    ] {
+        let why = check_test_command(bad).unwrap_err();
+        assert!(why.contains(words), "{bad:?}: {why}");
+    }
+}
+
+// ---- what the reading of pytest's files cannot tell keeps the largest, and the sentence of a stop speaks of its own command -----------------
+// (re-review of the fixes of the pilot's two reports)
+
+#[test]
+fn i1078_a_file_after_an_unknown_option_or_a_folder_beside_the_files_keeps_the_largest() {
+    for (a, b, first, second) in [
+        // `-rA` takes no next word, but the reading cannot tell, so `tests/test_a.py` may be a file of both steps.
+        (
+            "pytest -rA tests/test_a.py tests/test_b.py",
+            "pytest -q tests/test_a.py",
+            (30, 0, 0),
+            (10, 0, 0),
+        ),
+        // A folder holds files the other step may name.
+        (
+            "pytest -q tests/test_a.py tests/unit",
+            "pytest -q tests/unit/test_x.py",
+            (50, 0, 0),
+            (5, 0, 0),
+        ),
+    ] {
+        let s = report(vec![
+            runner_step(a, "pytest", first),
+            runner_step(b, "pytest", second),
+        ])
+        .summary();
+        assert_eq!(s.counts, counts(first.0, 0, 0), "{a} | {b}");
+    }
+}
+
+/// More commands whose files the reading cannot tell apart keep the largest: a folder after an option the reading does not know (it may
+/// take no value, as `-rA` and `--strict-markers` do), one file spelled two ways, a path that leaves its folder or starts at the root, the end
+/// of pytest's options (`--`), a pattern the shell expands, and a command that runs in another folder.
+#[test]
+fn i1078_more_commands_whose_files_the_reading_cannot_tell_apart_keep_the_largest() {
+    for (a, b, first, second) in [
+        (
+            "pytest -q tests/test_a.py -rA tests/unit",
+            "pytest -q tests/unit/test_x.py",
+            (50, 0, 0),
+            (5, 0, 0),
+        ),
+        (
+            "pytest -q tests/test_a.py --strict-markers tests/unit",
+            "pytest -q tests/unit/test_x.py",
+            (50, 0, 0),
+            (5, 0, 0),
+        ),
+        (
+            "pytest -q tests//test_a.py",
+            "pytest -q tests/test_a.py",
+            (10, 0, 0),
+            (10, 0, 0),
+        ),
+        (
+            "pytest -q tests/./test_a.py",
+            "pytest -q tests/test_a.py",
+            (10, 0, 0),
+            (10, 0, 0),
+        ),
+        (
+            "pytest -q tests/sub/../test_a.py",
+            "pytest -q tests/test_a.py",
+            (10, 0, 0),
+            (10, 0, 0),
+        ),
+        (
+            "pytest -q /work/repo/tests/test_a.py",
+            "pytest -q tests/test_a.py",
+            (10, 0, 0),
+            (10, 0, 0),
+        ),
+        (
+            "pytest -q ~/repo/tests/test_a.py",
+            "pytest -q tests/test_a.py",
+            (10, 0, 0),
+            (10, 0, 0),
+        ),
+        (
+            "pytest -- tests/test_a.py -shared.py",
+            "pytest -- tests/test_b.py -shared.py",
+            (30, 0, 0),
+            (25, 0, 0),
+        ),
+        (
+            "pytest -q tests/test_a.py tests/test_*.py",
+            "pytest -q tests/test_b.py",
+            (30, 0, 0),
+            (10, 0, 0),
+        ),
+        (
+            "env -C api pytest -q tests/test_a.py",
+            "pytest -q api/tests/test_a.py",
+            (10, 0, 0),
+            (10, 0, 0),
+        ),
+        (
+            "uv run --directory api pytest -q tests/test_a.py",
+            "pytest -q api/tests/test_a.py",
+            (10, 0, 0),
+            (10, 0, 0),
+        ),
+    ] {
+        let s = report(vec![
+            runner_step(a, "pytest", first),
+            runner_step(b, "pytest", second),
+        ])
+        .summary();
+        assert_eq!(s.counts, counts(first.0.max(second.0), 0, 0), "{a} | {b}");
+    }
+}
+
+/// The value of an option known to take one is no file of the command, also when it ends in `.py`: steps over other files still add up.
+#[test]
+fn i1078_the_value_of_a_known_option_is_no_file_and_the_steps_still_add_up() {
+    for (a, b) in [
+        (
+            "pytest -q tests/test_a.py --ignore tests/test_c.py",
+            "pytest -q tests/test_b.py",
+        ),
+        (
+            "pytest -q -k slow tests/test_a.py",
+            "pytest -q tests/test_b.py",
+        ),
+        (
+            "python3 -m pytest -q -p no:cacheprovider tests/test_a.py",
+            "python3 -m pytest -q tests/test_b.py",
+        ),
+        (
+            "pytest -q --deselect tests/test_b.py::test_x tests/test_a.py",
+            "pytest -q tests/test_b.py",
+        ),
+    ] {
+        let s = report(vec![
+            runner_step(a, "pytest", (30, 0, 0)),
+            runner_step(b, "pytest", (10, 0, 0)),
+        ])
+        .summary();
+        assert_eq!(s.counts, counts(40, 0, 0), "{a} | {b}");
+    }
+}
+
+#[test]
+fn i1076_the_sentence_of_a_collection_stop_speaks_of_its_own_command() {
+    let s = report(vec![
+        runner_step("python3 -m pytest -q tests/test_a.py", "pytest", (7, 0, 0)),
+        stopped_in_collection(COLLECTION_STOP_TAIL),
+    ])
+    .summary();
+    assert_eq!(s.collection_errors, Some(381));
+    assert_eq!(
+        s.sentence(),
+        "1 of 2 test commands failed in a clean checkout. `python3 -m pytest -q` exited 2; pytest stopped while collecting its tests, with 381 errors during collection, so none of its tests ran."
+    );
+    assert_eq!(banned_claim_word(&s.sentence()), None);
+}
+
+#[test]
+fn i1076_a_command_stopped_at_its_time_limit_is_no_collection_stop() {
+    let mut stopped = step(TestStepRole::Test, "python3 -m pytest -q", None, None);
+    stopped.output_tail = COLLECTION_STOP_TAIL.to_string();
+    assert!(stopped.timed_out);
+    let s = report(vec![stopped]).summary();
+    assert_eq!(s.collection_errors, None);
+    assert!(!s.sentence().contains("collecting"), "{}", s.sentence());
 }

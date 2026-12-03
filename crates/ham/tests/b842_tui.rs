@@ -68,6 +68,7 @@ fn working() -> Vec<Envelope> {
 fn lost() -> SessionLost {
     SessionLost {
         cancelled_at: None,
+        storage_full: None,
         kind: KIND.to_string(),
         session: 1,
         decided_at: "2026-10-16T08:26:10Z".into(),

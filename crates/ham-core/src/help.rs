@@ -187,17 +187,19 @@ const OPT_NO_RULES: &str = "Send no rules; starting without rules requires this 
 const OPT_SKILLS: &str = "Send a folder of skill folders instead of ~/.config/ham/skills/.";
 const OPT_NO_SKILLS: &str = "Send no skills.";
 const OPT_CONTINUE: &str = "Send this nudge file, text that keeps the coding agent going, instead of ~/.config/ham/continue.md.";
+const OPT_TEST_COMMAND: &str = "Run the lines of this file, in the form of .ham/test-command, as the clean-checkout test report's commands.";
 const OPT_INPUT_WAIT: &str =
     "Wait 0 to 43200 whole minutes for your answer to the coding agent; 0 skips waiting.";
 const OPT_GOAL: &str = "Keep the coding agent working until it reports completion with on (default); use off for a plain run.";
 const OPT_RESEARCH: &str = "Request web searches and public page or repository downloads; enabled wherever your service supports search.";
 const OPT_NO_RESEARCH: &str = "Turn off web research for this run.";
 const OPT_ALLOW_THIRD_PARTY: &str = "Allow identical downloaded third-party files, reported as findings; otherwise, matching files prevent zip delivery.";
-const OPT_ATTACH: &str = "Send UTF-8 context files for the coding agent; repeat --attach for more. The files, the prompt and the rules together must fit in one request, which carries about 6 MiB.";
+const OPT_ATTACH: &str = "Send your own files for the coding agent: text, or any other file such as a data file a test needs; repeat --attach for more. The files, the prompt and the rules together must fit in one request, which carries about 6 MiB (a file that is not text counts about a third more).";
 const OPT_COMPUTE: &str = "Choose auto for service selection, microvm for the standard 2 vCPU session, or instances for EC2. The instances option uses one larger machine where your AWS service offers it.";
 const OPT_ENGINE: &str = "Choose the coding engine for this run: one of {engines}. The default is default_engine when set, otherwise {engine_id}. A run on the default engine sends no engine member.";
 const OPT_MAX_RUN_HOURS: &str = "Set the most hours this run may take in all, from 1 to 720; the default is 24. A run that is not finished when its 8-hour session ends continues in a new session until this time is used up, then stops as paused and ham resume continues it.";
 const OPT_PROVIDER_SHARING: &str = "Agree with on, or refuse with off, that the prompts and answers of this run go to the provider of a model that needs provider data sharing; with on, ham also switches the account's Bedrock data retention mode for it when needed. The default is off.";
+const OPT_STALL_WINDOW: &str = "Set the minutes with no changed file in the checkout after which the stall rule ends this run, from 1 to 240; the default is run.stall_window_minutes, then the stage's own value (20 minutes unless an operator changed it). Needs the goal loop.";
 const OPT_JSON: &str =
     "Print one JSON object per line instead of text; accepted with every command.";
 const SETTINGS: &str = "List settings and values with ham config, and trace their sources with ham config show. Change one with ham config set <key> <value>, or open ~/.config/ham/config.toml with ham config edit. Read the reference with ham config docs, and view the settings of a coding engine with ham engine <name> show.";
@@ -284,7 +286,7 @@ const TARGETS: [(&str, &str); 3] = [
 ];
 
 /// The options of a run, as option rows. `ham continue` takes them except `--new-repo`, `--base` and `--direct`.
-const RUN_OPTIONS: [(&str, &str); 19] = [
+const RUN_OPTIONS: [(&str, &str); 21] = [
     ("--direct", OPT_DIRECT),
     ("--prompt <text>", OPT_PROMPT),
     ("--base <ref>", OPT_BASE),
@@ -294,6 +296,7 @@ const RUN_OPTIONS: [(&str, &str); 19] = [
     ("--skills <dir>", OPT_SKILLS),
     ("--no-skills", OPT_NO_SKILLS),
     ("--continue <file>", OPT_CONTINUE),
+    ("--test-command <file>", OPT_TEST_COMMAND),
     ("--input-wait <minutes>", OPT_INPUT_WAIT),
     ("--goal on|off", OPT_GOAL),
     ("--research", OPT_RESEARCH),
@@ -302,6 +305,7 @@ const RUN_OPTIONS: [(&str, &str); 19] = [
     ("--attach <file>", OPT_ATTACH),
     ("--compute auto|microvm|instances", OPT_COMPUTE),
     ("--max-run-hours <hours>", OPT_MAX_RUN_HOURS),
+    ("--stall-window-minutes <minutes>", OPT_STALL_WINDOW),
     ("--engine <name>", OPT_ENGINE),
     ("--provider-sharing on|off", OPT_PROVIDER_SHARING),
 ];

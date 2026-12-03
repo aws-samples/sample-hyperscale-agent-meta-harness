@@ -578,7 +578,7 @@ export function resolveUtilityModel(setting: string | undefined, region: string,
     if (explicit) throw new Error(`HAMH_UTILITY_MODEL: ${why}`);
     return {
       value: "off", resources: [],
-      fallback: `HAMH_UTILITY_MODEL is unset: the default ${why}, so run names are off here; set HAMH_UTILITY_MODEL to a model smoked in this Region to turn them on`,
+      fallback: `HAMH_UTILITY_MODEL is unset: the default ${why}, so run names, tags and prompt help are off here; set HAMH_UTILITY_MODEL to a model smoked in this Region to turn them on`,
     };
   }
   const routes = [row, ...row.alternateRoutes];
@@ -601,9 +601,10 @@ export function resolveUtilityModel(setting: string | undefined, region: string,
 /**
  * The purposes of the utility model, in the order of `UtilityPurpose::ALL` (`crates/ham-core/src/utility.rs`; `test/utility-purposes.test.ts` holds the two
  * lists equal). Each purpose has its own prompt and so its own smoke record: the top-level record of a catalog row is the run name's, and the
- * `purposes` object of the row holds the others.
+ * `purposes` object of the row holds the others. `prompt-help` is the suggestion of a clearer prompt before a run starts; the
+ * committed row holds a record for each of the three, so a stage that sets no list serves them all.
  */
-export const UTILITY_PURPOSE_WORDS = ["run-name", "run-tags"] as const;
+export const UTILITY_PURPOSE_WORDS = ["run-name", "run-tags", "prompt-help"] as const;
 export type UtilityPurposeWord = (typeof UTILITY_PURPOSE_WORDS)[number];
 
 /**

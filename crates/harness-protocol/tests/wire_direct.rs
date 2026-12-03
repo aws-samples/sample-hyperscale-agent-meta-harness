@@ -88,6 +88,8 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         delivery_note: None,
         recover_after_stop: None,
         remove_earlier_records: None,
+        memory_guard: None,
+        test_command: None,
     };
     let v = serde_json::to_value(&r).unwrap();
     assert_eq!(v["baseRef"], "main");

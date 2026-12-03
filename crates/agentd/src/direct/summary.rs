@@ -12,7 +12,7 @@ use harness_protocol::direct::{
     DirectSummaryEngine, DirectSummaryModel, DirectSwitch, DirectTiming, DirectVersions,
     HARNESS_STOP_PREFIX, MAX_CLINE_MESSAGE_CHARS, MAX_DIRECT_ATTEMPTS, MAX_DIRECT_DETAIL_CHARS,
     MAX_DIRECT_INTERVENTIONS, MAX_DIRECT_OBSERVATIONS, MAX_DIRECT_SUMMARY_BYTES,
-    MAX_DIRECT_SWITCHES, SUMMARY_SCHEMA_VERSION, head_chars, tail_chars,
+    MAX_DIRECT_SWITCHES, SUMMARY_SCHEMA_VERSION, head_chars, json_len, tail_chars,
 };
 
 /// Everything `summary.json` records.
@@ -251,6 +251,7 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
         .filter(|m| !m.trim().is_empty())
         .map(|m| tail_chars(&m, MAX_CLINE_MESSAGE_CHARS).to_string());
     let mut summary = DirectSummary {
+        message_before_review: None,
         schema_version: SUMMARY_SCHEMA_VERSION,
         run_id: i.run_id,
         agent_id: DIRECT_AGENT_ID.to_string(),
@@ -326,18 +327,42 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
     summary
 }
 
-/// Cuts `summary` until the file is at most [`MAX_DIRECT_SUMMARY_BYTES`]. The message is the one part with no size of its own: it is halved first.
+/// Cuts `summary` until the file is at most [`MAX_DIRECT_SUMMARY_BYTES`]. Each message first keeps its last [`MAX_CLINE_MESSAGE_CHARS`]
+/// characters, the limit `validate` holds it to. The messages are the parts with no size of their own: they are halved first, the longer of
+/// the two (the last message and the one before the review round, by the bytes of their JSON text) each time.
 /// If the file is still too large, the two lists that grow with what the user sent are cut from their ends, skills before rules.
 /// `build_summary_with` calls it, and the end sequence calls it again after the modules added their members.
 pub fn fit_summary(summary: &mut DirectSummary) {
+    for slot in [
+        &mut summary.cline_message,
+        &mut summary.message_before_review,
+    ] {
+        let cut = slot
+            .as_deref()
+            .filter(|m| m.chars().count() > MAX_CLINE_MESSAGE_CHARS)
+            .map(|m| tail_chars(m, MAX_CLINE_MESSAGE_CHARS).to_string());
+        if cut.is_some() {
+            *slot = cut;
+        }
+    }
     let too_big =
         |s: &DirectSummary| serde_json::to_vec(s).is_ok_and(|b| b.len() > MAX_DIRECT_SUMMARY_BYTES);
     while too_big(summary) {
-        let Some(m) = summary.cline_message.take() else {
+        let before_longer = match (&summary.cline_message, &summary.message_before_review) {
+            (Some(last), Some(before)) => json_len(before) > json_len(last),
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        let slot = if before_longer {
+            &mut summary.message_before_review
+        } else {
+            &mut summary.cline_message
+        };
+        let Some(m) = slot.take() else {
             break;
         };
         let keep = m.chars().count() / 2;
-        summary.cline_message = (keep > 0).then(|| tail_chars(&m, keep).to_string());
+        *slot = (keep > 0).then(|| tail_chars(&m, keep).to_string());
     }
     while too_big(summary) && summary.skills.pop().is_some() {}
     while too_big(summary) && summary.rules.pop().is_some() {}

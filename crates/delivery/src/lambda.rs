@@ -241,11 +241,12 @@ pub async fn validator_event<B: Blobs, S: SecretScanner>(
     to_value(&Box::pin(v.validate(&req)).await?)
 }
 
-/// One `packager` event: a `PackageRequest`, answered with the `delivery.ready` payload.
+/// One `packager` event: a `PackageRequest`, answered with the `delivery.ready` payload and, for a delivery from a saved copy of the
+/// work tree, the member `copyDiffers` beside it.
 pub async fn packager_event<B: Blobs, T: Artifacts>(
     p: &Packager<B, T>,
     input: Value,
 ) -> Result<Value, DeliveryError> {
     let req: PackageRequest = parse(input)?;
-    to_value(&Box::pin(p.package(&req)).await?)
+    to_value(&Box::pin(p.package_all(&req)).await?)
 }

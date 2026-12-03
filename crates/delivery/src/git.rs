@@ -808,6 +808,56 @@ impl Git {
         Ok(tree == Some(EMPTY_TREE) && parents == Some("") && body.join("\n").trim() == message)
     }
 
+    /// The first parents from `head` down, the newest first: at most `most` commits, each with its id and its subject. git cuts a
+    /// subject to `subject_chars` columns and ends a cut one with two dots, so the answer stays small whatever a subject holds.
+    pub async fn first_parents(
+        &self,
+        repo: &Path,
+        head: &str,
+        most: usize,
+        subject_chars: usize,
+    ) -> Result<Vec<(String, String)>, DeliveryError> {
+        let count = most.to_string();
+        let format = format!("--format=%H%x09%<({subject_chars},trunc)%s");
+        let out = self
+            .output(
+                repo,
+                None,
+                &[
+                    "log",
+                    "--first-parent",
+                    "-z",
+                    "-n",
+                    &count,
+                    &format,
+                    head,
+                    "--",
+                ],
+                &[],
+            )
+            .await?;
+        if !out.status.success() {
+            return Err(DeliveryError::unavailable(format!(
+                "git log: {}",
+                tail(&out.stderr)
+            )));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.split('\0')
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                let (commit, subject) = entry.split_once('\t').unwrap_or((entry, ""));
+                if is_object_id(commit) {
+                    Ok((commit.to_string(), subject.trim_end().to_string()))
+                } else {
+                    Err(DeliveryError::unavailable(
+                        "git log: an entry does not begin with a commit id",
+                    ))
+                }
+            })
+            .collect()
+    }
+
     /// Committer time of `rev` in Unix seconds.
     pub async fn commit_time(&self, repo: &Path, rev: &str) -> Result<u64, DeliveryError> {
         let out = self

@@ -1602,7 +1602,7 @@ fn route_arms(source: &str) -> Vec<String> {
 }
 
 /// Routes that name no run and read nothing of anyone's: they have no ownership to walk.
-const NOT_RUN_SCOPED: [(&str, &str); 6] = [
+const NOT_RUN_SCOPED: [(&str, &str); 7] = [
     (
         "GET /v1/direct/models",
         "the model list is the same for every caller",
@@ -1624,6 +1624,10 @@ const NOT_RUN_SCOPED: [(&str, &str); 6] = [
         "it answers with the caller's own principal",
     ),
     ("POST /v1/runs/index", "it fills the caller's own run index"),
+    (
+        "POST /v1/prompt-help",
+        "it names no run: it reads the prompt of its body and reads and writes no item and no object",
+    ),
 ];
 
 /// The routes of `source` that the walk has no row for and that are not listed as run-less.

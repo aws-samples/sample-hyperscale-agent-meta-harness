@@ -219,8 +219,8 @@ fn bad_cases(dir: &Path) -> Vec<(&'static str, Vec<String>)> {
             vec![write(dir, "INDEX.md", b"index text\n")],
         ),
         (
-            "bytes that are not text",
-            vec![write(dir, "blob.txt", &[0xff, 0xfe, 0xfd])],
+            "a name that is not a plain file name",
+            vec![write(dir, ".env", b"X=1\n")],
         ),
         ("an empty file", vec![write(dir, "empty.md", b"")]),
         (
@@ -329,6 +329,37 @@ async fn a_composer_submit_without_attach_has_no_attachments_member() {
     };
     let sent = body_of(&fake, 0);
     assert!(sent.get("attachments").is_none(), "{sent}");
+}
+
+// Issue 1074: a file that is not text (a small data file a run's tests need) goes as base64 through both call sites, and control-api stores the
+// item as sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1074_both_call_sites_send_a_file_that_is_not_text_as_base64_and_control_api_stores_it() {
+    let fake = Fake::start_with(true).await;
+    let bytes = [0xff, 0xfe, 0xfd];
+    let want = serde_json::json!([
+        {"name": "blob.bin", "sha256": sha(&bytes), "size": 3, "content": "//79", "encoding": "base64"},
+    ]);
+    let h = home(&fake, "attach-cli-binary");
+    let blob = write(&h.root, "data/blob.bin", &bytes);
+    let o = ham(&h, &start_line(std::slice::from_ref(&blob))).await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
+    assert_eq!(body_of(&fake, 0)["attachments"], want);
+    let stored = fake.mem.stored_request_of(first["runId"].as_str().unwrap());
+    assert_eq!(stored["attachments"], want, "{stored}");
+
+    let a = api(&fake);
+    let msg = composer_submit(&a, &[blob], "attach-binary").await;
+    let Msg::Started(Ok(started)) = msg else {
+        panic!("the run did not start: {msg:?}");
+    };
+    assert_eq!(body_of(&fake, 1)["attachments"], want);
+    let stored = fake.mem.stored_request_of(&started.run_id);
+    assert_eq!(stored["attachments"], want, "{stored}");
+    println!(
+        "ATTACH-CALL-SITE TRIGGER PRESENT: sites=command-line,composer encoding=base64 stored=equal"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

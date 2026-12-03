@@ -157,9 +157,15 @@ async fn a_presigned_fetch_is_unsigned_and_refuses_plain_http_off_loopback() {
 
 #[tokio::test]
 async fn a_refused_connection_is_a_retryable_network_error() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Bound and never listening: the port refuses every connection, and no other process can take it while this test runs.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let port = held.local_addr().unwrap().port();
+    assert!(
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),
+        "the port that must refuse can be taken"
+    );
     let p = HttpsPlane::new(
         &format!("http://127.0.0.1:{port}/live"),
         Signer::new(REGION, creds()),

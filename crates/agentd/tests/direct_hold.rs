@@ -2433,6 +2433,7 @@ async fn drive_sessions(
     };
     let wiring = InputWiring {
         delivery: None,
+        starter: None,
         policy: InputPolicy {
             wait: Duration::from_secs(1800),
             max_requests: 3,

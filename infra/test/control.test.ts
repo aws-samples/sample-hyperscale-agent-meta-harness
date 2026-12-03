@@ -232,7 +232,7 @@ describe("control stack", () => {
     const env = f.Environment.Variables;
     expect(Object.keys(env).sort()).toEqual(["ACCOUNT_ID", "BUCKET_NAME", "DEPLOYMENT_PARAMETER_PREFIX", "ENGINE",
       "ENGINE_POLICY_VERSION", "ENGINE_ROUTING", "ENGINE_SET", "HAMH_REPO_NAMES", "METRICS_NAMESPACE", "OPERATOR_PRINCIPALS", "ROUTE_LADDER",
-      "ROUTE_LADDER_KEY", "RUN_STATE_MACHINE_ARN", "TABLE_NAME"]);
+      "ROUTE_LADDER_KEY", "RUN_SESSION_FUNCTION", "RUN_STATE_MACHINE_ARN", "TABLE_NAME"]);
     // The direct stage routes every session to the run engine (no engine-policy route); the ladder switch is off.
     expect(env.ENGINE_ROUTING).toBe("run");
     expect(env.ROUTE_LADDER).toBe("off");
@@ -251,6 +251,8 @@ describe("control stack", () => {
     expect(env.BUCKET_NAME).toBe(`hamh-direct-harness-${ACCOUNT}`);
     expect(env.ACCOUNT_ID).toBe(`${ACCOUNT}`);
     expect(env.RUN_STATE_MACHINE_ARN).toBe(`arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-run`);
+    // The function that prompt help invokes, by its name.
+    expect(env.RUN_SESSION_FUNCTION).toBe("hamh-direct-run-session");
     expect(env.ENGINE_POLICY_VERSION).toMatch(/^\d+$/);
     const role = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any)
       .find((r) => r.RoleName === "hamh-direct-control-api");
@@ -522,6 +524,21 @@ describe("control stack", () => {
     // The role has the statements it had: the list of their ids is pinned by the run index test below.
   });
 
+  // POST /v1/prompt-help asks the helper model through the run-session function. The grant for it is one statement:
+  // an invoke of that one function, by the ARN built from the stage's names. No grant on a model comes with it.
+  test("prompt help adds one grant: an invoke of the run-session function and of nothing else", () => {
+    const role = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any)
+      .find((r) => r.RoleName === "hamh-direct-control-api");
+    const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
+    const lambdaGrants = stmts.filter((x: any) => [x.Action].flat().some((a: string) => a.toLowerCase().startsWith("lambda:")));
+    expect(lambdaGrants).toEqual([{
+      Sid: "HelpPromptThroughRunSession", Effect: "Allow", Action: ["lambda:InvokeFunction"],
+      Resource: `arn:aws:lambda:${REGION}:${ACCOUNT}:function:hamh-direct-run-session`,
+    }]);
+    // The role names no model action: the helper call runs in the run-session function's role.
+    for (const x of stmts) for (const a of [x.Action].flat()) expect(a, `${x.Sid}: ${a}`).not.toMatch(/^bedrock:/i);
+  });
+
   // The run index lives in the harness table under OWNER#<hash of the caller>, written by control-api (the start and the
   // backfill, both an UpdateItem that keeps the fields already there) and updated by run-session at the end of a run (it holds a
   // table-wide UpdateItem already). Reads and the page join use the table-wide GetItem and Query. The statement set of control-api is
@@ -531,7 +548,7 @@ describe("control stack", () => {
       .find((r) => r.RoleName === "hamh-direct-control-api");
     const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
     expect(stmts.map((x: any) => x.Sid).sort()).toEqual([
-      "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListSnapshot", "ListTranscriptPrefix", "OwnLogs",
+      "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "HelpPromptThroughRunSession", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListSnapshot", "ListTranscriptPrefix", "OwnLogs",
       "PresignArtifacts", "ReadRunRequests", "ReadTranscriptChunks", "RepositoryAllowlist", "RouteHealthRead", "RouteHealthReset", "RunControl", "RunIndex", "RunRequests",
       "RunsByOwner", "SnapshotDownload", "StartRun", "Tracing", "VerifyRouteLadder",
     ]);

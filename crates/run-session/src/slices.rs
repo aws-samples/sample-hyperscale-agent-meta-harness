@@ -32,7 +32,8 @@ use crate::prepare::read_request;
 use crate::recover::{self, RecoveryResult, STATE_ABANDONED, STATE_COPIED, STATE_SKIPPED};
 use ham_core::lost_session::{
     CAUSE_END_REQUESTED, CAUSE_NO_HEARTBEAT, CAUSE_NO_RESULT, CAUSE_RESTORE_FAILED, FROM_COPY,
-    FROM_RECOVERED, FROM_START, KIND, LostRecovery, SessionLost, THEN_END, THEN_RESTART,
+    FROM_RECOVERED, FROM_START, KIND, LostRecovery, LostStorage, SessionLost, THEN_END,
+    THEN_RESTART,
 };
 use harness_protocol::api::internal::TurnCompleteRequest;
 use harness_protocol::common::is_utc_timestamp;
@@ -222,6 +223,10 @@ pub struct SliceEnd {
     /// that announces a lost slice says the same however often it is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_requested_at: Option<String>,
+    /// The loop ended after this lost slice because its storage was read back nearly full by the worker's disk rule: what the worker
+    /// read. Kept with the decision, so the event that announces the slice says the same however often it is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_full: Option<LostStorage>,
 }
 
 /// What `next-slice` decided about the copy read back from a lost slice's storage. The decision is made once, with the end record.
@@ -1011,6 +1016,33 @@ where
             },
         };
     }
+    // A lost slice whose storage the worker read back nearly full by its own disk rule. Each session has a storage of its own, and the next
+    // one would clone the same repository and restore the same files into a storage of the same size: no further session starts, and
+    // the run ends as after the last allowed loss. A reading with room, a walk that gave no number and the answer of an earlier worker
+    // leave the loop as it was. A slice that never worked on the files read back costs one start whatever its storage holds (the rule
+    // above, and the guide's): the session after it starts from the saved copy.
+    let nearly_full = read
+        .as_ref()
+        .and_then(|r| r.worker.as_ref())
+        .and_then(|w| w.storage)
+        .filter(|s| s.nearly_full);
+    let mut storage_full = None;
+    if kind == EndKind::Lost
+        && !never_worked
+        && let Some(reading) = nearly_full
+        && let Verdict::Next { lost, empty } = verdict
+    {
+        storage_full = Some(LostStorage {
+            used_mib: reading.used_mib,
+            stop_mark_mib: reading.stop_mark_mib,
+            partial: reading.partial,
+        });
+        verdict = Verdict::Deliver {
+            lost,
+            empty,
+            reason: Some(EndReason::SessionLost),
+        };
+    }
     let mut cancelled_at = None;
     if fresh.status != GoalStatus::Active {
         verdict = Verdict::Deliver {
@@ -1065,6 +1097,8 @@ where
             ended_at,
             recovery: decision,
             cancel_requested_at: cancelled_at,
+            // Only an end for this reason says it: a discard or the user's cancel decided first keeps its own words.
+            storage_full: storage_full.filter(|_| reason == Some(EndReason::SessionLost)),
         },
         Verdict::Next { lost, empty } => {
             // The commit every later slice is told as the run's base: the original base.
@@ -1131,6 +1165,7 @@ where
                     last_heartbeat_at,
                     ended_at,
                     recovery: decision,
+                    storage_full: None,
                 }
             } else {
                 let timing = timing.ok_or_else(|| {
@@ -1165,6 +1200,7 @@ where
                     last_heartbeat_at,
                     ended_at,
                     recovery: decision,
+                    storage_full: None,
                 }
             }
         }
@@ -1365,6 +1401,7 @@ where
         run_id: String::new(),
         // The run ends because the user had stopped it.
         cancelled_at: end.cancel_requested_at.clone(),
+        storage_full: end.storage_full,
     };
     deps.store
         .put_event(&crate::events::session_lost(

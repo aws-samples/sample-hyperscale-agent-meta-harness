@@ -190,10 +190,10 @@ if short == "orchestration":
     if model == "off":
         purposes = "off"
     elif purposes == "":
-        purposes = "run-name,run-tags"
+        purposes = "run-name,run-tags,prompt-help"
     else:
         given = {w.strip() for w in purposes.split(",")}
-        purposes = ",".join(w for w in ("run-name", "run-tags") if w in given)
+        purposes = ",".join(w for w in ("run-name", "run-tags", "prompt-help") if w in given)
     variables = {"RESEARCH_PROVIDER": provider, "UTILITY_MODEL": model, "UTILITY_PURPOSES": purposes}
     for var in ("HAMH_PROVIDER_SILENCE_S", "HAMH_SLICE_DEADLINE_S"):
         if word(var):
@@ -522,7 +522,7 @@ class CodeModel:
         if name == "HAMH_UTILITY_MODEL":
             return v.lower() == "off" or v in self.model_ids or v.lower() in self.model_aliases
         if name == "HAMH_UTILITY_PURPOSES":
-            return all(w.strip().lower() in ("run-name", "run-tags") for w in v.split(","))
+            return all(w.strip().lower() in ("run-name", "run-tags", "prompt-help") for w in v.split(","))
         if name == "HAMH_RESEARCH_PROVIDER":
             return v in self.providers
         if name == "HAMH_RESEARCH_ALARM_TOPIC_ARN":
@@ -576,7 +576,8 @@ class CodeModel:
             return bad + ["off", "OFF", "haiku", "HAIKU", "Haiku", HAIKU, HAIKU.upper(), "sonnet", "us.anthropic.claude-haiku-5-55", "haikux"]
         if name == "HAMH_UTILITY_PURPOSES":
             return bad + ["run-name", "run-tags", "RUN-NAME", "run-name,run-tags", "run-tags, run-name", "run-name , run-name", "run-name,",
-                          ",run-tags", "run_name", "run-name,,run-tags", "run-names"]
+                          ",run-tags", "run_name", "run-name,,run-tags", "run-names", "prompt-help", "PROMPT-HELP", "run-name, prompt-help",
+                          "prompt-help,run-tags,run-name", "prompt_help", "prompt-helps", "prompt-help,"]
         if name == "HAMH_RESEARCH_PROVIDER":
             return bad + self.providers + ["AUTO", "Tavily", "tavily-keyles", "web"]
         if name == "HAMH_RESEARCH_ALARM_TOPIC_ARN":
@@ -889,6 +890,26 @@ class KeepCase(SettingsBase):
         back = self.ok(acct_two=True, HAMH_UTILITY_PURPOSES="default")
         self.assertEqual(self.settings(back)["HAMH_UTILITY_PURPOSES"]["source"], "explicit")
         self.assertTrue(all("HAMH_UTILITY_PURPOSES" not in c for c in self.cdk_calls(mark)))
+
+    def test_b668_a_stage_without_a_record_keeps_the_purposes_it_runs_and_default_gives_it_every_purpose(self) -> None:
+        # A stage as an earlier release left it: it runs the names and the tags, the default list of that release, and has no settings record.
+        def purposes() -> str:
+            return self.resource("orchestration", "RunSession")["Properties"]["Environment"]["Variables"]["UTILITY_PURPOSES"]
+
+        self.ok(acct_two=True, HAMH_UTILITY_PURPOSES="run-name,run-tags")
+        self.assertEqual(purposes(), "run-name,run-tags", "TRIGGER PRESENT: the stage runs two purposes")
+        self.drop_record()
+        # The update cannot tell that list from a choice. It keeps what the stage runs, so the stage still serves no prompt help.
+        mark = self.mark()
+        kept = self.ok(acct_two=True)
+        self.assert_kept(kept, {"HAMH_UTILITY_PURPOSES": "run-name,run-tags"}, "live", mark)
+        self.assertEqual(purposes(), "run-name,run-tags")
+        # `default` gives the stage every purpose the model's row holds a smoke record for, prompt help among them.
+        asked = self.ok(acct_two=True, HAMH_UTILITY_PURPOSES="default")
+        row = self.settings(asked)["HAMH_UTILITY_PURPOSES"]
+        self.assertEqual((row["source"], row["old"], row["new"]), ("explicit", "run-name,run-tags", "run-name,run-tags,prompt-help"))
+        self.assertEqual(purposes(), "run-name,run-tags,prompt-help")
+        self.assertNotIn("set.HAMH_UTILITY_PURPOSES", self.record(), "the record drops the earlier list")
 
     def test_b812_update_keeps_the_research_provider_and_alarm_settings(self) -> None:
         topic = "arn:aws:sns:us-west-2:111111111111:hamh-alarms"
