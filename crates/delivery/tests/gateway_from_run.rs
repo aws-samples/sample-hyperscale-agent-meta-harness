@@ -87,6 +87,7 @@ fn follow_up(head: &str) -> StageRequest {
             head_sha: head.into(),
         }),
         container_signals: None,
+        read_repos: Vec::new(),
     }
 }
 

@@ -272,3 +272,229 @@ async fn i1130_a_request_without_the_member_is_stored_without_it() {
     assert_eq!(stored(&w, run).idle_timeout_retries, None);
     assert!(!stored_text(&w, run).contains("idleTimeoutRetries"));
 }
+
+// Issue 1145: a run the stage holds and starts itself. A request with `startWhen` writes the run as every start does, with the condition
+// on the Run item, and starts the hold execution named after the run in place of the run machine's; the stored request object holds no
+// `startWhen`, so the worker reads the bytes of the same run started at once.
+fn held(w: &World) -> Vec<(String, Value)> {
+    w.held.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn i1145_a_run_with_a_time_is_held_and_the_run_machine_is_not_started() {
+    let w = World::new();
+    let (status, v) = start(
+        &w,
+        "k-1",
+        &with("startWhen", json!({"at": "2026-12-04T09:00:00Z"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{v}");
+    assert_eq!(v["status"], "active", "{v}");
+    let run = v["runId"].as_str().unwrap().to_string();
+    assert!(
+        w.started.lock().unwrap().is_empty(),
+        "the run machine waits"
+    );
+    assert_eq!(
+        held(&w),
+        vec![(run.clone(), json!({"runId": run, "hold": {"checks": 0}}))]
+    );
+    let item = w.runs.lock().unwrap()[&run].clone();
+    assert_eq!(
+        item.start_when.as_ref().and_then(|c| c.at.as_deref()),
+        Some("2026-12-04T09:00:00Z")
+    );
+    assert!(
+        !stored_text(&w, &run).contains("startWhen"),
+        "the worker's request holds no condition"
+    );
+    assert_eq!(stored(&w, &run).start_when, None);
+    assert_eq!(
+        control_api::handler::run_summary(item.clone()).start_when,
+        item.start_when
+    );
+}
+
+#[tokio::test]
+async fn i1145_a_run_after_another_is_held_and_the_named_run_must_be_the_callers() {
+    let w = World::new();
+    let (_, a) = start(&w, "k-a", &body()).await;
+    let a = a["runId"].as_str().unwrap().to_string();
+    let (status, v) = start(&w, "k-b", &with("startWhen", json!({"afterRun": a}))).await;
+    assert_eq!(status, 201, "{v}");
+    let b = v["runId"].as_str().unwrap().to_string();
+    assert_eq!(
+        *w.started.lock().unwrap(),
+        vec![a.clone()],
+        "only the first run started"
+    );
+    assert_eq!(held(&w).len(), 1);
+    assert_eq!(held(&w)[0].0, b);
+    // A run nobody has (a made-up id) reads as absent, as on every run route: 404, and nothing is written.
+    let w = World::new();
+    let (status, v) = start(
+        &w,
+        "k-c",
+        &with(
+            "startWhen",
+            json!({"afterRun": "01K6A0000000000000000000S7"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 404, "{v}");
+    untouched(&w);
+    assert!(held(&w).is_empty());
+}
+
+#[tokio::test]
+async fn i1145_the_same_key_starts_the_same_hold_and_another_condition_is_another_request() {
+    let w = World::new();
+    let b = with("startWhen", json!({"at": "2026-12-04T09:00:00Z"}));
+    let (s1, v1) = start(&w, "k-1", &b).await;
+    let (s2, v2) = start(&w, "k-1", &b).await;
+    assert_eq!((s1, s2), (201, 201), "{v1} {v2}");
+    assert_eq!(v1["runId"], v2["runId"]);
+    let h = held(&w);
+    assert_eq!(
+        h.len(),
+        2,
+        "the repeat starts the hold of the same name with the same input again"
+    );
+    assert_eq!(h[0], h[1]);
+    assert!(w.started.lock().unwrap().is_empty());
+    let (s3, v3) = start(
+        &w,
+        "k-1",
+        &with("startWhen", json!({"at": "2026-12-05T09:00:00Z"})),
+    )
+    .await;
+    assert_eq!(s3, 422, "{v3}");
+    assert_eq!(v3["code"], "idempotency-key-reused", "{v3}");
+}
+
+#[tokio::test]
+async fn i1145_a_condition_of_the_wrong_shape_is_400_and_nothing_is_written() {
+    for (cond, words) in [
+        (
+            json!({"at": "2026-12-04T09:00:00Z", "afterRun": "01K6A0000000000000000000S7"}),
+            "exactly one of at and afterRun",
+        ),
+        (json!({}), "exactly one of at and afterRun"),
+        (
+            json!({"at": "2026-12-04T09:00:00+00:00"}),
+            "2026-12-04T09:00:00Z",
+        ),
+        (json!({"at": "2999-01-01T00:00:00Z"}), "364 days"),
+        (json!({"afterRun": "run-1"}), "afterRun"),
+    ] {
+        let w = World::new();
+        let (status, v) = start(&w, "k-1", &with("startWhen", cond.clone())).await;
+        assert_eq!(status, 400, "{cond}: {v}");
+        assert_eq!(v["code"], "bad-request", "{cond}: {v}");
+        assert!(
+            v["message"].as_str().unwrap().contains(words),
+            "{cond}: {v}"
+        );
+        untouched(&w);
+        assert!(held(&w).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn i1145_a_time_that_has_passed_is_no_refusal_and_a_run_without_a_condition_starts_as_before()
+{
+    let w = World::new();
+    let (status, v) = start(
+        &w,
+        "k-1",
+        &with("startWhen", json!({"at": "2020-01-01T00:00:00Z"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{v}");
+    assert_eq!(held(&w).len(), 1);
+    let w = World::new();
+    let (status, v) = start(&w, "k-1", &body()).await;
+    assert_eq!(status, 201, "{v}");
+    let run = v["runId"].as_str().unwrap().to_string();
+    assert_eq!(*w.started.lock().unwrap(), vec![run.clone()]);
+    assert!(held(&w).is_empty());
+    assert_eq!(w.runs.lock().unwrap()[&run].start_when, None);
+}
+
+#[test]
+fn i1145_the_summary_keeps_the_condition_while_the_run_waits_and_after_it_never_started() {
+    let item = |status: &str| -> harness_protocol::store::RunItem {
+        serde_json::from_value(json!({
+            "runId": "01K6A0000000000000000000S7", "ownerPrincipalArn": ME, "promptSha256": "cd".repeat(32),
+            "target": {"mode": "s3-only"}, "status": status, "phase": "planning", "enginePolicyVersion": 0,
+            "createdAt": "2026-12-04T00:00:00Z", "version": 1, "startWhen": {"afterRun": "01K6A0000000000000000000S8"}
+        }))
+        .unwrap()
+    };
+    let shown = control_api::handler::run_summary(item("active")).start_when;
+    assert_eq!(
+        shown.and_then(|c| c.after_run).as_deref(),
+        Some("01K6A0000000000000000000S8")
+    );
+    // Only the write that launches a held run takes its condition off, so on a run that has ended the condition says it never started.
+    for status in ["cleared", "blocked"] {
+        assert_eq!(
+            control_api::handler::run_summary(item(status))
+                .start_when
+                .and_then(|c| c.after_run)
+                .as_deref(),
+            Some("01K6A0000000000000000000S8"),
+            "{status}"
+        );
+    }
+    let mut started = item("blocked");
+    started.start_when = None;
+    assert_eq!(control_api::handler::run_summary(started).start_when, None);
+}
+
+// Issue 1145: the hold machine is the run machine's neighbour by name, as the CDK app names both from the stage's prefix.
+#[test]
+fn i1145_the_hold_machine_is_named_beside_the_run_machine() {
+    let run = "arn:aws:states:us-east-1:123456789012:stateMachine:hamh-direct-run";
+    assert_eq!(
+        control_api::aws::hold_machine_arn(run).as_deref(),
+        Some("arn:aws:states:us-east-1:123456789012:stateMachine:hamh-direct-hold")
+    );
+    assert_eq!(
+        control_api::aws::hold_machine_arn(
+            "arn:aws:states:us-east-1:123456789012:stateMachine:other"
+        ),
+        None
+    );
+}
+
+// Issue 1145: the hold's pause before its next look is the pause this service's refusal of a start under a deploy asks for.
+#[test]
+fn i1145_the_holds_pause_is_the_refusals_retry_after() {
+    assert_eq!(
+        i64::from(control_api::admission::RETRY_AFTER_S),
+        harness_protocol::direct::HOLD_LOOK_AGAIN_S
+    );
+}
+
+// Issue 1145: the defaults of an execution client without the hold machine: it holds no run, and it has no hold to stop.
+#[tokio::test]
+async fn i1145_a_client_without_the_hold_machine_holds_no_run_and_stops_no_hold() {
+    use control_api::handler::Execution;
+    struct Plain;
+    impl Execution for Plain {
+        async fn start(&self, _: &str, _: &Value) -> Result<(), control_api::handler::StoreError> {
+            Ok(())
+        }
+    }
+    let e = Plain
+        .start_hold("01K6A0000000000000000000S7", &json!({}))
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("cannot hold a run"), "{e}");
+    Plain
+        .stop_hold("01K6A0000000000000000000S7", "cancelled")
+        .await
+        .unwrap();
+}

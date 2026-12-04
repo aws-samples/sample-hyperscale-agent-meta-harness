@@ -276,7 +276,24 @@ where
     B: Blobs,
     P: PackageTokens,
 {
-    if is_status_change(&event) {
+    // Issue 1145: an end of the hold machine's execution goes to the backstop of a held run, never to the reap of a run's execution.
+    let hold = crate::hold::hold_machine_arn(&deps.cfg.run_state_machine_arn);
+    let of_hold = hold.as_deref().is_some_and(|h| {
+        event
+            .pointer("/detail/stateMachineArn")
+            .and_then(Value::as_str)
+            == Some(h)
+    });
+    if is_status_change(&event) && of_hold {
+        match parse_run_end(&event, hold.as_deref().unwrap_or_default()) {
+            Ok(end) => {
+                let run_id = end.run_id.clone();
+                let r = crate::hold::hold_ended(deps, &end).await;
+                finish("hold-ended", Some(run_id), r.map(|x| json!(x)))
+            }
+            Err(e) => finish("hold-ended", None, Err(e)),
+        }
+    } else if is_status_change(&event) {
         match parse_run_end(&event, &deps.cfg.run_state_machine_arn) {
             Ok(end) => {
                 let run_id = end.run_id.clone();

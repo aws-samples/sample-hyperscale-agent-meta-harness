@@ -2,8 +2,9 @@
 
 ## Purpose
 
-Amazon States Language definitions of the two Standard state machines of stage `direct`: `direct`
-(the run machine `hamh-direct-run`) and `direct-run-ended` (what clears a run whose execution ended early). The orchestration stack reads
+Amazon States Language definitions of the three Standard state machines of stage `direct`: `direct`
+(the run machine `hamh-direct-run`), `direct-run-ended` (what clears a run whose execution ended early) and `direct-hold` (what holds a
+run the stage starts itself). The orchestration stack reads
 each file as its definition and binds its `${...}` placeholders with DefinitionSubstitutions.
 
 ## Ownership
@@ -32,6 +33,17 @@ them; `crates/run-session` answers every Task they route.
   Every Task catches `States.ALL`; the Catch of `Blocked` writes the error to `$.blockedFailure` and goes to the Fail state `RunMachineFailed` (Error `RunSessionUnreachable`, `CausePath` `$.blockedFailure.Cause`). When run-session cannot answer even `mark-blocked` (its init failed, or it stayed unavailable through every retry), the execution fails with that cause instead of ending inside `Blocked`, and the `direct-run-ended` machine clears the run once the function answers.
 - `direct-run-ended.asl.json` (stage `direct`, machine `hamh-direct-run-ended`, `TimeoutSeconds` 864,000): 3 states. `Reap` is a Task that invokes `run-session` with the whole input as Payload (the EventBridge Step Functions Execution Status Change event of the run machine, status `ABORTED`, `FAILED` or `TIMED_OUT`), `ResultPath` null (the output is the input), `TimeoutSeconds` 330. Its Retry is `RunSessionInvalid` with `MaxAttempts` 0, then `States.ALL`: 300 s, `BackoffRate` 1, 1000 retries, so every other failure is retried whatever its name (a conflict during a deploy, `Sandbox.Timedout`, a permission fault). Catch `RunSessionInvalid` goes to `Dropped` (Succeed); any other failure after the last retry goes to the Fail state `ReaperGaveUp` (Error `RunNotReaped`, `CausePath` `$.failure.Cause`), so exhaustion is visible and invoking `run-ended` with the same event clears the run once the function works. The only placeholder is `RunSessionArn`. The rule `hamh-direct-run-ended` starts this machine through the role `hamh-direct-run-ended-events`, because an asynchronous `run-session` invocation from the rule would be retried twice by Lambda and then dropped. Not covered, by design of the event path: an execution whose status event never arrives, and a run whose execution was never started (a scheduled sweep of `ListExecutions` would cover the first). Structure tests: `infra/test/statemachines-direct.test.ts` and `statemachines-direct-run-ended.test.ts`; `crates/run-session/tests/machine.rs` and `reaper_machine.rs` walk both files over fakes.
 - `direct.asl.json` loops over the sessions of a run. `Init` sets `loop` at session 1; `StartSession` starts session `$.loop.slice` and goes on to `HasResult`, as its catch of every error does; `HasResult` sends a session that ended with a result (`$.session.turn.runId` is present) to `NextSlice` and every other end to `Recover`; `Recover` (run-session `recover`, 150 s, no Retry, its answer and its failure dropped with `ResultPath` null, catch of everything into `NextSlice`) reads the storage of the session that left no result back into one copy, and a failure or a timeout of it is a read that was missed, never a failed run; `NextSlice` (run-session `next-slice`, 330 s, `ResultPath $.loop`, catch into `Plan`) stops the session's machine and decides; `SliceChoice` sends `loop.continue` through `ResetSession` (clears `session`, `prOut` and `prFailure`) back to `StartSession`, and anything else to `Plan`. The definition has 25 states, 13 of them Tasks, and `TimeoutSeconds` 2,628,000; a run's own total time (24 hours by default, at most 720) ends it long before. A run has at most 256 sessions, so one execution stays under the 25,000-event history limit. Tests: `infra/test/statemachines-direct.test.ts`; `crates/run-session/tests/slice_loop.rs` walks the real definition over fakes with a clock, and `crates/run-session/tests/b854_recovery.rs` walks the two states of the read.
+- `direct-hold.asl.json` (stage `direct`, machine `hamh-direct-hold`; issue 1145): 6 states. Input `{runId, hold: {checks: 0}}`, which control-api
+  sends on every try. `Check` (run-session op `hold-check`, `TimeoutSeconds` 330, the run ops' retry set; `RunSessionInvalid` goes to `Done`, any
+  other failure to `Backoff`) keeps `{state, next, checks}` at `$.hold`; `Decide` sends `wait` to `Sleep` (`TimestampPath $.hold.next`, then
+  `Check`), `start` to `Launch` and anything else to `Done` (Succeed). `Backoff` waits 120 s (`HOLD_LOOK_AGAIN_S`, control-api's `Retry-After`)
+  and goes to `Check`. `Launch` (`arn:aws:states:::states:startExecution`) starts `${RunMachineArn}` with the name `$.runId` and the input
+  `{runId}`; `StepFunctions.ExecutionAlreadyExistsException` (a closed execution of that name) is not retried and goes to `Done`, any other
+  failure retries (2 s, 6 attempts) and then goes to `Backoff`. A clean look is 9 history events; run-session spaces the looks
+  (`hold::pause_after_look_s`) so that the looks behind runs that work the run machine's whole `TimeoutSeconds` (`direct.asl.json`) fit
+  in half of the 25,000 events an execution may hold, and a test reads `Check`, `Decide`, `Sleep`, `Launch` and `Done` from this file.
+  Placeholders: `RunSessionArn`,
+  `RunMachineArn`. `infra/test/statemachines-direct-hold.test.ts` checks the structure; `crates/run-session/tests/i1145_hold.rs` tests the op.
 
 ## Work Guidance
 
@@ -40,6 +52,7 @@ them; `crates/run-session` answers every Task they route.
 ```bash
 cd infra && ../scripts/node.sh pnpm test   # statemachines-direct.test.ts and statemachines-direct-run-ended.test.ts parse the definitions and check every route, retry and catch
 scripts/cargo-slot.sh cargo test -p run-session --test machine   # walks direct.asl.json over fakes: done with a pull request, --s3-only, a new repository, a lost session, a failed validation, push, packager and a retried start
+scripts/cargo-slot.sh cargo test -p run-session --test i1145_hold   # the hold's look: wait, start after the launch write, or a block when the named run did not deliver
 ```
 
 ## Child DOX Index

@@ -16,8 +16,11 @@
 //! the machine cannot make one (a container that refuses `unshare`, which hosts one run anyway) it runs on the machine's `/proc`, as before.
 #![allow(clippy::unwrap_used)]
 
+use agentd::config::Config;
 use agentd::direct::messages::reap::{Reaper, TAG_ENV};
+use agentd::sandbox::{Policy, Sandbox};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 mod common;
 
@@ -159,9 +162,39 @@ fn the_marks_are_off_unless_the_run_is_sandboxed() {
     assert!(!plain.uses_sandbox_marks());
     let pids: Vec<u32> = plain.scan().iter().map(|p| p.pid).collect();
     assert_eq!(pids, [200]);
-    let marked = Reaper::for_run("run-a", None, true);
+    let marked = Reaper::for_run("run-a", None, Some(&sandbox(false)));
     assert!(marked.uses_sandbox_marks());
-    assert!(!Reaper::for_run("run-a", None, false).uses_sandbox_marks());
+    assert!(!Reaper::for_run("run-a", None, None).uses_sandbox_marks());
+}
+
+/// A sandbox of a Landlock run; `helper` puts the identity helper in front of the engine (the nobody route).
+fn sandbox(helper: bool) -> Sandbox {
+    Sandbox {
+        launcher: PathBuf::from("/opt/harness/bin/agentd"),
+        policy: Arc::new(Policy::for_config(&Config::from_vars(|_| None), None)),
+        identity_helper: helper.then(|| PathBuf::from("/opt/harness/bin/ham-nobody-exec")),
+    }
+}
+
+/// The run reaper takes the identity helper's word from the run's sandbox, the fact the memory guard takes from the launch.
+#[test]
+fn b1051_the_run_reaper_takes_the_word_from_the_runs_sandbox() {
+    let with = sandbox(true);
+    let without = sandbox(false);
+    assert!(agentd::engine::sandbox_starts_behind_helper(Some(&with)));
+    assert!(!agentd::engine::sandbox_starts_behind_helper(Some(
+        &without
+    )));
+    assert!(!agentd::engine::sandbox_starts_behind_helper(None));
+    let r = Reaper::for_run("run-b1051", None, Some(&with));
+    assert!(
+        r.helper_in_front() && r.uses_sandbox_marks(),
+        "the nobody route: the helper's word and the sandbox marks"
+    );
+    let r = Reaper::for_run("run-b1051", None, Some(&without));
+    assert!(!r.helper_in_front() && r.uses_sandbox_marks());
+    let r = Reaper::for_run("run-b1051", None, None);
+    assert!(!r.helper_in_front() && !r.uses_sandbox_marks());
 }
 
 #[test]

@@ -808,15 +808,19 @@ full_reuse_flow() {
 # at the same moment dropped has written itself in again; a lock write that fails is RETAINED (exit 8) like a failed look of the guard; and a run that left the lock to
 # another setup reads it once more after the release, because that setup may have ended at the same moment and left it back (rn_lock_left_back): then this run is the
 # last one under the lock and removes the runner.
+# Issue 1134: a run whose guard found another setup at work (rn_remove shared, 3) decides at its release, on the read that would delete the lock: when that setup has
+# left the lock to this run since the guard's read, this run is alone under it and the last one, so it removes the runner before it gives the lock back
+# (RN_RELEASE_LAST, RN_RELEASE=last). The warning that the runner stays is said only after the release and the second look, when the runner still stays.
+# The release, the second look and the warning are rn_release_end of runner.sh, which ends a failed build the same way (rn_fail_result).
 full_runner_end() {
-  local wanted=0
+  local wanted=0 rc=0
   if [ "${FULL_REMOVE_RUNNER:-0}" = 1 ]; then
     FULL_REMOVE_RUNNER=0
     wanted=1
     [ -z "${RN_BUILD_ID:-}" ] || rn_lock_settle 2
     if rn_lease_take_soft; then
       rn_lock_renew
-      rn_remove || true
+      rn_remove shared || rc=$?
     elif [ "$RN_BLOCKED_FAILED" = 1 ]; then
       rn_retain_unchecked
     else
@@ -824,14 +828,7 @@ full_runner_end() {
       log_line "runner not removed: $RN_BLOCKED_WHY"
     fi
   fi
-  RN_LOCK_LEFT=0
-  rn_lease_release
-  if [ "$wanted" = 1 ] && [ "$RN_LOCK_LEFT" = 1 ] && [ "$RN_EXISTS" = 1 ] && rn_lock_left_back; then
-    log_line "the setup this run left the deploy lock to ended at the same moment and left it back: this run is the last one under it"
-    RN_LOCK_HELD=1
-    rn_remove || true
-    rn_lease_release
-  fi
+  rn_release_end "$rc" "$wanted"
   full_runner_word
 }
 

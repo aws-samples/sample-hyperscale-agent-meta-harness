@@ -35,6 +35,7 @@ pub use crate::direct_goal::*;
 pub use crate::direct_input::*;
 pub use crate::direct_limits::*;
 pub use crate::direct_memory_guard::*;
+pub use crate::direct_read_repos::*;
 pub use crate::direct_recovery::*;
 pub use crate::direct_request::*;
 pub use crate::direct_review::*;
@@ -101,6 +102,38 @@ pub const MAX_IDLE_TIMEOUT_RETRIES: u32 = 6;
 /// `run.idle_timeout_retries` from the two constants, control-api answers 400 outside them, and agentd checks the stored value again.
 pub fn idle_timeout_retries_ok(n: u32) -> bool {
     n <= MAX_IDLE_TIMEOUT_RETRIES
+}
+
+/// Issue 1145: how far ahead the time of a held run may be. A Standard Step Functions execution and a Wait state last at most one
+/// year (the service's quotas); one day of that year is left for the looks after the wake (a deploy that holds the stage then).
+pub const MAX_START_AHEAD_S: i64 = 364 * 86_400;
+
+/// Issue 1145: the pause of the stage's hold before it looks at a held run again (the run it waits for still works, or a deploy holds
+/// the stage): the pause control-api's refusal of a start under a deploy asks for before the next try (its `Retry-After`).
+pub const HOLD_LOOK_AGAIN_S: i64 = 120;
+
+/// Issue 1145: the one shape check of a start condition, for `ham` and control-api; `Some` is the sentence that refuses it. It judges
+/// no state: a time that has passed starts the run at the stage's first look, and the stage reads the run named in `afterRun`.
+pub fn start_when_refusal(w: &crate::api::v1::StartWhen, now_epoch_s: i64) -> Option<String> {
+    match (&w.at, &w.after_run) {
+        (Some(at), None) => {
+            let whole = at.len() == 20 && crate::common::is_utc_timestamp(at);
+            match crate::common::parse_utc_unix(at).filter(|_| whole) {
+                None => Some(format!(
+                    "startWhen.at must be a UTC time in the form 2026-12-04T09:00:00Z (whole seconds, an uppercase T and Z); got {at:?}"
+                )),
+                Some(t) if t > now_epoch_s.saturating_add(MAX_START_AHEAD_S) => Some(format!(
+                    "startWhen.at {at} is more than 364 days ahead; the stage holds a run for at most 364 days"
+                )),
+                Some(_) => None,
+            }
+        }
+        (None, Some(run)) if crate::common::is_ulid(run) => None,
+        (None, Some(run)) => Some(format!(
+            "startWhen.afterRun must be the id of a run (26 characters); got {run:?}"
+        )),
+        _ => Some("startWhen needs exactly one of at and afterRun".to_string()),
+    }
 }
 /// The longest silence limit an invocation may ask for.
 pub const MAX_PROVIDER_SILENCE_S: u32 = 3_600;
@@ -1103,6 +1136,11 @@ pub struct DirectTiming {
     pub prompt_s: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_silent_gap_s: Option<u32>,
+    /// Protocol 1.71.0 (issue 1142): the seconds of the tries that the engine's own time limit on one model request ended, their whole
+    /// length summed and rounded once. Absent when no try ended so, so the timing of such a run is byte for byte that of 1.70.0; a reader
+    /// of 1.70.0 ignores the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed_out_s: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1599,6 +1637,8 @@ impl DirectSummary {
             stop_reason: self.stop_reason.clone(),
             cline_message: self.cline_message.clone(),
             message_before_review: self.message_before_review.clone(),
+            // The Run item's, which run-session adds (issue 1135): the summary of the worker does not know it.
+            backend_version: None,
             model_id: self.model.id.clone(),
             engine_version: self.engine.version.clone(),
             rules: self.rules.clone(),
@@ -1683,6 +1723,11 @@ pub struct DirectEvidence {
     /// never changes `outcome` or `label`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copies: Option<DirectSnapshots>,
+    /// Protocol 1.71.0: the backend version the stage reported when it created the run, from the Run item
+    /// (`RunItem.backendVersion`); EVIDENCE.md prints it in a row of its own. Absent for a run whose item holds none, so its evidence is byte
+    /// for byte what it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_version: Option<String>,
 }
 
 impl DirectEvidence {

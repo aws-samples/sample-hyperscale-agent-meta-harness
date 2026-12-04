@@ -10,6 +10,8 @@ mod direct_support;
 
 use agentd::config::Config;
 use agentd::direct::Deps;
+use agentd::direct::hooks::{DirectHook, Hooks};
+use agentd::direct::messages::{MemoryStore, MessageStore, MessagesHook, Settings};
 use agentd::sandbox::{
     Identity, IdentityPreflight, IdentitySetting, Mode, Preflight, SandboxError, Setting,
     route_of_this_process,
@@ -217,5 +219,48 @@ async fn the_agentd_identity_brings_back_the_command_line_of_before_and_never_as
         d.summary().engine.identity.as_deref(),
         Some("agentd"),
         "the summary records it"
+    );
+}
+
+/// On the nobody route the identity helper stands in front of the engine. The messages module's reaper learns it from the run's sandbox,
+/// so the reap after a cancel the engine answered keeps the helper and the engine below it (`crates/agentd/tests/b1051_reap_helper.rs` holds what
+/// the reap keeps). The stand-in helper of this file replaces itself by the launcher; the word comes from the run's sandbox, not from the tree.
+#[tokio::test(flavor = "multi_thread")]
+async fn b1051_a_nobody_run_tells_the_messages_reaper_that_the_helper_stands_in_front_of_the_engine()
+ {
+    let dir = scratch("nobody-driver");
+    let launcher = stand_in_launcher(&dir);
+    let helper = stand_in_helper(&dir);
+    let d = Direct::start(Opts {
+        edit_cfg: edit(move |cfg| {
+            cfg.engine_sandbox = Setting::Mode(Mode::Landlock);
+            cfg.engine_identity = IdentitySetting::default();
+            cfg.agentd_exe = launcher;
+            cfg.identity_helper = helper;
+            cfg.engine_path.push(common::fake_engine_dir());
+        }),
+        ..Opts::default()
+    })
+    .await;
+    let store: Arc<dyn MessageStore> = MemoryStore::new();
+    let messages = MessagesHook::new(store, Settings::for_tests());
+    let deps = Deps {
+        preflight: Arc::new(AllowLandlock),
+        identity: Arc::new(FakeIdentityCheck(Ok(()))),
+        hooks: Some(Hooks::new(vec![messages.clone() as Arc<dyn DirectHook>])),
+        ..Deps::default()
+    };
+    agentd::direct::run_with(&d.app, d.req.clone(), &deps).await;
+    d.wait_healthy().await;
+    let log = d.log.lines().join("\n");
+    assert!(
+        log.contains("identity nobody"),
+        "the run is on the nobody route: {log}"
+    );
+    let reaper = messages.reaper().expect("the module started");
+    assert!(reaper.uses_sandbox_marks(), "the run is sandboxed");
+    assert!(
+        reaper.helper_in_front(),
+        "the reaper knows that the helper stands in front of the engine"
     );
 }

@@ -126,6 +126,7 @@ fn lost(source: HeadSource, engine: Option<Engine>) -> DirectEvidence {
         cline_message: None,
         message_before_review: None,
         copies: None,
+        backend_version: None,
         model_id: "us.anthropic.claude-sonnet-5-5".into(),
         engine_version: None,
         rules: vec![],

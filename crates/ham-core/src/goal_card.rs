@@ -130,7 +130,7 @@ impl GoalBrakeCard {
         let say = |t: &str| crate::engines::say_for(Some(self.engine), t);
         if self.rule == "round-no-progress" {
             return say(
-                "{engine} kept calling tools inside one round, but no file changed and no new text appeared, so the harness ended the run.",
+                "{engine} kept calling tools inside one round, but no file outside the lifecycle records changed and no new text appeared, so the harness ended the run.",
             );
         }
         match self.rule.as_str() {

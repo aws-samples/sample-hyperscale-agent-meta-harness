@@ -802,6 +802,26 @@ const FROZEN: &[(&str, &str)] = &[
         "1.70.0",
         "2f34a15945e7f6c8f318d5179cc20c15c773625607b22c1404be2a7bc482e529",
     ),
+    // 1.71.0, the time of the tries that the engine's own time limit on one model request ended. `DirectTiming` gains the optional
+    // `timedOutS` (the summary's timing): the seconds of those tries, summed. A run with no such try writes the timing of 1.70.0 byte for
+    // byte, and a reader of 1.70.0 ignores the member. Both OpenAPI documents change their info.version. The wire format of every other
+    // member is unchanged.
+    // With it, 1.71.0 carries the backend version a run started on. `RunItem` gains the optional `backendVersion` (`items.schema.json`): the version the
+    // stage reported when control-api created the run, and `DirectEvidence` gains the optional `backendVersion` (`runtime.schema.json`) that
+    // EVIDENCE.md prints. An item or an evidence without them is byte for byte what it was in 1.70.0, and a reader of 1.70.0 ignores them.
+    // Both OpenAPI documents change their info.version. The wire format of every other member is unchanged.
+    // With it, 1.71.0 carries the repositories a run reads besides its own (issue 1082). `StartDirectRunRequest` gains the optional `readRepos`
+    // (`ReadRepo`: `repo`, a CodeCommit target, and the optional `ref`, a branch); it is left out when empty, so a request without it is byte for
+    // byte the request of 1.70.0. A service or a worker of 1.70.0 or earlier refuses a request that holds it. Both OpenAPI documents change
+    // their info.version. The wire format of every other member is unchanged.
+    // With it, 1.71.0 carries a run the stage holds and starts itself (issue 1145). `StartDirectRunRequest` and `RunSummary` gain the optional
+    // `startWhen` (`openapi-v1.json`, an object with exactly one of `at` and `afterRun`); the Run item gains the same member
+    // (`items.schema.json`). A request without it is byte for byte the request of 1.70.0, and a service of 1.70.0 refuses a request
+    // that holds it. Both OpenAPI documents change their info.version. The wire format of every other member is unchanged.
+    (
+        "1.71.0",
+        "bbf17b4bab2fced245ba90bdf37cf77184cc8a0abf6463876afbfe837cb0b74f",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -1707,7 +1727,7 @@ fn i1101_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
 }
 
 /// 1.70.0 (the resumes after the engine's own idle timeout: `StartDirectRunRequest.idleTimeoutRetries`) follows the 1.69.0 line: that
-/// line keeps its hash, the new line differs from it, and it is the newest.
+/// line keeps its hash, the new line differs from it, and it was the newest until 1.71.0 followed it.
 #[test]
 fn i1130_frozen_1_70_0_is_a_new_line_and_the_1_69_0_line_did_not_move() {
     let v169: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.69.0").collect();
@@ -1722,7 +1742,79 @@ fn i1130_frozen_1_70_0_is_a_new_line_and_the_1_69_0_line_did_not_move() {
         "7d66fb785a2c9b7d751ac7745b6f70170fbe9cccd35c3ab70c61bb4d46cad733"
     );
     assert_ne!(v169[0].1, v170[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.70.0"));
+}
+
+/// 1.71.0 (the time of the tries that the engine's own time limit ended: `DirectTiming.timedOutS`) follows the 1.70.0 line: that line
+/// keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1142_frozen_1_71_0_is_a_new_line_and_the_1_70_0_line_did_not_move() {
+    let v170: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.70.0").collect();
+    let v171: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.71.0").collect();
+    assert_eq!(
+        (v170.len(), v171.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v170[0].1,
+        "2f34a15945e7f6c8f318d5179cc20c15c773625607b22c1404be2a7bc482e529"
+    );
+    assert_ne!(v170[0].1, v171[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.71.0"));
+}
+
+/// 1.71.0 (the backend version a run started on: `RunItem.backendVersion` and `DirectEvidence.backendVersion`) follows the 1.70.0 line:
+/// that line keeps its hash and the new line differs from it.
+#[test]
+fn i1135_frozen_1_71_0_is_a_new_line_and_the_1_70_0_line_did_not_move() {
+    let v170: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.70.0").collect();
+    let v171: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.71.0").collect();
+    assert_eq!(
+        (v170.len(), v171.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v170[0].1,
+        "2f34a15945e7f6c8f318d5179cc20c15c773625607b22c1404be2a7bc482e529"
+    );
+    assert_ne!(v170[0].1, v171[0].1);
+}
+
+/// 1.71.0 (the repositories a run reads besides its own: `StartDirectRunRequest.readRepos`, issue 1082) follows the 1.70.0 line: that
+/// line keeps its hash and the new line differs from it.
+#[test]
+fn i1082_frozen_1_71_0_is_a_new_line_and_the_1_70_0_line_did_not_move() {
+    let v170: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.70.0").collect();
+    let v171: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.71.0").collect();
+    assert_eq!(
+        (v170.len(), v171.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v170[0].1,
+        "2f34a15945e7f6c8f318d5179cc20c15c773625607b22c1404be2a7bc482e529"
+    );
+    assert_ne!(v170[0].1, v171[0].1);
+}
+
+/// 1.71.0 (a run the stage holds and starts itself: `startWhen`) follows the 1.70.0 line: that line keeps its hash and the new line
+/// differs from it.
+#[test]
+fn i1145_frozen_1_71_0_is_a_new_line_and_the_1_70_0_line_did_not_move() {
+    let v170: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.70.0").collect();
+    let v171: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.71.0").collect();
+    assert_eq!(
+        (v170.len(), v171.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v170[0].1,
+        "2f34a15945e7f6c8f318d5179cc20c15c773625607b22c1404be2a7bc482e529"
+    );
+    assert_ne!(v170[0].1, v171[0].1);
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.
@@ -1898,7 +1990,8 @@ fn next_line_after(version: &str) -> Option<&'static str> {
 }
 
 /// 1.70.0 (the copies of the work a session could not save: `DirectSnapshots.firstFailedAt`, `lastFailedAt`, `lastFailure` and
-/// `DirectEvidence.copies`) follows the 1.69.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+/// `DirectEvidence.copies`) follows the 1.69.0 line: that line keeps its hash, the new line differs from it, and it was the newest until
+/// 1.71.0 followed it.
 #[test]
 fn i1129_frozen_1_70_0_is_a_new_line_and_the_1_69_0_line_did_not_move() {
     let v169: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.69.0").collect();
@@ -1913,5 +2006,6 @@ fn i1129_frozen_1_70_0_is_a_new_line_and_the_1_69_0_line_did_not_move() {
         "7d66fb785a2c9b7d751ac7745b6f70170fbe9cccd35c3ab70c61bb4d46cad733"
     );
     assert_ne!(v169[0].1, v170[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.70.0"));
+    // 1.71.0 followed it (issue 1142): the line after it is that one's.
+    assert_eq!(next_line_after("1.70.0"), Some("1.71.0"));
 }

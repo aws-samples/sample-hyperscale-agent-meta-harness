@@ -188,6 +188,8 @@ pub struct World {
     pub calls: Mutex<Vec<String>>,
     pub idem: Mutex<BTreeMap<String, IdempotencyItem>>,
     pub started: Mutex<Vec<String>>,
+    /// Issue 1145: the hold executions started, by name and input.
+    pub held: Mutex<Vec<(String, Value)>>,
     /// The tail read sleeps this long (a slow table).
     pub tail_sleep: Mutex<Duration>,
     pub index_read_down: AtomicBool,
@@ -1064,6 +1066,10 @@ pub fn etag_of(bytes: &[u8]) -> String {
 impl Execution for &World {
     async fn start(&self, name: &str, _: &Value) -> Result<(), StoreError> {
         self.started.lock().unwrap().push(name.into());
+        Ok(())
+    }
+    async fn start_hold(&self, name: &str, input: &Value) -> Result<(), StoreError> {
+        self.held.lock().unwrap().push((name.into(), input.clone()));
         Ok(())
     }
     async fn deployment(&self) -> Result<DeployedAs, StoreError> {

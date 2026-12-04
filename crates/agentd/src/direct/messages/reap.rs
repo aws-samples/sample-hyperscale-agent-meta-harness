@@ -33,6 +33,19 @@
 //! The reap says when it cannot vouch for what it did ([`Report::unverified`]: `/proc` could not be read, so an empty family is not
 //! known to be empty), only ends after two empty scans in a row, and keeps the engine by identity (the pid and start time agentd marked,
 //! [`Reaper::mark_engine`]) and not by parentage: when agentd is the init of its machine, tools the engine left reparent to agentd too.
+//!
+//! An engine that runs its session in a server it starts as its one child keeps that server with it ([`Reaper::with_server_child`];
+//! `crate::engine::session_in_server_child` names such an engine). The server carries the run's tag and the engine's user like a
+//! tool, and ending it would
+//! end the engine's session. It is the engine's one child in the scan; an engine with no child or with more than one names none, so
+//! which process the server is, is never guessed.
+//!
+//! Where the identity helper stands in front of the engine (the nobody route; [`Reaper::with_helper_in_front`], which
+//! [`Reaper::for_run`] sets from the run's sandbox through `crate::engine::sandbox_starts_behind_helper`), the process agentd started and
+//! marks is the helper. It makes the engine as its one child, stays as its parent and takes the engine with it when it ends. A cancel the
+//! engine answered keeps the helper, the helper's one child (the engine) and, where the engine runs one, the engine's server. A helper
+//! with no child or with more than one in a scan names no engine: the reap stops nothing more and does not vouch for the family
+//! ([`Report::unnamed`]).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -71,6 +84,9 @@ pub struct Report {
     pub remaining: Vec<u32>,
     /// `/proc` could not be read: an empty `remaining` then does not mean the family is gone.
     pub unverified: bool,
+    /// Behind the identity helper the engine could not be named in a scan: the helper had no child or more than one. The reap then
+    /// stops nothing more, and `unverified` is set too.
+    pub unnamed: bool,
 }
 
 /// `name` as a log line may carry it: a plain printable ASCII character stays, every other (a newline, a tab, a control character, a character
@@ -119,6 +135,22 @@ pub fn reaped_line(report: &Report) -> String {
     )
 }
 
+/// The log line when the reap after a cancel the engine answered cannot vouch that the cancelled turn's processes are gone: which
+/// processes survived, and why the reap does not vouch.
+pub fn survived_line(report: &Report) -> String {
+    format!(
+        "processes of the engine survived the kill: {:?}{}",
+        report.remaining,
+        if report.unnamed {
+            " (the engine behind the identity helper could not be named)"
+        } else if report.unverified {
+            " (the process list could not be read)"
+        } else {
+            ""
+        }
+    )
+}
+
 /// The user whose every process counts as the engine's: the engine's user when both it and agentd's own are known and differ. A sweep by
 /// user that could include agentd itself (same user) or whose own user is unknown is not done.
 pub fn sweep_uid(own: Option<u32>, engine: Option<u32>) -> Option<u32> {
@@ -136,13 +168,18 @@ pub struct Reaper {
     tag: String,
     /// The engine's user, when it is not agentd's own.
     uid: Option<u32>,
-    /// The engine agentd marked: its pid and the start time that tells it from a later process with the same pid.
+    /// The process agentd started for the engine and marked (the engine, or the identity helper in front of it): its pid and the start
+    /// time that tells it from a later process with the same pid.
     engine: Arc<Mutex<Option<(u32, u64)>>>,
     /// The run is sandboxed and shares agentd's user: the launcher's seccomp filter and the parent chain mark the family too.
     sandboxed: bool,
     /// Processes the reap never touches, with everything below them: `(pid, start time)` of the container runtime's front and
     /// supervisor. The start time tells the process from a later one that reused the pid.
     protected: Arc<Mutex<Vec<(u32, u64)>>>,
+    /// The engine runs its session in a server it starts as its one child ([`Self::with_server_child`]).
+    server_child: bool,
+    /// The identity helper stands in front of the engine ([`Self::with_helper_in_front`]).
+    helper_in_front: bool,
 }
 
 impl Reaper {
@@ -158,6 +195,8 @@ impl Reaper {
             engine: Arc::new(Mutex::new(None)),
             sandboxed: false,
             protected: Arc::new(Mutex::new(Vec::new())),
+            server_child: false,
+            helper_in_front: false,
         }
     }
 
@@ -171,13 +210,22 @@ impl Reaper {
             engine: Arc::new(Mutex::new(None)),
             sandboxed: false,
             protected: Arc::new(Mutex::new(Vec::new())),
+            server_child: false,
+            helper_in_front: false,
         }
     }
 
-    /// The reaper of one run: [`Self::new`], with the sandbox marks when the run is sandboxed (the `landlock` mode).
-    pub fn for_run(tag: &str, engine_uid: Option<u32>, sandboxed: bool) -> Self {
-        let reaper = Self::new(tag, engine_uid);
-        if sandboxed {
+    /// The reaper of one run: [`Self::new`], with the sandbox marks when the run has a sandbox (`sandbox`, the `landlock` mode), and with
+    /// [`Self::with_helper_in_front`] when that sandbox puts the identity helper in front of the engine (the nobody route,
+    /// `crate::engine::sandbox_starts_behind_helper`).
+    pub fn for_run(
+        tag: &str,
+        engine_uid: Option<u32>,
+        sandbox: Option<&crate::sandbox::Sandbox>,
+    ) -> Self {
+        let reaper = Self::new(tag, engine_uid)
+            .with_helper_in_front(crate::engine::sandbox_starts_behind_helper(sandbox));
+        if sandbox.is_some() {
             reaper.with_sandbox_marks()
         } else {
             reaper
@@ -190,6 +238,28 @@ impl Reaper {
     pub fn with_sandbox_marks(mut self) -> Self {
         self.sandboxed = true;
         self
+    }
+
+    /// Says whether the engine runs its session in a server it starts as its one child (`crate::engine::session_in_server_child`).
+    /// A cancel the engine answered then keeps that server with the engine: ending it would
+    /// end the engine's session.
+    #[must_use]
+    pub fn with_server_child(mut self, server: bool) -> Self {
+        self.server_child = server;
+        self
+    }
+
+    /// Says whether the identity helper stands in front of the engine (`crate::engine::sandbox_starts_behind_helper`): the process
+    /// agentd started and marks is then the helper, and the engine is the helper's one child.
+    #[must_use]
+    pub fn with_helper_in_front(mut self, helper: bool) -> Self {
+        self.helper_in_front = helper;
+        self
+    }
+
+    /// Whether the identity helper stands in front of the engine ([`Self::with_helper_in_front`]).
+    pub fn helper_in_front(&self) -> bool {
+        self.helper_in_front
     }
 
     /// Keeps the process `pid` and everything below it out of every scan and reap from now on. The start time is read now, so the
@@ -343,7 +413,8 @@ impl Reaper {
         }
     }
 
-    /// Whether `p` is the engine itself: the marked process, or when none is marked a child of agentd.
+    /// Whether `p` is the process agentd started for the engine (the engine, or the identity helper in front of it): the marked process,
+    /// or when none is marked a child of agentd.
     fn is_engine(&self, p: &Proc) -> bool {
         match *self.engine.lock().unwrap_or_else(|p| p.into_inner()) {
             Some((pid, start)) => p.pid == pid && p.start == start,
@@ -351,13 +422,39 @@ impl Reaper {
         }
     }
 
-    /// The engine itself: the member of the family agentd marked, else the members agentd started.
+    /// The engine's own processes as a cancel the engine answered keeps them: the member of the family agentd marked, else the members
+    /// agentd started; behind the identity helper that process's one child too ([`Self::with_helper_in_front`]); and the engine's server
+    /// where the engine runs one ([`Self::with_server_child`]). Empty when the helper stands in front and the engine cannot be named.
     pub fn engine_pids(&self) -> Vec<u32> {
-        self.scan()
+        self.kept(&self.scan()).unwrap_or_default()
+    }
+
+    /// What a cancel the engine answered keeps of the scan `all`: the process agentd started for the engine; behind the identity helper
+    /// that process's one child, which is the engine; and, for an engine that runs its session in a server it starts as its one child,
+    /// that server. An engine with no child or with more than one in the scan names no server. `None` when the helper stands in front and
+    /// has no child or more than one in the scan: which process is the engine is never guessed.
+    fn kept(&self, all: &[Proc]) -> Option<Vec<u32>> {
+        let started: Vec<u32> = all
             .iter()
             .filter(|p| self.is_engine(p))
             .map(|p| p.pid)
-            .collect()
+            .collect();
+        let engines: Vec<u32> = if self.helper_in_front {
+            started
+                .iter()
+                .map(|helper| one_child(all, *helper))
+                .collect::<Option<Vec<u32>>>()?
+        } else {
+            started.clone()
+        };
+        let mut out = started;
+        if self.helper_in_front {
+            out.extend(&engines);
+        }
+        if self.server_child {
+            out.extend(engines.iter().filter_map(|engine| one_child(all, *engine)));
+        }
+        Some(out)
     }
 
     fn read(&self, pid: u32) -> Option<Proc> {
@@ -395,7 +492,9 @@ impl Reaper {
     }
 
     /// Kills the family and waits until two scans in a row find none of it, for at most `bound`. With `keep_engine` the engine stays (a
-    /// cancel the engine answered: its tools go, it does not). Blocking: the caller runs it where blocking is allowed.
+    /// cancel the engine answered: its tools go, it does not), with its server where it runs one, and behind the identity helper with the
+    /// helper; a helper with no child or more than one names no engine, and the reap stops there ([`Report::unnamed`]). Blocking: the
+    /// caller runs it where blocking is allowed.
     pub fn reap_blocking(&self, keep_engine: bool, bound: Duration) -> Report {
         let end = Instant::now() + bound;
         let mut report = Report::default();
@@ -406,10 +505,18 @@ impl Reaper {
                 report.unverified = true;
                 return report;
             };
-            let family: Vec<Proc> = all
-                .into_iter()
-                .filter(|p| !(keep_engine && self.is_engine(p)))
-                .collect();
+            let keep = if keep_engine {
+                let Some(keep) = self.kept(&all) else {
+                    // Behind the identity helper the engine cannot be named: nothing more is stopped, and the reap does not vouch.
+                    report.unnamed = true;
+                    report.unverified = true;
+                    return report;
+                };
+                keep
+            } else {
+                Vec::new()
+            };
+            let family: Vec<Proc> = all.into_iter().filter(|p| !keep.contains(&p.pid)).collect();
             if family.is_empty() {
                 // A process started between the scan and the kill shows on the next one; two empty scans in a row end it.
                 empty_scans += 1;
@@ -437,6 +544,15 @@ impl Reaper {
             report.rounds += 1;
             std::thread::sleep(Duration::from_millis(15));
         }
+    }
+}
+
+/// The one process of `all` whose parent is `parent`; `None` when it has no child or more than one there.
+fn one_child(all: &[Proc], parent: u32) -> Option<u32> {
+    let mut children = all.iter().filter(|p| p.ppid == parent);
+    match (children.next(), children.next()) {
+        (Some(only), None) => Some(only.pid),
+        _ => None,
     }
 }
 

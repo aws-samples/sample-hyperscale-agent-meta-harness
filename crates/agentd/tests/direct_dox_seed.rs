@@ -284,6 +284,29 @@ async fn b766_the_starter_is_the_root_agents_md_at_the_first_prompt_and_its_comm
     );
 }
 
+// Issue 1124: the starter commit carries both dates of the head it sits on, so that every session of the run makes the same commit; it is
+// therefore dated before the run began. The user guide says so (its section on the DOX starter), and this test holds the fact.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1124_the_starter_commit_carries_the_dates_of_its_parent() {
+    let mut d = Direct::start(Opts::default()).await;
+    with_skills(&mut d, &[delivery_skill()]);
+    let orig = original_head(&d);
+    let (_, seen) = run_probed(&d).await;
+    seen.expect("the engine got a first prompt");
+    let base = d.summary().git.base_sha.clone().unwrap();
+    let wt = d.worktree();
+    assert_eq!(
+        git(&wt, &["log", "-1", "--format=%s|%P", &base]),
+        format!("{}|{orig}", dox::SEED_SUBJECT)
+    );
+    // Both dates of the starter commit are the committer time of the head it sits on.
+    let orig_time = git(&wt, &["log", "-1", "--format=%ct", &orig]);
+    assert_eq!(
+        git(&wt, &["log", "-1", "--format=%at|%ct", &base]),
+        format!("{orig_time}|{orig_time}")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn b766_the_starter_is_not_counted_as_the_runs_own_change() {
     let mut with = Direct::start(Opts::default()).await;

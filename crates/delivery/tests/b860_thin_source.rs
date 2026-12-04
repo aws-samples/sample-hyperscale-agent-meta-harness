@@ -300,6 +300,7 @@ async fn b860_a_base_staged_twice_names_the_same_commits() {
         base_ref: None,
         from_run: None,
         container_signals: None,
+        read_repos: Vec::new(),
     };
     let key = repo_bundle_key(RUN);
 

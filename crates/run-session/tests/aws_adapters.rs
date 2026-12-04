@@ -2093,3 +2093,36 @@ async fn b853_the_flag_is_read_where_it_is_written() {
         json!({"PK": {"S": run_pk()}, "SK": {"S": "META"}})
     );
 }
+
+// Issue 1145: the one write that launches a held run: the condition comes off and the version moves only while the run is active and
+// holds it; a failed condition (a cancel came first) is false, and any other failure may pass on a retry.
+#[tokio::test]
+async fn i1145_the_launch_write_takes_the_condition_off_only_while_the_run_waits() {
+    let r = json10(vec![(200, "{}"), (400, CCF), (500, DDB_500)]);
+    let s = ddb(&r);
+    let run = run_item();
+    assert!(s.launch_held(&run).await.unwrap());
+    assert!(!s.launch_held(&run).await.unwrap());
+    assert_eq!(
+        s.launch_held(&run).await.unwrap_err().error_type(),
+        "RunSessionUnavailable"
+    );
+    let b = &bodies(&r)[0];
+    assert_eq!(target(&r, 0), "DynamoDB_20120810.UpdateItem");
+    assert_eq!(
+        b["Key"],
+        json!({"PK": {"S": run_pk()}, "SK": {"S": "META"}})
+    );
+    assert_eq!(b["UpdateExpression"], "REMOVE startWhen SET #v = #v + :one");
+    assert_eq!(
+        b["ConditionExpression"],
+        "#status = :active AND attribute_exists(startWhen)"
+    );
+    assert_eq!(b["ExpressionAttributeNames"]["#status"], "status");
+    assert_eq!(b["ExpressionAttributeNames"]["#v"], "version");
+    assert_eq!(
+        b["ExpressionAttributeValues"][":active"],
+        json!({"S": "active"})
+    );
+    assert_eq!(b["ExpressionAttributeValues"][":one"], json!({"N": "1"}));
+}

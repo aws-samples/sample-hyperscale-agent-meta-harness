@@ -30,6 +30,7 @@ fn facts(engine: Engine, message: Option<&str>) -> PrFacts<'_> {
         starter: None,
         review: None,
         switched: None,
+        committed_by_harness: false,
     }
 }
 

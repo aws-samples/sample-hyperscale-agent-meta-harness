@@ -28,9 +28,12 @@ use agentd::direct::goal::watch::{
     Answer, Command, MIN_NEW_LINES, Watch, WatchLimits, input_key, output_key,
 };
 use agentd::direct::hooks::{DirectHook, Hooks};
+use agentd::direct::retry::RESUME_PROMPT_INTERRUPTED;
 use common::plugin_folder;
 use direct_support::{Direct, Opts};
-use harness_protocol::direct::{DirectOutcome, GoalOptions, HARNESS_STOP_PREFIX};
+use harness_protocol::direct::{
+    DirectAttemptResult, DirectOutcome, GoalOptions, HARNESS_STOP_PREFIX,
+};
 use harness_protocol::runtime::{InvocationResponse, TurnOutcome};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -778,4 +781,305 @@ async fn a_run_whose_calls_keep_failing_ends_with_the_old_words() {
     let label = assert_braked(&d, &resp);
     assert!(label.contains("tool calls in a row"), "{label}");
     assert!(!label.contains("brought something new"), "{label}");
+}
+
+// ---- a resume after a provider failure ---------------------------------------------------------------------------------------------
+// Issue 1139: the window ran through three tries that the engine's own request timeout ended, and the brake ended the run at the first
+// call of the fourth. The time and the calls of a try that a provider failure ended do not count: the resume starts the window again.
+
+/// The run of `goal_timeout_resume_window` with 3 resumes and a pause of 20 ms before each.
+async fn start_resume() -> Direct {
+    Direct::start(Opts {
+        scenario: "goal_timeout_resume_window",
+        timeout_s: 90,
+        edit_cfg: Some(Box::new(|c| {
+            c.direct.provider_retries = 3;
+            c.direct.provider_retry_pause = Duration::from_millis(20);
+        })),
+        ..Opts::default()
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1139_the_resume_after_a_provider_timeout_starts_the_window_again() {
+    let d = start_resume().await;
+    let resp = run(
+        &d,
+        settings(&[
+            ("AGENTD_GOAL_NEW_CALLS", "0"),
+            ("AGENTD_STALL_BUSY_PCT", "0"),
+        ]),
+    )
+    .await;
+    assert_eq!(
+        resp.outcome,
+        TurnOutcome::Completed,
+        "{resp:?}\n{}\n{:?}",
+        d.engine_trace(),
+        phases(&d)
+    );
+    let s = d.summary();
+    // TRIGGER PRESENT: the first try made 3 calls (the window needs 3), stayed open past the window of 10 s and ended on the engine's
+    // own request timeout; the old rule ended the run at the resume's first call.
+    assert!(s.attempts.len() >= 2, "{:?}", s.attempts);
+    assert_eq!(s.attempts[0].result, DirectAttemptResult::ProviderError);
+    assert!(
+        s.attempts[0]
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("The operation timed out."),
+        "{:?}",
+        s.attempts[0].detail
+    );
+    let first = agentd::time::parse_rfc3339(&s.attempts[0].ended_at).unwrap()
+        - agentd::time::parse_rfc3339(&s.attempts[0].started_at).unwrap();
+    assert!(first >= 11, "the first try ran {first} s");
+    assert!(s.tool_calls >= 5, "{}", s.tool_calls);
+    assert!(
+        !phases(&d).contains(&"brake".to_string()),
+        "{:?}\n{}",
+        phases(&d),
+        s.label
+    );
+    assert!(!s.label.contains("made no progress"), "{}", s.label);
+    assert_eq!(s.outcome, DirectOutcome::ReportedDone, "{}", s.label);
+    assert!(d.worktree().join("notes/result.txt").exists());
+}
+
+// The label of that run said "no file changed" although the engine had written the goal card in `.ham/lifecycle/`, which the delivered
+// commit held. The progress check leaves the lifecycle records out by design; the brake's words now say that only they changed.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1139_a_brake_after_an_edit_of_the_records_alone_says_only_the_records_changed() {
+    let d = start("goal_records_only").await;
+    let resp = run(
+        &d,
+        settings(&[
+            ("AGENTD_GOAL_NEW_CALLS", "0"),
+            ("AGENTD_STALL_BUSY_PCT", "0"),
+        ]),
+    )
+    .await;
+    let label = assert_braked(&d, &resp);
+    // TRIGGER PRESENT: the engine wrote the goal card after the brake's first look, and then 30 calls in a row changed nothing else.
+    assert!(d.worktree().join(".ham/lifecycle/GOAL.md").exists());
+    assert!(label.contains("tool calls in a row"), "{label}");
+    assert!(label.contains("only the records changed"), "{label}");
+    assert!(!label.contains("no file changed"), "{label}");
+    let detail = d.summary().detail.unwrap_or_default();
+    assert!(detail.contains("only the records changed"), "{detail}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1139_a_brake_with_no_edit_at_all_still_says_no_file_changed() {
+    let d = start("goal_explore_repeat").await;
+    let resp = run(&d, settings(&[])).await;
+    let label = assert_braked(&d, &resp);
+    assert!(label.contains("no file changed"), "{label}");
+    assert!(!label.contains("only the records changed"), "{label}");
+}
+
+// ---- issues 1139 and 1142: two tries that the engine's own request timeout ends, then a switch of route --------------------------------
+// The case of issue 1139 with the ladder of release 5.48: two tries that the engine's own request timeout ends on the chosen route, then
+// a switch of route. The window (10 s) runs through both tries; the run must reach the other route and finish.
+
+const I1139_OTHER_ROUTE: &str = "global.anthropic.claude-opus-5-5";
+
+fn i1139_route(id: &str) -> harness_protocol::direct::DirectModelSpec {
+    harness_protocol::direct::DirectModelSpec {
+        id: id.into(),
+        region: "us-east-1".into(),
+        protocol: harness_protocol::common::Protocol::Converse,
+        context_tokens: 1_000_000,
+        max_output_tokens: 128_000,
+        default_reasoning_effort: None,
+    }
+}
+
+async fn i1139_start_switch() -> Direct {
+    Direct::start(Opts {
+        scenario: "goal_two_timeouts_switch",
+        timeout_s: 90,
+        failover: vec![i1139_route(I1139_OTHER_ROUTE)],
+        edit_cfg: Some(Box::new(|c| {
+            c.direct.provider_retries = 3;
+            c.direct.provider_retry_pause = Duration::from_millis(20);
+            c.direct.failover_wait = Duration::from_millis(100);
+            c.direct.failover_wait_cap = Duration::from_millis(200);
+            c.direct.failover_probe = false;
+        })),
+        ..Opts::default()
+    })
+    .await
+}
+
+fn i1139_try_s(s: &harness_protocol::direct::DirectSummary, i: usize) -> i64 {
+    agentd::time::parse_rfc3339(&s.attempts[i].ended_at).unwrap()
+        - agentd::time::parse_rfc3339(&s.attempts[i].started_at).unwrap()
+}
+
+// Issue 1142: the summary's timing sums the whole length of both tries, not one of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1142_the_timing_sums_the_two_timed_out_tries() {
+    let d = i1139_start_switch().await;
+    let resp = run(
+        &d,
+        settings(&[
+            ("AGENTD_GOAL_NEW_CALLS", "0"),
+            ("AGENTD_STALL_BUSY_PCT", "0"),
+        ]),
+    )
+    .await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let s = d.summary();
+    assert!(s.attempts.len() >= 3, "{:?}", s.attempts);
+    let (a0, a1) = (i1139_try_s(&s, 0), i1139_try_s(&s, 1));
+    let t = i64::try_from(
+        s.timing
+            .timed_out_s
+            .expect("two tries ended on the engine's time limit"),
+    )
+    .unwrap();
+    assert!(
+        (t - (a0 + a1)).abs() <= 2,
+        "timed out {t} s; the tries {a0} s and {a1} s"
+    );
+    assert!(
+        t > a0.max(a1) + 5,
+        "timed out {t} s is one try ({a0} s, {a1} s)"
+    );
+}
+
+// Issue 1139, the issue's own case: the two timed-out tries run past the window, and the run still reaches the other route and finishes.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1139_two_timeouts_and_a_switch_reach_the_other_route_before_the_window_ends_the_run() {
+    let d = i1139_start_switch().await;
+    let resp = run(
+        &d,
+        settings(&[
+            ("AGENTD_GOAL_NEW_CALLS", "0"),
+            ("AGENTD_STALL_BUSY_PCT", "0"),
+        ]),
+    )
+    .await;
+    assert_eq!(
+        resp.outcome,
+        TurnOutcome::Completed,
+        "{resp:?}\n{}\n{:?}",
+        d.engine_trace(),
+        phases(&d)
+    );
+    let s = d.summary();
+    assert!(
+        !phases(&d).contains(&"brake".to_string()),
+        "{:?}\n{}",
+        phases(&d),
+        s.label
+    );
+    assert!(!s.label.contains("made no progress"), "{}", s.label);
+    assert!(s.attempts.len() >= 3, "{:?}", s.attempts);
+    for a in &s.attempts[..2] {
+        assert_eq!(
+            a.result,
+            DirectAttemptResult::ProviderError,
+            "{:?}",
+            s.attempts
+        );
+        assert!(
+            a.detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("The operation timed out."),
+            "{:?}",
+            a.detail
+        );
+    }
+    // TRIGGER PRESENT: each try ran past the window of 10 s.
+    assert!(i1139_try_s(&s, 0) >= 11, "{:?}", s.attempts);
+    assert!(i1139_try_s(&s, 1) >= 11, "{:?}", s.attempts);
+    assert_eq!(s.switches.len(), 1, "{:?}", s.switches);
+    assert_eq!(s.switches[0].to, I1139_OTHER_ROUTE);
+    assert_eq!(s.outcome, DirectOutcome::ReportedDone, "{}", s.label);
+    assert!(d.worktree().join("notes/result.txt").exists());
+}
+
+// Issue 1139: a records edit made BEFORE the stretch the brake is about leaves "no file changed" as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1139_a_records_edit_before_the_stretch_keeps_no_file_changed() {
+    let d = start("goal_records_before_stretch").await;
+    let resp = run(
+        &d,
+        settings(&[
+            ("AGENTD_GOAL_NEW_CALLS", "0"),
+            ("AGENTD_STALL_BUSY_PCT", "0"),
+        ]),
+    )
+    .await;
+    let label = assert_braked(&d, &resp);
+    // TRIGGER PRESENT: the records were written in the first round, a real file in the second, then the calls changed nothing.
+    assert!(d.worktree().join(".ham/lifecycle/GOAL.md").exists());
+    assert!(d.worktree().join("notes/plan.txt").exists());
+    assert!(label.contains("no file changed"), "{label}");
+    assert!(!label.contains("only the records changed"), "{label}");
+}
+
+// ---- issue 1139: a prompt that is not the resume after a provider failure keeps the counts ----------------------------------------------
+// Only the resume after a provider failure starts the brake's counts and window again. The silence resume (RESUME_PROMPT_INTERRUPTED) keeps
+// them: the calls before the silence and those of the resume are one stretch with no file changed, and the brake ends the run on it.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1139_a_silence_resume_keeps_the_counts_of_the_brake_from_before_it() {
+    let d = Direct::start(Opts {
+        scenario: "goal_silence_resume_counts",
+        timeout_s: 90,
+        provider_silence_s: Some(2),
+        ..Opts::default()
+    })
+    .await;
+    let resp = run(
+        &d,
+        settings(&[
+            ("AGENTD_GOAL_NEW_CALLS", "0"),
+            ("AGENTD_STALL_BUSY_PCT", "0"),
+            ("AGENTD_GOAL_ROUND_WINDOW_S", "60"),
+        ]),
+    )
+    .await;
+    // TRIGGER PRESENT: the first prompt's run made 20 calls and went quiet past the silence limit; the driver's cancel ended it, and the
+    // driver resumed the session with the silence sentence.
+    assert!(
+        d.fake_engine_log()
+            .contains("session/cancel ends the round"),
+        "{}",
+        d.fake_engine_log()
+    );
+    assert_eq!(
+        d.prompts_received().get(1).map(String::as_str),
+        Some(RESUME_PROMPT_INTERRUPTED),
+        "{:?}",
+        d.prompts_received()
+    );
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let s = d.summary();
+    assert_eq!(
+        s.outcome,
+        DirectOutcome::StoppedOther,
+        "{}\n{:?}",
+        s.label,
+        phases(&d)
+    );
+    assert!(
+        s.label
+            .starts_with("Cline stopped: the harness ended the run (Cline made no progress in "),
+        "{}",
+        s.label
+    );
+    assert!(s.label.contains("tool calls in a row"), "{}", s.label);
+    assert!(
+        phases(&d).contains(&"brake".to_string()),
+        "{:?}",
+        phases(&d)
+    );
 }

@@ -17,6 +17,7 @@
 //! new and never through a link. A name that is not a plain file name is refused here too, whatever the caller checked. A failed placement
 //! removes only what it made.
 
+use super::repos::ReadCopy;
 use crate::direct::context::ContextDir;
 use harness_protocol::direct::{Attachment, is_reserved_attachment_name, valid_attachment_name};
 use serde_json::json;
@@ -105,6 +106,18 @@ pub fn place(
     items: &[Attachment],
     now: &str,
 ) -> Result<Placed, String> {
+    place_with_repos(context, run_id, items, now, &[])
+}
+
+/// [`place`], with the copies of the repositories the run reads ([`super::repos::place`], issue 1082) listed in both indexes: `repos` in
+/// `INDEX.json` and a second table in `INDEX.md`. With no copy the indexes are those of [`place`] byte for byte.
+pub fn place_with_repos(
+    context: &ContextDir,
+    run_id: &str,
+    items: &[Attachment],
+    now: &str,
+    repos: &[ReadCopy],
+) -> Result<Placed, String> {
     for a in items {
         if !valid_attachment_name(&a.name) || is_reserved_attachment_name(&a.name) {
             return Err(format!(
@@ -136,7 +149,7 @@ pub fn place(
         Err(e) => return Err(io("the directory", &e)),
     }
     std::fs::create_dir(&dir).map_err(|e| io("the directory", &e))?;
-    let result = write_all(&dir, run_id, items, now);
+    let result = write_all(&dir, run_id, items, now, repos);
     if result.is_err() {
         // Only what this call made: the directory did not exist (or was agentd's own) before it.
         let _ = std::fs::remove_dir_all(&dir);
@@ -144,7 +157,13 @@ pub fn place(
     result
 }
 
-fn write_all(dir: &Path, run_id: &str, items: &[Attachment], now: &str) -> Result<Placed, String> {
+fn write_all(
+    dir: &Path,
+    run_id: &str,
+    items: &[Attachment],
+    now: &str,
+    repos: &[ReadCopy],
+) -> Result<Placed, String> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
         .map_err(|e| io("the directory", &e))?;
     let digest = sha256_hex(
@@ -180,9 +199,15 @@ fn write_all(dir: &Path, run_id: &str, items: &[Attachment], now: &str) -> Resul
             row
         })
         .collect();
-    let mut index =
-        serde_json::to_string(&json!({"schema": INDEX_SCHEMA, "run": run_id, "items": rows}))
-            .map_err(|e| format!("attachments: index: {e}"))?;
+    let mut doc = json!({"schema": INDEX_SCHEMA, "run": run_id, "items": rows});
+    if !repos.is_empty() {
+        let copies: Vec<_> = repos
+            .iter()
+            .map(|c| json!({"repo": c.repo, "ref": c.git_ref, "commit": c.commit, "path": c.path.display().to_string(), "files": c.files}))
+            .collect();
+        doc["repos"] = json!(copies);
+    }
+    let mut index = serde_json::to_string(&doc).map_err(|e| format!("attachments: index: {e}"))?;
     index.push('\n');
     write_new(&dir.join(INDEX_JSON), index.as_bytes())?;
     let mut table = String::from(
@@ -201,6 +226,22 @@ fn write_all(dir: &Path, run_id: &str, items: &[Attachment], now: &str) -> Resul
             p.sha256,
             p.name
         ));
+    }
+    if !repos.is_empty() {
+        table.push_str(
+            "\n## Repositories you can read\n\nEach folder is a read-only copy of a repository of this stage at the commit of its branch, without \
+             its history. Read the files there and do not change them: nothing in these folders is delivered.\n\n\
+             | Repository | Branch | Commit | Folder |\n| --- | --- | --- | --- |\n",
+        );
+        for c in repos {
+            let branch = c.git_ref.strip_prefix("refs/heads/").unwrap_or(&c.git_ref);
+            table.push_str(&format!(
+                "| {} | {branch} | {} | {} |\n",
+                c.repo,
+                c.commit,
+                c.path.display()
+            ));
+        }
     }
     write_new(&dir.join(INDEX_MD), table.as_bytes())?;
     Ok(Placed {

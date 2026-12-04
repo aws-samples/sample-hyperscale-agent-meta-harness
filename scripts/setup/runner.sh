@@ -93,8 +93,11 @@ RN_SAME_WHY=""
 RN_BLOCKED_WHY=""
 # RN_BLOCKED_FAILED is 1 when the runner stays because a look or a write of the removal guard failed (that is RETAINED, exit 8), 0 when another setup uses it.
 # RN_LOCK_LEFT is 1 once this run has left a shared lock to another setup (rn_lock_leave).
+# Issue 1134: RN_BLOCKED_SHARED (set by every call of rn_remove_blocked) is 1 when the guard kept the runner only because another setup is at work under this
+# run's own lock, and RN_RELEASE_LAST=1 asks the next rn_lease_release to keep the lock when it finds this run alone under it (rn_release_end sets it for one call).
 RN_BLOCKED_FAILED=0
 RN_LOCK_LEFT=0
+RN_RELEASE_LAST=0
 RN_LOCK_PARTIES=""
 RN_LOCK_OTHERS=""
 # RN_LOCK_DEPLOYS is `no` while this run's hold of the lock changes nothing on the stage: an update that builds only the client (SETUP_CLIENT_ONLY), the removal of a
@@ -137,7 +140,8 @@ RN_LOCK_HANGUP_TRAP='rn_lock_hangup
 RN_TEMPLATE_STARTING=0
 # RN_RELEASE is what the last rn_lease_release did with this run's lock: `released` (deleted, or gone already), `shared` (another setup that follows the same build
 # is still at work under it, so the lock stays for that setup), `other` (the lock in its place holds another token and is left alone), `kept` (the read or the delete
-# failed, so the lock stays as this run left it; RN_RELEASE_ERR is the error and RN_RELEASE_HINT what it names) or `none` (this run held no lock).
+# failed, so the lock stays as this run left it; RN_RELEASE_ERR is the error and RN_RELEASE_HINT what it names), `last` (this run is alone under the lock that
+# it still holds, and removes the runner before it releases it: RN_RELEASE_LAST, issue 1134) or `none` (this run held no lock).
 RN_RELEASE=none
 RN_RELEASE_ERR=""
 RN_RELEASE_HINT=""
@@ -706,8 +710,10 @@ rn_upload() {
 # attached to or waited for, never raced.
 # SSM has no conditional write: two setups that write the shared lock in the same moment can each replace the other's value. A setup that writes itself into a
 # shared lock reads it back after a short pause and writes itself in again when its entry is gone (rn_lock_renew); the setup that is about to remove the runner waits twice
-# that pause before its guard reads the lock (full_runner_end); and a setup that has left the lock to another one reads it once more, because that one may have ended
-# at the same moment and left it back (rn_lock_left_back). The pause is HAMH_SETUP_LOCK_SETTLE_SECONDS (5 by default; the tests set 0).
+# that pause before its guard reads the lock (full_runner_end); a setup that has left the lock to another one reads it once more, because that one may have ended
+# at the same moment and left it back (rn_lock_left_back); and a setup whose guard found another one at work decides at its release, on the read that gives the lock
+# back: when the other one has left the lock to it since the guard's read, it is the last one and removes the runner first (rn_lease_release with RN_RELEASE_LAST,
+# issue 1134). The pause is HAMH_SETUP_LOCK_SETTLE_SECONDS (5 by default; the tests set 0).
 # The number is the one integer line of crates/control-api/deploy-lock-stale-seconds.txt. The stage's API service embeds the same file for its own use of the rule: a lock that was
 # written within that time closes the stage to new runs. So the two cannot differ. The file lies inside the paths the source tree of
 # a stage covers, so a release that changes the number alone deploys it. A partial copy of the tree without the file gets the same number.
@@ -1434,7 +1440,12 @@ rn_lock_take_out() {
 # The stage's API service starts no new runs while the lock is there, so a lock that stays is said. RN_RELEASE (above) keeps what happened, and the function returns
 # 1 when the lock stays although this run meant to give it back (`kept`: the read that checks the token, or the delete, failed). Nothing says "released" without a delete
 # that went through (rn_release_said). A lock that stays is said here as a warning (rn_release_kept); with `quiet` the caller says it, under its own message.
+# Issue 1134: RN_RELEASE_LAST=1 (set by rn_release_end for one call) says that this run's removal guard found another setup at work under the lock. When the read of
+# the release then finds this run alone under its lock (the other setup has left it to this run since), this run is the last one: the lock stays held and is not
+# deleted, RN_RELEASE is `last`, and the caller removes the runner and calls the release again. The decision is made on the same read that would delete the lock.
 rn_lease_release() {
+  local last=${RN_RELEASE_LAST:-0}
+  RN_RELEASE_LAST=0
   RN_RELEASE=none
   RN_RELEASE_ERR=""
   RN_RELEASE_HINT=""
@@ -1454,6 +1465,9 @@ rn_lease_release() {
     # the lock stays for the other setup, also when this run could not take itself out of it: its entry then ages
     rn_lock_leave || true
     RN_RELEASE=shared
+  elif [ "$last" = 1 ]; then
+    RN_RELEASE=last
+    return 0
   elif aws_run ssm delete-parameter --name "$(rn_lock_name)" || aws_missing; then
     RN_RELEASE=released
   else
@@ -2344,7 +2358,7 @@ rn_finish_command() {
 # installed, and says the stage is unchanged; one that may have changed the stage keeps the runner for the retry, and says the stage may hold partial changes. A first setup keeps
 # its runner for the retry.
 rn_fail_result() {
-  local code phase detail_text unchanged=0 until="" cdk_window="" interrupted=0 action="" step stage_same=0 gone="The runner is removed."
+  local code phase detail_text unchanged=0 until="" cdk_window="" interrupted=0 action="" step stage_same=0 gone="The runner is removed." shared_rc=0
   code=$(rn_fail_code)
   phase=$(rn_res failedPhase)
   step=$(rn_res failedStep)
@@ -2364,11 +2378,12 @@ rn_fail_result() {
   st_set failedPhase "${phase:-unknown}" || true
   st_set detail "$(printf '%s' "$detail_text" | tr -c '[:print:]' ' ' | tr -d '\042\134' | cut -c1-200)" || true
   st_save || true
-  [ "$unchanged" != 1 ] || rn_remove || true
+  # issue 1134: a runner that another setup of this build uses stays for now; the release decides whether this run is the last one (rn_release_end)
+  [ "$unchanged" != 1 ] || rn_remove shared || shared_rc=$?
+  # a build that ended while it was changing the stage keeps the lock with a mark, so the next run names it and waits for a stack that is still changing (U33)
+  if [ "$interrupted" = 1 ]; then rn_lock_mark deploy-interrupted; else rn_release_end "$shared_rc" "$unchanged"; fi
   # a runner that another setup uses stays (rn_remove_blocked); that is no RETAINED
   if [ "$unchanged" = 1 ] && [ "$RUNNER_LEFT" != 1 ] && [ "$RN_EXISTS" = 1 ]; then gone="The runner stays installed: $RN_BLOCKED_WHY."; fi
-  # a build that ended while it was changing the stage keeps the lock with a mark, so the next run names it and waits for a stack that is still changing (U33)
-  if [ "$interrupted" = 1 ]; then rn_lock_mark deploy-interrupted; else rn_lease_release; fi
   [ -z "$RN_EXPIRES" ] || until=" Its role can assume the CDK roles until $RN_EXPIRES UTC."
   [ -z "$RN_EXPIRES" ] || cdk_window="; its role can assume the CDK roles until $RN_EXPIRES UTC and not after"
   if [ "$phase" = refused ] || { [ "$phase" = deploy ] && [ "$stage_same" = 1 ]; }; then
@@ -2568,6 +2583,7 @@ rn_remove_blocked() {
   local ids id n=0 some=""
   RN_BLOCKED_WHY=""
   RN_BLOCKED_FAILED=0
+  RN_BLOCKED_SHARED=0
   if ! rn_lock_read; then
     RN_BLOCKED_FAILED=1
     RN_BLOCKED_WHY="the deploy lock $(rn_lock_name) could not be read (${AWS_ERR:-no answer})"
@@ -2579,6 +2595,7 @@ rn_remove_blocked() {
   fi
   if [ -n "$RN_LOCK_TEXT" ] && rn_lock_others; then
     RN_BLOCKED_WHY="another setup follows the same build and still uses the runner ($(printf '%s' "$RN_LOCK_OTHERS" | sed 's/@[^,]*//g; s/,/, /g'))"
+    RN_BLOCKED_SHARED=1
     return 0
   fi
   [ -n "$RN_PROJECT" ] || return 1
@@ -2613,6 +2630,38 @@ rn_remove_blocked() {
   return 1
 }
 
+# rn_remove_blocked_said: the one warning that the runner stays because the removal guard found it in use (RN_BLOCKED_WHY), and its line in the log.
+rn_remove_blocked_said() {
+  warn "the runner stack $SETUP_RUNNER_STACK is not removed: $RN_BLOCKED_WHY. The setup that uses the runner removes it when it ends; ./setup.sh --full removes a runner that stays on a deployed stage."
+  log_line "runner not removed: $RN_BLOCKED_WHY"
+}
+
+# rn_release_end <code of `rn_remove shared`> <1 when this run meant to remove the runner> (issue 1134): the end of a run under its deploy lock. The release decides on
+# the read that would delete the lock: a run whose guard kept the runner only for another setup at work (code 3) and that is alone under the lock by then (that
+# setup has left it to this run in between) is the last one: it removes the runner and then releases the lock. A run that left the lock to the other setup reads it
+# once more (rn_lock_left_back): named again with no other setup at work, it is the last one too. The one warning that the runner stays (rn_remove_blocked_said)
+# comes after these looks, while the runner still stays for a setup at work. A removal made here says its own warning when a third setup has joined meanwhile.
+rn_release_end() {
+  local rc=$1 wanted=$2
+  RN_LOCK_LEFT=0
+  [ "$rc" != 3 ] || RN_RELEASE_LAST=1
+  rn_lease_release
+  if [ "$RN_RELEASE" = last ]; then
+    log_line "the setup this run waited for has left the deploy lock to it: this run is the last one under it"
+    rc=0
+    rn_remove || true
+    rn_lease_release
+  elif [ "$wanted" = 1 ] && [ "$RN_LOCK_LEFT" = 1 ] && [ "$RN_EXISTS" = 1 ] && rn_lock_left_back; then
+    log_line "the setup this run left the deploy lock to ended at the same moment and left it back: this run is the last one under it"
+    rc=0
+    RN_LOCK_HELD=1
+    rn_remove || true
+    rn_lease_release
+  fi
+  [ "$rc" != 3 ] || [ "$RN_EXISTS" != 1 ] || rn_remove_blocked_said
+  return 0
+}
+
 # rn_retain_unchecked: the runner stays because a look or a write of the removal guard failed (RN_BLOCKED_WHY), not because another setup uses it. A runner is
 # never removed on a guess, and one that stays for that reason is a runner left behind: RETAINED, RUNNER_LEFT=1 (setup.sh ends with exit 8), and the way to remove it is
 # `./setup.sh --full`, which on a deployed stage builds nothing and runs the guard again.
@@ -2633,7 +2682,9 @@ rn_retain_unchecked() {
 # reason printed as RETAINED, when it cannot; RN_LEFT_WHY and RN_LEFT_COMMAND hold the reason and the command that removes the stack.
 # A runner that another setup uses is not removed (rn_remove_blocked; A4.4): the run says so in one warning, RN_EXISTS stays 1 and the return value is 2; that is no RETAINED,
 # because the setup that uses the runner removes it. `unguarded` is the teardown's word: it has looked at the lock and its build before its plan (td_busy), and the
-# stage it removes is the one the runner serves.
+# stage it removes is the one the runner serves. `shared` is the word of full_runner_end (issue 1134): when the runner stays because another setup is at work under
+# this run's own lock, the return value is 3 and nothing is said yet, because that setup may leave the lock to this run before the release; the caller says it
+# (rn_remove_blocked_said) once the release has decided that the runner stays.
 rn_remove() {
   local why="" role first second="" bucket_part="" status="" status_part="" retried=0 word=""
   RUNNER_LEFT=0
@@ -2646,8 +2697,11 @@ rn_remove() {
       rn_retain_unchecked
       return 1
     fi
-    warn "the runner stack $SETUP_RUNNER_STACK is not removed: $RN_BLOCKED_WHY. The setup that uses the runner removes it when it ends; ./setup.sh --full removes a runner that stays on a deployed stage."
-    log_line "runner not removed: $RN_BLOCKED_WHY"
+    if [ "${1:-}" = shared ] && [ "${RN_BLOCKED_SHARED:-0}" = 1 ]; then
+      log_line "the runner stays for now: $RN_BLOCKED_WHY; this run reads the deploy lock again when it gives it back"
+      return 3
+    fi
+    rn_remove_blocked_said
     return 2
   fi
   # A stack in ROLLBACK_COMPLETE that names no bucket and carries setup's tag (rn_runner_bare) is deleted as the run that installs a runner deletes it

@@ -68,6 +68,9 @@ pub struct Inner {
     pub agent_writes: Mutex<Vec<AgentItem>>,
     /// Another writer moves the run to this status just before the next `set_run_status` (a lost race).
     pub race_status: Mutex<Option<GoalStatus>>,
+    /// Issue 1145: another look of the same hold takes the start condition off just before the next `launch_held` (two looks of one
+    /// hold that both launch the run).
+    pub race_launched: Mutex<bool>,
     /// `stop` answers `false`: AgentCore no longer has the session.
     pub stop_gone: Mutex<bool>,
     /// Another writer creates this object just before the next `put_if_absent` of its key (a lost create-only write).
@@ -831,6 +834,8 @@ impl Mem {
             remove_earlier_records: None,
             memory_guard: None,
             idle_timeout_retries: None,
+            read_repos: Vec::new(),
+            start_when: None,
             test_command: None,
         };
         let body = serde_json::to_vec(&request).unwrap();
@@ -1052,6 +1057,17 @@ impl Mem {
     pub fn set_run_status_raw(&self, status: GoalStatus) {
         self.0.runs.lock().unwrap().get_mut(RUN).unwrap().status = status;
         self.0.goals.lock().unwrap().get_mut(RUN).unwrap().status = status;
+    }
+
+    /// Issue 1135: the backend version the Run item names (control-api writes it when it creates the run).
+    pub fn set_run_backend_version(&self, v: Option<&str>) {
+        self.0
+            .runs
+            .lock()
+            .unwrap()
+            .get_mut(RUN)
+            .unwrap()
+            .backend_version = v.map(str::to_string);
     }
 
     /// The engine the Run item names (control-api writes it from the request).
@@ -1464,6 +1480,24 @@ impl Store for Mem {
         self.failing("set_run_phase")?;
         self.0.runs.lock().unwrap().get_mut(run_id).unwrap().phase = phase;
         Ok(())
+    }
+    async fn launch_held(&self, run: &RunItem) -> Res<bool> {
+        self.failing("launch_held")?;
+        let mut runs = self.0.runs.lock().unwrap();
+        let stored = runs.get_mut(&run.run_id).unwrap();
+        if std::mem::take(&mut *self.0.race_launched.lock().unwrap()) {
+            stored.start_when = None;
+            stored.version += 1;
+        }
+        if let Some(other) = self.0.race_status.lock().unwrap().take() {
+            stored.status = other;
+        }
+        if stored.status != GoalStatus::Active || stored.start_when.is_none() {
+            return Ok(false);
+        }
+        stored.start_when = None;
+        stored.version += 1;
+        Ok(true)
     }
     async fn set_run_status(&self, run: &RunItem, to: GoalStatus, event: &Envelope) -> Res<bool> {
         self.failing("set_run_status")?;

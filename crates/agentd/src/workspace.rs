@@ -115,7 +115,7 @@ fn layout(workspace_root: &Path, run: &str, agent: &str) -> Worktree {
 /// `core.fileMode=true` whatever `.git/config` says: the turn commit records the exec bit a file has.
 /// No signing program (`commit.gpgSign`), no global attributes file and no `ext::` transport is used either, so a setting for one of them in a
 /// configuration file that slipped past [`GitState`] has nothing to start.
-const GIT_GUARDS: &[&str] = &[
+pub(crate) const GIT_GUARDS: &[&str] = &[
     "-c",
     "safe.directory=*",
     "-c",
@@ -137,7 +137,7 @@ const GIT_GUARDS: &[&str] = &[
 /// The variables of agentd's own environment that a git call keeps: where to find the programs git starts, the language and time zone of its
 /// messages, and the temp folder it was given. Nothing else of agentd's environment reaches a git call, so no `AWS_*` or `AGENTD_*` value,
 /// credential variable or `GIT_*` setting of the process can be read by a program a repository setting starts.
-fn passes_to_git(name: &str) -> bool {
+pub(crate) fn passes_to_git(name: &str) -> bool {
     matches!(name, "PATH" | "LANG" | "LANGUAGE" | "TZ" | "TMPDIR") || name.starts_with("LC_")
 }
 

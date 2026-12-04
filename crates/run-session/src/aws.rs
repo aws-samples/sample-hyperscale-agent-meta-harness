@@ -699,6 +699,30 @@ impl Store for DynamoStore {
         self.move_run_status(run, to, event, None).await
     }
 
+    async fn launch_held(&self, run: &RunItem) -> Res<bool> {
+        // Issue 1145: the condition comes off only while the run is `active` and holds it; the version moves, so a control-api write
+        // from an older read (a cancel) conflicts.
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(&run.run_id)))
+            .key("SK", s(keys::META))
+            .update_expression("REMOVE startWhen SET #v = #v + :one")
+            .condition_expression("#status = :active AND attribute_exists(startWhen)")
+            .expression_attribute_names("#status", "status")
+            .expression_attribute_names("#v", "version")
+            .expression_attribute_values(":active", status_word(GoalStatus::Active))
+            .expression_attribute_values(":one", AttributeValue::N("1".into()))
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(true),
+            Err(e) if conditional_failed(&e) => Ok(false),
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
     async fn set_run_stop(
         &self,
         run: &RunItem,

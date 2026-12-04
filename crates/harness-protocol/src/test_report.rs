@@ -76,6 +76,16 @@ pub const MAX_SUMMARY_DETAIL_CHARS: usize = 300;
 pub const REPORT_LIMIT_SETTING: &str = "run.report_command_minutes";
 /// The stage variable that sets the limit of one command when a run sets none; [`DEFAULT_REPORT_STEP_S`] is its default.
 pub const REPORT_LIMIT_VARIABLE: &str = "AGENTD_REPORT_STEP_S";
+/// The stage variable that sets the overall time of one report, which the checkout and every command share (issue 1132);
+/// [`DEFAULT_REPORT_BUDGET_S`] is its default.
+pub const REPORT_BUDGET_VARIABLE: &str = "AGENTD_REPORT_BUDGET_S";
+/// The overall time of one report when the stage sets none, in seconds: agentd's default and the driver's own ceiling for the report step.
+pub const DEFAULT_REPORT_BUDGET_S: u32 = 480;
+/// The first line of a report's `reason` when the command stopped at its limit had been given what was left of the report's overall time,
+/// which was less than the limit for one command (issue 1132). agentd writes it; [`TestReportSummary::limit_note`] and the sentence of the
+/// summary read it, so EVIDENCE.md and the pull request do not send the reader to the limit for one command. No wire change: `reason` is text.
+pub const REST_OF_TIME_REASON: &str =
+    "a command was stopped when the report's overall time ran out";
 /// Steps in one report: setup and test steps together.
 pub const MAX_REPORT_STEPS: usize = 32;
 
@@ -557,6 +567,15 @@ pub const STILL_BUILDING_REASON: &str =
 /// shows build work, and whether a test began is not known, so the sentence does not say that none did.
 pub const BUILD_WORK_REASON: &str = "the command was stopped while the end of its output showed build work: whether a test began is not known";
 
+/// The first line of a summary's `reason` when the command stopped had been given what was left of the report's overall time
+/// ([`REST_OF_TIME_REASON`], issue 1132) and was still building. The summary keeps both facts: the
+/// sentence says that the shared time ran out and that no test began, and the note of EVIDENCE.md names the shared time. A reader that does
+/// not know the line gives the plain sentence of a stopped command. No wire change: `reason` is text.
+pub const REST_OF_TIME_STILL_BUILDING_REASON: &str = "the report's overall time ran out while the command was still building: its output shows no test that began";
+
+/// The same for a command whose output ended in build work while whether a test began is not known ([`BUILD_WORK_REASON`]).
+pub const REST_OF_TIME_BUILD_WORK_REASON: &str = "the report's overall time ran out while the end of the command's output showed build work: whether a test began is not known";
+
 /// The starts of the lines a build or a package download prints before any test runs: cargo, the go tool, Maven and Gradle.
 const BUILD_LINE_STARTS: &[&str] = &[
     "Compiling ",
@@ -839,13 +858,17 @@ impl TestReport {
             .and_then(|s| collection_stop(&s.output_tail));
         // A command stopped while the end of its output showed build work gives the report its reason: the worker's "a command was
         // stopped" says less. That no test began is said only for a command whose runners announce their tests, and only when the report
-        // kept the whole output: a line of a test that began may have been in a start that was cut off.
+        // kept the whole output: a line of a test that began may have been in a start that was cut off. A command that had been given what
+        // was left of the report's overall time keeps that fact too (issue 1132), so the note does not blame the limit for one command.
+        let rest =
+            self.reason.as_deref().and_then(|r| r.lines().next()) == Some(REST_OF_TIME_REASON);
         let own = match ran.iter().find(|s| s.timed_out) {
             Some(s) if stopped_while_building(&s.output_tail) => Some(
-                if announces_tests(&s.command) && !s.output_truncated {
-                    STILL_BUILDING_REASON
-                } else {
-                    BUILD_WORK_REASON
+                match (announces_tests(&s.command) && !s.output_truncated, rest) {
+                    (true, false) => STILL_BUILDING_REASON,
+                    (false, false) => BUILD_WORK_REASON,
+                    (true, true) => REST_OF_TIME_STILL_BUILDING_REASON,
+                    (false, true) => REST_OF_TIME_BUILD_WORK_REASON,
                 }
                 .to_string(),
             ),
@@ -1992,9 +2015,21 @@ impl TestReportSummary {
     /// The note EVIDENCE.md adds for a command that was stopped at its time limit: the command, the limit it was given in seconds and
     /// the two settings that change it, the client setting `run.report_command_minutes` and the stage variable `AGENTD_REPORT_STEP_S`. `None`
     /// when no command was stopped, also when the report's whole time ran out between two commands (the per-command setting is not the cause then).
+    /// A command that had been given what was left of the report's overall time ([`Self::stopped_at_rest_of_time`], issue 1132) gets a note of
+    /// its own: that time is shared, the stage variable `AGENTD_REPORT_BUDGET_S` sets it, and a longer limit for one command lengthens it by as much.
     /// [`TestReportSummary::sentence`] does not carry it: `ham` adds its own advice to the sentence, and the setting would show twice.
     pub fn limit_note(&self) -> Option<String> {
         let t = self.timed_out.as_ref()?;
+        if self.stopped_at_rest_of_time() {
+            return Some(format!(
+                "`{}` was stopped after {} s, when the report's overall time ran out. The checkout and all commands of one report share that time: \
+                 {DEFAULT_REPORT_BUDGET_S} s unless the stage variable `{REPORT_BUDGET_VARIABLE}` says otherwise, and less when the run has little time \
+                 left. The client setting `{REPORT_LIMIT_SETTING}` (`ham config set {REPORT_LIMIT_SETTING} <minutes>`) lengthens that time too, by as \
+                 much as it sets the limit for one command above the stage's own.",
+                quoted(&t.command),
+                t.after_s
+            ));
+        }
         Some(format!(
             "`{}` was stopped at the limit of {} s. The limit for one command is the client setting `{REPORT_LIMIT_SETTING}` (`ham config set {REPORT_LIMIT_SETTING} <minutes>`). When a run sets none, the stage's own limit applies; the stage variable `{REPORT_LIMIT_VARIABLE}` sets it.",
             quoted(&t.command),
@@ -2002,15 +2037,39 @@ impl TestReportSummary {
         ))
     }
 
-    /// The command stopped at its limit was still building, so no test had started: the first line of `reason` is [`STILL_BUILDING_REASON`].
+    /// The command stopped at its limit had been given what was left of the report's overall time, less than the limit for one command (issue
+    /// 1132): the first line of `reason` is [`REST_OF_TIME_REASON`], or one of the two lines that add what the output showed
+    /// ([`REST_OF_TIME_STILL_BUILDING_REASON`], [`REST_OF_TIME_BUILD_WORK_REASON`]).
+    pub fn stopped_at_rest_of_time(&self) -> bool {
+        self.status == TestReportStatus::TimedOut
+            && matches!(
+                self.why(),
+                Some(
+                    REST_OF_TIME_REASON
+                        | REST_OF_TIME_STILL_BUILDING_REASON
+                        | REST_OF_TIME_BUILD_WORK_REASON
+                )
+            )
+    }
+
+    /// The command stopped at its limit was still building, so no test had started: the first line of `reason` is [`STILL_BUILDING_REASON`],
+    /// or [`REST_OF_TIME_STILL_BUILDING_REASON`] when the limit was what was left of the report's overall time.
     pub fn stopped_while_building(&self) -> bool {
-        self.status == TestReportStatus::TimedOut && self.why() == Some(STILL_BUILDING_REASON)
+        self.status == TestReportStatus::TimedOut
+            && matches!(
+                self.why(),
+                Some(STILL_BUILDING_REASON | REST_OF_TIME_STILL_BUILDING_REASON)
+            )
     }
 
     /// The end of the output of the command stopped at its limit showed build work, and whether a test began is not known: the first
-    /// line of `reason` is [`BUILD_WORK_REASON`].
+    /// line of `reason` is [`BUILD_WORK_REASON`], or [`REST_OF_TIME_BUILD_WORK_REASON`] when the limit was what was left of the report's overall time.
     pub fn stopped_in_build_work(&self) -> bool {
-        self.status == TestReportStatus::TimedOut && self.why() == Some(BUILD_WORK_REASON)
+        self.status == TestReportStatus::TimedOut
+            && matches!(
+                self.why(),
+                Some(BUILD_WORK_REASON | REST_OF_TIME_BUILD_WORK_REASON)
+            )
     }
 
     /// The summary of a report the user switched off.
@@ -2159,16 +2218,31 @@ impl TestReportSummary {
         }
         if self.status == TestReportStatus::TimedOut {
             return match &self.timed_out {
-                // The output shows build work and no test that began: the sentence says so and claims nothing about the tests.
+                // The output shows build work and no test that began: the sentence says so and claims nothing about the tests. A command
+                // that had only what was left of the report's overall time says that the shared time ran out (issue 1132).
                 Some(t) if self.stopped_while_building() => format!(
-                    "`{}` was stopped at its limit of {} s while it was still building: its output shows build work and no test that began, so this report says nothing about the tests.",
+                    "`{}` was stopped {} while it was still building: its output shows build work and no test that began, so this report says nothing about the tests.",
                     quoted(&t.command),
-                    t.after_s
+                    if self.stopped_at_rest_of_time() {
+                        format!("after {} s, when the report's overall time ran out,", t.after_s)
+                    } else {
+                        format!("at its limit of {} s", t.after_s)
+                    }
                 ),
                 // Build work in the output of a runner whose tests may begin without a line the reading knows: the sentence says what the
                 // output shows and does not say that no test began.
                 Some(t) if self.stopped_in_build_work() => format!(
-                    "`{}` was stopped at its limit of {} s; the end of its output shows build work, and the report cannot tell whether a test began, so it says nothing about the tests.",
+                    "`{}` was stopped {}; the end of its output shows build work, and the report cannot tell whether a test began, so it says nothing about the tests.",
+                    quoted(&t.command),
+                    if self.stopped_at_rest_of_time() {
+                        format!("after {} s, when the report's overall time ran out", t.after_s)
+                    } else {
+                        format!("at its limit of {} s", t.after_s)
+                    }
+                ),
+                // The command had been given what was left of the report's overall time (issue 1132): the sentence says the shared time ran out.
+                Some(t) if self.stopped_at_rest_of_time() => format!(
+                    "`{}` was stopped after {} s, when the report's overall time ran out; the commands that finished are listed in the report.",
                     quoted(&t.command),
                     t.after_s
                 ),

@@ -12,7 +12,11 @@
 //!   worker, process 1 or anything that is not below the engine. When no command qualifies it ends nothing and says so once for
 //!   that crossing. Where the launch put the identity helper in front of the engine, the worker tells the guard so
 //!   ([`Guard::behind_helper`]): the engine is then the helper's one child, and a read at which the helper has no child or more
-//!   than one ends nothing. A process below the engine that runs the worker's own program (the engine's credentials program) is
+//!   than one ends nothing. Where the engine runs its session in a server it starts as its one child
+//!   (`crate::engine::session_in_server_child` names such an engine),
+//!   the worker tells the guard that too ([`Guard::server_child`]): the server is part of the engine and is never ended, the
+//!   commands are the server's children, and a read at which the engine has no child or more than one ends nothing. A process
+//!   below the engine that runs the worker's own program (the engine's credentials program) is
 //!   never signalled and heads no group that is ended. A direct child of the engine that has started no program of its own yet
 //!   is no command: it heads no group at that read, and the other commands are judged at the same read.
 //! - **After an end** it ends nothing more while a process it signalled is still there. When they are gone, a read at or above the
@@ -157,7 +161,7 @@ pub struct EndFacts {
     pub command: Option<String>,
     /// The resident memory of the ended group, in MiB.
     pub held_mib: u64,
-    /// The engine's own resident memory, in MiB.
+    /// The engine's own resident memory, in MiB: its main process's, with its server's where the engine runs one.
     pub engine_mib: u64,
     pub engine_pid: u32,
     /// Every process of the group, in the order of the signals, with what came of each.
@@ -172,7 +176,8 @@ pub struct HeldFacts {
     pub left_mib: u64,
     pub floor_mib: u32,
     pub engine_pid: u32,
-    /// The engine's own resident memory in MiB; `None` when there is no engine process or it could not be read.
+    /// The engine's own resident memory in MiB (its main process's, with its server's where the engine runs one); `None` when
+    /// there is no engine process, it could not be read, or the engine's server is not named at this read.
     pub engine_mib: Option<u64>,
     /// The largest command below the engine: its pid and its resident memory in MiB.
     pub largest: Option<(u32, u64)>,
@@ -237,6 +242,8 @@ pub struct Guard {
     engine: Arc<AtomicU32>,
     /// The launch put the identity helper in front of the engine ([`Guard::behind_helper`]).
     behind_helper: bool,
+    /// The engine runs its session in a server it starts as its one child ([`Guard::server_child`]).
+    server_child: bool,
     worker: u32,
     say: Box<dyn Say>,
     /// The processes signalled at the last end that were still there at the last look at them: `(pid, start time)`.
@@ -269,6 +276,7 @@ impl Guard {
             parts,
             engine,
             behind_helper: false,
+            server_child: false,
             worker,
             say,
             pending: Vec::new(),
@@ -283,6 +291,15 @@ impl Guard {
     #[must_use]
     pub fn behind_helper(mut self, behind: bool) -> Self {
         self.behind_helper = behind;
+        self
+    }
+
+    /// Says whether the engine runs its session in a server that its main process starts as its one child
+    /// (`crate::engine::session_in_server_child`). Each look then takes that one child as the engine's server, which is never
+    /// ended, and judges the server's children as the engine's commands ([`crate::direct::memory_procs::look`]).
+    #[must_use]
+    pub fn server_child(mut self, server: bool) -> Self {
+        self.server_child = server;
         self
     }
 
@@ -322,6 +339,7 @@ impl Guard {
         let started = Started {
             pid: self.engine.load(Ordering::SeqCst),
             behind_helper: self.behind_helper,
+            server_child: self.server_child,
         };
         let Look {
             engine: engine_pid,

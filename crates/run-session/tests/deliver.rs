@@ -848,10 +848,12 @@ async fn i1102_the_header_says_the_delivered_head_differs_from_the_head_the_roun
     assert_eq!(lines.next(), Some("Cline reported done"), "{description}");
     assert!(lines.next().unwrap().starts_with("Run "), "{description}");
     assert_eq!(lines.next(), Some(""), "{description}");
+    // The fixture's summary says that the end sequence committed what the tree held (`committedByHarness`), so the line ends with the
+    // sentence about that commit (issues 1137 and 1141).
     assert_eq!(
         lines.next(),
         Some(
-            "After Cline's work turn, the review round changed files. The delivered head differs from a1b2c3d4e5f6, the head when the round began, in 2 paths outside .ham/: docs/held.md, src/app/backend.py. Files that the work turn left uncommitted are among them too."
+            "After Cline's work turn, the review round changed files. The delivered head differs from a1b2c3d4e5f6, the head when the round began, in 2 paths outside .ham/: docs/held.md, src/app/backend.py. The delivered head includes the harness's commit, at the end of the session, of what the tree still held uncommitted."
         ),
         "{description}"
     );
@@ -861,6 +863,73 @@ async fn i1102_the_header_says_the_delivered_head_differs_from_the_head_the_roun
         "{description}"
     );
     assert_eq!(banned_claim_word(description), None, "{description}");
+}
+
+// Issue 1135: the Run item records the backend version the stage reported when it created the run. The delivery carries it into the
+// package's evidence (EVIDENCE.md prints it) and into the plan's record `evidence/direct.json`.
+#[tokio::test]
+async fn i1135_the_delivery_names_the_backend_version_the_run_started_on() {
+    let mem = seeded(repo_target());
+    mem.put_bundle();
+    mem.put_summary(&summary(DirectOutcome::ReportedDone, Some("Done."), true));
+    mem.set_run_backend_version(Some("5.47"));
+    let p = plan(&mem, done_session()).await;
+    assert_eq!(p["package"]["direct"]["backendVersion"], "5.47", "{p}");
+    let written: Value =
+        serde_json::from_slice(&mem.blob(&s3::evidence_key(RUN)).unwrap()).unwrap();
+    assert_eq!(written["backendVersion"], "5.47", "{written}");
+}
+
+// A Run item written before the member existed names no version, and a value that is not a version is not carried.
+#[tokio::test]
+async fn i1135_no_backend_version_for_an_item_without_one_or_with_another_text() {
+    for v in [None, Some("five"), Some("5.47 | 5.48"), Some("5.4")] {
+        let mem = seeded(repo_target());
+        mem.put_bundle();
+        mem.put_summary(&summary(DirectOutcome::ReportedDone, Some("Done."), true));
+        mem.set_run_backend_version(v);
+        let p = plan(&mem, done_session()).await;
+        assert!(
+            p["package"]["direct"].get("backendVersion").is_none(),
+            "{v:?} {p}"
+        );
+        let written: Value =
+            serde_json::from_slice(&mem.blob(&s3::evidence_key(RUN)).unwrap()).unwrap();
+        assert!(written.get("backendVersion").is_none(), "{v:?} {written}");
+    }
+}
+
+// Issues 1137 and 1141: the work turn left a clean tree (the harness committed nothing at the end) and the review round changed the two
+// paths in commits of its own. The header names those paths and says nothing about files the work turn left uncommitted: the record does
+// not hold any, and the sentence would make the reader think some changes came from them.
+#[tokio::test]
+async fn i1137_the_header_says_nothing_about_uncommitted_files_of_the_work_turn() {
+    let mem = seeded(repo_target());
+    mem.put_bundle();
+    let mut s = summary(
+        DirectOutcome::ReportedDone,
+        Some("The review round fixed the input binding and its test."),
+        true,
+    );
+    s.git.committed_by_harness = false;
+    s.review = Some(review_changed(
+        2,
+        &[
+            "scripts/input_binding.py",
+            "scripts/tests/test_input_binding.py",
+        ],
+    ));
+    mem.put_summary(&s);
+    let p = plan(&mem, done_session()).await;
+    let description = p["pushPr"]["description"].as_str().unwrap();
+    assert_eq!(
+        description.lines().nth(3),
+        Some(
+            "After Cline's work turn, the review round changed files. The delivered head differs from a1b2c3d4e5f6, the head when the round began, in 2 paths outside .ham/: scripts/input_binding.py, scripts/tests/test_input_binding.py."
+        ),
+        "{description}"
+    );
+    assert!(!description.contains("left uncommitted"), "{description}");
 }
 
 #[tokio::test]
@@ -950,4 +1019,40 @@ async fn i1131_the_pull_request_of_a_switched_run_names_the_model_it_ran_on() {
         pr.description
     );
     assert_eq!(p["label"], "Cline reported done");
+}
+
+// Issues 1137 and 1141, the branch's check: when the end sequence committed what the tree still held uncommitted, the header says that the
+// delivered head includes that commit of the harness. The record does not say which turn left those files, or which of the listed paths the
+// commit holds, so the sentence claims neither. Without such a commit the header is the line of the clean case.
+#[tokio::test]
+async fn i1137_the_header_names_the_harness_end_commit_when_there_was_one() {
+    let mut lines = Vec::new();
+    for committed in [false, true] {
+        let mem = seeded(repo_target());
+        mem.put_bundle();
+        let mut s = summary(DirectOutcome::ReportedDone, Some("Done."), true);
+        s.git.committed_by_harness = committed;
+        s.review = Some(review_changed(
+            2,
+            &[
+                "scripts/input_binding.py",
+                "scripts/tests/test_input_binding.py",
+            ],
+        ));
+        mem.put_summary(&s);
+        let p = plan(&mem, done_session()).await;
+        let description = p["pushPr"]["description"].as_str().unwrap().to_string();
+        lines.push(description.lines().nth(3).unwrap().to_string());
+    }
+    assert!(
+        lines[0].starts_with("After Cline's work turn, the review round changed files. The delivered head differs from"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines[1],
+        format!(
+            "{} The delivered head includes the harness's commit, at the end of the session, of what the tree still held uncommitted.",
+            lines[0]
+        )
+    );
 }

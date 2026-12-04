@@ -828,8 +828,8 @@ pub struct Limits {
     pub shutdown: Duration,
     /// `on_finalize`: delivery is never delayed beyond it.
     pub finalize: Duration,
-    /// `on_report`: the ceiling for a module that works on the delivered head while the heartbeat runs (480 s). A module budgets itself
-    /// below it.
+    /// `on_report`: the ceiling for a module that works on the delivered head while the heartbeat runs (480 s, the protocol's
+    /// `DEFAULT_REPORT_BUDGET_S`, which EVIDENCE.md names). A module budgets itself below it.
     pub report: Duration,
 }
 
@@ -841,7 +841,9 @@ impl Default for Limits {
             decision: Duration::from_secs(120),
             shutdown: Duration::from_secs(15),
             finalize: Duration::from_secs(15),
-            report: Duration::from_secs(480),
+            report: Duration::from_secs(u64::from(
+                harness_protocol::direct::DEFAULT_REPORT_BUDGET_S,
+            )),
         }
     }
 }

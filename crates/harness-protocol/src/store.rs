@@ -114,6 +114,12 @@ pub mod s3 {
     pub fn repo_bundle_key(run_id: &str) -> String {
         format!("{}repo.bundle", input_prefix(run_id))
     }
+    /// The staged copy of a repository the run reads (protocol 1.71.0, `readRepos`): `runs/<run>/input/read/<name>.bundle`, written by the
+    /// repo-gateway only and read by the run's own worker sessions. `name` is a CodeCommit name that passed
+    /// [`crate::direct::check_read_repos`].
+    pub fn read_bundle_key(run_id: &str, name: &str) -> String {
+        format!("{}read/{name}.bundle", input_prefix(run_id))
+    }
     /// The full `POST /v1/runs` body, which the `run` execution reads.
     pub fn request_key(run_id: &str) -> String {
         format!("{}request.json", input_prefix(run_id))
@@ -308,7 +314,35 @@ pub struct RunItem {
     /// as history when the run has ended; a discard does not remove it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_requested_at: Option<String>,
+    /// Protocol 1.71.0: the backend version the stage reported when control-api created the run, `N.NN` as `ham` shows it beside
+    /// its own (the stage's release label when it holds one for the source tree it runs, else the version compiled into control-api).
+    /// control-api writes it once, in the creation; run-session carries it into the delivery's evidence (EVIDENCE.md and `evidence/direct.json`).
+    /// It is the version that started the run: a stage updated while the run worked delivers it with its later version. Absent for an item
+    /// written before the member existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_version: Option<String>,
+    /// Issue 1145 (protocol 1.71.0): the start condition of a held run. control-api writes it when the run is queued; run-session removes
+    /// it in the one conditional write that launches the run (the run is `active` and holds the member), before the run's execution
+    /// starts. A run waits while it is `active` and holds it; the run machine's `prepare` refuses such a run.
+    // Boxed (wire-identical) so the item grows by a pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_when: Option<Box<crate::api::v1::StartWhen>>,
     pub version: u64,
+}
+
+/// Whether `v` has the form of a backend version (`RunItem::backend_version`, issue 1135): `N.NN`, one to four digits, a dot and two digits.
+pub fn backend_version_ok(v: &str) -> bool {
+    match v.split_once('.') {
+        Some((major, counter)) => {
+            (1..=4).contains(&major.len())
+                && counter.len() == 2
+                && major
+                    .bytes()
+                    .chain(counter.bytes())
+                    .all(|b| b.is_ascii_digit())
+        }
+        None => false,
+    }
 }
 
 /// The read-back copy a run goes on from ([`RunItem::recovered_copy`]).
@@ -788,7 +822,9 @@ impl Keyed for IdempotencyItem {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "entity", rename_all = "camelCase")]
 pub enum StoreItem {
-    Run(RunItem),
+    // Boxed: the Run item grew past the size clippy accepts for the largest variant (release 5.49 added the backend version and the start
+    // condition). The wire form is unchanged.
+    Run(Box<RunItem>),
     Goal(GoalItem),
     // Boxed: the Agent item grew past the size clippy accepts for the largest variant. The
     // wire form is unchanged.

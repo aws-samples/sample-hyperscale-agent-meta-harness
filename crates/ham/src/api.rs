@@ -234,6 +234,14 @@ pub fn predates_idle_timeout_retries_words(retries: u32) -> String {
     )
 }
 
+/// What `ham` says when the stage predates held runs (issue 1145): what the run was to wait for (`condition`) and the two ways out. The
+/// request is not sent again without the member: a run that was meant to wait must not start at once.
+pub fn predates_held_runs_words(condition: &str) -> String {
+    format!(
+        "this stage predates held runs, so it cannot hold this run until {condition}; start the run without --start-at and --after, or update the stage (run ham update; ask the person who runs the stage if that is not you)"
+    )
+}
+
 /// What `ham` says when the stage predates attachments that are not text (protocol 1.69.0): the files the request carried as base64
 /// (`names`, their plain file names) and the two ways out. Such a stage cannot place a file's bytes, so the request is not sent again
 /// without them.
@@ -252,6 +260,12 @@ pub fn predates_binary_attachments_words(names: &[&str]) -> String {
 /// and the two ways out. Such a stage would run the repository's own commands, so the request is not sent again without the member.
 pub fn predates_test_command_words() -> String {
     "this stage predates the test commands sent with a run, so it cannot start a run with --test-command; start the run without it or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
+}
+
+/// What `ham` says when the stage predates the repositories a run reads (`--read`, protocol 1.71.0): the option that put the member into the
+/// request and the two ways out. Such a stage would start the run without the copies, so the request is not sent again without the member.
+pub fn predates_read_repos_words() -> String {
+    "this stage predates repositories read by a run, so it cannot start a run with --read; start the run without it or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
 }
 
 /// The keys of the file behind the members of a request's `memoryGuard`, in registry order.
@@ -775,6 +789,27 @@ impl<P: ControlPlane> Api<P> {
             }
             (other, _) => other,
         };
+        // Issue 1145: a held run, the `startWhen` member. The request is not sent again without the member.
+        let result = match (result, req.start_when.as_ref()) {
+            (Err(ApiError::Http { status: 400, error }), Some(w))
+                if names_member(&error, &body, "startWhen") =>
+            {
+                let condition = match (&w.at, &w.after_run) {
+                    (Some(at), _) => at.clone(),
+                    (None, Some(run)) => format!("run {run} delivers"),
+                    _ => String::new(),
+                };
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-held-runs".into(),
+                        message: predates_held_runs_words(&condition),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
         // Protocol 1.69.0: an attachment that is not text, the `encoding` member of an item of `attachments`. The request is not sent
         // again without the member: a stage that predates it cannot place the file's bytes.
         let binary: Vec<&str> = req
@@ -809,6 +844,23 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-test-command".into(),
                         message: predates_test_command_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // The repositories the run reads, the `readRepos` member (protocol 1.71.0). The request is not sent again without the member: a stage
+        // that predates it would start the run without the copies the prompt may count on.
+        let result = match (result, !req.read_repos.is_empty()) {
+            (Err(ApiError::Http { status: 400, error }), true)
+                if names_member(&error, &body, "readRepos") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-read-repos".into(),
+                        message: predates_read_repos_words(),
                         request_id: error.request_id,
                     },
                 });

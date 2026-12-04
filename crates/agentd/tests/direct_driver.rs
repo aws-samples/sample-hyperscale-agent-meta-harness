@@ -1451,9 +1451,10 @@ async fn i1130_an_idle_timeout_names_the_engines_limit_the_silence_and_the_attem
         ..Script::default()
     };
     let run = drive(script, retrying(3), &agentd::direct::driver::NoProbe, None).await;
-    let want = "engine error -32603: Internal error: The operation timed out. The engine gives this text when its own idle limit ends a \
-                model request; the harness sets no such limit. The engine sent nothing for the last 360 s of this attempt, which ran \
-                390 s; the files it changed stay in the work tree.";
+    let want = "engine error -32603: Internal error: The operation timed out. The engine gives this text when its own time limit ends one \
+                model request; the harness set no such limit, and the provider returned no error. The text names no value. Measured on \
+                Cline 3.0.71 with a stream that sent nothing: that request ended after about 360 s; when its timer starts is not known. \
+                The engine sent nothing for the last 360 s of this attempt, which ran 390 s; the files it changed stay in the work tree.";
     assert_eq!(run.end.attempts[0].detail.as_deref(), Some(want));
     assert_eq!(run.end.attempts[1].result, DirectAttemptResult::Ok);
     let retries = i1130_retry_events(&run);
@@ -1472,8 +1473,10 @@ async fn i1130_an_idle_timeout_with_no_silence_before_it_names_no_silence() {
     assert_eq!(
         run.end.attempts[0].detail.as_deref(),
         Some(
-            "engine error -32603: Internal error: The operation timed out. The engine gives this text when its own idle limit ends \
-             a model request; the harness sets no such limit. This attempt ran 0 s; the files it changed stay in the work tree."
+            "engine error -32603: Internal error: The operation timed out. The engine gives this text when its own time limit ends \
+             one model request; the harness set no such limit, and the provider returned no error. The text names no value. Measured \
+             on Cline 3.0.71 with a stream that sent nothing: that request ended after about 360 s; when its timer starts is not \
+             known. This attempt ran 0 s; the files it changed stay in the work tree."
         )
     );
 }
@@ -1539,6 +1542,14 @@ async fn i1130_opencodes_header_timeout_gets_the_idle_limit_note_too() {
         "{detail}"
     );
     assert!(detail.ends_with(I1130_NOTE_END), "{detail}");
+    // Issue 1142: the value the engine's own text names, and no measurement of another engine.
+    assert!(
+        detail.contains(
+            "The text names the limit: 300000 ms of waiting for the provider's response headers."
+        ),
+        "{detail}"
+    );
+    assert!(!detail.contains("pinned Cline"), "{detail}");
     assert_eq!(run.end.attempts[1].result, DirectAttemptResult::Ok);
     let retries = i1130_retry_events(&run);
     assert_eq!(retries.len(), 1);

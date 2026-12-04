@@ -23,8 +23,9 @@ use harness_protocol::direct::{
     ComputeMode, ContinueFrom, DEFAULT_MAX_RUN_S, DEFAULT_SNAPSHOT_EVERY_S, DirectOutcome,
     EngineConfigProblem, MAX_INPUT_WAIT_S, MAX_MAX_RUN_S, MAX_REPORT_STEP_S, MAX_SNAPSHOT_EVERY_S,
     MIN_MAX_RUN_S, MIN_SNAPSHOT_EVERY_S, check_attachments, check_continue_from,
-    check_engine_config, check_goal, check_limits, check_memory_guard, check_review, check_skills,
-    check_test_command, max_run_s_ok, report_step_s_ok, s3 as direct_s3, snapshot_every_s_ok,
+    check_engine_config, check_goal, check_limits, check_memory_guard, check_read_repos,
+    check_review, check_skills, check_test_command, max_run_s_ok, report_step_s_ok,
+    s3 as direct_s3, snapshot_every_s_ok,
 };
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};
 use harness_protocol::goal::{GoalPhase, GoalStatus};
@@ -221,6 +222,13 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
             ),
         ));
     }
+    // Issue 1145: the start condition's shape, the one check `ham` also calls. It judges no state of the stage, so a repeat of an accepted
+    // request with its Idempotency-Key is never refused for a time that has passed since; the stage starts such a run at its first look.
+    if let Some(w) = &r.start_when
+        && let Some(why) = harness_protocol::direct::start_when_refusal(w, now_epoch_s())
+    {
+        return Some(error(400, "bad-request", &why));
+    }
     // The container signals of the `compute` member: the one check `ham` also calls.
     if let Some(list) = r
         .compute
@@ -263,6 +271,11 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
     // 400 `bad-request` before anything is written) and are stored as sent.
     if let Err(e) = check_attachments(&r.attachments) {
         return Some(error(400, "invalid-attachments", &e.to_string()));
+    }
+    // The repositories the run reads besides its own (protocol 1.71.0, issue 1082): the one check of `ham`, the repo-gateway and the worker.
+    // The stage's repository-name rule and allowlist are the repo-gateway's checks when it stages each one, as for the run's own target.
+    if let Err(e) = check_read_repos(&r.read_repos) {
+        return Some(error(400, "invalid-read-repos", &e.to_string()));
     }
     // The engine settings (protocol 1.39.0): the one check that `ham` and agentd also call. The reply names the problem, the key (when it is plain
     // text) and the rule, and never a value; nothing is written.
@@ -646,6 +659,19 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
     if let Some(reply) = refusal(&request) {
         return Err(reply);
     }
+    // Issue 1145: the run a held run waits for is a run of the caller; another caller's run reads as absent, as on every run route. Its
+    // state is the hold's to read: a run that has ended without delivering blocks the held run at the first look, with the reason.
+    if let Some(after) = request
+        .start_when
+        .as_ref()
+        .and_then(|w| w.after_run.clone())
+    {
+        match owned(&deps.store, &after, caller).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(not_found(&format!("no run {after} for this caller"))),
+            Err(e) => return Err(unavailable(&e, RETRY)),
+        }
+    }
     // A request that names the default engine is the request of one that names none: stored without the member, so the bytes of a default run do not depend
     // on whether the client said the word, and an image that predates the member still reads them.
     if request.engine == Some(Engine::DEFAULT) {
@@ -713,11 +739,21 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
         }
         request.continue_from = Some(source.from);
     }
-    let canonical = serde_json::to_vec(&request);
-    // The bytes the claim is compared over: the request without the member this service decides (see `Prepared::claim`).
-    let claim = match request.remove_earlier_records {
-        None => canonical.as_ref().ok().cloned().ok_or(()),
+    // Issue 1145: the stored request object holds no `startWhen` (the worker never reads it; the Run item holds it), so the bytes of a
+    // held run are those of the same run started at once.
+    let canonical = match request.start_when {
+        None => serde_json::to_vec(&request),
         Some(_) => {
+            let mut stored = request.clone();
+            stored.start_when = None;
+            serde_json::to_vec(&stored)
+        }
+    };
+    // The bytes the claim is compared over: the request without the member this service decides (see `Prepared::claim`), with its
+    // start condition (issue 1145), so the same key with another condition is another request.
+    let claim = match (request.remove_earlier_records, &request.start_when) {
+        (None, None) => canonical.as_ref().ok().cloned().ok_or(()),
+        _ => {
             let mut without = request.clone();
             without.remove_earlier_records = None;
             serde_json::to_vec(&without).map_err(|_| ())
@@ -835,12 +871,24 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
         }
         Err(e) => return unavailable(&e, RETRY),
     };
-    // Step Functions keeps one execution per name, so a retry never starts a second one.
-    if let Err(e) = deps
-        .execution
-        .start(&run_id, &value!({ "runId": run_id }))
-        .await
-    {
+    // Step Functions keeps one execution per name, so a retry never starts a second one. Issue 1145: a held run starts its hold in place
+    // of the run machine, with the same input on every try; the hold starts the run machine when the run's condition holds.
+    let started = match &request.start_when {
+        Some(_) => {
+            deps.execution
+                .start_hold(
+                    &run_id,
+                    &value!({ "runId": run_id, "hold": { "checks": 0 } }),
+                )
+                .await
+        }
+        None => {
+            deps.execution
+                .start(&run_id, &value!({ "runId": run_id }))
+                .await
+        }
+    };
+    if let Err(e) = started {
         let (resp, mut logs) = unavailable(
             &e,
             &format!("run {run_id} is recorded but did not start; {RETRY}"),
@@ -870,8 +918,28 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
     (resp, notes)
 }
 
+/// The clock of the shape check of a start condition (issue 1145), in Unix seconds.
+fn now_epoch_s() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
 /// The request object first, then the Run item, root Goal and `run.created` in one transaction, so a run never exists without
 /// its request. `linked_to` is the id the Run item keeps in `continueFrom` (see [`start_prepared`]).
+/// The backend version a new run's Run item records (issue 1135): the version the stage reports now, by the rule of every answer's header
+/// (`version::reported_version`: the release label when it names the source tree the stage runs and is no older than the compiled version,
+/// else the compiled version).
+pub fn backend_version_of(deployed: &crate::handler::DeployedAs) -> String {
+    crate::version::reported_version(
+        deployed.label.as_deref(),
+        deployed.source_tree.as_deref(),
+        crate::version::VERSION,
+    )
+}
+
 async fn create_run<S: Store, B: Blobs, E: Execution>(
     run_id: &str,
     caller: &str,
@@ -883,6 +951,7 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
 ) -> Result<RunItem, StoreError> {
     let request_uri = deps.blobs.put(&s3::request_key(run_id), canonical).await?;
     let now = now_rfc3339();
+    let backend_version = backend_version_of(&deployed);
     let run = RunItem {
         cancel_requested_at: None,
         run_id: run_id.to_string(),
@@ -914,6 +983,10 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         engine: request.engine,
         // Written by run-session when it goes on from a copy it read back from a stopped session's storage.
         recovered_copy: None,
+        // Issue 1135: the version the stage reports now; the delivery names it in the run's evidence.
+        backend_version: Some(backend_version),
+        // Issue 1145: the condition of a held run; run-session removes it in the write that launches the run.
+        start_when: request.start_when.clone().map(Box::new),
     };
     let goal = GoalItem {
         run_id: run_id.to_string(),

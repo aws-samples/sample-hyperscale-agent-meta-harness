@@ -29,6 +29,7 @@ import type { SecurityStack } from "./security.ts";
 
 const DIRECT_ASL = new URL("../../../statemachines/direct.asl.json", import.meta.url);
 const DIRECT_RUN_ENDED_ASL = new URL("../../../statemachines/direct-run-ended.asl.json", import.meta.url);
+const DIRECT_HOLD_ASL = new URL("../../../statemachines/direct-hold.asl.json", import.meta.url);
 
 /** The delivery Lambdas the machine invokes, by function name (the delivery stack creates them). */
 export const DELIVERY_STEPS = ["repo-gateway", "bundle-validator", "packager"] as const;
@@ -301,6 +302,38 @@ export class DirectOrchestrationStack extends Stack {
     new CfnOutput(this, "RunArn", { value: run.attrArn, description: "control-api's StartExecution target, one execution per run" });
     new CfnOutput(this, "RunSessionArn", { value: fn.attrArn, description: "the run-session function (Step Functions task target and run-ended target)" });
 
+    // hamh-direct-hold (issue 1145): one execution per held run, named after the run, which control-api starts in place of the run
+    // machine's. It looks at the run through run-session (op hold-check) and starts the run machine itself when the look says so, under
+    // this role: no caller's credential is kept or needed. The run machine's ARN is built from names, so neither the role nor the
+    // definition makes a cycle with it. control-api finds the machine by its name beside the run machine's (`<prefix>-hold`).
+    const holdRole = new iam.CfnRole(this, "HoldRole", {
+      roleName: names.role(cfg, "hold"),
+      assumeRolePolicyDocument: {
+        Version: "2012-10-17",
+        Statement: [{ Effect: "Allow", Principal: { Service: "states.amazonaws.com" }, Action: "sts:AssumeRole" }],
+      },
+      policies: [{
+        policyName: "hold",
+        policyDocument: {
+          Version: "2012-10-17",
+          Statement: [
+            { Sid: "LookThroughRunSession", Effect: "Allow", Action: ["lambda:InvokeFunction"], Resource: [fn.attrArn, `${fn.attrArn}:*`] },
+            { Sid: "StartHeldRun", Effect: "Allow", Action: ["states:StartExecution"], Resource: runMachineArn },
+            { Sid: "Tracing", Effect: "Allow", Action: ["xray:PutTraceSegments", "xray:PutTelemetryRecords", "xray:GetSamplingRules", "xray:GetSamplingTargets"], Resource: "*" },
+          ],
+        },
+      }],
+    });
+    const hold = new sfn.CfnStateMachine(this, "Hold", {
+      stateMachineName: names.stateMachine(cfg, "hold"),
+      stateMachineType: "STANDARD",
+      roleArn: holdRole.attrArn,
+      definitionString: readFileSync(DIRECT_HOLD_ASL, "utf8"),
+      definitionSubstitutions: { RunSessionArn: fn.attrArn, RunMachineArn: runMachineArn },
+      tracingConfiguration: { enabled: true },
+    });
+    new CfnOutput(this, "HoldArn", { value: hold.attrArn, description: "control-api's StartExecution target for a held run, one execution per held run" });
+
     // run-ended: an execution that ends ABORTED (a discard), FAILED or TIMED_OUT clears the run and stops its session. The rule starts a
     // Standard machine that calls run-session until it answers (statemachines/direct-run-ended.asl.json), because the function can be
     // down when the event arrives: the rule used to invoke it asynchronously, and Lambda drops an event after two retries.
@@ -348,7 +381,8 @@ export class DirectOrchestrationStack extends Stack {
       name: `${p}-run-ended`, state: "ENABLED",
       eventPattern: {
         source: ["aws.states"], "detail-type": ["Step Functions Execution Status Change"],
-        detail: { stateMachineArn: [run.attrArn], status: ["ABORTED", "FAILED", "TIMED_OUT"] },
+        // Issue 1145: and the hold machine's, so a hold that ends without a decision leaves no run waiting with nothing to start it.
+        detail: { stateMachineArn: [run.attrArn, hold.attrArn], status: ["ABORTED", "FAILED", "TIMED_OUT"] },
       },
       targets: [{ id: "run-ended-machine", arn: endedMachine.attrArn, roleArn: endedEventsRole.attrArn }],
     });

@@ -154,6 +154,10 @@ pub struct EvidenceFile {
     /// detail then says so), or the slice loop ended with the reason `cancelled`. Absent for every other run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_requested_at: Option<String>,
+    /// Issue 1135: the backend version the stage reported when it created the run (`RunItem.backendVersion`), when the item holds one in the
+    /// form of a version. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_version: Option<String>,
 }
 
 /// `snapshot.json`.
@@ -708,6 +712,8 @@ fn evidence(
         None => DirectEvidence {
             message_before_review: None,
             copies: None,
+            // Set by `plan_delivery` from the Run item (issue 1135).
+            backend_version: None,
             outcome,
             label: outcome.label_for_engine(engine, detail.map(String::as_str)),
             detail: detail.cloned(),
@@ -787,6 +793,11 @@ where
     // The record of the user's keep-the-work cancel. It is read here and not taken from the loop state, so a run whose `next-slice`
     // failed (the machine then comes here with the loop state of a slice that was never decided) still ends as a cancelled run.
     let cancel_at = run.cancel_requested_at.clone();
+    // Issue 1135: the backend version the stage reported when it created the run, for the evidence; a value of another form is not carried.
+    let started_on = run
+        .backend_version
+        .clone()
+        .filter(|v| harness_protocol::store::backend_version_ok(v));
     let (request, _) = read_request(&deps.store, &deps.blobs, run_id).await?;
     // The engine of the run is the request's; a request that named none is a Cline run.
     let engine = Engine::or_default(request.engine);
@@ -998,6 +1009,7 @@ where
                 integrity_refusal: refusal.map(str::to_string),
                 // The time of the cancel is part of the decision when the run ends because of it.
                 cancel_requested_at: cancel_at.clone().filter(|_| unanswered_cancel || by_loop),
+                backend_version: started_on.clone(),
             };
             let body = serde_json::to_vec_pretty(&file)
                 .map_err(|e| RunSessionError::Invalid(format!("evidence/direct.json: {e}")))?;
@@ -1126,6 +1138,7 @@ where
         // agentd's own detail, with the sentence about the snapshot after it.
         ev.detail = detail.clone();
     }
+    ev.backend_version = started_on.clone();
     // The message sits in the state twice (the turn result and the evidence the packager gets), so the package carries a preview inside the state
     // budget. The whole message is in `evidence/direct.json`, which the zip holds.
     // A run whose summary kept the message before the review round (protocol 1.69.0) carries two messages: they share the budget of one, so
@@ -1234,6 +1247,9 @@ where
                     review: ev.review.as_ref(),
                     // Issue 1131: the switches the summary records name the model the run ended on in the run line.
                     switched: summary.as_ref().and_then(text::switched),
+                    committed_by_harness: summary
+                        .as_ref()
+                        .is_some_and(|s| s.git.committed_by_harness),
                 };
                 let target = serde_json::to_value(repo)
                     .map_err(|e| RunSessionError::Invalid(e.to_string()))?;

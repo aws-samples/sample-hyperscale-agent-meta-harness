@@ -27,7 +27,8 @@
 //!
 //! A `tools` entry with `"open": true` is a call the engine announces and does not answer while the round is open.
 //! When the round ends it is answered: `completed` with a result, or, when `session/cancel` ended the round, with
-//! `finishReason: "aborted"` and no text, as the pinned engine does. A script member `swallow_after_cancel` (a number, default 0) makes the
+//! `finishReason: "aborted"` and no text, as the pinned engine does. A run whose script names `"reply": "timeout"` and does not complete is
+//! answered with the pinned engine's own request timeout (`-32603 The operation timed out.`, `TimeoutError`) in place of the 503. A script member `swallow_after_cancel` (a number, default 0) makes the
 //! engine answer that many client prompts after a cancelled run at once with `end_turn`, usage all zero, and do nothing: the session still
 //! unwinding the run that was cancelled.
 //!
@@ -121,6 +122,8 @@ pub struct RoundScript {
     pub tool_gap_ms: u64,
     /// The tokens the run spent; `None` writes the end line and the answer without them.
     pub usage: Option<RunTokens>,
+    /// `timeout`: a run that does not complete is answered with the engine's own request timeout, not the 503.
+    pub reply: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -196,6 +199,7 @@ fn round_of(v: &Value) -> RoundScript {
             .and_then(|n| u32::try_from(n).ok()),
         tool_gap_ms: n("tool_gap_ms"),
         usage: v.get("usage").and_then(RunTokens::of),
+        reply: s("reply"),
     }
 }
 
@@ -761,7 +765,7 @@ impl GoalSim {
         self.honor_cancel = true;
         let (status, flow) = self.exec_round(sid, &r, io);
         self.honor_cancel = false;
-        io.emit(reply_for(&status, id, r.usage));
+        io.emit(reply_for(&status, id, r.usage, r.reply.as_deref()));
         flow
     }
 
@@ -779,7 +783,7 @@ impl GoalSim {
         self.honor_cancel = false;
         self.first_done = true;
         if matches!(flow, Flow::Go) {
-            io.emit(reply_for(&status, id, r.usage));
+            io.emit(reply_for(&status, id, r.usage, r.reply.as_deref()));
         }
         flow
     }
@@ -791,7 +795,8 @@ impl GoalSim {
 }
 
 /// The answer to a prompt, by how its run ended; a run that names its tokens reports them, unless it failed (the engine answers an error).
-fn reply_for(status: &str, id: &Value, usage: Option<RunTokens>) -> Value {
+/// A run that failed and names `reply: timeout` gets the pinned engine's own request timeout, as the real engine sends it.
+fn reply_for(status: &str, id: &Value, usage: Option<RunTokens>, reply: Option<&str>) -> Value {
     let answer = |stop: &str| {
         let mut result = json!({"stopReason": stop});
         if let Some(u) = usage {
@@ -802,6 +807,10 @@ fn reply_for(status: &str, id: &Value, usage: Option<RunTokens>) -> Value {
     match status {
         "completed" => answer("end_turn"),
         "aborted" => answer("cancelled"),
+        _ if reply == Some("timeout") => {
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "data": {"errorName": "TimeoutError", "isRetryable": true,
+                "message": "The operation timed out.", "phase": "request"}, "message": "Internal error: The operation timed out."}})
+        }
         _ => {
             json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "data": {"errorName": "ServiceUnavailableException", "isRetryable": true, "statusCode": 503}, "message": "Internal error: Service unavailable"}})
         }

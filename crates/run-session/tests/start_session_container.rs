@@ -169,8 +169,10 @@ async fn b632_start_session_reads_the_exact_shape_the_gateway_serializes() {
             found: Some(Found {
                 signal: "go.mod contains testcontainers".into(),
                 path: "svc/go.mod".into(),
+                line: None,
             }),
         }),
+        read_repos: Vec::new(),
     };
     let wire = serde_json::to_value(&out).unwrap();
     assert_eq!(

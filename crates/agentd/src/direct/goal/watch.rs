@@ -558,6 +558,11 @@ impl Watch {
         }
     }
 
+    /// The time of the last change of the tree or of the last boundary: the start of the stretch a stop of the watch is about (issue 1139).
+    pub fn unchanged_since(&self) -> Instant {
+        self.anchor
+    }
+
     /// The calls given back since the last change of the tree or boundary: the part of the allowance that is used.
     pub fn new_credits(&self) -> u32 {
         self.new_used
@@ -918,6 +923,29 @@ impl Watch {
             ));
         }
         None
+    }
+}
+
+/// The words of a stop for a tree that did not change (issue 1139).
+pub const NO_FILE_CHANGED: &str = "no file changed";
+/// The words that replace [`NO_FILE_CHANGED`] when only the lifecycle records changed in the stretch the stop is about: the progress check
+/// leaves them out by design, and "no file changed" would deny a file that the delivered commit holds.
+pub const ONLY_RECORDS_CHANGED: &str = "only the records changed";
+
+/// `detail` with [`NO_FILE_CHANGED`] in its first sentence said as [`ONLY_RECORDS_CHANGED`] (issue 1139); a detail whose first sentence
+/// does not hold the words comes back as it is.
+pub fn records_changed_words(detail: &str) -> String {
+    let first_end = detail
+        .find(". ")
+        .or_else(|| detail.strip_suffix('.').map(str::len))
+        .unwrap_or(detail.len());
+    match detail[..first_end].find(NO_FILE_CHANGED) {
+        Some(at) => format!(
+            "{}{ONLY_RECORDS_CHANGED}{}",
+            &detail[..at],
+            &detail[at + NO_FILE_CHANGED.len()..]
+        ),
+        None => detail.to_string(),
     }
 }
 

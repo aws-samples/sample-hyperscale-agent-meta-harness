@@ -106,11 +106,24 @@ pub fn command_argv(spec: &LaunchSpec) -> std::io::Result<Vec<String>> {
 /// Whether the process that a launch of `spec` starts stays in front of the engine as its parent. The identity helper of the
 /// nobody route does: [`crate::sandbox::Sandbox::wrap`] puts it first, and it makes the engine as its one child and waits for it.
 /// `setpriv` and the Landlock launcher replace themselves by the engine. What reads the engine by the pid of the started process
-/// (the memory guard) is told so.
+/// (the memory guard, and the reap after a cancel in the messages module) is told so.
 pub fn starts_behind_helper(spec: &LaunchSpec) -> bool {
-    spec.sandbox
-        .as_ref()
-        .is_some_and(|sandbox| sandbox.identity_helper.is_some())
+    sandbox_starts_behind_helper(spec.sandbox.as_ref())
+}
+
+/// [`starts_behind_helper`] for a launch with `sandbox`: the identity helper stands in front of the engine exactly when the
+/// sandbox names one. The messages module asks it of the run's sandbox for its reaper, so the guard and the reaper read one fact.
+pub fn sandbox_starts_behind_helper(sandbox: Option<&crate::sandbox::Sandbox>) -> bool {
+    sandbox.is_some_and(|sandbox| sandbox.identity_helper.is_some())
+}
+
+/// Whether the engine of the profile `engine` runs its session in a server that the started engine makes as its one child, with
+/// every command of the engine below that server. OpenCode's `acp` command, the profile's only transport, does: it starts
+/// `opencode serve --stdio --port 0` as its child, and the session and every tool call run there (the process table of a session
+/// machine of OpenCode 2.2.6). Cline runs its session and starts its commands itself. What reads the engine's commands by their
+/// place in the process tree (the memory guard) is told so.
+pub fn session_in_server_child(engine: &str) -> bool {
+    engine == opencode::ENGINE
 }
 
 /// Starts a process with its stderr in a new `stderr_log` that truncates the one there (a short-lived command; the engine

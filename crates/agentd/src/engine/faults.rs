@@ -15,6 +15,40 @@ pub fn is_idle_timeout(message: &str) -> bool {
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Issue 1142: the milliseconds the second engine's response-header wait names (`Provider response headers timed out after <n>ms`, after
+/// the `Internal error: ` the ACP layer adds); `None` for any other text, the first engine's included (its text names no value).
+pub fn header_wait_ms(message: &str) -> Option<u64> {
+    let m = message.strip_prefix("Internal error: ").unwrap_or(message);
+    m.strip_prefix("Provider response headers timed out after ")
+        .and_then(|rest| rest.strip_suffix("ms"))
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|n| n.parse().ok())
+}
+
+/// The profile name of the first engine, whose request-timeout text names no value.
+const CLINE: &str = "cline";
+
+/// Issue 1142: what Cline 3.0.71 did with a model request whose stream sent nothing after its headers: it ended the request after about
+/// this many seconds (measured three times on the build with the fork's first 15 patches, before patch 0016: 360.3 s, 360.343 s and
+/// 360.294 s). The engine's text names no value and the harness sets none; this is a measurement of the engine in that one case, never a
+/// setting, and says nothing about when its timer starts.
+pub const CLINE_REQUEST_LIMIT_MEASURED_S: u64 = 360;
+
+/// Issue 1142: the value of the limit the engine's text `message` names, or for the first engine (profile `cline`), whose text names
+/// none, the measurement of another case ([`CLINE_REQUEST_LIMIT_MEASURED_S`]); any other engine's text with no value says so.
+pub fn idle_limit_value(engine: &str, message: &str) -> String {
+    match header_wait_ms(message) {
+        Some(ms) => format!(
+            "The text names the limit: {ms} ms of waiting for the provider's response headers."
+        ),
+        None if engine == CLINE => format!(
+            "The text names no value. Measured on Cline 3.0.71 with a stream that sent nothing: that request ended after about \
+             {CLINE_REQUEST_LIMIT_MEASURED_S} s; when its timer starts is not known."
+        ),
+        None => "The text names no value.".to_string(),
+    }
+}
+
 /// True when the output of a command of the first engine says its shell tool cut the command (`Command timed out after 30000ms`; the fork's
 /// patch 0015 sets the limit). Any digits count; nothing depends on the number.
 pub fn cline_cut(text: &str) -> bool {

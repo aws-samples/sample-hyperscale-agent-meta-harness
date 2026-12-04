@@ -105,6 +105,8 @@ fn run_item() -> RunItem {
         max_run_s: None,
         engine: None,
         recovered_copy: None,
+        backend_version: None,
+        start_when: None,
     }
 }
 
@@ -619,6 +621,38 @@ async fn a_run_item_that_does_not_parse_is_skipped_not_fatal() {
     assert_eq!(next, None);
 }
 
+// Issue 1135: the run start reads the stage's release label in the same call as the deployment, so the Run item can record the version the
+// stage reports.
+#[tokio::test]
+async fn i1135_the_deployment_read_also_reads_the_release_label() {
+    let all = r#"{"Parameters": [
+        {"Name": "/hamh/live/deployment-digest", "Type": "String", "Value": "ddd", "Version": 7},
+        {"Name": "/hamh/live/deployed-source-tree", "Type": "String", "Value": "eee", "Version": 7},
+        {"Name": "/hamh/live/release-version", "Type": "String", "Value": "5.47 eee", "Version": 2}],
+        "InvalidParameters": []}"#;
+    let r = replay(vec![(200, all)]);
+    let x = SfnExecution {
+        client: client!(aws_sdk_sfn, replay(vec![])),
+        state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:hamh-live-run"
+            .into(),
+        ssm: client!(aws_sdk_ssm, r),
+        deployment_prefix: "/hamh/live".into(),
+        helper: None,
+    };
+    let d = x.deployment().await.unwrap();
+    assert_eq!(d.label.as_deref(), Some("5.47 eee"), "{d:?}");
+    assert_eq!(d.source_tree.as_deref(), Some("eee"), "{d:?}");
+    let b = bodies(&r);
+    assert_eq!(
+        b[0]["Names"],
+        json!([
+            "/hamh/live/deployment-digest",
+            "/hamh/live/deployed-source-tree",
+            "/hamh/live/release-version"
+        ])
+    );
+}
+
 #[tokio::test]
 async fn the_deployment_is_read_from_the_stages_two_ssm_parameters_each_read_fresh() {
     let both = r#"{"Parameters": [
@@ -641,7 +675,8 @@ async fn the_deployment_is_read_from_the_stages_two_ssm_parameters_each_read_fre
         x.deployment().await.unwrap(),
         DeployedAs {
             digest: Some("ddd".into()),
-            source_tree: Some("eee".into())
+            source_tree: Some("eee".into()),
+            label: None,
         }
     );
     assert_eq!(x.deployment().await.unwrap(), DeployedAs::default());
@@ -656,7 +691,8 @@ async fn the_deployment_is_read_from_the_stages_two_ssm_parameters_each_read_fre
         b[0]["Names"],
         json!([
             "/hamh/live/deployment-digest",
-            "/hamh/live/deployed-source-tree"
+            "/hamh/live/deployed-source-tree",
+            "/hamh/live/release-version"
         ])
     );
 }
@@ -1681,4 +1717,79 @@ async fn b846_run_usage_reads_the_answered_tokens_of_each_turn() {
         json!({"S": "TURN#"})
     );
     assert_eq!(b[1]["ConsistentRead"], true);
+}
+
+// Issue 1145: a held run's hold runs on the machine named beside the run machine. A repeat start of the hold (running or closed) is no
+// error and a stop of a hold that does not exist is a success; any other failure may pass on a retry. A run machine whose name does not
+// end in -run has no hold beside it: a start is refused as the stage's own setup, and there is no hold to stop.
+#[tokio::test]
+async fn i1145_the_hold_starts_and_stops_on_the_machine_beside_the_run_machine() {
+    let started = r#"{"executionArn": "arn:aws:states:us-west-2:123456789012:execution:hamh-live-hold:R1", "startDate": 1790370000}"#;
+    let exists =
+        r#"{"__type": "ExecutionAlreadyExists", "message": "Execution Already Exists: 'R1'"}"#;
+    let denied = r#"{"__type": "AccessDeniedException", "message": "not allowed"}"#;
+    let stopped = r#"{"stopDate": 1790370100}"#;
+    let gone =
+        r#"{"__type": "ExecutionDoesNotExist", "message": "Execution Does Not Exist: 'R1'"}"#;
+    let r = replay(vec![
+        (200, started),
+        (400, exists),
+        (400, denied),
+        (200, stopped),
+        (400, gone),
+        (400, denied),
+    ]);
+    let x = SfnExecution {
+        client: client!(aws_sdk_sfn, r),
+        state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:hamh-live-run"
+            .into(),
+        ssm: client!(aws_sdk_ssm, replay(vec![])),
+        deployment_prefix: "/hamh/live".into(),
+        helper: None,
+    };
+    let input = json!({"runId": "R1", "hold": {"checks": 0}});
+    x.start_hold("R1", &input).await.unwrap();
+    x.start_hold("R1", &input).await.unwrap();
+    let e = x.start_hold("R1", &input).await.unwrap_err();
+    assert!(
+        matches!(e, StoreError::Unavailable(ref m) if m.contains("AccessDenied")),
+        "{e:?}"
+    );
+    x.stop_hold("R1", "cancelled by tester").await.unwrap();
+    x.stop_hold("R1", "cancelled by tester").await.unwrap();
+    let e = x.stop_hold("R1", "cancelled by tester").await.unwrap_err();
+    assert!(
+        matches!(e, StoreError::Unavailable(ref m) if m.contains("AccessDenied")),
+        "{e:?}"
+    );
+    let b = bodies(&r);
+    assert_eq!(
+        b[0]["stateMachineArn"],
+        "arn:aws:states:us-west-2:123456789012:stateMachine:hamh-live-hold"
+    );
+    assert_eq!(b[0]["name"], "R1");
+    assert_eq!(
+        serde_json::from_str::<Value>(b[0]["input"].as_str().unwrap()).unwrap(),
+        input
+    );
+    assert_eq!(
+        b[3]["executionArn"],
+        "arn:aws:states:us-west-2:123456789012:execution:hamh-live-hold:R1"
+    );
+    assert_eq!(b[3]["cause"], "cancelled by tester");
+    let lone = replay(vec![]);
+    let y = SfnExecution {
+        client: client!(aws_sdk_sfn, lone),
+        state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:other".into(),
+        ssm: client!(aws_sdk_ssm, replay(vec![])),
+        deployment_prefix: "/hamh/live".into(),
+        helper: None,
+    };
+    let e = y.start_hold("R1", &input).await.unwrap_err();
+    assert!(
+        matches!(e, StoreError::NotSetUp(ref m) if m.contains("no hold machine")),
+        "{e:?}"
+    );
+    y.stop_hold("R1", "cancelled by tester").await.unwrap();
+    assert_eq!(lone.actual_requests().count(), 0, "nothing was sent");
 }

@@ -195,3 +195,15 @@ fn b632_the_origin_says_file_when_the_list_is_set_and_default_when_it_is_not() {
     let set = resolve_run_settings(&with("none"), &env, &args_with(&[]), false).unwrap();
     assert_eq!(set.origin(Key::RunContainerSignals), Some(Origin::File));
 }
+
+// Issue 1149: the help of the setting names the `runs` form and says what the built-in list looks for in `.ham/test-command`.
+#[test]
+fn i1149_the_help_of_the_setting_names_runs_and_the_command_words() {
+    let help = Key::RunContainerSignals.row().help;
+    assert!(help.contains("ci/test.sh runs podman"), "{help}");
+    assert!(
+        help.contains("a line of .ham/test-command that runs docker or docker-compose"),
+        "{help}"
+    );
+    assert!(!help.contains("mentions docker"), "{help}");
+}

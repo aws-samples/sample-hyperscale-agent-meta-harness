@@ -215,7 +215,7 @@ fn the_brake_card_of_the_round_rule_says_why_in_plain_words() {
     let text = flat(&screen(&app, 120, 60));
     assert!(text.contains(STOP), "the brake's own sentence: {text}");
     assert!(
-        text.contains("Cline kept calling tools inside one round, but no file changed and no new text appeared, so the harness ended the run."),
+        text.contains("Cline kept calling tools inside one round, but no file outside the lifecycle records changed and no new text appeared, so the harness ended the run."),
         "{text}"
     );
     assert!(!text.contains("no words for"), "{text}");

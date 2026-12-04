@@ -10,12 +10,15 @@ use crate::direct::records::{EARLIER_BASE, Records};
 use crate::direct::snapshot::{ScratchRepo, TidyMarks, read_regular_nofollow};
 use crate::workspace::git_with_env;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// The folder of the lifecycle pack's records when no `.ham/records` names another.
 pub const LIFECYCLE_DIR: &str = ".ham/lifecycle";
 /// The folder the records had. A rules file the user edited keeps the old paths, and the log it writes there changes every round.
 pub const LEGACY_LIFECYCLE_DIR: &str = "docs/lifecycle";
+/// The most entries [`TreeFp::records_changed_since`] reads; past them it answers no.
+pub const RECORD_ENTRIES_MAX: usize = 10_000;
+
 /// A fingerprint that takes longer than this is no fingerprint.
 pub const FINGERPRINT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -24,9 +27,21 @@ pub struct TreeFp {
     git_dir: PathBuf,
     repo: PathBuf,
     excludes: Vec<String>,
+    /// The folders of the lifecycle records this fingerprint leaves out, as paths in the repository (issue 1139); not the paths agentd moved aside.
+    records: Vec<String>,
     lock: tokio::sync::Mutex<()>,
     /// The private repository itself, for its clean-up ([`ScratchRepo::tidy_logged`]).
     scratch: ScratchRepo,
+}
+
+/// A folder of the records as a plain path in the repository (`dir/**` is the directory), or `None` for one with pattern characters.
+fn record_dir(path: &str) -> Option<String> {
+    exclude_spec(path).map(|_| {
+        path.strip_suffix("/**")
+            .unwrap_or(path)
+            .trim_matches('/')
+            .to_string()
+    })
 }
 
 /// The pathspec of a hidden path (`dir/**` is the directory), or `None` for one with pattern characters.
@@ -49,6 +64,10 @@ impl TreeFp {
             .await;
         // The records of the earlier folder do not count either (COMPAT-CAH-DATA): a repository that keeps them there is worked in that folder.
         let earlier = format!("{EARLIER_BASE}/lifecycle");
+        let records = [LIFECYCLE_DIR, earlier.as_str(), LEGACY_LIFECYCLE_DIR]
+            .into_iter()
+            .filter_map(record_dir)
+            .collect();
         let excludes = [LIFECYCLE_DIR, earlier.as_str(), LEGACY_LIFECYCLE_DIR]
             .into_iter()
             .chain(hidden.iter().map(String::as_str))
@@ -58,6 +77,7 @@ impl TreeFp {
             git_dir,
             repo: repo.to_path_buf(),
             excludes,
+            records,
             lock: tokio::sync::Mutex::new(()),
             scratch,
         })
@@ -75,6 +95,38 @@ impl TreeFp {
     pub fn with_tidy_limit(mut self, limit: Duration) -> Self {
         self.scratch.set_tidy_limit(limit);
         self
+    }
+
+    /// Issue 1139: whether a regular file in the folders of the lifecycle records (those of this fingerprint and the one `.ham/records`
+    /// names now) was written at `since` or later, by its modification time. A link is never followed, and past [`RECORD_ENTRIES_MAX`]
+    /// entries the answer is no. A removed file leaves no time, so a removal alone is not seen.
+    pub fn records_changed_since(&self, since: SystemTime) -> bool {
+        let named = Records::read(&self.repo).progress_excludes();
+        let mut stack: Vec<PathBuf> = self
+            .records
+            .iter()
+            .cloned()
+            .chain(named.iter().filter_map(|p| record_dir(p)))
+            .map(|p| self.repo.join(p))
+            .collect();
+        let mut read = 0usize;
+        while let Some(path) = stack.pop() {
+            read += 1;
+            if read > RECORD_ENTRIES_MAX {
+                return false;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&path) {
+                    stack.extend(entries.flatten().map(|e| e.path()));
+                }
+            } else if meta.is_file() && meta.modified().is_ok_and(|t| t >= since) {
+                return true;
+            }
+        }
+        false
     }
 
     /// The tree id of the work tree as it is now, less the excluded paths; `None` when it could not be made.

@@ -720,6 +720,8 @@ struct State {
     final_model: Option<String>,
     failover: Option<DirectFailoverNote>,
     outage_s: Option<u64>,
+    /// Issue 1142: `DirectTiming.timed_out_s` of the summary.
+    timed_out_s: Option<u64>,
     /// Every question the run asked its user.
     interventions: Vec<DirectIntervention>,
     /// Every fresh session of the run.
@@ -1369,6 +1371,36 @@ async fn start_and_prompt(
     st.starter = starter_made;
     st.git_state = Some(GitState::snapshot(&wt).map_err(|e| format!("worktree: {e}"))?);
 
+    // 4b. Issue 1082: the copies of the repositories the run reads, which the repo-gateway staged under the run's own input; the run's
+    // credentials read that prefix. The attachments module checks each one out read-only beside the work tree.
+    if !start.read_repos.is_empty() {
+        harness_protocol::direct::check_read_repos(&start.read_repos).map_err(|e| e.to_string())?;
+        let bucket = s3::split_uri(&req.request.uri)
+            .map(|(bucket, _)| bucket.to_string())
+            .ok_or_else(|| "read repositories: the request names no bucket".to_string())?;
+        let bundles = agent_data.join(attachments::repos::BUNDLES);
+        mkdirs(&[&bundles])?;
+        for item in &start.read_repos {
+            let Some(name) = item.codecommit_name() else {
+                continue;
+            };
+            let uri = s3::uri(
+                &bucket,
+                &harness_protocol::store::s3::read_bundle_key(run, name),
+            );
+            start_read(
+                app,
+                &s3_objects,
+                "a repository to read",
+                &uri,
+                &creds,
+                &attachments::repos::bundle_path(&agent_data, name),
+            )
+            .await
+            .map_err(|e| format!("read repositories: {}: {e}", item.repo))?;
+        }
+    }
+
     // 5. repository hooks, plugins and agents set aside
     let every = load_profiles(&cfg.profiles_dir).unwrap_or_else(|_| vec![profile.clone()]);
     let hidden =
@@ -1900,12 +1932,13 @@ async fn start_and_prompt(
         controls.install_activity(&activity);
         // The memory guard, a thread of its own beside the engine. It ends the command of the engine that uses up the
         // machine's memory and stops with the stage loop, below. On the nobody route the process started above is the identity
-        // helper, which stays as the engine's parent: the guard is told so and takes the helper's one child as the engine.
+        // helper, which stays as the engine's parent: the guard is told so and takes the helper's one child as the engine. An engine
+        // that runs its session in a server it starts as its one child is told to the guard too, which never ends that server.
         let memory_guard = memory_words::start_launch(
             memory_guard_cfg,
             app.memory_parts.get(),
             hook_env.ctl.engine_pid_cell(),
-            crate::engine::starts_behind_helper(&host.spec),
+            memory_words::launch_of(&host.spec, &req.engine),
             memory_words::RunSay {
                 rec: rec.clone(),
                 log: app.log.clone(),
@@ -2137,6 +2170,7 @@ async fn start_and_prompt(
         st.final_model = end.final_model;
         st.failover = end.failover;
         st.outage_s = end.outage_s;
+        st.timed_out_s = end.timed_out_s;
         st.interventions = end.interventions;
         st.fresh_sessions = end.fresh_sessions;
         st.input_note = end.input_note;
@@ -5038,6 +5072,7 @@ async fn finish(
             wall_s,
             prompt_s: st.prompt_s,
             max_silent_gap_s: st.max_silent_gap_s,
+            timed_out_s: st.timed_out_s,
         },
         git: git.clone(),
         snapshots,

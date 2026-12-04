@@ -203,6 +203,32 @@ pub struct StartDirectRunRequest {
     /// that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_timeout_retries: Option<u32>,
+    /// Protocol 1.71.0: repositories the run reads besides its own (`ham ... --read cc:<name>[@<branch>]`). The repo-gateway stages each one
+    /// with the checks a target gets and the worker checks it out read-only beside the work tree, listed in the attachments index; nothing of it
+    /// is delivered. [`crate::direct::check_read_repos`] is the one check of `ham`, control-api (400 `invalid-read-repos`), the repo-gateway
+    /// and the worker; it has no count or size of its own (the request's one limit holds). Empty (the default) is left out, so a request
+    /// without it is byte for byte the request of 1.70.0. A stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_repos: Vec<crate::direct::ReadRepo>,
+    /// Protocol 1.71.0 (issue 1145): the condition of a held run. With it the stage writes the run and holds it, and starts it itself
+    /// under its own roles at the time, or when the named run has delivered; without it (the default) the run starts at once, and the
+    /// request is byte for byte the request of protocol 1.70.0. [`crate::direct::start_when_refusal`] is the one shape check of `ham`
+    /// and control-api (400 `bad-request`). control-api keeps the member out of the stored request object (the worker never reads it)
+    /// and on the Run item. A stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_when: Option<StartWhen>,
+}
+
+/// Protocol 1.71.0 (issue 1145): when a held run starts. Exactly one member: `at`, a UTC time in the form of the Step Functions Wait
+/// state (`YYYY-MM-DDTHH:MM:SSZ`: whole seconds, an uppercase `T` and `Z`), or `afterRun`, the id of a run of the same caller, which the
+/// held run waits for until it has delivered. A run whose named run ends without delivering does not start and says why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartWhen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_run: Option<String>,
 }
 
 /// `GET /v1/direct/models` (protocol 1.31.0; served only by the `direct` stage) and `ham models --json`: every
@@ -309,6 +335,12 @@ pub struct RunSummary {
     /// `summary`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<crate::common::Engine>,
+    /// Protocol 1.71.0 (issue 1145): the start condition of a held run that has not started: while it waits (the run is `active`), and
+    /// after it ended without starting (`blocked`, or `cleared` by a cancel), because only the stage's launch of the run takes the condition
+    /// off. Absent for every other run and from a service that predates the member. `RunDetail` carries it in its `summary`.
+    // Boxed (wire-identical) like `aborted`, so every summary, and the `ham` TUI message that carries one, grows by a pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_when: Option<Box<StartWhen>>,
 }
 
 /// The one-line form of an open question in the run list.

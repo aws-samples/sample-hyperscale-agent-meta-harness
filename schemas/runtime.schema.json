@@ -394,6 +394,13 @@
     "DirectEvidence": {
       "description": "`PackageRequest.direct`: what EVIDENCE.md says about a direct run. Built from `summary.json` when it exists, from\nthe Step Functions failure when it does not.",
       "properties": {
+        "backendVersion": {
+          "description": "Protocol 1.71.0: the backend version the stage reported when it created the run, from the Run item\n(`RunItem.backendVersion`); EVIDENCE.md prints it in a row of its own. Absent for a run whose item holds none, so its evidence is byte\nfor byte what it was.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "clineMessage": {
           "description": "At most [`MAX_CLINE_MESSAGE_CHARS`] characters.",
           "type": [
@@ -1962,6 +1969,15 @@
         },
         "startedAt": {
           "type": "string"
+        },
+        "timedOutS": {
+          "description": "Protocol 1.71.0 (issue 1142): the seconds of the tries that the engine's own time limit on one model request ended, their whole\nlength summed and rounded once. Absent when no try ended so, so the timing of such a run is byte for byte that of 1.70.0; a reader\nof 1.70.0 ignores the member.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "wallS": {
           "format": "uint64",

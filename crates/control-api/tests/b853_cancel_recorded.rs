@@ -36,6 +36,9 @@ struct Fake {
     agents: Vec<AgentItem>,
     controls: Mutex<Vec<ControlItem>>,
     stopped: Mutex<Vec<(String, String)>>,
+    /// Issue 1145: the hold executions stopped, by name and cause; `hold_stop_down` makes the stop fail.
+    held_stops: Mutex<Vec<(String, String)>>,
+    hold_stop_down: Mutex<bool>,
     updates: Mutex<Vec<GoalStatus>>,
     events: Mutex<Vec<Envelope>>,
     /// Queuing a control fails.
@@ -91,6 +94,8 @@ impl Fake {
             agents,
             controls: Mutex::default(),
             stopped: Mutex::default(),
+            held_stops: Mutex::default(),
+            hold_stop_down: Mutex::default(),
             updates: Mutex::default(),
             events: Mutex::default(),
             controls_down: false,
@@ -239,6 +244,16 @@ impl Execution for &Fake {
     }
     async fn deployment(&self) -> Result<DeployedAs, StoreError> {
         Ok(DeployedAs::default())
+    }
+    async fn stop_hold(&self, name: &str, cause: &str) -> Result<(), StoreError> {
+        if *self.hold_stop_down.lock().unwrap() {
+            return Err(StoreError::Unavailable("the stop is throttled".into()));
+        }
+        self.held_stops
+            .lock()
+            .unwrap()
+            .push((name.to_string(), cause.to_string()));
+        Ok(())
     }
 }
 
@@ -649,4 +664,55 @@ async fn b853_a_fenced_generation_is_no_session_that_answers() {
     assert!(c.session_live && c.lost_after.is_some(), "{c:?}");
     assert_eq!(c.session, Some(2));
     assert_eq!(f.controls.lock().unwrap().len(), 1);
+}
+
+// Issue 1145: a held run (`active`, no session, a start condition on the Run item) is cleared by a cancel as a run that never had a
+// session is, and its hold is stopped, so nothing waits for a run that was cancelled. A hold that cannot be stopped does not fail the
+// cancel: its next look finds the run cleared.
+fn held_run(f: &Fake, at: Option<&str>, after: Option<&str>) {
+    f.run.lock().unwrap().start_when = Some(Box::new(harness_protocol::api::v1::StartWhen {
+        at: at.map(str::to_string),
+        after_run: after.map(str::to_string),
+    }));
+}
+
+#[tokio::test]
+async fn i1145_cancel_of_a_held_run_clears_it_and_stops_its_hold() {
+    let f = Fake::new("active", "planning", vec![]);
+    held_run(&f, Some("2026-12-04T09:00:00Z"), None);
+    let (code, v, _) = cancel(&f, &[]).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(f.status(), GoalStatus::Cleared);
+    assert_eq!(
+        f.stopped.lock().unwrap().len(),
+        1,
+        "the run machine's name is stopped as for every cleared run"
+    );
+    let holds = f.held_stops.lock().unwrap().clone();
+    assert_eq!(holds.len(), 1, "{holds:?}");
+    assert_eq!(holds[0].0, RUN);
+    assert!(holds[0].1.contains("cancelled by"), "{holds:?}");
+}
+
+#[tokio::test]
+async fn i1145_a_hold_that_cannot_be_stopped_does_not_fail_the_cancel() {
+    let f = Fake::new("active", "planning", vec![]);
+    held_run(&f, None, Some("01K6A0000000000000000000S7"));
+    *f.hold_stop_down.lock().unwrap() = true;
+    let (code, v, logs) = cancel(&f, &[]).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(f.status(), GoalStatus::Cleared);
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("hold") && l.contains("next look")),
+        "{logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn i1145_a_run_without_a_condition_stops_no_hold() {
+    let f = Fake::new("active", "planning", vec![]);
+    let (code, v, _) = cancel(&f, &[]).await;
+    assert_eq!(code, 200, "{v}");
+    assert!(f.held_stops.lock().unwrap().is_empty());
 }

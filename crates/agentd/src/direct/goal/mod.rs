@@ -47,6 +47,7 @@ use crate::direct::hooks::{
     DirectHook, DriverCtl, EngineStop, Event, HookEnv, LadderEvent, Shutdown, StartupCtx, TurnEnd,
     TurnVote, Wire,
 };
+use crate::direct::retry::RESUME_PROMPT;
 use crate::engine::goal::{GoalEngine, LoopKind, goal_engine};
 use crate::time::{format_rfc3339, now_unix};
 use busy::{BusyProbe, ProcBusy};
@@ -64,10 +65,10 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tree::TreeFp;
 use usage::{FINAL_READS, OutsideUsage, now_ms};
-use watch::{Command, HelperRule, HelperStall, HoldNote, Watch, span};
+use watch::{Command, HelperRule, HelperStall, HoldNote, Watch, records_changed_words, span};
 
 /// The sentence a dead loop is given (sent as a prompt in the same session through the driver, so it is never sent beside a user's message).
 /// Like the default goal text it names the goal card of this task, and only if the task has one: a card that an earlier request left
@@ -247,6 +248,11 @@ fn now() -> Instant {
     tokio::time::Instant::now().into_std()
 }
 
+/// The wall-clock time of an instant of [`now`]'s clock, for a comparison with the modification time of a file.
+fn wall_clock_of(at: Instant) -> Option<SystemTime> {
+    SystemTime::now().checked_sub(now().saturating_duration_since(at))
+}
+
 /// The id the engine gave a tool call: a string, or a number written as one.
 /// The sentence every stop of the brake inside a round ends with: what the user can run next. The detail of a run is cut at 300
 /// characters, so the sentence is short.
@@ -334,6 +340,8 @@ struct RoundWatch {
     watch: Mutex<Watch>,
     /// The brake the monitor raised, until the turn end takes it.
     brake: Mutex<Option<Brake>>,
+    /// The wall-clock start of the stretch that brake is about (issue 1139): the turn end asks whether the records changed since.
+    brake_since: Mutex<Option<SystemTime>>,
     /// The wait for helper agents that reached a limit and whose prompt the monitor cancelled, until the turn end takes it.
     helper: Mutex<Option<HelperStall>>,
     /// The monitor stops: it raised a brake, the loop is over or the engine is gone.
@@ -417,10 +425,10 @@ async fn monitor(
             continue;
         }
         let fp = tree.fingerprint().await;
-        let (brake, held, note) = {
+        let (brake, held, note, since) = {
             let mut w = lock(&rw.watch);
             let brake = w.look(now(), fp);
-            (brake, w.protected(), w.take_note())
+            (brake, w.protected(), w.take_note(), w.unchanged_since())
         };
         // A stretch of the unchanged tree that the session's CPU excused is told to the run's events.
         if let Some(note) = note {
@@ -428,6 +436,7 @@ async fn monitor(
         }
         if let Some(brake) = brake {
             rw.held_s.store(held.as_secs(), Ordering::Relaxed);
+            *lock(&rw.brake_since) = wall_clock_of(since);
             *lock(&rw.brake) = Some(brake);
             rw.stop.store(true, Ordering::Relaxed);
             if ctl.prompt_open() {
@@ -820,6 +829,7 @@ impl GoalHook {
                             .with_busy_min_span(watch::BUSY_MIN_SPAN.min(cfg.round_window / 4)),
                     ),
                     brake: Mutex::new(None),
+                    brake_since: Mutex::new(None),
                     helper: Mutex::new(None),
                     stop: AtomicBool::new(false),
                     probe,
@@ -1054,7 +1064,15 @@ impl GoalHook {
     fn round_brake(&self, at: Instant, end: &TurnEnd<'_>) -> Option<TurnVote> {
         let interrupted = end.interrupted;
         let rw = self.round.get()?;
-        let brake = lock(&rw.brake).take()?;
+        let mut brake = lock(&rw.brake).take()?;
+        // Issue 1139: the progress check leaves the lifecycle records out; when only they were written in the stretch the brake is about,
+        // its words say so. The look is made here, when the prompt has ended, so an edit made just before the cancel is seen.
+        let since = lock(&rw.brake_since).take();
+        if let (Some(since), Some(tree)) = (since, self.tree.get())
+            && tree.records_changed_since(since)
+        {
+            brake.detail = records_changed_words(&brake.detail);
+        }
         let (paths, owner, over) = {
             let c = lock(&self.core);
             (
@@ -1687,6 +1705,14 @@ impl DirectHook for GoalHook {
                 lock(&self.outside).prompt_sent(p.no, now_ms());
                 // One more prompt begun in the engine process that runs now.
                 lock(&self.own_starts).prompt_begun();
+                // Issue 1139: the resume after a provider failure (also after a switch of route or model, or a wait for the routes)
+                // starts the brake's counts and window again, as a round boundary does. The calls and the time of a try that the
+                // provider ended are no stall of the model; the engine's own stop and the silence resume send other words and keep them.
+                if p.text == RESUME_PROMPT
+                    && let Some(rw) = self.round.get()
+                {
+                    lock(&rw.watch).boundary(now());
+                }
             }
             // The engine process was started anew: its runs are numbered from 1 again.
             Event::EngineStopped(EngineStop::Restarted) => {

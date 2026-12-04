@@ -51,6 +51,9 @@ rustix = { workspace = true, features = ["time", "net", "thread"] }
 # The same tests call the worker's connector as the service it is, to read the option of a connection it opens. It adds no
 # package: hyper-util brings it.
 tower-service.workspace = true
+# Issue 1082: the scratch folders of `tests/i1082_read_repos.rs` are removed when a test ends. It adds no package: the delivery crate's
+# tests bring it.
+tempfile.workspace = true
 
 [[bin]]
 name = "agentd"

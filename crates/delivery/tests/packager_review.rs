@@ -17,6 +17,7 @@ fn evidence(review: Option<DirectReview>) -> DirectEvidence {
     DirectEvidence {
         message_before_review: None,
         copies: None,
+        backend_version: None,
         outcome: DirectOutcome::ReportedDone,
         label: DirectOutcome::ReportedDone.label().into(),
         detail: None,

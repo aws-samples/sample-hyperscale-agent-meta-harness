@@ -1,0 +1,56 @@
+{
+  "transcripts": "writes_files",
+  "first": {
+    "tools": [
+      {
+        "title": "read_file: src/calc.py",
+        "kind": "read"
+      },
+      {
+        "title": "read_file: tests/test_calc.py",
+        "kind": "read"
+      },
+      {
+        "title": "read_file: README.md",
+        "kind": "read"
+      }
+    ],
+    "tool_gap_ms": 2000,
+    "hold_ms": 8000,
+    "text": "",
+    "status": "failed",
+    "reply": "timeout",
+    "error": "The operation timed out.",
+    "iterations": 4
+  },
+  "rounds": [
+    {
+      "text": "I read the code again and wrote the result.",
+      "tools": [
+        {
+          "title": "read_file: src/calc.py",
+          "kind": "read"
+        },
+        {
+          "title": "read_file: src/ledger.py",
+          "kind": "read"
+        }
+      ],
+      "tool_gap_ms": 800,
+      "edit": {
+        "path": "notes/result.txt",
+        "text": "the work after the timeout\n"
+      },
+      "iterations": 3
+    },
+    {
+      "text": "Goal marked complete.",
+      "complete": "all done",
+      "iterations": 2
+    }
+  ],
+  "queued": {
+    "text": "I stopped before the result was written.",
+    "status": "completed"
+  }
+}

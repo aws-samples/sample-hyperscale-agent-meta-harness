@@ -1,6 +1,6 @@
 //! The container check of `stage`. When the payload carries `containerSignals`, the repo-gateway reads the tree of the base
 //! commit it bundles (never a working directory) and answers `containerCheck`: `{}` when no signal matched and `{"found": {"signal", "path"}}`
-//! for the first one that did. Without the member there is no check and no member in the answer. A bad line is refused before anything is written.
+//! for the first one that did, with `line` for a signal that read the file (issue 1149). Without the member there is no check and no member in the answer. A bad line is refused before anything is written.
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -88,7 +88,11 @@ async fn b632_stage_reports_the_first_signal_of_the_list_and_the_path_it_found()
     let out = stage(&w, payload(Some(json!(["default"])))).await.unwrap();
     assert_eq!(
         out["containerCheck"],
-        json!({"found": {"signal": DEFAULT_SIGNALS[0], "path": "services/api/pom.xml"}}),
+        json!({"found": {
+            "signal": DEFAULT_SIGNALS[0],
+            "path": "services/api/pom.xml",
+            "line": "<artifactId>testcontainers-postgresql</artifactId>",
+        }}),
         "{out}"
     );
     // The rest of the answer is the one it always was.
@@ -155,7 +159,7 @@ async fn b632_stage_uses_the_list_it_is_given_and_an_empty_list_finds_nothing() 
         .unwrap();
     assert_eq!(
         custom["containerCheck"]["found"],
-        json!({"signal": "Makefile contains DOCKER", "path": "Makefile"})
+        json!({"signal": "Makefile contains DOCKER", "path": "Makefile", "line": "docker run x"})
     );
     let empty = stage(&w, payload(Some(json!([])))).await.unwrap();
     assert_eq!(empty["containerCheck"], json!({}), "{empty}");
@@ -254,4 +258,49 @@ async fn b632_stage_refuses_a_bad_line_before_it_writes_anything() {
         "{r:?}"
     );
     assert!(w.gw.blobs.keys().is_empty(), "nothing was written");
+}
+
+// Issue 1149: the stage looks for docker as a word of a command in `.ham/test-command`, never as a part of a file name, and its answer names the
+// line it found.
+
+#[tokio::test]
+async fn i1149_stage_passes_a_test_command_whose_file_name_holds_docker() {
+    let w = world();
+    with_files(
+        &w,
+        &[&[
+            (
+                ".ham/test-command",
+                "uv run --frozen --no-sync python -m pytest -q tests/test_service_dockerfile.py\n",
+            ),
+            (
+                "tests/test_service_dockerfile.py",
+                "def test_reads_the_dockerfile():\n    pass\n",
+            ),
+        ]],
+    );
+    let out = stage(&w, payload(Some(json!(["default"])))).await.unwrap();
+    assert_eq!(out["containerCheck"], json!({}), "{out}");
+}
+
+#[tokio::test]
+async fn i1149_stage_finds_a_container_command_and_names_its_line() {
+    let w = world();
+    with_files(
+        &w,
+        &[&[(
+            ".ham/test-command",
+            "setup: uv sync\npytest -q tests/test_dockerfile.py\ndocker compose run tests\n",
+        )]],
+    );
+    let out = stage(&w, payload(Some(json!(["default"])))).await.unwrap();
+    assert_eq!(
+        out["containerCheck"],
+        json!({"found": {
+            "signal": ".ham/test-command runs docker",
+            "path": ".ham/test-command",
+            "line": "docker compose run tests",
+        }}),
+        "{out}"
+    );
 }

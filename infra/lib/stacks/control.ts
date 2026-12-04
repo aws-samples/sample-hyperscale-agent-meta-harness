@@ -283,15 +283,17 @@ export class ControlStack extends Stack {
             { Sid: "DataKeyThroughDynamoDbAndS3", Effect: "Allow", Action: ["kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey"],
               Resource: security.dataKeyArn,
               Condition: { StringEquals: { "kms:ViaService": [`dynamodb.${region}.amazonaws.com`, `s3.${region}.amazonaws.com`] } } },
-            { Sid: "StartRun", Effect: "Allow", Action: ["states:StartExecution"], Resource: runStateMachineArn },
+            // Issue 1145: a held run starts its hold machine's execution in place of the run machine's; the hold starts the run machine.
+            { Sid: "StartRun", Effect: "Allow", Action: ["states:StartExecution"],
+              Resource: [runStateMachineArn, `arn:aws:states:${region}:${ACCOUNT}:stateMachine:${names.stateMachine(cfg, "hold")}`] },
             // POST /v1/prompt-help asks the helper model through the run-session function (its op `help-prompt`), in that
             // function's role; this role gets no grant on a model. IAM cannot hold an invoke to one op, so the grant is the function, and the
             // adapter sends that op alone (crates/control-api/src/aws.rs, help_prompt_payload). The ARN is unqualified: the adapter names no version.
             { Sid: "HelpPromptThroughRunSession", Effect: "Allow", Action: ["lambda:InvokeFunction"], Resource: runSessionFunctionArn },
             // A cancel stops the run's execution (named after the run) only for `?discard=true`; there is no child execution to list or
-            // stop (SfnExecution::stop_children answers an empty list).
+            // stop (SfnExecution::stop_children answers an empty list). Issue 1145: a cancel of a held run stops its hold's execution too.
             { Sid: "CancelRun", Effect: "Allow", Action: ["states:StopExecution"],
-              Resource: ["run"].map((m) => `arn:aws:states:${region}:${ACCOUNT}:execution:${names.stateMachine(cfg, m)}:*`) },
+              Resource: ["run", "hold"].map((m) => `arn:aws:states:${region}:${ACCOUNT}:execution:${names.stateMachine(cfg, m)}:*`) },
             // The run index. The start and the backfill write the start fields of a run's search item with an UpdateItem that
             // keeps every field already set (the outcome and the end time are run-session's). The item sits under OWNER#<hash of the
             // caller>, outside the run partitions and outside GSI1 (it has no ownerPrincipalArn); reads use the table-wide GetItem and Query.

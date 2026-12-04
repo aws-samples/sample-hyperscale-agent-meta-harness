@@ -541,6 +541,11 @@ impl MessagesHook {
         self.inner.interrupt_cap.load(Ordering::SeqCst)
     }
 
+    /// The reaper the module made at the run's start; `None` before the start (a test and a diagnosis read its words).
+    pub fn reaper(&self) -> Option<Reaper> {
+        self.inner.wiring.get().and_then(|w| w.reaper.clone())
+    }
+
     /// The allowance used so far: message-driven turns started and the time they ran.
     pub fn allowance(&self) -> (u32, Duration) {
         let st = self.inner.lock();
@@ -1251,15 +1256,7 @@ impl Inner {
                 }
                 return TurnVote::Prompt(RESUME_PROMPT_INTERRUPTED.to_string());
             }
-            self.log(&format!(
-                "processes of the engine survived the kill: {:?}{}",
-                report.remaining,
-                if report.unverified {
-                    " (the process list could not be read)"
-                } else {
-                    ""
-                }
-            ));
+            self.log(&reap::survived_line(&report));
             self.demote_ready();
         } else {
             self.log(
@@ -1610,7 +1607,9 @@ impl DirectHook for MessagesHook {
                 .insert(TAG_ENV.to_string(), self.inner.tag.clone());
             let uid = ctx.engine_uid.map(|(u, _)| u);
             // The `landlock` mode has no engine user to sweep, so the launcher's filter and the parent chain find what scrubbed its environment.
-            let reaper = Reaper::for_run(&self.inner.tag, uid, ctx.sandbox.is_some());
+            // On the nobody route the run's sandbox puts the identity helper in front of the engine: a cancel keeps the helper and the engine below it.
+            let reaper = Reaper::for_run(&self.inner.tag, uid, ctx.sandbox.as_ref())
+                .with_server_child(crate::engine::session_in_server_child(&ctx.env.engine));
             // The container runtime runs as the engine's user, so the sweep by user would stop it with the engine and the test report that follows
             // would find a socket nobody listens on. Its processes were named before the engine existed and are out of every reap.
             if !ctx.runtime_pids.is_empty() {

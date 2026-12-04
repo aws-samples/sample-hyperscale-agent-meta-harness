@@ -16,6 +16,7 @@ fn evidence(engine: Engine, message: Option<&str>) -> DirectEvidence {
     DirectEvidence {
         message_before_review: None,
         copies: None,
+        backend_version: None,
         outcome: DirectOutcome::ReportedDone,
         label: DirectOutcome::ReportedDone.label_for_engine(engine, None),
         detail: None,

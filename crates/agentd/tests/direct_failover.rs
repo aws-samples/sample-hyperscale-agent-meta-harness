@@ -2314,9 +2314,11 @@ async fn b826_the_waits_that_sessions_send_are_passed_over_at_every_bound_a_laun
 const I1130_TIMEOUT: &str = "Internal error: The operation timed out.";
 /// The detail of each try that the engine's own idle limit ended, and of each switch that followed one: the engine's text, the note that
 /// the limit is the engine's, and the silence and the try's length as agentd measured them.
-const I1130_WANT: &str = "engine error -32603: Internal error: The operation timed out. The engine gives this text when its own idle limit ends a \
-                          model request; the harness sets no such limit. The engine sent nothing for the last 360 s of this attempt, which \
-                          ran 360 s; the files it changed stay in the work tree.";
+const I1130_WANT: &str = "engine error -32603: Internal error: The operation timed out. The engine gives this text when its own time limit ends one \
+                          model request; the harness set no such limit, and the provider returned no error. The text names no value. \
+                          Measured on Cline 3.0.71 with a stream that sent nothing: that request ended after about 360 s; when its timer \
+                          starts is not known. The engine sent nothing for the last 360 s of this attempt, which ran 360 s; the files it \
+                          changed stay in the work tree.";
 
 /// One try that the engine's own idle limit ends: some output, 360 s of silence, one line right before the error (both real engines send
 /// a notification about a millisecond before it), then the error.

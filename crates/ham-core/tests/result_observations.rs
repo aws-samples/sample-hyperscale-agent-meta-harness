@@ -175,7 +175,7 @@ fn the_round_no_progress_brake_has_plain_words_for_both_of_its_settings() {
         );
         assert_eq!(
             card.explain(),
-            "Cline kept calling tools inside one round, but no file changed and no new text appeared, so the harness ended the run."
+            "Cline kept calling tools inside one round, but no file outside the lifecycle records changed and no new text appeared, so the harness ended the run."
         );
         let lines = card.lines(RUN, 100).join("\n");
         assert!(

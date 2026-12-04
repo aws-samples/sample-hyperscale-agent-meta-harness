@@ -123,6 +123,16 @@ pub trait Store: Send + Sync {
         to: GoalStatus,
         event: &Envelope,
     ) -> impl Future<Output = Res<bool>> + Send;
+    /// Issue 1145: the one write that launches a held run: the Run item's start condition comes off, and its version moves, only while the
+    /// run is `active` and holds one; `false` when it no longer does (a cancel came first). A cancel competes with this write.
+    fn launch_held(&self, run: &RunItem) -> impl Future<Output = Res<bool>> + Send {
+        let _ = run;
+        async {
+            Err(crate::error::RunSessionError::Unavailable(
+                "this store cannot launch a held run".into(),
+            ))
+        }
+    }
     /// [`Store::set_run_status`] for a run that stopped delivered: the same move and the same event, and the Run item also gets the plain
     /// reason (`code: sentence`) and the resume mode, in the same write.
     fn set_run_stop(

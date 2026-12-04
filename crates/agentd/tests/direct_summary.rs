@@ -61,6 +61,7 @@ fn inputs(raw: &RawEnd) -> SummaryInputs {
             wall_s: 3731,
             prompt_s: Some(3690),
             max_silent_gap_s: Some(84),
+            timed_out_s: None,
         },
         git: DirectGit {
             base_sha: Some("1".repeat(40)),
@@ -664,9 +665,11 @@ fn i1083_a_message_before_the_round_over_the_limit_keeps_its_last_characters() {
 
 // ---- issue 1130: the end of a run on the engine's own idle limit ----------------------------------------------------------------------
 
-const I1130_WORDS: &str = "engine error -32603: Internal error: The operation timed out. The engine gives this text when its own idle \
-                           limit ends a model request; the harness sets no such limit. The engine sent nothing for the last 360 s of \
-                           this attempt, which ran 361 s; the files it changed stay in the work tree.";
+const I1130_WORDS: &str = "engine error -32603: Internal error: The operation timed out. The engine gives this text when its own time \
+                           limit ends one model request; the harness set no such limit, and the provider returned no error. The text \
+                           names no value. Measured on Cline 3.0.71 with a stream that sent nothing: that request ended after about \
+                           360 s; when its timer starts is not known. The engine sent nothing for the last 360 s of this attempt, which \
+                           ran 361 s; the files it changed stay in the work tree.";
 
 fn i1130_failed(n: u32, detail: &str) -> DirectAttempt {
     DirectAttempt {

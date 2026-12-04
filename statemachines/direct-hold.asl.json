@@ -1,0 +1,138 @@
+{
+  "Comment": "hamh-direct-hold: one execution per held run (issue 1145), named after the run, which control-api starts in place of the run machine's execution, with the input {runId, hold: {checks: 0}}. Check asks run-session to look at the run (op hold-check): wait sleeps until the time the look names and looks again; start starts the run machine's execution named after the run; done ends the hold. A look that fails after its retries waits the stage's pause before a start is tried again (120 s, control-api's Retry-After) and looks again.",
+  "StartAt": "Check",
+  "States": {
+    "Check": {
+      "Type": "Task",
+      "Comment": "run-session decides from the Run item and the run it waits for: wait (next is the time of the next look), start (the one write that takes the condition off is done) or done (the run no longer waits, or it was blocked because the run it waits for ended without delivering).",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${RunSessionArn}",
+        "Payload": {
+          "op": "hold-check",
+          "runId.$": "$.runId",
+          "checks.$": "$.hold.checks"
+        }
+      },
+      "ResultSelector": {
+        "state.$": "$.Payload.state",
+        "next.$": "$.Payload.next",
+        "checks.$": "$.Payload.checks"
+      },
+      "ResultPath": "$.hold",
+      "TimeoutSeconds": 330,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "RunSessionConflict",
+            "RunSessionUnavailable",
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "RunSessionInvalid"
+          ],
+          "ResultPath": "$.failure",
+          "Next": "Done"
+        },
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.failure",
+          "Next": "Backoff"
+        }
+      ],
+      "Next": "Decide"
+    },
+    "Decide": {
+      "Type": "Choice",
+      "Comment": "The look's state word.",
+      "Choices": [
+        {
+          "Variable": "$.hold.state",
+          "StringEquals": "wait",
+          "Next": "Sleep"
+        },
+        {
+          "Variable": "$.hold.state",
+          "StringEquals": "start",
+          "Next": "Launch"
+        }
+      ],
+      "Default": "Done"
+    },
+    "Sleep": {
+      "Type": "Wait",
+      "Comment": "Until the time the look named: the run's own start time, the start time of the run it waits for, or the next look.",
+      "TimestampPath": "$.hold.next",
+      "Next": "Check"
+    },
+    "Backoff": {
+      "Type": "Wait",
+      "Comment": "A look that failed: the stage's pause before a start is tried again, then another look.",
+      "Seconds": 120,
+      "Next": "Check"
+    },
+    "Launch": {
+      "Type": "Task",
+      "Comment": "Starts the run machine's execution named after the run with the input {runId}. A start that met an execution of that name, running with the same input, succeeds; one that met a closed execution means the run was started already.",
+      "Resource": "arn:aws:states:::states:startExecution",
+      "Parameters": {
+        "StateMachineArn": "${RunMachineArn}",
+        "Name.$": "$.runId",
+        "Input": {
+          "runId.$": "$.runId"
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "StepFunctions.ExecutionAlreadyExistsException"
+          ],
+          "MaxAttempts": 0
+        },
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "StepFunctions.ExecutionAlreadyExistsException"
+          ],
+          "ResultPath": "$.launched",
+          "Next": "Done"
+        },
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.failure",
+          "Next": "Backoff"
+        }
+      ],
+      "Next": "Done"
+    },
+    "Done": {
+      "Type": "Succeed",
+      "Comment": "The run was started, no longer waits, or was blocked with the reason."
+    }
+  }
+}

@@ -40,6 +40,7 @@ fn evidence(copies: Option<DirectSnapshots>) -> DirectEvidence {
         engine: None,
         delivery_note: None,
         copies,
+        backend_version: None,
     }
 }
 

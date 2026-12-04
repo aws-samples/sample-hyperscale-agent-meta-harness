@@ -3250,6 +3250,46 @@ async fn a_done_whose_summary_cannot_be_written_does_not_read_as_a_done() {
     );
 }
 
+// Issue 1142: the summary's timing names the seconds of the tries that the engine's own time limit on one model request ended.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1142_the_summary_times_the_tries_the_engines_time_limit_ended() {
+    let d = Direct::start(Opts {
+        scenario: "timeout_twice_then_done",
+        edit_cfg: Some(quick_failover()),
+        ..Opts::default()
+    })
+    .await;
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let s = d.summary();
+    assert_eq!(s.attempts.len(), 3);
+    let timed_out = s
+        .timing
+        .timed_out_s
+        .expect("two tries ended on the engine's own time limit");
+    assert!(
+        timed_out <= s.timing.wall_s,
+        "{timed_out} s of {} s",
+        s.timing.wall_s
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1142_another_provider_failure_adds_no_timed_out_time() {
+    let d = Direct::start(Opts {
+        scenario: "internal_error_then_done",
+        edit_cfg: Some(quick_failover()),
+        ..Opts::default()
+    })
+    .await;
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let s = d.summary();
+    assert!(s.attempts.len() >= 2, "{:?}", s.attempts);
+    assert_eq!(s.timing.timed_out_s, None);
+}
+
 // Issues 1130 and 1138: the engine's own idle timeout gets a shorter ladder on the route the user chose. The scenario
 // `timeout_twice_then_done` ends two prompts with that timeout and answers the third.
 

@@ -24,6 +24,7 @@ pub mod direct_goal;
 pub mod direct_input;
 pub mod direct_limits;
 pub mod direct_memory_guard;
+pub mod direct_read_repos;
 pub mod direct_recovery;
 pub mod direct_request;
 pub mod direct_review;

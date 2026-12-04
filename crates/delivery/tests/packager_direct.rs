@@ -75,6 +75,7 @@ fn evidence(outcome: DirectOutcome) -> DirectEvidence {
     DirectEvidence {
         message_before_review: None,
         copies: None,
+        backend_version: None,
         outcome,
         label: outcome.label().to_string(),
         detail: None,
@@ -227,6 +228,26 @@ fn evidence_md_names_the_model_the_run_ended_on_after_its_switches() {
     // A cell that carries a pipe or a line break cannot break the table.
     let odd = md_of(Some("pipe|model\nrow"), 3);
     assert!(!odd.contains("pipe|model"), "{odd}");
+}
+
+// Issue 1135: the backend version the stage reported when it created the run stands in its own row, below the engine's version; a run whose
+// evidence holds none has no such row, and a cell cannot break the table.
+#[test]
+fn i1135_evidence_md_names_the_backend_version_the_run_started_on() {
+    let mut d = evidence(DirectOutcome::ReportedDone);
+    d.backend_version = Some("5.47".into());
+    let md = render_evidence(&req_stub(d));
+    assert!(
+        md.lines()
+            .any(|l| l == "| Backend version when the run started | 5.47 |"),
+        "{md}"
+    );
+    let none = render_evidence(&req_stub(evidence(DirectOutcome::ReportedDone)));
+    assert!(!none.contains("Backend version"), "{none}");
+    let mut odd = evidence(DirectOutcome::ReportedDone);
+    odd.backend_version = Some("5.47|x\nrow".into());
+    let odd = render_evidence(&req_stub(odd));
+    assert!(!odd.contains("5.47|x"), "{odd}");
 }
 
 /// The EVIDENCE.md of a run that reported `usage`, as the packager renders it.

@@ -6,12 +6,21 @@
 //!   the started process is the helper, which stays as the engine's parent, and the engine is the helper's one child at this look
 //!   ([`look`]). The worker says which launch it is; the look never reads it from a name. A helper with no child or with more than
 //!   one names no engine, and nothing is picked at that look.
-//! - **The candidates** are the processes whose chain of parent links reaches the engine's main process at this look. They are
-//!   grouped by the engine's direct child on that chain: one group is one command of the engine with everything below it. The size
-//!   of a group is the sum of the resident memory (`VmRSS`) of its processes.
-//! - **The pick** is the group with the largest sum, and only when that sum is larger than the engine's own resident memory.
-//!   Otherwise nothing is picked: the engine itself holds the memory, or nothing below it does.
-//! - **Never a candidate**: process 1; the worker; the engine's main process; the identity helper above it; any process the worker
+//! - **The candidates** are the processes whose chain of parent links reaches the engine's main process at this look, or the
+//!   engine's server where the engine runs one. They are grouped by the direct child of that process on the chain: one group is
+//!   one command of the engine with everything below it. The size of a group is the sum of the resident memory (`VmRSS`) of its
+//!   processes.
+//! - **The engine's server.** An engine can run its session in a server that its main process starts as its one child, with every
+//!   command of the engine below that server (`crate::engine::session_in_server_child` names such an engine). The worker says so
+//!   from the launch
+//!   ([`Started::server_child`]); the look never reads it from a name. The server is the main process's one child at this look; a
+//!   main process with no child or with more than one names no server, and nothing is picked at that look. A server that is no
+//!   live process of the engine's user, or whose memory cannot be read, names nothing either. The server is part of the engine:
+//!   ending it would end the engine's session.
+//! - **The pick** is the group with the largest sum, and only when that sum is larger than the engine's own resident memory: the
+//!   main process's, with the server's where the engine runs one. Otherwise nothing is picked: the engine itself holds the memory,
+//!   or nothing below it does.
+//! - **Never a candidate**: process 1; the worker; the engine's main process and server; the helper above it; any process the worker
 //!   started that is not the engine (its chain reaches the worker without passing the engine); a process whose real or effective
 //!   user is not the engine's; a
 //!   kernel thread; a process that is no descendant of the engine at this look (one left to process 1, or one below the session's
@@ -156,6 +165,10 @@ pub struct Started {
     /// The launch put the identity helper in front of the engine. The helper makes the engine as its one child and stays as that
     /// child's parent for the whole session, so `pid` is the helper's and the engine is the helper's one child.
     pub behind_helper: bool,
+    /// The engine runs its session in a server that its main process starts as its one child, and every command of the engine
+    /// runs below that server (`crate::engine::session_in_server_child`). The server is
+    /// then part of the engine, never a command.
+    pub server_child: bool,
 }
 
 /// What one look found: the engine's main process and the decision.
@@ -199,9 +212,13 @@ fn one_child(table: &Table, helper: u32) -> Option<u32> {
 /// The decision of one look for what the worker started (the module's head states the rule). Where the launch has no helper the
 /// started process is the engine. Where it has one, the engine is the helper's one child at this look; a helper with no child or
 /// with more than one names no engine, and nothing is ended at this look: which process the engine is, is never guessed, and
-/// never read from a name. `worker` is the pid of the worker itself. `own_program` says of a process below the engine whether it
+/// never read from a name. Where the launch says that the engine runs its session in a server of its own
+/// ([`Started::server_child`]), the server is the engine's one child at this look; an engine with no child or with more than one
+/// names no server, and nothing is ended at this look. `worker` is the pid of the worker itself. `own_program` says of a process
+/// below the engine whether it
 /// runs the worker's own program ([`Scanner::own_program`]); it is asked once for each such process. `unstarted` says of a direct
-/// child of the engine whether it has started no program of its own yet ([`Scanner::unstarted`]); it is asked once for each.
+/// child of the engine (or of its server) whether it has started no program of its own yet ([`Scanner::unstarted`]); it is asked
+/// once for each.
 pub fn look(
     table: &Table,
     started: Started,
@@ -216,25 +233,38 @@ pub fn look(
     } else {
         one_child(table, started.pid).unwrap_or(0)
     };
-    Look {
-        engine,
-        choice: choose_knowing(table, engine, worker, own_program, unstarted),
-    }
+    let choice = if started.server_child {
+        // The engine's server is the engine's one child at this look: which process it is, is never guessed.
+        match one_child(table, engine) {
+            Some(server) => {
+                choose_knowing(table, engine, Some(server), worker, own_program, unstarted)
+            }
+            None => Choice::Nothing {
+                engine_kb: None,
+                largest: None,
+            },
+        }
+    } else {
+        choose_knowing(table, engine, None, worker, own_program, unstarted)
+    };
+    Look { engine, choice }
 }
 
 /// The decision of one look when the engine's main process is known and nothing is known of the programs the processes run (the
 /// module's head states the rule). `engine` is its pid (0 for none) and `worker` the pid of the worker itself.
 pub fn choose(table: &Table, engine: u32, worker: u32) -> Choice {
-    choose_knowing(table, engine, worker, &|_| None, &|_| false)
+    choose_knowing(table, engine, None, worker, &|_| None, &|_| false)
 }
 
 /// [`choose`], knowing which processes below the engine run the worker's own program (`own_program`) and which direct children
 /// of the engine have started no program of their own yet (`unstarted`). A process that runs the worker's own program is no
 /// member of a group, and a group whose head is one is left out whole; a process of which `own_program` says `None` is judged as
-/// any other. A group whose head is unstarted is left out whole: that child is no command yet.
+/// any other. A group whose head is unstarted is left out whole: that child is no command yet. `server` is the engine's server
+/// where the engine runs one: its direct children are then the commands, and its memory counts as the engine's.
 fn choose_knowing(
     table: &Table,
     engine: u32,
+    server: Option<u32>,
     worker: u32,
     own_program: &dyn Fn(u32) -> Option<bool>,
     unstarted: &dyn Fn(u32) -> bool,
@@ -252,7 +282,24 @@ fn choose_knowing(
     let (Some(users), Some(engine_kb)) = (own.users, own.rss_kb) else {
         return nothing;
     };
-    let never = never_below(table, engine, worker);
+    // The process whose direct children are the engine's commands: the engine itself, or its server, which is part of the engine
+    // and whose memory counts as the engine's.
+    let (top, engine_kb) = match server {
+        None => (engine, engine_kb),
+        Some(server) => {
+            let Some(s) = table
+                .get(&server)
+                .filter(|p| p.alive() && !p.kernel && p.users == Some(users))
+            else {
+                return nothing;
+            };
+            let Some(server_kb) = s.rss_kb else {
+                return nothing;
+            };
+            (server, engine_kb.saturating_add(server_kb))
+        }
+    };
+    let never = never_below(table, top, worker);
     let mut groups: BTreeMap<u32, Group> = BTreeMap::new();
     // Which processes below the engine run the worker's own program: each is asked once.
     let mut asked: BTreeMap<u32, bool> = BTreeMap::new();
@@ -272,11 +319,11 @@ fn choose_knowing(
             continue;
         }
         let Some(rss_kb) = p.rss_kb else { continue };
-        let Some(head) = head_below(table, engine, p.pid, &never) else {
+        let Some(head) = head_below(table, top, p.pid, &never) else {
             continue;
         };
-        // A direct child of the engine that has started no program yet still runs the engine's own image: it is no command, and
-        // what it reads as its memory is the engine's.
+        // A direct child of the engine (or of its server) that has started no program yet still runs the engine's own image: it is
+        // no command, and what it reads as its memory is the engine's.
         if not_a_command_yet(head) {
             continue;
         }

@@ -307,17 +307,36 @@ pub fn start(
     engine: Arc<AtomicU32>,
     say: RunSay,
 ) -> Option<Running> {
-    start_launch(cfg, maker, engine, false, say)
+    start_launch(cfg, maker, engine, Launch::default(), say)
 }
 
-/// As [`start`], for the launch of a run. `started` holds the pid of the process the worker started for the engine, and
-/// `behind_helper` says whether that launch put the identity helper in front of the engine
-/// (`crate::engine::starts_behind_helper`): the guard then takes the helper's one child as the engine.
+/// What the worker knows of its launch of the engine, from the launch itself and never from the process table. The guard is told
+/// both facts ([`start_launch`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    /// The launch put the identity helper in front of the engine (`crate::engine::starts_behind_helper`).
+    pub behind_helper: bool,
+    /// The engine runs its session in a server it starts as its one child (`crate::engine::session_in_server_child`).
+    pub server_child: bool,
+}
+
+/// The launch facts of a launch of `spec` for the engine profile `engine`.
+pub fn launch_of(spec: &crate::engine::LaunchSpec, engine: &str) -> Launch {
+    Launch {
+        behind_helper: crate::engine::starts_behind_helper(spec),
+        server_child: crate::engine::session_in_server_child(engine),
+    }
+}
+
+/// As [`start`], for the launch of a run. `started` holds the pid of the process the worker started for the engine, and `launch`
+/// says what the worker knows of that launch ([`launch_of`]): with the identity helper in front of the engine the guard takes the
+/// helper's one child as the engine, and for an engine that runs its session in a server it starts as its one child the guard
+/// takes that child as the engine's server.
 pub fn start_launch(
     cfg: Option<Config>,
     maker: Option<&Arc<dyn PartsMaker>>,
     started: Arc<AtomicU32>,
-    behind_helper: bool,
+    launch: Launch,
     mut say: RunSay,
 ) -> Option<Running> {
     let Some(cfg) = cfg else {
@@ -339,7 +358,8 @@ pub fn start_launch(
     let fallback = say.clone();
     match spawn(
         Guard::new(cfg, parts, started, std::process::id(), Box::new(say))
-            .behind_helper(behind_helper),
+            .behind_helper(launch.behind_helper)
+            .server_child(launch.server_child),
     ) {
         Ok(running) => Some(running),
         Err(e) => {

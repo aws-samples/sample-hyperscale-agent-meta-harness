@@ -129,3 +129,74 @@ fn b664_the_summary_carries_the_fact_in_its_reason_so_every_reader_of_the_summar
     assert!(back.stopped_while_building());
     assert!(!back.stopped_in_build_work());
 }
+
+// Issue 1132: a command that had only the rest of the report's shared time and was stopped there while its output still ends in
+// build lines. The summary keeps both facts: the sentence says that the shared time ran out and what the output shows, and the note that
+// EVIDENCE.md prints names the shared time, not the limit for one command.
+fn rest_of_time(command: &str, tail: &str, truncated: bool) -> TestReport {
+    let mut step = timed_out(command, tail);
+    step.limit_s = Some(95);
+    step.output_truncated = truncated;
+    let mut r = report(vec![step]);
+    r.reason = Some("a command was stopped when the report's overall time ran out".into());
+    r
+}
+
+const REST_NOTE_START: &str = "`cargo test` was stopped after 95 s, when the report's overall time ran out. The checkout and all commands of one report share that time";
+
+#[test]
+fn i1132_a_command_given_the_rest_while_still_building_keeps_both_facts() {
+    let s = rest_of_time("cargo test", CARGO_BUILD, false).summary();
+    assert!(s.stopped_while_building(), "{s:?}");
+    assert!(s.stopped_at_rest_of_time(), "{s:?}");
+    assert!(!s.stopped_in_build_work(), "{s:?}");
+    assert_eq!(
+        s.sentence(),
+        "`cargo test` was stopped after 95 s, when the report's overall time ran out, while it was still building: its output shows build work and no test that began, so this report says nothing about the tests."
+    );
+    assert!(
+        s.limit_note().unwrap().starts_with(REST_NOTE_START),
+        "{s:?}"
+    );
+    assert_eq!(s.claim(), None);
+    // A reader of the summary's JSON gets both facts.
+    let back: harness_protocol::direct::TestReportSummary =
+        serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+    assert!(back.stopped_while_building(), "{back:?}");
+    assert!(back.stopped_at_rest_of_time(), "{back:?}");
+}
+
+#[test]
+fn i1132_a_command_given_the_rest_in_build_work_keeps_both_facts() {
+    let s = rest_of_time("cargo test", CARGO_BUILD, true).summary();
+    assert!(s.stopped_in_build_work(), "{s:?}");
+    assert!(s.stopped_at_rest_of_time(), "{s:?}");
+    assert!(!s.stopped_while_building(), "{s:?}");
+    assert_eq!(
+        s.sentence(),
+        "`cargo test` was stopped after 95 s, when the report's overall time ran out; the end of its output shows build work, and the report cannot tell whether a test began, so it says nothing about the tests."
+    );
+    assert!(
+        s.limit_note().unwrap().starts_with(REST_NOTE_START),
+        "{s:?}"
+    );
+}
+
+#[test]
+fn i1132_a_command_stopped_at_its_own_limit_while_building_reads_as_before() {
+    let mut r = report(vec![timed_out("cargo test", CARGO_BUILD)]);
+    r.reason = Some("a command was stopped at the report time limit".into());
+    let s = r.summary();
+    assert!(s.stopped_while_building(), "{s:?}");
+    assert!(!s.stopped_at_rest_of_time(), "{s:?}");
+    assert_eq!(
+        s.reason.as_deref(),
+        Some(harness_protocol::direct::STILL_BUILDING_REASON)
+    );
+    assert!(
+        s.limit_note().unwrap().starts_with(
+            "`cargo test` was stopped at the limit of 300 s. The limit for one command is"
+        ),
+        "{s:?}"
+    );
+}

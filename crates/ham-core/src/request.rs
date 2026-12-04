@@ -101,6 +101,8 @@ pub fn direct_run_request(
         // Left out here too: `ResolvedRun::request` lays the user's settings of the memory guard in.
         memory_guard: None,
         idle_timeout_retries: None,
+        read_repos: args.read.clone(),
+        start_when: None,
         test_command: inputs.test_command,
     })
 }
@@ -373,6 +375,11 @@ impl ResolvedRun {
             .map(|r| with_idle_timeout_retries_setting(r, self.idle_timeout_retries))
             .map(|r| with_limits_setting(r, &self.limits))
             .map(|r| with_engine_choice(r, self.engine))
+            .map(|mut r| {
+                // Issue 1145: the condition of `--start-at` or `--after`, as the flag gave it; none sends the request an older client sends.
+                r.start_when = self.args.start_when.clone();
+                r
+            })
     }
 }
 

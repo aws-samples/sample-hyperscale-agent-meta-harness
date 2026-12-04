@@ -16,6 +16,7 @@ fn evidence() -> DirectEvidence {
     DirectEvidence {
         message_before_review: None,
         copies: None,
+        backend_version: None,
         outcome: DirectOutcome::ReportedDone,
         label: DirectOutcome::ReportedDone.label().into(),
         detail: None,
@@ -280,6 +281,33 @@ fn a_stopped_command_is_named_with_its_limit_and_the_settings_that_change_it() {
     assert_eq!(banned_claim_word(&md), None, "{md}");
 }
 
+// Issue 1132: the first command took 250 s of the report's 480 s, and the second was given the 210 s that were left, less than the 300 s of
+// the limit for one command; it was stopped there. The worker's reason says that the report's overall time ran out.
+#[test]
+fn i1132_a_command_given_the_rest_of_the_report_time_is_not_blamed_on_the_limit_for_one_command() {
+    let mut first = step(0, Some((156, 0, 0)));
+    first.command = "python3 -m unittest discover -s tools/publish/tests -v".into();
+    first.limit_s = Some(300);
+    let mut stopped = step(0, None);
+    stopped.command = "python3.9 -m unittest discover -s tools/publish/tests -v".into();
+    stopped.exit_code = None;
+    stopped.timed_out = true;
+    stopped.limit_s = Some(210);
+    let md = md_with(Some(summary_of(
+        TestReportStatus::TimedOut,
+        vec![first, stopped],
+        Some("a command was stopped when the report's overall time ran out"),
+    )));
+    assert!(
+        md.contains("`python3.9 -m unittest discover -s tools/publish/tests -v` was stopped after 210 s, when the report's overall time ran out"),
+        "{md}"
+    );
+    assert!(!md.contains("was stopped at the limit of 210 s"), "{md}");
+    assert!(md.contains("`AGENTD_REPORT_BUDGET_S`"), "{md}");
+    assert!(md.contains("`run.report_command_minutes`"), "{md}");
+    assert_eq!(banned_claim_word(&md), None, "{md}");
+}
+
 #[test]
 fn a_report_with_no_stopped_command_gets_no_note_about_the_limit() {
     for s in [
@@ -367,4 +395,57 @@ fn a_command_the_repository_named_gets_no_note_about_its_choice() {
         None,
     )));
     assert!(!plain.contains("chose `"), "{plain}");
+}
+
+// Issue 1132, the two cases of the branch's check (the reviewer's tests, copied): the second command had only the 95 s that were left of the
+// report's shared time and was stopped there. The note names the shared time, whether or not the end of the output shows build lines.
+fn q728c_two_steps(tail: &str, command: &str, reason: &str) -> String {
+    let mut first = step(0, Some((12, 0, 0)));
+    first.command = "python3 -m pytest -q tests/unit".into();
+    first.limit_s = Some(300);
+    let mut stopped = step(0, None);
+    stopped.command = command.into();
+    stopped.exit_code = None;
+    stopped.timed_out = true;
+    stopped.limit_s = Some(95);
+    stopped.output_tail = tail.into();
+    md_with(Some(summary_of(
+        TestReportStatus::TimedOut,
+        vec![first, stopped],
+        Some(reason),
+    )))
+}
+
+#[test]
+fn q728c_a_command_given_the_rest_names_the_shared_time() {
+    let md = q728c_two_steps(
+        "collected 40 items\n",
+        "python3 -m pytest -q tests/slow",
+        "a command was stopped when the report's overall time ran out",
+    );
+    assert!(
+        md.contains("was stopped after 95 s, when the report's overall time ran out"),
+        "{md}"
+    );
+    assert!(!md.contains("was stopped at the limit of 95 s"), "{md}");
+}
+
+// The same stop while the end of the output shows build lines: the note still does not blame the limit for one
+// command, and the sentence says both that the shared time ran out and that the command was still building.
+#[test]
+fn q728c_a_command_given_the_rest_while_building_names_the_shared_time() {
+    let md = q728c_two_steps(
+        "   Compiling demo v0.1.0\n",
+        "cargo test --workspace",
+        "a command was stopped when the report's overall time ran out",
+    );
+    assert!(!md.contains("was stopped at the limit of 95 s"), "{md}");
+    assert!(
+        md.contains("`cargo test --workspace` was stopped after 95 s, when the report's overall time ran out. The checkout and all commands of one report share that time"),
+        "{md}"
+    );
+    assert!(
+        md.contains("`cargo test --workspace` was stopped after 95 s, when the report's overall time ran out, while it was still building"),
+        "{md}"
+    );
 }

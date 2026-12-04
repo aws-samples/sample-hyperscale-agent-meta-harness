@@ -39,10 +39,11 @@ use crate::s3::{PutNew, S3Objects};
 use crate::time::{format_rfc3339, now_unix};
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
-    DEFAULT_REPORT_STEP_S, DEFAULT_REPORT_TAIL_BYTES, DirectOutcome, MAX_REPORT_BYTES,
-    MAX_REPORT_STEP_S, MAX_REPORT_TAIL_BYTES, NEEDS_PREFIX, NO_TIME_FOR_CHOICE,
-    REPORT_SKIPPED_NO_TIME, STOPPED_CHOICE, TestReport, TestReportStatus, TestStep, TestStepRole,
-    check_test_command, in_place_line, left_out_line_of, report_step_s_ok, s3,
+    DEFAULT_REPORT_BUDGET_S, DEFAULT_REPORT_STEP_S, DEFAULT_REPORT_TAIL_BYTES, DirectOutcome,
+    MAX_REPORT_BYTES, MAX_REPORT_STEP_S, MAX_REPORT_TAIL_BYTES, NEEDS_PREFIX, NO_TIME_FOR_CHOICE,
+    REPORT_SKIPPED_NO_TIME, REST_OF_TIME_REASON, STOPPED_CHOICE, TestReport, TestReportStatus,
+    TestStep, TestStepRole, check_test_command, in_place_line, left_out_line_of, report_step_s_ok,
+    s3,
 };
 use harness_protocol::envelope::EventType;
 use harness_protocol::output_pins::OutputPin;
@@ -114,7 +115,7 @@ impl Settings {
         });
         Self {
             enabled: !off,
-            budget: secs("AGENTD_REPORT_BUDGET_S", 480),
+            budget: secs("AGENTD_REPORT_BUDGET_S", u64::from(DEFAULT_REPORT_BUDGET_S)),
             step: secs("AGENTD_REPORT_STEP_S", u64::from(DEFAULT_REPORT_STEP_S)),
             tail: get("AGENTD_REPORT_TAIL_KIB")
                 .and_then(|v| v.trim().parse::<usize>().ok())
@@ -566,6 +567,9 @@ async fn run_steps_from(
             _ => planned,
         };
         let limit = settings.step.min(left);
+        // Issue 1132: the command gets what is left of the report's overall time when that is less than the limit for one command; a stop
+        // there is the shared time running out, and the report's reason says so.
+        let rest_of_time = left < settings.step;
         // The screen hears which command starts and with how long to run; the report records the same limit on the command.
         let limit_s = progress.running(i + 1, steps.len(), &planned.command, limit);
         let (mut step, refused) = run_step_scanned(env, planned, cwd, limit, settings.tail).await;
@@ -606,11 +610,12 @@ async fn run_steps_from(
             continue;
         }
         if timed_out {
-            return (
-                done,
-                TestReportStatus::TimedOut,
-                Some("a command was stopped at the report time limit".into()),
-            );
+            let why = if rest_of_time {
+                REST_OF_TIME_REASON
+            } else {
+                "a command was stopped at the report time limit"
+            };
+            return (done, TestReportStatus::TimedOut, Some(why.into()));
         }
         if disk_full {
             // The volume is still full, so what the later commands would print says nothing about the repository: each is listed as not run.

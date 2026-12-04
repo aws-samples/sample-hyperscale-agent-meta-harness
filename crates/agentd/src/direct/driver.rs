@@ -247,6 +247,8 @@ pub struct DriverEnd {
     pub failover: Option<DirectFailoverNote>,
     /// Seconds every route had been down when the run ended, if it ended in such a stretch.
     pub outage_s: Option<u64>,
+    /// Issue 1142: the seconds of the tries that the engine's own time limit ended, rounded once; `None` when none did.
+    pub timed_out_s: Option<u64>,
     /// Every question the run asked its user and how it ended; empty for a run that never asked.
     pub interventions: Vec<DirectIntervention>,
     /// Every fresh session the run started.
@@ -1070,6 +1072,10 @@ where
             .filter(|f| f.routes.len() > 1)
             .map(|f| inner.failover.note(f)),
         outage_s: inner.failover.outage_s(),
+        timed_out_s: inner
+            .failover
+            .timed_out
+            .map(|d| u64::try_from(d.as_millis().saturating_add(500) / 1000).unwrap_or(u64::MAX)),
         final_model: inner.failover.final_model,
         switches: inner.failover.switches,
         interventions,

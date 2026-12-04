@@ -33,6 +33,7 @@ fn evidence(note: Option<&str>, detail: Option<&str>) -> DirectEvidence {
     DirectEvidence {
         message_before_review: None,
         copies: None,
+        backend_version: None,
         outcome: DirectOutcome::ReportedDone,
         label: "Cline reported done".into(),
         detail: detail.map(str::to_string),

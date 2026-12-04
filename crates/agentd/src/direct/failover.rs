@@ -650,6 +650,8 @@ impl FailoverPlan {
 #[derive(Debug, Default)]
 pub struct FailoverRecord {
     pub switches: Vec<DirectSwitch>,
+    /// Issue 1142: the whole length of the tries that the engine's own time limit on one model request ended, summed; `None` while none did.
+    pub timed_out: Option<Duration>,
     /// The model the engine ended on, once it switched.
     pub final_model: Option<String>,
     pub passes: u32,

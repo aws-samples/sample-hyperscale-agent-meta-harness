@@ -30,6 +30,7 @@ fn facts<'a>(message: Option<&'a str>, wall_s: Option<u64>) -> PrFacts<'a> {
         starter: None,
         review: None,
         switched: None,
+        committed_by_harness: false,
     }
 }
 
@@ -418,7 +419,7 @@ fn i1102_the_review_line_names_the_engine_and_never_shows_for_a_snapshot() {
     assert_eq!(
         text::review_line(&f).as_deref(),
         Some(
-            "After Cline's work turn, the review round changed files. The delivered head differs from a1b2c3d4e5f6, the head when the round began, in 1 path outside .ham/: src/app.py. Files that the work turn left uncommitted are among them too."
+            "After Cline's work turn, the review round changed files. The delivered head differs from a1b2c3d4e5f6, the head when the round began, in 1 path outside .ham/: src/app.py."
         )
     );
     f.engine = Engine::new("opencode").unwrap();

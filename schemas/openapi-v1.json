@@ -1506,6 +1506,27 @@
           }
         ]
       },
+      "ReadRepo": {
+        "additionalProperties": false,
+        "description": "One repository of `readRepos`.",
+        "properties": {
+          "ref": {
+            "description": "A branch (`main` or `refs/heads/main`); absent means the repository's default branch.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "$ref": "#/components/schemas/RepoTarget",
+            "description": "`cc:<name>`: a CodeCommit repository of the stage, on its allowlist."
+          }
+        },
+        "required": [
+          "repo"
+        ],
+        "type": "object"
+      },
       "RejectReason": {
         "description": "Why a message was rejected. Every reason but `engine-busy` and `continuation-limit` is the server's alone.",
         "oneOf": [
@@ -2082,6 +2103,17 @@
               "null"
             ]
           },
+          "startWhen": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StartWhen"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.71.0 (issue 1145): the start condition of a held run that has not started: while it waits (the run is `active`), and\nafter it ended without starting (`blocked`, or `cleared` by a cancel), because only the stage's launch of the run takes the condition\noff. Absent for every other run and from a service that predates the member. `RunDetail` carries it in its `summary`."
+          },
           "status": {
             "$ref": "#/components/schemas/GoalStatus"
           },
@@ -2428,6 +2460,13 @@
               "null"
             ]
           },
+          "readRepos": {
+            "description": "Protocol 1.71.0: repositories the run reads besides its own (`ham ... --read cc:<name>[@<branch>]`). The repo-gateway stages each one\nwith the checks a target gets and the worker checks it out read-only beside the work tree, listed in the attachments index; nothing of it\nis delivered. [`crate::direct::check_read_repos`] is the one check of `ham`, control-api (400 `invalid-read-repos`), the repo-gateway\nand the worker; it has no count or size of its own (the request's one limit holds). Empty (the default) is left out, so a request\nwithout it is byte for byte the request of 1.70.0. A stage that predates the member refuses a request that holds it.",
+            "items": {
+              "$ref": "#/components/schemas/ReadRepo"
+            },
+            "type": "array"
+          },
           "recoverAfterStop": {
             "description": "Protocol 1.63.0: `false` switches off reading a stopped session's storage back, from the user's `run.recover_after_stop`.\nOtherwise, when a session of the run is stopped from outside or stops answering, the service reads that session's own storage\nback before the next session starts and uses those files when the checks leave no doubt, and a stop the worker hears of ends the\nwait for the session early. With `false` the service makes no read and does not act on the worker's notice: the session is called\nlost after [`crate::direct::SESSION_LOST_AFTER_S`] seconds and the next one starts from the last saved copy, as in the releases\nbefore. Absent (the default) and `true` leave it on; only `false` is ever sent or stored, so a request that keeps the default is\nbyte for byte the request of protocol 1.62.0. A stage that predates the member refuses a request that holds it.",
             "type": [
@@ -2504,6 +2543,17 @@
               "null"
             ]
           },
+          "startWhen": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StartWhen"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.71.0 (issue 1145): the condition of a held run. With it the stage writes the run and holds it, and starts it itself\nunder its own roles at the time, or when the named run has delivered; without it (the default) the run starts at once, and the\nrequest is byte for byte the request of protocol 1.70.0. [`crate::direct::start_when_refusal`] is the one shape check of `ham`\nand control-api (400 `bad-request`). control-api keeps the member out of the stored request object (the worker never reads it)\nand on the Run item. A stage that predates the member refuses a request that holds it."
+          },
           "target": {
             "$ref": "#/components/schemas/RunTarget"
           },
@@ -2546,6 +2596,25 @@
           "runId",
           "status"
         ],
+        "type": "object"
+      },
+      "StartWhen": {
+        "additionalProperties": false,
+        "description": "Protocol 1.71.0 (issue 1145): when a held run starts. Exactly one member: `at`, a UTC time in the form of the Step Functions Wait\nstate (`YYYY-MM-DDTHH:MM:SSZ`: whole seconds, an uppercase `T` and `Z`), or `afterRun`, the id of a run of the same caller, which the\nheld run waits for until it has delivered. A run whose named run ends without delivering does not start and says why.",
+        "properties": {
+          "afterRun": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "TddQualification": {
@@ -2685,7 +2754,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.70.0"
+    "version": "1.71.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

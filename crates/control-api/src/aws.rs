@@ -1917,7 +1917,66 @@ pub struct SfnExecution {
     pub helper: Option<RunSessionHelper>,
 }
 
+/// Issue 1145: the hold machine of the stage whose run machine is `run_arn`. The CDK app names both from the stage's prefix
+/// (`<prefix>-run` and `<prefix>-hold`), so the one is the other with its last word changed; `None` for an ARN that does not end in
+/// `-run`.
+pub fn hold_machine_arn(run_arn: &str) -> Option<String> {
+    run_arn.strip_suffix("-run").map(|p| format!("{p}-hold"))
+}
+
 impl Execution for SfnExecution {
+    async fn start_hold(&self, name: &str, input: &Value) -> Result<(), StoreError> {
+        let Some(hold) = hold_machine_arn(&self.state_machine_arn) else {
+            return Err(StoreError::NotSetUp(format!(
+                "the run machine {} has no hold machine beside it",
+                self.state_machine_arn
+            )));
+        };
+        let res = self
+            .client
+            .start_execution()
+            .state_machine_arn(&hold)
+            .name(name)
+            .input(input.to_string())
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(()),
+            // The input is the same on every try, so an execution of this name, running or closed, is this run's hold.
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|se| se.is_execution_already_exists()) =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+
+    async fn stop_hold(&self, name: &str, cause: &str) -> Result<(), StoreError> {
+        let Some(hold) = hold_machine_arn(&self.state_machine_arn) else {
+            return Ok(());
+        };
+        let res = self
+            .client
+            .stop_execution()
+            .execution_arn(execution_arn(&hold, name))
+            .cause(cause)
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(()),
+            // A hold that ended, or never started, has nothing to stop.
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|se| se.is_execution_does_not_exist()) =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+
     async fn start(&self, name: &str, input: &Value) -> Result<(), StoreError> {
         let res = self
             .client
@@ -2015,11 +2074,14 @@ impl Execution for SfnExecution {
     async fn deployment(&self) -> Result<DeployedAs, StoreError> {
         let digest = format!("{}/deployment-digest", self.deployment_prefix);
         let tree = format!("{}/deployed-source-tree", self.deployment_prefix);
+        // Issue 1135: the release label, read in the same call (a missing parameter is listed as invalid, not an error).
+        let label = format!("{}/release-version", self.deployment_prefix);
         let out = self
             .ssm
             .get_parameters()
             .names(&digest)
             .names(&tree)
+            .names(&label)
             .send()
             .await
             .map_err(unavailable)?;
@@ -2033,6 +2095,7 @@ impl Execution for SfnExecution {
         Ok(DeployedAs {
             digest: value(&digest),
             source_tree: value(&tree),
+            label: value(&label),
         })
     }
 }

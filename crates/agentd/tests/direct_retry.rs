@@ -476,6 +476,7 @@ fn inputs(attempts: Vec<DirectAttempt>) -> SummaryInputs {
             wall_s: 1241,
             prompt_s: Some(1239),
             max_silent_gap_s: Some(337),
+            timed_out_s: None,
         },
         git: DirectGit {
             base_sha: None,

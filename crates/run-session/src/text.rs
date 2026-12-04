@@ -117,6 +117,9 @@ pub struct PrFacts<'a> {
     /// Issue 1131: the switches of route or model the summary records ([`switched`]): the run line then names the chosen model as chosen and
     /// the model the run ended on, and [`switch_paragraph`] follows it. `None` for a run that did not switch or has no summary.
     pub switched: Option<Switched<'a>>,
+    /// The end sequence committed what the tree still held uncommitted (`summary.git.committedByHarness`): the review line says that the
+    /// delivered head includes that commit (issues 1137 and 1141).
+    pub committed_by_harness: bool,
 }
 
 /// Issue 1131: what the summary records of a run that switched route or model.
@@ -254,7 +257,10 @@ pub struct Continues<'a> {
 
 /// The header line about the review round: when the round ran and changed files, and paths outside `.ham/` differ between the head when it
 /// began and the delivered head, the user learns that the delivered head is not the head the work turn ended on, how many paths differ and
-/// which. Never for a head that is a snapshot: the record describes the session's final head. The label does not change because of it.
+/// which. Never for a head that is a snapshot: the record describes the session's final head. The label does not change because of it. When
+/// the end sequence committed what the tree still held uncommitted ([`PrFacts::committed_by_harness`]), the line says that the delivered
+/// head includes that commit; the record does not say which turn left those files, or which of the listed paths the commit holds, so the
+/// sentence claims neither (issues 1137 and 1141).
 pub fn review_line(f: &PrFacts<'_>) -> Option<String> {
     let r = f.review?;
     if f.from_snapshot
@@ -265,9 +271,13 @@ pub fn review_line(f: &PrFacts<'_>) -> Option<String> {
         return None;
     }
     let sentence = r.delivered_sentence()?;
+    let end_commit = if f.committed_by_harness {
+        " The delivered head includes the harness's commit, at the end of the session, of what the tree still held uncommitted."
+    } else {
+        ""
+    };
     Some(format!(
-        "After {}'s work turn, the review round changed files. {sentence} Files that the work turn left uncommitted are among \
-         them too.",
+        "After {}'s work turn, the review round changed files. {sentence}{end_commit}",
         f.engine.display_name()
     ))
 }

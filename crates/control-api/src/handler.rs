@@ -634,6 +634,31 @@ pub trait Execution: Send + Sync {
         let _ = prompt;
         async { Ok(crate::prompt_help::off()) }
     }
+    /// Issue 1145: starts the hold execution `name` of a held run (the stage's `hold` machine, which starts the run machine when the
+    /// run's condition holds); a start of a name that already has one, running or closed, is a success. Defaults to a refusal: an
+    /// execution client without the hold machine holds no run.
+    fn start_hold(
+        &self,
+        name: &str,
+        input: &Value,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let _ = (name, input);
+        async {
+            Err(StoreError::Unavailable(
+                "this execution client cannot hold a run".into(),
+            ))
+        }
+    }
+    /// Issue 1145: stops the hold execution `name` with `cause`; a name with no hold is a success. Defaults to a success: a client
+    /// without the hold machine has no hold to stop.
+    fn stop_hold(
+        &self,
+        name: &str,
+        cause: &str,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let _ = (name, cause);
+        async { Ok(()) }
+    }
     /// Stops the `run` execution `name` with `cause`; a name with no execution is a success.
     fn stop(&self, name: &str, cause: &str) -> impl Future<Output = Result<(), StoreError>> + Send {
         let _ = (name, cause);
@@ -651,6 +676,9 @@ pub trait Execution: Send + Sync {
 pub struct DeployedAs {
     pub digest: Option<String>,
     pub source_tree: Option<String>,
+    /// Issue 1135: the stage's release label `<prefix>/release-version`, read in the same call; `None` when the
+    /// stage holds none. The new run's Run item records the version it makes the stage report ([`crate::direct::backend_version_of`]).
+    pub label: Option<String>,
 }
 
 /// The stage's deploy lock as SSM holds it.
@@ -994,9 +1022,13 @@ pub fn run_summary(run: RunItem) -> RunSummary {
     let cancel_requested_at = run
         .cancel_requested_at
         .filter(|_| run.status == harness_protocol::goal::GoalStatus::Active);
+    // Issue 1145: the condition of a held run, while the item holds it. Only the write that launches the run takes it off, so on a run
+    // that has ended it says that the run never started.
+    let start_when = run.start_when;
     RunSummary {
         // Set by the routes that read the run's Agent item.
         session_silent_since: None,
+        start_when,
         cancel_requested_at,
         run_id: run.run_id,
         status: run.status,

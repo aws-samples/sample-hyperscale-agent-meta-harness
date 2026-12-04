@@ -209,6 +209,12 @@ pub enum Op {
     HelpPrompt {
         prompt: String,
     },
+    /// Issue 1145: one look of the hold machine at a held run ([`crate::hold`]); `checks` counts the looks before this one.
+    HoldCheck {
+        run_id: String,
+        #[serde(default)]
+        checks: u32,
+    },
 }
 
 impl Op {
@@ -221,6 +227,7 @@ impl Op {
             Op::PlanDelivery { .. } => "plan-delivery",
             Op::Finalize { .. } => "finalize",
             Op::MarkBlocked { .. } => "mark-blocked",
+            Op::HoldCheck { .. } => "hold-check",
             Op::NameRun { .. } => "name-run",
             Op::HelpPrompt { .. } => "help-prompt",
         }
@@ -236,6 +243,7 @@ impl Op {
             | Op::PlanDelivery { run_id, .. }
             | Op::Finalize { run_id, .. }
             | Op::MarkBlocked { run_id, .. }
+            | Op::HoldCheck { run_id, .. }
             | Op::NameRun { run_id } => run_id,
             Op::HelpPrompt { .. } => "",
         }
@@ -314,6 +322,9 @@ where
             to_value(finalize::mark_blocked(deps, run_id, state).await?)
         }
         Op::NameRun { run_id } => name_run::name_run(deps, run_id).await,
+        Op::HoldCheck { run_id, checks } => {
+            to_value(crate::hold::hold_check(deps, run_id, *checks).await?)
+        }
         Op::HelpPrompt { prompt } => crate::help_prompt::help_prompt(deps, prompt).await,
     }
 }

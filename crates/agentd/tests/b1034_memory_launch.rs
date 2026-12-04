@@ -22,7 +22,7 @@ use agentd::direct::memory_guard::{
 use agentd::direct::memory_procs::{
     Choice, Ended, Group, Look, PF_FORKNOEXEC, Proc, ProcFs, Scanner, Signals, Started, Table, look,
 };
-use agentd::direct::memory_words::{REASON, RunSay, start_launch};
+use agentd::direct::memory_words::{Launch, REASON, RunSay, start_launch};
 use agentd::engine::{LaunchSpec, command_argv, starts_behind_helper};
 use agentd::events::EventRecorder;
 use agentd::logging::MemoryLog;
@@ -79,6 +79,7 @@ fn pick(t: &Table) -> Look {
         Started {
             pid: HELPER,
             behind_helper: true,
+            server_child: false,
         },
         WORKER,
         &|_| None,
@@ -228,6 +229,7 @@ fn b1034_a_helper_without_a_child_names_no_engine_and_nothing_is_ended() {
             Started {
                 pid,
                 behind_helper: true,
+                server_child: false,
             },
             WORKER,
             &|_| None,
@@ -287,6 +289,7 @@ fn b1034_the_launch_is_the_workers_word_and_is_never_read_from_the_tree() {
         Started {
             pid: 45,
             behind_helper: false,
+            server_child: false,
         },
         WORKER,
         &|_| None,
@@ -300,6 +303,7 @@ fn b1034_the_launch_is_the_workers_word_and_is_never_read_from_the_tree() {
         Started {
             pid: 45,
             behind_helper: true,
+            server_child: false,
         },
         WORKER,
         &|_| None,
@@ -681,7 +685,10 @@ fn b1034_a_guard_started_for_a_launch_behind_the_helper_ends_the_command_and_say
         Some(Config::default()),
         Some(&maker),
         Arc::new(AtomicU32::new(HELPER)),
-        true,
+        Launch {
+            behind_helper: true,
+            server_child: false,
+        },
         say(&rec, &log),
     )
     .unwrap();
@@ -750,6 +757,7 @@ fn direct(more: &[Proc]) -> Table {
 const STARTED_ITSELF: Started = Started {
     pid: OWN_ENGINE,
     behind_helper: false,
+    server_child: false,
 };
 
 /// The look of that launch when the processes of `own` run the worker's own program and every other one runs another.
@@ -887,6 +895,7 @@ fn b1034_behind_the_helper_the_credentials_program_is_never_ended_either() {
     let started = Started {
         pid: HELPER,
         behind_helper: true,
+        server_child: false,
     };
     let found = look(&t, started, WORKER, &|pid| Some(pid == CREDS), &|_| false);
     assert_eq!(found.engine, ENGINE);
@@ -1153,6 +1162,7 @@ fn b1034_behind_the_helper_an_unstarted_child_of_the_engine_heads_no_group() {
     let started = Started {
         pid: HELPER,
         behind_helper: true,
+        server_child: false,
     };
     // The helper's one child is the engine whatever its own flags say: it is never asked.
     let found = look(&t, started, WORKER, &|_| None, &|pid| {

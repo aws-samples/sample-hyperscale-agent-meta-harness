@@ -32,6 +32,7 @@ use crate::follow_up::{
 use crate::git::{Git, Remote};
 use crate::ports::{Allowlist, Blobs, PutMeta};
 use crate::repo_names::RepoNames;
+use harness_protocol::direct::{ReadRepo, check_read_repos, read_branch};
 use harness_protocol::store::{RepoAllowItem, s3};
 use harness_protocol::target::{E2E_ACCOUNT, E2E_REGION, RepoTarget, RunTarget};
 use serde::{Deserialize, Serialize};
@@ -192,6 +193,11 @@ pub struct StageRequest {
     /// `containerCheck`; absent, it checks nothing and adds no member.
     #[serde(default)]
     pub container_signals: Option<Vec<String>>,
+    /// Issue 1082 (protocol 1.71.0): the repositories the run reads besides its own, the request's `readRepos` as run-session copies it. Each
+    /// passes `check_read_repos` and the checks a target gets before the first fetch, and is staged as `runs/<run>/input/read/<name>.bundle`.
+    /// Absent or empty: nothing else is staged and the output has no `readRepos`.
+    #[serde(default)]
+    pub read_repos: Vec<ReadRepo>,
 }
 
 /// The source of a follow-up run: the verified bundle of `run_id` must hold `head_sha` on `refs/heads/harness/<run_id>`.
@@ -250,6 +256,61 @@ pub struct StageOutput {
     /// path it matched. Absent when the request carried no list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container_check: Option<ham_core::container_signals::Check>,
+    /// Issue 1082: the copies written for the request's `readRepos`, in its order. Left out when the request named none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub read_repos: Vec<StagedRead>,
+}
+
+/// Issue 1082: one copy that `stage` wrote for a repository of the request's `readRepos`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedRead {
+    /// `cc:<name>`.
+    pub repo: String,
+    /// The full ref that was fetched (`refs/heads/<branch>`).
+    #[serde(rename = "ref")]
+    pub git_ref: String,
+    /// The commit of that ref.
+    pub sha: String,
+    /// `runs/<run>/input/read/<name>.bundle`.
+    pub key: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+/// A refusal of a target check for a repository of `readRepos` says which option it came from: `refused: <why>` becomes
+/// `refused for --read: <why>`. Every other error passes as it is.
+fn for_read(e: DeliveryError) -> DeliveryError {
+    match e {
+        DeliveryError::Refused(m) => DeliveryError::Refused(match m.strip_prefix("refused: ") {
+            Some(why) => format!("refused for --read: {why}"),
+            None => format!("refused for --read: {m}"),
+        }),
+        other => other,
+    }
+}
+
+/// Issue 1082: the full ref a repository of `readRepos` is read at: the branch after `@`, or the repository's default branch when the
+/// item names none. An empty repository has none and is refused.
+fn read_ref(item: &ReadRepo, name: &str, meta: &RepoMeta) -> Result<String, DeliveryError> {
+    match &item.branch {
+        Some(b) => read_branch(b).ok_or_else(|| {
+            DeliveryError::invalid(format!("--read cc:{name}@{b}: {b:?} is not a branch name"))
+        }),
+        None => normalize_base_ref(meta.default_branch.as_deref().ok_or_else(|| {
+            DeliveryError::Refused(format!(
+                "refused: --read cc:{name} has no default branch (an empty repository); name a branch with @<branch>"
+            ))
+        })?),
+    }
+}
+
+/// Issue 1082: the refusal of a branch that the repository to read does not hold.
+fn missing_read_branch(name: &str, git_ref: &str) -> DeliveryError {
+    let branch = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
+    DeliveryError::invalid(format!(
+        "--read cc:{name}@{branch}: {branch} does not exist in cc:{name}"
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -354,15 +415,49 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             ham_core::container_signals::resolve(Some(list.as_slice()))
                 .map_err(DeliveryError::invalid)?;
         }
-        if let Some(from) = &r.from_run {
-            return self.stage_from_run(r, from).await;
+        // Issue 1082: the repositories the run reads pass the protocol's one check, then the checks a target gets, all before any fetch.
+        // Then each one's branch (the default branch when the item names none) is asked of the repository, before anything is written to
+        // the bucket.
+        check_read_repos(&r.read_repos).map_err(|e| DeliveryError::invalid(e.to_string()))?;
+        let mut resolved = Vec::with_capacity(r.read_repos.len());
+        for item in &r.read_repos {
+            let (name, meta) = self.resolve(&item.repo).await.map_err(for_read)?;
+            resolved.push((item, name, meta));
         }
-        match &r.target {
-            StageTarget::Repo(t)
-            | StageTarget::Run(RunTarget::Repo { repo: t })
-            | StageTarget::Run(RunTarget::NewRepo { repo: t }) => self.stage_repo(r, t).await,
-            StageTarget::Run(RunTarget::S3Only) => self.stage_empty(r).await,
+        let mut reads = Vec::with_capacity(resolved.len());
+        if !resolved.is_empty() {
+            let check = scratch(&self.work_root, "read-check-")?;
+            let repo = check.path().join("repo.git");
+            self.git.init_bare(&repo).await?;
+            for (item, name, meta) in resolved {
+                let git_ref = read_ref(item, &name, &meta)?;
+                let remote = self.remotes.remote(&name).await?;
+                if self
+                    .git
+                    .ls_remote(&repo, &remote, &git_ref)
+                    .await?
+                    .is_none()
+                {
+                    return Err(missing_read_branch(&name, &git_ref));
+                }
+                reads.push((name, git_ref));
+            }
         }
+        let mut out = if let Some(from) = &r.from_run {
+            self.stage_from_run(r, from).await?
+        } else {
+            match &r.target {
+                StageTarget::Repo(t)
+                | StageTarget::Run(RunTarget::Repo { repo: t })
+                | StageTarget::Run(RunTarget::NewRepo { repo: t }) => self.stage_repo(r, t).await?,
+                StageTarget::Run(RunTarget::S3Only) => self.stage_empty(r).await?,
+            }
+        };
+        for (name, git_ref) in reads {
+            out.read_repos
+                .push(self.stage_read(&r.run_id, &name, git_ref).await?);
+        }
+        Ok(out)
     }
 
     /// (`ham continue`) and: the new run starts from the head an earlier run delivered. The `s3-only` target takes it with no
@@ -549,6 +644,59 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             size_bytes,
             sha256,
             container_check,
+            read_repos: Vec::new(),
+        })
+    }
+
+    /// Issue 1082: one repository of `readRepos`, which [`Self::resolve`] has checked and which holds `git_ref` ([`read_ref`]): that
+    /// branch is fetched into a scratch of its own, bundled with `HEAD` on it, verified and written to `runs/<run>/input/read/<name>.bundle`
+    /// with its SHA-256 in the metadata. The scratch goes when this returns.
+    async fn stage_read(
+        &self,
+        run_id: &str,
+        name: &str,
+        git_ref: String,
+    ) -> Result<StagedRead, DeliveryError> {
+        let work = scratch(&self.work_root, "read-")?;
+        let repo = work.path().join("repo.git");
+        self.git.init_bare(&repo).await?;
+        let remote = self.remotes.remote(name).await?;
+        let refspec = format!("+{git_ref}:{git_ref}");
+        if let Err(e) = self.git.fetch(&repo, &remote, &[refspec.as_str()]).await {
+            return Err(if e.to_string().contains("couldn't find remote ref") {
+                missing_read_branch(name, &git_ref)
+            } else {
+                e
+            });
+        }
+        let sha = self.git.rev_parse(&repo, &git_ref).await?.ok_or_else(|| {
+            DeliveryError::unavailable(format!("{git_ref} of cc:{name} fetched but absent"))
+        })?;
+        self.git.symbolic_head(&repo, &git_ref).await?;
+        let bundle = work.path().join("read.bundle");
+        self.git
+            .bundle_create(&repo, &bundle, &["HEAD", git_ref.as_str()])
+            .await?;
+        self.git.bundle_verify(&repo, &bundle).await?;
+        let (sha256, size_bytes) = sha256_file(&bundle)?;
+        let key = s3::read_bundle_key(run_id, name);
+        self.blobs
+            .put_file(
+                &key,
+                &bundle,
+                &PutMeta {
+                    content_type: "application/octet-stream",
+                    sha256_hex: sha256.clone(),
+                },
+            )
+            .await?;
+        Ok(StagedRead {
+            repo: format!("cc:{name}"),
+            git_ref,
+            sha,
+            key,
+            size_bytes,
+            sha256,
         })
     }
 
@@ -562,7 +710,7 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
         rev: &str,
         list: &[String],
     ) -> Result<ham_core::container_signals::Check, DeliveryError> {
-        use ham_core::container_signals::{Check, READ_BATCH, holds, resolve, sorted_paths};
+        use ham_core::container_signals::{Check, READ_BATCH, resolve, sorted_paths};
         let signals = resolve(Some(list)).map_err(DeliveryError::invalid)?;
         let entries = self.git.ls_tree(repo, rev).await?;
         let blobs: std::collections::BTreeMap<&str, &str> = entries
@@ -574,14 +722,14 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
         let sorted = sorted_paths(&paths);
         for signal in &signals {
             let candidates = signal.candidates(&sorted);
-            let Some(text) = signal.text() else {
+            if signal.text().is_none() {
                 if let Some(first) = candidates.first() {
                     return Ok(Check {
                         found: Some(signal.found(first)),
                     });
                 }
                 continue;
-            };
+            }
             for batch in candidates.chunks(READ_BATCH) {
                 let shas: Vec<&str> = batch
                     .iter()
@@ -594,9 +742,9 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
                     ));
                 }
                 for (path, body) in batch.iter().zip(&bodies) {
-                    if holds(body, text) {
+                    if let Some(line) = signal.line_in(body) {
                         return Ok(Check {
-                            found: Some(signal.found(path)),
+                            found: Some(signal.found_on(path, line)),
                         });
                     }
                 }

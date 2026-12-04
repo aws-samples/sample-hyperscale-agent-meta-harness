@@ -274,7 +274,9 @@ describe("control stack", () => {
     expect(stop).toHaveLength(1);
     expect(stop[0].Sid).toBe("CancelRun");
     expect([stop[0].Action].flat()).toEqual(["states:StopExecution"]);
-    expect(stop[0].Resource).toEqual([`arn:aws:states:${REGION}:${ACCOUNT}:execution:hamh-direct-run:*`]);
+    // Issue 1145: and on the hold machine's, so a cancel of a held run stops its hold.
+    expect(stop[0].Resource).toEqual([
+      `arn:aws:states:${REGION}:${ACCOUNT}:execution:hamh-direct-run:*`, `arn:aws:states:${REGION}:${ACCOUNT}:execution:hamh-direct-hold:*`]);
     expect(stmts.filter((x: any) => [x.Action].flat().includes("states:ListExecutions"))).toEqual([]);
     // Run control updates only the fields it owns on run items (a whole-item Put erased run-tasks'
     // run machine on 2026-09-27); cancel clears the run's task goals the same way.

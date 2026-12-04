@@ -24,6 +24,7 @@ fn found() -> Check {
         found: Some(Found {
             signal: "docker-compose.yml".into(),
             path: "deploy/docker-compose.yml".into(),
+            line: None,
         }),
     }
 }
@@ -150,4 +151,32 @@ fn b632_a_run_that_was_not_checked_falls_back_to_the_microvm_or_is_refused() {
     let plain = choose_compute_checked(None, ComputePolicy::Microvm, None).unwrap();
     assert_eq!(plain.compute, Compute::Microvm);
     assert_eq!(plain.note, None);
+}
+
+// Issue 1149: a check that the repo-gateway wrote with the line it found refuses `instances` with that line, and the note for the log keeps the
+// line out.
+#[test]
+fn i1149_the_refusal_of_instances_names_the_line_the_gateway_found() {
+    let check: Check = serde_json::from_value(serde_json::json!({"found": {
+        "signal": ".ham/test-command runs docker",
+        "path": ".ham/test-command",
+        "line": "docker compose run tests",
+    }}))
+    .unwrap();
+    let refusal = choose_compute_checked(
+        ask(ComputeMode::Instances).as_ref(),
+        ComputePolicy::Microvm,
+        Some(&check),
+    )
+    .unwrap_err();
+    assert!(
+        refusal
+            .contains("\".ham/test-command runs docker\" on the line `docker compose run tests`"),
+        "{refusal}"
+    );
+    let note = choose_compute_checked(None, ComputePolicy::Instances, Some(&check))
+        .unwrap()
+        .note
+        .unwrap();
+    assert!(!note.contains("docker compose run tests"), "{note}");
 }

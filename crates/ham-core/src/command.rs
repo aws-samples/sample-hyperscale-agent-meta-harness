@@ -14,7 +14,7 @@
 //!   (`crate::push`).
 
 use crate::push::{check_branch, check_git_url, mask_userinfo};
-use harness_protocol::direct::{ComputeMode, MAX_SLICES};
+use harness_protocol::direct::{ComputeMode, MAX_SLICES, ReadRepo, check_read_repos};
 use harness_protocol::target::RepoTarget;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -213,6 +213,9 @@ pub struct DirectArgs {
     /// `--attach <file>`, repeatable: files of the user's own that Cline reads as context. The caller reads them
     /// (`crate::attachments::read_attachments`).
     pub attach: Vec<String>,
+    /// `--read cc:<name>[@<branch>]`, repeatable (issue 1082): repositories of the stage the run reads besides its own, in the order given and
+    /// checked with `check_read_repos`. They become the request's `readRepos`; nothing of them is delivered.
+    pub read: Vec<ReadRepo>,
     /// `--compute auto|microvm|instances`: the kind of machine the session runs on, for this run. `None` leaves `run.compute` of the file,
     /// then the stage's own policy.
     pub compute: Option<ComputeMode>,
@@ -229,6 +232,9 @@ pub struct DirectArgs {
     /// `--provider-sharing on|off`: agree, for this run, that the prompts and answers of a run on a model that needs it go to the model's
     /// provider. `None` leaves `run.provider_sharing` of the file, then off.
     pub provider_sharing: Option<bool>,
+    /// Issue 1145: `--start-at <time>` or `--after <runId>`: the stage holds the run and starts it at the time, or when the named run has
+    /// delivered. `None` starts the run at once and sends the request an older client sends.
+    pub start_when: Option<harness_protocol::api::v1::StartWhen>,
 }
 
 /// `ham rules` subcommands.
@@ -384,6 +390,72 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+/// Issue 1145: the time of `--start-at`: `YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`, then `Z` or an offset from UTC `+HH:MM` or `-HH:MM`.
+/// The answer is the stage's form (UTC, whole seconds). A time that has passed by this machine's clock, or one further ahead than the stage
+/// holds a run, is refused here, before anything is sent.
+fn parse_start_at(text: &str) -> Result<String, ParseError> {
+    fn bad<T>(text: &str) -> Result<T, ParseError> {
+        err(format!(
+            "--start-at takes a time like 2027-01-05T09:00:00Z or 2027-01-05T02:00-07:00 (a date, T, a time, then Z or an offset from UTC), got {text:?}"
+        ))
+    }
+    if !text.is_ascii() {
+        return bad(text);
+    }
+    let (clock, offset_s) = if let Some(c) = text.strip_suffix('Z') {
+        (c, 0_i64)
+    } else if text.len() > 6 {
+        let (c, off) = text.split_at(text.len() - 6);
+        let b = off.as_bytes();
+        let sign = match b[0] {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return bad(text),
+        };
+        let digits = |r: std::ops::Range<usize>| off[r].bytes().all(|x| x.is_ascii_digit());
+        if b[3] != b':' || !digits(1..3) || !digits(4..6) {
+            return bad(text);
+        }
+        let (h, m) = (
+            off[1..3].parse::<i64>().unwrap_or(99),
+            off[4..6].parse::<i64>().unwrap_or(99),
+        );
+        if h > 23 || m > 59 {
+            return bad(text);
+        }
+        (c, sign * (h * 3_600 + m * 60))
+    } else {
+        return bad(text);
+    };
+    let full = match clock.len() {
+        16 => format!("{clock}:00Z"),
+        19 => format!("{clock}Z"),
+        _ => return bad(text),
+    };
+    let Some(local) = harness_protocol::common::parse_utc_unix(&full).filter(|_| full.len() == 20)
+    else {
+        return bad(text);
+    };
+    let utc = local - offset_s;
+    let at = harness_protocol::common::rfc3339_of_unix(utc);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0);
+    if utc <= now {
+        return err(format!("--start-at {text} has passed; give a later time"));
+    }
+    let held = harness_protocol::api::v1::StartWhen {
+        at: Some(at.clone()),
+        after_run: None,
+    };
+    if let Some(why) = harness_protocol::direct::start_when_refusal(&held, now) {
+        return err(format!("--start-at {text}: {why}"));
+    }
+    Ok(at)
+}
+
 fn err<T>(msg: impl Into<String>) -> Result<T, ParseError> {
     Err(ParseError(msg.into()))
 }
@@ -409,6 +481,27 @@ impl Args {
 
 fn parse_target(flag: &str, v: &str) -> Result<RepoTarget, ParseError> {
     v.parse().map_err(|e| ParseError(format!("{flag}: {e}")))
+}
+
+/// `--read cc:<name>[@<branch>]` (issue 1082): a repository name holds no `@`, so the first one starts the branch. The list as a whole passes
+/// `check_read_repos` after the parse.
+fn parse_read(v: &str) -> Result<ReadRepo, ParseError> {
+    let (repo, branch) = match v.split_once('@') {
+        Some((repo, branch)) => (repo, Some(branch.to_string())),
+        None => (v, None),
+    };
+    let repo = repo
+        .parse()
+        .map_err(|e| ParseError(format!("--read {v}: {e}")))?;
+    Ok(ReadRepo { repo, branch })
+}
+
+/// The word of one `--read` as `ham` takes it: `cc:<name>`, then `@<branch>` when the item names one.
+fn read_word(r: &ReadRepo) -> String {
+    match &r.branch {
+        Some(b) => format!("{}@{b}", r.repo),
+        None => r.repo.to_string(),
+    }
 }
 
 /// The longest `--input-wait` and `input_wait_minutes`: the longest wait the API accepts (`MAX_INPUT_WAIT_S`, the longest run), in minutes. The
@@ -526,10 +619,13 @@ fn parse_start_mode(
     let mut research_off = false;
     let mut allow_third_party = false;
     let mut attach: Vec<String> = Vec::new();
+    let mut read: Vec<ReadRepo> = Vec::new();
     let mut compute: Option<ComputeMode> = None;
     let mut max_run_hours: Option<u32> = None;
     let mut stall_window_minutes: Option<u32> = None;
     let mut engine: Option<String> = None;
+    let mut start_at: Option<String> = None;
+    let mut after: Option<String> = None;
     let mut provider_sharing: Option<bool> = None;
     let mut pending = first;
     while let Some(tok) = pending.take().or_else(|| a.next()) {
@@ -604,6 +700,7 @@ fn parse_start_mode(
             "--no-research" => research_off = true,
             "--allow-third-party" => allow_third_party = true,
             "--attach" => attach.push(a.value("--attach")?),
+            "--read" => read.push(parse_read(&a.value("--read")?)?),
             "--compute" => {
                 let word = a.value("--compute")?;
                 let Some(mode) = ComputeMode::parse(&word) else {
@@ -643,6 +740,23 @@ fn parse_start_mode(
                 };
                 if provider_sharing.replace(on).is_some() {
                     return err("--provider-sharing is given twice");
+                }
+            }
+            "--start-at" => {
+                let at = parse_start_at(&a.value("--start-at")?)?;
+                if start_at.replace(at).is_some() {
+                    return err("--start-at is given twice");
+                }
+            }
+            "--after" => {
+                let run = a.value("--after")?;
+                if !harness_protocol::common::is_ulid(&run) {
+                    return err(format!(
+                        "--after takes the id of a run (26 characters, as ham runs shows it), got {run:?}"
+                    ));
+                }
+                if after.replace(run).is_some() {
+                    return err("--after is given twice");
                 }
             }
             t if t.starts_with('-') => return err(format!("unknown option {t:?} for a new run")),
@@ -685,6 +799,7 @@ fn parse_start_mode(
             (research_off, "--no-research"),
             (allow_third_party, "--allow-third-party"),
             (attached, "--attach"),
+            (!read.is_empty(), "--read"),
             (model.is_some(), "--model"),
             (no_rules, "--no-rules"),
             (skills.is_some(), "--skills"),
@@ -697,6 +812,8 @@ fn parse_start_mode(
             (stall_window_minutes.is_some(), "--stall-window-minutes"),
             (engine.is_some(), "--engine"),
             (provider_sharing.is_some(), "--provider-sharing"),
+            (start_at.is_some(), "--start-at"),
+            (after.is_some(), "--after"),
         ] {
             if given {
                 return err(format!("{flag} is an option of a direct run; add --direct"));
@@ -713,9 +830,13 @@ fn parse_start_mode(
     if research_on && research_off {
         return err("--research and --no-research say opposite things; give one");
     }
+    if start_at.is_some() && after.is_some() {
+        return err("--start-at and --after say two different starts; give one");
+    }
     if goal == Some(false) && stall_window_minutes.is_some() {
         return err("--stall-window-minutes needs the goal loop; drop --goal off");
     }
+    check_read_repos(&read).map_err(|e| ParseError(e.to_string()))?;
     let args = DirectArgs {
         prompt,
         target,
@@ -737,11 +858,23 @@ fn parse_start_mode(
         },
         allow_third_party,
         attach,
+        read,
         compute,
         max_run_hours,
         stall_window_minutes,
         engine,
         provider_sharing,
+        start_when: match (start_at, after) {
+            (Some(at), None) => Some(harness_protocol::api::v1::StartWhen {
+                at: Some(at),
+                after_run: None,
+            }),
+            (None, Some(run)) => Some(harness_protocol::api::v1::StartWhen {
+                at: None,
+                after_run: Some(run),
+            }),
+            _ => None,
+        },
     };
     Ok(if mode == StartMode::Continue {
         Command::Continue(args, explicit_target)
@@ -1348,7 +1481,8 @@ fn update_command(s: &Sub) -> Result<Command, ParseError> {
 }
 
 /// Options of a new run that take a value (the target flags and `--prompt` are told apart in [`mistyped_command`]).
-const START_VALUE_OPTIONS: [&str; 14] = [
+const START_VALUE_OPTIONS: [&str; 15] = [
+    "--read",
     "--test-command",
     "--base",
     "--model",
@@ -1407,7 +1541,8 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 22] = [
+pub const VALUE_OPTIONS: [&str; 23] = [
+    "--read",
     "--test-command",
     "--prompt",
     "--repo",
@@ -1517,6 +1652,9 @@ fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs) {
     }
     for f in &d.attach {
         push(&["--attach", f]);
+    }
+    for r in &d.read {
+        push(&["--read", &read_word(r)]);
     }
     if let Some(c) = d.compute {
         push(&["--compute", c.word()]);

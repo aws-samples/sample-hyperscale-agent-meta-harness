@@ -296,8 +296,13 @@ describe("repo-gateway role", () => {
     const put = sid(st, "StageInputs");
     expect(put.Action).toBe("s3:PutObject");
     // The base's.harness/modes.yaml text.
-    expect(list(put.Resource).sort()).toEqual([`${BUCKET}/runs/*/input/repo-modes.yaml`, `${BUCKET}/runs/*/input/repo.bundle`,
-      `${BUCKET}/runs/*/input/tree.json`]);
+    expect(list(put.Resource).sort()).toEqual([`${BUCKET}/runs/*/input/read/*.bundle`, `${BUCKET}/runs/*/input/repo-modes.yaml`,
+      `${BUCKET}/runs/*/input/repo.bundle`, `${BUCKET}/runs/*/input/tree.json`]);
+    // Issue 1082: the copy of a repository the run reads goes under the run's own input, beside the base; nothing else there is opened.
+    const puts = (key: string) => list(put.Resource).some((p: string) => iamMatch(p, `${BUCKET}/${key}`));
+    expect(puts("runs/01K6A0000000000000000000S7/input/read/hamh-e2e-notes.bundle")).toBe(true);
+    expect(puts("runs/01K6A0000000000000000000S7/input/read/hamh-e2e-notes.json")).toBe(false);
+    expect(puts("runs/01K6A0000000000000000000S7/input/request.json")).toBe(false);
     const get = sid(st, "ReadVerifiedBundle");
     expect(get.Action).toBe("s3:GetObject");
     expect(get.Resource).toBe(`${BUCKET}/runs/*/deliverable/verified.bundle`);

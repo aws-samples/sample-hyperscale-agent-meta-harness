@@ -44,7 +44,7 @@ describe("the stack", () => {
     expect(f.TracingConfig).toEqual({ Mode: "Active" });
     const machines = Object.values(resourcesOf(orch, "AWS::StepFunctions::StateMachine")).map((r) => r.Properties as any);
     expect(machines.map((m) => [m.StateMachineName, m.StateMachineType]).sort()).toEqual([
-      ["hamh-direct-run", "STANDARD"], ["hamh-direct-run-ended", "STANDARD"]]);
+      ["hamh-direct-hold", "STANDARD"], ["hamh-direct-run", "STANDARD"], ["hamh-direct-run-ended", "STANDARD"]]);
     for (const m of machines) expect(m.TracingConfiguration).toEqual({ Enabled: true });
     const rules = Object.values(resourcesOf(orch, "AWS::Events::Rule")).map((r) => r.Properties as any);
     expect(rules.map((r) => r.Name)).toEqual(["hamh-direct-run-ended"]);
@@ -79,11 +79,42 @@ describe("the state machines name themselves", () => {
   // The Comment of a definition is part of the stored definition (a rename moves the ASL version and the deployment digest): it starts with the machine's own physical name.
   test("each definition's Comment starts with the StateMachineName it is deployed under", () => {
     const machines = Object.values(resourcesOf(orch, "AWS::StepFunctions::StateMachine")).map((r) => r.Properties as any);
-    expect(machines.map((m) => m.StateMachineName).sort()).toEqual(["hamh-direct-run", "hamh-direct-run-ended"]);
+    expect(machines.map((m) => m.StateMachineName).sort()).toEqual(["hamh-direct-hold", "hamh-direct-run", "hamh-direct-run-ended"]);
     for (const m of machines) {
       const comment = JSON.parse(m.DefinitionString).Comment as string;
       expect(comment.startsWith(`${m.StateMachineName}: `), m.StateMachineName).toBe(true);
     }
+  });
+});
+
+describe("the hold machine (issue 1145)", () => {
+  const hold = () => Object.values(resourcesOf(orch, "AWS::StepFunctions::StateMachine")).map((r) => r.Properties as any)
+    .find((m) => m.StateMachineName === "hamh-direct-hold");
+  test("i1145 its role trusts Step Functions alone, invokes run-session and starts only the run machine", () => {
+    const roles = Object.values(resourcesOf(orch, "AWS::IAM::Role")).map((r) => r.Properties as any);
+    const role = roles.find((r) => r.RoleName === "hamh-direct-hold");
+    expect(role.AssumeRolePolicyDocument.Statement).toEqual([
+      { Effect: "Allow", Principal: { Service: "states.amazonaws.com" }, Action: "sts:AssumeRole" }]);
+    const s = role.Policies[0].PolicyDocument.Statement;
+    expect(s.map((x: any) => x.Sid).sort()).toEqual(["LookThroughRunSession", "StartHeldRun", "Tracing"]);
+    const start = s.find((x: any) => x.Sid === "StartHeldRun");
+    expect(start.Action).toEqual(["states:StartExecution"]);
+    expect(start.Resource).toBe(`arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-run`);
+    expect(flat(s)).not.toMatch(/dynamodb|s3:|bedrock|sts:|kms|StopExecution/);
+  });
+  test("i1145 the run-ended rule also sends the hold's executions that end without a decision", () => {
+    const rule = Object.values(resourcesOf(orch, "AWS::Events::Rule")).map((r) => r.Properties as any)
+      .find((r) => r.Name === "hamh-direct-run-ended");
+    expect(flat(rule.EventPattern.detail.stateMachineArn)).toContain("Hold");
+    expect(flat(rule.EventPattern.detail.stateMachineArn)).toContain("Run");
+    expect(rule.EventPattern.detail.status).toEqual(["ABORTED", "FAILED", "TIMED_OUT"]);
+  });
+  test("i1145 its definition is the hold file with run-session and the run machine substituted", () => {
+    const m = hold();
+    expect(m.StateMachineType).toBe("STANDARD");
+    expect(JSON.parse(m.DefinitionString).StartAt).toBe("Check");
+    expect(Object.keys(m.DefinitionSubstitutions).sort()).toEqual(["RunMachineArn", "RunSessionArn"]);
+    expect(m.DefinitionSubstitutions.RunMachineArn).toBe(`arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-run`);
   });
 });
 
@@ -427,8 +458,10 @@ describe("the callers around it", () => {
 
   test("control-api starts and stops the run machine's executions and lists no goal-loop machine", () => {
     const s = rolePolicy(control, "hamh-direct-control-api");
-    expect(resources(byId(s, "StartRun"))).toEqual([`arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-run`]);
-    expect(resources(byId(s, "CancelRun"))).toEqual([`arn:aws:states:${REGION}:${ACCOUNT}:execution:hamh-direct-run:*`]);
+    expect(resources(byId(s, "StartRun"))).toEqual([
+      `arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-run`, `arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-hold`]);
+    expect(resources(byId(s, "CancelRun"))).toEqual([
+      `arn:aws:states:${REGION}:${ACCOUNT}:execution:hamh-direct-run:*`, `arn:aws:states:${REGION}:${ACCOUNT}:execution:hamh-direct-hold:*`]);
     expect(sids(s)).not.toContain("CancelTaskLoops");
     expect(flat(s)).not.toContain("worker-goal-loop");
     const env = (Object.values(resourcesOf(control, "AWS::Lambda::Function")).find((r) => (r.Properties as any).FunctionName === "hamh-direct-control-api")!

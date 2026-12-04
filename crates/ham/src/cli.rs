@@ -1683,6 +1683,26 @@ pub fn clean_tags(tags: &[String]) -> Vec<String> {
     ham_core::runtag::effective::effective("", &[], &cleaned, &[]).tags
 }
 
+/// Issue 1145: what a run the stage holds waits for, from the service's member alone. A run that is `active` and has a start condition
+/// waits; a run that has ended and still has one never started, because only the stage's launch of the run takes the condition off.
+fn held_words(r: &RunSummary) -> Option<String> {
+    let w = r.start_when.as_ref()?;
+    let waits = r.status == harness_protocol::goal::GoalStatus::Active;
+    match (&w.at, &w.after_run, waits) {
+        (Some(at), _, true) => Some(format!("waits to start at {}", sanitize_line(at))),
+        (None, Some(run), true) => Some(format!(
+            "waits to start when run {} delivers",
+            sanitize_line(run)
+        )),
+        (Some(at), _, false) => Some(format!("did not start (waited for {})", sanitize_line(at))),
+        (None, Some(run), false) => Some(format!(
+            "did not start (waited for run {})",
+            sanitize_line(run)
+        )),
+        _ => None,
+    }
+}
+
 /// One `ham runs` line: run id, status (phase), target and creation time, then why a cleared run
 /// ended early (`ended early: <STATUS> <error>: <cause>`, the reaper's `aborted`), then `  probe` for
 /// a run a probe wrote.
@@ -1709,6 +1729,7 @@ pub fn runs_line_tagged(r: &RunSummary, name: Option<&str>, tags: &[String]) -> 
     // What the service says about the session of an active run, after the phase: a recorded cancel, else a session it
     // finds silent. The words come from the service's members alone; the client's clock is not asked.
     let session = ham_core::cancel_note::row_trailer(r)
+        .or_else(|| held_words(r))
         .map(|words| format!(" \u{b7} {words}"))
         .unwrap_or_default();
     let mut line = format!(

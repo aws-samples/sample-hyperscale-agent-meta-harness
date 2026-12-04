@@ -229,6 +229,13 @@ pub fn render_evidence_for(
     if let Some(v) = &d.engine_version {
         line(format!("| {name} version | {} |", cell(v)));
     }
+    // Issue 1135: the backend version the stage reported when it created the run (the Run item's, carried by run-session).
+    if let Some(v) = &d.backend_version {
+        line(format!(
+            "| Backend version when the run started | {} |",
+            cell(v)
+        ));
+    }
     line(format!(
         "| Rules | {} |",
         if d.rules.is_empty() {

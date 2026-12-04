@@ -213,6 +213,12 @@ where
                 .unwrap_or_default()
         )));
     }
+    // Issue 1145: a held run is started only by its hold, after the write that takes its condition off.
+    if run.start_when.is_some() {
+        return Err(RunSessionError::Invalid(format!(
+            "run {run_id} waits for its start condition; the stage's hold starts it"
+        )));
+    }
     let (request, _sha) = read_request(&deps.store, &deps.blobs, run_id).await?;
     if sha256_hex(&request.prompt) != run.prompt_sha256 {
         return Err(RunSessionError::Invalid(format!(
@@ -303,6 +309,10 @@ where
         }
         if let Some(f) = &from_run {
             v["fromRun"] = f.clone();
+        }
+        // Issue 1082: the repositories the run reads, as the request names them; the gateway checks and stages each one.
+        if !request.read_repos.is_empty() {
+            v["readRepos"] = json!(request.read_repos);
         }
         v
     };

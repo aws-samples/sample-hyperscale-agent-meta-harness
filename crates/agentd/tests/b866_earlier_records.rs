@@ -472,6 +472,25 @@ async fn b866_a_follow_up_starts_with_the_earlier_records_out_of_the_work_tree()
     );
 }
 
+// Issue 1124: the commit carries both dates of its parent, the earlier run's last commit, so that every session of the run makes the same
+// commit; it is therefore dated before the run began. The user guide says so (its section on a follow-up), and this test holds the fact.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1124_the_records_commit_carries_the_dates_of_its_parent() {
+    let (d, seed, _) = follow_up_with_records("writes_files", &done()).await;
+    let (resp, seen) = run(&d).await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let seen = seen.expect("the engine got a first prompt");
+    assert_eq!(seen.subject, SUBJECT);
+    assert_eq!(seen.parents, seed, "the seed is the only parent");
+    let wt = d.worktree();
+    // Both dates of the commit are the committer time of the seed.
+    let seed_time = git(&source_repo(&d), &["log", "-1", "--format=%ct", &seed]);
+    assert_eq!(
+        git(&wt, &["log", "-1", "--format=%at|%ct", &seen.head]),
+        format!("{seed_time}|{seed_time}")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn b866_the_commit_is_the_base_of_the_runs_work() {
     let (with, seed, bundle) = follow_up_with_records("writes_files", &done()).await;

@@ -211,6 +211,7 @@ fn b1034_behind_a_real_helper_the_command_is_ended_and_the_engine_lives() {
         Started {
             pid: helper,
             behind_helper: false,
+            server_child: false,
         },
         worker,
         &|_| None,
@@ -439,6 +440,7 @@ fn b1034_a_real_process_that_runs_the_workers_own_program_is_never_ended() {
     let started = Started {
         pid: engine,
         behind_helper: false,
+        server_child: false,
     };
     let unaware = look(&table, started, worker, &|_| None, &|_| false);
     assert!(

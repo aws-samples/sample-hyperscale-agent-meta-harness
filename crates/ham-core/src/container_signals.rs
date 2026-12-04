@@ -8,11 +8,16 @@
 //! - an explicit `instances` request for such a repository ends the run before any machine starts, with [`instances_refusal`];
 //! - a repository with no signal keeps the choice it had before.
 //!
-//! A signal is one line of text, `<files>` or `<files> contains <text>`. `<files>` is a comma-separated list of patterns. A pattern with no
+//! A signal is one line of text, `<files>`, `<files> contains <text>` or `<files> runs <command>`. `<files>` is a comma-separated list of
+//! patterns. A pattern with no
 //! slash names a file at any depth (`pom.xml` is `pom.xml` and `services/api/pom.xml`); a pattern with a slash, or one that starts with `./`,
 //! is read from the root of the repository (`.ham/test-command`, `./pom.xml`, `deploy/**/*.yml`). `*` stands for characters inside one folder
 //! name, `?` for one such character, `**/` for any number of folders. `contains <text>` asks for the text in the file, with no regard to the
-//! case of ASCII letters; a signal with no `contains` is a file name alone.
+//! case of ASCII letters. `runs <command>` reads each line of the file as a line of a test command file is read (a blank line and a `#`
+//! comment are passed over, a leading `setup:` is taken off) and asks for the command as one word of the line, as written: the words are
+//! split at spaces and at `;`, `&`, `|`, `(`, `)`, `<`, `>` and the backquote, with quote marks taken off their ends, and a word that is an
+//! absolute path counts by its last part (`/usr/bin/docker`). A word of a file name (`tests/test_dockerfile.py`) is no command. A signal with
+//! neither is a file name alone. A signal that reads files reports the first line that matched, redacted and cut ([`MAX_LINE_CHARS`]).
 //!
 //! The list is the user's setting `run.container_signals`, which rides in the request as `compute.containerSignals`. Absent means
 //! [`DEFAULT_SIGNALS`]. The entry `default` stands for the default list inside a longer one, so a list that adds one line keeps the later
@@ -27,9 +32,10 @@ use serde::{Deserialize, Serialize};
 /// The signals in force when the user's list is absent. A signal is a line of the grammar above, in its normal form.
 ///
 /// The first six lines are the dependency of a Testcontainers library in the build files of Java and Kotlin (Maven, Gradle, version
-/// catalogs, sbt), Go, Python, Node, .NET and Rust. The seventh adds Ruby, PHP and Elixir. The eighth is a compose file by name, and the last is
-/// the project's own test command when it mentions docker. Lock files are not signals: their entries are often transitive.
-pub const DEFAULT_SIGNALS: [&str; 9] = [
+/// catalogs, sbt), Go, Python, Node, .NET and Rust. The seventh adds Ruby, PHP and Elixir. The eighth is a compose file by name, and the last two
+/// are the project's own test command when a line of it runs `docker` or `docker-compose`. Lock files are not signals: their entries are
+/// often transitive.
+pub const DEFAULT_SIGNALS: [&str; 10] = [
     "pom.xml, *.gradle, *.gradle.kts, *.versions.toml, build.sbt contains testcontainers",
     "go.mod contains testcontainers",
     "requirements*.txt, requirements*.in, constraints*.txt, pyproject.toml, setup.py, setup.cfg, Pipfile, environment.yml contains testcontainers",
@@ -38,7 +44,8 @@ pub const DEFAULT_SIGNALS: [&str; 9] = [
     "Cargo.toml contains testcontainers",
     "Gemfile, composer.json, mix.exs contains testcontainers",
     "docker-compose.yml, docker-compose.yaml, docker-compose.*.yml, docker-compose.*.yaml, compose.yml, compose.yaml, compose.*.yml, compose.*.yaml",
-    ".ham/test-command contains docker",
+    ".ham/test-command runs docker",
+    ".ham/test-command runs docker-compose",
 ];
 
 /// The word that stands for [`DEFAULT_SIGNALS`] inside a list.
@@ -52,12 +59,24 @@ pub const NONE_WORD: &str = "none";
 pub const READ_BATCH: usize = 32;
 
 const CONTAINS: &str = " contains ";
+const RUNS: &str = " runs ";
 
-/// One signal: the file patterns and, when set, the text the file must hold.
+/// The most characters of the line a found signal names: the bound of a command that the reason of a test-report step carries
+/// ([`MAX_SETUP_REASON_COMMAND_CHARS`](harness_protocol::test_report::MAX_SETUP_REASON_COMMAND_CHARS)). A longer line ends with `…`.
+pub const MAX_LINE_CHARS: usize = harness_protocol::test_report::MAX_SETUP_REASON_COMMAND_CHARS;
+
+/// One signal: the file patterns and, when set, what a line of the file must hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signal {
     patterns: Vec<Pattern>,
-    contains: Option<String>,
+    content: Option<Content>,
+}
+
+/// What a line of a file must hold: a text (`contains`) or a command word (`runs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Content {
+    Contains(String),
+    Runs(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,25 +90,51 @@ struct Pattern {
 }
 
 impl Signal {
-    /// The signal in its normal form: the patterns joined by `, `, then ` contains <text>` when there is a text.
+    /// The signal in its normal form: the patterns joined by `, `, then ` contains <text>` or ` runs <command>`.
     pub fn line(&self) -> String {
         let files: Vec<&str> = self.patterns.iter().map(|p| p.text.as_str()).collect();
-        match &self.contains {
-            Some(text) => format!("{} contains {text}", files.join(", ")),
+        match &self.content {
+            Some(Content::Contains(text)) => format!("{} contains {text}", files.join(", ")),
+            Some(Content::Runs(command)) => format!("{} runs {command}", files.join(", ")),
             None => files.join(", "),
         }
     }
 
-    /// The text a file must hold for this signal; `None` for a signal that matches by file name alone.
+    /// The text or the command a file is read for; `None` for a signal that matches by file name alone, which reads no file.
     pub fn text(&self) -> Option<&str> {
-        self.contains.as_deref()
+        match &self.content {
+            Some(Content::Contains(text) | Content::Runs(text)) => Some(text.as_str()),
+            None => None,
+        }
     }
 
-    /// What this signal found at `path`.
+    /// The first line of `body` this signal matches, as a message shows it ([`shown_line`]); `None` when no line matches and for a signal
+    /// that matches by file name alone.
+    pub fn line_in(&self, body: &[u8]) -> Option<String> {
+        let content = self.content.as_ref()?;
+        body.split(|b| *b == b'\n').find_map(|raw| {
+            let hit = match content {
+                Content::Contains(text) => holds(raw, text),
+                Content::Runs(command) => runs(&String::from_utf8_lossy(raw), command),
+            };
+            hit.then(|| shown_line(&String::from_utf8_lossy(raw)))
+        })
+    }
+
+    /// What this signal found at `path` by its name.
     pub fn found(&self, path: &str) -> Found {
         Found {
             signal: self.line(),
             path: path.to_string(),
+            line: None,
+        }
+    }
+
+    /// What this signal found at `path` on `line` (the form [`Signal::line_in`] gives).
+    pub fn found_on(&self, path: &str, line: String) -> Found {
+        Found {
+            line: Some(line),
+            ..self.found(path)
         }
     }
 
@@ -130,13 +175,33 @@ pub fn parse_signal(line: &str) -> Result<Signal, String> {
             "{text} is a word of the setting, not a signal; write file names"
         )));
     }
-    let (files, contains) = match text.find(CONTAINS) {
-        Some(at) => {
-            let found = text[at + CONTAINS.len()..].trim();
+    // The first of the two words splits the line: ` runs ` inside the text of `contains` is part of the text.
+    let first = [(CONTAINS, true), (RUNS, false)]
+        .into_iter()
+        .filter_map(|(word, is_contains)| text.find(word).map(|at| (at, word, is_contains)))
+        .min_by_key(|(at, _, _)| *at);
+    let (files, content) = match first {
+        Some((at, word, true)) => {
+            let found = text[at + word.len()..].trim();
             if found.is_empty() {
                 return Err(bad("says contains but gives no text"));
             }
-            (text[..at].trim(), Some(found.to_string()))
+            (
+                text[..at].trim(),
+                Some(Content::Contains(found.to_string())),
+            )
+        }
+        Some((at, word, _)) => {
+            let command = text[at + word.len()..].trim();
+            if command.is_empty() {
+                return Err(bad("says runs but gives no command"));
+            }
+            if command.chars().any(char::is_whitespace) {
+                return Err(bad(&format!(
+                    "the command {command:?} has a space; `runs` takes one command word, as `runs docker`"
+                )));
+            }
+            (text[..at].trim(), Some(Content::Runs(command.to_string())))
         }
         None => (text, None),
     };
@@ -148,7 +213,7 @@ pub fn parse_signal(line: &str) -> Result<Signal, String> {
         }
         if raw.chars().any(char::is_whitespace) {
             return Err(bad(&format!(
-                "the file name {raw:?} has a space; write `<files> contains <text>`, with the files separated by commas"
+                "the file name {raw:?} has a space; write `<files> contains <text>` or `<files> runs <command>`, with the files separated by commas"
             )));
         }
         let (rooted, glob) = match raw.strip_prefix("./") {
@@ -167,7 +232,7 @@ pub fn parse_signal(line: &str) -> Result<Signal, String> {
             glob: glob.to_string(),
         });
     }
-    Ok(Signal { patterns, contains })
+    Ok(Signal { patterns, content })
 }
 
 /// Checks the entries of a list as they ride in the request: each is the word `default` or a signal. The control-api calls this at the start
@@ -237,11 +302,15 @@ pub fn setting_text(list: &[String]) -> String {
     }
 }
 
-/// What a signal found: the signal in its normal form and the first path it matched.
+/// What a signal found: the signal in its normal form, the first path it matched and, for a signal that reads files, the first line of that
+/// file that matched, redacted and cut ([`shown_line`]). `line` is left out of the JSON when absent, so an answer of a repo-gateway that
+/// predates it reads as before.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
     pub signal: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
 }
 
 /// The answer of the repo-gateway about one staged repository, as `containerCheck` in its output. Its presence says the check ran; `found` is the
@@ -266,7 +335,7 @@ pub type ReadFiles<'a, E> = dyn FnMut(&[&str]) -> Result<Vec<Vec<u8>>, E> + 'a;
 /// The first signal of `signals` that matches the repository whose files are `paths`, or `None`. The signals are taken in their order and, inside
 /// one signal, the paths in sorted order, so the same repository and list always give the same answer. A signal with a `contains` text asks `read`
 /// for the bytes of the candidate files, [`READ_BATCH`] at a time; a failure of `read` is the answer, never "nothing found". A caller that reads
-/// asynchronously (the repo-gateway) runs the same loop with [`Signal::candidates`], [`Signal::text`] and [`holds`].
+/// asynchronously (the repo-gateway) runs the same loop with [`Signal::candidates`], [`Signal::text`] and [`Signal::line_in`].
 pub fn find_in<E>(
     signals: &[Signal],
     paths: &[String],
@@ -275,17 +344,17 @@ pub fn find_in<E>(
     let sorted = sorted_paths(paths);
     for signal in signals {
         let candidates = signal.candidates(&sorted);
-        let Some(needle) = signal.text() else {
+        if signal.text().is_none() {
             if let Some(first) = candidates.first() {
                 return Ok(Some(signal.found(first)));
             }
             continue;
-        };
+        }
         for batch in candidates.chunks(READ_BATCH) {
             let bodies = read(batch)?;
             for (path, body) in batch.iter().zip(&bodies) {
-                if holds(body, needle) {
-                    return Ok(Some(signal.found(path)));
+                if let Some(line) = signal.line_in(body) {
+                    return Ok(Some(signal.found_on(path, line)));
                 }
             }
         }
@@ -302,11 +371,16 @@ pub fn holds(body: &[u8], needle: &str) -> bool {
             .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
-/// The one-line reason an explicit `instances` request is refused for a repository with a signal. It names the signal and the path and the two ways
-/// to change the choice: another machine for this run, or a list without the signal.
+/// The one-line reason an explicit `instances` request is refused for a repository with a signal. It names the signal, the path and, when the
+/// signal read the file, the line that matched, then the two ways to change the choice: another machine for this run, or a list without the
+/// signal.
 pub fn instances_refusal(found: &Found) -> String {
+    let line = match &found.line {
+        Some(line) => format!(" on the line `{}`", shown_line(line)),
+        None => String::new(),
+    };
     format!(
-        "this run asked for the Instances machine, but the repository uses containers: {} matches the container signal \"{}\", and the Instances machine cannot run containers. Start the run with --compute microvm, or with --compute auto, which keeps this repository on the microVM. If the repository does not need containers for its checks, take the signal out of your list with ham config set run.container_signals <signals> (the word {DEFAULT_WORD} stands for the default list, and the word {NONE_WORD} turns every signal off)",
+        "this run asked for the Instances machine, but the repository uses containers: {} matches the container signal \"{}\"{line}, and the Instances machine cannot run containers. Start the run with --compute microvm, or with --compute auto, which keeps this repository on the microVM. If the repository does not need containers for its checks, take the signal out of your list with ham config set run.container_signals <signals> (the word {DEFAULT_WORD} stands for the default list, and the word {NONE_WORD} turns every signal off)",
         found.path, found.signal
     )
 }
@@ -316,12 +390,48 @@ pub fn not_checked_refusal() -> String {
     "this run asked for the Instances machine, but the stage did not check the repository for container use, so the machine cannot be chosen. Start the run again; if this repeats, start it with --compute microvm".to_string()
 }
 
-/// The note for the log when `auto` keeps a repository on the microVM because of a signal.
+/// The note for the log when `auto` keeps a repository on the microVM because of a signal. It names the signal and the path, never the line:
+/// repository content stays out of the log.
 pub fn auto_note(found: &Found) -> String {
     format!(
         "the session runs on the microVM: {} matches the container signal \"{}\"",
         found.path, found.signal
     )
+}
+
+/// True when `line`, read as a line of a test command file ([`test_command_line`](harness_protocol::test_report::test_command_line)), has
+/// `command` as one of its words: split at whitespace and at `;`, `&`, `|`, `(`, `)`, `<`, `>` and the backquote, quote marks taken off the
+/// ends; a word that is an absolute path counts by its last part. A blank line and a `#` comment run nothing.
+fn runs(line: &str, command: &str) -> bool {
+    let Some((_, cmd)) = harness_protocol::test_report::test_command_line(line) else {
+        return false;
+    };
+    cmd.split(|c: char| {
+        c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>' | '`')
+    })
+    .map(|w| w.trim_matches(|c| c == '\'' || c == '"'))
+    .any(|w| w == command || (w.starts_with('/') && w.rsplit('/').next() == Some(command)))
+}
+
+/// A line of a file as a message shows it: without the spaces around it, tokens hidden ([`redact_tokens`](crate::redact::redact_tokens)),
+/// a control character as a space and a backquote as an apostrophe (the message quotes the line in backquotes), cut to [`MAX_LINE_CHARS`]
+/// characters with `…` after a cut. Taking the result again gives it back unchanged.
+pub fn shown_line(raw: &str) -> String {
+    let mapped: String = crate::redact::redact_tokens(raw)
+        .chars()
+        .map(|c| match c {
+            '`' => '\'',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let text = mapped.trim();
+    if text.chars().count() <= MAX_LINE_CHARS {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(MAX_LINE_CHARS).collect();
+    out.push('…');
+    out
 }
 
 // ---- file name patterns -------------------------------------------------------------------------------------------------------------------

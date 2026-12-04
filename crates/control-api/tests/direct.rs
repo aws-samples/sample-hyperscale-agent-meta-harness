@@ -181,6 +181,7 @@ impl Execution for &Fake {
         Ok(DeployedAs {
             digest: Some("d".repeat(64)),
             source_tree: Some("t".repeat(40)),
+            label: None,
         })
     }
 }
@@ -246,6 +247,21 @@ fn code(v: &Value) -> &str {
 
 fn message(v: &Value) -> &str {
     v["message"].as_str().unwrap()
+}
+
+// Issue 1135: the Run item records the backend version the stage reports when the run is created. The stand-in stage holds no release
+// label, so that is the version compiled in.
+#[tokio::test]
+async fn i1135_the_run_item_records_the_backend_version_the_stage_reports() {
+    let f = Fake::direct();
+    let (status, v) = post(&f, "k-1135", &body()).await;
+    assert_eq!(status, 201, "{v}");
+    let resp: StartRunResponse = serde_json::from_value(v).unwrap();
+    let run = f.runs.lock().unwrap()[&resp.run_id].clone();
+    assert_eq!(
+        run.backend_version.as_deref(),
+        Some(control_api::version::VERSION)
+    );
 }
 
 #[tokio::test]

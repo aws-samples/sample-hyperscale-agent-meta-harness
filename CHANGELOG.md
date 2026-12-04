@@ -6,6 +6,34 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.49] - 2026-12-04
+
+### Added
+
+- `EVIDENCE.md` has a row with the backend version the stage reported when the run started, and `evidence/direct.json` holds it as `backendVersion`.
+- `summary.json` sums the time of the tries that the engine's own request timeout ended in `timing.timedOutS`.
+- `--read cc:<name>[@<branch>]` gives a run, or a follow-up with `ham continue`, read-only copies of other allowed CodeCommit repositories of the stage beside its own repository; the copies are listed for the coding agent, are never delivered, and do not count toward the request size.
+- A run can wait in the stage and start by itself: `--start-at <time>` starts it at that time and `--after <runId>` starts it when that run of yours has delivered, with no call from your machine at start time.
+- `ham runs` shows what a waiting run waits for, and says `did not start` for a run that ended before it started; `ham cancel` ends a waiting run before it starts.
+- A container signal can now say `<files> runs <command>` to match a command word in a file, as in `ci/test.sh runs podman`.
+
+### Changed
+
+- After the engine's own request timeout, the try's detail says that the limit is the engine's and that the provider returned no error, and quotes the limit's value when the engine's text names one; for Cline, whose text names none, it gives a measurement of another request whose stream sent nothing, which ended after about 360 seconds.
+- When a container signal refuses an Instances run, the message now shows the line of the file that matched.
+
+### Fixed
+
+- When two setups follow the same update build and end within seconds of each other, the last one to end now removes the runner stack, also after a build that failed before the deploy. The warning that the runner is not removed now appears only while another setup still uses the runner.
+- The pull request's line about the review round no longer says that files the work turn left uncommitted are among the changed paths; when the harness committed what the tree still held at the end of the session, the line says that the delivered head includes that commit.
+- When a command of the clean-checkout test report is stopped because the report's shared time ran out, the report says so, and `EVIDENCE.md` names the stage variable that sets that time, in place of the limit for one command, also when the command was still building.
+- On OpenCode, the memory guard no longer ends OpenCode's own server: it ends the command below it that holds the most memory, the session goes on, and the notice names that command.
+- The no-progress window of the stall rule starts again with each resume after a provider failure, so the time of a try that a provider timeout ended no longer carries over to the next try and the run can move to the next route.
+- A stop by the stall rule says "only the records changed" in place of "no file changed" when the only files written were the lifecycle records, such as `.ham/lifecycle/GOAL.md`.
+- The run screen's card for the stall rule says that no file outside the lifecycle records changed.
+- The built-in container signal for `.ham/test-command` now looks for `docker` or `docker-compose` used as a command, so a test file whose name contains "docker" no longer refuses an Instances run.
+- On Instances compute, a message that interrupts a running prompt no longer ends the engine or OpenCode's server: the cancelled turn's commands are stopped and the session goes on.
+
 ## [5.48] - 2026-12-03
 
 ### Added

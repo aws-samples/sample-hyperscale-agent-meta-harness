@@ -399,6 +399,7 @@ async fn start_follow_up<P: ControlPlane>(
         no_rules: false,
         continue_file: None,
         test_command_file: None,
+        read: Vec::new(),
         input_wait: None,
         skills: None,
         no_skills: false,
@@ -412,6 +413,7 @@ async fn start_follow_up<P: ControlPlane>(
         stall_window_minutes: None,
         engine: engine.map(str::to_string),
         provider_sharing: None,
+        start_when: None,
     };
     // A follow-up reads the file afresh and inherits no flag of the source run: the goal loop, research, rules, skills, wait, model and
     // report switch are what the file says now (the same function the command line and the composer call).

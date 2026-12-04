@@ -24,6 +24,7 @@ fn md(flow: Option<DirectFlow>) -> String {
         direct: DirectEvidence {
             message_before_review: None,
             copies: None,
+            backend_version: None,
             outcome: DirectOutcome::ReportedDone,
             label: DirectOutcome::ReportedDone.label().into(),
             detail: None,

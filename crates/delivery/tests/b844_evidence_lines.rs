@@ -71,6 +71,7 @@ fn md_with(steps: Vec<TestStep>, note: Option<&str>) -> String {
         direct: DirectEvidence {
             message_before_review: None,
             copies: None,
+            backend_version: None,
             outcome: DirectOutcome::ReportedDone,
             label: DirectOutcome::ReportedDone.label().into(),
             detail: None,

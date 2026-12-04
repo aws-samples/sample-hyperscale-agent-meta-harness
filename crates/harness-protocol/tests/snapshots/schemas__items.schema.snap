@@ -1614,6 +1614,13 @@ expression: value
           ],
           "description": "How the run's `run` execution ended when it ended ABORTED, FAILED or TIMED_OUT before the\nrun finished: the run-ended reaper writes it with the run's `cleared` status."
         },
+        "backendVersion": {
+          "description": "Protocol 1.71.0: the backend version the stage reported when control-api created the run, `N.NN` as `ham` shows it beside\nits own (the stage's release label when it holds one for the source tree it runs, else the version compiled into control-api).\ncontrol-api writes it once, in the creation; run-session carries it into the delivery's evidence (EVIDENCE.md and `evidence/direct.json`).\nIt is the version that started the run: a stage updated while the run worked delivers it with its later version. Absent for an item\nwritten before the member existed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "baseRef": {
           "type": [
             "string",
@@ -1743,6 +1750,17 @@ expression: value
             "null"
           ]
         },
+        "startWhen": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartWhen"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Issue 1145 (protocol 1.71.0): the start condition of a held run. control-api writes it when the run is queued; run-session removes\nit in the one conditional write that launches the run (the run is `active` and holds the member), before the run's execution\nstarts. A run waits while it is `active` and holds it; the run machine's `prepare` refuses such a run."
+        },
         "status": {
           "$ref": "#/$defs/GoalStatus"
         },
@@ -1823,6 +1841,25 @@ expression: value
           "type": "object"
         }
       ]
+    },
+    "StartWhen": {
+      "additionalProperties": false,
+      "description": "Protocol 1.71.0 (issue 1145): when a held run starts. Exactly one member: `at`, a UTC time in the form of the Step Functions Wait\nstate (`YYYY-MM-DDTHH:MM:SSZ`: whole seconds, an uppercase `T` and `Z`), or `afterRun`, the id of a run of the same caller, which the\nheld run waits for until it has delivered. A run whose named run ends without delivering does not start and says why.",
+      "properties": {
+        "afterRun": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "Transport": {
       "description": "`agentd`-to-engine transport: ACP (transport A) or the Cline CLI per turn (transport B).",

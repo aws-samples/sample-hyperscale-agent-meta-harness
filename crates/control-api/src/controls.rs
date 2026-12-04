@@ -321,9 +321,18 @@ pub(crate) async fn cancel<S: Store, B: Blobs, E: Execution>(
     }
     const RETRY: &str = "the run is cleared; retry ham cancel to stop it";
     let cause = format!("cancelled by {caller}");
-    let logs = close_messages(deps, run_id).await;
+    let mut logs = close_messages(deps, run_id).await;
     if let Err(e) = stop_run_work(&deps.store, &deps.execution, run_id, &cause, true).await {
         return unavailable(&e, RETRY);
+    }
+    // Issue 1145: a held run's hold is stopped too, so nothing waits for a run that was cancelled. Best effort: the hold's next look
+    // finds the run cleared and ends.
+    if run.start_when.is_some()
+        && let Err(e) = deps.execution.stop_hold(run_id, &cause).await
+    {
+        logs.push(format!(
+            "run {run_id}: its hold was not stopped ({e}); the hold ends at its next look"
+        ));
     }
     let (resp, _) = json(
         200,
