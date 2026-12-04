@@ -32,8 +32,8 @@ fn problem(items: &[Attachment]) -> Option<AttachmentProblem> {
 }
 
 #[test]
-fn i1074_the_protocol_is_1_71_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.71.0");
+fn i1074_the_protocol_is_1_72_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.72.0");
 }
 
 #[test]
@@ -170,6 +170,6 @@ fn i1074_the_contract_file_describes_the_member() {
     );
     let att = &v1["components"]["schemas"]["Attachment"]["properties"];
     assert!(att.get("encoding").is_some(), "{att}");
-    assert_eq!(v1["info"]["version"], "1.71.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.71.0");
+    assert_eq!(v1["info"]["version"], "1.72.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.72.0");
 }

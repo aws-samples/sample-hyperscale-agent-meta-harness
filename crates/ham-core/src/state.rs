@@ -136,9 +136,13 @@ pub struct Observation {
 }
 
 impl Observation {
-    /// The kinds that wear the screen's warning marker: the last entry of the run log is a red run.
+    /// The kinds that wear the screen's warning marker: the last entry of the run log is a red run, and (issue 1148) the harness left
+    /// files out of its commit because the secret scan flags them.
     pub fn warns(&self) -> bool {
-        self.kind == "last_log_entry_red"
+        matches!(
+            self.kind.as_str(),
+            "last_log_entry_red" | "untracked_files_left_out"
+        )
     }
 }
 

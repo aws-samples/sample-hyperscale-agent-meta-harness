@@ -907,7 +907,7 @@ pub fn run_models(env: Env<'_>, json_out: bool, out: &mut dyn Write, err: &mut d
 
 /// What a refusal of `ham config migrate` says and the exit code it ends with: 2 for what the user settles (a link, a name that is not text, a file
 /// that differs), 1 for a failure, 0 for "nothing to migrate".
-// COMPAT-CAH: this verb ends with the window of the earlier names (VERSION 5.50).
+// COMPAT-CAH: this verb ends with the window of the earlier names (VERSION 6.00).
 fn migrate_refusal(
     env: Env<'_>,
     refusal: ham_core::config_dir::Refusal,
@@ -976,7 +976,7 @@ fn migrate_refusal(
 /// `ham config migrate [--dry-run]`: the files of the folder of the earlier command name are copied into the folder of ham
 /// (`ham_core::config_dir`). Exit 0 when it copied, had nothing to copy or listed the files of a dry run; 2 for a refusal that is the user's to
 /// settle (a link, a file that differs in the new folder); 1 for a failure.
-// COMPAT-CAH: this verb ends with the window of the earlier names (VERSION 5.50).
+// COMPAT-CAH: this verb ends with the window of the earlier names (VERSION 6.00).
 fn run_migrate(
     env: Env<'_>,
     dry_run: bool,

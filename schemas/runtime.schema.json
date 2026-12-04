@@ -972,6 +972,39 @@
       ],
       "type": "string"
     },
+    "DirectLeftOut": {
+      "description": "Protocol 1.72.0 (issue 1148): the files the end of a session left out of the harness's own commit (`harness: turn N`): untracked files the\nengine never added to git, which the worker's run of the delivery's secret scanner flags (the scanner and the rules of the delivery). They\nstay in the work tree, so the copy of the session's end holds them; the delivery's own scan runs as before over every commit it delivers.\nA fact the harness recorded, never a claim about the work.",
+      "properties": {
+        "copied": {
+          "description": "Whether the copy of the session's end was saved after the commit: that copy holds the files.",
+          "type": "boolean"
+        },
+        "files": {
+          "description": "How many files were left out; at least 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "first": {
+          "description": "The first of them in git's order, as `str::escape_debug` writes the name, at most [`MAX_OBSERVATION_CHARS`] characters.",
+          "type": "string"
+        },
+        "rules": {
+          "description": "The ids of the scanner's rules that flagged them, sorted, each once: letters, digits and hyphens. As many as fit in\n[`MAX_OBSERVATION_CHARS`] characters joined by `, `.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files",
+        "first",
+        "rules",
+        "copied"
+      ],
+      "type": "object"
+    },
     "DirectModelSpec": {
       "additionalProperties": false,
       "description": "One row of `engine/catalog/models.json`, as the session needs it.",
@@ -1076,6 +1109,11 @@
         {
           "const": "last_log_entry_red",
           "description": "The last entry of the run log (`docs/lifecycle/LOG.md`) is a run with a non-zero exit code or failed tests.",
+          "type": "string"
+        },
+        {
+          "const": "untracked_files_left_out",
+          "description": "Protocol 1.72.0 (issue 1148): the end of the session left files out of the harness's own commit: untracked files the engine never\nadded to git, which the secret scan flags ([`DirectLeftOut`]). run-session writes it into `run.completed` from the summary's\n`leftOut`; a worker never writes it into a summary, so a reader of 1.71.0 never meets it there.",
           "type": "string"
         }
       ]
@@ -1652,6 +1690,17 @@
         "label": {
           "description": "`outcome.label()`.",
           "type": "string"
+        },
+        "leftOut": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectLeftOut"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.72.0 (issue 1148): the files the end of the session left out of the harness's own commit ([`DirectLeftOut`]): untracked\nfiles the engine never added to git, which the secret scan flags. Left out when none was left out, so such a summary is byte for byte\nthe summary of 1.71.0, and a reader of 1.71.0 ignores the member."
         },
         "messageBeforeReview": {
           "description": "Protocol 1.69.0: the engine's last message of the turn before the review round, when the round ran and the run did not fall back to\nthat turn (the round's `result` is `completed` or `cancelled`); `clineMessage` is then the last message of a later turn. Its last\n[`MAX_CLINE_MESSAGE_CHARS`] characters, as for `clineMessage`. Left out when there was no such turn or its message was blank, so the\nsummary of a run without a round that ran is byte for byte what it was. The engine's own words as it wrote them: nothing reads them to\ndecide an outcome.",

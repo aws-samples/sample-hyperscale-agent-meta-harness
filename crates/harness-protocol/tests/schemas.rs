@@ -822,6 +822,16 @@ const FROZEN: &[(&str, &str)] = &[
         "1.71.0",
         "bbf17b4bab2fced245ba90bdf37cf77184cc8a0abf6463876afbfe837cb0b74f",
     ),
+    // 1.72.0, the files the end of a session left out of the harness's own commit (issue 1148). `DirectSummary` gains the optional
+    // `leftOut` (`DirectLeftOut`: how many files, the first name, the scanner's rules and whether the copy of the end was saved;
+    // `runtime.schema.json`); `DirectObservationKind` gains `untracked_files_left_out`, which run-session writes into `run.completed`
+    // from that member. A summary of a session that left no file out has no such member and is byte for byte the summary of 1.71.0, and
+    // a reader of 1.71.0 ignores it; a worker never writes the new kind into a summary. Both OpenAPI documents change their info.version.
+    // The wire format of every other member is unchanged.
+    (
+        "1.72.0",
+        "10fae408447c1f56a8a355226e77a37832758e9fb15e392d9397972aa650b58a",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -1742,10 +1752,12 @@ fn i1130_frozen_1_70_0_is_a_new_line_and_the_1_69_0_line_did_not_move() {
         "7d66fb785a2c9b7d751ac7745b6f70170fbe9cccd35c3ab70c61bb4d46cad733"
     );
     assert_ne!(v169[0].1, v170[0].1);
+    // 1.71.0 followed it (issue 1142): the line after it is that one's.
+    assert_eq!(next_line_after("1.70.0"), Some("1.71.0"));
 }
 
 /// 1.71.0 (the time of the tries that the engine's own time limit ended: `DirectTiming.timedOutS`) follows the 1.70.0 line: that line
-/// keeps its hash, the new line differs from it, and it is the newest.
+/// keeps its hash, the new line differs from it, and it was the newest until 1.72.0 followed it.
 #[test]
 fn i1142_frozen_1_71_0_is_a_new_line_and_the_1_70_0_line_did_not_move() {
     let v170: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.70.0").collect();
@@ -1760,7 +1772,8 @@ fn i1142_frozen_1_71_0_is_a_new_line_and_the_1_70_0_line_did_not_move() {
         "2f34a15945e7f6c8f318d5179cc20c15c773625607b22c1404be2a7bc482e529"
     );
     assert_ne!(v170[0].1, v171[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.71.0"));
+    // 1.72.0 followed it (issue 1148): the line after it is that one's.
+    assert_eq!(next_line_after("1.71.0"), Some("1.72.0"));
 }
 
 /// 1.71.0 (the backend version a run started on: `RunItem.backendVersion` and `DirectEvidence.backendVersion`) follows the 1.70.0 line:
@@ -1815,6 +1828,25 @@ fn i1145_frozen_1_71_0_is_a_new_line_and_the_1_70_0_line_did_not_move() {
         "2f34a15945e7f6c8f318d5179cc20c15c773625607b22c1404be2a7bc482e529"
     );
     assert_ne!(v170[0].1, v171[0].1);
+}
+
+/// 1.72.0 (the files the end of a session left out of the harness's own commit: `DirectSummary.leftOut` and the observation kind
+/// `untracked_files_left_out`) follows the 1.71.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1148_frozen_1_72_0_is_a_new_line_and_the_1_71_0_line_did_not_move() {
+    let v171: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.71.0").collect();
+    let v172: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.72.0").collect();
+    assert_eq!(
+        (v171.len(), v172.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v171[0].1,
+        "bbf17b4bab2fced245ba90bdf37cf77184cc8a0abf6463876afbfe837cb0b74f"
+    );
+    assert_ne!(v171[0].1, v172[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.72.0"));
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.

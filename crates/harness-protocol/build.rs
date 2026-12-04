@@ -1,7 +1,7 @@
 //! Builds the crate for one entry of the repository's `accounts.json`, or of the file
 //! `HAMH_ACCOUNTS_FILE` names:
 //! `HAMH_AWS_PROFILE` names the entry by its profile, unset or empty selects the active one. The earlier
-//! spellings of both variables are read until VERSION 5.50 (see [`paired_variable`]). It
+//! spellings of both variables are read until VERSION 6.00 (see [`paired_variable`]). It
 //! writes the account, home Region and profile constants `target` includes, so
 //! every Rust binary targets the account `scripts/lib/aws_target.py` selects for the same
 //! environment. A malformed file or an unknown profile fails the build.

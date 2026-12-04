@@ -12,7 +12,7 @@
 use crate::direct::context::{ContextDir, DIGEST_BUDGET_BYTES};
 use crate::direct::input::{DigestSources, StopWhy, digest_for, new_session_prompt_for};
 use crate::direct::snapshot::GitSource;
-use crate::workspace::{Worktree, git_with_env};
+use crate::workspace::{Worktree, git_bytes_with_env, git_with_env};
 use harness_protocol::direct::{
     DirectInvocationRequest, DirectOutcome, DirectSlice, MAX_NEEDS_INPUT_FILES, s3,
 };
@@ -190,4 +190,267 @@ pub async fn first_prompt(
 /// Whether the slice that just ended hands the run over: it was told more time is left (`slice.last` false) and it ended on its prompt deadline.
 pub fn handoff(req: &DirectInvocationRequest, outcome: DirectOutcome) -> bool {
     outcome == DirectOutcome::StoppedTimeout && req.slice.as_ref().is_some_and(|s| !s.last)
+}
+
+/// Issue 1148: what [`carry_into_tree`] did with the copy of an earlier session's end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carry {
+    /// The copy is the restored head itself, or adds no file to it: that session's end commit left nothing out.
+    Nothing,
+    /// The copy is not on top of exactly the restored head (another parent, or more than one): it is no copy of an end commit that left
+    /// files out, and nothing is carried.
+    NotOnHead,
+    /// The files the copy adds to the head are in the work tree, untracked: `written` were written now, `there` held the copy's entry
+    /// already (an earlier invocation of the session on this machine wrote them).
+    Carried { written: u32, there: u32 },
+}
+
+/// The most paths one `git restore` is given.
+const RESTORE_CHUNK: usize = 200;
+
+/// One entry the copy adds to the head.
+struct Added {
+    path: String,
+    /// `100644`, `100755` or `120000`.
+    mode: String,
+    blob: String,
+}
+
+/// Issue 1148: brings the copy in the bundle `bundle` (its `refs/heads/snapshot`) into the objects of `repo` and returns its commit.
+/// `git bundle unbundle` writes objects only: no ref and no `FETCH_HEAD` names the copy, so no bundle of the repository's refs carries
+/// what it holds. git refuses a bundle whose prerequisite commits the repository lacks. No automatic maintenance runs, so nothing prunes
+/// the objects before they are read.
+pub async fn bring_copy(repo: &Path, bundle: &Path) -> Result<String, String> {
+    let file = bundle
+        .to_str()
+        .ok_or_else(|| "the copy's file name is not UTF-8".to_string())?;
+    let listed = git_with_env(
+        repo,
+        &[
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+            "bundle",
+            "unbundle",
+            file,
+        ],
+        &[],
+    )
+    .await
+    .map_err(|e| format!("the copy could not be read into the repository: {e}"))?;
+    let commit = listed
+        .lines()
+        .find_map(|l| {
+            let (sha, name) = l.split_once(' ')?;
+            (name.trim() == "refs/heads/snapshot").then(|| sha.trim().to_string())
+        })
+        .ok_or_else(|| "the copy names no refs/heads/snapshot".to_string())?;
+    git_with_env(
+        repo,
+        &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+        &[],
+    )
+    .await
+    .map_err(|e| format!("the copy's commit is not in the repository: {e}"))?;
+    Ok(commit)
+}
+
+/// Issue 1148, root invariant 9: puts into the work tree of `repo` the files that the copy `copy` (a commit in the repository's objects)
+/// adds to the restored head `head`, untracked: the files an earlier session's end commit left out because the secret scan flags them,
+/// which only that session's copy of the end holds. HEAD, the index and every file the work tree holds stay as they are.
+///
+/// A copy that is the head, or adds nothing to it, carries nothing; a copy that is not on top of exactly the head carries nothing either.
+/// Everything is checked before the first file is written: an added entry that is no regular file or symbolic link (a submodule's commit),
+/// a name that git does not write, a folder on the way that is a symbolic link or a file, and a file that is there with other content are
+/// an `Err` that names it, and nothing is written. A file that is there with exactly the copy's entry counts as carried.
+pub async fn carry_into_tree(repo: &Path, head: &str, copy: &str) -> Result<Carry, String> {
+    if copy == head {
+        return Ok(Carry::Nothing);
+    }
+    let parents = git_with_env(repo, &["rev-list", "--parents", "-n", "1", copy], &[])
+        .await
+        .map_err(|e| format!("the copy's commit cannot be read: {e}"))?;
+    let ids: Vec<&str> = parents.split_whitespace().collect();
+    if ids != [copy, head] {
+        return Ok(Carry::NotOnHead);
+    }
+    let added = added_entries(repo, head, copy).await?;
+    if added.is_empty() {
+        return Ok(Carry::Nothing);
+    }
+    let mut write: Vec<&str> = Vec::new();
+    let mut there = 0u32;
+    for a in &added {
+        if !plain_path(&a.path) {
+            return Err(format!(
+                "the copy names {} as a file, which git does not write",
+                a.path.escape_debug()
+            ));
+        }
+        folders_on_the_way(repo, &a.path)?;
+        let dest = repo.join(&a.path);
+        match std::fs::symlink_metadata(&dest) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => write.push(a.path.as_str()),
+            Err(e) => {
+                return Err(format!(
+                    "{} cannot be read in the work tree: {e}",
+                    a.path.escape_debug()
+                ));
+            }
+            Ok(meta) => {
+                if !same_entry(repo, a, &dest, &meta).await? {
+                    return Err(format!(
+                        "{} is in the work tree already, with other content than the copy holds",
+                        a.path.escape_debug()
+                    ));
+                }
+                there = there.saturating_add(1);
+            }
+        }
+    }
+    let source = format!("--source={copy}");
+    for chunk in write.chunks(RESTORE_CHUNK) {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "restore",
+            source.as_str(),
+            "--worktree",
+            "--",
+        ];
+        args.extend_from_slice(chunk);
+        git_with_env(repo, &args, &[])
+            .await
+            .map_err(|e| format!("the files could not be written: {e}"))?;
+    }
+    if let Some(missing) = write
+        .iter()
+        .find(|p| std::fs::symlink_metadata(repo.join(p)).is_err())
+    {
+        return Err(format!("{} was not written", missing.escape_debug()));
+    }
+    Ok(Carry::Carried {
+        written: u32::try_from(write.len()).unwrap_or(u32::MAX),
+        there,
+    })
+}
+
+/// The entries `copy` adds to `head` (`git diff-tree`, with no rename detection, so an addition is never shown as a rename). An added entry
+/// that is no regular file or symbolic link (`160000`, a submodule's commit) is an `Err`: the files it stands for are not in the copy.
+async fn added_entries(repo: &Path, head: &str, copy: &str) -> Result<Vec<Added>, String> {
+    let raw = git_bytes_with_env(
+        repo,
+        &[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--diff-filter=A",
+            head,
+            copy,
+        ],
+        &[],
+    )
+    .await
+    .map_err(|e| format!("the files of the copy cannot be listed: {e}"))?;
+    let mut parts = raw.split(|b| *b == 0).filter(|p| !p.is_empty());
+    let mut added = Vec::new();
+    while let Some(meta) = parts.next() {
+        let path = parts
+            .next()
+            .ok_or_else(|| "the list of the copy's files ends early".to_string())?;
+        let path = String::from_utf8(path.to_vec())
+            .map_err(|_| "the copy names a file whose name is not UTF-8".to_string())?;
+        let meta = String::from_utf8_lossy(meta);
+        let fields: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+        let [_, mode, _, blob, _] = fields.as_slice() else {
+            return Err(format!("the list of the copy's files holds {meta}"));
+        };
+        if !matches!(*mode, "100644" | "100755" | "120000") {
+            return Err(format!(
+                "the copy holds {} as an entry of mode {mode}, which is no file and is not carried",
+                path.escape_debug()
+            ));
+        }
+        added.push(Added {
+            path,
+            mode: (*mode).to_string(),
+            blob: (*blob).to_string(),
+        });
+    }
+    Ok(added)
+}
+
+/// A relative path of names that git writes: no empty name, no `.` or `..`, no `.git` in any case.
+fn plain_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .split('/')
+            .all(|c| !c.is_empty() && c != "." && c != ".." && !c.eq_ignore_ascii_case(".git"))
+}
+
+/// Each folder on the way to `path` in the work tree is a folder or is not there yet; a symbolic link or a file there is an `Err`, so no
+/// write goes through it.
+fn folders_on_the_way(repo: &Path, path: &str) -> Result<(), String> {
+    let names: Vec<&str> = path.split('/').collect();
+    let mut dir = repo.to_path_buf();
+    for (i, name) in names[..names.len().saturating_sub(1)].iter().enumerate() {
+        dir.push(name);
+        let on_the_way = names[..=i].join("/");
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{} is on the way to {} in the work tree and is no folder",
+                    on_the_way.escape_debug(),
+                    path.escape_debug()
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                return Err(format!(
+                    "{} cannot be read in the work tree: {e}",
+                    on_the_way.escape_debug()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the entry at `dest` is exactly the copy's `a`: a regular file with the blob's bytes and executable bit, or a symbolic link to
+/// the blob's target.
+async fn same_entry(
+    repo: &Path,
+    a: &Added,
+    dest: &Path,
+    meta: &std::fs::Metadata,
+) -> Result<bool, String> {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let kind = meta.file_type();
+    if a.mode == "120000" {
+        if !kind.is_symlink() {
+            return Ok(false);
+        }
+        let target = std::fs::read_link(dest)
+            .map_err(|e| format!("{} cannot be read: {e}", a.path.escape_debug()))?;
+        let blob = git_bytes_with_env(repo, &["cat-file", "blob", &a.blob], &[])
+            .await
+            .map_err(|e| {
+                format!(
+                    "the copy's entry of {} cannot be read: {e}",
+                    a.path.escape_debug()
+                )
+            })?;
+        return Ok(target.as_os_str().as_bytes() == blob.as_slice());
+    }
+    let executable = meta.permissions().mode() & 0o111 != 0;
+    if !kind.is_file() || executable != (a.mode == "100755") {
+        return Ok(false);
+    }
+    let hash = git_with_env(repo, &["hash-object", "--no-filters", "--", &a.path], &[])
+        .await
+        .map_err(|e| format!("{} cannot be read: {e}", a.path.escape_debug()))?;
+    Ok(hash == a.blob)
 }

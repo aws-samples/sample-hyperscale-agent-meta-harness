@@ -1,4 +1,4 @@
-// COMPAT-CAH: the folder of the earlier command name, `~/.config/cah`, is read (never written) until VERSION 5.50. At that
+// COMPAT-CAH: the folder of the earlier command name, `~/.config/cah`, is read (never written) until VERSION 6.00. At that
 // version this file goes: `config::config_path` returns the folder `ham` again and `ham config migrate` is removed with its words.
 //! Where the files of the client are.
 //!

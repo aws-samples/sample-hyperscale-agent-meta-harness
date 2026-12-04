@@ -1,5 +1,5 @@
 // COMPAT-CAH: this file names the folder of the earlier command name on purpose: the folder rule is a convenience of the
-// window of the earlier names and ends at VERSION 5.50.
+// window of the earlier names and ends at VERSION 6.00.
 //! Where the files of the client are while the folder of the earlier command name may still hold them: `~/.config/ham` is used only when it
 //! holds user content (`config.toml`, `engines/`, `rules/`, `skills/`, `continue.md`, `review.md`; an empty folder or an empty subfolder does
 //! not count), otherwise `~/.config/cah` is read and never written. `ham config migrate` copies the files through a temporary sibling folder.

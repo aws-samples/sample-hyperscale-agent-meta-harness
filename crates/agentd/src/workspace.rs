@@ -3,6 +3,7 @@
 //! are moved aside for the turn; the turn is committed and bundled.
 
 use crate::checked_write::{FileCalls, Host};
+use crate::leave_out::{IndexEntry, Scan, Scanned, flagged, index_entries, scan_entries};
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, fchmod, fstat, openat, statat};
 use rustix::io::Errno;
 use std::collections::{BTreeSet, HashMap};
@@ -301,7 +302,7 @@ impl Drop for KillGroup {
 
 /// Runs `cmd`, a git call, in a process group of its own and returns its whole output. When the call is dropped before git has ended
 /// (the copy task was aborted, the copy of the end was given up), git and every helper it started are ended ([`KillGroup`]).
-async fn output_in_own_group(
+pub(crate) async fn output_in_own_group(
     mut cmd: Command,
     args: &[&str],
 ) -> Result<std::process::Output, WsError> {
@@ -945,7 +946,9 @@ pub fn turn_message(turn: u32, by: Option<&TurnAuthor<'_>>) -> String {
 
 /// Commits every change as `harness: turn <n>`; with no change it returns HEAD unchanged.
 pub async fn commit_turn(wt: &Worktree, turn: u32) -> Result<String, WsError> {
-    commit_turn_with(wt, turn, None, None).await
+    commit_turn_with(wt, turn, None, None, None)
+        .await
+        .map(|(sha, _)| sha)
 }
 
 /// [`commit_turn`], with the trailers that name who the turn's work is ([`turn_message`]), so a reader of
@@ -956,7 +959,20 @@ pub async fn commit_turn_as(
     turn: u32,
     by: &TurnAuthor<'_>,
 ) -> Result<String, WsError> {
-    commit_turn_with(wt, turn, Some(by), None).await
+    commit_turn_with(wt, turn, Some(by), None, None)
+        .await
+        .map(|(sha, _)| sha)
+}
+
+/// [`commit_turn_as`] with the scan of issue 1148 ([`crate::leave_out`]): an untracked file the engine never added to git that the secret
+/// scan flags is left out of the commit and stays in the work tree. `None` is [`commit_turn_as`].
+pub async fn commit_turn_as_scanned(
+    wt: &Worktree,
+    turn: u32,
+    by: &TurnAuthor<'_>,
+    scan: Option<&Scan>,
+) -> Result<(String, Scanned), WsError> {
+    commit_turn_with(wt, turn, Some(by), None, scan).await
 }
 
 /// [`commit_turn_as`] for the end of a run: the repository's own settings are compared with `state` (the bytes of the start of the run) right
@@ -968,7 +984,20 @@ pub async fn commit_turn_verified(
     by: &TurnAuthor<'_>,
     state: &GitState,
 ) -> Result<String, WsError> {
-    commit_turn_with(wt, turn, Some(by), Some(state)).await
+    commit_turn_with(wt, turn, Some(by), Some(state), None)
+        .await
+        .map(|(sha, _)| sha)
+}
+
+/// [`commit_turn_verified`] with the scan of issue 1148 ([`commit_turn_as_scanned`]).
+pub async fn commit_turn_verified_scanned(
+    wt: &Worktree,
+    turn: u32,
+    by: &TurnAuthor<'_>,
+    state: &GitState,
+    scan: Option<&Scan>,
+) -> Result<(String, Scanned), WsError> {
+    commit_turn_with(wt, turn, Some(by), Some(state), scan).await
 }
 
 async fn commit_turn_with(
@@ -976,7 +1005,8 @@ async fn commit_turn_with(
     turn: u32,
     by: Option<&TurnAuthor<'_>>,
     state: Option<&GitState>,
-) -> Result<String, WsError> {
+    scan: Option<&Scan>,
+) -> Result<(String, Scanned), WsError> {
     // Every step below that runs git starts from a repository that is still its own: the walk of the index can take a while on a large tree.
     let ready = || -> Result<(), WsError> {
         match state {
@@ -987,12 +1017,147 @@ async fn commit_turn_with(
     ready()?;
     apply_staged_exec(wt).await?;
     ready()?;
+    // Issue 1148: the untracked files `add -A` is about to stage, read before it with the same ignore rules.
+    let untracked = match scan {
+        Some(_) => Some(untracked_names(&wt.repo).await.map_err(|e| e.to_string())),
+        None => None,
+    };
     git(&wt.repo, &["add", "-A"]).await?;
-    if !git(&wt.repo, &["status", "--porcelain"]).await?.is_empty() {
+    let scanned = match (scan, untracked) {
+        (Some(scan), Some(Ok(names))) if !names.is_empty() => {
+            ready()?;
+            leave_flagged_out(wt, &names, scan, &ready).await?
+        }
+        (Some(_), Some(Err(e))) => {
+            Scanned::NotRun(format!("the untracked files were not listed: {e}"))
+        }
+        _ => Scanned::Nothing,
+    };
+    // A file left out is untracked again, and `git status` would show it: only a change of what is tracked asks for a commit.
+    let status: &[&str] = if matches!(scanned, Scanned::LeftOut { .. }) {
+        &["status", "--porcelain", "--untracked-files=no"]
+    } else {
+        &["status", "--porcelain"]
+    };
+    if !git(&wt.repo, status).await?.is_empty() {
         ready()?;
         git(&wt.repo, &["commit", "-q", "-m", &turn_message(turn, by)]).await?;
     }
-    git(&wt.repo, &["rev-parse", "HEAD"]).await
+    Ok((git(&wt.repo, &["rev-parse", "HEAD"]).await?, scanned))
+}
+
+/// Issue 1148: the untracked, not ignored files of the work tree (`ls-files --others --exclude-standard`): what `add -A` adds that the
+/// engine never added to git.
+async fn untracked_names(repo: &Path) -> Result<BTreeSet<Vec<u8>>, WsError> {
+    let raw = git_bytes(repo, &["ls-files", "-z", "--others", "--exclude-standard"]).await?;
+    Ok(raw
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect())
+}
+
+/// The list of names [`leave_flagged_out`] hands to `git rm --cached`, in agentd's own data directory.
+const LEFT_OUT_LIST: &str = "left-out.list";
+
+/// Issue 1148: scans the entries `add -A` just staged for the untracked files `untracked` ([`crate::leave_out::scan_entries`]) and takes
+/// each flagged file out of the index again (`git rm --cached` with literal names), so it stays in the work tree and out of the commit. The
+/// index must then hold exactly what it held less those entries; otherwise everything is staged again and the commit holds every file. Any
+/// failure of the scan leaves the staging as `add -A` made it ([`Scanned::NotRun`]); only a repository whose settings changed is an error.
+async fn leave_flagged_out(
+    wt: &Worktree,
+    untracked: &BTreeSet<Vec<u8>>,
+    scan: &Scan,
+    ready: &impl Fn() -> Result<(), WsError>,
+) -> Result<Scanned, WsError> {
+    if scan.limit.is_zero() {
+        return Ok(Scanned::NotRun("the scan was given no time".to_string()));
+    }
+    let staged = match git_bytes(&wt.repo, &["ls-files", "-s", "-z"]).await {
+        Ok(raw) => index_entries(&raw),
+        Err(e) => return Ok(Scanned::NotRun(format!("the index was not read: {e}"))),
+    };
+    let entries: Vec<IndexEntry> = staged
+        .iter()
+        .filter(|e| e.is_blob() && untracked.contains(&e.path))
+        .cloned()
+        .collect();
+    if entries.is_empty() {
+        return Ok(Scanned::Nothing);
+    }
+    let head = git(&wt.repo, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])
+        .await
+        .ok();
+    let findings = match scan_entries(&wt.repo, head.as_deref(), &entries, scan).await {
+        Ok(f) => f,
+        Err(e) => return Ok(Scanned::NotRun(e)),
+    };
+    let (names, rules) = flagged(&entries, &findings);
+    if names.is_empty() && !findings.is_empty() {
+        let n = findings.len();
+        return Ok(Scanned::NotRun(format!(
+            "the scanner flagged {n} {} whose file could not be matched to a staged name, so every file stays in the commit",
+            if n == 1 { "finding" } else { "findings" }
+        )));
+    }
+    if names.is_empty() {
+        return Ok(Scanned::Clean {
+            files: entries.len(),
+        });
+    }
+    let mut list = Vec::new();
+    for n in &names {
+        list.extend_from_slice(n);
+        list.push(0);
+    }
+    let file = scan.scratch.join(LEFT_OUT_LIST);
+    if let Err(e) = std::fs::write(&file, &list) {
+        return Ok(Scanned::NotRun(format!(
+            "the list of files to leave out: {e}"
+        )));
+    }
+    let from = format!("--pathspec-from-file={}", file.display());
+    ready()?;
+    let removed = git_plumbing(
+        &wt.repo,
+        &[
+            "rm",
+            "--cached",
+            "-q",
+            "--ignore-unmatch",
+            &from,
+            "--pathspec-file-nul",
+        ],
+        &[("GIT_LITERAL_PATHSPECS", "1")],
+        None,
+    )
+    .await;
+    let _ = std::fs::remove_file(&file);
+    let after = git_bytes(&wt.repo, &["ls-files", "-s", "-z"])
+        .await
+        .map(|raw| index_entries(&raw));
+    let expected: Vec<IndexEntry> = staged
+        .into_iter()
+        .filter(|e| !names.contains(&e.path))
+        .collect();
+    let removed_ok = removed.as_ref().is_ok_and(|o| o.status.success());
+    if !removed_ok || after.as_ref().ok() != Some(&expected) {
+        ready()?;
+        let back = git(&wt.repo, &["add", "-A"]).await;
+        return Ok(Scanned::NotRun(format!(
+            "the index did not lose exactly the files to leave out, so every file was staged again{}",
+            back.err()
+                .map(|e| format!("; staging again failed: {e}"))
+                .unwrap_or_default()
+        )));
+    }
+    Ok(Scanned::LeftOut {
+        files: names
+            .iter()
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .collect(),
+        rules,
+    })
 }
 
 /// What [`commit_missed_edits`] found when it compared the work tree with HEAD by content (issue 1119).
@@ -1130,6 +1295,19 @@ pub async fn commit_missed_edits(
     state: Option<&GitState>,
     scratch: &Path,
 ) -> Result<MissedEdits, WsError> {
+    commit_missed_edits_except(wt, turn, by, state, scratch, &BTreeSet::new()).await
+}
+
+/// [`commit_missed_edits`] that never commits a path of `except`: the files the turn commit left out (issue 1148, [`commit_turn_as_scanned`]),
+/// which the reading by content would otherwise find as new.
+pub async fn commit_missed_edits_except(
+    wt: &Worktree,
+    turn: u32,
+    by: &TurnAuthor<'_>,
+    state: Option<&GitState>,
+    scratch: &Path,
+    except: &BTreeSet<Vec<u8>>,
+) -> Result<MissedEdits, WsError> {
     let ready = || -> Result<(), WsError> {
         match state {
             Some(s) => s.verify(wt),
@@ -1146,11 +1324,14 @@ pub async fn commit_missed_edits(
     let _ = std::fs::remove_file(&index);
     let read = read?;
     let shown = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
-    let (take, left): (Vec<&Difference>, Vec<&Difference>) = read.iter().partition(|d| {
-        matches!(d.status, b'M' | b'T' | b'A')
-            && matches!(d.mode.as_str(), "100644" | "100755" | "120000")
-            && full_commit_id(&d.object)
-    });
+    let (take, left): (Vec<&Difference>, Vec<&Difference>) = read
+        .iter()
+        .filter(|d| !except.contains(&d.path))
+        .partition(|d| {
+            matches!(d.status, b'M' | b'T' | b'A')
+                && matches!(d.mode.as_str(), "100644" | "100755" | "120000")
+                && full_commit_id(&d.object)
+        });
     let mut found = MissedEdits {
         commit: None,
         committed: Vec::new(),

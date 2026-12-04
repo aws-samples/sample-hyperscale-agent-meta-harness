@@ -237,7 +237,7 @@ RUN_ID=$(ham runs | head -n 1 | cut -d ' ' -f 1)
 ham clone "$RUN_ID"
 ```
 
-`setup.sh` installs `ham` plus a link named `cah`, which works until version 5.50. The alias `cah` prints one notice on standard error and then behaves exactly as `ham`. You silence every compatibility notice with `HAMH_NO_DEPRECATION_NOTICES=1`. See [Moving from the earlier command name](docs/user-guide.md#moving-from-the-earlier-command-name) for the rest.
+`setup.sh` installs `ham` plus a link named `cah`, which works until version 6.00. The alias `cah` prints one notice on standard error and then behaves exactly as `ham`. You silence every compatibility notice with `HAMH_NO_DEPRECATION_NOTICES=1`. See [Moving from the earlier command name](docs/user-guide.md#moving-from-the-earlier-command-name) for the rest.
 
 **What setup asks and does**
 
@@ -622,7 +622,7 @@ goal = false
 ### Where ham keeps its files
 
 - The config file is `~/.config/ham/config.toml`. A nonempty `XDG_CONFIG_HOME` moves it to `$XDG_CONFIG_HOME/ham/config.toml`.
-- `ham` reads the folder `~/.config/cah` read-only when it holds your content and `~/.config/ham` holds none of your files. This fallback ends with version 5.50. You copy your content with `ham config migrate`.
+- `ham` reads the folder `~/.config/cah` read-only when it holds your content and `~/.config/ham` holds none of your files. This fallback ends with version 6.00. You copy your content with `ham config migrate`.
 - You preview the copy with `ham config migrate --dry-run`. The preview changes nothing. Nothing writes to or changes the folder `~/.config/cah`.
 - The optional engine file is `~/.config/ham/engines/cline.toml`, under `$XDG_CONFIG_HOME` when that is set. `ham engine cline init` writes it. A run sends its values and never its comments.
 - The flat `rules/` folder beside the config holds `.md` files. Each run takes at most 100 files, of any size.
@@ -1157,9 +1157,9 @@ Cline's goal loop is on by default and keeps queueing follow-up prompts until Cl
 
 **What happens to my existing `cah` install, settings and stage?**
 
-- `setup.sh` installs the alias `cah`. The alias prints one notice on standard error and behaves exactly as `ham`. Alias support ends with version 5.50.
-- A documented variable that starts with `CAH_` remains a fallback when the variable with the same name and the prefix `HAMH_` is unset. Different values for both spellings of an account, account-file or owner selector stop the command with exit 2. `./setup.sh` treats the earlier spelling of a stage setting as the `HAMH_` name and also stops with exit 2 when you set both spellings to different values. The variable fallback ends with version 5.50. Use the `HAMH_` spelling.
-- The folder `~/.config/cah` remains readable when it holds your content and `~/.config/ham` holds none. This fallback ends with version 5.50. You copy your settings with `ham config migrate`.
+- `setup.sh` installs the alias `cah`. The alias prints one notice on standard error and behaves exactly as `ham`. Alias support ends with version 6.00.
+- A documented variable that starts with `CAH_` remains a fallback when the variable with the same name and the prefix `HAMH_` is unset. Different values for both spellings of an account, account-file or owner selector stop the command with exit 2. `./setup.sh` treats the earlier spelling of a stage setting as the `HAMH_` name and also stops with exit 2 when you set both spellings to different values. The variable fallback ends with version 6.00. Use the `HAMH_` spelling.
+- The folder `~/.config/cah` remains readable when it holds your content and `~/.config/ham` holds none. This fallback ends with version 6.00. You copy your settings with `ham config migrate`.
 - Repositories with names starting with `cah-e2e-` remain accepted as pull request targets through their ownership checks; on a new stage you allow each one with `ham-admin repos allow cc:<name>`. A repository uses `.cah/` when it holds state and `.ham/` does not. A run refuses to start or continue when both folders hold state. These fallbacks end with version 6.00.
 - A stage deployed under the earlier names keeps running. `ham` still talks to it. `./setup.sh --update` and `./setup.sh --full` refuse it with exit 7. You install the new client against its endpoint. You run `ham pull` for each run you want to keep. You run `./setup.sh --teardown`. You deploy a fresh stage with `./setup.sh --full`. The fresh stage starts empty. Teardown support for the earlier stage ends with version 6.00. See [Moving from the earlier command name](docs/user-guide.md#moving-from-the-earlier-command-name).
 

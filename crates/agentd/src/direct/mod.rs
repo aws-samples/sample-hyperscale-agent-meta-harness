@@ -102,6 +102,7 @@ use crate::engine::{
     resolve_program, spawn_captured,
 };
 use crate::events::{EventRecorder, HttpEventSink, TurnControls, spawn_flusher_ending};
+use crate::leave_out;
 use crate::logging::LogSink;
 use crate::s3::{PutNew, S3Objects};
 use crate::sandbox::{
@@ -123,9 +124,9 @@ use harness_protocol::common::{Engine, Transport};
 use harness_protocol::direct::DirectInvocationRequest;
 use harness_protocol::direct::{
     DEFAULT_SNAPSHOT_EVERY_S, DIRECT_AGENT_ID, DIRECT_TURN, DirectAttempt, DirectFailoverNote,
-    DirectFlow, DirectFreshSession, DirectGit, DirectIntervention, DirectNudge, DirectOutcome,
-    DirectPackages, DirectRuleRef, DirectRulesPreflight, DirectSnapshots, DirectSwitch,
-    DirectTiming, NeedsInputModel, s3,
+    DirectFlow, DirectFreshSession, DirectGit, DirectIntervention, DirectLeftOut, DirectNudge,
+    DirectOutcome, DirectPackages, DirectRuleRef, DirectRulesPreflight, DirectSnapshots,
+    DirectSwitch, DirectTiming, NeedsInputModel, s3,
 };
 use harness_protocol::envelope::EventType;
 use harness_protocol::output_pins::{OutputPin, OutputPins};
@@ -134,7 +135,7 @@ use harness_protocol::runtime::{
 };
 use harness_protocol::store::CredsBinding;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1369,6 +1370,26 @@ async fn start_and_prompt(
         settle_base(app, &wt, &start, folder, &agent_data, &origin, fresh).await?;
     st.base = Some(base.clone());
     st.starter = starter_made;
+    // Issue 1148, root invariant 9: a later session puts back the files an earlier session's end commit left out, from that session's copy of
+    // the end, before the engine starts and before this session saves a copy ([`carry_left_out`]). A session that cannot do it writes no
+    // commit, no bundle and no copy (`finish` gets no work tree): the service starts it again from the same bundle, or delivers the earlier
+    // session's work, whose copy then stays the run's newest.
+    if let Some(r) = &restored
+        && let Err(e) = carry_left_out(
+            app,
+            &s3_objects,
+            &creds,
+            run,
+            r,
+            &repo_uri,
+            &wt.repo,
+            &agent_data,
+        )
+        .await
+    {
+        st.wt = None;
+        return Err(e);
+    }
     st.git_state = Some(GitState::snapshot(&wt).map_err(|e| format!("worktree: {e}"))?);
 
     // 4b. Issue 1082: the copies of the repositories the run reads, which the repo-gateway staged under the run's own input; the run's
@@ -3089,6 +3110,113 @@ fn copy_number(subject: &str) -> Option<u32> {
 /// The most bytes of the record of a copy that are read for the copy a session started from. A record is a few hundred.
 const STARTED_FROM_RECORD_BYTES: u64 = 4096;
 
+/// Issue 1148: the start of the log line of a later session that put files back from an earlier session's copy of the end
+/// ([`carry_left_out`]).
+pub const CARRIED: &str = "direct turn carried from the copy of an earlier session's end: ";
+/// Issue 1148: the start of the setup error of a later session that could not put those files back.
+pub const CARRY_FAILED: &str = "carry: ";
+
+/// Issue 1148, root invariant 9: the files an earlier session's end commit left out (untracked files the secret scan flags) are in that
+/// session's copy of the end only. A later session that restored that session's final bundle (`turns/<k>/bundle`) puts them back into
+/// its work tree, untracked, after the restore check and before the engine starts or a copy of this session is saved
+/// ([`slice::carry_into_tree`]). Each copy of this session then holds them, and its own end commit leaves them out again and names them.
+///
+/// That session's summary (`turns/<k>/summary.json`) says whether anything is to be carried: its `leftOut` with `copied` (the copy of the
+/// end was saved after the commit and holds the files). No summary, a summary without `leftOut`, and one whose copy was not saved carry
+/// nothing, and the copy is then not read. Once the summary names files left out and copied, every further step must work: an `Err` ends
+/// the setup, and the caller keeps this session from writing a commit, a bundle or a copy, so the service starts the session again from
+/// the same bundle or delivers the earlier session's work, whose copy is then still the run's newest. The copy's own commit decides what
+/// is carried: the entries it adds to the restored head, when it is on top of exactly that head.
+#[allow(clippy::too_many_arguments)]
+async fn carry_left_out(
+    app: &App,
+    s3_objects: &S3Objects,
+    creds: &harness_protocol::api::internal::ProcessCredentials,
+    run: &str,
+    restored: &slice::Restored,
+    repo_uri: &str,
+    repo: &Path,
+    agent_data: &Path,
+) -> Result<(), String> {
+    let (bucket, key) = s3::split_uri(repo_uri).unwrap_or(("", ""));
+    let Some(k) = (1..restored.turn)
+        .rev()
+        .find(|k| key == s3::bundle_key_t(run, *k))
+    else {
+        return Ok(());
+    };
+    let summary_file = agent_data.join("carry-summary.json");
+    let summary_uri = s3::uri(bucket, &s3::summary_key_t(run, k));
+    match start_read(
+        app,
+        s3_objects,
+        "the summary of an earlier session",
+        &summary_uri,
+        creds,
+        &summary_file,
+    )
+    .await
+    {
+        Ok(_) => {}
+        // The worker's role may list the bucket only under its own prefixes, and S3 answers 403 for an absent key to a caller that may not
+        // list it, so a 403 is a missing summary too ([`copies_before`]).
+        Err(e) if e.contains(" returned 404") || e.contains(" returned 403") => return Ok(()),
+        Err(e) => {
+            return Err(format!(
+                "{CARRY_FAILED}the summary of session {k} could not be read: {}",
+                scrub_detail(&e)
+            ));
+        }
+    }
+    let summary = std::fs::read(&summary_file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<harness_protocol::direct::DirectSummary>(&b).ok())
+        .filter(|s| s.run_id == run)
+        .ok_or_else(|| {
+            format!("{CARRY_FAILED}the summary of session {k} is no summary of this run")
+        })?;
+    let Some(left) = summary.left_out.filter(|l| l.copied) else {
+        return Ok(());
+    };
+    let bundle_file = agent_data.join("carry-snapshot.bundle");
+    let bundle_uri = s3::uri(bucket, &s3::snapshot_bundle_key_t(run, k));
+    start_read(
+        app,
+        s3_objects,
+        "the copy of an earlier session's end",
+        &bundle_uri,
+        creds,
+        &bundle_file,
+    )
+    .await
+    .map_err(|e| {
+        format!(
+            "{CARRY_FAILED}the copy of session {k}'s end could not be read: {}",
+            scrub_detail(&e)
+        )
+    })?;
+    let copy = slice::bring_copy(repo, &bundle_file)
+        .await
+        .map_err(|e| format!("{CARRY_FAILED}{e}"))?;
+    match slice::carry_into_tree(repo, &restored.restore_head, &copy)
+        .await
+        .map_err(|e| format!("{CARRY_FAILED}{e}"))?
+    {
+        slice::Carry::Nothing => app.log.line(&format!(
+            "{CARRIED}the summary of session {k} names {} file(s) left out, and its copy of the end adds none to the commit this session started on",
+            left.files
+        )),
+        slice::Carry::NotOnHead => app.log.line(&format!(
+            "{CARRIED}the copy of session {k}'s end is not on top of the commit this session started on, so nothing is carried"
+        )),
+        slice::Carry::Carried { written, there } => app.log.line(&format!(
+            "{CARRIED}{} file(s) that the commit of session {k} left out are in the work tree, untracked ({written} written, {there} there already); the end of this session scans them again",
+            written.saturating_add(there)
+        )),
+    }
+    Ok(())
+}
+
 /// How long the start of a session waits for what names the copy it started from: the time the watch of the storage waits
 /// for an answer (`snapshot::TREE_ANSWER_LIMIT`). A start from a saved copy reads that copy's record; a start from a final bundle
 /// reads the record and then the first bytes of the saved copy, with one limit for both reads. These reads are the one place
@@ -3995,14 +4123,27 @@ impl Copies {
     /// logged; the run is told by [`Copies::save_final_again`] or [`Copies::end_copy_not_saved`], once it is known that no later try
     /// stored the copy.
     async fn save_final(&self, head: Option<&str>) -> Option<String> {
-        self.save_final_within(head, Some(self.final_budget)).await
+        self.save_final_within(head, Some(self.final_budget), false)
+            .await
+    }
+
+    /// Issue 1148: [`Copies::save_final`] after an end commit that left untracked files out of `head`: the copy holds the whole tree on top
+    /// of the head ([`Snapshotter::final_copy_whole`]), so the files the commit left out are in the run's newest copy.
+    async fn save_final_whole(&self, head: Option<&str>) -> Option<String> {
+        self.save_final_within(head, Some(self.final_budget), true)
+            .await
     }
 
     /// The copy of the end once more, for a first try that said `first`: the session's own bundle went up after it, so the
     /// bucket answers. A request has the client's own limit this time, and the try has a budget of the same length as the first. `None`
     /// when the copy is stored now; else what the turn's error says, and the run is told.
-    async fn save_final_again(&self, head: Option<&str>, first: &str) -> Option<String> {
-        let said = self.save_final_within(head, None).await;
+    async fn save_final_again(
+        &self,
+        head: Option<&str>,
+        first: &str,
+        whole: bool,
+    ) -> Option<String> {
+        let said = self.save_final_within(head, None, whole).await;
         match &said {
             None => self.log.line(&format!(
                 "direct turn final copy stored at the second try; the first said: {}",
@@ -4024,6 +4165,7 @@ impl Copies {
         &self,
         head: Option<&str>,
         request: Option<Duration>,
+        whole: bool,
     ) -> Option<String> {
         let note = Mutex::new(LookNote {
             began: Some(std::time::Instant::now()),
@@ -4032,7 +4174,7 @@ impl Copies {
         });
         match tokio::time::timeout(
             self.final_budget,
-            self.save_final_unbounded(head, request, &note),
+            self.save_final_unbounded(head, request, &note, whole),
         )
         .await
         {
@@ -4067,6 +4209,7 @@ impl Copies {
         head: Option<&str>,
         request: Option<Duration>,
         note: &Mutex<LookNote>,
+        whole: bool,
     ) -> Option<String> {
         fn set(note: &Mutex<LookNote>, change: impl FnOnce(&mut LookNote)) {
             change(&mut note.lock().unwrap_or_else(|p| p.into_inner()));
@@ -4075,7 +4218,11 @@ impl Copies {
         self.keep_line_now("0");
         let mut snapshotter = self.snapshotter.lock().await;
         set(note, |n| n.step = "git");
-        let made = match snapshotter.final_copy(head).await {
+        let made = match head {
+            Some(h) if whole => snapshotter.final_copy_whole(h).await,
+            _ => snapshotter.final_copy(head).await,
+        };
+        let made = match made {
             Ok(made) => Ok(made),
             Err(e) if head.is_some() => {
                 self.log_tidy(&mut snapshotter);
@@ -4616,6 +4763,7 @@ const BY_CONTENT: &str = "direct turn commit by content: ";
 /// Issue 1119: [`workspace::commit_missed_edits`] after the turn commit `head`. Returns the head to deliver: the commit of the edits the
 /// engine's index did not show when one was made, else `head`. The worker's log names the files committed and the files left; a check
 /// that failed keeps `head` and says that the tree was not compared with it.
+#[allow(clippy::too_many_arguments)]
 async fn commit_by_content(
     app: &App,
     wt: &Worktree,
@@ -4624,6 +4772,7 @@ async fn commit_by_content(
     state: Option<&GitState>,
     agent_data: &Path,
     head: String,
+    except: &BTreeSet<Vec<u8>>,
 ) -> String {
     let named = |files: &[String]| {
         files
@@ -4632,7 +4781,7 @@ async fn commit_by_content(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    match workspace::commit_missed_edits(wt, turn, author, state, agent_data).await {
+    match workspace::commit_missed_edits_except(wt, turn, author, state, agent_data, except).await {
         Ok(found) => {
             if let Some(sha) = &found.commit {
                 let n = found.committed.len();
@@ -4658,6 +4807,129 @@ async fn commit_by_content(
             head
         }
     }
+}
+
+/// Issue 1148: the prefix of the worker's log lines about the scan of the end commit.
+const LEFT_OUT: &str = "direct turn commit left out: ";
+const SCAN_CLEAN: &str = "direct turn commit secret scan: ";
+const SCAN_NOT_RUN: &str = "direct turn commit secret scan not run: ";
+
+/// Issue 1148: what the scan of the end commit found, on the worker's log: the files it left out with the rules, that it flagged none, or
+/// why it did not run. Nothing when the commit staged no untracked file.
+fn say_scanned(app: &App, found: &leave_out::Scanned) {
+    let files = |n: usize| if n == 1 { "file" } else { "files" };
+    match found {
+        leave_out::Scanned::Nothing => {}
+        leave_out::Scanned::Clean { files: n } => app.log.line(&format!(
+            "{SCAN_CLEAN}{n} untracked {} staged, none flagged",
+            files(*n)
+        )),
+        leave_out::Scanned::LeftOut { files: names, rules } => app.log.line(&format!(
+            "{LEFT_OUT}{} untracked {} the engine never added to git, which the secret scan flags ({}): {}",
+            names.len(),
+            files(names.len()),
+            rules.join(", "),
+            names
+                .iter()
+                .map(|f| f.escape_debug().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        leave_out::Scanned::NotRun(why) => {
+            app.log.line(&format!("{SCAN_NOT_RUN}{}", scrub_detail(why)));
+        }
+    }
+}
+
+/// Issue 1148: why a session that saves no copies is not scanned: a file left out of its end commit would be kept nowhere.
+const NO_COPIES_TO_KEEP: &str = "this session saves no copies, so the commit holds every file";
+/// Issue 1148: the prefixes of the worker's log lines when the files left out are committed after all ([`commit_left_out_back`]).
+const PUT_BACK: &str = "direct turn commit left out undone: ";
+const PUT_BACK_FAILED: &str = "direct turn commit left out not undone: ";
+
+/// Issue 1148: when the first try of the copy of the end, which should hold the files the end commit left out, was not saved, they are
+/// committed after all (`git add -A` with no scan, as before the scan existed), so no file of the run is kept nowhere; the delivery judges
+/// them as before. Returns the new head; `None` when nothing was left out, or when that commit failed (logged: the files stay out, and the
+/// copy of the end is tried again after the bundle).
+async fn commit_left_out_back(
+    app: &App,
+    wt: &workspace::Worktree,
+    turn: u32,
+    author: &workspace::TurnAuthor<'_>,
+    state: Option<&workspace::GitState>,
+    found: &leave_out::Scanned,
+) -> Option<String> {
+    let leave_out::Scanned::LeftOut { files, .. } = found else {
+        return None;
+    };
+    let committed = match state {
+        Some(state) => workspace::commit_turn_verified_scanned(wt, turn, author, state, None).await,
+        None => workspace::commit_turn_as_scanned(wt, turn, author, None).await,
+    };
+    match committed {
+        Ok((sha, _)) => {
+            let n = files.len();
+            app.log.line(&format!(
+                "{PUT_BACK}the copy of the end was not saved, so {n} {} the secret scan flags {} committed after all: {}",
+                if n == 1 { "file" } else { "files" },
+                if n == 1 { "is" } else { "are" },
+                files
+                    .iter()
+                    .map(|f| f.escape_debug().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            Some(sha)
+        }
+        Err(e) => {
+            app.log.line(&format!(
+                "{PUT_BACK_FAILED}{}",
+                scrub_detail(&e.to_string())
+            ));
+            None
+        }
+    }
+}
+
+/// Issue 1148: the names the end commit left out, as the reading by content compares them.
+fn left_out_names(found: &leave_out::Scanned) -> BTreeSet<Vec<u8>> {
+    match found {
+        leave_out::Scanned::LeftOut { files, .. } => {
+            files.iter().map(|f| f.as_bytes().to_vec()).collect()
+        }
+        _ => BTreeSet::new(),
+    }
+}
+
+/// Issue 1148: the summary's record of the files the end commit left out ([`DirectLeftOut`]): their count, the first name escaped and cut to
+/// the length of an observation, the rules that fit that length, and whether the copy of the end was saved. `None` when none was left out.
+fn left_out_record(found: &leave_out::Scanned, copied: bool) -> Option<DirectLeftOut> {
+    use harness_protocol::direct::MAX_OBSERVATION_CHARS;
+    let leave_out::Scanned::LeftOut { files, rules } = found else {
+        return None;
+    };
+    let first: String = files
+        .first()?
+        .escape_debug()
+        .to_string()
+        .chars()
+        .take(MAX_OBSERVATION_CHARS)
+        .collect();
+    let mut kept: Vec<String> = Vec::new();
+    for r in rules {
+        kept.push(r.clone());
+        if kept.join(", ").chars().count() > MAX_OBSERVATION_CHARS {
+            kept.pop();
+            break;
+        }
+    }
+    let record = DirectLeftOut {
+        files: u32::try_from(files.len()).unwrap_or(u32::MAX),
+        first,
+        rules: kept,
+        copied,
+    };
+    record.is_valid().then_some(record)
 }
 
 /// The end sequence and the result.
@@ -4776,6 +5048,9 @@ async fn finish(
     let mut tree_files: Option<u32> = None;
     // Whether the copy of the end was tried in the commit step below.
     let mut final_copy_tried = false;
+    // Issue 1148: what the scan of the end commit found, and whether the copy of the end was saved after it (it then holds what was left out).
+    let mut scanned = leave_out::Scanned::Nothing;
+    let mut end_copy_saved = false;
     // The flow the run declared; stays `None` when the checkout cannot be read (untrusted), as the summary leaves the member out.
     let mut flow: Option<DirectFlow> = None;
     // An end-of-run object that was in the bucket before agentd's create-only write (S3's 412, or a retry's HEAD showing another writer's
@@ -4802,10 +5077,34 @@ async fn finish(
             agent: DIRECT_AGENT_ID,
             task: None,
         };
-        let committed = match &st.git_state {
-            Some(state) => workspace::commit_turn_verified(wt, req.turn, &author, state).await,
-            None => workspace::commit_turn_as(wt, req.turn, &author).await,
+        // Issue 1148: the end commit scans the untracked files it is about to add with the delivery's scanner and leaves out each one the
+        // scan flags; the file stays in the tree and in the copy of the end. The scan may take as long as the copy of the end may take
+        // (`final_copy_budget`): both run in the reserve a session keeps after its prompt deadline, so a session that stopped on its
+        // deadline or hands the run over is scanned too. A session that saves no copies is not scanned: a file left out would be kept nowhere.
+        let scan = match (&app.cfg.direct.gitleaks_bin, &st.copies) {
+            (Some(bin), Some(_)) => Some(leave_out::Scan {
+                gitleaks: bin.clone(),
+                scratch: st.agent_data.clone(),
+                limit: app.cfg.direct.final_copy_budget,
+            }),
+            (Some(_), None) => {
+                app.log.line(&format!("{SCAN_NOT_RUN}{NO_COPIES_TO_KEEP}"));
+                None
+            }
+            (None, _) => None,
         };
+        let committed = match &st.git_state {
+            Some(state) => {
+                workspace::commit_turn_verified_scanned(wt, req.turn, &author, state, scan.as_ref())
+                    .await
+            }
+            None => workspace::commit_turn_as_scanned(wt, req.turn, &author, scan.as_ref()).await,
+        };
+        let committed = committed.map(|(sha, found)| {
+            say_scanned(app, &found);
+            scanned = found;
+            sha
+        });
         let head = match committed {
             Ok(sha) => Some(sha),
             Err(e) => {
@@ -4828,22 +5127,46 @@ async fn finish(
                     st.git_state.as_ref(),
                     &st.agent_data,
                     sha,
+                    &left_out_names(&scanned),
                 )
                 .await,
             ),
             None => None,
         };
-        git.committed_by_harness = head.is_some() && head != before;
         // The copy of the end, before the session's own bundle is written and before anything that can refuse a delivery. Without a
         // head (the commit failed) it is the tree as it is.
         // What it says goes into the turn's errors here, once the second try (below) has had its turn.
         let final_copy_at = errors.len();
-        let final_head = head.clone();
+        let mut head = head;
         let mut final_copy_said: Option<String> = None;
         if let Some(copies) = &st.copies {
-            final_copy_said = copies.save_final(head.as_deref()).await;
+            // Issue 1148: files the end commit left out are in the copy of the end, on top of the head.
+            final_copy_said = if matches!(scanned, leave_out::Scanned::LeftOut { .. }) {
+                copies.save_final_whole(head.as_deref()).await
+            } else {
+                copies.save_final(head.as_deref()).await
+            };
             final_copy_tried = true;
+            end_copy_saved = final_copy_said.is_none();
+            // Issue 1148: a copy of the end that was not saved would leave the files the end commit left out kept nowhere (the work tree
+            // ends with the session): they are committed after all, before the bundle, and the delivery judges them as before.
+            if final_copy_said.is_some()
+                && let Some(sha) = commit_left_out_back(
+                    app,
+                    wt,
+                    req.turn,
+                    &author,
+                    st.git_state.as_ref(),
+                    &scanned,
+                )
+                .await
+            {
+                head = Some(sha);
+                scanned = leave_out::Scanned::Nothing;
+            }
         }
+        let final_head = head.clone();
+        git.committed_by_harness = head.is_some() && head != before;
         if let Some(base) = &st.base
             && let Ok(set) = workspace::changed_between(wt, base).await
         {
@@ -4929,16 +5252,24 @@ async fn finish(
         // told when its end state has no copy.
         if let (Some(copies), Some(first)) = (&st.copies, final_copy_said) {
             let said = if git.bundle_uri.is_some() {
-                copies.save_final_again(final_head.as_deref(), &first).await
+                copies
+                    .save_final_again(
+                        final_head.as_deref(),
+                        &first,
+                        matches!(scanned, leave_out::Scanned::LeftOut { .. }),
+                    )
+                    .await
             } else {
                 copies.end_copy_not_saved();
                 Some(first)
             };
-            if let Some(e) = said {
-                errors.insert(final_copy_at.min(errors.len()), e);
+            match said {
+                Some(e) => errors.insert(final_copy_at.min(errors.len()), e),
+                None => end_copy_saved = true,
             }
         }
     }
+    let left_out = left_out_record(&scanned, end_copy_saved);
 
     // A checkout agentd runs no git in still has its end state copied: the tree as it is, hashed in agentd's own repository, which
     // has its own configuration and reads nothing but files from the checkout. When the engine removed or replaced `.git` the copy holds
@@ -5102,6 +5433,8 @@ async fn finish(
     summary.message_before_review = st.message_before_review.clone();
     // The flow the run declared: a fact read from the commits, never a part of the classification.
     summary.flow = flow;
+    // Issue 1148: the files the end commit left out, a fact the harness recorded; run-session names them in `run.completed`.
+    summary.left_out = left_out;
     // What the harness told the engine about the delivery: its own block, as it was written before the first prompt.
     summary.delivery_note = st.delivery_note.clone();
     // The modules add their members to the summary; it is checked and written after.

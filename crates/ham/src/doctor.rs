@@ -93,7 +93,7 @@ pub fn versions_check(client: &str, backend: Option<&str>) -> Check {
 /// [`versions_check`] for the generation of the header the backend's last answer carried. A stage that answers with the header of the earlier
 /// names only still works with this `ham`; the line says so, says which `--new-repo` names it takes and what the delivery card of a run on it
 /// shows (the default rules put the records under `.ham/`, which that backend does not read), and it is advice, exit code 0.
-// COMPAT-CAH: this ends with the window of the earlier names (VERSION 5.50).
+// COMPAT-CAH: this ends with the window of the earlier names (VERSION 6.00).
 pub fn versions_check_for(
     client: &str,
     backend: Option<&str>,

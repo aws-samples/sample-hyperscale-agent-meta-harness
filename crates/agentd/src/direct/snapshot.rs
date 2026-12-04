@@ -2438,6 +2438,21 @@ impl Snapshotter {
     /// It starts with the clean-up a look left due ([`Self::tidy_if_due`]), after the lock files are cleared. Before
     /// both, a kept pack gives way on a short disk ([`Self::keep_gives_way`]).
     pub async fn final_copy(&mut self, head: Option<&str>) -> Result<SnapshotMade, String> {
+        self.final_copy_with(head, false).await
+    }
+
+    /// Issue 1148: [`Self::final_copy`] for an end commit that left untracked files out of `head`. The copy holds the tree as it is, as a copy
+    /// commit (`harness: snapshot <n>`) on top of `head`, so the files the commit left out are in it (root invariant 9); a tree that equals
+    /// the head's is the head itself.
+    pub async fn final_copy_whole(&mut self, head: &str) -> Result<SnapshotMade, String> {
+        self.final_copy_with(Some(head), true).await
+    }
+
+    async fn final_copy_with(
+        &mut self,
+        head: Option<&str>,
+        whole: bool,
+    ) -> Result<SnapshotMade, String> {
         // The copy of the end times its steps as a look does, for the worker's save line ([`Self::take_look_steps`]); it reads no
         // head of the engine, so `head` stays 0.
         self.steps = LookSteps::default();
@@ -2451,25 +2466,36 @@ impl Snapshotter {
         self.keep.use_kept = false;
         self.tidy_if_due().await;
         self.steps.tidy = at.elapsed();
-        let made = self.final_copy_kept(head).await;
+        let made = self.final_copy_kept(head, whole).await;
         self.tidy_due = true;
         made
     }
 
-    async fn final_copy_kept(&mut self, head: Option<&str>) -> Result<SnapshotMade, String> {
+    async fn final_copy_kept(
+        &mut self,
+        head: Option<&str>,
+        whole: bool,
+    ) -> Result<SnapshotMade, String> {
         let gd: &Path = &self.git_dir;
         let cwd = self.git_dir.parent().unwrap_or(Path::new("/"));
         let n = self.count + 1;
         let read_unix = now_unix();
         let at = Instant::now();
         let tree = match head {
-            Some(head) => self.scratch.tree_of(head).await?,
-            None => self.current_tree().await?,
+            Some(head) if !whole => self.scratch.tree_of(head).await?,
+            _ => self.current_tree().await?,
         };
         self.steps.tree = at.elapsed();
         let at = Instant::now();
         let (commit, tree) = match head {
-            Some(head) => (head.to_string(), tree),
+            Some(head) if !whole => (head.to_string(), tree),
+            Some(head) => {
+                if tree == self.scratch.tree_of(head).await? {
+                    (head.to_string(), tree)
+                } else {
+                    self.commit_copy(tree, Some(head), n).await?
+                }
+            }
             None => {
                 let parent = self
                     .last_parent

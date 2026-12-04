@@ -836,6 +836,10 @@ fn harness_stop_reason(detail: &str) -> Option<String> {
 pub enum DirectObservationKind {
     /// The last entry of the run log (`docs/lifecycle/LOG.md`) is a run with a non-zero exit code or failed tests.
     LastLogEntryRed,
+    /// Protocol 1.72.0 (issue 1148): the end of the session left files out of the harness's own commit: untracked files the engine never
+    /// added to git, which the secret scan flags ([`DirectLeftOut`]). run-session writes it into `run.completed` from the summary's
+    /// `leftOut`; a worker never writes it into a summary, so a reader of 1.71.0 never meets it there.
+    UntrackedFilesLeftOut,
 }
 
 /// At most this many observations are listed in a summary.
@@ -871,6 +875,37 @@ fn plain_token(s: &str) -> Option<String> {
         && s.chars().count() <= 12
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
     .then(|| s.to_string())
+}
+
+/// Protocol 1.72.0 (issue 1148): the files the end of a session left out of the harness's own commit (`harness: turn N`): untracked files the
+/// engine never added to git, which the worker's run of the delivery's secret scanner flags (the scanner and the rules of the delivery). They
+/// stay in the work tree, so the copy of the session's end holds them; the delivery's own scan runs as before over every commit it delivers.
+/// A fact the harness recorded, never a claim about the work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectLeftOut {
+    /// How many files were left out; at least 1.
+    pub files: u32,
+    /// The first of them in git's order, as `str::escape_debug` writes the name, at most [`MAX_OBSERVATION_CHARS`] characters.
+    pub first: String,
+    /// The ids of the scanner's rules that flagged them, sorted, each once: letters, digits and hyphens. As many as fit in
+    /// [`MAX_OBSERVATION_CHARS`] characters joined by `, `.
+    pub rules: Vec<String>,
+    /// Whether the copy of the session's end was saved after the commit: that copy holds the files.
+    pub copied: bool,
+}
+
+impl DirectLeftOut {
+    /// The record fits its rules: at least one file, a first name of 1 to [`MAX_OBSERVATION_CHARS`] characters, and rule ids of letters,
+    /// digits and hyphens whose list fits [`MAX_OBSERVATION_CHARS`].
+    pub fn is_valid(&self) -> bool {
+        let rule_ok =
+            |r: &String| !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        self.files >= 1
+            && (1..=MAX_OBSERVATION_CHARS).contains(&self.first.chars().count())
+            && self.rules.iter().all(rule_ok)
+            && self.rules.join(", ").chars().count() <= MAX_OBSERVATION_CHARS
+    }
 }
 
 impl DirectObservation {
@@ -916,6 +951,62 @@ impl DirectObservation {
             command,
             exit: Some(exit),
             failed,
+        }
+    }
+
+    /// Protocol 1.72.0 (issue 1148): the sentence run-session writes into `run.completed` for a summary's `leftOut`: how many files the
+    /// harness did not commit, why, the scanner's rules, the first name, and where the files are. A first name that does not fit is cut
+    /// (`...`), and rules that do not fit are counted, so the text is never longer than [`MAX_OBSERVATION_CHARS`].
+    pub fn untracked_files_left_out(run_id: &str, left: &DirectLeftOut) -> Self {
+        let n = left.files.max(1);
+        let (what, it) = if n == 1 {
+            ("1 file".to_string(), "it")
+        } else {
+            (format!("{n} files"), "them")
+        };
+        let flags = if n == 1 {
+            "flags it as a possible secret"
+        } else {
+            "flags them as possible secrets"
+        };
+        let more = if n == 1 {
+            String::new()
+        } else {
+            format!(" and {} more", n - 1)
+        };
+        let after = if left.copied {
+            format!(" The copy of the run's end holds {it}: `ham pull {run_id} --snapshot`.")
+        } else {
+            format!(
+                " The copy of the run's end was not saved; `ham pull {run_id} --snapshot` downloads the newest copy there is."
+            )
+        };
+        let text_with = |rules: &str, first: &str| {
+            format!(
+                "The harness did not commit {what} that the engine never added to git, because the secret scan {flags} ({rules}): {first}{more}.{after}"
+            )
+        };
+        let mut rules = left.rules.join(", ");
+        if rules.is_empty() || text_with(&rules, "x").chars().count() > MAX_OBSERVATION_CHARS {
+            rules = format!("{} rules", left.rules.len());
+        }
+        let room = MAX_OBSERVATION_CHARS.saturating_sub(text_with(&rules, "").chars().count());
+        let first = if left.first.chars().count() <= room {
+            left.first.clone()
+        } else {
+            let cut: String = left.first.chars().take(room.saturating_sub(3)).collect();
+            format!("{cut}...")
+        };
+        let text: String = text_with(&rules, &first)
+            .chars()
+            .take(MAX_OBSERVATION_CHARS)
+            .collect();
+        Self {
+            kind: DirectObservationKind::UntrackedFilesLeftOut,
+            text,
+            command: None,
+            exit: None,
+            failed: None,
         }
     }
 
@@ -1447,6 +1538,11 @@ pub struct DirectSummary {
     /// decide an outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_before_review: Option<String>,
+    /// Protocol 1.72.0 (issue 1148): the files the end of the session left out of the harness's own commit ([`DirectLeftOut`]): untracked
+    /// files the engine never added to git, which the secret scan flags. Left out when none was left out, so such a summary is byte for byte
+    /// the summary of 1.71.0, and a reader of 1.71.0 ignores the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<DirectLeftOut>,
 }
 
 /// The first rule of [`DirectSummary::validate`] a summary breaks.

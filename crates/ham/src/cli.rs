@@ -158,7 +158,7 @@ const ALIAS_NOTICE: &str =
 
 /// COMPAT-CAH: the notices of the window of the earlier names, once, on standard error, before anything is drawn: the program started as `cah`,
 /// each earlier variable name that is set, and the folder of the earlier name when it is the one read. `HAMH_NO_DEPRECATION_NOTICES` and the
-/// setting `ui.deprecation_notices` silence all of them. The window ends at VERSION 5.50.
+/// setting `ui.deprecation_notices` silence all of them. The window ends at VERSION 6.00.
 pub fn announce_earlier_names(started_under_earlier_name: bool, args: &[String]) {
     let raw = |k: &str| std::env::var(k).ok();
     let mut lines: Vec<String> = Vec::new();

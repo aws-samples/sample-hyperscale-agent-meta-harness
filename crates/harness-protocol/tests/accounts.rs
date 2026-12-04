@@ -1,4 +1,4 @@
-// COMPAT-CAH: this file names the earlier spellings of the account selector and of the account file variable, which are read until VERSION 5.50.
+// COMPAT-CAH: this file names the earlier spellings of the account selector and of the account file variable, which are read until VERSION 6.00.
 //! The account, home Region and profile every Rust binary is built for: one
 //! entry of the repository's `accounts.json`, selected by `HAMH_AWS_PROFILE` at build time (unset or
 //! empty: the active entry), with the file rules of `scripts/lib/aws_target.py`.
@@ -574,7 +574,9 @@ fn a_variable_with_two_spellings_follows_the_rule_of_the_design() {
     assert_eq!(value, "p");
     let notice = notice.expect("the earlier name gets one notice");
     assert!(
-        notice.contains("CAH_AWS_PROFILE") && notice.contains("HAMH_AWS_PROFILE"),
+        notice.contains("CAH_AWS_PROFILE")
+            && notice.contains("HAMH_AWS_PROFILE")
+            && notice.contains("VERSION 6.00"),
         "{notice}"
     );
     assert_eq!(pv(some("p"), some("p")).unwrap(), ("p".to_string(), None));

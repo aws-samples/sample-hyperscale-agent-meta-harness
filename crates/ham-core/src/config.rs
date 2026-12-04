@@ -739,7 +739,7 @@ pub fn unset_key(cfg: &Config, key: &str) -> Result<Config, ConfigError> {
 
 /// Config file location from an environment lookup: `config.toml` in the folder [`crate::config_dir::dirs`] decides on, `~/.config/ham`
 /// (or under `XDG_CONFIG_HOME`), or, while only the folder of the earlier command name holds the files, that one, read and never written.
-// COMPAT-CAH: the choice between the two folders ends with the window (VERSION 5.50).
+// COMPAT-CAH: the choice between the two folders ends with the window (VERSION 6.00).
 pub fn config_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     crate::config_dir::dirs(env).map(|d| d.in_use().join("config.toml"))
 }

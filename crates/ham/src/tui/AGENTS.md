@@ -314,7 +314,7 @@ image key (`scripts/image-key-guard.sh`).
   - Every string handed to the view is cleaned again (controls and escape sequences go, bidi marks are shown, token-shaped strings are hidden), and the
     view writes only inside the area it is given.
   - The status card's outcome: the whole label of `run.completed` (a harness stop names its reason in it, so it wraps and is not cut), then one line per
-    `RunView.observations` entry directly under it (`! ` for the kind `last_log_entry_red`, a plain indented line for another kind); tests `crates/ham/tests/tui_result_card.rs`.
+    `RunView.observations` entry directly under it (`! ` for a kind whose `warns()` is true, `last_log_entry_red` and `untracked_files_left_out`; a plain indented line for another kind); tests `crates/ham/tests/tui_result_card.rs`.
   - The card of a goal-loop brake: `push_card` adds the `RunView.goal_brake` card (`ham_core::goal_card`) to the cards of `chat_cards`, after the question card, as an `alert` card
     (the needs-input style): the rule, how far the loop got, the engine's BLOCKED line and `ham continue <run> '<text>'`. It is one line in `ui.rs` and one `mod` line; tests `crates/ham/tests/tui_goal_brake.rs`.
     The Options box of the composer also takes `--goal on|off`, `--research`, `--no-research`, `--allow-third-party`, `--compute auto|microvm|instances`, `--provider-sharing on|off`, `--stall-window-minutes <minutes>` (the window of the stall rule for one run; tests `tui_composer_members.rs`, `tui_router.rs`) and `--attach <file>` (`OPTIONS_TAKE`, `option_words`, `option_text`; tests `tui_composer_members.rs`).

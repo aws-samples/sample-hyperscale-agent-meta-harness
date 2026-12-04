@@ -1,5 +1,5 @@
 // COMPAT-CAH: this file names the earlier variable prefix on purpose.
-//! The earlier variable names of the client (`CAH_MODEL` and nine more) are read after their `HAMH_` names until VERSION 5.50: the new name
+//! The earlier variable names of the client (`CAH_MODEL` and nine more) are read after their `HAMH_` names until VERSION 6.00: the new name
 //! wins, the earlier name answers when the new one is unset or empty, a name with no earlier name is read as it is, one notice is made for each
 //! earlier name that is set, and one switch (`HAMH_NO_DEPRECATION_NOTICES`) silences every notice of the window.
 #![allow(clippy::unwrap_used)]

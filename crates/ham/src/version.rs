@@ -32,7 +32,7 @@ pub const CLIENT: &str = env!("HAMH_VERSION");
 /// The header the control plane puts on every answer, errors included. Names are lowercase in [`crate::http::Response::headers`].
 pub const BACKEND_HEADER: &str = "x-hamh-backend-version";
 
-/// COMPAT-CAH: the header a backend of the earlier names sends instead. It is read after [`BACKEND_HEADER`] until VERSION 5.50.
+/// COMPAT-CAH: the header a backend of the earlier names sends instead. It is read after [`BACKEND_HEADER`] until VERSION 6.00.
 pub const EARLIER_BACKEND_HEADER: &str = "x-cah-backend-version"; // COMPAT-CAH
 
 /// Which header the last valid answer of the control plane carried.

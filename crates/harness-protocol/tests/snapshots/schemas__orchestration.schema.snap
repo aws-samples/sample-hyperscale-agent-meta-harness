@@ -181,6 +181,11 @@ expression: value
           "const": "last_log_entry_red",
           "description": "The last entry of the run log (`docs/lifecycle/LOG.md`) is a run with a non-zero exit code or failed tests.",
           "type": "string"
+        },
+        {
+          "const": "untracked_files_left_out",
+          "description": "Protocol 1.72.0 (issue 1148): the end of the session left files out of the harness's own commit: untracked files the engine never\nadded to git, which the secret scan flags ([`DirectLeftOut`]). run-session writes it into `run.completed` from the summary's\n`leftOut`; a worker never writes it into a summary, so a reader of 1.71.0 never meets it there.",
+          "type": "string"
         }
       ]
     },

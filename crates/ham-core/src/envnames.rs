@@ -1,4 +1,4 @@
-// COMPAT-CAH: the earlier variable prefix `CAH_` is read after `HAMH_` until VERSION 5.50. At that version this file's
+// COMPAT-CAH: the earlier variable prefix `CAH_` is read after `HAMH_` until VERSION 6.00. At that version this file's
 // fallback is deleted: `PAIRS` goes, `wrap` and `os_env` become the plain process environment, and `notices` has nothing left to say.
 //! The variables of the client and their earlier names.
 //!

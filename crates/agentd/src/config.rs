@@ -135,6 +135,10 @@ pub struct DirectConfig {
     /// variable of the worker's own process, which the stage's deploy sets, and the deploy sets it for a test stage alone: the worker
     /// never learns the stage's kind. No request member, no user setting and no file of a work tree sets it.
     pub storage_test_refusal: bool,
+    /// `AGENTD_GITLEAKS_BIN` (issue 1148): the scanner the end commit runs over the untracked files it is about to add; default
+    /// [`crate::leave_out::DEFAULT_GITLEAKS_BIN`], the worker image's pinned gitleaks, the delivery's version. An empty value switches the
+    /// scan off (`None`), and the end commit then holds every file, as before.
+    pub gitleaks_bin: Option<PathBuf>,
 }
 
 /// The variable of the switch of the live test row ([`DirectConfig::storage_test_refusal`]).
@@ -338,6 +342,11 @@ impl DirectConfig {
                     .map_or(u64::from(REVIEW_GUARD_S.default), u64::from),
             ),
             storage_test_refusal: storage_test_refusal(get, built_for_role()),
+            gitleaks_bin: match get("AGENTD_GITLEAKS_BIN") {
+                Some(v) if v.trim().is_empty() => None,
+                Some(v) => Some(PathBuf::from(v.trim())),
+                None => Some(PathBuf::from(crate::leave_out::DEFAULT_GITLEAKS_BIN)),
+            },
         }
     }
 }

@@ -31,8 +31,9 @@ use harness_protocol::common::{Engine, parse_utc_unix};
 use harness_protocol::direct::{
     DIRECT_AGENT_ID, DirectEvidence, DirectObservation, DirectOutcome, DirectRuleRef,
     DirectSummary, HARNESS_STOP_PREFIX, HeadSource, MAX_DIRECT_DETAIL_CHARS,
-    MAX_DIRECT_SUMMARY_BYTES, MAX_REPORT_BYTES, MAX_STATE_MESSAGE_BYTES, REPORT_SKIPPED_NO_TIME,
-    TestReport, TestReportStatus, TestReportSummary, head_chars, message_preview, s3,
+    MAX_DIRECT_OBSERVATIONS, MAX_DIRECT_SUMMARY_BYTES, MAX_REPORT_BYTES, MAX_STATE_MESSAGE_BYTES,
+    REPORT_SKIPPED_NO_TIME, TestReport, TestReportStatus, TestReportSummary, head_chars,
+    message_preview, s3,
 };
 use harness_protocol::goal::GoalPhase;
 use harness_protocol::output_pins::OutputPins;
@@ -307,9 +308,22 @@ where
     Ok(None)
 }
 
-/// The facts agentd recorded beside the label, when there is a summary.
-fn observations_of(summary: Option<&DirectSummary>) -> Vec<DirectObservation> {
-    summary.map(|s| s.observations.clone()).unwrap_or_default()
+/// The facts agentd recorded beside the label, when there is a summary. Issue 1148: the files the end commit left out (the summary's
+/// `leftOut`, when it keeps its rules) come first, as the sentence of [`DirectObservation::untracked_files_left_out`]; the list keeps at most
+/// [`MAX_DIRECT_OBSERVATIONS`].
+fn observations_of(summary: Option<&DirectSummary>, run_id: &str) -> Vec<DirectObservation> {
+    let Some(s) = summary else {
+        return Vec::new();
+    };
+    let mut list: Vec<DirectObservation> = s
+        .left_out
+        .iter()
+        .filter(|l| l.is_valid())
+        .map(|l| DirectObservation::untracked_files_left_out(run_id, l))
+        .collect();
+    list.extend(s.observations.iter().cloned());
+    list.truncate(MAX_DIRECT_OBSERVATIONS);
+    list
 }
 
 fn cut(s: &str) -> String {
@@ -1062,7 +1076,7 @@ where
             outcome,
             label: outcome.label_for_engine(engine, detail.as_deref()),
             detail,
-            observations: observations_of(summary.as_ref()),
+            observations: observations_of(summary.as_ref(), run_id),
             head_sha: None,
             head_source: None,
             validate: None,
@@ -1278,7 +1292,7 @@ where
         outcome,
         label: outcome.label_for_engine(engine, detail.as_deref()),
         detail,
-        observations: observations_of(summary.as_ref()),
+        observations: observations_of(summary.as_ref(), run_id),
         head_sha: Some(head_sha),
         head_source: Some(head_source),
         validate: Some(validate),

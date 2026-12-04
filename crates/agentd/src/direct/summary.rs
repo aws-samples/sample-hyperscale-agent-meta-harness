@@ -346,6 +346,7 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
         flow: None,
         // What the engine was told about the delivery is set by the end sequence (`direct/mod.rs`) once the summary is built.
         delivery_note: None,
+        left_out: None,
     };
     fit_summary(&mut summary);
     summary

@@ -1,5 +1,5 @@
 // COMPAT-CAH COMPAT-CAH-DATA: what the CDK app does for the names of the generation before the rename.
-//   - COMPAT-CAH, ends at VERSION 5.50: every variable of the app is read under its current name HAMH_X and, second, under the earlier name CAH_X (lib/env.ts), and an
+//   - COMPAT-CAH, ends at VERSION 6.00: every variable of the app is read under its current name HAMH_X and, second, under the earlier name CAH_X (lib/env.ts), and an
 //     accounts file that setup.sh generated before the rename names the selector CAH_AWS_PROFILE.
 //   - COMPAT-CAH-DATA, ends at VERSION 6.00: the CodeCommit repositories that a stage created under the earlier prefix stay reachable by the repository gateway, the PR check
 //     builds and the rule that starts them; the repositories a stage creates now take only the current prefix.

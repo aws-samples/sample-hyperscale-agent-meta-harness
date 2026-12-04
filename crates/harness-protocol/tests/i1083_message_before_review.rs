@@ -50,13 +50,13 @@ fn summary_json(before: Option<&str>) -> Value {
 }
 
 #[test]
-fn i1083_the_protocol_is_1_71_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.71.0");
+fn i1083_the_protocol_is_1_72_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.72.0");
     let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
         .into_iter()
         .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.71.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.71.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.72.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.72.0");
 }
 
 #[test]

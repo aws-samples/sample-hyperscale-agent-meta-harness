@@ -2,7 +2,7 @@
 // so no inner doc comment and no `crate::` path here) and the crate (`harness_protocol::accounts`).
 // It mirrors `scripts/lib/aws_target.py`: the same file rules, and `HAMH_AWS_PROFILE` names the
 // entry by its profile, else the one entry whose role is `active`.
-// COMPAT-CAH: the earlier spellings of the two variables and of the selector word of a stored file are read until VERSION 5.50.
+// COMPAT-CAH: the earlier spellings of the two variables and of the selector word of a stored file are read until VERSION 6.00.
 
 /// The kind of IAM identity an entry's optional `operator` field names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +71,7 @@ pub fn paired_variable(
         (true, false) => Ok((
             old,
             Some(format!(
-                "{old_name} is read; use {new_name} (the earlier name stops working at VERSION 5.50)"
+                "{old_name} is read; use {new_name} (the earlier name stops working at VERSION 6.00)"
             )),
         )),
         (false, false) if new == old => Ok((new, None)),

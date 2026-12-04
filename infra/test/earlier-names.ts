@@ -1,5 +1,5 @@
 // COMPAT-CAH COMPAT-CAH-DATA: the earlier names that the infra tests refer to. A test reaches an earlier name through this file, so the names are in one place
-// when the compatibility window ends (VERSION 5.50 for the variables, 6.00 for the repositories): delete the file with the tests that import it.
+// when the compatibility window ends (VERSION 6.00 for the variables and for the repositories): delete the file with the tests that import it.
 
 /** The earlier spelling of a variable of the CDK app: `earlier("OWNER")` is `CAH_OWNER`. */
 export const earlier = (suffix: string): string => `CAH_${suffix}`;

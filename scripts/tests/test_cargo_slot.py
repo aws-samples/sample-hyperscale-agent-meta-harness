@@ -72,7 +72,7 @@ class CargoSlotCase(unittest.TestCase):
         self.assertTrue((tmpdir / "cargo-slots" / "priority").is_dir())
         self.assertTrue((tmpdir / "cargo-slots" / "cargo-0.lock").exists())
 
-    # COMPAT-CAH (ends at VERSION 5.50): a host whose env.sh still exports CAH_TOOLS keeps one slot folder: the old name is read when the new one is unset.
+    # COMPAT-CAH (ends at VERSION 6.00): a host whose env.sh still exports CAH_TOOLS keeps one slot folder: the old name is read when the new one is unset.
 
     @unittest.skipUnless("CAH_" + "TOOLS" in SCRIPT.read_text(encoding="utf-8"), "the public copy of the script carries no shim for the earlier host variable")
     def test_the_old_tools_name_chooses_the_default_lock_folder_when_the_new_name_is_unset(self) -> None:

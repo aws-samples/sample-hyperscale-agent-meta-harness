@@ -6,6 +6,16 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.50] - 2026-12-04
+
+### Changed
+
+- The earlier command name, its variable names and its config folder keep working until version 6.00.
+
+### Fixed
+
+- A run no longer ends blocked when files that the engine never added to git, such as records the project's tests write, hold values that the delivery refuses. The harness leaves those files out of its end commit, also when the session stops on its time limit or hands the run over to a new session, and keeps them in the run's copy of its end (`ham pull <runId> --snapshot`); the card names how many were left out and the first one.
+
 ## [5.49] - 2026-12-04
 
 ### Added
