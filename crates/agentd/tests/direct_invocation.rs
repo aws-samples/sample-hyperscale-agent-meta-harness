@@ -3249,3 +3249,148 @@ async fn a_done_whose_summary_cannot_be_written_does_not_read_as_a_done() {
         "nothing was uploaded"
     );
 }
+
+// Issues 1130 and 1138: the engine's own idle timeout gets a shorter ladder on the route the user chose. The scenario
+// `timeout_twice_then_done` ends two prompts with that timeout and answers the third.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1130_two_idle_timeouts_on_the_chosen_route_switch_to_the_other_profile_by_default() {
+    let d = Direct::start(Opts {
+        scenario: "timeout_twice_then_done",
+        edit_cfg: Some(quick_failover()),
+        failover: vec![route_spec(OPUS_GLOBAL, 1_000_000, 128_000)],
+        ..Opts::default()
+    })
+    .await;
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    // The user's prompt and one resume on the chosen route, then one resume after the switch, on the one engine session.
+    assert_eq!(d.prompts_received().len(), 3);
+    assert_eq!(count_in_engine_log(&d, "session/new"), 1);
+    assert_eq!(models_asked_of_the_engine(&d), [OPUS_GLOBAL]);
+    let s = d.summary();
+    assert_eq!(s.outcome, DirectOutcome::ReportedDone);
+    assert_eq!(s.switches.len(), 1);
+    assert_eq!(s.switches[0].to, OPUS_GLOBAL);
+    assert_eq!(
+        s.switches[0].kind,
+        harness_protocol::direct::DirectSwitchKind::Route
+    );
+    assert_eq!(s.attempts.len(), 3);
+    assert_ne!(s.attempts[1].model_id.as_deref(), Some(OPUS_GLOBAL));
+    assert_eq!(s.attempts[2].model_id.as_deref(), Some(OPUS_GLOBAL));
+    assert!(
+        d.log
+            .lines()
+            .iter()
+            .any(|l| l.starts_with("direct turn provider failure: try 2 of 2 follows in")),
+        "{:?}",
+        d.log.lines()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1130_a_request_that_names_three_keeps_the_run_on_the_chosen_route() {
+    let d = Direct::start(Opts {
+        scenario: "timeout_twice_then_done",
+        edit_cfg: Some(quick_failover()),
+        failover: vec![route_spec(OPUS_GLOBAL, 1_000_000, 128_000)],
+        idle_timeout_retries: Some(3),
+        ..Opts::default()
+    })
+    .await;
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    assert_eq!(d.prompts_received().len(), 3);
+    assert!(models_asked_of_the_engine(&d).is_empty());
+    let s = d.summary();
+    assert_eq!(s.outcome, DirectOutcome::ReportedDone);
+    assert!(s.switches.is_empty(), "{:?}", s.switches);
+    assert_eq!(s.attempts.len(), 3);
+    assert!(
+        d.log
+            .lines()
+            .iter()
+            .any(|l| l.starts_with("direct turn provider failure: try 3 of 4 follows in")),
+        "{:?}",
+        d.log.lines()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1130_a_request_that_names_zero_switches_at_the_first_idle_timeout() {
+    let d = Direct::start(Opts {
+        scenario: "timeout_twice_then_done",
+        edit_cfg: Some(quick_failover()),
+        failover: vec![route_spec(OPUS_GLOBAL, 1_000_000, 128_000)],
+        idle_timeout_retries: Some(0),
+        ..Opts::default()
+    })
+    .await;
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    // The user's prompt on the chosen route, then the switch, the fallback's one resume and the answer.
+    assert_eq!(d.prompts_received().len(), 3);
+    assert_eq!(models_asked_of_the_engine(&d), [OPUS_GLOBAL]);
+    let s = d.summary();
+    assert_eq!(s.outcome, DirectOutcome::ReportedDone);
+    assert_eq!(s.switches.len(), 1);
+    assert_eq!(s.attempts.len(), 3);
+    assert_eq!(s.attempts[1].model_id.as_deref(), Some(OPUS_GLOBAL));
+    assert_eq!(s.attempts[2].model_id.as_deref(), Some(OPUS_GLOBAL));
+}
+
+#[test]
+fn i1130_the_worker_checks_the_count_of_the_stored_request_again() {
+    use agentd::direct::request::idle_timeout_retries;
+    let start = |n: Option<u32>| {
+        let mut v = serde_json::json!({
+            "prompt": "Return every word in upper case.",
+            "target": {"mode": "s3-only"},
+            "model": MODEL,
+        });
+        if let Some(n) = n {
+            v["idleTimeoutRetries"] = serde_json::json!(n);
+        }
+        serde_json::from_value::<harness_protocol::api::v1::StartDirectRunRequest>(v).unwrap()
+    };
+    assert_eq!(idle_timeout_retries(&start(None)), Ok(1));
+    assert_eq!(idle_timeout_retries(&start(Some(0))), Ok(0));
+    assert_eq!(idle_timeout_retries(&start(Some(6))), Ok(6));
+    let e = idle_timeout_retries(&start(Some(7))).unwrap_err();
+    assert!(e.starts_with("idleTimeoutRetries is 7;"), "{e}");
+    assert!(e.contains("it must be 0 to 6"), "{e}");
+}
+
+/// A stored request that names 7 resumes after the engine's idle timeout, as a request written by hand past control-api could, is refused
+/// by the worker before anything is placed: the engine was never asked, and the summary says the run did not start and names the
+/// member and its bounds.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1130_a_stored_request_that_names_seven_is_refused_before_anything_is_placed() {
+    let d = Direct::start(Opts {
+        scenario: "timeout_twice_then_done",
+        idle_timeout_retries: Some(7),
+        ..Opts::default()
+    })
+    .await;
+    let (_, resp) = d.invoke().await;
+    assert_ne!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    assert!(d.prompts_received().is_empty());
+    assert!(!d.agent_data().join("home/engine-probe.txt").exists());
+    let s = d.summary();
+    assert_eq!(s.outcome, DirectOutcome::StoppedSetupFailed, "{s:?}");
+    assert_eq!(s.label, "Cline did not start");
+    let detail = s.detail.clone().unwrap();
+    assert!(detail.contains("idleTimeoutRetries"), "{detail}");
+    assert!(detail.contains("0 to 6"), "{detail}");
+}
+
+/// The protocol's bound of the resumes after the engine's idle timeout and the worker's bound of configured retries are one number: a
+/// count the request may name is never cut by the worker's own bound.
+#[test]
+fn i1130_the_bound_of_the_idle_resumes_is_the_bound_of_the_configured_retries() {
+    assert_eq!(
+        harness_protocol::direct::MAX_IDLE_TIMEOUT_RETRIES,
+        agentd::direct::retry::MAX_CONFIGURED_RETRIES
+    );
+}

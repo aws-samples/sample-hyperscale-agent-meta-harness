@@ -308,6 +308,31 @@
         }
       ]
     },
+    "DirectCopyFailure": {
+      "description": "Why a copy of the work could not be saved (protocol 1.70.0), as the summary records it for the last failed copy of a session. The\nworker reads it from the failure's own error text; a failure it cannot place is `other`.",
+      "oneOf": [
+        {
+          "const": "no_space",
+          "description": "The disk that holds the copies had no space left.",
+          "type": "string"
+        },
+        {
+          "const": "read_only",
+          "description": "The disk that holds the copies refused writes as read-only.",
+          "type": "string"
+        },
+        {
+          "const": "time_limit",
+          "description": "The copy was not confirmed within its time.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "Any other failure: the copy could not be made or stored.",
+          "type": "string"
+        }
+      ]
+    },
     "DirectDelivery": {
       "additionalProperties": false,
       "description": "How the run delivers its work.",
@@ -375,6 +400,17 @@
             "string",
             "null"
           ]
+        },
+        "copies": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectSnapshots"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The copies of the work of the session (protocol 1.70.0), from the summary: present only when a copy could not be saved, so that\nEVIDENCE.md says how many failed, when and why. Absent for every other run, so its evidence is byte for byte what it was. It\nnever changes `outcome` or `label`."
         },
         "deliveryNote": {
           "description": "What the harness told the engine about the delivery at the start of the session: the block of the summary,\nword for word, so that a person who holds only the zip reads it in EVIDENCE.md. Absent when the engine was told nothing, and for a\nrun with no summary. It never changes `outcome` or `label`.",
@@ -1458,11 +1494,36 @@
           "minimum": 0,
           "type": "integer"
         },
+        "firstFailedAt": {
+          "description": "When the first copy of the session that failed did (RFC 3339, UTC; protocol 1.70.0). Absent when none failed, and in the summary\nof an older worker.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "lastAt": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "lastFailedAt": {
+          "description": "When the last copy of the session that failed did (RFC 3339, UTC; protocol 1.70.0). Absent when none failed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastFailure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectCopyFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the last copy of the session that failed did (protocol 1.70.0). Absent when none failed."
         }
       },
       "required": [

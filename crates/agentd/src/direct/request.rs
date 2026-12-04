@@ -115,6 +115,23 @@ pub fn memory_guard(
         }))
 }
 
+/// The `idleTimeoutRetries` member of the stored request (issues 1130 and 1138), checked again with the one check `ham` and control-api
+/// call (`harness_protocol::direct::idle_timeout_retries_ok`): the resumes on the chosen route after the engine's own idle timeout that
+/// the failover plan gets (`FailoverPlan::idle_timeout_retries`); absent means the default. The message names the member, the count and
+/// its bounds.
+pub fn idle_timeout_retries(start: &StartDirectRunRequest) -> Result<u32, String> {
+    use harness_protocol::direct::{
+        DEFAULT_IDLE_TIMEOUT_RETRIES, MAX_IDLE_TIMEOUT_RETRIES, idle_timeout_retries_ok,
+    };
+    match start.idle_timeout_retries {
+        None => Ok(DEFAULT_IDLE_TIMEOUT_RETRIES),
+        Some(n) if idle_timeout_retries_ok(n) => Ok(n),
+        Some(n) => Err(format!(
+            "idleTimeoutRetries is {n}; it must be 0 to {MAX_IDLE_TIMEOUT_RETRIES} (leaving it out means {DEFAULT_IDLE_TIMEOUT_RETRIES})"
+        )),
+    }
+}
+
 /// The `engineConfig` member of the stored request (protocol 1.39.0), checked again with the one check `ham` and control-api call
 /// (`harness_protocol::direct::check_engine_config`: agentd trusts neither a stale client nor a hand-made request) and typed. A request with no
 /// member has no settings ([`UserSettings::default`], nothing is placed). The member must be for the engine this run uses: settings for another

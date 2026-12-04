@@ -108,6 +108,40 @@ pub trait DiskProbe: Send + Sync + std::fmt::Debug {
     fn storage_used(&self) -> BoxFuture<'_, (Option<u64>, bool)> {
         Box::pin(async { (None, false) })
     }
+
+    /// Issue 1129: the root volume alone ([`RootCheck`]): its free space and a test write in the run's own folder on it, where the
+    /// copies of the work are made and the engine's temp folder is. No walk. Not measured (the default) for a probe that has no root
+    /// volume. A look asked while another read of the disks is out waits for that read; the wait and the look end within one
+    /// [`MEASURE_LIMIT`], and a look that ends there says why in [`RootCheck::unread`].
+    fn root_check(&self) -> BoxFuture<'_, RootCheck> {
+        Box::pin(async { RootCheck::default() })
+    }
+}
+
+/// Issue 1129: what a look at the root volume found ([`DiskProbe::root_check`]). The root volume holds the private repository of the
+/// copies of the work and the engine's temp folder, both in the run's own folder there (`agent_data`). A member that is `None` was
+/// not measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RootCheck {
+    /// Free space of the root volume in MiB.
+    pub free_mb: Option<u64>,
+    /// The test write in the run's own folders on the root volume: `Some(true)` when each folder that was tried took it,
+    /// `Some(false)` when one refused it, `None` when no folder was tried or the check had no answer within [`MEASURE_LIMIT`].
+    pub writable: Option<bool>,
+    /// The errno of a refused test write, when the system gave one.
+    pub errno: Option<i32>,
+    /// Why the look measured nothing, when it ended at its limit; `None` otherwise, also for a probe that has no root volume.
+    pub unread: Option<RootUnread>,
+}
+
+/// Issue 1129: why a look at the root volume ended at [`MEASURE_LIMIT`] with nothing measured ([`RootCheck::unread`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootUnread {
+    /// Another read of the disks (a measurement, or a look that was given up) was out and had not ended by the limit: the look was
+    /// not made.
+    Busy,
+    /// The look's own read had not answered by the limit.
+    NoAnswer,
 }
 
 /// The two numbers a deployment can change. 0 switches that check off.
@@ -575,12 +609,42 @@ pub fn signal_of_error(err: &crate::acp::AcpError) -> Option<Signal> {
 pub struct DiskCheck {
     pub probe: Arc<dyn DiskProbe>,
     pub limits: Limits,
+    /// Issue 1129: the early warning of the root volume was said and its number has not come back across the mark. The prompt loop's
+    /// [`DiskWatch`] ([`DiskCheck::crossings`]) and the storage watch's look at the root volume share it, so one crossing is said
+    /// once by whichever sees it first.
+    root_low: Arc<AtomicBool>,
 }
 
 impl DiskCheck {
     pub fn new(probe: Arc<dyn DiskProbe>, limits: Limits) -> Self {
-        Self { probe, limits }
+        Self {
+            probe,
+            limits,
+            root_low: Arc::new(AtomicBool::new(false)),
+        }
     }
+
+    /// Issue 1129: the shared state of the root volume's early warning, for the storage watch
+    /// (`crate::direct::storage_watch::StorageWatch::with_root_latch`).
+    pub fn root_latch(&self) -> Arc<AtomicBool> {
+        self.root_low.clone()
+    }
+
+    /// [`DiskWatch::crossings`] with the root volume's state that this check shares with the storage watch: a crossing the watch
+    /// said is not said again here, and one said here is not said again by the watch.
+    pub fn crossings(&self, watch: &mut DiskWatch, r: &Reading) -> Vec<String> {
+        watch.root_low = self.root_low.load(Ordering::SeqCst);
+        let out = watch.crossings(&self.limits, r);
+        self.root_low.store(watch.root_low, Ordering::SeqCst);
+        out
+    }
+}
+
+/// The early warning of a root volume that is running low, `free` MiB against the mark `mark` (`AGENTD_DISK_LOW_MB`).
+pub fn root_low_words(free: u64, mark: u64) -> String {
+    format!(
+        "The session's root volume is running low: {free} MiB free, below the {mark} MiB mark. Nothing is deleted."
+    )
 }
 
 /// Which warnings are on, so that each crossing of a mark is announced once: a new notice only after the number came back across the mark.
@@ -598,10 +662,7 @@ impl DiskWatch {
         if let Some(free) = r.root_free_mb {
             let low = limits.root_low(r);
             if low && !self.root_low {
-                out.push(format!(
-                    "The session's root volume is running low: {free} MiB free, below the {} MiB mark. Nothing is deleted.",
-                    limits.root_low_mb
-                ));
+                out.push(root_low_words(free, limits.root_low_mb));
             }
             self.root_low = low;
         }
@@ -722,16 +783,19 @@ pub struct HostDisk {
     write_dirs: Vec<PathBuf>,
     /// A measurement's read is out: started and not ended yet.
     out: Arc<AtomicBool>,
+    /// Issue 1129: told when a read that was out has ended, for a look at the root volume that waits for it.
+    freed: Arc<tokio::sync::Notify>,
     /// Where a measurement that was given up at its limit says so, in one line ([`HostDisk::with_log`]).
     log: Option<Arc<dyn LogSink>>,
 }
 
-/// Says that the read of a measurement has ended, when the read ends or is given up before it began.
-struct ReadOut(Arc<AtomicBool>);
+/// Says that the read of a measurement has ended, when the read ends or is given up before it began, and tells a look that waits.
+struct ReadOut(Arc<AtomicBool>, Arc<tokio::sync::Notify>);
 
 impl Drop for ReadOut {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
+        self.1.notify_waiters();
     }
 }
 
@@ -752,6 +816,7 @@ impl HostDisk {
             workspace,
             budget,
             out: Arc::new(AtomicBool::new(false)),
+            freed: Arc::new(tokio::sync::Notify::new()),
             log: None,
         }
     }
@@ -782,7 +847,7 @@ impl DiskProbe for HostDisk {
     fn measure(&self) -> BoxFuture<'_, Reading> {
         let (root, workspace, budget) = (self.root.clone(), self.workspace.clone(), self.budget);
         let write_dirs = self.write_dirs.clone();
-        let out = self.out.clone();
+        let (out, freed) = (self.out.clone(), self.freed.clone());
         let log = self.log.clone();
         Box::pin(async move {
             // One read at a time. A read that was given up at the limit may still wait for its file system, and a second one
@@ -790,7 +855,7 @@ impl DiskProbe for HostDisk {
             if out.swap(true, Ordering::SeqCst) {
                 return Reading::default();
             }
-            let ended = ReadOut(out);
+            let ended = ReadOut(out, freed);
             let given_up = |what: &str| {
                 if let Some(log) = &log {
                     log.line(&format!(
@@ -855,6 +920,48 @@ impl DiskProbe for HostDisk {
         })
     }
 
+    fn root_check(&self) -> BoxFuture<'_, RootCheck> {
+        let root = self.root.clone();
+        // The folders of the test write that are on the root volume: the data root and the run's own folder there (`agent_data`).
+        let dirs: Vec<PathBuf> = self
+            .write_dirs
+            .iter()
+            .filter(|d| d.starts_with(&self.root))
+            .cloned()
+            .collect();
+        let (out, freed) = (self.out.clone(), self.freed.clone());
+        Box::pin(async move {
+            // One read at a time, as for a measurement: a check that was given up may still wait for its file system. A look asked
+            // for while another read is out waits for it to end; one limit, counted from here, holds the wait and the look.
+            let deadline = tokio::time::Instant::now() + MEASURE_LIMIT;
+            let unread = |why| RootCheck {
+                unread: Some(why),
+                ..RootCheck::default()
+            };
+            loop {
+                let ended = freed.notified();
+                tokio::pin!(ended);
+                // Asked before the flag is read, so that a read that ends in between is not missed.
+                ended.as_mut().enable();
+                if !out.swap(true, Ordering::SeqCst) {
+                    break;
+                }
+                if tokio::time::timeout_at(deadline, ended).await.is_err() {
+                    return unread(RootUnread::Busy);
+                }
+            }
+            let ended = ReadOut(out, freed);
+            let work = tokio::task::spawn_blocking(move || {
+                let _ended = ended;
+                root_check_now(&root, &dirs)
+            });
+            match tokio::time::timeout_at(deadline, work).await {
+                Ok(Ok(check)) => check,
+                _ => unread(RootUnread::NoAnswer),
+            }
+        })
+    }
+
     fn diagnose(&self) -> BoxFuture<'_, String> {
         let (root, workspace) = (self.root.clone(), self.workspace.clone());
         let write_dirs = self.write_dirs.clone();
@@ -873,6 +980,29 @@ impl DiskProbe for HostDisk {
             bounded(text, DIAGNOSE_MAX_CHARS)
         })
     }
+}
+
+/// Issue 1129: the free space of the root volume and a test write in each of `dirs`, the run's folders on it. The first refusal ends
+/// the check and its errno is kept; a folder that is not tried says nothing.
+fn root_check_now(root: &Path, dirs: &[PathBuf]) -> RootCheck {
+    let mut check = RootCheck {
+        free_mb: free_mb(root),
+        ..RootCheck::default()
+    };
+    for dir in dirs {
+        match test_write_in(dir) {
+            TestWrite::Took => {
+                check.writable.get_or_insert(true);
+            }
+            TestWrite::Refused(e) => {
+                check.writable = Some(false);
+                check.errno = e.raw_os_error();
+                break;
+            }
+            TestWrite::NotTried(_) => {}
+        }
+    }
+    check
 }
 
 /// The numbers of a measurement: the walk of the workspace folder, then the free space of the root volume. No test write is made

@@ -100,6 +100,7 @@ pub fn direct_run_request(
         remove_earlier_records: None,
         // Left out here too: `ResolvedRun::request` lays the user's settings of the memory guard in.
         memory_guard: None,
+        idle_timeout_retries: None,
         test_command: inputs.test_command,
     })
 }
@@ -308,6 +309,9 @@ pub struct ResolvedRun {
     /// set reaches the request as the `memoryGuard` member, the switch only as `false` and a number only when it is not the default. Nothing set sends no
     /// member, so the request is the one an older client sends and a stage of an older release starts it.
     pub memory_guard: harness_protocol::direct::MemoryGuardOptions,
+    /// The resumes on the chosen route after the engine's own idle timeout (issues 1130 and 1138, `run.idle_timeout_retries`): a count other
+    /// than the default reaches the request as `idleTimeoutRetries`; the default or nothing set sends no member.
+    pub idle_timeout_retries: Option<u32>,
     /// The six keys that move limits of the worker:
     /// what is set reaches the request as the `limits` member, the
     /// research budgets in bytes. Nothing set sends no member.
@@ -366,6 +370,7 @@ impl ResolvedRun {
             .map(|r| with_provider_sharing_setting(r, self.provider_sharing))
             .map(|r| with_build_settings(r, &self.build))
             .map(|r| with_memory_guard_settings(r, &self.memory_guard))
+            .map(|r| with_idle_timeout_retries_setting(r, self.idle_timeout_retries))
             .map(|r| with_limits_setting(r, &self.limits))
             .map(|r| with_engine_choice(r, self.engine))
     }
@@ -609,6 +614,10 @@ pub fn resolve_run_settings_in(
         Key::RunMemoryGuardEveryMs,
         layer(false, run.memory_guard_every_ms.is_some()),
     ));
+    origins.push((
+        Key::RunIdleTimeoutRetries,
+        layer(false, run.idle_timeout_retries.is_some()),
+    ));
     origins.sort_by_key(|(k, _)| *k);
     Ok(ResolvedRun {
         args: out,
@@ -651,6 +660,9 @@ pub fn resolve_run_settings_in(
                 .memory_guard_every_ms
                 .filter(|n| *n != harness_protocol::direct::DEFAULT_MEMORY_GUARD_INTERVAL_MS),
         },
+        idle_timeout_retries: run
+            .idle_timeout_retries
+            .filter(|n| *n != harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES),
         limits: RunLimits {
             interrupts: run.max_interrupts,
             questions: run.max_questions,
@@ -880,6 +892,17 @@ pub fn with_build_settings(
 ) -> StartDirectRunRequest {
     let mut request = request;
     request.build = (!build.is_empty()).then_some(*build);
+    request
+}
+
+/// `request` with the user's resumes after the engine's own idle timeout (issues 1130 and 1138): the `idleTimeoutRetries` member for a count
+/// other than the default; a request that keeps the default has no member and is byte for byte the one an older client sends.
+pub fn with_idle_timeout_retries_setting(
+    request: StartDirectRunRequest,
+    retries: Option<u32>,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    request.idle_timeout_retries = retries;
     request
 }
 

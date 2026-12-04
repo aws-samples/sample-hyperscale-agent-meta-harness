@@ -15,6 +15,7 @@ const HEAD: &str = "cccccccccccccccccccccccccccccccccccccccc";
 fn evidence() -> DirectEvidence {
     DirectEvidence {
         message_before_review: None,
+        copies: None,
         outcome: DirectOutcome::ReportedDone,
         label: DirectOutcome::ReportedDone.label().into(),
         detail: None,

@@ -194,6 +194,15 @@ pub struct StartDirectRunRequest {
     /// The worker reads the member of the stored request; a stage that predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_guard: Option<crate::direct::MemoryGuardOptions>,
+    /// Protocol 1.70.0: the resumes on the route the user chose after the engine's own idle timeout (error -32603 `The operation timed
+    /// out.`), before the worker switches to the next route of the run; 0 to [`crate::direct::MAX_IDLE_TIMEOUT_RETRIES`]. Absent (the
+    /// default) means [`crate::direct::DEFAULT_IDLE_TIMEOUT_RETRIES`]; `ham` sends the user's `run.idle_timeout_retries` only when it is
+    /// not the default, so a request that keeps the default is byte for byte the request of protocol 1.69.0. The stage's own retry
+    /// count bounds it; every other failure keeps that count, and so does a run with one route. [`crate::direct::idle_timeout_retries_ok`]
+    /// is the one check of `ham`, control-api (400 `bad-request`) and the worker. A stage that predates the member refuses a request
+    /// that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_retries: Option<u32>,
 }
 
 /// `GET /v1/direct/models` (protocol 1.31.0; served only by the `direct` stage) and `ham models --json`: every

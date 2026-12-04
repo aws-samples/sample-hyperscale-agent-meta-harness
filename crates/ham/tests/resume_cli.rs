@@ -9,6 +9,8 @@ use ham::cli::{ExecContext, run_captured};
 use ham::http::{ControlPlane, Response, TransportError};
 use ham_core::command::parse;
 use ham_core::config::Config;
+use harness_protocol::envelope::{Authority, Envelope, EventType, Payload};
+use harness_protocol::store::event_shard;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -29,6 +31,11 @@ type Call = (String, String, Vec<(String, String)>, String);
 struct Scripted {
     calls: Mutex<Vec<Call>>,
     replies: Mutex<VecDeque<(u16, Value)>>,
+    /// The run's events, answered by shard on `GET /v1/runs/{runId}/events` (issue 1115: a dry run reads what each run delivered). A real
+    /// service answers that route with 200, so it takes no answer of the queue; none by default.
+    events: Mutex<Vec<Value>>,
+    /// Every read of the events route answers 503.
+    events_down: Mutex<bool>,
 }
 
 impl ControlPlane for Scripted {
@@ -45,6 +52,38 @@ impl ControlPlane for Scripted {
             headers.to_vec(),
             String::from_utf8_lossy(&body).to_string(),
         ));
+        let (route, query) = path.split_once('?').unwrap_or((path, ""));
+        if method == "GET" && route.ends_with("/events") {
+            let (status, body) = if *self.events_down.lock().unwrap() {
+                (503, json!({"code": "unavailable", "message": "try again"}))
+            } else {
+                let q: BTreeMap<&str, &str> = query
+                    .split('&')
+                    .filter_map(|kv| kv.split_once('='))
+                    .collect();
+                let shard: u8 = q["shard"].parse().unwrap();
+                let after = q.get("after").copied();
+                let mut mine: Vec<Value> = self
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| {
+                        let env: Envelope = serde_json::from_value((*e).clone()).unwrap();
+                        event_shard(env.authority, env.agent_id.as_deref()) == shard
+                    })
+                    .filter(|e| after.is_none_or(|a| e["eventId"].as_str().unwrap() > a))
+                    .cloned()
+                    .collect();
+                mine.sort_by(|a, b| a["eventId"].as_str().cmp(&b["eventId"].as_str()));
+                (200, json!({"events": mine}))
+            };
+            return Ok(Response {
+                status,
+                headers: BTreeMap::new(),
+                body: serde_json::to_vec(&body).unwrap(),
+            });
+        }
         let (status, body) = self
             .replies
             .lock()
@@ -88,8 +127,19 @@ struct Printed {
 }
 
 async fn ham(replies: Vec<(u16, Value)>, argv: &[&str]) -> (Printed, Arc<Scripted>) {
+    ham_events(replies, Vec::new(), false, argv).await
+}
+/// [`ham`] with the events the run's events route answers, or with that route down.
+async fn ham_events(
+    replies: Vec<(u16, Value)>,
+    events: Vec<Value>,
+    events_down: bool,
+    argv: &[&str],
+) -> (Printed, Arc<Scripted>) {
     let plane = Arc::new(Scripted::default());
     *plane.replies.lock().unwrap() = replies.into();
+    *plane.events.lock().unwrap() = events;
+    *plane.events_down.lock().unwrap() = events_down;
     let api = Api::new(plane.clone()).with_retry(Retry {
         attempts: 1,
         base: Duration::from_millis(1),
@@ -383,4 +433,131 @@ async fn fix515_a_run_on_a_model_that_needs_sharing_resumes_as_before_on_a_stage
         ("POST", format!("/v1/runs/{R1}/resume").as_str())
     );
     assert!(p.out.contains(N1), "{}", p.out);
+}
+
+// Issue 1115: `ham runs --json` and `ham runs` list a stalled run that delivered as delivered; the service stored the phase `delivering`.
+#[tokio::test]
+async fn i1115_ham_runs_lists_a_stalled_run_that_delivered_as_delivered() {
+    let mut row = run(R1, "stalled", Some("follow_up"), None);
+    row["phase"] = json!("delivering");
+    let (p, _) = ham(vec![list(vec![row.clone()])], &["runs", "--json"]).await;
+    assert_eq!(p.code, 0, "{}", p.out);
+    let v: Value = serde_json::from_str(p.out.lines().next().unwrap()).unwrap();
+    assert_eq!(v["runs"][0]["status"], json!("stalled"));
+    assert_eq!(v["runs"][0]["phase"], json!("delivered"));
+    let (p, _) = ham(vec![list(vec![row])], &["runs"]).await;
+    assert_eq!(p.code, 0, "{}", p.out);
+    assert!(p.out.contains("stalled (delivered)"), "{}", p.out);
+    assert!(!p.out.contains("(delivering)"), "{}", p.out);
+}
+
+const PR: &str = "https://example.com/repo/pull-requests/7";
+
+/// The events the harness wrote for `run_id`: the run, its pull request and its zip.
+fn delivered(run_id: &str) -> Vec<Value> {
+    let event = |n: u8, t: EventType, v: Value| {
+        serde_json::to_value(Envelope {
+            schema_version: 1,
+            event_id: format!("01J9ZZZZZZ00000000000000{n:02}"),
+            run_id: run_id.into(),
+            task_id: None,
+            agent_id: None,
+            seq: u64::from(n),
+            ts: "2026-11-01T12:00:00Z".into(),
+            event_type: t,
+            authority: Authority::Harness,
+            payload: Payload::Inline { value: v },
+        })
+        .unwrap()
+    };
+    vec![
+        event(1, EventType::RunCreated, json!({})),
+        event(2, EventType::DeliveryPr, json!({"url": PR})),
+        event(
+            3,
+            EventType::DeliveryReady,
+            json!({"artifactId": "zip-5ad1f0c3e7b2a9d4c6e8", "prUrl": PR,
+                   "sha256": "5ad1f0c3e7b2a9d4c6e8f1a3b5d7c9e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2",
+                   "sizeBytes": 4_200_000}),
+        ),
+    ]
+}
+
+// Issue 1115: a dry run reads each run's delivery events and names the pull request and the zip before the line of the follow-up it
+// would start; it posts nothing.
+#[tokio::test]
+async fn i1115_a_dry_run_names_the_pull_request_and_the_zip_before_the_follow_up_it_would_start() {
+    let runs = vec![run(R1, "stalled", Some("follow_up"), None)];
+    let (p, plane) = ham_events(
+        vec![list(runs)],
+        delivered(R1),
+        false,
+        &["resume", "--all", "--dry-run"],
+    )
+    .await;
+    assert_eq!(p.code, 0, "{}", p.out);
+    assert!(posts(&plane).is_empty());
+    let lines: Vec<&str> = p.out.lines().collect();
+    let pr = format!("run {R1}: delivered pull request {PR}; `ham pull {R1}` gets the zip");
+    let start = format!("run {R1}: would start a follow-up run, a new run billed like any run");
+    let at = |want: &str| lines.iter().position(|l| *l == want);
+    assert!(
+        matches!((at(&pr), at(&start)), (Some(a), Some(b)) if a < b),
+        "{}",
+        p.out
+    );
+}
+
+// Issue 1115: the same dry run of a named run as JSON: the object with the pull request and the zip.
+#[tokio::test]
+async fn i1115_a_dry_run_as_json_carries_the_pull_request_and_the_zip() {
+    let (p, plane) = ham_events(
+        Vec::new(),
+        delivered(R1),
+        false,
+        &["resume", R1, "--dry-run", "--json"],
+    )
+    .await;
+    assert_eq!(p.code, 0, "{}", p.out);
+    assert!(posts(&plane).is_empty());
+    let v: Value = serde_json::from_str(p.out.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        v,
+        json!({"runId": R1, "result": "would-resume", "mode": "follow_up", "prUrl": PR,
+               "zip": {"artifactId": "zip-5ad1f0c3e7b2a9d4c6e8",
+                       "sha256": "5ad1f0c3e7b2a9d4c6e8f1a3b5d7c9e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2",
+                       "sizeBytes": 4_200_000}})
+    );
+}
+
+// Issue 1115: when the events cannot be read, the dry run says that what the run delivered is not known, as text and as JSON, and still
+// starts nothing.
+#[tokio::test]
+async fn i1115_a_dry_run_whose_events_cannot_be_read_says_so_and_posts_nothing() {
+    let (p, plane) = ham_events(Vec::new(), Vec::new(), true, &["resume", R1, "--dry-run"]).await;
+    assert_eq!(p.code, 0, "{}", p.out);
+    assert!(posts(&plane).is_empty());
+    assert!(
+        p.out
+            .contains(&format!("run {R1}: what it delivered could not be read (")),
+        "{}",
+        p.out
+    );
+    assert!(
+        p.out
+            .contains(&format!("run {R1}: would start a follow-up run")),
+        "{}",
+        p.out
+    );
+    let (p, _) = ham_events(
+        Vec::new(),
+        Vec::new(),
+        true,
+        &["resume", R1, "--dry-run", "--json"],
+    )
+    .await;
+    let v: Value = serde_json::from_str(p.out.lines().next().unwrap()).unwrap();
+    assert_eq!(v["result"], json!("would-resume"));
+    assert!(v["deliveryUnread"].is_string(), "{v}");
+    assert!(v.get("prUrl").is_none() && v.get("zip").is_none(), "{v}");
 }

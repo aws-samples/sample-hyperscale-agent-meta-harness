@@ -59,7 +59,7 @@
 //! follows it, because the storage refused no write.
 
 use crate::checked_write::{FileCalls, Host};
-use crate::direct::disk::{DiskProbe, Limits, MOUNT_QUOTA_MB};
+use crate::direct::disk::{DiskProbe, Limits, MOUNT_QUOTA_MB, Reading, RootUnread, root_low_words};
 use crate::direct::snapshot::TREE_ANSWER_LIMIT;
 use crate::events::EventRecorder;
 use crate::logging::LogSink;
@@ -421,6 +421,34 @@ struct State {
     took_last: bool,
 }
 
+/// Issue 1129: what asked for a look at the root volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootWhy {
+    /// A tool result named no space left on device.
+    ToolResult,
+    /// A copy of the work failed with no space left on device.
+    FailedCopy,
+}
+
+impl RootWhy {
+    fn log_words(self) -> &'static str {
+        match self {
+            Self::ToolResult => "after a tool result that named no space left on device",
+            Self::FailedCopy => "after a copy of the work failed with no space left on device",
+        }
+    }
+}
+
+/// Issue 1129: the words of a refused test write on the root volume, from its errno.
+fn refusal_words(errno: Option<i32>) -> String {
+    match errno {
+        Some(n) if n == ENOSPC => NO_SPACE.to_string(),
+        Some(30) => "read-only file system".to_string(),
+        Some(n) => std::io::Error::from_raw_os_error(n).to_string(),
+        None => "the write failed".to_string(),
+    }
+}
+
 /// What asked for a test write that has not started yet.
 #[derive(Clone, Copy, Debug)]
 struct Asked {
@@ -451,6 +479,13 @@ struct Inner {
     answered: AtomicU64,
     /// The file calls of the write of the git settings when the switch of the live test row is on.
     settings_switch: Option<Arc<SwitchCalls>>,
+    /// Issue 1129: a look at the root volume that has not started yet, with what asked for it first.
+    root_pending: std::sync::Mutex<Option<RootWhy>>,
+    /// Issue 1129: the root volume's early warning was said and its number has not come back across the mark; shared with the
+    /// prompt loop (`crate::direct::disk::DiskCheck::root_latch`).
+    root_low: Arc<AtomicBool>,
+    /// Issue 1129: a refused test write on the root volume was said and the root volume took no test write since.
+    root_refused: AtomicBool,
 }
 
 /// The watch of one session. Cheap to clone.
@@ -493,8 +528,42 @@ impl StorageWatch {
                 asked: AtomicU64::new(0),
                 answered: AtomicU64::new(0),
                 settings_switch,
+                root_pending: std::sync::Mutex::new(None),
+                root_low: Arc::new(AtomicBool::new(false)),
+                root_refused: AtomicBool::new(false),
             }),
         }
+    }
+
+    /// Issue 1129: the state of the root volume's early warning that the prompt loop shares (`DiskCheck::root_latch`). Call it
+    /// before [`Self::start`] and before the watch is cloned.
+    #[must_use]
+    pub fn with_root_latch(mut self, latch: Arc<AtomicBool>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.root_low = latch;
+        }
+        self
+    }
+
+    /// Issue 1129: a copy of the work failed with no space left on device: asks for a look at the root volume and returns at once.
+    pub fn wake_after_failed_copy(&self) {
+        self.ask_root(RootWhy::FailedCopy);
+    }
+
+    /// Issue 1129: asks for one look at the root volume. Asks that arrive before the task ran are one look, which keeps the word of
+    /// the first.
+    fn ask_root(&self, why: RootWhy) {
+        let mut pending = self
+            .inner
+            .root_pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if pending.is_none() {
+            *pending = Some(why);
+            self.inner.asked.fetch_add(1, Ordering::SeqCst);
+        }
+        drop(pending);
+        self.inner.notify.notify_one();
     }
 
     /// Starts the task that makes the test writes [`Self::wake`] asks for.
@@ -509,8 +578,19 @@ impl StorageWatch {
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .take();
-                    let Some(asked) = next else { break };
-                    inner.test(asked.seen, asked.tool_named).await;
+                    if let Some(asked) = next {
+                        inner.test(asked.seen, asked.tool_named).await;
+                        inner.answered.fetch_add(1, Ordering::SeqCst);
+                        continue;
+                    }
+                    // Issue 1129: the root volume is looked at after the session's storage.
+                    let root = inner
+                        .root_pending
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .take();
+                    let Some(why) = root else { break };
+                    inner.root_look(why).await;
                     inner.answered.fetch_add(1, Ordering::SeqCst);
                 }
             }
@@ -536,6 +616,10 @@ impl StorageWatch {
             Some(_) => {}
         }
         drop(pending);
+        // Issue 1129: the words of a tool result also have the root volume looked at, where the copies are made.
+        if seen == Seen::ToolResult {
+            self.ask_root(RootWhy::ToolResult);
+        }
         self.inner.notify.notify_one();
     }
 
@@ -713,6 +797,98 @@ impl Inner {
             ));
         }
         result
+    }
+
+    /// Issue 1129: one look at the root volume ([`DiskProbe::root_check`]) and what it found said. A refused test write there is a
+    /// `disk_low` notice once per stretch: the stretch closes at the first test write there that the volume took. A root volume below
+    /// the disk rule's low mark is the rule's own early warning, said once per crossing together with the prompt loop
+    /// ([`StorageWatch::with_root_latch`]). A check that measured nothing says nothing.
+    async fn root_look(&self, why: RootWhy) {
+        let check = self.setup.probe.root_check().await;
+        let mark = self.setup.limits.root_low_mb;
+        let low = check.free_mb.is_some()
+            && self.setup.limits.root_low(&Reading {
+                root_free_mb: check.free_mb,
+                ..Reading::default()
+            });
+        let log = &self.setup.log;
+        let after = why.log_words();
+        // The fix round of issue 1129: a look that ended at its limit with nothing measured is not dropped without a word.
+        if let Some(unread) = check.unread {
+            let limit = crate::direct::disk::MEASURE_LIMIT.as_secs();
+            log.line(&match unread {
+                RootUnread::Busy => format!(
+                    "direct turn storage: {after}, the root volume, which holds the copies and the session's temp folder, was not looked at: an earlier read of the disks did not end within {limit} s"
+                ),
+                RootUnread::NoAnswer => format!(
+                    "direct turn storage: {after}, the look at the root volume, which holds the copies and the session's temp folder, gave no answer within {limit} s"
+                ),
+            });
+            return;
+        }
+        if check.writable == Some(false) {
+            let free = check
+                .free_mb
+                .map(|f| format!(", {f} MiB free"))
+                .unwrap_or_default();
+            let words = refusal_words(check.errno);
+            log.line(&format!(
+                "direct turn storage: {after}, a test write on the root volume, which holds the copies and the session's temp folder, was refused: {words}{free}"
+            ));
+            // The refusal says more than the early warning would, so the warning is not said beside it.
+            if low {
+                self.root_low.store(true, Ordering::SeqCst);
+            }
+            if !self.root_refused.swap(true, Ordering::SeqCst) {
+                self.root_notice(&format!(
+                    "The disk that holds the session's temp folder and the copies of the work refused a test write: {words}{free}. Copies of the work can fail until it has room again. Nothing is deleted."
+                ));
+            }
+            return;
+        }
+        if check.writable == Some(true) {
+            self.root_refused.store(false, Ordering::SeqCst);
+        }
+        let took = if check.writable == Some(true) {
+            "took a test write"
+        } else {
+            "got no test write"
+        };
+        match check.free_mb {
+            Some(free) if low => {
+                log.line(&format!(
+                    "direct turn storage: {after}, the root volume, which holds the copies and the session's temp folder, {took}; {free} MiB free, below the {mark} MiB mark"
+                ));
+                if !self.root_low.swap(true, Ordering::SeqCst) {
+                    self.root_notice(&root_low_words(free, mark));
+                }
+            }
+            Some(_) => {
+                self.root_low.store(false, Ordering::SeqCst);
+                log.line(&format!(
+                    "direct turn storage: {after}, the root volume, which holds the copies and the session's temp folder, {took}"
+                ));
+            }
+            None if check.writable == Some(true) => log.line(&format!(
+                "direct turn storage: {after}, the root volume, which holds the copies and the session's temp folder, {took}"
+            )),
+            None => {}
+        }
+    }
+
+    /// Issue 1129: one notice about the root volume (`notify`, reason `disk_low`, the word the client shows for a disk that runs
+    /// low). It goes to the event log only, as the storage notice does.
+    fn root_notice(&self, detail: &str) {
+        self.setup.rec.record(
+            EventType::TurnProgress,
+            json!({
+                "turn": DIRECT_TURN,
+                "kind": "notify",
+                "reason": "disk_low",
+                "outageMinutes": null,
+                "detail": detail,
+            }),
+        );
     }
 
     /// The test write on a thread of its own, waited for [`TREE_ANSWER_LIMIT`] at the most. While one is out, no second one starts.

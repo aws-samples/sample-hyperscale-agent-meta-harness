@@ -890,3 +890,64 @@ async fn i1102_no_header_line_when_only_records_differ_or_the_round_changed_noth
         );
     }
 }
+
+// ---- issue 1131: the pull request of a run that switched model ------------------------------------------------------------------------
+
+/// A run whose summary records a switch: the pull request's run line names the chosen model as chosen and the model the run ended on, and the
+/// paragraph below it names the attempts and the failure the last switch followed, read from the summary agentd wrote.
+#[tokio::test]
+async fn i1131_the_pull_request_of_a_switched_run_names_the_model_it_ran_on() {
+    use harness_protocol::direct::{
+        DirectAttempt, DirectAttemptKind, DirectAttemptResult, DirectSwitch, DirectSwitchKind,
+    };
+    let sonnet = "global.anthropic.claude-sonnet-5-5";
+    let timeout = "engine error -32603: Internal error: The operation timed out.";
+    let attempt = |n: u32, model: &str, result: DirectAttemptResult| DirectAttempt {
+        n,
+        kind: if n == 1 {
+            DirectAttemptKind::Prompt
+        } else {
+            DirectAttemptKind::Resume
+        },
+        started_at: "2026-10-13T18:00:00Z".into(),
+        ended_at: "2026-10-13T18:11:02Z".into(),
+        result,
+        retry_class: (result != DirectAttemptResult::Ok).then(|| "transient".to_string()),
+        detail: (result != DirectAttemptResult::Ok).then(|| timeout.to_string()),
+        backoff_s: None,
+        model_id: Some(model.to_string()),
+    };
+    let mem = seeded(repo_target());
+    mem.put_bundle();
+    let mut s = summary(DirectOutcome::ReportedDone, Some("Added pct(a, b)."), true);
+    s.attempts = vec![
+        attempt(1, MODEL, DirectAttemptResult::ProviderError),
+        attempt(2, sonnet, DirectAttemptResult::Ok),
+    ];
+    s.switches = vec![DirectSwitch {
+        n: 1,
+        at: "2026-10-13T18:11:03Z".into(),
+        from: MODEL.into(),
+        to: sonnet.into(),
+        kind: DirectSwitchKind::Model,
+        class: "transient".into(),
+        detail: Some(timeout.into()),
+    }];
+    s.final_model = Some(sonnet.into());
+    s.detail = Some(format!("Ran on {sonnet} after 1 switch."));
+    mem.put_summary(&s);
+    let p = plan(&mem, done_session()).await;
+    let GatewayRequest::PushPr(pr) = serde_json::from_value(p["pushPr"].clone()).unwrap() else {
+        panic!("push-pr expected");
+    };
+    assert!(
+        pr.description.contains(&format!(
+            "Run {RUN}. Chosen model {MODEL}. Ran on {sonnet} after 1 switch. Wall time 1h 2m 11s.\n\n\
+             Attempt 1 ran on {MODEL}; attempt 2 ran on {sonnet}. The last switch, from {MODEL} to {sonnet}, followed this failure: \
+             {timeout}\n\n"
+        )),
+        "{}",
+        pr.description
+    );
+    assert_eq!(p["label"], "Cline reported done");
+}

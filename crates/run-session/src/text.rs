@@ -2,7 +2,9 @@
 //! the harness checked nothing: no sentence here claims the work was verified, tested, gated or evaluated.
 
 use harness_protocol::common::Engine;
-use harness_protocol::direct::{DirectOutcome, DirectReview, REVIEW_RAN, head_chars};
+use harness_protocol::direct::{
+    DirectAttempt, DirectOutcome, DirectReview, DirectSummary, DirectSwitch, REVIEW_RAN, head_chars,
+};
 
 /// CodeCommit limits (`delivery::checks`): a title of 150 characters, a description or comment of 10,240.
 pub const PR_TITLE_MAX_CHARS: usize = 150;
@@ -23,12 +25,31 @@ fn one_line(s: &str) -> String {
         .to_string()
 }
 
-/// `ham: ` and the first non-blank line of the prompt, cut to [`TITLE_LINE_CHARS`] characters with `…`. A prompt with
-/// no text gives `ham: direct run`. Never starts `[goal:`.
+/// `line` without the marks of a Markdown heading (issue 1081): an opening run of one to six `#` that a space or the end of the line
+/// follows, and a closing run of `#` that a space precedes. A heading with no text gives an empty line; any other line is returned as
+/// it is (`#tag`, seven `#`, `C#`).
+fn without_heading_marks(line: &str) -> &str {
+    let hashes = line.bytes().take_while(|b| *b == b'#').count();
+    let rest = &line[hashes..];
+    if hashes == 0 || hashes > 6 || !(rest.is_empty() || rest.starts_with(' ')) {
+        return line;
+    }
+    let rest = rest.trim();
+    let body = rest.trim_end_matches('#');
+    if body.len() < rest.len() && (body.is_empty() || body.ends_with(' ')) {
+        body.trim_end()
+    } else {
+        rest
+    }
+}
+
+/// `ham: ` and the first non-blank line of the prompt without the marks of a Markdown heading, cut to [`TITLE_LINE_CHARS`] characters
+/// with `…`. A heading with no text counts as a blank line. A prompt with no text gives `ham: direct run`. Never starts `[goal:`.
 pub fn title(prompt: &str) -> String {
     let first = prompt
         .lines()
         .map(one_line)
+        .map(|l| without_heading_marks(&l).to_string())
         .find(|l| !l.is_empty())
         .unwrap_or_else(|| "direct run".to_string());
     let cut = if first.chars().count() > TITLE_LINE_CHARS {
@@ -93,6 +114,117 @@ pub struct PrFacts<'a> {
     /// What the review round did, from the summary: when it changed files and paths outside `.ham/` differ between the head when it began and
     /// the delivered head, the header says so ([`review_line`]).
     pub review: Option<&'a DirectReview>,
+    /// Issue 1131: the switches of route or model the summary records ([`switched`]): the run line then names the chosen model as chosen and
+    /// the model the run ended on, and [`switch_paragraph`] follows it. `None` for a run that did not switch or has no summary.
+    pub switched: Option<Switched<'a>>,
+}
+
+/// Issue 1131: what the summary records of a run that switched route or model.
+#[derive(Clone, Copy, Debug)]
+pub struct Switched<'a> {
+    /// The model id the run ended on (`summary.finalModel`).
+    pub final_model: &'a str,
+    /// Every confirmed switch, in order; at least one.
+    pub switches: &'a [DirectSwitch],
+    /// Every try of the prompt, in order (`summary.attempts`; empty when the summary lists none).
+    pub attempts: &'a [DirectAttempt],
+}
+
+/// The switches of a run whose summary records at least one and the model it ended on.
+pub fn switched(s: &DirectSummary) -> Option<Switched<'_>> {
+    let final_model = s.final_model.as_deref()?;
+    (!s.switches.is_empty()).then_some(Switched {
+        final_model,
+        switches: &s.switches,
+        attempts: &s.attempts,
+    })
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// `Attempt 3` or `Attempts 3 to 7` (`one` and `many` carry the capital or not) for a stretch of attempts in order.
+fn attempt_span(stretch: &[(u32, &str)], one: &str, many: &str) -> String {
+    match stretch {
+        [] => String::new(),
+        [(a, _)] => format!("{one} {a}"),
+        [(a, _), .., (b, _)] => format!("{many} {a} to {b}"),
+    }
+}
+
+/// Which attempts ran on which model: the attempts before the last stretch on the model the run ended on, with the models they used in
+/// the order of first use, then that stretch. `None` when no attempt names its model.
+fn attempts_sentence(s: &Switched<'_>) -> Option<String> {
+    let tried: Vec<(u32, &str)> = s
+        .attempts
+        .iter()
+        .filter_map(|a| a.model_id.as_deref().map(|m| (a.n, m)))
+        .collect();
+    let tail_from = tried
+        .iter()
+        .rposition(|(_, m)| *m != s.final_model)
+        .map_or(0, |i| i + 1);
+    let (earlier, tail) = tried.split_at(tail_from);
+    let mut models: Vec<&str> = Vec::new();
+    for &(_, m) in earlier {
+        if !models.contains(&m) {
+            models.push(m);
+        }
+    }
+    let before = attempt_span(earlier, "Attempt", "Attempts");
+    match (earlier.is_empty(), tail.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!("{before} ran on {}.", and_list(&models))),
+        (true, false) => Some(format!(
+            "{} ran on {}.",
+            attempt_span(tail, "Attempt", "Attempts"),
+            s.final_model
+        )),
+        (false, false) => Some(format!(
+            "{before} ran on {}; {} ran on {}.",
+            and_list(&models),
+            attempt_span(tail, "attempt", "attempts"),
+            s.final_model
+        )),
+    }
+}
+
+/// Issue 1131: the paragraph below the run line of a run that switched: which attempts ran on which model, and the failure the last
+/// switch followed (its detail, else its class). It names no model as the writer of the work: the records do not say which attempt
+/// changed which file.
+pub fn switch_paragraph(s: &Switched<'_>) -> String {
+    let mut parts: Vec<String> = attempts_sentence(s).into_iter().collect();
+    if let Some(last) = s.switches.last() {
+        let cause = match last
+            .detail
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            Some(d) if d.ends_with(['.', '!', '?', '…']) => format!("followed this failure: {d}"),
+            Some(d) => format!("followed this failure: {d}."),
+            None => {
+                let class = last.class.as_str();
+                let article = if class.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                    "an"
+                } else {
+                    "a"
+                };
+                format!("followed {article} {class} failure.")
+            }
+        };
+        parts.push(format!(
+            "The last switch, from {} to {}, {cause}",
+            last.from, last.to
+        ));
+    }
+    parts.join(" ")
 }
 
 /// The commit the harness made on the repository's head before the first prompt, and that head.
@@ -159,17 +291,55 @@ fn with_report_closing(name: &str) -> String {
     )
 }
 
-/// [`description`], with the closing sentence for a run that has a clean-checkout test report when `with_report` is set.
+/// [`description`], with the closing sentence for a run that has a clean-checkout test report when `with_report` is set. Issue 1131: when
+/// the description of a run that switched would pass [`PR_DESCRIPTION_MAX_CHARS`], the paragraph about the switches gives up its end
+/// first, so that the closing sentence stays.
 pub fn description_with(f: &PrFacts<'_>, with_report: bool) -> String {
+    let whole = description_parts(f, with_report, usize::MAX);
+    if whole.chars().count() <= PR_DESCRIPTION_MAX_CHARS {
+        return whole;
+    }
+    let without = description_parts(f, with_report, 0).chars().count();
+    let room = PR_DESCRIPTION_MAX_CHARS.saturating_sub(without);
+    head_chars(
+        &description_parts(f, with_report, room),
+        PR_DESCRIPTION_MAX_CHARS,
+    )
+    .to_string()
+}
+
+/// The description before its cut, with at most `switch_room` characters for the paragraph about the switches.
+fn description_parts(f: &PrFacts<'_>, with_report: bool, switch_room: usize) -> String {
     let name = f.engine.display_name();
     let mut out = String::new();
     out.push_str(&f.outcome.label_for_engine(f.engine, f.detail));
     out.push('\n');
-    out.push_str(&format!("Run {}. Model {}.", f.run_id, f.model_id));
+    match &f.switched {
+        Some(s) => out.push_str(&format!(
+            "Run {}. Chosen model {}. Ran on {} after {} switch{}.",
+            f.run_id,
+            f.model_id,
+            s.final_model,
+            s.switches.len(),
+            if s.switches.len() == 1 { "" } else { "es" }
+        )),
+        None => out.push_str(&format!("Run {}. Model {}.", f.run_id, f.model_id)),
+    }
     if let Some(w) = f.wall_s {
         out.push_str(&format!(" Wall time {}.", wall_time(w)));
     }
     out.push_str("\n\n");
+    // Issue 1131: the paragraph and the blank line after it take at most `switch_room` characters; cut, it ends with `…`.
+    if let Some(s) = &f.switched {
+        let p = switch_paragraph(s);
+        if switch_room >= p.chars().count() + 2 {
+            out.push_str(&p);
+            out.push_str("\n\n");
+        } else if switch_room > 3 {
+            out.push_str(head_chars(&p, switch_room - 3));
+            out.push_str("…\n\n");
+        }
+    }
     if let Some(line) = review_line(f) {
         out.push_str(&line);
         out.push_str("\n\n");
@@ -239,7 +409,7 @@ pub fn description_with(f: &PrFacts<'_>, with_report: bool) -> String {
             "Nothing in this pull request was checked by the harness. The zip carries what {name} reported (EVIDENCE.md)."
         )
     });
-    head_chars(&out, PR_DESCRIPTION_MAX_CHARS).to_string()
+    out
 }
 
 /// The whole message, quoted, as comments of at most [`COMMENT_MAX_CHARS`] characters each: one comment headed `Cline's last message, whole:` when it

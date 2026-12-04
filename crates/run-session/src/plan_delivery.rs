@@ -707,6 +707,7 @@ fn evidence(
         Some(s) => s.to_evidence(head_source),
         None => DirectEvidence {
             message_before_review: None,
+            copies: None,
             outcome,
             label: outcome.label_for_engine(engine, detail.map(String::as_str)),
             detail: detail.cloned(),
@@ -1231,6 +1232,8 @@ where
                         _ => None,
                     },
                     review: ev.review.as_ref(),
+                    // Issue 1131: the switches the summary records name the model the run ended on in the run line.
+                    switched: summary.as_ref().and_then(text::switched),
                 };
                 let target = serde_json::to_value(repo)
                     .map_err(|e| RunSessionError::Invalid(e.to_string()))?;

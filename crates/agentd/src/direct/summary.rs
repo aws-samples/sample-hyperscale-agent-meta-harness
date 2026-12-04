@@ -3,7 +3,8 @@
 //! `DirectSummary::validate`; a part that was not measured is absent (or `null` where the contract says null), never a
 //! zero standing in for it.
 
-use crate::direct::classify::Classified;
+use crate::direct::classify::{Classified, scrub_detail};
+use crate::direct::retry::IDLE_LIMIT_WORDS;
 use harness_protocol::common::{Engine, Usage};
 use harness_protocol::direct::{
     DIRECT_AGENT_ID, DIRECT_TURN, DirectAttempt, DirectFailoverNote, DirectFreshSession, DirectGit,
@@ -216,6 +217,23 @@ pub fn reclassify(summary: &mut DirectSummary, classified: &Classified, error: O
     summary.error = cut(error);
 }
 
+/// Issue 1130: the detail of a run whose last try failed on the engine's own idle limit is that try's detail, which names the limit and
+/// what agentd measured (`crate::direct::retry::idle_limit_note`); any other end keeps the classifier's words `d`.
+fn last_attempt_words(d: String, attempts: &[DirectAttempt]) -> String {
+    let said = attempts.last().and_then(|a| a.detail.as_deref());
+    match said {
+        Some(said)
+            if said
+                .strip_prefix(scrub_detail(&d).as_str())
+                .and_then(|rest| rest.strip_prefix(' '))
+                .is_some_and(|rest| rest.starts_with(IDLE_LIMIT_WORDS)) =>
+        {
+            said.to_string()
+        }
+        _ => d,
+    }
+}
+
 /// The summary of a finished (or failed) session that never waited for the user and never restarted.
 pub fn build_summary(i: SummaryInputs) -> DirectSummary {
     build_summary_with(i, SummaryExtras::default())
@@ -240,7 +258,13 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
         .chain(waited)
         .collect::<Vec<_>>();
     // A stop by the harness leads its detail, so that the label (`DirectOutcome::label_for`) can name it whatever else the run went through.
-    match i.classified.detail.clone() {
+    // Issue 1130: a run that ends on the engine's own idle limit says what its last attempt said about it.
+    match i
+        .classified
+        .detail
+        .clone()
+        .map(|d| last_attempt_words(d, &i.attempts))
+    {
         Some(d) if d.starts_with(HARNESS_STOP_PREFIX) => detail.insert(0, d),
         Some(d) => detail.push(d),
         None => {}

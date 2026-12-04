@@ -1,7 +1,8 @@
 //! `ham pr <runId>` for a run with no pull request says what is true for the state the run is in.
 //! A run that ended blocked and a paused zip-only run both read "has no PR yet", as if one would come:
 //!
-//! - a run that delivered a zip and no pull request has none by design, whatever status it ended with (`complete`, `paused`, `stalled`);
+//! - a zip-only run that delivered has none by design, whatever status it ended with (`complete`, `paused`, `stalled`);
+//! - a repository run that delivered a zip and no pull request says that none was opened, how it ended and why;
 //! - a run that ended blocked or was cleared delivered nothing and opens none, and the line says where its saved work is;
 //! - a run that still works may get one: "no PR yet".
 //!
@@ -124,5 +125,143 @@ async fn b846_pr_of_a_run_that_still_works_says_no_pr_yet() {
             err.contains(&format!("run {run} has no PR yet (status active)")),
             "{err}"
         );
+    }
+}
+
+/// A run on a CodeCommit repository, started through the service as `ham --repo cc:<name>` starts one.
+async fn new_repo_run(fake: &Fake, prompt: &str) -> String {
+    let api = ham::api::Api::new(std::sync::Arc::new(
+        ham::https::HttpsPlane::new(
+            &fake.endpoint,
+            ham::sigv4::Signer::new(support::REGION, support::creds()),
+        )
+        .unwrap(),
+    ));
+    api.start_direct_run(
+        &serde_json::from_value(json!({
+            "prompt": prompt, "target": {"mode": "repo", "repo": "cc:hamh-e2e-python-calc"},
+            "model": "global.anthropic.claude-sonnet-5-5"
+        }))
+        .unwrap(),
+        &format!("k-{prompt}"),
+    )
+    .await
+    .unwrap()
+    .run_id
+}
+
+// Issue 1075: a repository run that the harness ended and that changed no file delivered its zip and opened no pull request. Its
+// line said "no PR by design", the words of a zip-only run, and did not name how the run ended.
+#[tokio::test]
+async fn i1075_pr_of_a_delivered_repository_run_without_a_link_says_none_was_opened_and_names_the_outcome()
+ {
+    let fake = Fake::start().await;
+    let run = new_repo_run(&fake, "pr-repo-unchanged").await;
+    let h = home(&fake, "pr-repo-unchanged");
+    let label = "Cline stopped: the harness ended the run (Cline made no progress in 20 minutes)";
+    fake.mem.harness(
+        &run,
+        EventType::GoalStatus,
+        json!({"status": "complete", "phase": "delivering"}),
+    );
+    fake.mem.harness(
+        &run,
+        EventType::DeliveryReady,
+        json!({"artifactId": "01M5A2R7K3C9XJ4D8E6F0000AB", "sha256": "cd".repeat(32), "sizeBytes": 1234}),
+    );
+    fake.mem.harness(
+        &run,
+        EventType::RunCompleted,
+        json!({"status": "complete", "outcome": "stopped_other", "label": label,
+               "detail": "The harness ended the run: Cline made no progress in 20 minutes. No pull request: Cline left the repository unchanged"}),
+    );
+    for err in no_pr_lines(&h, &run).await {
+        assert!(
+            err.contains(&format!(
+                "run {run} has no PR (status complete): no pull request was opened for this repository run."
+            )),
+            "{err}"
+        );
+        assert!(
+            err.contains(label),
+            "the line names how the run ended: {err}"
+        );
+        assert!(
+            err.contains(&format!(
+                "run {run} has no PR (status complete): no pull request was opened for this repository run. How the run ended: {label}. \
+                 The harness ended the run: Cline made no progress in 20 minutes. No pull request: Cline left the repository unchanged. \
+                 Get the code with `ham pull {run}` (the zip) or `ham clone {run}` (a git repository on this machine)"
+            )),
+            "the whole line, each part a sentence of its own: {err}"
+        );
+        assert!(
+            err.contains("No pull request: Cline left the repository unchanged"),
+            "the line says why none was opened: {err}"
+        );
+        assert!(err.contains(&format!("ham pull {run}")), "{err}");
+        assert!(err.contains(&format!("ham clone {run}")), "{err}");
+        assert!(
+            !err.contains("by design"),
+            "only a zip-only run has none by design: {err}"
+        );
+        assert!(!err.contains("no PR yet"), "{err}");
+    }
+}
+
+// Issue 1075, its check: a run whose detail is only the no-pull-request part reads it as a sentence of its own, with a capital letter.
+#[tokio::test]
+async fn i1075_pr_of_a_delivered_repository_run_whose_detail_is_only_the_no_pr_part_reads_it_as_a_sentence()
+ {
+    let fake = Fake::start().await;
+    let run = new_repo_run(&fake, "pr-repo-detail-alone").await;
+    let h = home(&fake, "pr-repo-detail-alone");
+    fake.mem.harness(
+        &run,
+        EventType::GoalStatus,
+        json!({"status": "complete", "phase": "delivering"}),
+    );
+    fake.mem.harness(
+        &run,
+        EventType::DeliveryReady,
+        json!({"artifactId": "01M5A2R7K3C9XJ4D8E6F0000AC", "sha256": "cd".repeat(32), "sizeBytes": 1234}),
+    );
+    fake.mem.harness(
+        &run,
+        EventType::RunCompleted,
+        json!({"status": "complete", "outcome": "reported_done", "label": "Cline reported done",
+               "detail": "no pull request: Cline left the repository unchanged"}),
+    );
+    for err in no_pr_lines(&h, &run).await {
+        assert!(
+            err.contains(&format!(
+                "run {run} has no PR (status complete): no pull request was opened for this repository run. How the run ended: \
+                 Cline reported done. No pull request: Cline left the repository unchanged. Get the code with `ham pull {run}`"
+            )),
+            "the detail is a sentence of its own: {err}"
+        );
+        assert!(!err.contains(". no pull request:"), "{err}");
+    }
+}
+
+// Issue 1075: when the run's target cannot be read, the line does not claim that the run has no pull request by design.
+#[tokio::test]
+async fn i1075_pr_of_a_delivered_run_whose_target_cannot_be_read_claims_no_design_and_names_the_commands()
+ {
+    let fake = Fake::start().await;
+    let run = new_repo_run(&fake, "pr-target-unread").await;
+    let h = home(&fake, "pr-target-unread");
+    deliver_stopped(&fake, &run, "complete", "Cline reported done");
+    fake.faults
+        .run_get_500
+        .store(u32::MAX, std::sync::atomic::Ordering::SeqCst);
+    for err in no_pr_lines(&h, &run).await {
+        assert!(
+            err.contains(&format!("run {run} has no PR (status complete)")),
+            "{err}"
+        );
+        assert!(err.contains("Cline reported done"), "{err}");
+        assert!(err.contains(&format!("ham pull {run}")), "{err}");
+        assert!(err.contains(&format!("ham clone {run}")), "{err}");
+        assert!(!err.contains("by design"), "{err}");
     }
 }

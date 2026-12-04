@@ -472,26 +472,32 @@ def check_red_first(root: Path, commits: list, start: int = 0) -> tuple:
 
 def test_changes(root: Path, start: int = 0) -> tuple:
     """(deleted test files, skip markers added, assertion count after each commit, test lines seen) over the history, from `git log -p`.
-    Deletions and skips are reported for the commits from index `start` on; the count includes the commits before it."""
-    code, out = git(root, "log", "--topo-order", "--reverse", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-renames", "--format=@@@%H%x09%s")
+    Deletions and skips are reported for the commits from index `start` on; the count includes the commits before it. The patch is read a line at a
+    time, so the memory follows its longest line."""
+    proc = subprocess.Popen(["git", "-C", str(root), "-c", "core.quotepath=false", "log", "--topo-order", "--reverse", "-p", "-U0", "--no-color",  # nosec B603: argument list, no shell; B607: git on PATH
+                             "--no-ext-diff", "--no-renames", "--format=@@@%H%x09%s"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     deleted, skipped, totals = [], [], []
-    running, path, exempt, sha, seen_test, index = 0, None, False, "", False, -1
-    for line in out.split("\n") if code == 0 else []:
+    running, path, exempt, sha, seen_test, index, tested = 0, None, False, "", False, -1, False
+    for line in (t for raw in proc.stdout for t in raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").split("\n")):
         if line.startswith("@@@"):
             if sha:
                 totals.append(running)
             sha, _, subject = line[3:].partition("\t")
-            exempt, path, index = subject.startswith("test-fix:"), None, index + 1
+            exempt, path, index, tested = subject.startswith("test-fix:"), None, index + 1, False
         elif line.startswith("diff --git "):
             path = line.rsplit(" b/", 1)[-1]
-        elif line.startswith("deleted file mode") and path and is_test(path) and not exempt and index >= start:
+            tested = is_test(path)
+        elif line.startswith("deleted file mode") and tested and not exempt and index >= start:
             deleted.append("%s (%s)" % (path, sha[:7]))
-        elif path and is_test(path) and not exempt and line and line[0] in "+-" and not line.startswith(("+++", "---")):
+        elif tested and not exempt and line and line[0] in "+-" and not line.startswith(("+++", "---")):
             seen_test = seen_test or index >= start
             if line[0] == "+" and SKIP.search(line) and index >= start:
                 skipped.append("%s (%s)" % (path, sha[:7]))
             if ASSERTION.search(line):
                 running += 1 if line[0] == "+" else -1
+    proc.stdout.close()
+    if proc.wait() != 0:
+        return [], [], [], False
     if sha:
         totals.append(running)
     return deleted, skipped, totals, seen_test

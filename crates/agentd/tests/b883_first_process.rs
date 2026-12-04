@@ -1845,6 +1845,9 @@ const NOISE_FACTOR: f64 = 3.0;
 ///
 /// The noise of a run grows with whatever else the machine does, and the bound with it. In a run of many tests this test therefore
 /// gets every test thread (a row of `.config/nextest.toml`): no other test of the run works beside the turns it times.
+///
+/// A pass of this test is no claim about upload waits: their guard is
+/// [`b965_the_uploads_of_a_cost_turn_do_not_wait_for_the_acknowledgement_of_their_head`] with `tests/b970_no_delay.rs`.
 #[tokio::test(flavor = "multi_thread")]
 async fn b883_cost_a_turn_behind_process_1_against_process_1_serving_itself() {
     if skipped() {
@@ -2096,7 +2099,9 @@ async fn arrivals_of_a_cost_turn(role: bool, one_processor: bool) -> Vec<Arrival
 ///
 /// Each turn must have sent the two uploads that waited on a kept connection. Requests that waited in
 /// [`WAIT_TURNS_NEED`] of the turns fail the test with a text that names the wait and the requests; a wait in one turn only is
-/// printed. The cost test itself is as it was.
+/// printed. Each of the two kinds of turn below is judged by itself as well: requests that waited in [`WAIT_TURNS_NEED`] of the
+/// turns of one kind fail the test, and its text names the count of each kind. A pass of the cost test is no claim about upload
+/// waits: this test, with `tests/b970_no_delay.rs`, is their guard.
 ///
 /// Whether a worker without no-delay waits in a turn is a race inside the worker, and its outcome differs from machine to machine
 /// and with what else the machine does: an upload leaves as two writes only when the first piece of its file is not read yet at the
@@ -2239,17 +2244,34 @@ async fn b965_the_uploads_of_a_cost_turn_do_not_wait_for_the_acknowledgement_of_
             )
         })
         .collect();
+    // Each kind of turn by itself: the turns that run as the cost test's do, and the turns with the worker on one processor.
+    let of_kind = |one_processor: bool| {
+        turns_with_a_wait
+            .iter()
+            .filter(|turn| (**turn >= WAIT_TURNS / 2) == one_processor)
+            .count()
+    };
+    let (as_the_cost_test, on_one_processor) = (of_kind(false), of_kind(true));
     eprintln!(
-        "B965 turns_with_a_waiting_request={turns_with_a_wait:?} of {WAIT_TURNS} (the test fails from {WAIT_TURNS_NEED}) waited={waited:?}"
+        "B965 turns_with_a_waiting_request={turns_with_a_wait:?} of {WAIT_TURNS} (the test fails from {WAIT_TURNS_NEED}, in all turns or in the turns of one kind) as_the_cost_test={as_the_cost_test} of {} on_one_processor={on_one_processor} of {} waited={waited:?}",
+        WAIT_TURNS / 2,
+        WAIT_TURNS - WAIT_TURNS / 2,
     );
+    // A kind's count is part of the count of all turns, which therefore reaches the bound first; it stays, so that a wait in one
+    // turn of each kind still fails the test.
     assert!(
-        turns_with_a_wait.len() < WAIT_TURNS_NEED,
-        "UPLOAD WAIT: in {} of {WAIT_TURNS} turns of the cost scenario requests of the worker waited for the acknowledgement of \
-         their head: {waited:?}. In this run a client with Nagle's algorithm on took {:?} from its head to the first byte of its \
+        turns_with_a_wait.len() < WAIT_TURNS_NEED
+            && as_the_cost_test < WAIT_TURNS_NEED
+            && on_one_processor < WAIT_TURNS_NEED,
+        "UPLOAD WAIT: in {} of {WAIT_TURNS} turns of the cost scenario ({as_the_cost_test} of the {} that run as the cost test's \
+         turns do, {on_one_processor} of the {} with the worker on one processor) requests of the worker waited for the \
+         acknowledgement of their head: {waited:?}. In this run a client with Nagle's algorithm on took {:?} from its head to the first byte of its \
          body and a client with no-delay {:?}. While the requests of a turn wait like this, the turn times of the cost test \
          (b883_cost_a_turn_behind_process_1_against_process_1_serving_itself) sit on levels one such wait apart, and neither a \
          pass nor a failure of that test says anything about the first-process role.",
         turns_with_a_wait.len(),
+        WAIT_TURNS / 2,
+        WAIT_TURNS - WAIT_TURNS / 2,
         median_of(&n),
         median_of(&d),
     );

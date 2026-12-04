@@ -39,6 +39,10 @@
 //! of the two numbers are the protocol's, and they are the floors and the intervals that the guard was measured with. What the user set reaches a request
 //! in the `memoryGuard` member: the switch only as `false`, a number only when it is not the default.
 //!
+//! The row `run.idle_timeout_retries` (issues 1130 and 1138) is the count of resumes on the chosen route after the engine's own idle timeout
+//! before the service moves the run to the next route. Its bounds and default are the protocol's; a count other than the default reaches a
+//! request as `idleTimeoutRetries`.
+//!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
 //! `run.report_command_minutes`) live in the tables `[run]`,
@@ -133,11 +137,12 @@ pub enum Key {
     RunMemoryGuard,
     RunMemoryGuardFloorMib,
     RunMemoryGuardEveryMs,
+    RunIdleTimeoutRetries,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 57] = [
+    pub const ALL: [Key; 58] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -195,6 +200,7 @@ impl Key {
         Key::RunMemoryGuard,
         Key::RunMemoryGuardFloorMib,
         Key::RunMemoryGuardEveryMs,
+        Key::RunIdleTimeoutRetries,
     ];
 
     /// The row of this key.
@@ -405,6 +411,12 @@ impl Key {
                     .get_or_insert_with(RunTable::default)
                     .memory_guard_every_ms,
             ),
+            Key::RunIdleTimeoutRetries => Slot::Number(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .idle_timeout_retries,
+            ),
             Key::RunProviderSharing => Slot::Bool(
                 &mut cfg
                     .run
@@ -528,7 +540,7 @@ impl Kind {
     }
 
     /// A whole number of a [`Kind::Number`] as a person reads it, whether it is the default or a value the user set: the value with its unit
-    /// ("45 calls"), the unit in the singular for 1 ("1 minute"), and "off" for the 0 of a key whose least value is 0 (the command grace).
+    /// ("45 calls"), the unit in the singular for 1 ("1 minute", "1 retry"), and "off" for the 0 of a key whose least value is 0 (the command grace).
     /// `None` for a kind that is not a number.
     pub fn number_text(self, value: &str) -> Option<String> {
         let Kind::Number { min, unit, .. } = self else {
@@ -536,6 +548,11 @@ impl Kind {
         };
         if min == 0 && value == "0" {
             return Some("off".to_string());
+        }
+        if value == "1"
+            && let Some(stem) = unit.strip_suffix("ies")
+        {
+            return Some(format!("{value} {stem}y"));
         }
         let unit = if value == "1" {
             unit.strip_suffix('s').unwrap_or(unit)
@@ -728,7 +745,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 57] = [
+pub static ROWS: [Row; 58] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1671,6 +1688,25 @@ pub static ROWS: [Row; 57] = [
             },
             "Memory interval",
             "The time in ms between two reads of the available memory. A longer interval lets a command take more memory between two reads. What it takes in one interval plus one look at the processes must fit under the floor.",
+        )
+    },
+    Row {
+        default: DefaultValue::Number(harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES),
+        default_text: "1 retry",
+        wire: Some("idleTimeoutRetries"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunIdleTimeoutRetries,
+            ("run", "idle_timeout_retries"),
+            "run.idle_timeout_retries",
+            Kind::Number {
+                min: 0,
+                max: harness_protocol::direct::MAX_IDLE_TIMEOUT_RETRIES,
+                unit: "retries",
+            },
+            "Idle retries",
+            "How many times the service resumes a run on the model route you chose after the engine's own idle timeout ends a model request, before it moves the run to the next route: the same model's other route first, then the next model. A higher number waits longer on a slow route; 0 moves the run at the first timeout. Every other failure keeps the service's own count, which also bounds this one, and a run with one route keeps that count.",
         )
     },
 ];

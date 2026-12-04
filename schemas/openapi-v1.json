@@ -2353,6 +2353,15 @@
             ],
             "description": "Protocol 1.38.0: the user's goal-loop switch. Absent means the stage default, which is on; `ham ... --goal off`\nsends `{\"enabled\": false}` and agentd then places nothing for the engine's goal plugin and starts no loop. `--goal on` sends\n`{\"enabled\": true}`, which is the stage default said out loud."
           },
+          "idleTimeoutRetries": {
+            "description": "Protocol 1.70.0: the resumes on the route the user chose after the engine's own idle timeout (error -32603 `The operation timed\nout.`), before the worker switches to the next route of the run; 0 to [`crate::direct::MAX_IDLE_TIMEOUT_RETRIES`]. Absent (the\ndefault) means [`crate::direct::DEFAULT_IDLE_TIMEOUT_RETRIES`]; `ham` sends the user's `run.idle_timeout_retries` only when it is\nnot the default, so a request that keeps the default is byte for byte the request of protocol 1.69.0. The stage's own retry\ncount bounds it; every other failure keeps that count, and so does a run with one route. [`crate::direct::idle_timeout_retries_ok`]\nis the one check of `ham`, control-api (400 `bad-request`) and the worker. A stage that predates the member refuses a request\nthat holds it.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "inputWaitS": {
             "description": "Protocol 1.37.0: how many seconds the session may wait for the user's answer when Cline fails or gives up. Absent means 0: no\nwait, the run ends at the stop as before (scripts, the release gate and old clients send none). An interactive `ham` sends\n[`crate::direct::DEFAULT_CLIENT_INPUT_WAIT_S`] (1,800). 1 to [`crate::direct::MAX_INPUT_WAIT_S`]; 0 is never sent.",
             "format": "uint32",
@@ -2676,7 +2685,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.69.0"
+    "version": "1.70.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

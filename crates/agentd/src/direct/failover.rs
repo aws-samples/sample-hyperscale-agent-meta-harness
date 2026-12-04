@@ -5,6 +5,10 @@
 //!
 //! * The preferred route keeps the first slice's budget (3 resumes for a transient failure, 1 for a permanent one). A fallback route
 //!   gets 1 resume for a transient failure and none for a permanent one: the switch itself was the new try.
+//! * The engine's own idle timeout (error -32603 `The operation timed out.`) on the preferred route gets fewer resumes
+//!   ([`LadderPolicy::idle_timeout_retries`], default 1, never more than the transient budget): in the run records that hold it, a
+//!   third and a fourth try on the same route never answered, while the other profile of the same model did (issues 1130, 1138).
+//!   A run with one route keeps the transient budget: it has nowhere to switch to.
 //! * A route the provider refuses (model not found, access denied for the route) is left at once and never visited again in the
 //!   session. So is a route whose very first submission after a switch ends in a permanent error: the history or the settings do not
 //!   suit it.
@@ -112,6 +116,9 @@ pub struct LadderPolicy {
     pub wait_base: Duration,
     pub wait_factor: f64,
     pub wait_cap: Duration,
+    /// Resumes on the preferred route after the engine's own idle timeout, at most the transient budget of `preferred`
+    /// ([`harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES`]). A run with one route does not use it.
+    pub idle_timeout_retries: u32,
 }
 
 impl LadderPolicy {
@@ -124,8 +131,14 @@ impl LadderPolicy {
             wait_base: Duration::from_secs(30),
             wait_factor: 1.5,
             wait_cap: Duration::from_secs(300),
+            idle_timeout_retries: harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES,
         }
     }
+}
+
+/// Whether `err` is the engine's own idle timeout: error -32603 with the text [`crate::engine::faults::is_idle_timeout`] reads.
+pub fn is_idle_timeout(err: &AcpError) -> bool {
+    matches!(err, AcpError::Rpc { code: -32603, message, .. } if crate::engine::faults::is_idle_timeout(message))
 }
 
 /// Why the ladder gives up.
@@ -407,6 +420,11 @@ impl Ladder {
         }
         let allowed = if self.slots[cur].excluded || self.return_trial || self.hold {
             0
+        } else if cur == 0 && is_idle_timeout(err) {
+            self.policy
+                .preferred
+                .allowed(class)
+                .min(self.policy.idle_timeout_retries)
         } else if cur == 0 {
             self.policy.preferred.allowed(class)
         } else if class == RetryClass::Permanent {
@@ -562,6 +580,8 @@ pub struct FailoverPlan {
     pub routes: Vec<Route>,
     /// Resumes on a fallback route after a transient failure.
     pub fallback_retries: u32,
+    /// Resumes on the preferred route after the engine's own idle timeout ([`LadderPolicy::idle_timeout_retries`]).
+    pub idle_timeout_retries: u32,
     pub return_dwell: Duration,
     pub wait_base: Duration,
     pub wait_cap: Duration,
@@ -585,6 +605,7 @@ impl FailoverPlan {
         Self {
             routes,
             fallback_retries: 1,
+            idle_timeout_retries: harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES,
             return_dwell: Duration::from_secs(120),
             wait_base: Duration::from_secs(30),
             wait_cap: Duration::from_secs(300),
@@ -613,6 +634,7 @@ impl FailoverPlan {
     pub fn ladder(&self, preferred: RetryPolicy) -> Ladder {
         let mut policy = LadderPolicy::new(preferred);
         policy.fallback_transient_retries = self.fallback_retries;
+        policy.idle_timeout_retries = self.idle_timeout_retries;
         policy.return_dwell = self.return_dwell;
         policy.wait_base = self.wait_base;
         policy.wait_cap = self.wait_cap;

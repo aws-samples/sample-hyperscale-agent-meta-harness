@@ -225,6 +225,15 @@ pub fn predates_memory_guard_words(keys: &[&str]) -> String {
     )
 }
 
+/// What `ham` says when the stage predates the retries after the engine's idle timeout (issues 1130 and 1138): the key that put the member
+/// into the request, with its value, and the two ways out. Such a stage keeps its own count of resumes on the chosen route, and the
+/// request is not sent again without the member, because the run must not look as if it had taken the setting.
+pub fn predates_idle_timeout_retries_words(retries: u32) -> String {
+    format!(
+        "this stage predates the retries after the engine's idle timeout, so it cannot start a run with run.idle_timeout_retries = {retries}; run `ham config unset run.idle_timeout_retries` or update the stage (run ham update; ask the person who runs the stage if that is not you)"
+    )
+}
+
 /// What `ham` says when the stage predates attachments that are not text (protocol 1.69.0): the files the request carried as base64
 /// (`names`, their plain file names) and the two ways out. Such a stage cannot place a file's bytes, so the request is not sent again
 /// without them.
@@ -743,6 +752,23 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-memory-guard".into(),
                         message: predates_memory_guard_words(&memory_guard_keys(&m)),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // Issues 1130 and 1138: the retries after the engine's idle timeout, the `idleTimeoutRetries` member. The request is not sent again
+        // without the member.
+        let result = match (result, req.idle_timeout_retries) {
+            (Err(ApiError::Http { status: 400, error }), Some(n))
+                if names_member(&error, &body, "idleTimeoutRetries") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-idle-timeout-retries".into(),
+                        message: predates_idle_timeout_retries_words(n),
                         request_id: error.request_id,
                     },
                 });

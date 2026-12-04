@@ -160,6 +160,8 @@ pub struct AwsState {
     checksums: Mutex<BTreeMap<String, String>>,
     put_attempts: Mutex<BTreeMap<String, u32>>,
     put_failures: Mutex<Vec<(String, u32)>>,
+    /// Issue 1129: like `put_failures`, with the message of the error document (`FakeAws::fail_puts_saying`).
+    put_failures_saying: Mutex<Vec<(String, u32, String)>>,
     put_faults: Mutex<Vec<PutFault>>,
     head_attempts: Mutex<BTreeMap<String, u32>>,
     /// When set, every HEAD answers this status with no body (a 403 for a key the role may not list, a 500).
@@ -612,6 +614,8 @@ impl axum::serve::Listener for AckHolding {
     }
 }
 
+/// The connection record of the fake that holds its acknowledgements back: its `closed` flag is set as the plain fake's is, by the
+/// drop of [`ConnectionOpen`] when the task that served the connection ends.
 impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, AckHolding>>
     for Connection
 {
@@ -765,6 +769,25 @@ async fn s3_put(
         .unwrap()
         .entry(full.clone())
         .or_insert(0) += 1;
+    {
+        let mut fails = s.put_failures_saying.lock().unwrap();
+        if let Some(f) = fails
+            .iter_mut()
+            .find(|(sub, left, _)| full.contains(sub.as_str()) && *left > 0)
+        {
+            if f.1 != u32::MAX {
+                f.1 -= 1;
+            }
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(
+                    "<Error><Code>InternalError</Code><Message>{}</Message></Error>",
+                    f.2
+                ),
+            )
+                .into_response();
+        }
+    }
     {
         let mut fails = s.put_failures.lock().unwrap();
         if let Some(f) = fails
@@ -1440,6 +1463,16 @@ impl FakeAws {
             .push((substring.to_string(), times));
     }
 
+    /// Issue 1129: the next `times` PUTs whose bucket/key contains `substring` answer 500 with `message` in the error document
+    /// (`u32::MAX`: every one). They are looked at before those of [`fail_puts`](Self::fail_puts).
+    pub fn fail_puts_saying(&self, substring: &str, times: u32, message: &str) {
+        self.state.put_failures_saying.lock().unwrap().push((
+            substring.to_string(),
+            times,
+            message.to_string(),
+        ));
+    }
+
     /// The next `times` PUTs whose bucket/key contains `substring` STORE their body and then end as `how`: the object is committed and
     /// only the answer is lost (a dropped connection, a 5xx after the commit, a timeout).
     pub fn fail_puts_after_store(&self, substring: &str, times: u32, how: PutFailure) {
@@ -1982,6 +2015,9 @@ pub struct Opts {
     /// `request.json` of a run in process, so that request is byte for byte what it was. For a real `agentd serve` process `None`
     /// sends `{"enabled": false}`: that process would read the memory of the machine the test runs on.
     pub memory_guard: Option<serde_json::Value>,
+    /// Issues 1130 and 1138: `StartDirectRunRequest.idleTimeoutRetries`. `None` leaves the member out of `request.json`, so the
+    /// request of every other test is byte for byte what it was.
+    pub idle_timeout_retries: Option<u32>,
     /// The parameters of the tests of the rig's own start ([`StartTest`]); the default changes nothing.
     pub start_test: StartTest,
 }
@@ -2068,6 +2104,7 @@ impl Default for Opts {
             one_processor: false,
             memory: None,
             memory_guard: None,
+            idle_timeout_retries: None,
             start_test: StartTest::default(),
         }
     }
@@ -2876,6 +2913,9 @@ impl Direct {
         }
         if let Some(s) = opts.report_step_s {
             request_value["reportStepS"] = serde_json::json!(s);
+        }
+        if let Some(n) = opts.idle_timeout_retries {
+            request_value["idleTimeoutRetries"] = serde_json::json!(n);
         }
         if let Some(t) = &opts.test_command {
             request_value["testCommand"] = serde_json::json!(t);

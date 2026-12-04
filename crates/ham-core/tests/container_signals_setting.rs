@@ -39,7 +39,7 @@ fn request_json(cfg: &Config, extra: &[&str]) -> Value {
 fn b632_the_registry_has_the_row_as_its_last_key_with_the_default_list_and_the_compute_member() {
     // The default_engine row, the update_source row, the two copy interval rows and the row of the delivery
     // note follow it now, the row of reading a stopped session's storage back, the row of the update notice and the row of the earlier run's records.
-    let last = Key::ALL.len() - 14;
+    let last = Key::ALL.len() - 15;
     assert_eq!(Key::ALL[last], Key::RunContainerSignals);
     assert_eq!(ROWS.len(), Key::ALL.len());
     assert_eq!(KEYS.len(), Key::ALL.len());

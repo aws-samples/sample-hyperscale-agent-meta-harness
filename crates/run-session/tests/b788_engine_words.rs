@@ -29,6 +29,7 @@ fn facts(engine: Engine, message: Option<&str>) -> PrFacts<'_> {
         continues: None,
         starter: None,
         review: None,
+        switched: None,
     }
 }
 

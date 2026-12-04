@@ -192,7 +192,7 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
 // Added one row, the earlier records.
 // Added one row, the prompt as the goal, and one more, prompt help.
 // Added three, the settings of the memory guard.
-const WHOLE_LIST_ROWS: u16 = 72;
+const WHOLE_LIST_ROWS: u16 = 73;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -262,7 +262,7 @@ fn rows_are_generated_from_the_registry_and_the_locked_line_names_the_seven_clas
         ],
         "{text}"
     );
-    assert_eq!(ROWS.len(), 57);
+    assert_eq!(ROWS.len(), 58);
     // The groups of the registry head the rows.
     for g in ["Run", "Interface", "Paths", "Run limits", "Connection"] {
         assert!(

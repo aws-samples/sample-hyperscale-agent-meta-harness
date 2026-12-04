@@ -316,3 +316,211 @@ async fn b881_cost_of_the_spacing_of_the_copies_in_whole_runs() {
         "a run stored fewer than two copies in its window: {a1:?} {b:?} {a2:?}"
     );
 }
+
+/// Issue 1129: the probe of a measurement arm, with the looks at the root volume it answered counted. `look` false: the look measures
+/// nothing (what a probe with no root volume answers), so the arm is the watch without the root look; true: the host probe's look.
+#[derive(Debug)]
+struct RootArm {
+    host: agentd::direct::disk::HostDisk,
+    /// The run's folder on the root volume (`agent_data`), where the long call writes.
+    dir: std::path::PathBuf,
+    look: bool,
+    looks: std::sync::atomic::AtomicU32,
+}
+
+impl DiskProbe for RootArm {
+    fn measure(&self) -> BoxFuture<'_, Reading> {
+        Box::pin(async { Reading::default() })
+    }
+
+    fn storage_used(&self) -> BoxFuture<'_, (Option<u64>, bool)> {
+        Box::pin(async { (Some(12), false) })
+    }
+
+    fn root_check(&self) -> BoxFuture<'_, agentd::direct::disk::RootCheck> {
+        Box::pin(async move {
+            if !self.look {
+                return agentd::direct::disk::RootCheck::default();
+            }
+            let check = self.host.root_check().await;
+            self.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            check
+        })
+    }
+}
+
+/// The folder of the run on the root volume, the worker's own, as a session makes it.
+fn own_folder(d: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(d).unwrap();
+    std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn root_arm(label: &str, look: bool) -> (Arc<RootArm>, std::path::PathBuf) {
+    let root = common::scratch(label);
+    own_folder(&root);
+    let agent_data = root.join(RUN).join("direct");
+    own_folder(&root.join(RUN));
+    own_folder(&agent_data);
+    let ws = common::scratch(&format!("{label}-ws"));
+    own_folder(&ws);
+    own_folder(&ws.join(RUN));
+    let host = agentd::direct::disk::HostDisk::new(&root, &ws)
+        .with_write_dirs([agent_data.clone(), ws.join(RUN)]);
+    (
+        Arc::new(RootArm {
+            host,
+            dir: agent_data,
+            look,
+            looks: std::sync::atomic::AtomicU32::new(0),
+        }),
+        ws,
+    )
+}
+
+fn arm_watch(probe: Arc<RootArm>, ws: &Path, rec: &Arc<EventRecorder>) -> StorageWatch {
+    StorageWatch::new(WatchSetup {
+        writes: Arc::new(HostWrites),
+        probe,
+        rec: rec.clone(),
+        log: MemoryLog::new(),
+        run_id: RUN.to_string(),
+        session: 1,
+        run_dir: ws.join(RUN),
+        limits: Limits::default(),
+        test_refusal: false,
+    })
+}
+
+fn no_space_result(id: &str) -> serde_json::Value {
+    json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "failed",
+           "rawOutput": json!([{"query": "make", "result": "cp: error writing 'out.bin': No space left on device", "success": false}]).to_string()}})
+}
+
+fn tool_call(id: &str) -> serde_json::Value {
+    json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call", "toolCallId": id, "title": "run_commands: make",
+           "kind": "execute", "status": "pending", "rawInput": {"commands": ["make"]}}})
+}
+
+/// The long tool call's stand-in: 128 MiB written in 1 MiB pieces to the root volume's folder and synced, then removed.
+fn long_call(dir: &Path, n: usize) -> Duration {
+    use std::io::Write as _;
+    let path = dir.join(format!("long-{n}.bin"));
+    let piece = vec![0x5au8; 1 << 20];
+    let t = Instant::now();
+    let mut f = std::fs::File::create(&path).unwrap();
+    for _ in 0..128 {
+        f.write_all(&piece).unwrap();
+    }
+    f.sync_all().unwrap();
+    let took = t.elapsed();
+    drop(f);
+    std::fs::remove_file(&path).unwrap();
+    took
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "a measurement: run with --run-ignored only --no-capture"]
+async fn i1129_cost_of_the_root_look_beside_tool_calls() {
+    let rec = EventRecorder::new(RUN, "direct");
+    let (off_probe, off_ws) = root_arm("i1129-cost-off", false);
+    let (on_probe, on_ws) = root_arm("i1129-cost-on", true);
+    let off = arm_watch(off_probe.clone(), &off_ws, &rec);
+    let on = arm_watch(on_probe.clone(), &on_ws, &rec);
+    let (off_task, on_task) = (off.start(), on.start());
+    // 1. A short tool call: from a tool result that names no space left on device to the next event of the engine taken.
+    let (mut s1, mut s2, mut sb) = (Vec::new(), Vec::new(), Vec::new());
+    for round in 0..10 {
+        for arm in ["a1", "b", "a2"] {
+            let w = if arm == "b" { &on } else { &off };
+            let mut c = DirectCollector::new(rec.clone())
+                .with_engine("cline")
+                .with_storage_watch(w.clone());
+            for i in 0..30 {
+                let id = format!("s{round}-{arm}-{i}");
+                c.on_notification("session/update", &tool_call(&id));
+                let t = Instant::now();
+                c.on_notification("session/update", &no_space_result(&id));
+                c.on_notification("session/update", &tool_call(&format!("{id}-next")));
+                let took = t.elapsed();
+                match arm {
+                    "a1" => s1.push(took),
+                    "a2" => s2.push(took),
+                    _ => sb.push(took),
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+    }
+    // 2. A long tool call: its run time while tool results that name no space arrive every 5 ms beside it.
+    let (mut l1, mut l2, mut lb) = (Vec::new(), Vec::new(), Vec::new());
+    let mut n = 0usize;
+    for round in 0..5 {
+        for arm in ["a1", "b", "a2"] {
+            let (w, dir) = if arm == "b" {
+                (&on, on_probe.dir.clone())
+            } else {
+                (&off, off_probe.dir.clone())
+            };
+            n += 1;
+            let job = tokio::task::spawn_blocking(move || long_call(&dir, n));
+            let mut c = DirectCollector::new(rec.clone())
+                .with_engine("cline")
+                .with_storage_watch(w.clone());
+            let mut i = 0;
+            while !job.is_finished() {
+                let id = format!("l{round}-{arm}-{i}");
+                c.on_notification("session/update", &tool_call(&id));
+                c.on_notification("session/update", &no_space_result(&id));
+                i += 1;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let took = job.await.unwrap();
+            match arm {
+                "a1" => l1.push(took),
+                "a2" => l2.push(took),
+                _ => lb.push(took),
+            }
+        }
+    }
+    for w in [&off, &on] {
+        tokio::time::timeout(Duration::from_secs(60), w.idle())
+            .await
+            .unwrap();
+    }
+    off_task.stop().await;
+    on_task.stop().await;
+    let looks = on_probe.looks.load(std::sync::atomic::Ordering::SeqCst);
+    let us = |d: Duration| d.as_secs_f64() * 1e6;
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    println!(
+        "i1129 cost, a short tool call: from a tool result that names no space left to the next event taken, 10 rounds of 30 results for each arm in turn (a1, b, a2):"
+    );
+    let m1 = show("arm A (the watch, no root look), first ", &s1);
+    let m2 = show("arm A (the watch, no root look), second", &s2);
+    let mb = show("arm B (the watch and the root look)    ", &sb);
+    println!(
+        "  B against A (median of both A arms): {:+.1} us; noise, A second against A first: {:+.1} us",
+        us(mb) - (us(m1) + us(m2)) / 2.0,
+        us(m2) - us(m1)
+    );
+    println!(
+        "i1129 cost, a long tool call: 128 MiB written to the root volume's folder and synced, with a tool result that names no space every 5 ms beside it, 5 rounds for each arm in turn (a1, b, a2):"
+    );
+    let n1 = show("arm A (the watch, no root look), first ", &l1);
+    let n2 = show("arm A (the watch, no root look), second", &l2);
+    let nb = show("arm B (the watch and the root look)    ", &lb);
+    println!(
+        "  B against A (median of both A arms): {:+.1} ms; noise, A second against A first: {:+.1} ms; looks at the root volume in arm B: {looks}",
+        ms(nb) - (ms(n1) + ms(n2)) / 2.0,
+        ms(n2) - ms(n1)
+    );
+    // The looks ran beside the calls in arm B and in no other arm; no write was refused, so no notice was made.
+    assert!(looks >= 1, "{looks} looks at the root volume");
+    assert_eq!(off_probe.looks.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(
+        !rec.drain().iter().any(|e| matches!(&e.payload,
+            harness_protocol::envelope::Payload::Inline { value } if value["reason"] == "disk_low" || value["reason"] == "storage_refused")),
+        "a write that worked made a notice"
+    );
+}

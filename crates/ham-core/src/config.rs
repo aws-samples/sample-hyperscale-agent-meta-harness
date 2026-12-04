@@ -284,6 +284,10 @@ pub struct RunTable {
     /// `memoryGuard.intervalMs`. Unset, or the default, sends no member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_guard_every_ms: Option<u32>,
+    /// The resumes on the chosen route after the engine's own idle timeout (issues 1130 and 1138); the request carries it as
+    /// `idleTimeoutRetries`. Unset, or the default, sends no member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_retries: Option<u32>,
 }
 
 /// The keys of `[research]`.
@@ -446,7 +450,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 57] = [
+pub const KEYS: [(&str, &str); 58] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -504,6 +508,7 @@ pub const KEYS: [(&str, &str); 57] = [
     ("run.memory_guard", "run.memory_guard"),
     ("run.memory_guard_floor_mib", "run.memory_guard_floor_mib"),
     ("run.memory_guard_every_ms", "run.memory_guard_every_ms"),
+    ("run.idle_timeout_retries", "run.idle_timeout_retries"),
 ];
 
 /// The default of `run.prompt_help`: prompt help is on.

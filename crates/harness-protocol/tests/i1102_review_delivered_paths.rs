@@ -211,8 +211,8 @@ fn i1102_without_the_members_the_sentence_is_the_one_before() {
 }
 
 #[test]
-fn i1102_the_protocol_is_1_69_0_and_the_runtime_schema_holds_the_two_members() {
-    assert_eq!(PROTOCOL_VERSION, "1.69.0");
+fn i1102_the_protocol_is_1_70_0_and_the_runtime_schema_holds_the_two_members() {
+    assert_eq!(PROTOCOL_VERSION, "1.70.0");
     let docs: std::collections::BTreeMap<&str, Value> = all_schemas().into_iter().collect();
     let rt = &docs["runtime.schema.json"];
     let defs = rt

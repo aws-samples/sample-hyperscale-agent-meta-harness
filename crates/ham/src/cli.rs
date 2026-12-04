@@ -783,6 +783,17 @@ async fn cmd_start_direct(
         if let Some(engine) = resolved.engine_member() {
             start["engine"] = json!(engine);
         }
+        // Issue 1080: the settings a script checks the run against, under the request's own names and only when the request carries
+        // them; a member that is absent leaves the stage's own default, as in the request.
+        if let Some(base) = &request.base_ref {
+            start["baseRef"] = json!(base);
+        }
+        if let Some(compute) = &request.compute {
+            start["compute"] = json!(compute.mode);
+        }
+        if let Some(max_run_s) = request.max_run_s {
+            start["maxRunS"] = json!(max_run_s);
+        }
         // A follow-up says which target the new run has and where that came from.
         if let Some(note) = follows {
             start["target"] = note.target.clone();
@@ -1474,10 +1485,16 @@ async fn cmd_resume<P: ControlPlane>(
         }
     };
     if dry_run {
+        // Issue 1115: what each run delivered, from its delivery events, is named before the follow-up it would start.
+        let mut reads = Vec::with_capacity(plan.resume.len());
+        for id in &plan.resume {
+            reads.push(read_delivery(api, id).await);
+        }
         let planned: Vec<serde_json::Value> = plan
             .resume
             .iter()
-            .map(|id| json!({"runId": id, "result": "would-resume", "mode": "follow_up"}))
+            .zip(&reads)
+            .map(|(id, read)| ham_core::resume::dry_run_json(id, read))
             .chain(
                 plan.skipped
                     .iter()
@@ -1489,8 +1506,10 @@ async fn cmd_resume<P: ControlPlane>(
                 out.out_line(v);
             }
         } else {
-            for id in &plan.resume {
-                out.out_line(format!("run {id}: would start a follow-up run"));
+            for (id, read) in plan.resume.iter().zip(&reads) {
+                for line in ham_core::resume::dry_run_lines(id, read) {
+                    out.out_line(line);
+                }
             }
             for s in &plan.skipped {
                 out.out_line(format!("run {}: skipped: {}", s.run_id, s.why));
@@ -1523,6 +1542,24 @@ async fn cmd_resume<P: ControlPlane>(
     i32::from(outcomes.iter().any(|o| o.result.is_err()))
 }
 
+/// Issue 1115: what `run_id` delivered, from its delivery events as `ham pr` reads them (invariant 4), for the dry run of `ham resume`;
+/// the words of the error when the events could not be read.
+async fn read_delivery<P: ControlPlane>(
+    api: &Api<P>,
+    run_id: &str,
+) -> ham_core::resume::DeliveryRead {
+    let mut state = RunState::new(run_id);
+    match api.poll(&mut state).await {
+        Ok(_) => {
+            let v = state.view();
+            ham_core::resume::DeliveryRead::Read {
+                pr_url: v.pr_url.clone(),
+                zip: v.zip.clone(),
+            }
+        }
+        Err(e) => ham_core::resume::DeliveryRead::Unread(e.to_string()),
+    }
+}
 /// The configured `/v1` client from `config.toml` (for `ham-admin`, which shares it).
 pub async fn configured_api() -> Result<Api<HttpsPlane>, String> {
     let (cfg, shown) = load_config()?;
@@ -1606,14 +1643,26 @@ fn line_with_backend(line: &str, alias: Option<String>) -> String {
 
 /// The JSON of one run of `ham runs --json`: the summary as the service wrote it,
 /// plus `name` and `nameSource` when the row has a name and `tags` when
-/// the row has the member. No other member of the index row (`title`, `model`, `lastActivity`,
-/// `outcome`) is added. The `phase` is written as the line writes it: `delivered` for a
-/// `complete` run whose stored phase is `delivering`, every other pair as stored. `ham runs`, `ham watch --json` and this JSON agree.
+/// the row has the member. The row's `model` (the model the run was started with),
+/// `lastActivity` (for a run that has ended, the time the service recorded its end; for an active run, its newest event) and `outcome`
+/// (the harness label of how the run ended) are added when the row carries them (issues 1075, 1077 and 1080), each cleaned like every API
+/// string. The row's `title`, the first line of the prompt, is not added. The `phase` is written as the line writes it:
+/// `delivered` for a run that delivered (`complete`, `paused` or `stalled`) whose stored phase
+/// is `delivering`, every other pair as stored. `ham runs`, `ham watch --json` and this JSON agree.
 pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     let mut v = serde_json::to_value(&r.summary).unwrap_or_default();
     if let Some(obj) = v.as_object_mut() {
         let phase = ham_core::render::phase_listed(Some(r.summary.status), Some(r.summary.phase));
         obj.insert("phase".into(), json!(phase));
+        for (key, value) in [
+            ("model", &r.model),
+            ("lastActivity", &r.last_activity),
+            ("outcome", &r.outcome),
+        ] {
+            if let Some(value) = value {
+                obj.insert(key.into(), json!(sanitize_line(value)));
+            }
+        }
     }
     if let (Some(name), Some(obj)) = (&r.name, v.as_object_mut()) {
         obj.insert("name".into(), json!(name));

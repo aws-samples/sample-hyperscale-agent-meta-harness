@@ -368,6 +368,11 @@ pub fn render_evidence_for(
         ));
     }
     line(String::new());
+    // Issue 1129: the copies of the work that could not be saved in the session, when one could not.
+    if let Some(c) = d.copies.as_ref().filter(|c| c.failures > 0) {
+        line(copies_sentence(c, &r.run_id));
+        line(String::new());
+    }
     line("## Contents".into());
     line(String::new());
     line(format!(
@@ -384,6 +389,53 @@ pub fn render_evidence_for(
     }
     line("- `MANIFEST.sha256`: SHA-256 of every other file, `sha256sum -c` format".into());
     md
+}
+
+/// Issue 1129: the paragraph of "What the harness did" about the copies of the work that the session could not save: how many, when
+/// the first and the last did (one time for one), why the last one did, how many were stored and the command that downloads the newest
+/// stored copy. The summary of an older worker has the counts alone.
+pub fn copies_sentence(c: &harness_protocol::direct::DirectSnapshots, run_id: &str) -> String {
+    let n = c.failures;
+    let mut s = if n == 1 {
+        "In this session, 1 copy of the work could not be saved".to_string()
+    } else {
+        format!("In this session, {n} copies of the work could not be saved")
+    };
+    match (n, c.first_failed_at.as_deref(), c.last_failed_at.as_deref()) {
+        (1, _, Some(at)) | (1, Some(at), None) => s.push_str(&format!(", at {}", minute_utc(at))),
+        (_, Some(first), Some(last)) => s.push_str(&format!(
+            ", the first at {} and the last at {}",
+            minute_utc(first),
+            minute_utc(last)
+        )),
+        _ => {}
+    }
+    match c.last_failure {
+        Some(why) if n == 1 => s.push_str(&format!(", because {}", why.words())),
+        Some(why) => s.push_str(&format!("; the last one because {}", why.words())),
+        None => {}
+    }
+    s.push('.');
+    match c.count {
+        0 => s.push_str(" No copy was stored in this session."),
+        1 => s.push_str(&format!(
+            " 1 copy was stored; `ham pull {run_id} --snapshot` downloads it."
+        )),
+        k => s.push_str(&format!(
+            " {k} copies were stored; `ham pull {run_id} --snapshot` downloads the newest of them."
+        )),
+    }
+    s
+}
+
+/// `2026-12-03 07:28 UTC` for `2026-12-03T07:28:45Z`; any other text as it is.
+fn minute_utc(at: &str) -> String {
+    let head: String = at.chars().take(16).collect();
+    if head.chars().count() == 16 && at.as_bytes().get(10) == Some(&b'T') {
+        format!("{} UTC", head.replacen('T', " ", 1))
+    } else {
+        at.to_string()
+    }
 }
 
 /// An evidence object's path under `evidence/`, or `None` for a name that could escape or is a

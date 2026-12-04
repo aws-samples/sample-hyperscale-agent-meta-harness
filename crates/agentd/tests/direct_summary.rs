@@ -3,7 +3,7 @@
 //! engine reported none, never zeros).
 #![allow(clippy::unwrap_used)]
 
-use agentd::acp::Watched;
+use agentd::acp::{AcpError, Watched};
 use agentd::direct::classify::{PromptDone, RawEnd, classify, upload_conflict};
 use agentd::direct::summary::{
     InputNote, SummaryExtras, SummaryInputs, UsageSum, build_summary, build_summary_with,
@@ -660,4 +660,79 @@ fn i1083_a_message_before_the_round_over_the_limit_keeps_its_last_characters() {
     assert_eq!(kept.chars().count(), limit);
     assert!(kept.ends_with("xEND"));
     assert_eq!(s.cline_message.as_deref(), Some("Reviewed it."));
+}
+
+// ---- issue 1130: the end of a run on the engine's own idle limit ----------------------------------------------------------------------
+
+const I1130_WORDS: &str = "engine error -32603: Internal error: The operation timed out. The engine gives this text when its own idle \
+                           limit ends a model request; the harness sets no such limit. The engine sent nothing for the last 360 s of \
+                           this attempt, which ran 361 s; the files it changed stay in the work tree.";
+
+fn i1130_failed(n: u32, detail: &str) -> DirectAttempt {
+    DirectAttempt {
+        n,
+        kind: if n == 1 {
+            DirectAttemptKind::Prompt
+        } else {
+            DirectAttemptKind::Resume
+        },
+        started_at: "2026-10-13T18:00:00Z".into(),
+        ended_at: "2026-10-13T18:06:01Z".into(),
+        result: DirectAttemptResult::ProviderError,
+        retry_class: Some("transient".into()),
+        detail: Some(detail.into()),
+        backoff_s: None,
+        model_id: None,
+    }
+}
+
+fn i1130_raw(message: &str) -> RawEnd {
+    RawEnd {
+        watched: Watched::Done(Err(AcpError::Rpc {
+            code: -32603,
+            message: message.into(),
+            data: None,
+        })),
+        cancel_sent: false,
+        message: String::new(),
+        setup_error: None,
+    }
+}
+
+/// A run that ends on the engine's own idle limit (its last try failed so) has the detail its last attempt wrote: the card then says which
+/// limit ended the request and that the work stays, as the progress line did.
+#[test]
+fn i1130_a_run_that_ends_on_the_idle_limit_has_the_last_attempts_words() {
+    let raw = i1130_raw("Internal error: The operation timed out.");
+    let mut i = inputs(&raw);
+    i.attempts = vec![i1130_failed(1, I1130_WORDS), i1130_failed(2, I1130_WORDS)];
+    let s = build_summary(i);
+    s.validate().unwrap();
+    assert_eq!(s.outcome, DirectOutcome::StoppedProviderError);
+    assert_eq!(s.detail.as_deref(), Some(I1130_WORDS));
+}
+
+/// The classifier's words stay when the last attempt says nothing more about the limit, when no attempt is listed, and for another failure.
+#[test]
+fn i1130_other_ends_keep_the_classifiers_detail() {
+    let raw = i1130_raw("Internal error: The operation timed out.");
+    let plain = "engine error -32603: Internal error: The operation timed out.";
+    assert_eq!(build_summary(inputs(&raw)).detail.as_deref(), Some(plain));
+    let mut i = inputs(&raw);
+    i.attempts = vec![i1130_failed(1, plain), i1130_failed(2, plain)];
+    assert_eq!(build_summary(i).detail.as_deref(), Some(plain));
+    // A last attempt whose detail adds other words to the classifier's keeps the classifier's.
+    let mut i = inputs(&raw);
+    i.attempts = vec![i1130_failed(
+        1,
+        &format!("{plain} (the checkout disk is full)"),
+    )];
+    assert_eq!(build_summary(i).detail.as_deref(), Some(plain));
+    let other = i1130_raw("Internal error: Service Unavailable");
+    let mut i = inputs(&other);
+    i.attempts = vec![i1130_failed(1, I1130_WORDS)];
+    assert_eq!(
+        build_summary(i).detail.as_deref(),
+        Some("engine error -32603: Internal error: Service Unavailable")
+    );
 }

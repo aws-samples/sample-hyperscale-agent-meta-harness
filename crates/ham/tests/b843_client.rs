@@ -302,6 +302,60 @@ async fn b843_the_json_view_carries_the_saved_copy_and_writes_a_delivered_run_as
     assert!(v.get("savedCopy").is_none(), "{v}");
 }
 
+// Issue 1115: the `--json` view of `ham watch` writes a paused or stalled run that delivered as its line does, `delivered`, and names the
+// pull request and the zip of the delivery events; the service stored the phase `delivering`. A run that is still delivering keeps the word.
+#[test]
+fn i1115_the_json_view_writes_a_paused_or_stalled_run_that_delivered_as_delivered() {
+    use harness_protocol::envelope::{Authority, Envelope, Payload};
+    let pr = "https://example.com/repo/pull-requests/7";
+    let view = |status: &str| {
+        let mut state = ham_core::state::RunState::new("R1");
+        // The pilot run's order: the run is active and delivering, the pull request and the zip arrive, then the run stops.
+        let events = [
+            (EventType::RunCreated, json!({})),
+            (
+                EventType::GoalStatus,
+                json!({"status": "active", "phase": "delivering"}),
+            ),
+            (EventType::DeliveryPr, json!({"url": pr})),
+            (
+                EventType::DeliveryReady,
+                json!({"artifactId": "zip-5ad1f0c3e7b2a9d4c6e8", "prUrl": pr,
+                       "sha256": "5ad1f0c3e7b2a9d4c6e8f1a3b5d7c9e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2",
+                       "sizeBytes": 4_200_000}),
+            ),
+            (
+                EventType::GoalStatus,
+                json!({"status": status, "phase": "delivering"}),
+            ),
+        ];
+        for (n, (event_type, value)) in (1u8..).zip(events) {
+            state.apply(Envelope {
+                schema_version: 1,
+                event_id: format!("01J9ZZZZZZ00000000000000{n:02}"),
+                run_id: "R1".into(),
+                task_id: None,
+                agent_id: None,
+                seq: u64::from(n),
+                ts: "2026-11-01T12:00:00Z".into(),
+                event_type,
+                authority: Authority::Harness,
+                payload: Payload::Inline { value },
+            });
+        }
+        ham::watch::view_json(&state.view())
+    };
+    for status in ["paused", "stalled"] {
+        let v = view(status);
+        assert_eq!(v["status"], status, "{v}");
+        assert_eq!(v["phase"], "delivered", "TRIGGER PRESENT: {v}");
+        assert_eq!(v["prUrl"], pr, "{v}");
+        assert_eq!(v["zip"]["artifactId"], "zip-5ad1f0c3e7b2a9d4c6e8", "{v}");
+    }
+    let v = view("active");
+    assert_eq!(v["phase"], "delivering", "{v}");
+}
+
 /// A blocked run delivered no zip, and its work is saved: line mode prints the card, so a person who follows the run through a pipe sees
 /// where the work is and what the run used.
 #[tokio::test]

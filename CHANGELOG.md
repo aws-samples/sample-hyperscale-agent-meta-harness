@@ -6,6 +6,30 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.48] - 2026-12-03
+
+### Added
+
+- The setting `run.idle_timeout_retries` (0 to 6, default 1) sets how many times a run tries again on the chosen route after the engine's idle timeout before it moves to the next route; with `0` a run moves to the next route at the first idle timeout.
+
+### Changed
+
+- After the engine's own idle timeout, a run tries once more on the model route you chose and then moves to the next route (the same model's other route first), instead of trying four times; every other failure keeps its retries, and so does a run with only one route.
+- A try that the engine's own idle limit ended now says so in its detail and its progress line, with how many seconds the engine sent nothing before it and how long the try ran; a run that ends on that failure says the same.
+- `ham resume --dry-run` now names the pull request and the zip each run already delivered before it says it would start a follow-up run; when that cannot be read, it says so and names `ham pr` and `ham pull`.
+- `EVIDENCE.md` now says in "What the harness did" how many copies of the work a session could not save, when they failed, why the last one failed and how many were stored.
+- `ham runs --json` now carries each run's `model`, `lastActivity` and `outcome` when the run list has them.
+- The JSON start line of a run now carries `baseRef`, `compute` and `maxRunS` when the run was started with them.
+
+### Fixed
+
+- The pull request of a run that switched route or model names the chosen model and the model the run ended on, and says which attempts ran on which model and which failure the last switch followed.
+- `ham runs`, `ham watch` and `ham pull` now show a paused or stalled run that delivered its work as `delivered`, not `delivering`; `ham runs --json` and `ham watch --json` write the same word.
+- The lifecycle self-check script reads the repository's history line by line, so it needs far less memory on a history with large data files; its verdicts are unchanged.
+- When a tool reports that no space is left, or a copy of the work fails for want of room, the run now also checks the disk that holds the temp folder and the copies, and says so when that disk refuses a write (once until it takes one again) or runs low (once each time it drops below the mark).
+- `ham pr` for a repository run that opened no pull request now says that none was opened, how the run ended and why; only `--s3-only` runs read "no PR by design".
+- A pull request title no longer keeps the Markdown heading marks of the prompt's first line.
+
 ## [5.47] - 2026-12-03
 
 ### Added

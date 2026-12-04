@@ -830,6 +830,7 @@ impl Mem {
             recover_after_stop: None,
             remove_earlier_records: None,
             memory_guard: None,
+            idle_timeout_retries: None,
             test_command: None,
         };
         let body = serde_json::to_vec(&request).unwrap();

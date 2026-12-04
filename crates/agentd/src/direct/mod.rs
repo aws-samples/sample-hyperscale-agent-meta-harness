@@ -1100,6 +1100,9 @@ async fn start_and_prompt(
     review::check_member(start.review.as_ref())?;
     // The settings of the memory guard: checked again here, before anything is placed; `None` when the run switched it off.
     let memory_guard_cfg = request::memory_guard(&start)?;
+    // The resumes on the chosen route after the engine's own idle timeout (issues 1130 and 1138): checked again here, before anything is
+    // placed; the failover plan below gets them.
+    let idle_retries = request::idle_timeout_retries(&start)?;
     st.request_sha = req.request.sha256.clone();
     st.prompt_bytes = start.prompt.len() as u64;
     st.nudge_max = start.nudge.as_ref().map(|n| n.max_nudges);
@@ -1310,6 +1313,8 @@ async fn start_and_prompt(
             limits: check.limits,
             test_refusal: cfg.direct.storage_test_refusal,
         })
+        // Issue 1129: the root volume's early warning is said once per crossing by the watch or by the prompt loop.
+        .with_root_latch(check.root_latch())
     });
     st.storage = storage.clone();
     let start_marker = harness_protocol::direct::CopyMarker {
@@ -2028,6 +2033,7 @@ async fn start_and_prompt(
             failover: (routes.len() > 1).then(|| {
                 let mut f = FailoverPlan::new(routes.clone());
                 f.fallback_retries = cfg.direct.failover_retries;
+                f.idle_timeout_retries = idle_retries;
                 f.return_dwell = cfg.direct.failover_dwell;
                 f.wait_base = cfg.direct.failover_wait;
                 f.wait_cap = cfg.direct.failover_wait_cap;
@@ -2946,6 +2952,47 @@ enum Looked {
     Failed,
 }
 
+/// Issue 1129: why a copy of the work failed, read from its error text, for the summary's record of the last failed copy.
+pub fn copy_failure_reason(e: &str) -> harness_protocol::direct::DirectCopyFailure {
+    use harness_protocol::direct::DirectCopyFailure as F;
+    let t = e.to_ascii_lowercase();
+    if copy_named_no_space(e) {
+        F::NoSpace
+    } else if t.contains("read-only file system") || t.contains("os error 30") {
+        F::ReadOnly
+    } else if [
+        "not stored within",
+        "not confirmed within",
+        "no answer within",
+        "given up",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
+    {
+        F::TimeLimit
+    } else {
+        F::Other
+    }
+}
+
+/// Issue 1129: counts a copy that failed and records when the first and the last did and why the last one did, for the summary.
+fn note_failed(stats: &Mutex<DirectSnapshots>, e: &str) {
+    // The time the failure was counted. It is no copy's time: a stored copy names the second before its look began to read the tree.
+    let failed_at = format_rfc3339(now_unix());
+    let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
+    s.failures += 1;
+    s.first_failed_at.get_or_insert_with(|| failed_at.clone());
+    s.last_failed_at = Some(failed_at);
+    s.last_failure = Some(copy_failure_reason(e));
+}
+
+/// Issue 1129: whether the error of a copy says that no space was left on its disk, in git's or the system's words. It is not
+/// `disk::names_no_space`, whose count of searched texts belongs to the tool results.
+fn copy_named_no_space(e: &str) -> bool {
+    let t = e.to_ascii_lowercase();
+    t.contains("no space left on device") || t.contains("os error 28")
+}
+
 /// The sentence the run is told when a copy cannot be saved, once per streak of failures.
 pub const COPY_NOT_SAVED: &str = "A copy of the work could not be saved; ham keeps trying.";
 
@@ -2974,7 +3021,7 @@ pub const COPIES_OFF: &str = "Copies of the work cannot be saved in this session
 
 /// The private repository of the copies could not be made: counted as a failed copy, logged, and the run is told (`COPIES_OFF`).
 fn copies_off(app: &App, stats: &Mutex<DirectSnapshots>, rec: &EventRecorder, e: &str) {
-    stats.lock().unwrap_or_else(|p| p.into_inner()).failures += 1;
+    note_failed(stats, e);
     app.log
         .line(&format!("direct turn snapshots off: {}", scrub_detail(e)));
     rec.record(
@@ -3569,12 +3616,15 @@ impl Copies {
 
     /// A copy failed: it is counted and logged. The run is not told here.
     fn count_failed(&self, what: &str, e: &str) {
-        self.stats
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .failures += 1;
+        note_failed(&self.stats, e);
         self.log
             .line(&format!("direct turn {what} failed: {}", scrub_detail(e)));
+        // Issue 1129: a copy that failed for want of room has the disk of the copies looked at; nothing waits for the look.
+        if copy_named_no_space(e)
+            && let Some(watch) = &self.storage
+        {
+            watch.wake_after_failed_copy();
+        }
     }
 
     /// The run is told (`sentence`) that a copy could not be saved, when it is the first failure since a copy was stored.

@@ -788,6 +788,20 @@ const FROZEN: &[(&str, &str)] = &[
         "1.69.0",
         "7d66fb785a2c9b7d751ac7745b6f70170fbe9cccd35c3ab70c61bb4d46cad733",
     ),
+    // 1.70.0, the resumes after the engine's own idle timeout. `StartDirectRunRequest` gains the optional `idleTimeoutRetries`
+    // (`openapi-v1.json`): the resumes on the route the user chose after the engine's idle timeout, 0 to 6. A request without it is
+    // byte for byte the request of 1.69.0, and a service or a worker of 1.69.0 refuses a request that holds it. Both OpenAPI documents
+    // change their info.version. The wire format of every other member is unchanged.
+    // With it, 1.70.0 carries the copies of the work a session could not save. `DirectSnapshots` of the summary gains the optional `firstFailedAt`,
+    // `lastFailedAt` and `lastFailure` (`DirectCopyFailure`: `no_space`, `read_only`, `time_limit` or `other`; `runtime.schema.json`),
+    // and the packager's evidence `DirectEvidence` gains the optional `copies`, the summary's copies when one could not be saved. A
+    // summary of a session whose copies were all saved has none of the members and is byte for byte the summary of 1.69.0, and a
+    // reader of 1.69.0 ignores them. Both OpenAPI documents change their info.version. The wire format of every other member is
+    // unchanged.
+    (
+        "1.70.0",
+        "2f34a15945e7f6c8f318d5179cc20c15c773625607b22c1404be2a7bc482e529",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -1597,7 +1611,7 @@ fn b1034_frozen_1_68_0_is_a_new_line_and_the_1_67_0_line_did_not_move() {
 }
 
 /// 1.69.0 (an attachment that is not text: `Attachment.encoding`) follows the 1.68.0 line: that line keeps its hash, the new line
-/// differs from it, and it is the newest.
+/// differs from it, and it was the newest until 1.70.0 followed it.
 #[test]
 fn i1074_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
     let v168: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.68.0").collect();
@@ -1612,11 +1626,11 @@ fn i1074_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
         "7e64bebdd923ce6b8925d7cf3d51fac24cbcfcfec8d2d64f90e83330e8d626e4"
     );
     assert_ne!(v168[0].1, v169[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.69.0"));
+    // 1.70.0 followed it (issue 1129): the line after it is that one's.
+    assert_eq!(next_line_after("1.69.0"), Some("1.70.0"));
 }
 
-/// 1.69.0 (the message before the review round) follows the 1.68.0 line: that line keeps its hash, the new line differs from it, and it is
-/// the newest.
+/// 1.69.0 (the message before the review round) follows the 1.68.0 line: that line keeps its hash, the new line differs from it, and it was the newest until 1.70.0 followed it.
 #[test]
 fn i1083_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
     let v168: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.68.0").collect();
@@ -1631,11 +1645,12 @@ fn i1083_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
         "7e64bebdd923ce6b8925d7cf3d51fac24cbcfcfec8d2d64f90e83330e8d626e4"
     );
     assert_ne!(v168[0].1, v169[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.69.0"));
+    // 1.70.0 followed it (issue 1129): the line after it is that one's.
+    assert_eq!(next_line_after("1.69.0"), Some("1.70.0"));
 }
 
 /// 1.69.0 (the paths of the delivered head in the review round's record: `DirectReview.deliveredChangedPathCount` and
-/// `deliveredChangedPaths`) follows the 1.68.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+/// `deliveredChangedPaths`) follows the 1.68.0 line: that line keeps its hash, the new line differs from it, and it was the newest until 1.70.0 followed it.
 #[test]
 fn i1102_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
     let v168: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.68.0").collect();
@@ -1650,11 +1665,12 @@ fn i1102_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
         "7e64bebdd923ce6b8925d7cf3d51fac24cbcfcfec8d2d64f90e83330e8d626e4"
     );
     assert_ne!(v168[0].1, v169[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.69.0"));
+    // 1.70.0 followed it (issue 1129): the line after it is that one's.
+    assert_eq!(next_line_after("1.69.0"), Some("1.70.0"));
 }
 
 /// 1.69.0 (the counts of the clean-checkout test report) follows the 1.68.0 line: that line keeps its hash, the new line differs
-/// from it, and it is the newest.
+/// from it, and it was the newest until 1.70.0 followed it.
 #[test]
 fn i1076_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
     let v168: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.68.0").collect();
@@ -1669,11 +1685,12 @@ fn i1076_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
         "7e64bebdd923ce6b8925d7cf3d51fac24cbcfcfec8d2d64f90e83330e8d626e4"
     );
     assert_ne!(v168[0].1, v169[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.69.0"));
+    // 1.70.0 followed it (issue 1129): the line after it is that one's.
+    assert_eq!(next_line_after("1.69.0"), Some("1.70.0"));
 }
 
 /// 1.69.0 (the reading of a stopped session's storage: `RecoveryAnswer.storage`) follows the 1.68.0 line: that line keeps its hash,
-/// the new line differs from it, and it is the newest.
+/// the new line differs from it, and it was the newest until 1.70.0 followed it.
 #[test]
 fn i1101_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
     let v168: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.68.0").collect();
@@ -1685,7 +1702,27 @@ fn i1101_frozen_1_69_0_is_a_new_line_and_the_1_68_0_line_did_not_move() {
         "7e64bebdd923ce6b8925d7cf3d51fac24cbcfcfec8d2d64f90e83330e8d626e4"
     );
     assert_ne!(v168[0].1, v169[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.69.0"));
+    // 1.70.0 followed it (issue 1129): the line after it is that one's.
+    assert_eq!(next_line_after("1.69.0"), Some("1.70.0"));
+}
+
+/// 1.70.0 (the resumes after the engine's own idle timeout: `StartDirectRunRequest.idleTimeoutRetries`) follows the 1.69.0 line: that
+/// line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1130_frozen_1_70_0_is_a_new_line_and_the_1_69_0_line_did_not_move() {
+    let v169: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.69.0").collect();
+    let v170: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.70.0").collect();
+    assert_eq!(
+        (v169.len(), v170.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v169[0].1,
+        "7d66fb785a2c9b7d751ac7745b6f70170fbe9cccd35c3ab70c61bb4d46cad733"
+    );
+    assert_ne!(v169[0].1, v170[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.70.0"));
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.
@@ -1852,4 +1889,29 @@ fn frozen_1_25_0_line_repinned_for_the_cheat_engine_route() {
         v124.1,
         "690e3b383e596a4f68ea639eb534798e51a9004ba71e12ee3a6ce30b4cc320fc"
     );
+}
+
+/// The version of the line that follows `version` in [`FROZEN`].
+fn next_line_after(version: &str) -> Option<&'static str> {
+    let at = FROZEN.iter().position(|(v, _)| *v == version)?;
+    FROZEN.get(at + 1).map(|(v, _)| *v)
+}
+
+/// 1.70.0 (the copies of the work a session could not save: `DirectSnapshots.firstFailedAt`, `lastFailedAt`, `lastFailure` and
+/// `DirectEvidence.copies`) follows the 1.69.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1129_frozen_1_70_0_is_a_new_line_and_the_1_69_0_line_did_not_move() {
+    let v169: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.69.0").collect();
+    let v170: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.70.0").collect();
+    assert_eq!(
+        (v169.len(), v170.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v169[0].1,
+        "7d66fb785a2c9b7d751ac7745b6f70170fbe9cccd35c3ab70c61bb4d46cad733"
+    );
+    assert_ne!(v169[0].1, v170[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.70.0"));
 }

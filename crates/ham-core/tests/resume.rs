@@ -2,7 +2,8 @@
 //! and why, the one confirmation line, the idempotency key, the words for a refusal and the report of what each run did.
 #![allow(clippy::unwrap_used)]
 
-use ham_core::resume::{self, Outcome};
+use ham_core::resume::{self, DeliveryRead, Outcome};
+use ham_core::state::ZipLink;
 use harness_protocol::api::v1::RunSummary;
 use serde_json::{Value, json};
 
@@ -304,4 +305,103 @@ fn b832_the_runs_a_report_says_started_are_the_ones_whose_resume_started() {
         format!("not started: run {A}: follow-up run {D} started from the code it delivered"),
     ];
     assert!(resume::started_run_ids(&other).is_empty(), "{other:?}");
+}
+
+// Issue 1115: what a dry run says about a run it would resume. The run's delivery events name the pull request and the zip; the dry run says
+// them before it says that it would start a follow-up, which is a new run billed like any run.
+const PR: &str = "https://example.com/repo/pull-requests/7";
+
+fn zip() -> ZipLink {
+    ZipLink {
+        artifact_id: "zip-5ad1f0c3e7b2a9d4c6e8".into(),
+        sha256: "5ad1f0c3e7b2a9d4c6e8f1a3b5d7c9e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2".into(),
+        size_bytes: 4_200_000,
+    }
+}
+
+fn read(pr: bool, zip_too: bool) -> DeliveryRead {
+    DeliveryRead::Read {
+        pr_url: pr.then(|| PR.to_string()),
+        zip: zip_too.then(zip),
+    }
+}
+
+#[test]
+fn i1115_a_dry_run_names_what_the_run_delivered_before_the_follow_up_it_would_start() {
+    let start = format!("run {A}: would start a follow-up run, a new run billed like any run");
+    assert_eq!(
+        resume::dry_run_lines(A, &read(true, true)),
+        vec![
+            format!("run {A}: delivered pull request {PR}; `ham pull {A}` gets the zip"),
+            start.clone(),
+        ]
+    );
+    assert_eq!(
+        resume::dry_run_lines(A, &read(true, false)),
+        vec![
+            format!("run {A}: delivered pull request {PR}"),
+            start.clone()
+        ]
+    );
+    assert_eq!(
+        resume::dry_run_lines(A, &read(false, true)),
+        vec![
+            format!("run {A}: delivered a zip; `ham pull {A}` gets it"),
+            start.clone()
+        ]
+    );
+    // Events that name no delivery: the line of the follow-up alone.
+    assert_eq!(resume::dry_run_lines(A, &read(false, false)), vec![start]);
+}
+
+#[test]
+fn i1115_a_dry_run_whose_read_failed_says_so_and_does_not_say_nothing_was_delivered() {
+    let lines = resume::dry_run_lines(A, &DeliveryRead::Unread("HTTP 503: try again".into()));
+    assert_eq!(
+        lines,
+        vec![
+            format!(
+                "run {A}: what it delivered could not be read (HTTP 503: try again); `ham pr {A}` names its pull request if it has one, `ham pull {A}` gets its zip"
+            ),
+            format!("run {A}: would start a follow-up run, a new run billed like any run"),
+        ]
+    );
+    // A line break in the error cannot start a line of its own.
+    let broken = resume::dry_run_lines(A, &DeliveryRead::Unread("one\ntwo".into()));
+    assert!(!broken[0].contains('\n'), "{broken:?}");
+}
+
+#[test]
+fn i1115_the_dry_run_as_json_carries_the_pull_request_the_zip_or_the_failed_read() {
+    assert_eq!(
+        resume::dry_run_json(A, &read(true, true)),
+        json!({"runId": A, "result": "would-resume", "mode": "follow_up", "prUrl": PR,
+               "zip": {"artifactId": "zip-5ad1f0c3e7b2a9d4c6e8",
+                       "sha256": "5ad1f0c3e7b2a9d4c6e8f1a3b5d7c9e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2",
+                       "sizeBytes": 4_200_000}})
+    );
+    // Events that name no delivery give the object as it was.
+    assert_eq!(
+        resume::dry_run_json(A, &read(false, false)),
+        json!({"runId": A, "result": "would-resume", "mode": "follow_up"})
+    );
+    assert_eq!(
+        resume::dry_run_json(A, &DeliveryRead::Unread("HTTP 503: try again".into())),
+        json!({"runId": A, "result": "would-resume", "mode": "follow_up", "deliveryUnread": "HTTP 503: try again"})
+    );
+}
+
+#[test]
+fn i1115_no_line_of_a_dry_run_reads_as_a_started_run() {
+    for r in [
+        read(true, true),
+        read(false, true),
+        read(false, false),
+        DeliveryRead::Unread("x".into()),
+    ] {
+        let lines = resume::dry_run_lines(A, &r);
+        assert!(resume::started_run_ids(&lines).is_empty(), "{lines:?}");
+        let json = vec![resume::dry_run_json(A, &r).to_string()];
+        assert!(resume::started_run_ids(&json).is_empty(), "{json:?}");
+    }
 }

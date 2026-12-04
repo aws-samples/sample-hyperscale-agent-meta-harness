@@ -598,3 +598,46 @@ fn a_server_whose_default_differs_from_this_build_is_noted() {
         "{note}"
     );
 }
+
+// Issue 1080: a script keeps the start line and reads from it the base ref, the machine and the time limit the run was started with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1080_the_start_line_carries_the_base_ref_the_compute_and_the_time_limit_of_the_request() {
+    let fake = direct_fake().await;
+    let h = home(&fake, "start-settings", "");
+    let o = ham(
+        &h,
+        &[
+            "Add a function",
+            "--repo",
+            "cc:hamh-e2e-python-calc",
+            "--base",
+            "main",
+            "--compute",
+            "microvm",
+            "--max-run-hours",
+            "8",
+            "--direct",
+            "--no-rules",
+            "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
+    let posts = fake.mem.posts("/v1/direct/runs");
+    let sent: Value = serde_json::from_slice(&posts[0].body).unwrap();
+    assert_eq!(sent["baseRef"], "main");
+    assert_eq!(first["baseRef"], "main", "{first}");
+    assert_eq!(sent["compute"]["mode"], "microvm");
+    assert_eq!(first["compute"], "microvm", "{first}");
+    assert_eq!(sent["maxRunS"], 28_800);
+    assert_eq!(first["maxRunS"], 28_800, "{first}");
+    // A start that sets none of them sends none and prints none: the stage's own defaults apply.
+    let o = ham(&h, &start(&[]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
+    for key in ["baseRef", "compute", "maxRunS"] {
+        assert!(first.get(key).is_none(), "{key}: {first}");
+    }
+}

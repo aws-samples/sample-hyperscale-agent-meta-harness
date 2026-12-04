@@ -113,14 +113,18 @@ pub fn phase_shown(status: Option<GoalStatus>, phase: Option<GoalPhase>) -> Opti
 }
 
 /// The phase of a run as the command-line surfaces write it (`ham runs`, `ham watch`, the card the command prints): the stored
-/// phase, except that a `complete` run whose last stored phase is `delivering` reads `delivered`. The service writes `delivering` once
-/// and moves the status to `complete` without writing a phase again, so the stored word kept saying a delivery was going on hours after the zip
-/// was in the bucket. Every other pair is written as stored (a `blocked` run still says where it stopped), and the JSON of the API keeps
-/// the stored value. The `--json` views of `ham watch` and of `ham runs` are built by the client and write the word their
+/// phase, except that a run that delivered ([`GoalStatus::is_delivered`]: `complete`, `paused` or `stalled`) whose last stored phase is
+/// `delivering` reads `delivered`. The service writes `delivering` once, before it
+/// packages the work, and moves the status to one of those three without writing a phase again, so the stored word kept saying a delivery
+/// was going on hours after the zip was in the bucket, and a stalled run whose pull request was open read as a run stuck in its delivery.
+/// Every other pair is written as stored (a `blocked` run still says where it stopped, an `active` run that delivers says `delivering`),
+/// and the JSON of the API keeps the stored value. The `--json` views of `ham watch` and of `ham runs` are built by the client and write the word their
 /// lines write.
 pub fn phase_listed(status: Option<GoalStatus>, phase: Option<GoalPhase>) -> String {
     match (status, phase) {
-        (Some(GoalStatus::Complete), Some(GoalPhase::Delivering)) => "delivered".to_string(),
+        (Some(status), Some(GoalPhase::Delivering)) if status.is_delivered() => {
+            "delivered".to_string()
+        }
         _ => phase_str(phase),
     }
 }

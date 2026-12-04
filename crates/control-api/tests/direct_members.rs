@@ -225,3 +225,50 @@ async fn the_refusal_never_repeats_the_content_of_the_file() {
     assert!(!text.contains("page token"), "{text}");
     untouched(&w);
 }
+
+// Issues 1130 and 1138: the resumes on the chosen route after the engine's own idle timeout (`idleTimeoutRetries`). A count from 0 to the
+// most is stored as sent; a count above the most is a 400 that names the member, the count and the bounds, and nothing is written.
+#[tokio::test]
+async fn i1130_the_idle_timeout_retries_are_stored_as_sent_and_a_count_above_the_most_is_400() {
+    use harness_protocol::direct::{DEFAULT_IDLE_TIMEOUT_RETRIES, MAX_IDLE_TIMEOUT_RETRIES};
+    for n in [0, DEFAULT_IDLE_TIMEOUT_RETRIES, MAX_IDLE_TIMEOUT_RETRIES] {
+        let w = World::new();
+        let (status, v) = start(&w, "k-1", &with("idleTimeoutRetries", json!(n))).await;
+        assert_eq!(status, 201, "{n}: {v}");
+        let run = v["runId"].as_str().unwrap();
+        assert_eq!(stored(&w, run).idle_timeout_retries, Some(n));
+        let text: Value = serde_json::from_str(&stored_text(&w, run)).unwrap();
+        assert_eq!(text["idleTimeoutRetries"], json!(n));
+    }
+    let w = World::new();
+    let too_many = MAX_IDLE_TIMEOUT_RETRIES + 1;
+    let (status, v) = start(&w, "k-1", &with("idleTimeoutRetries", json!(too_many))).await;
+    assert_eq!(status, 400, "{v}");
+    assert_eq!(v["code"], "bad-request", "{v}");
+    let m = v["message"].as_str().unwrap();
+    assert!(
+        m.starts_with(&format!("idleTimeoutRetries is {too_many};")),
+        "{m}"
+    );
+    assert!(
+        m.contains(&format!("it must be 0 to {MAX_IDLE_TIMEOUT_RETRIES}")),
+        "{m}"
+    );
+    assert!(
+        m.contains(&format!(
+            "leaving it out means {DEFAULT_IDLE_TIMEOUT_RETRIES}"
+        )),
+        "{m}"
+    );
+    untouched(&w);
+}
+
+#[tokio::test]
+async fn i1130_a_request_without_the_member_is_stored_without_it() {
+    let w = World::new();
+    let (status, v) = start(&w, "k-1", &body()).await;
+    assert_eq!(status, 201, "{v}");
+    let run = v["runId"].as_str().unwrap();
+    assert_eq!(stored(&w, run).idle_timeout_retries, None);
+    assert!(!stored_text(&w, run).contains("idleTimeoutRetries"));
+}

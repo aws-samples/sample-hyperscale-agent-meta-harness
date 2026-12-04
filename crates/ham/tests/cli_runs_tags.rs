@@ -269,17 +269,26 @@ async fn json_adds_tags_only_to_a_row_that_has_the_member() {
     };
     assert_eq!(runs[0]["tags"], json!(["project:calc", "tech:go"]));
     let mut want = summary_keys(R1);
-    want.extend([
-        "name".to_string(),
-        "nameSource".to_string(),
-        "tags".to_string(),
-    ]);
+    want.extend(
+        [
+            "name",
+            "nameSource",
+            "tags",
+            "model",
+            "lastActivity",
+            "outcome",
+        ]
+        .map(str::to_string),
+    );
     want.sort();
     assert_eq!(
         keys(&runs[0]),
         want,
-        "the summary's members, the name's two and tags; nothing else"
+        "the summary's members, the name's two, tags and the row's model, last activity and outcome; nothing else"
     );
+    assert_eq!(runs[0]["model"], "Claude Sonnet 5.5");
+    assert_eq!(runs[0]["lastActivity"], "2026-10-20T12:50:00Z");
+    assert_eq!(runs[0]["outcome"], "Cline reported done");
     // An empty list is an answer and stays; a row without the member has none.
     assert_eq!(runs[1]["tags"], json!([]));
     assert!(runs[2].get("tags").is_none());

@@ -206,6 +206,21 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
             ),
         ));
     }
+    // The resumes on the chosen route after the engine's own idle timeout (issues 1130 and 1138): the one check that `ham` and the worker
+    // also call. The member is stored as sent; nothing is written for a count above the most.
+    if let Some(n) = r.idle_timeout_retries
+        && !harness_protocol::direct::idle_timeout_retries_ok(n)
+    {
+        return Some(error(
+            400,
+            "bad-request",
+            &format!(
+                "idleTimeoutRetries is {n}; it must be 0 to {} (leaving it out means {}). It is how many times the worker resumes on the chosen route after the engine's own idle timeout before it switches to the next route.",
+                harness_protocol::direct::MAX_IDLE_TIMEOUT_RETRIES,
+                harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES
+            ),
+        ));
+    }
     // The container signals of the `compute` member: the one check `ham` also calls.
     if let Some(list) = r
         .compute

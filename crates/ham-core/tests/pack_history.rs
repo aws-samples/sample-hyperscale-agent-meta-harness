@@ -94,6 +94,8 @@ const OLD_KIT_1_11_0: &str =
 
 const OLD_CHECK_1_14_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.14.0-lifecycle_check.py.txt");
+const OLD_CHECK_1_19_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.19.0-lifecycle_check.py.txt");
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -909,8 +911,8 @@ fn b766_the_starter_tells_when_to_fill_the_project_part_and_still_holds_no_build
 }
 
 #[test]
-fn the_pack_is_version_1_19_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
-    assert_eq!(pack::version(), "1.19.0");
+fn the_pack_is_version_1_20_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
+    assert_eq!(pack::version(), "1.20.0");
     assert!(pack::CONTRACT.contains(".ham/lifecycle/GOAL.md"));
     assert!(!pack::CONTRACT.contains("docs/lifecycle"));
 }
@@ -1415,4 +1417,34 @@ fn b1042_an_update_that_cannot_be_written_names_the_pack_file_and_not_the_hidden
         assert_eq!(std::fs::read_to_string(&file).unwrap(), OLD_DELIVERY_1_0_7);
     }
     std::fs::set_permissions(&skill, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+// Pack 1.20.0 changed the self-check script alone: it reads git's output as it comes, so a large file in the history does not raise the
+// memory it needs. A machine that holds the unedited 1.19.0 script gets the new one from `ham rules init`, and an edited copy is kept.
+#[test]
+fn i1133_the_history_names_the_1_19_0_self_check_script_and_an_install_replaces_it() {
+    let (skill, path) = ("lifecycle-check", "scripts/lifecycle_check.py");
+    let pack_path = format!(".agents/skills/{skill}/{path}");
+    assert_eq!(
+        History::pack().earlier_version(&pack_path, OLD_CHECK_1_19_0.as_bytes()),
+        Some("1.19.0")
+    );
+    assert_ne!(OLD_CHECK_1_19_0, pack_text(&pack_path));
+    assert!(pack_text(&pack_path).contains("for raw in proc.stdout"));
+    let skills = scratch("i1133-check");
+    write(&skills.join(skill).join(path), OLD_CHECK_1_19_0);
+    assert_eq!(
+        pack::install_skill_file(&skills, skill, path, pack_text(&pack_path)).unwrap(),
+        Installed::Updated {
+            was: "1.19.0".to_string()
+        }
+    );
+    write(
+        &skills.join(skill).join(path),
+        &format!("{OLD_CHECK_1_19_0}\n# my own line\n"),
+    );
+    assert_eq!(
+        pack::install_skill_file(&skills, skill, path, pack_text(&pack_path)).unwrap(),
+        Installed::KeptEdited
+    );
 }

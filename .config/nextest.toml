@@ -32,10 +32,10 @@ filter = 'binary(=b883_first_process) & test(=b883_cost_a_turn_behind_process_1_
 threads-required = 'num-test-threads'
 priority = 100
 
-# The test of the uploads of a cost turn looks at six turns of the cost test's scenario and fails when their uploads wait for an acknowledgement: the
-# turn times of the cost test above then sit on levels and say nothing about the first-process role. Whether a worker that leaves Nagle's algorithm on
-# waits in a turn differs from machine to machine and with what else the machine does. So the test gets every test thread of the run, as the cost test
-# does: its turns then meet what the turns of the cost test meet on the same machine.
+# The test of the uploads of a cost turn looks at six turns of the cost test's scenario and fails when their uploads wait for an acknowledgement: the turn times
+# of the cost test above then sit on levels and say nothing about the first-process role. Whether a worker that leaves Nagle's algorithm on waits in a turn
+# differs from machine to machine and with what else the machine does. So the test gets every test thread of the run, as the cost test does: its turns then meet
+# what the turns of the cost test meet on the same machine.
 [[profile.default.overrides]]
 filter = 'binary(=b883_first_process) & test(=b965_the_uploads_of_a_cost_turn_do_not_wait_for_the_acknowledgement_of_their_head)'
 threads-required = 'num-test-threads'

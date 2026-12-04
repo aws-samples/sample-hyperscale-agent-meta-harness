@@ -32,6 +32,7 @@ const HOLDS: &str = "The zip holds a workflow file (.github/workflows/ci.yml); i
 fn evidence(note: Option<&str>, detail: Option<&str>) -> DirectEvidence {
     DirectEvidence {
         message_before_review: None,
+        copies: None,
         outcome: DirectOutcome::ReportedDone,
         label: "Cline reported done".into(),
         detail: detail.map(str::to_string),

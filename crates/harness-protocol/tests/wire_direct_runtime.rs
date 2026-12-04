@@ -478,7 +478,7 @@ fn error_messages_name_the_rule_and_never_a_value() {
 
 #[test]
 fn the_body_limit_and_the_constants_are_the_contract_values() {
-    assert_eq!(PROTOCOL_VERSION, "1.69.0");
+    assert_eq!(PROTOCOL_VERSION, "1.70.0");
     assert_eq!(DIRECT_AGENT_ID, "direct");
     assert_eq!(DIRECT_TURN, 1);
     assert_eq!(DIRECT_TASK_ID, "root");
@@ -873,6 +873,7 @@ fn the_evidence_the_packager_renders_is_taken_from_the_summary() {
 fn direct_evidence_round_trips_and_leaves_unset_members_out() {
     let e = DirectEvidence {
         message_before_review: None,
+        copies: None,
         outcome: DirectOutcome::StoppedSilence,
         label: DirectOutcome::StoppedSilence.label().into(),
         detail: Some("no output for 900 s".into()),
@@ -908,6 +909,7 @@ fn direct_evidence_round_trips_and_leaves_unset_members_out() {
     // The full form.
     let full = DirectEvidence {
         message_before_review: None,
+        copies: None,
         usage: Some(Usage {
             input_tokens: 1,
             output_tokens: 2,
@@ -1572,4 +1574,106 @@ fn validate_refuses_a_tools_note_the_contract_does_not_allow() {
     let mut ok = summary();
     ok.tools = Some(base());
     assert_eq!(ok.validate(), Ok(()));
+}
+
+// ---- issue 1129: the copies that could not be saved, in the summary and in the packager's evidence (protocol 1.70.0) -------------
+
+#[test]
+fn i1129_the_protocol_is_1_70_0_and_the_runtime_schema_holds_the_members_of_failed_copies() {
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.70.0");
+    let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
+        .into_iter()
+        .collect();
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.70.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.70.0");
+    let runtime = docs["runtime.schema.json"].to_string();
+    for word in [
+        "firstFailedAt",
+        "lastFailedAt",
+        "lastFailure",
+        "no_space",
+        "read_only",
+        "time_limit",
+    ] {
+        assert!(runtime.contains(word), "{word}");
+    }
+}
+
+#[test]
+fn i1129_a_summary_whose_copies_all_saved_has_none_of_the_new_members() {
+    let v = serde_json::to_value(summary()).unwrap();
+    for k in ["firstFailedAt", "lastFailedAt", "lastFailure"] {
+        assert!(v["snapshots"].get(k).is_none(), "{k}");
+    }
+    let back: DirectSummary = serde_json::from_value(golden_summary()).unwrap();
+    assert_eq!(serde_json::to_value(&back).unwrap(), golden_summary());
+}
+
+#[test]
+fn i1129_the_times_and_the_reason_of_failed_copies_round_trip() {
+    use harness_protocol::direct::DirectCopyFailure;
+    let mut s = summary();
+    s.snapshots.failures = 3;
+    s.snapshots.first_failed_at = Some("2026-12-03T07:28:45Z".into());
+    s.snapshots.last_failed_at = Some("2026-12-03T07:41:02Z".into());
+    s.snapshots.last_failure = Some(DirectCopyFailure::NoSpace);
+    let v = serde_json::to_value(&s).unwrap();
+    assert_eq!(v["snapshots"]["firstFailedAt"], "2026-12-03T07:28:45Z");
+    assert_eq!(v["snapshots"]["lastFailedAt"], "2026-12-03T07:41:02Z");
+    assert_eq!(v["snapshots"]["lastFailure"], "no_space");
+    let back: DirectSummary = serde_json::from_value(v).unwrap();
+    assert_eq!(back, s);
+    assert_eq!(back.validate(), Ok(()));
+}
+
+#[test]
+fn i1129_every_reason_of_a_failed_copy_has_its_word_and_its_words() {
+    use harness_protocol::direct::DirectCopyFailure as F;
+    let all = [F::NoSpace, F::ReadOnly, F::TimeLimit, F::Other];
+    let wire: Vec<Value> = all
+        .iter()
+        .map(|r| serde_json::to_value(r).unwrap())
+        .collect();
+    assert_eq!(
+        wire,
+        vec![
+            json!("no_space"),
+            json!("read_only"),
+            json!("time_limit"),
+            json!("other")
+        ]
+    );
+    let words: Vec<&str> = all.iter().map(|r| r.words()).collect();
+    assert_eq!(
+        words,
+        vec![
+            "the disk had no space left",
+            "the disk was read-only",
+            "the copy was not confirmed within its time",
+            "the copy could not be made or stored",
+        ]
+    );
+}
+
+#[test]
+fn i1129_the_evidence_carries_the_copies_only_when_one_failed() {
+    let plain = summary().to_evidence(HeadSource::Final);
+    assert_eq!(plain.copies, None);
+    assert!(
+        serde_json::to_value(&plain)
+            .unwrap()
+            .get("copies")
+            .is_none()
+    );
+    let mut s = summary();
+    s.snapshots.failures = 1;
+    s.snapshots.first_failed_at = Some("2026-12-03T07:28:45Z".into());
+    s.snapshots.last_failed_at = Some("2026-12-03T07:28:45Z".into());
+    let e = s.to_evidence(HeadSource::Final);
+    assert_eq!(e.copies.as_ref(), Some(&s.snapshots));
+    let v = serde_json::to_value(&e).unwrap();
+    assert_eq!(v["copies"]["failures"], 1);
+    assert_eq!(v["copies"]["firstFailedAt"], "2026-12-03T07:28:45Z");
+    let back: DirectEvidence = serde_json::from_value(v).unwrap();
+    assert_eq!(back, e);
 }

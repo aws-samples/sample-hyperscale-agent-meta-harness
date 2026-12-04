@@ -89,6 +89,19 @@ pub const MAX_DIRECT_TIMEOUT_S: u32 = 27_900;
 /// A worker of an older release refuses an interval
 /// below 60, so run-session leaves the member out of the invocation when the request names none and each worker keeps its own default.
 pub const DEFAULT_SNAPSHOT_EVERY_S: u32 = 15;
+/// Issues 1130 and 1138: the resumes on the route the user chose after the engine's own idle timeout (error -32603 `The operation timed
+/// out.`) before the failover ladder switches to the next route; every other failure keeps the stage's own count. In the run records that
+/// hold this failure, a second try on the chosen route sometimes answered, a third and a fourth never did, and each try took minutes,
+/// while the other profile of the same model answered. A start request may name another count (`StartDirectRunRequest.idleTimeoutRetries`, the user's
+/// `run.idle_timeout_retries`); the stage's own retry count bounds it, and a run with one route keeps that count.
+pub const DEFAULT_IDLE_TIMEOUT_RETRIES: u32 = 1;
+/// The most resumes after an idle timeout a start request may name: the stage's own most (`AGENTD_DIRECT_PROVIDER_RETRIES`, at most 6).
+pub const MAX_IDLE_TIMEOUT_RETRIES: u32 = 6;
+/// Whether `n` is a count a start request may name: 0 to [`MAX_IDLE_TIMEOUT_RETRIES`]. `ham` takes the bounds of
+/// `run.idle_timeout_retries` from the two constants, control-api answers 400 outside them, and agentd checks the stored value again.
+pub fn idle_timeout_retries_ok(n: u32) -> bool {
+    n <= MAX_IDLE_TIMEOUT_RETRIES
+}
 /// The longest silence limit an invocation may ask for.
 pub const MAX_PROVIDER_SILENCE_S: u32 = 3_600;
 /// The shortest non-zero snapshot interval.
@@ -1127,6 +1140,43 @@ pub struct DirectSnapshots {
     /// Snapshots that failed (a log line each); left out when 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub failures: u32,
+    /// When the first copy of the session that failed did (RFC 3339, UTC; protocol 1.70.0). Absent when none failed, and in the summary
+    /// of an older worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_failed_at: Option<String>,
+    /// When the last copy of the session that failed did (RFC 3339, UTC; protocol 1.70.0). Absent when none failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failed_at: Option<String>,
+    /// Why the last copy of the session that failed did (protocol 1.70.0). Absent when none failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<DirectCopyFailure>,
+}
+
+/// Why a copy of the work could not be saved (protocol 1.70.0), as the summary records it for the last failed copy of a session. The
+/// worker reads it from the failure's own error text; a failure it cannot place is `other`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectCopyFailure {
+    /// The disk that holds the copies had no space left.
+    NoSpace,
+    /// The disk that holds the copies refused writes as read-only.
+    ReadOnly,
+    /// The copy was not confirmed within its time.
+    TimeLimit,
+    /// Any other failure: the copy could not be made or stored.
+    Other,
+}
+
+impl DirectCopyFailure {
+    /// The words EVIDENCE.md says after "because".
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::NoSpace => "the disk had no space left",
+            Self::ReadOnly => "the disk was read-only",
+            Self::TimeLimit => "the copy was not confirmed within its time",
+            Self::Other => "the copy could not be made or stored",
+        }
+    }
 }
 
 /// What the loopback package proxy counted (`pkgproxy::StatsSnapshot`).
@@ -1565,6 +1615,8 @@ impl DirectSummary {
                 .filter(|e| *e != Engine::CLINE),
             // What the engine was told about the delivery, when it is the one short line the block is.
             delivery_note: self.delivery_note.clone().filter(|n| delivery_note_ok(n)),
+            // Issue 1129: the copies of the session, when one of them could not be saved.
+            copies: (self.snapshots.failures > 0).then(|| self.snapshots.clone()),
         }
     }
 }
@@ -1626,6 +1678,11 @@ pub struct DirectEvidence {
     /// characters. Absent for every other run, so its evidence is byte for byte what it was. It never changes `outcome` or `label`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_before_review: Option<String>,
+    /// The copies of the work of the session (protocol 1.70.0), from the summary: present only when a copy could not be saved, so that
+    /// EVIDENCE.md says how many failed, when and why. Absent for every other run, so its evidence is byte for byte what it was. It
+    /// never changes `outcome` or `label`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copies: Option<DirectSnapshots>,
 }
 
 impl DirectEvidence {

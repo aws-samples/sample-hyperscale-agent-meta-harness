@@ -107,7 +107,8 @@ pub fn card_due(v: &RunView) -> bool {
 }
 
 /// The view as JSON. Every string in it is harness data or text `RunState` already sanitized. The phase is written as the line writes it:
-/// a `complete` run whose stored phase is `delivering` reads `delivered`, every other phase as
+/// a run that delivered (`complete`, `paused` or `stalled`) whose stored phase is `delivering`
+/// reads `delivered`, every other phase as
 /// stored. `ham runs --json` writes the same word.
 pub fn view_json(v: &RunView) -> Value {
     let agents: Vec<Value> = v

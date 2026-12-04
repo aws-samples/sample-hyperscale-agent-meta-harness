@@ -200,3 +200,73 @@ pub fn report_json(plan: &ResumePlan, outcomes: &[Outcome]) -> Vec<Value> {
     );
     out
 }
+
+/// Issue 1115: what the delivery events of a run that a dry run would resume name, read as `ham pr` reads them (links come only from
+/// those events, invariant 4), or the words of a read that failed. A failed read is not "nothing delivered", and the dry run says which.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeliveryRead {
+    /// The events were read: the pull request and the zip they name, each when it is there.
+    Read {
+        pr_url: Option<String>,
+        zip: Option<crate::state::ZipLink>,
+    },
+    /// The events could not be read: the error's words.
+    Unread(String),
+}
+
+/// The lines of `ham resume --dry-run` for a run it would resume: what the run delivered (the pull request, the zip, or that the read
+/// failed), then that it would start a follow-up run, which is a new run billed like any run (issue 1115). The delivered work is named
+/// first, so a person who reads the plan sees that the work is already in a pull request before anything billable starts.
+pub fn dry_run_lines(run_id: &str, read: &DeliveryRead) -> Vec<String> {
+    let id = sanitize_line(run_id);
+    let first = match read {
+        DeliveryRead::Read { pr_url, zip } => {
+            match (pr_url.as_deref().map(sanitize_line), zip.is_some()) {
+                (Some(url), true) => Some(format!(
+                    "run {id}: delivered pull request {url}; `ham pull {id}` gets the zip"
+                )),
+                (Some(url), false) => Some(format!("run {id}: delivered pull request {url}")),
+                (None, true) => Some(format!(
+                    "run {id}: delivered a zip; `ham pull {id}` gets it"
+                )),
+                (None, false) => None,
+            }
+        }
+        DeliveryRead::Unread(why) => Some(format!(
+            "run {id}: what it delivered could not be read ({}); `ham pr {id}` names its pull request if it has one, `ham pull {id}` gets its zip",
+            sanitize_line(why)
+        )),
+    };
+    first
+        .into_iter()
+        .chain(std::iter::once(format!(
+            "run {id}: would start a follow-up run, a new run billed like any run"
+        )))
+        .collect()
+}
+
+/// The object of `ham resume --dry-run --json` for a run it would resume: the object (`runId`, `result` `would-resume`, `mode`),
+/// with `prUrl` and `zip` when the run's events name them, or `deliveryUnread` with the error's words when they could not be read
+/// (issue 1115). Events that name no delivery give the object as it was.
+pub fn dry_run_json(run_id: &str, read: &DeliveryRead) -> Value {
+    let mut v = json!({"runId": run_id, "result": "would-resume", "mode": "follow_up"});
+    if let Some(o) = v.as_object_mut() {
+        match read {
+            DeliveryRead::Read { pr_url, zip } => {
+                if let Some(url) = pr_url {
+                    o.insert("prUrl".into(), json!(sanitize_line(url)));
+                }
+                if let Some(z) = zip {
+                    o.insert(
+                        "zip".into(),
+                        json!({"artifactId": z.artifact_id, "sha256": z.sha256, "sizeBytes": z.size_bytes}),
+                    );
+                }
+            }
+            DeliveryRead::Unread(why) => {
+                o.insert("deliveryUnread".into(), json!(sanitize_line(why)));
+            }
+        }
+    }
+    v
+}

@@ -2307,3 +2307,69 @@ async fn b826_the_waits_that_sessions_send_are_passed_over_at_every_bound_a_laun
     .await;
     assert_eq!(stop_hints(&quick), [("loop-guard".to_string(), Some(1))]);
 }
+
+// ---- issue 1130: the idle-limit note through route failover, on the default ladder of issue 1138 --------------------------------------
+
+/// The idle-timeout text of the first engine, as the ACP layer forwards it.
+const I1130_TIMEOUT: &str = "Internal error: The operation timed out.";
+/// The detail of each try that the engine's own idle limit ended, and of each switch that followed one: the engine's text, the note that
+/// the limit is the engine's, and the silence and the try's length as agentd measured them.
+const I1130_WANT: &str = "engine error -32603: Internal error: The operation timed out. The engine gives this text when its own idle limit ends a \
+                          model request; the harness sets no such limit. The engine sent nothing for the last 360 s of this attempt, which \
+                          ran 360 s; the files it changed stay in the work tree.";
+
+/// One try that the engine's own idle limit ends: some output, 360 s of silence, one line right before the error (both real engines send
+/// a notification about a millisecond before it), then the error.
+fn i1130_idle_try() -> Vec<Step> {
+    vec![
+        say("working"),
+        Step::Pause(360),
+        say("."),
+        Step::Fail(
+            I1130_TIMEOUT,
+            json!({"message": "The operation timed out."}),
+        ),
+    ]
+}
+
+/// Every try that the engine's own idle limit ended, and every switch that followed one, says that the limit is the engine's, with the
+/// silence measured as the longer of the last two gaps: the line right before the error does not hide the 360 s before it.
+#[tokio::test(start_paused = true)]
+async fn i1130_each_try_and_switch_of_the_default_idle_ladder_names_the_engines_limit() {
+    let mut prompts: Vec<Vec<Step>> = (0..5).map(|_| i1130_idle_try()).collect();
+    prompts.push(done("All done."));
+    let run = drive(Script::new(prompts), plan(four()), None).await;
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
+    assert_eq!(
+        models_by_prompt(&run),
+        [
+            OPUS_US,
+            OPUS_US,
+            OPUS_GLOBAL,
+            OPUS_GLOBAL,
+            OPUS_US,
+            SONNET_GLOBAL
+        ],
+        "the default ladder after the engine's idle timeout: 2 tries, 2 on the other profile, 1 return trial, then the next model"
+    );
+    let kinds: Vec<DirectSwitchKind> = run.end.switches.iter().map(|s| s.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            DirectSwitchKind::Route,
+            DirectSwitchKind::Return,
+            DirectSwitchKind::Model
+        ]
+    );
+    assert_eq!(run.end.final_model.as_deref(), Some(SONNET_GLOBAL));
+    let a = &run.end.attempts;
+    assert_eq!(a.len(), 6);
+    for t in &a[..5] {
+        assert_eq!(t.result, DirectAttemptResult::ProviderError);
+        assert_eq!(t.detail.as_deref(), Some(I1130_WANT), "attempt {}", t.n);
+    }
+    assert_eq!(a[5].result, DirectAttemptResult::Ok);
+    for s in &run.end.switches {
+        assert_eq!(s.detail.as_deref(), Some(I1130_WANT), "switch {}", s.n);
+    }
+}

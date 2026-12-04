@@ -887,3 +887,183 @@ async fn b823_a_copy_of_the_end_that_failed_is_tried_again_once_the_sessions_bun
         copy_notices(&d)
     );
 }
+
+// Issue 1129: the times and the reason of the copies that could not be saved are in the summary, beside their count.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1129_a_copy_that_cannot_be_saved_puts_its_times_and_its_reason_in_the_summary() {
+    use harness_protocol::direct::DirectCopyFailure;
+    let d = Direct::start(Opts {
+        scenario: "writes_files",
+        engine_env: vec![("FAKE_ACP_SILENCE_S", "3".into())],
+        edit_cfg: Some(Box::new(|c| {
+            c.direct.snapshot_interval = Some(Duration::from_millis(400))
+        })),
+        ..Opts::default()
+    })
+    .await;
+    d.aws.fail_puts("snapshot.bundle", u32::MAX);
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed);
+    let s = d.summary();
+    assert!(s.snapshots.failures >= 2, "{:?}", s.snapshots);
+    let first = s
+        .snapshots
+        .first_failed_at
+        .clone()
+        .expect("the first failure's time");
+    let last = s
+        .snapshots
+        .last_failed_at
+        .clone()
+        .expect("the last failure's time");
+    for at in [&first, &last] {
+        assert!(
+            at.len() == 20 && at.ends_with('Z') && at.as_bytes()[10] == b'T',
+            "{at}"
+        );
+    }
+    // The engine is silent for three seconds after its first edits, and copies fail all that time: the first failure and the last one,
+    // the copy of the end, are seconds apart.
+    assert!(
+        first < last,
+        "the first failure keeps its own time: {first} {last}"
+    );
+    assert_eq!(
+        s.snapshots.last_failure,
+        Some(DirectCopyFailure::Other),
+        "a bucket that refuses the upload is no full disk: {:?}",
+        s.snapshots
+    );
+}
+
+// The fix round of issue 1129: two copies that failed for different reasons leave the reason of the second one. The tries of the first
+// copy are answered with no space left on device, every later try with a plain failure of the bucket. The bucket stands in for a full
+// disk: no stand-in disk can be made to answer errno 28, and the worker reads the reason from the error's words, whichever step failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1129_two_failed_copies_with_different_reasons_leave_the_reason_of_the_second() {
+    use harness_protocol::direct::DirectCopyFailure;
+    let d = Direct::start(Opts {
+        scenario: "writes_files",
+        engine_env: vec![("FAKE_ACP_SILENCE_S", "3".into())],
+        edit_cfg: Some(Box::new(|c| {
+            c.direct.snapshot_interval = Some(Duration::from_millis(400))
+        })),
+        ..Opts::default()
+    })
+    .await;
+    d.aws.fail_puts_saying(
+        "snapshot.bundle",
+        agentd::direct::UPLOAD_RETRIES + 1,
+        "No space left on device",
+    );
+    d.aws.fail_puts("snapshot.bundle", u32::MAX);
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed);
+    let lines = d.log.lines();
+    let failed: Vec<&String> = lines
+        .iter()
+        .filter(|l| {
+            l.starts_with("direct turn snapshot failed: ")
+                || l.starts_with("direct turn final copy failed: ")
+        })
+        .collect();
+    assert!(
+        failed
+            .first()
+            .is_some_and(|l| l.contains("No space left on device")),
+        "TRIGGER PRESENT: the first copy failed for want of room: {failed:?}"
+    );
+    assert!(
+        failed
+            .iter()
+            .skip(1)
+            .any(|l| !l.contains("No space left on device")),
+        "TRIGGER PRESENT: a later copy failed for another reason: {failed:?}"
+    );
+    let s = d.summary();
+    assert!(s.snapshots.failures >= 2, "{:?}", s.snapshots);
+    assert_eq!(
+        s.snapshots.last_failure,
+        Some(DirectCopyFailure::Other),
+        "the reason is the last failure's, not the first one's: {:?}",
+        s.snapshots
+    );
+}
+
+// The fix round of issue 1129: in a whole run, a copy that failed for want of room has the root volume looked at by the storage
+// watch (the call in the copies' count of failures), and a root volume below the low mark is said once, by the prompt loop at the
+// session's first boundary, and not again by the watch (the latch the two share, and the prompt loop's way through it).
+#[tokio::test(flavor = "multi_thread")]
+async fn i1129_a_copy_that_failed_for_want_of_room_has_the_root_volume_looked_at_and_its_warning_said_once()
+ {
+    let d = Direct::start(Opts {
+        scenario: "writes_files",
+        engine_env: vec![("FAKE_ACP_SILENCE_S", "3".into())],
+        edit_cfg: Some(Box::new(|c| {
+            c.direct.snapshot_interval = Some(Duration::from_millis(400));
+            // Every root volume is below this mark: its early warning is due at the session's first measurement.
+            c.direct.disk_low_mb = u64::MAX / 4;
+        })),
+        ..Opts::default()
+    })
+    .await;
+    d.aws
+        .fail_puts_saying("snapshot.bundle", u32::MAX, "No space left on device");
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed);
+    let lines = d.log.lines();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l
+                .starts_with("direct turn disk low: The session's root volume is running low: ")),
+        "TRIGGER PRESENT: the prompt loop said the early warning first: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with(
+            "direct turn storage: after a copy of the work failed with no space left on device, the root volume, which holds the copies and the session's temp folder, "
+        )),
+        "the failed copy had the root volume looked at: {lines:?}"
+    );
+    let low: Vec<serde_json::Value> = d
+        .aws
+        .progress("notify")
+        .into_iter()
+        .map(|(_, v)| v)
+        .filter(|v| {
+            v["reason"] == "disk_low"
+                && v["detail"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("The session's root volume is running low: "))
+        })
+        .collect();
+    assert_eq!(low.len(), 1, "one early warning for one crossing: {low:?}");
+}
+
+// The fix round of issue 1129: a session that cannot make the private repository of its copies counts that failure with its time and
+// its reason, as a failed copy is counted.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1129_a_session_that_cannot_make_the_repository_of_its_copies_records_when_and_why() {
+    let d = Direct::start(Opts {
+        scenario: "writes_files",
+        ..Opts::default()
+    })
+    .await;
+    let agent_data = d.app.cfg.data_root.join(RUN).join("direct");
+    std::fs::create_dir_all(&agent_data).unwrap();
+    std::fs::write(agent_data.join("snapshot.git"), b"in the way").unwrap();
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed);
+    assert!(
+        d.log
+            .lines()
+            .iter()
+            .any(|l| l.starts_with("direct turn snapshots off: ")),
+        "TRIGGER PRESENT: the repository could not be made"
+    );
+    let s = d.summary().snapshots;
+    assert_eq!(s.failures, 1, "{s:?}");
+    assert!(s.first_failed_at.is_some(), "{s:?}");
+    assert_eq!(s.first_failed_at, s.last_failed_at, "{s:?}");
+    assert!(s.last_failure.is_some(), "{s:?}");
+}

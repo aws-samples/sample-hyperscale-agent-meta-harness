@@ -1484,6 +1484,8 @@ pub struct Faults {
     pub models_answer: Mutex<Option<String>>,
     /// Events reads: answer 503 this many times.
     pub events_503: AtomicU32,
+    /// The read of one run (`GET /v1/runs/{id}`, not its events): answer 500 this many times.
+    pub run_get_500: AtomicU32,
     /// Events reads: wait this many milliseconds before the answer (0 = answer at once).
     pub events_delay_ms: AtomicU64,
     /// The list of runs (`GET /v1/runs`, every page): wait this many milliseconds before the answer (0 = answer at once). A slow list
@@ -1729,6 +1731,13 @@ impl Fake {
             if delay > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             }
+        }
+        if method == Method::GET
+            && v1_path.starts_with("/v1/runs/")
+            && v1_path.matches('/').count() == 3
+            && take(&self.faults.run_get_500)
+        {
+            return api_error(500, "internal", "the run could not be read");
         }
         if v1_path.ends_with("/events") && take(&self.faults.events_503) {
             return api_error(503, "unavailable", "the harness is unavailable; retry");

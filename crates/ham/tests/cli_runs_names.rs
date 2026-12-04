@@ -1,7 +1,8 @@
 //! `ham runs` with run names. The text line keeps every byte it had up to and including `createdAt`, so `cut -d ' ' -f 1` still
 //! returns the id; the name follows after two spaces, and the trailers (`ended early`, `needs input`, `probe`) follow the name. A run
 //! without a name prints the line it printed before. An escape sequence in a name is removed. `--json` adds `name` and `nameSource` to a
-//! run that has them and no other member. The runs come from `GET /v1/runs` as rows; a backend without names sends bare summaries.
+//! run that has them, and the row's `model`, `lastActivity` and `outcome` when it carries them; never the row's `title`. The runs come
+//! from `GET /v1/runs` as rows; a backend without names sends bare summaries.
 #![allow(clippy::unwrap_used)]
 
 use ham::api::{Api, Retry};
@@ -221,19 +222,20 @@ async fn json_adds_name_and_name_source_only_to_a_run_that_has_them() {
     );
     assert_eq!(runs[0]["nameSource"], "ai");
     let mut want = summary_keys(R1);
-    want.extend(["name".to_string(), "nameSource".to_string()]);
+    want.extend(["name", "nameSource", "model", "lastActivity", "outcome"].map(str::to_string));
     want.sort();
     assert_eq!(
         keys(&runs[0]),
         want,
-        "the summary's members plus the two, nothing else"
+        "the summary's members plus the name, its source and the row's model, last activity and outcome, nothing else"
     );
-    for gone in ["title", "model", "lastActivity", "outcome"] {
-        assert!(
-            runs[0].get(gone).is_none(),
-            "{gone} is not a member of `ham runs --json`"
-        );
-    }
+    assert_eq!(runs[0]["model"], "Claude Sonnet 5.5");
+    assert_eq!(runs[0]["lastActivity"], "2026-10-20T12:50:00Z");
+    assert_eq!(runs[0]["outcome"], "Cline reported done");
+    assert!(
+        runs[0].get("title").is_none(),
+        "title is not a member of `ham runs --json`"
+    );
     // A run without a name prints the members it printed before.
     assert_eq!(keys(&runs[1]), summary_keys(R2));
 }
@@ -399,4 +401,88 @@ async fn b981_ham_runs_prints_the_same_line_for_a_run_that_names_its_engine_and_
     let (before, _) = ham_runs(vec![json!({"runs": [run(R2, json!({}))]})], &["--json"]).await;
     let w: Value = serde_json::from_str(before.out.trim()).unwrap();
     assert_eq!(v["runs"][1], w["runs"][0]);
+}
+
+// Issue 1075: a script reads from the run list how a run ended, without downloading its zip.
+#[tokio::test]
+async fn i1075_json_carries_the_outcome_label_of_the_row() {
+    let label = "Cline stopped: the harness ended the run (Cline made no progress in 20 minutes)";
+    let (p, _) = ham_runs(
+        vec![json!({"runs": [run(R1, json!({"outcome": label, "lastActivity": "2026-10-20T13:07:40Z"})), run(R2, json!({}))]})],
+        &["--json"],
+    )
+    .await;
+    assert_eq!(p.code, 0);
+    let v: Value = serde_json::from_str(p.out.trim()).unwrap();
+    let runs = v["runs"].as_array().unwrap();
+    assert_eq!(runs[0]["outcome"], label);
+    assert!(
+        runs[1].get("outcome").is_none(),
+        "a row without an outcome has no member"
+    );
+}
+
+// Issue 1077: a script reads from the run list when an ended run's end was recorded.
+#[tokio::test]
+async fn i1077_json_carries_the_last_activity_of_the_row() {
+    let (p, _) = ham_runs(
+        vec![json!({"runs": [run(R1, json!({"lastActivity": "2026-10-20T13:07:40Z", "outcome": "Cline reported done"})), run(R2, json!({}))]})],
+        &["--json"],
+    )
+    .await;
+    assert_eq!(p.code, 0);
+    let v: Value = serde_json::from_str(p.out.trim()).unwrap();
+    let runs = v["runs"].as_array().unwrap();
+    assert_eq!(runs[0]["lastActivity"], "2026-10-20T13:07:40Z");
+    assert_eq!(
+        runs[0]["createdAt"], "2026-10-20T12:41:03Z",
+        "the start time stays"
+    );
+    assert!(
+        runs[1].get("lastActivity").is_none(),
+        "a row without the member has none"
+    );
+}
+
+// Issue 1080: a script reads from the run list the model a run was started with.
+#[tokio::test]
+async fn i1080_json_carries_the_model_of_the_row_and_still_no_title() {
+    let (p, _) = ham_runs(
+        vec![json!({"runs": [named(R1, "Login redirect loop fix", "ai"), run(R2, json!({}))]})],
+        &["--json"],
+    )
+    .await;
+    assert_eq!(p.code, 0);
+    let v: Value = serde_json::from_str(p.out.trim()).unwrap();
+    let runs = v["runs"].as_array().unwrap();
+    assert_eq!(runs[0]["model"], "Claude Sonnet 5.5");
+    assert!(
+        runs[0].get("title").is_none(),
+        "the prompt's first line is not a member"
+    );
+    assert!(
+        runs[1].get("model").is_none(),
+        "a row without the member has none"
+    );
+}
+
+// Issues 1075, 1077 and 1080: the members the row adds are cleaned like every string from the service.
+#[tokio::test]
+async fn i1075_json_cleans_the_members_the_row_adds_like_every_api_string() {
+    let (p, _) = ham_runs(
+        vec![json!({"runs": [run(R1, json!({"model": "Claude \u{1b}[31mSonnet\u{1b}[0m 5.5", "outcome": "Cline reported \u{1b}]52;c;AAAA\u{7}done",
+            "lastActivity": "2026-10-20T13:07:40Z\u{1b}[2J"}))]})],
+        &["--json"],
+    )
+    .await;
+    assert_eq!(p.code, 0);
+    assert!(
+        !p.out.contains("\\u001b") && !p.out.contains("\\u0007"),
+        "{}",
+        p.out
+    );
+    let v: Value = serde_json::from_str(p.out.trim()).unwrap();
+    assert_eq!(v["runs"][0]["model"], "Claude Sonnet 5.5");
+    assert_eq!(v["runs"][0]["outcome"], "Cline reported done");
+    assert_eq!(v["runs"][0]["lastActivity"], "2026-10-20T13:07:40Z");
 }

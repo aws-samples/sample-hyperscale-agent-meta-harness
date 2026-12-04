@@ -798,3 +798,205 @@ fn new_at_zero_is_new_and_an_index_out_of_range_is_zero() {
         );
     }
 }
+
+// Issues 1130 and 1138: the engine's own idle timeout (error -32603 `The operation timed out.`) gets a shorter ladder on the route the user
+// chose: one resume, then the other profile of the same model. Every other class keeps its numbers.
+
+fn idle() -> AcpError {
+    AcpError::Rpc {
+        code: -32603,
+        message: "Internal error: The operation timed out.".into(),
+        data: None,
+    }
+}
+
+/// A transient -32603 that is not the idle timeout.
+fn internal() -> AcpError {
+    AcpError::Rpc {
+        code: -32603,
+        message: "Internal error: Bedrock is unable to process your request.".into(),
+        data: None,
+    }
+}
+
+#[test]
+fn i1130_the_default_is_one_resume_after_an_idle_timeout() {
+    assert_eq!(harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES, 1);
+    assert_eq!(harness_protocol::direct::MAX_IDLE_TIMEOUT_RETRIES, 6);
+    let p = LadderPolicy::new(RetryPolicy::new(3, Duration::from_secs(5)));
+    assert_eq!(p.idle_timeout_retries, 1);
+}
+
+#[test]
+fn i1130_an_idle_timeout_on_the_chosen_route_gets_one_resume_then_the_other_profile() {
+    let t = Instant::now();
+    let mut l = ladder(five());
+    match l.failed(RetryClass::Transient, &idle(), t) {
+        Next::Retry { wait } => assert_eq!(wait, Duration::from_secs(5)),
+        other => panic!("{other:?}"),
+    }
+    // The words of the progress event: try 2 of 2.
+    assert_eq!(l.retry_progress(), (1, 1));
+    assert_eq!(
+        l.failed(RetryClass::Transient, &idle(), t),
+        Next::Switch {
+            to: 1,
+            kind: DirectSwitchKind::Route
+        }
+    );
+}
+
+#[test]
+fn i1130_another_transient_failure_on_the_chosen_route_keeps_its_three_resumes() {
+    let t = Instant::now();
+    let mut l = ladder(five());
+    for n in 1..=3u32 {
+        assert!(
+            matches!(
+                l.failed(RetryClass::Transient, &internal(), t),
+                Next::Retry { .. }
+            ),
+            "retry {n}"
+        );
+        assert_eq!(l.retry_progress(), (n, 3));
+    }
+    assert_eq!(
+        l.failed(RetryClass::Transient, &internal(), t),
+        Next::Switch {
+            to: 1,
+            kind: DirectSwitchKind::Route
+        }
+    );
+}
+
+#[test]
+fn i1130_an_idle_timeout_after_the_resumes_are_spent_switches_at_once() {
+    // One other failure took the resume the idle timeout would have had: the timeout that follows switches.
+    let t = Instant::now();
+    let mut l = ladder(five());
+    assert!(matches!(
+        l.failed(RetryClass::Transient, &internal(), t),
+        Next::Retry { .. }
+    ));
+    assert_eq!(
+        l.failed(RetryClass::Transient, &idle(), t),
+        Next::Switch {
+            to: 1,
+            kind: DirectSwitchKind::Route
+        }
+    );
+}
+
+#[test]
+fn i1130_the_other_profile_and_the_return_trial_keep_their_numbers_after_idle_timeouts() {
+    let t = Instant::now();
+    let mut l = ladder(five());
+    let _ = l.failed(RetryClass::Transient, &idle(), t);
+    assert_eq!(
+        l.failed(RetryClass::Transient, &idle(), t),
+        Next::Switch {
+            to: 1,
+            kind: DirectSwitchKind::Route
+        }
+    );
+    l.switched(1);
+    // The fallback's one resume.
+    assert!(matches!(
+        l.failed(RetryClass::Transient, &idle(), at(t, 60)),
+        Next::Retry { .. }
+    ));
+    // The return trial once the chosen route failed at least 120 s ago.
+    assert_eq!(
+        l.failed(RetryClass::Transient, &idle(), at(t, 600)),
+        Next::Switch {
+            to: 0,
+            kind: DirectSwitchKind::Return
+        }
+    );
+    l.switched(0);
+    // The return trial has no resume; the next model follows.
+    assert_eq!(
+        l.failed(RetryClass::Transient, &idle(), at(t, 900)),
+        Next::Switch {
+            to: 2,
+            kind: DirectSwitchKind::Model
+        }
+    );
+}
+
+#[test]
+fn i1130_a_run_with_one_route_keeps_its_three_resumes_after_idle_timeouts() {
+    let t = Instant::now();
+    let mut l = ladder(routes(&[OPUS_US]));
+    for n in 1..=3u32 {
+        assert!(
+            matches!(
+                l.failed(RetryClass::Transient, &idle(), t),
+                Next::Retry { .. }
+            ),
+            "retry {n}"
+        );
+    }
+    assert_eq!(
+        l.failed(RetryClass::Transient, &idle(), t),
+        Next::Stop(StopWhy::Exhausted)
+    );
+}
+
+#[test]
+fn i1130_the_count_is_the_smaller_of_the_setting_and_the_stage_retries() {
+    let t = Instant::now();
+    // Zero: the first idle timeout switches.
+    let mut p = LadderPolicy::new(RetryPolicy::new(3, Duration::from_secs(5)));
+    p.idle_timeout_retries = 0;
+    let mut l = Ladder::new(five(), p);
+    assert_eq!(
+        l.failed(RetryClass::Transient, &idle(), t),
+        Next::Switch {
+            to: 1,
+            kind: DirectSwitchKind::Route
+        }
+    );
+    // Five asked, three allowed by the stage: three resumes.
+    let mut p = LadderPolicy::new(RetryPolicy::new(3, Duration::from_secs(5)));
+    p.idle_timeout_retries = 5;
+    let mut l = Ladder::new(five(), p);
+    for _ in 0..3 {
+        assert!(matches!(
+            l.failed(RetryClass::Transient, &idle(), t),
+            Next::Retry { .. }
+        ));
+    }
+    assert!(matches!(
+        l.failed(RetryClass::Transient, &idle(), t),
+        Next::Switch { to: 1, .. }
+    ));
+    // The stage's retries off: no resume after an idle timeout either.
+    let mut l = Ladder::new(
+        five(),
+        LadderPolicy::new(RetryPolicy::new(0, Duration::from_secs(5))),
+    );
+    assert!(matches!(
+        l.failed(RetryClass::Transient, &idle(), t),
+        Next::Switch { to: 1, .. }
+    ));
+}
+
+#[test]
+fn i1130_the_plan_carries_the_count_into_its_ladder() {
+    let t = Instant::now();
+    let mut plan = agentd::direct::failover::FailoverPlan::new(five());
+    assert_eq!(plan.idle_timeout_retries, 1);
+    plan.idle_timeout_retries = 2;
+    let mut l = plan.ladder(RetryPolicy::new(3, Duration::from_secs(5)));
+    for _ in 0..2 {
+        assert!(matches!(
+            l.failed(RetryClass::Transient, &idle(), t),
+            Next::Retry { .. }
+        ));
+    }
+    assert!(matches!(
+        l.failed(RetryClass::Transient, &idle(), t),
+        Next::Switch { to: 1, .. }
+    ));
+}

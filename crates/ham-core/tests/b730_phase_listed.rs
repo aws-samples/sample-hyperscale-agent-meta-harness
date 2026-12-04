@@ -1,7 +1,8 @@
 //! The phase of a finished run on the command line. The service writes a run's phase `delivering` once and moves the status to
 //! `complete` without writing a phase again, so `ham runs`, `ham watch` and the card the command prints said
-//! `complete (delivering)` hours after the zip was in the bucket. A `complete` run now reads `complete (delivered)` there; a run in any other
-//! status keeps the phase as stored, and the JSON keeps the stored word.
+//! `complete (delivering)` hours after the zip was in the bucket. A `complete` run now reads `complete (delivered)` there; a `paused` or
+//! `stalled` run delivered too and reads `delivered` the same way (issue 1115); a run in a status that delivered nothing keeps the phase as
+//! stored, and the JSON keeps the stored word.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::render::{FinalCard, final_card, phase_listed, status_line};
@@ -121,4 +122,60 @@ fn b730_the_stored_value_is_not_changed_by_the_listing() {
     let v = run_with("complete", "delivering");
     assert_eq!(v.phase, Some(GoalPhase::Delivering));
     assert_eq!(v.status, Some(GoalStatus::Complete));
+}
+
+// Issue 1115: a paused or a stalled run has delivered too (`GoalStatus::is_delivered`): run-session writes the phase `delivering` before it
+// packages the work and the status afterwards, so the listings said `stalled (delivering)` for a run whose pull request and zip existed.
+#[test]
+fn i1115_a_paused_or_stalled_run_whose_stored_phase_is_delivering_is_listed_as_delivered() {
+    for status in [GoalStatus::Paused, GoalStatus::Stalled] {
+        assert!(status.is_delivered(), "{status:?}");
+        assert_eq!(
+            phase_listed(Some(status), Some(GoalPhase::Delivering)),
+            "delivered",
+            "{status:?}"
+        );
+    }
+}
+
+// Issue 1115: only a status the protocol calls delivered reads `delivered`. A run that is delivering now, or that delivered nothing, keeps
+// the stored word, and a stalled run keeps any other stored phase.
+#[test]
+fn i1115_a_run_that_has_not_delivered_keeps_the_stored_phase_delivering() {
+    for status in [
+        GoalStatus::Active,
+        GoalStatus::Blocked,
+        GoalStatus::UsageLimited,
+        GoalStatus::BudgetLimited,
+        GoalStatus::Cleared,
+    ] {
+        assert!(!status.is_delivered(), "{status:?}");
+        assert_eq!(
+            phase_listed(Some(status), Some(GoalPhase::Delivering)),
+            "delivering",
+            "{status:?}"
+        );
+    }
+    assert_eq!(
+        phase_listed(Some(GoalStatus::Stalled), Some(GoalPhase::Green)),
+        "green"
+    );
+}
+
+// Issue 1115: the line of `ham watch` and the card that `ham watch` and `ham pull` print, for a stalled run that delivered.
+#[test]
+fn i1115_the_status_line_and_the_card_of_a_stalled_run_that_delivered_say_delivered() {
+    let line = status_line(&run_with("stalled", "delivering"));
+    assert!(
+        line.starts_with("run R1 stalled (delivered) agents"),
+        "{line}"
+    );
+    let text = final_card(&run_with("stalled", "delivering"), &card());
+    assert!(text.contains("Run       R1 stalled (delivered)"), "{text}");
+    assert!(!text.contains("(delivering)"), "{text}");
+    // The stored value stays as the service wrote it.
+    assert_eq!(
+        run_with("paused", "delivering").phase,
+        Some(GoalPhase::Delivering)
+    );
 }

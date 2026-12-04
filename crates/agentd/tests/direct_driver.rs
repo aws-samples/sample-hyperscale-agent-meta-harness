@@ -1412,3 +1412,135 @@ async fn b1034_a_nudge_after_an_end_of_the_memory_guard_carries_the_note() {
     assert_eq!(run.end.nudges_sent, 1);
     assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
 }
+
+// ---- issue 1130: what the run says about the engine's own idle limit ------------------------------------------------------------------
+
+/// The provider-retry progress events of a run, in order.
+fn i1130_retry_events(run: &Run) -> Vec<Value> {
+    run.rec
+        .drain()
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            harness_protocol::envelope::Payload::Inline { value }
+                if value["kind"] == "provider-retry" =>
+            {
+                Some(value)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The engine's own idle limit ended a model request after a completed tool call and 360 s with no line from the engine: the attempt's
+/// detail and the retry's progress event name the limit as the engine's, the silence and the attempt's length, and say that the
+/// attempt's files stay. The harness sets no such limit.
+#[tokio::test(start_paused = true)]
+async fn i1130_an_idle_timeout_names_the_engines_limit_the_silence_and_the_attempts_length() {
+    let script = Script {
+        prompts: vec![
+            vec![
+                chunk("partial"),
+                tool("t1", "in_progress"),
+                Step::Sleep(30),
+                tool_done("t1"),
+                Step::Sleep(360),
+                Step::Error(-32603, TIMEOUT_TEXT),
+            ],
+            reply("Done."),
+        ],
+        ..Script::default()
+    };
+    let run = drive(script, retrying(3), &agentd::direct::driver::NoProbe, None).await;
+    let want = "engine error -32603: Internal error: The operation timed out. The engine gives this text when its own idle limit ends a \
+                model request; the harness sets no such limit. The engine sent nothing for the last 360 s of this attempt, which ran \
+                390 s; the files it changed stay in the work tree.";
+    assert_eq!(run.end.attempts[0].detail.as_deref(), Some(want));
+    assert_eq!(run.end.attempts[1].result, DirectAttemptResult::Ok);
+    let retries = i1130_retry_events(&run);
+    assert_eq!(retries.len(), 1);
+    assert_eq!(retries[0]["detail"], want);
+}
+
+/// The same error with no silence before it (it came at once): the sentence names the limit and the attempt's length, and no silence.
+#[tokio::test(start_paused = true)]
+async fn i1130_an_idle_timeout_with_no_silence_before_it_names_no_silence() {
+    let script = Script {
+        prompts: vec![vec![Step::Error(-32603, TIMEOUT_TEXT)], reply("Done.")],
+        ..Script::default()
+    };
+    let run = drive(script, retrying(3), &agentd::direct::driver::NoProbe, None).await;
+    assert_eq!(
+        run.end.attempts[0].detail.as_deref(),
+        Some(
+            "engine error -32603: Internal error: The operation timed out. The engine gives this text when its own idle limit ends \
+             a model request; the harness sets no such limit. This attempt ran 0 s; the files it changed stay in the work tree."
+        )
+    );
+}
+
+/// Another provider failure keeps the engine's own words: the sentence belongs to the idle limit alone.
+#[tokio::test(start_paused = true)]
+async fn i1130_another_provider_failure_gets_no_idle_limit_sentence() {
+    let script = Script {
+        prompts: vec![
+            vec![
+                Step::Sleep(360),
+                Step::ErrorWith(
+                    -32603,
+                    "Internal error: Service Unavailable",
+                    json!({"statusCode": 503, "isRetryable": true}),
+                ),
+            ],
+            reply("Done."),
+        ],
+        ..Script::default()
+    };
+    let run = drive(script, retrying(3), &agentd::direct::driver::NoProbe, None).await;
+    assert_eq!(
+        run.end.attempts[0].retry_class.as_deref(),
+        Some("transient")
+    );
+    assert_eq!(
+        run.end.attempts[0].detail.as_deref(),
+        Some("engine error -32603: Internal error: Service Unavailable")
+    );
+}
+
+/// OpenCode's text for the same limit: its wait for the provider's response headers ended.
+const I1130_OPENCODE_TIMEOUT: &str = "Provider response headers timed out after 300000ms";
+/// How the detail of such an attempt begins: the engine's own text, as for any engine error.
+const I1130_OPENCODE_HEAD: &str =
+    "engine error -32603: Provider response headers timed out after 300000ms ";
+/// How it ends: the silence and the attempt's length that agentd measured.
+const I1130_NOTE_END: &str = "The engine sent nothing for the last 360 s of this attempt, which ran 360 s; the files it changed stay in \
+                              the work tree.";
+
+/// OpenCode's form of the engine's own idle limit (`Provider response headers timed out after <n>ms`, which `is_idle_timeout` reads
+/// too) gets the same note: the attempt's detail and the retry's progress event name the limit as the engine's, the silence and the
+/// attempt's length.
+#[tokio::test(start_paused = true)]
+async fn i1130_opencodes_header_timeout_gets_the_idle_limit_note_too() {
+    let script = Script {
+        prompts: vec![
+            vec![
+                chunk("partial"),
+                Step::Sleep(360),
+                Step::Error(-32603, I1130_OPENCODE_TIMEOUT),
+            ],
+            reply("Done."),
+        ],
+        ..Script::default()
+    };
+    let run = drive(script, retrying(3), &agentd::direct::driver::NoProbe, None).await;
+    let detail = run.end.attempts[0].detail.clone().unwrap();
+    assert!(detail.starts_with(I1130_OPENCODE_HEAD), "{detail}");
+    assert!(
+        detail.contains(agentd::direct::retry::IDLE_LIMIT_WORDS),
+        "{detail}"
+    );
+    assert!(detail.ends_with(I1130_NOTE_END), "{detail}");
+    assert_eq!(run.end.attempts[1].result, DirectAttemptResult::Ok);
+    let retries = i1130_retry_events(&run);
+    assert_eq!(retries.len(), 1);
+    assert_eq!(retries[0]["detail"], detail.as_str());
+}

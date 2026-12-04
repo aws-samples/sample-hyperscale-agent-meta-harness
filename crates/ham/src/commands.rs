@@ -104,10 +104,13 @@ pub async fn cmd_cancel<P: ControlPlane>(
     }
 }
 
-/// Why a run shows no PR link, in the words that are true for the state the run is in. A run that delivered (`complete`, or `paused`
-/// or `stalled` with its work delivered) and is `--s3-only`, or whose `delivery.ready` carries no `prUrl`, has none by design. A run
-/// that ended blocked or was cleared delivered nothing and opens none: the line says so and where the saved copy of its work is. Any
-/// other run may still get one.
+/// Why a run shows no PR link, in the words that are true for the state the run is in. A run that delivered (`complete`, or
+/// `paused` or `stalled` with its work delivered) on the `--s3-only` target has none by design.
+/// A delivered run on a repository target delivered a zip too and opened no pull request
+/// (issue 1075: it changed no file, or the push failed): the line says so, then how the run ended and the run's own detail, which names
+/// the reason. When the run's target cannot be read, the line claims no design and still says how the run ended. A run that ended
+/// blocked or was cleared delivered nothing and opens none: the line says so and where the saved copy of its work is. Any other run
+/// may still get one.
 async fn no_pr_text<P: ControlPlane>(
     api: &Api<P>,
     v: &RunView,
@@ -120,20 +123,52 @@ async fn no_pr_text<P: ControlPlane>(
             ham_core::saved_copy::blocked_work(run_id, v.saved.as_ref())
         );
     }
-    let delivered = v.status.is_some_and(GoalStatus::is_delivered);
-    let by_design = delivered
-        && (v.zip.is_some()
-            || matches!(
-                api.get_run(run_id).await.map(|d| d.summary.target),
-                Ok(RunTarget::S3Only)
-            ));
-    if by_design {
-        format!(
-            "run {run_id} has no PR by design (status {status}): this run's delivery is the zip and a local git repository, with no pull request; get the code with `ham pull {run_id}` (the zip) or `ham clone {run_id}` (a git repository on this machine)"
-        )
-    } else {
-        format!("run {run_id} has no PR yet (status {status})")
+    if !v.status.is_some_and(GoalStatus::is_delivered) {
+        return format!("run {run_id} has no PR yet (status {status})");
     }
+    let get_code = format!(
+        "`ham pull {run_id}` (the zip) or `ham clone {run_id}` (a git repository on this machine)"
+    );
+    match api.get_run(run_id).await.map(|d| d.summary.target) {
+        Ok(RunTarget::S3Only) => format!(
+            "run {run_id} has no PR by design (status {status}): this run's delivery is the zip and a local git repository, with no pull request; get the code with {get_code}"
+        ),
+        Ok(_) => format!(
+            "run {run_id} has no PR (status {status}): no pull request was opened for this repository run.{} Get the code with {get_code}",
+            how_it_ended(v)
+        ),
+        Err(_) => format!(
+            "run {run_id} has no PR (status {status}).{} Get the code with {get_code}",
+            how_it_ended(v)
+        ),
+    }
+}
+
+/// ` How the run ended: <label>.` and ` <detail>.` from the run's `run.completed` event, each a sentence of its own (the detail's
+/// first letter a capital); empty for a run whose events carry no outcome.
+fn how_it_ended(v: &RunView) -> String {
+    let sentence = |t: &str| {
+        let t = t.trim();
+        if t.ends_with(['.', '!', '?']) {
+            format!(" {t}")
+        } else {
+            format!(" {t}.")
+        }
+    };
+    let Some(r) = &v.result else {
+        return String::new();
+    };
+    let mut s = sentence(&format!("How the run ended: {}", r.label));
+    if let Some(d) = r.detail.as_deref().filter(|d| !d.trim().is_empty()) {
+        // The detail is a sentence of its own: a detail that is only its no-pull-request part begins with a small letter.
+        let mut c = d.trim().chars();
+        let d: String = c
+            .next()
+            .map(|f| f.to_uppercase().chain(c).collect())
+            .unwrap_or_default();
+        s.push_str(&sentence(&d));
+    }
+    s
 }
 
 /// `ham pr <runId>`: the PR link from the harness's delivery events (invariant 4).

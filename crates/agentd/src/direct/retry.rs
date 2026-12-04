@@ -45,6 +45,26 @@ pub const RESUME_PROMPT: &str = "A previous attempt on this work tree was interr
 /// limit): the cause is not known to be the provider, so it is not named.
 pub const RESUME_PROMPT_INTERRUPTED: &str = "A previous attempt on this work tree was interrupted. Inspect the work tree and continue the task.";
 
+/// Issue 1130: the words agentd puts after the engine's own idle-timeout text (`crate::engine::faults::is_idle_timeout`). The engine's
+/// sentence names neither the limit nor how long it waited; the harness sets no such limit and does not change it.
+pub const IDLE_LIMIT_WORDS: &str = "The engine gives this text when its own idle limit ends a model request; the harness sets no such limit.";
+
+/// [`IDLE_LIMIT_WORDS`] with what agentd measured: how long the engine had sent nothing before the error (`silent`, the longer of the
+/// two last silences, [`crate::acp::Activity::error_gap`]; left out when it is zero, as while a tool call ran) and how long the attempt
+/// ran. The files the attempt changed stay in the work tree: a failed try resets nothing.
+pub fn idle_limit_note(silent: Duration, ran: Duration) -> String {
+    let ran = ran.as_secs();
+    match silent.as_secs() {
+        0 => format!(
+            "{IDLE_LIMIT_WORDS} This attempt ran {ran} s; the files it changed stay in the work tree."
+        ),
+        s => format!(
+            "{IDLE_LIMIT_WORDS} The engine sent nothing for the last {s} s of this attempt, which ran {ran} s; the files it \
+             changed stay in the work tree."
+        ),
+    }
+}
+
 /// The most retries a setting may ask for (`AGENTD_DIRECT_PROVIDER_RETRIES`): a mistake cannot loop for hours.
 pub const MAX_CONFIGURED_RETRIES: u32 = 6;
 /// A wait is never longer than this, whatever the provider asked for.
@@ -499,7 +519,7 @@ pub(crate) async fn disk_boundary(
             crate::direct::disk::reading_words(&reading)
         ));
     }
-    for note in record.disk.crossings(&check.limits, &reading) {
+    for note in check.crossings(&mut record.disk, &reading) {
         collector.record_notify("disk_low", None, &note);
         if let Some(log) = &policy.log {
             log.line(&format!("direct turn disk low: {note}"));
@@ -676,6 +696,20 @@ where
                 "the engine ended the prompt cancelled with no cancel request".to_string()
             }
         };
+        // Issue 1130: the engine's own idle limit ended the request. The detail, which the switch, the progress line and the hold note
+        // repeat, says so with what agentd measured.
+        if let Err(AcpError::Rpc {
+            code: -32603,
+            message,
+            ..
+        }) = &result
+            && is_idle_timeout(message)
+        {
+            detail = scrub_detail(&format!(
+                "{detail} {}",
+                idle_limit_note(activity.error_gap(), ran)
+            ));
+        }
         // Error -32603 while the session disk is short is the disk, not the provider: the checkout mount holds 1 GiB and reports no
         // use, and a full mount made the engine answer -32603 on every turn, which route failover took for a provider fault and cycled every
         // route for. The measurement is fresh (never the reading of the prompt boundary) and comes before any bookkeeping of the routes. An

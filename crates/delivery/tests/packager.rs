@@ -88,6 +88,7 @@ fn world() -> World {
 fn evidence() -> DirectEvidence {
     DirectEvidence {
         message_before_review: None,
+        copies: None,
         outcome: DirectOutcome::ReportedDone,
         label: DirectOutcome::ReportedDone.label().to_string(),
         detail: None,
