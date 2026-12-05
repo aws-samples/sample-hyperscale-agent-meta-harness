@@ -234,3 +234,12 @@ fn b832_the_notice_after_a_retry_that_opened_on_screen_fits_the_row() {
     let dirty = ham_core::retry::started_here("01M4\u{1b}[31mX", true);
     assert!(!dirty.contains('\u{1b}'), "{dirty:?}");
 }
+
+// The check of issue 1146 (M1): the refusal of a retry for files ham uploaded before the run started shows its sentence alone, for the
+// stage's 409 and for the client's own end of a 202 that waits for a file.
+#[test]
+fn i1146_a_retry_refused_for_uploads_shows_the_sentence_alone() {
+    let m = ham_core::attachments::uploads_not_carried("01K6A0000000000000000000S7", true, None);
+    assert_eq!(explain(409, "uploads-not-carried", &m), m);
+    assert_eq!(explain(202, "uploads-not-carried", &m), m);
+}

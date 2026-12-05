@@ -782,6 +782,23 @@ impl<P: ControlPlane> ControlPlane for Backends<P> {
         }
     }
 
+    async fn put_file(
+        &self,
+        url: &str,
+        headers: &std::collections::BTreeMap<String, String>,
+        path: &std::path::Path,
+    ) -> Result<Response, TransportError> {
+        // A presigned address needs no identity, as for a fetch: any backend's plane sends it.
+        let plane = lock(&self.entries).iter().find_map(|e| e.plane.clone());
+        match plane {
+            Some(p) => p.put_file(url, headers, path).await,
+            None => Err(TransportError::Local(Local::BackendDown {
+                alias: self.aliases().join(", "),
+                reason: "no backend is available to upload to".to_string(),
+            })),
+        }
+    }
+
     async fn data_retention(
         &self,
         target: Option<&str>,

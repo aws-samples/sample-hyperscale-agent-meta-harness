@@ -226,3 +226,46 @@ fn b776w_the_longest_name_still_fits_ten_times_in_the_environment() {
     assert_eq!(rule.entries().len(), 10);
     assert!(longest.join(",").len() < 1_100);
 }
+
+// Issue 1067: a stage owner widens the rule with `./setup.sh --update --repo-name`, whose list replaces the rule, so the refusal names
+// that command with the refused name and every entry of the stage's rule.
+#[test]
+fn i1067_the_refusal_names_the_update_that_widens_the_rule_and_keeps_its_entries() {
+    let default = RepoNames::from_entries(&["hamh-e2e-*".to_string()]).unwrap();
+    assert_eq!(
+        default.refusal("my-app"),
+        "refused: cc:my-app is outside the hamh-e2e- prefix; the stage owner can allow it with \
+         ./setup.sh --update --repo-name 'my-app,hamh-e2e-*'"
+    );
+    let other = RepoNames::from_entries(&["my-app".to_string(), "team-*".to_string()]).unwrap();
+    assert_eq!(
+        other.refusal("x"),
+        "refused: cc:x is outside the repository names this stage allows (my-app, team-*); the stage owner can allow it with \
+         ./setup.sh --update --repo-name 'x,my-app,team-*'"
+    );
+}
+
+// Issue 1067: a rule that already holds the most entries (10) gets a refusal that names no command, since a list with the refused name
+// would hold 11 entries and setup refuses more than 10. A rule of 9 still gets the command.
+#[test]
+fn i1067_a_full_rule_names_no_command_of_eleven_entries() {
+    let ten: Vec<String> = (1..=10).map(|i| format!("repo-{i}")).collect();
+    let why = RepoNames::from_entries(&ten).unwrap().refusal("x");
+    assert_eq!(
+        why,
+        "refused: cc:x is outside the repository names this stage allows (repo-1, repo-2, repo-3, repo-4, repo-5, repo-6, repo-7, \
+         repo-8, repo-9, repo-10); the rule already has 10 entries, the most it can hold, so the stage owner can allow it only by \
+         replacing one of them with ./setup.sh --update --repo-name"
+    );
+    assert!(
+        !why.contains("--repo-name '"),
+        "no list to copy: it would hold 11 entries"
+    );
+    let nine = RepoNames::from_entries(&ten[..9]).unwrap().refusal("x");
+    assert!(
+        nine.ends_with(
+            "--repo-name 'x,repo-1,repo-2,repo-3,repo-4,repo-5,repo-6,repo-7,repo-8,repo-9'"
+        ),
+        "{nine}"
+    );
+}

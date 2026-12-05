@@ -225,6 +225,13 @@ pub struct StartDirectRunRequest {
     /// predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_filter_switch: Option<bool>,
+    /// Protocol 1.74.0: the files of `--attach` that do not fit in one request (issue 1146). `ham` puts each one at
+    /// [`crate::store::s3::upload_key`] before the run starts, and the stage starts the run only when every one is there with its size; agentd
+    /// checks each SHA-256 and places the files read-only with the attachments. [`crate::direct::check_uploads`] is the one check of `ham`,
+    /// control-api (400 `invalid-attachments`) and agentd. Empty (the default) is left out, so a request without it is byte for byte the request
+    /// of 1.71.0. A stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uploads: Vec<crate::direct::Upload>,
 }
 
 /// Protocol 1.71.0 (issue 1145): when a held run starts. Exactly one member: `at`, a UTC time in the form of the Step Functions Wait
@@ -286,6 +293,11 @@ pub struct ModelRow {
 pub struct StartRunResponse {
     pub run_id: String,
     pub status: GoalStatus,
+    /// Protocol 1.74.0 (issue 1146): the one file of the request's `uploads` that the stage still waits for, with a presigned PUT; the answer is
+    /// then `202` and the run has not started. The client PUTs the file and sends the same start again with the same Idempotency-Key. Absent when
+    /// every file is there (the answer is `201` and the run started), and in every answer to a request without `uploads`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<crate::direct::UploadTarget>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

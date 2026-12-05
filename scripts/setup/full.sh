@@ -412,6 +412,12 @@ full_plan() {
     say "  zone:          $ACCT_DIRECT_AZ${ZONE_FROM:+ ($ZONE_FROM)}"
   fi
   say "  stage:         $STAGE"
+  if [ -n "${ACCT_DEFAULT_MODEL:-}" ]; then
+    say "  default model: $ACCT_DEFAULT_MODEL. A run on the default engine, Cline, uses it when the user picks no model (--model, HAMH_MODEL or default_model)."
+    if full_model_needs_sharing "$ACCT_DEFAULT_MODEL"; then
+      say "                 It needs provider data sharing, so a start on it with sharing off is refused until the user turns sharing on."
+    fi
+  fi
   if [ -n "${ACCT_REPO_NAMES:-}" ]; then
     say "  repository names: ${ACCT_REPO_NAMES//,/, }. A run may open a pull request only in a CodeCommit repository with a matching name. The stage operator must also allow that repository."
   fi
@@ -1824,4 +1830,62 @@ full_summary() {
   fi
   say "  Teardown:      ./setup.sh --teardown   (charges for the stage continue until you run it)"
   say "  First command: $HAMH_CLIENT_BIN \"Build a small command-line todo app in Python with tests\" --s3-only --direct"
+}
+
+# full_default_model_id <id or short name>: the id of the selectable model of the default engine in engine/catalog/models.json that the value names (an exact id, or a
+# short name in any case), in FULL_MODEL_ID; status 1 when the list names none. FULL_MODEL_CHOICES is the list of choices for a message.
+FULL_MODEL_ID=""
+FULL_MODEL_CHOICES=""
+full_default_model_id() {
+  local want=$1 file=$SELF_DIR/engine/catalog/models.json flat n=0 id alias engine smoke lower
+  FULL_MODEL_ID=""
+  FULL_MODEL_CHOICES=""
+  [ -f "$file" ] || return 1
+  flat=$(json_flat <"$file" 2>/dev/null) || return 1
+  lower=$(printf '%s' "$want" | tr '[:upper:]' '[:lower:]')
+  while [ "$n" -lt 200 ]; do
+    id=$(cl_flat_get "$flat" "models.$n.id")
+    [ -n "$id" ] || break
+    alias=$(cl_flat_get "$flat" "models.$n.alias")
+    engine=$(cl_flat_get "$flat" "models.$n.engine")
+    smoke=$(cl_flat_get "$flat" "models.$n.smokeRecordId")
+    n=$((n + 1))
+    { [ -z "$engine" ] && [ -n "$smoke" ]; } || continue
+    FULL_MODEL_CHOICES="${FULL_MODEL_CHOICES:+$FULL_MODEL_CHOICES, }${alias:+$alias }($id)"
+    if [ "$want" = "$id" ] || { [ -n "$alias" ] && [ "$lower" = "$(printf '%s' "$alias" | tr '[:upper:]' '[:lower:]')" ]; }; then
+      FULL_MODEL_ID=$id
+    fi
+  done
+  [ -n "$FULL_MODEL_ID" ]
+}
+
+# full_model_needs_sharing <id>: status 0 when the row of the default engine with that id in engine/catalog/models.json needs provider data sharing
+# (`requiresProviderSharing`); a model the list does not name needs none here.
+full_model_needs_sharing() {
+  local want=$1 file=$SELF_DIR/engine/catalog/models.json flat n=0 id
+  [ -f "$file" ] || return 1
+  flat=$(json_flat <"$file" 2>/dev/null) || return 1
+  while [ "$n" -lt 200 ]; do
+    id=$(cl_flat_get "$flat" "models.$n.id")
+    [ -n "$id" ] || return 1
+    if [ "$id" = "$want" ] && [ -z "$(cl_flat_get "$flat" "models.$n.engine")" ]; then
+      [ "$(cl_flat_get "$flat" "models.$n.requiresProviderSharing")" = true ]
+      return
+    fi
+    n=$((n + 1))
+  done
+  return 1
+}
+
+# full_default_model_check: --default-model as given becomes the model's id (DEFAULT_MODEL), or nothing for off; a value the list does not name is a usage error.
+full_default_model_check() {
+  if [ "$DEFAULT_MODEL" = off ]; then
+    DEFAULT_MODEL=""
+    return 0
+  fi
+  if full_default_model_id "$DEFAULT_MODEL"; then
+    DEFAULT_MODEL=$FULL_MODEL_ID
+    return 0
+  fi
+  usage_die "--default-model '$DEFAULT_MODEL' is not a model this release lists. Choose one of: ${FULL_MODEL_CHOICES:-the models $HAMH_CLIENT_BIN models lists}, or off."
 }

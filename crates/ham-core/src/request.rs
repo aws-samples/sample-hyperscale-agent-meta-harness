@@ -31,6 +31,9 @@ pub struct DirectInputs {
     pub skills: Vec<Skill>,
     /// The files `--attach` named, read from disk; empty sends none.
     pub attachments: Vec<Attachment>,
+    /// The files `--attach` named that do not fit in one request (issue 1146, `crate::attachments::read_files`): the request lists each in
+    /// `uploads`, and `ham` PUTs it into the run's own input before the run starts; empty lists none.
+    pub uploads: Vec<crate::attachments::LocalUpload>,
     /// The settings of the engine file (the configuration program, `crate::engine_file`); `None` for a user with no file or a file that sets no key,
     /// and the request then has no `engineConfig` member.
     pub engine_config: Option<EngineConfig>,
@@ -104,6 +107,7 @@ pub fn direct_run_request(
         read_repos: args.read.clone(),
         start_when: None,
         content_filter_switch: None,
+        uploads: inputs.uploads.iter().map(|u| u.item.clone()).collect(),
         test_command: inputs.test_command,
     })
 }
@@ -406,6 +410,43 @@ pub fn resolve_run_settings(
     resolve_run_settings_in(models::builtin(), cfg, env, args, interactive)
 }
 
+/// Whether the model of this start is the stage's to decide (issue 1065): no `--model`, `HAMH_MODEL` and `default_model` unset, and the run on
+/// the default engine ([`stage_default_applies`]). The caller then reads the stage's default model (`GET /v1/direct/models`) and passes it to
+/// [`resolve_run_settings_with_stage`].
+pub fn wants_stage_model(
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+    args: &DirectArgs,
+) -> bool {
+    stage_default_applies(args.engine.as_deref(), cfg.default_engine.as_deref())
+        && models::wants_stage_default(
+            args.model.as_deref(),
+            &ModelPrefs {
+                env: env("HAMH_MODEL"),
+                config: cfg.default_model.clone(),
+            },
+        )
+}
+
+/// Whether the stage's default model can decide a run on the engine that `--engine` (`flag`) or `default_engine` (`file`) names (issue 1065).
+/// control-api serves `ModelList.default` for the rows of the default engine alone, so only a run on that engine takes it; a run on another
+/// engine keeps that engine's own default. A word that names no engine is no such run: the start refuses it with its layer named.
+pub fn stage_default_applies(flag: Option<&str>, file: Option<&str>) -> bool {
+    engines::resolve(flag, file).is_ok_and(|(engine, _)| engine.is_default())
+}
+
+/// [`resolve_run_settings`] with the stage's own default model (`stage`, the `default` of `GET /v1/direct/models`; issue 1065) as the layer after
+/// `default_model` and before the built-in default ([`models::resolve_with_stage`]).
+pub fn resolve_run_settings_with_stage(
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+    args: &DirectArgs,
+    interactive: bool,
+    stage: Option<&str>,
+) -> Result<ResolvedRun, SettingsError> {
+    resolve_run_settings_of(models::builtin(), cfg, env, args, interactive, stage)
+}
+
 /// [`resolve_run_settings`] over another model list (tests): the chosen model is refused here, before any request exists, when its row needs provider data
 /// sharing and the run has it off. The refusal names the model, the reason and the three ways to turn the setting on.
 pub fn resolve_run_settings_in(
@@ -415,11 +456,25 @@ pub fn resolve_run_settings_in(
     args: &DirectArgs,
     interactive: bool,
 ) -> Result<ResolvedRun, SettingsError> {
+    resolve_run_settings_of(models, cfg, env, args, interactive, None)
+}
+
+fn resolve_run_settings_of(
+    models: &Models,
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+    args: &DirectArgs,
+    interactive: bool,
+    stage: Option<&str>,
+) -> Result<ResolvedRun, SettingsError> {
     let prefs = ModelPrefs {
         env: env("HAMH_MODEL"),
         config: cfg.default_model.clone(),
     };
-    let chosen = resolve(models, args.model.as_deref(), &prefs)?;
+    // The stage's default is the default engine's (issue 1065): a run on another engine keeps that engine's own default.
+    let stage = stage
+        .filter(|_| stage_default_applies(args.engine.as_deref(), cfg.default_engine.as_deref()));
+    let chosen = models::resolve_with_stage(models, args.model.as_deref(), &prefs, stage)?;
     let run = cfg.run.clone().unwrap_or_default();
     let provider_sharing = args
         .provider_sharing
@@ -442,6 +497,10 @@ pub fn resolve_run_settings_in(
     let (minutes, wait_source) = input_wait_minutes(args.input_wait, &wait)?;
     let research = cfg.research.clone().unwrap_or_default();
     let mut out = args.clone();
+    // The stage's default model (issue 1065) becomes the model of these arguments, from which `ResolvedRun::request` resolves the request's model.
+    if chosen.source == ModelSource::Stage {
+        out.model = Some(chosen.model.id.clone());
+    }
     out.input_wait = Some(minutes);
     out.goal = args.goal.or(run.goal);
     if args.stall_window_minutes.is_some() && out.goal == Some(false) {
@@ -472,7 +531,7 @@ pub fn resolve_run_settings_in(
                 ModelSource::Flag => Origin::Flag,
                 ModelSource::Env => Origin::Env(crate::envnames::answered_by(env, "HAMH_MODEL")),
                 ModelSource::Config => Origin::File,
-                ModelSource::BuiltIn | ModelSource::Given => Origin::Default,
+                ModelSource::BuiltIn | ModelSource::Given | ModelSource::Stage => Origin::Default,
             },
         ),
         (

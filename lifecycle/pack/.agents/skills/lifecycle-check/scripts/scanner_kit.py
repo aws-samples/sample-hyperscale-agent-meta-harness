@@ -24,7 +24,9 @@ run) and later calls reuse the environment. The environment variable HAMH_SCANNE
 Output (one line each): KIT-AT <path of this script> first, so a later reader sees where the kit ran, then KIT-SCOPE base=<sha8> via=<arg|card|reflog|merge-base|all|paths> files=N,
 which files were chosen and why, then KIT-FINDING <path>:<line> <rule id> <severity> <message> (bandit/<test id> for bandit, no severity for secret-shape/<class>),
 then KIT-PASS files=N or KIT-FINDINGS n files=N, then KIT-LIMITS, and for each source with findings a line that says what to do. KIT-NOTE lines
-tell what the kit assumed. A part that cannot install or run prints KIT-NOT-RUN <part>: <reason>, the summary then ends with missing=<parts>, and the
+tell what the kit assumed. With a base commit only a finding on a line the work added or changed counts (a file that is new or untracked counts
+whole); a finding on a line unchanged since the base is the line KIT-NOTE unchanged since base: <path>:<line> <rule>, is not counted and sets no
+exit code: leave that line alone. A finding that a change elsewhere causes on an unchanged line is such a note too. A part that cannot install or run prints KIT-NOT-RUN <part>: <reason>, the summary then ends with missing=<parts>, and the
 other parts still run; the kit never stops a run: copy a KIT-NOT-RUN line into your last message as NOT RUN with its reason.
 Exit codes: 0 pass, not run or off; 1 findings; 2 a usage error.
 
@@ -56,7 +58,7 @@ RULES_VERSION = "1.0.0"
 # A stage set up under the earlier names published the rules under this package name. It is tried after RULES_PACKAGE; support ends with release 6.00.
 LEGACY_RULES_PACKAGE, LEGACY_RULES_MODULE = "cah-semgrep-rules", "cah_semgrep_rules"  # COMPAT-CAH-STAGE
 SWITCH = "HAMH_SCANNER_KIT"
-# The switch is also read under the earlier prefix (HAMH_ first); support ends with release 5.50. Only the switch has an earlier name: the test hooks below have none.
+# The switch is also read under the earlier prefix (HAMH_ first); support ends with release 6.00. Only the switch has an earlier name: the test hooks below have none.
 LEGACY_PREFIX = "CAH_"  # COMPAT-CAH
 DEFAULT_BASE = ".ham"
 # The records folder of the runs made before the rename. It is the base of a run only when it alone holds records (records_base); support ends with release 6.00.
@@ -179,6 +181,38 @@ def changed_files(root: Path, base: str) -> List[str]:
     code, tracked = git(root, "diff", "--name-only", "--no-renames", "--diff-filter=ACMRT", "-z", base, "--")
     _code, new = git(root, "ls-files", "--others", "--exclude-standard", "-z")
     return _scannable(root, (_split(tracked) if code == 0 else []) + _split(new))
+
+
+HUNK = re.compile(rb"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@")
+
+
+def added_lines(root: Path, base: str, files: Sequence[str]) -> Dict[str, Optional[List[Tuple[int, int]]]]:
+    """For each file, the line ranges the work added or changed since `base` (git diff -U0; every line of a file that is new since the base is
+    added), or None when every line counts: a file that git does not track, or a file whose diff git could not give. The diff reads every file
+    as text (`--text`): a file that git takes for binary (an attribute such as `-diff`, or a NUL byte) would print no hunk, and every finding
+    in it would read as unchanged."""
+    _code, new = git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    untracked = set(_split(new))
+    out: Dict[str, Optional[List[Tuple[int, int]]]] = {}
+    for rel in files:
+        code, diff = (1, b"") if rel in untracked else git(root, "--literal-pathspecs", "diff", "-U0", "--text", "--no-renames", "--no-ext-diff",
+                                                           "--no-textconv", "--no-color", base, "--", rel)
+        ranges: Optional[List[Tuple[int, int]]] = [] if code == 0 else None
+        for line in diff.split(b"\n") if ranges is not None else []:
+            m = HUNK.match(line)
+            count = int(m.group(2) or b"1") if m else 0
+            if m and count:
+                ranges.append((int(m.group(1)), int(m.group(1)) + count - 1))
+        out[rel] = ranges
+    return out
+
+
+def on_added_line(finding: "Finding", ranges: Optional[List[Tuple[int, int]]]) -> bool:
+    """Whether a finding counts: its lines (the first to the last the tool named) hold an added or changed line, or every line of its file counts."""
+    if ranges is None or finding.line < 1:
+        return True
+    last = max(finding.line, finding.end)
+    return any(start <= last and finding.line <= end for start, end in ranges)
 
 
 def scannable_files(root: Path) -> List[str]:
@@ -584,6 +618,7 @@ class Finding(NamedTuple):
     label: str
     severity: str
     message: str
+    end: int = 0  # the last line of the finding, when the tool names it
 
     def out(self) -> str:
         head = "KIT-FINDING %s:%d %s" % (self.path, self.line, self.label)
@@ -611,7 +646,8 @@ def semgrep_finding(result: dict) -> Finding:
     extra = result.get("extra") or {}
     rule = str(result.get("check_id", "")).rsplit(".", 1)[-1]
     message = " ".join(str(extra.get("message", "")).split())[:MESSAGE_MAX]
-    return Finding(_clean(result.get("path")), _line_no((result.get("start") or {}).get("line", 0)), rule, str(extra.get("severity") or "INFO"), message)
+    return Finding(_clean(result.get("path")), _line_no((result.get("start") or {}).get("line", 0)), rule, str(extra.get("severity") or "INFO"), message,
+                   _line_no((result.get("end") or {}).get("line", 0)))
 
 
 def finding_line(result: dict) -> str:
@@ -765,8 +801,9 @@ def parse_bandit(text: str) -> Tuple[List[dict], List[dict]]:
 
 def bandit_finding(result: dict) -> Finding:
     message = " ".join(str(result.get("issue_text", "")).split())[:MESSAGE_MAX]
+    lines = [_line_no(n) for n in result.get("line_range") or [] if _line_no(n) > 0]
     return Finding(_clean(result.get("filename")), _line_no(result.get("line_number")), "bandit/" + str(result.get("test_id", "")),
-                   str(result.get("issue_severity") or "").upper(), message)
+                   str(result.get("issue_severity") or "").upper(), message, max(lines) if lines else 0)
 
 
 def run_bandit(command: Sequence[str], env: Dict[str, str], files: Sequence[str], root: Path, timeout: int) -> Tuple[List[dict], List[dict]]:
@@ -953,6 +990,14 @@ def _main(args: argparse.Namespace, env: Dict[str, str], report: Report) -> int:
             notes.append("KIT-NOT-RUN bandit: %s" % exc)
             missing.append("bandit")
     parts = [p for p in PARTS if p == "secret-shape" or (p == "semgrep" and sg_on) or (p == "bandit" and bd_on)]
+    if base:
+        scope = added_lines(where, base, files)
+        unchanged = sorted((f for f in findings if not on_added_line(f, scope.get(f.path))), key=lambda f: (f.path, f.line, f.label))
+        findings = [f for f in findings if on_added_line(f, scope.get(f.path))]
+        shown = ["KIT-NOTE unchanged since base: %s:%d %s" % (f.path, f.line, f.label) for f in unchanged[:FINDINGS_MAX]]
+        if len(unchanged) > FINDINGS_MAX:
+            shown.append("KIT-NOTE %d more findings on lines unchanged since base are not shown" % (len(unchanged) - FINDINGS_MAX))
+        notes = shown + notes
     for line in render(findings, len(files), notes, missing, parts):
         report.line(line)
     return 1 if findings else 0

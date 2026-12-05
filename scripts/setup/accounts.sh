@@ -2,7 +2,7 @@
 # shellcheck disable=SC2034  # the variables are set here and read by setup.sh and the other helper files
 # Sourced by setup.sh (never run on its own): the generator of the account file.
 #
-# acct_generate <account> <region> <profile> <zones> <azs> <logging> [<caller arn> [<repo names> [<direct zone ids>]]]
+# acct_generate <account> <region> <profile> <zones> <azs> <logging> [<caller arn> [<repo names> [<direct zone ids> [<default model>]]]]
 #   <zones> is what `aws ec2 describe-availability-zones` gave for the Region: one line per zone, the zone name, a tab, the zone id.
 #   <caller arn> is the Arn of `aws sts get-caller-identity`: the identity behind the credentials, who runs setup and later operates the stage. The file
 #   names it in the entry's `operator` (see acct_operator), so the stage trusts that identity and not an IAM role called Admin that a new account does not have.
@@ -136,9 +136,10 @@ ACCT_DIGEST=""
 ACCT_KEY=""
 ACCT_DIRECT_AZ=""
 ACCT_REPO_NAMES=""
+ACCT_DEFAULT_MODEL=""
 
 acct_generate() {
-  local account=$1 region=$2 profile=$3 zones=$4 want=$5 logging=$6 caller=${7-} names=${8-} _direct_want=${9-} named=0
+  local account=$1 region=$2 profile=$3 zones=$4 want=$5 logging=$6 caller=${7-} names=${8-} _direct_want=${9-} model=${10-} named=0 tail
   if [ "$#" -ge 7 ]; then named=1; fi
   local ids name zid line n ok_ids="" sorted live_names="" live_ids="" direct_names="" direct_ids="" count=0 direct_pairs=""
   ACCT_JSON=""
@@ -146,6 +147,7 @@ acct_generate() {
   ACCT_KEY=""
   ACCT_DIRECT_AZ=""
   ACCT_REPO_NAMES=""
+  ACCT_DEFAULT_MODEL=""
   if acct_placeholder "$account"; then
     err "the account id '$account' is a placeholder or is not 12 digits. Setup reads the account id from your AWS credentials and never takes one from a template."
     return 1
@@ -260,13 +262,17 @@ EOF
   fi
   ACCT_JSON="$ACCT_JSON      \"azs\": {\"live\": $live_names, \"drill\": $direct_names, \"direct\": $direct_names},${n}"
   ACCT_JSON="$ACCT_JSON      \"azIds\": {\"live\": $live_ids, \"drill\": $direct_ids, \"direct\": $direct_ids},${n}"
+  # The last members, each but the last with its comma: the default rule and no default model leave the file as it was before either was a setting.
+  tail="      \"invocationLogging\": \"$logging\""
   if [ -n "$names" ]; then
-    ACCT_JSON="$ACCT_JSON      \"invocationLogging\": \"$logging\",${n}"
-    ACCT_JSON="$ACCT_JSON      \"repoNames\": $(acct_names_list "$names")${n}"
+    tail="$tail,${n}      \"repoNames\": $(acct_names_list "$names")"
     ACCT_REPO_NAMES=$names
-  else
-    ACCT_JSON="$ACCT_JSON      \"invocationLogging\": \"$logging\"${n}"
   fi
+  if [ -n "$model" ]; then
+    tail="$tail,${n}      \"defaultModel\": \"$model\""
+    ACCT_DEFAULT_MODEL=$model
+  fi
+  ACCT_JSON="$ACCT_JSON$tail${n}"
   ACCT_JSON="$ACCT_JSON    }${n}"
   ACCT_JSON="$ACCT_JSON  ]${n}"
   ACCT_JSON="$ACCT_JSON}${n}"

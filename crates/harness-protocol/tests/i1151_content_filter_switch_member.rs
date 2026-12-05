@@ -17,8 +17,8 @@ fn start(extra: Value) -> Result<StartDirectRunRequest, serde_json::Error> {
 }
 
 #[test]
-fn i1151_the_protocol_is_1_73_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.73.0");
+fn i1151_the_protocol_is_1_74_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.74.0");
 }
 
 #[test]

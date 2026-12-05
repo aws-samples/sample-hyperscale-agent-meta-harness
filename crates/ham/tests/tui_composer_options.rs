@@ -208,6 +208,7 @@ fn the_options_stay_with_the_draft_and_a_started_run_empties_them() {
         harness_protocol::api::v1::StartRunResponse {
             run_id: "01K6A0000000000000000000R1".into(),
             status: harness_protocol::goal::GoalStatus::Active,
+            upload: None,
         },
     )));
     press(&mut app, KeyCode::Esc);

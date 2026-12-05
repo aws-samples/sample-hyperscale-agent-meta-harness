@@ -375,7 +375,7 @@ describe("control stack", () => {
       Resource: `${bucket}/runs/*/agents/direct/turns/1/transcript/*`,
     });
     // The follow-up run's listing has its own test below; this one pins the transcript's.
-    const list = stmts.filter((x: any) => [x.Action].flat().includes("s3:ListBucket") && !["ListDeliveredHead", "ListSnapshot"].includes(x.Sid));
+    const list = stmts.filter((x: any) => [x.Action].flat().includes("s3:ListBucket") && !["ListDeliveredHead", "ListSnapshot", "ListRunUploads"].includes(x.Sid));
     expect(list).toEqual([{
       Sid: "ListTranscriptPrefix", Effect: "Allow", Action: ["s3:ListBucket"], Resource: bucket,
       Condition: { StringLike: { "s3:prefix": ["runs/*/agents/direct/turns/1/transcript/*"] } },
@@ -383,14 +383,40 @@ describe("control stack", () => {
     // The role holds no S3 write, no delete, no version read and no other bucket-wide grant.
     const s3 = stmts.filter((x: any) => JSON.stringify(x.Action ?? "").includes("s3:"));
     const actions = s3.flatMap((x: any) => [x.Action].flat()).sort();
-    // The presign statement, this one, the snapshot download, the read of a stored request and the request upload; three
-    // ListBucket, the transcript's, the follow-up run's and the snapshot's.
-    expect(actions).toEqual(["s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucket", "s3:ListBucket", "s3:PutObject"]);
+    // The presign statement, this one, the snapshot download, the read of a stored request, the request upload and
+    // the uploaded files of a run (issue 1146); four ListBucket, the transcript's, the follow-up run's, the snapshot's and the uploads'.
+    expect(actions).toEqual(["s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucket", "s3:ListBucket", "s3:ListBucket", "s3:PutObject", "s3:PutObject"]);
     expect(stmts.find((x: any) => [x.Action].flat().includes("s3:PutObject")).Resource).toBe(`${bucket}/runs/*/input/request.json`);
     // Version reads belong to the snapshot download alone; nothing else in S3 may delete, read versions, list versions or touch the bucket.
     for (const x of s3.filter((y: any) => y.Sid !== "SnapshotDownload")) {
       expect(JSON.stringify(x)).not.toMatch(/Delete|GetObjectVersion|ListBucketVersions|PutBucket|"s3:\*"/);
     }
+  });
+
+  // Issue 1146 (protocol 1.74.0): a file of `--attach` that does not fit in one request is PUT through a URL control-api presigns, so the PUT
+  // carries this role's permission. The role may write one file under a run's own input and list that one prefix, by the shape of a run id
+  // (26 characters, one `?` each, where `*` would also match a slash); it may not read the files, delete them or write anywhere else of the input.
+  test("i1146 control-api may put and list only the uploaded files of a run, by the shape of a run id", () => {
+    const role = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any)
+      .find((r) => r.RoleName === "hamh-direct-control-api");
+    const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
+    const bucket = `arn:aws:s3:::hamh-direct-harness-${ACCOUNT}`;
+    const id = "?".repeat(26);
+    expect("01K6A0000000000000000000S7".length).toBe(id.length);
+    expect(stmts.find((x: any) => x.Sid === "UploadRunFiles")).toEqual({
+      Sid: "UploadRunFiles", Effect: "Allow", Action: ["s3:PutObject"], Resource: `${bucket}/runs/${id}/input/upload/*`,
+    });
+    expect(stmts.find((x: any) => x.Sid === "ListRunUploads")).toEqual({
+      Sid: "ListRunUploads", Effect: "Allow", Action: ["s3:ListBucket"], Resource: bucket,
+      Condition: { StringLike: { "s3:prefix": [`runs/${id}/input/upload/`] } },
+    });
+    // No read of an uploaded file: the route lists the prefix and never opens the user's file.
+    const reads = stmts.filter((x: any) => [x.Action].flat().some((a: string) => a.startsWith("s3:Get")));
+    expect(JSON.stringify(reads)).not.toMatch(/upload/);
+    // Nothing that names the uploads deletes, tags or reads versions.
+    const named = stmts.filter((x: any) => JSON.stringify(x).includes("input/upload"));
+    expect(named.map((x: any) => x.Sid).sort()).toEqual(["ListRunUploads", "UploadRunFiles"]);
+    expect(JSON.stringify(named)).not.toMatch(/Delete|Tagging|Version|\*\/input/);
   });
 
   // `ham continue` reads the first bytes of the source run's verified bundle. A GET of an absent key is 403 (not 404) for a role that may
@@ -408,7 +434,7 @@ describe("control stack", () => {
     expect(list.Resource).toBe(`arn:aws:s3:::hamh-direct-harness-${ACCOUNT}`);
     expect(list.Condition).toEqual({ StringLike: { "s3:prefix": ["runs/*/deliverable/verified.bundle"] } });
     // The other listings are the transcript route's and the snapshot route's (each has its own test), and none reads the hidden tests.
-    expect(stmts.filter((x: any) => [x.Action].flat().includes("s3:ListBucket")).map((x: any) => x.Sid).sort()).toEqual(["ListDeliveredHead", "ListSnapshot", "ListTranscriptPrefix"]);
+    expect(stmts.filter((x: any) => [x.Action].flat().includes("s3:ListBucket")).map((x: any) => x.Sid).sort()).toEqual(["ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix"]);
     expect(JSON.stringify(list)).not.toMatch(/hidden|agents/);
   });
 
@@ -443,7 +469,7 @@ describe("control stack", () => {
     expect(JSON.stringify(list)).not.toMatch(/agents\/\*|turns\/\*|\/hidden|transcript|summary/);
     // Three listings in all, each by the keys of one route.
     expect(stmts.filter((x: any) => [x.Action].flat().includes("s3:ListBucket")).map((x: any) => x.Sid).sort())
-      .toEqual(["ListDeliveredHead", "ListSnapshot", "ListTranscriptPrefix"]);
+      .toEqual(["ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix"]);
   });
 
   // `POST /v1/runs/{runId}/retry` starts a blocked run again with the request it was started with, so the role reads the stored request
@@ -459,9 +485,9 @@ describe("control stack", () => {
     expect(read).toEqual({
       Sid: "ReadRunRequests", Effect: "Allow", Action: ["s3:GetObject"], Resource: `${bucket}/runs/*/input/request.json`,
     });
-    // It reads the key the role writes, and the write stays the one statement it was.
+    // It reads the key the role writes, and the write of the request stays one statement; the other write is the uploaded files' (issue 1146).
     const write = stmts.filter((x: any) => [x.Action].flat().includes("s3:PutObject"));
-    expect(write.map((x: any) => x.Sid)).toEqual(["RunRequests"]);
+    expect(write.map((x: any) => x.Sid)).toEqual(["RunRequests", "UploadRunFiles"]);
     expect(write[0].Resource).toBe(read.Resource);
     // Nothing else of the input prefix and nothing of the hidden tests.
     expect(JSON.stringify(read)).not.toMatch(/hidden|input\/\*|agents|deliverable|evidence/);
@@ -502,7 +528,7 @@ describe("control stack", () => {
     expect(stmts.filter((x: any) => [x.Action].flat().includes("s3:GetObjectVersion")).map((x: any) => x.Sid)).toEqual(["SnapshotDownload"]);
     // The listings are the transcript route's (inside the transcript prefix), the follow-up run's (the exact key of a delivered head) and this route's
     // own; each has its own test.
-    expect(stmts.filter((x: any) => [x.Action].flat().includes("s3:ListBucket")).map((x: any) => x.Sid).sort()).toEqual(["ListDeliveredHead", "ListSnapshot", "ListTranscriptPrefix"]);
+    expect(stmts.filter((x: any) => [x.Action].flat().includes("s3:ListBucket")).map((x: any) => x.Sid).sort()).toEqual(["ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix"]);
     expect(JSON.stringify(snap)).not.toMatch(/agents\/\*|turns\/\*|\/hidden/);
   });
 
@@ -550,9 +576,9 @@ describe("control stack", () => {
       .find((r) => r.RoleName === "hamh-direct-control-api");
     const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
     expect(stmts.map((x: any) => x.Sid).sort()).toEqual([
-      "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "HelpPromptThroughRunSession", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListSnapshot", "ListTranscriptPrefix", "OwnLogs",
+      "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "HelpPromptThroughRunSession", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OwnLogs",
       "PresignArtifacts", "ReadRunRequests", "ReadTranscriptChunks", "RepositoryAllowlist", "RouteHealthRead", "RouteHealthReset", "RunControl", "RunIndex", "RunRequests",
-      "RunsByOwner", "SnapshotDownload", "StartRun", "Tracing", "VerifyRouteLadder",
+      "RunsByOwner", "SnapshotDownload", "StartRun", "Tracing", "UploadRunFiles", "VerifyRouteLadder",
     ]);
     const index = stmts.find((x: any) => x.Sid === "RunIndex");
     expect(index.Effect).toBe("Allow");

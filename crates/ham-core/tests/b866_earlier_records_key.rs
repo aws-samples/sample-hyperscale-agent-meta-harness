@@ -112,7 +112,7 @@ fn b866_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
     assert!(!row.security);
     for words in [
         "a follow-up of a run that reported done (ham continue, or a follow-up typed on a finished run) starts without the lifecycle records of that run",
-        "before the first prompt the harness takes the goal card, the run log, the red records and the research notes that runs wrote under .ham out of the work tree in a commit of its own",
+        "before the first prompt the harness takes every file that only runs wrote under .ham/lifecycle and .ham/research (the goal card, the run log, the red records, the research notes and any script a run kept there) out of the work tree in a commit of its own",
         // Nothing is lost, and the help says where the records are.
         "They stay in the history of the code and in the earlier run's zip.",
         "Off, they stay where they are and the engine may take them for its own.",
@@ -180,4 +180,17 @@ fn b866_the_file_takes_the_key_only_in_its_table_and_as_a_boolean() {
     assert!(parse_config(OFF).is_ok());
     assert!(parse_config("configVersion = 1\n[run]\nremove_earlier_records = \"off\"\n").is_err());
     assert!(parse_config("configVersion = 1\nremove_earlier_records = false\n").is_err());
+}
+
+// Issue 1117: the step takes every file that only runs wrote under the two records folders, a script a run kept there included
+// (`crates/agentd/src/direct/earlier_records.rs`, `FOLDERS`), and the help names them all, not four kinds only.
+#[test]
+fn i1117_the_help_names_every_file_the_step_takes_out_a_script_included() {
+    let help = Key::RunRemoveEarlierRecords.row().help;
+    for words in [
+        "every file that only runs wrote under .ham/lifecycle and .ham/research",
+        "(the goal card, the run log, the red records, the research notes and any script a run kept there)",
+    ] {
+        assert!(help.contains(words), "{words:?} is not in: {help}");
+    }
 }

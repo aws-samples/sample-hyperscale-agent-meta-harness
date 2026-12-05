@@ -1617,7 +1617,7 @@ pub static ROWS: [Row; 59] = [
             "run.remove_earlier_records",
             Kind::Bool,
             "Earlier records",
-            "On, a follow-up of a run that reported done (ham continue, or a follow-up typed on a finished run) starts without the lifecycle records of that run: before the first prompt the harness takes the goal card, the run log, the red records and the research notes that runs wrote under .ham out of the work tree in a commit of its own. They stay in the history of the code and in the earlier run's zip. Off, they stay where they are and the engine may take them for its own. A follow-up of a run that did not report done, ham resume, a records folder that .ham/records names and a file you committed yourself always keep them.",
+            "On, a follow-up of a run that reported done (ham continue, or a follow-up typed on a finished run) starts without the lifecycle records of that run: before the first prompt the harness takes every file that only runs wrote under .ham/lifecycle and .ham/research (the goal card, the run log, the red records, the research notes and any script a run kept there) out of the work tree in a commit of its own. They stay in the history of the code and in the earlier run's zip. Off, they stay where they are and the engine may take them for its own. A follow-up of a run that did not report done, ham resume, a records folder that .ham/records names and a file you committed yourself always keep them.",
         )
     },
     Row {

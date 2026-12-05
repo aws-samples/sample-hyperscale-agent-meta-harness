@@ -139,7 +139,10 @@ pub fn explain(status: u16, code: &str, message: &str) -> String {
         (404, "not-found") if m.contains("no such route") => {
             "this stage does not offer retry yet: it needs a newer backend (run ham update; ask the person who runs the stage if that is not you). Start a new run with the same prompt (n) instead".to_string()
         }
-        (404, _) | (409, "run-active" | "run-not-blocked") | (422, "stored-request-unreadable") => m,
+        (404, _)
+        | (409, "run-active" | "run-not-blocked")
+        | (422, "stored-request-unreadable")
+        | (409 | 202, crate::attachments::UPLOADS_NOT_CARRIED) => m,
         (409, "no-delivered-head" | "head-mismatch") => {
             format!("{m}; start a new run instead")
         }

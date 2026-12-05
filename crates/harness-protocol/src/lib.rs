@@ -29,6 +29,7 @@ pub mod direct_recovery;
 pub mod direct_request;
 pub mod direct_review;
 pub mod direct_skills;
+pub mod direct_uploads;
 pub mod engine_profile;
 pub mod envelope;
 pub mod evidence;

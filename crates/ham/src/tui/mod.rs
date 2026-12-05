@@ -653,6 +653,8 @@ async fn submit<P: ControlPlane>(
         Ok(i) => i,
         Err(e) => return Msg::Started(Err(e.to_string())),
     };
+    // Issue 1146: the files that do not fit in one request, which the start PUTs before the run starts.
+    let files = inputs.uploads.clone();
     let request = match resolved.request(inputs) {
         Ok(r) => r,
         Err(e) => return Msg::Started(Err(e.to_string())),
@@ -679,11 +681,12 @@ async fn submit<P: ControlPlane>(
         },
     };
     // The start goes through the client the check aimed: the account that was read and switched is the one of the backend the run starts on.
-    match crate::start::start_direct_set_by(
+    match crate::start::start_direct_with_files(
         &cleared.api,
         &request,
         nonce,
         resolved.copy_interval_key(),
+        &files,
     )
     .await
     {
@@ -691,6 +694,7 @@ async fn submit<P: ControlPlane>(
             let response = harness_protocol::api::v1::StartRunResponse {
                 run_id: started.run_id,
                 status: started.status,
+                upload: None,
             };
             match cleared.note {
                 Some(note) => Msg::StartedWith { response, note },

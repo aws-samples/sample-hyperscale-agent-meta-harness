@@ -136,6 +136,10 @@ pub enum AttachmentProblem {
     BadBase64,
     /// Read from a disk: the path is a link, a directory or another kind of entry.
     NotRegular,
+    /// A file of `uploads` (issue 1146, protocol 1.74.0) is longer than S3 stores from one PUT (`max` is [`crate::direct::MAX_UPLOAD_BYTES`]).
+    UploadTooLarge { bytes: u64, max: u64 },
+    /// The `sha256` of a file of `uploads` is not 64 lowercase hex digits.
+    BadSha256,
 }
 
 impl AttachmentProblem {
@@ -153,6 +157,8 @@ impl AttachmentProblem {
             Self::Nul => "nul",
             Self::BadBase64 => "bad_base64",
             Self::NotRegular => "not_regular",
+            Self::UploadTooLarge { .. } => "upload_too_large",
+            Self::BadSha256 => "bad_sha256",
         }
     }
 }
@@ -195,6 +201,11 @@ impl std::fmt::Display for AttachmentProblem {
                 f,
                 "is not a regular file (a link, a directory or another kind of entry)"
             ),
+            Self::UploadTooLarge { bytes, max } => write!(
+                f,
+                "holds {bytes} bytes; a file larger than one request is uploaded, and one upload holds at most 5 GiB ({max} bytes), the most S3 stores from one PUT"
+            ),
+            Self::BadSha256 => write!(f, "has a sha256 that is not 64 lowercase hex digits"),
         }
     }
 }

@@ -11,9 +11,9 @@
 use crate::body::parse_body;
 use crate::direct_models;
 use crate::handler::{
-    Blobs, Deps, Execution, OBJECTIVE_ITEM_MAX_BYTES, ReadOrRefused, Reply, Store, StoreError,
-    V1Request, compute_not_set_up, error, head_bytes, json, not_found, owned, unavailable,
-    valid_idempotency_key,
+    Blobs, DOWNLOAD_URL_TTL, Deps, Execution, OBJECTIVE_ITEM_MAX_BYTES, ReadOrRefused, Reply,
+    Store, StoreError, V1Request, compute_not_set_up, error, head_bytes, json, not_found, owned,
+    unavailable, valid_idempotency_key,
 };
 use crate::head::MAX_EVIDENCE_BYTES;
 use crate::ids::{new_ulid, now_rfc3339, sha256_hex};
@@ -276,6 +276,11 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
     // The stage's repository-name rule and allowlist are the repo-gateway's checks when it stages each one, as for the run's own target.
     if let Err(e) = check_read_repos(&r.read_repos) {
         return Some(error(400, "invalid-read-repos", &e.to_string()));
+    }
+    // The files of `--attach` that do not fit in one request (protocol 1.74.0, issue 1146): the one check of `ham` and agentd, with the
+    // attachments of the same request (a name used twice among both is refused), and the words of an attachment.
+    if let Err(e) = harness_protocol::direct::check_uploads(&r.uploads, &r.attachments) {
+        return Some(error(400, "invalid-attachments", &e.to_string()));
     }
     // The engine settings (protocol 1.39.0): the one check that `ham` and agentd also call. The reply names the problem, the key (when it is plain
     // text) and the rule, and never a value; nothing is written.
@@ -573,10 +578,10 @@ async fn earlier_records_kept<S: Store, B: Blobs, E: Execution>(
 }
 
 /// `GET /v1/direct/models`: the models a direct run may name, with the default marked (`ham models --server`). It reads the
-/// compiled-in `models.json` and nothing else.
-pub(crate) fn list_models() -> Reply {
+/// compiled-in `models.json` and the stage's own default model (`HAMH_DEFAULT_MODEL`, issue 1065) and nothing else.
+pub(crate) fn list_models(default: Option<&str>) -> Reply {
     // The rows of the default engine as ever, then the rows of other engines (each names its engine); a build with rows of one engine lists what it always listed.
-    json(200, &direct_models::builtin_catalog().list())
+    json(200, &direct_models::stage_list(default))
 }
 
 pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
@@ -621,6 +626,64 @@ pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
         deps,
     )
     .await
+}
+
+/// The first file of `uploads`, in the order of the request, that is not under `runs/<run>/input/upload/` with its size (issue 1146): one
+/// listing of that prefix, page after page. `None` when every file is there. An object of another size counts as missing (the presigned PUT
+/// fixes the length, so only a hand can have put it there; the PUT that follows is refused while it stands, and the answer names it again).
+async fn first_missing_upload<'a, B: Blobs>(
+    run_id: &str,
+    uploads: &'a [harness_protocol::direct::Upload],
+    blobs: &B,
+) -> Result<Option<&'a harness_protocol::direct::Upload>, StoreError> {
+    let prefix = s3::upload_prefix(run_id);
+    let mut sizes: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = blobs.list_objects(&prefix, after.as_deref(), 1000).await?;
+        after = page.objects.last().map(|o| o.key.clone());
+        for o in page.objects {
+            sizes.insert(o.key, o.size);
+        }
+        if !page.truncated || after.is_none() {
+            break;
+        }
+    }
+    Ok(uploads
+        .iter()
+        .find(|u| sizes.get(&s3::upload_key(run_id, &u.name)) != Some(&u.size)))
+}
+
+/// The answer of a start that waits for `item` (issue 1146): 202, the run and its status, and a presigned PUT of the file's key for
+/// [`DOWNLOAD_URL_TTL`] (the URL is used at once: the client asks again for the next file).
+async fn upload_wanted<B: Blobs>(
+    run_id: &str,
+    status: GoalStatus,
+    item: &harness_protocol::direct::Upload,
+    blobs: &B,
+) -> Reply {
+    // The one check of the request passed, so the hash is 64 lowercase hex digits and has a base64 form.
+    let hash = item.sha256_base64().unwrap_or_default();
+    let key = s3::upload_key(run_id, &item.name);
+    match blobs
+        .presign_put(&key, item.size, &hash, DOWNLOAD_URL_TTL)
+        .await
+    {
+        Ok(put) => json(
+            202,
+            &StartRunResponse {
+                run_id: run_id.to_string(),
+                status,
+                upload: Some(harness_protocol::direct::UploadTarget {
+                    name: item.name.clone(),
+                    url: put.url,
+                    headers: put.headers,
+                    expires_at: put.expires_at,
+                }),
+            },
+        ),
+        Err(e) => unavailable(&e, RETRY),
+    }
 }
 
 /// Which route asks for the checks of a start.
@@ -877,6 +940,26 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
         }
         Err(e) => return unavailable(&e, RETRY),
     };
+    // Issue 1146 (protocol 1.74.0): a run whose request lists files to upload starts only when every one is under its own input with its
+    // size. Until then the answer is 202 with the first missing file (in the order of the request) and a presigned PUT, and nothing is
+    // started; the same start again (the same key and body) looks again. A run whose first session pinned a runtime has started and is not
+    // looked at again. The caller owns the run: the claim of its key says so. A retry and a resume never come here with uploads: they refuse
+    // such a stored request first (409 `uploads-not-carried`), because the files sit under the earlier run's id.
+    if !request.uploads.is_empty() && run.runtime_endpoint.is_none() {
+        match first_missing_upload(&run_id, &request.uploads, &deps.blobs).await {
+            Ok(None) => {}
+            Ok(Some(item)) => {
+                let (resp, mut logs) = upload_wanted(&run_id, run.status, item, &deps.blobs).await;
+                logs.extend(notes);
+                return (resp, logs);
+            }
+            Err(e) => {
+                let (resp, mut logs) = unavailable(&e, RETRY);
+                logs.extend(notes);
+                return (resp, logs);
+            }
+        }
+    }
     // Step Functions keeps one execution per name, so a retry never starts a second one. Issue 1145: a held run starts its hold in place
     // of the run machine, with the same input on every try; the hold starts the run machine when the run's condition holds.
     let started = match &request.start_when {
@@ -919,6 +1002,7 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
         &StartRunResponse {
             run_id,
             status: run.status,
+            upload: None,
         },
     );
     (resp, notes)

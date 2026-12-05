@@ -494,6 +494,25 @@ pub trait Blobs: Send + Sync {
         let _ = version_id;
         self.presign_get(key, ttl)
     }
+    /// Issue 1146 (protocol 1.74.0): a presigned single PUT of `key`, signed now for `ttl`, whose signed headers are `content-length`
+    /// (`size`), `x-amz-checksum-sha256` (`sha256_b64`, the base64 of the file's SHA-256) and `if-none-match: *`: S3 refuses a body of another
+    /// length or SHA-256 and a key that holds an object already. The headers the client must send come back with the URL (lowercase names);
+    /// the expiry is the sooner of `ttl` and the signing credentials' own, as for [`Blobs::presign_get`]. A client that cannot presign a PUT
+    /// reports itself unavailable.
+    fn presign_put(
+        &self,
+        key: &str,
+        size: u64,
+        sha256_b64: &str,
+        ttl: Duration,
+    ) -> impl Future<Output = Result<PresignedPut, StoreError>> + Send {
+        let _ = (key, size, sha256_b64, ttl);
+        async {
+            Err(StoreError::Unavailable(
+                "this blob store cannot presign a PUT".into(),
+            ))
+        }
+    }
     /// Whether an object named exactly `key` exists, asked by a bucket LISTING with the key as the prefix (`s3:ListBucket`, which the role is
     /// granted for the prefix of one key only). A GET of an absent key is 403 for a role that may not list the bucket, and 404 only for one
     /// that may, so "absent" and "not allowed" cannot be told apart by a read. The default reads one byte, for a store that answers an absent
@@ -564,6 +583,15 @@ pub struct ObjectInfo {
     pub key: String,
     pub size: u64,
     pub etag: Option<String>,
+}
+
+/// A presigned PUT ([`Blobs::presign_put`], issue 1146): the URL, the headers the client sends with it (lowercase names, all of them signed)
+/// and when the URL stops working (RFC 3339).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresignedPut {
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+    pub expires_at: String,
 }
 
 /// A page of a listing: the objects in key order, and whether the bucket holds more after the last one.
@@ -709,6 +737,8 @@ pub struct Deps<S, B, E> {
     pub operators: Vec<String>,
     /// The CodeCommit repository names the stage lets an operator allow (`HAMH_REPO_NAMES`, from the `repoNames` of the account-file entry; default `hamh-e2e-*`).
     pub repo_names: RepoNames,
+    /// The stage's own default model (`HAMH_DEFAULT_MODEL`, from the `defaultModel` of the account-file entry; issue 1065): `None` serves the list's own default.
+    pub default_model: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -815,7 +845,9 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         (["v1", "direct", "runs"], "POST") => {
             crate::direct::start_direct_run(&req, &caller, deps).await
         }
-        (["v1", "direct", "models"], "GET") => crate::direct::list_models(),
+        (["v1", "direct", "models"], "GET") => {
+            crate::direct::list_models(deps.default_model.as_deref())
+        }
         (["v1", "runs"], "GET") => crate::run_index::list(&req, &caller, deps).await,
         (["v1", "runs", "index"], "POST") => crate::run_index::backfill(&req, &caller, deps).await,
         (["v1", "runs", id], "GET") => get_run(id, &caller, deps).await,

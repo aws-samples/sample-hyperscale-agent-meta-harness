@@ -76,7 +76,9 @@ fn a_codecommit_target_outside_the_prefix_is_refused_with_the_reason() {
         let reason = refused(codecommit_name(&target(&format!("cc:{name}"))));
         assert_eq!(
             reason,
-            format!("refused: cc:{name} is outside the hamh-e2e- prefix")
+            format!(
+                "refused: cc:{name} is outside the hamh-e2e- prefix; the stage owner can allow it with ./setup.sh --update --repo-name '{name},hamh-e2e-*'"
+            )
         );
     }
 }

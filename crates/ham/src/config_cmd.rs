@@ -804,7 +804,36 @@ pub fn print_models(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    let choice = selected(env, cfg);
+    print_models_choosing(list, selected(env, cfg), json_out, out, err)
+}
+
+/// [`print_models`] for the list a stage serves (`ham models --server`): the selection takes the stage's own default model as the layer after
+/// `default_model` (issue 1065), as a start does.
+pub fn print_stage_models(
+    list: &ModelList,
+    env: Env<'_>,
+    cfg: &Config,
+    json_out: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    // The stage's default decides only a run on the default engine (issue 1065): with `default_engine` naming another, the selection is that
+    // engine's own default.
+    let stage = ham_core::request::stage_default_applies(None, cfg.default_engine.as_deref())
+        .then_some(list.default.as_str());
+    let choice =
+        ham_core::models::resolve_with_stage(builtin(), None, &model_prefs(env, cfg), stage)
+            .map(|r| (r.model.id.clone(), r.source));
+    print_models_choosing(list, choice, json_out, out, err)
+}
+
+fn print_models_choosing(
+    list: &ModelList,
+    choice: Result<(String, ModelSource), ModelError>,
+    json_out: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     let sel = choice.as_ref().ok().map(|(id, s)| (id.as_str(), *s));
     if json_out {
         let mut v = serde_json::to_value(list).unwrap_or(Value::Null);
@@ -837,7 +866,17 @@ pub fn print_models(
 /// full id this build chose, which the server judges by its own list.
 pub fn default_drift(server: &ModelList) -> Option<String> {
     let local = builtin().default_model()?;
-    (server.default != local.id).then(|| {
+    // Issue 1065: a stage whose operator chose its default serves it in `default` and marks its row of the default engine. When this build lists that
+    // model, a start with nothing set runs it, so the lists have not drifted.
+    let chosen = server
+        .models
+        .iter()
+        .any(|r| r.engine.is_none() && r.default && r.id == server.default)
+        && builtin()
+            .models()
+            .iter()
+            .any(|m| m.id == server.default && m.selectable());
+    (server.default != local.id && !chosen).then(|| {
         format!(
             "note: the server's default model is {} and this ham's is {}; the lists differ, so update ham or the stage (run ham update; ask the person who runs the stage if that is not you)",
             server.default, local.id

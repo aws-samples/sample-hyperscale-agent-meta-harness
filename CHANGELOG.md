@@ -6,6 +6,31 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.52] - 2026-12-04
+
+### Added
+
+- `./setup.sh --default-model <id|alias>` sets the model that a stage's runs on the default engine, Cline, use when the user picks none. `--update` keeps it, `--default-model off` removes it, and the setup plan says when the model needs provider data sharing.
+- `--attach` takes a file larger than one request: `ham` uploads it to the run's input before the run starts, up to 5 GiB per file, and the run gets it read-only with the other attached files, checked by its SHA-256.
+
+### Changed
+
+- The user guide lists the AWS variables that repository commands see in a session, and the fewer variables the clean-checkout test report gives its commands.
+- The Limits table and the README give the processors, memory and disks of both kinds of session.
+- A repository name the stage refuses is now answered with the `./setup.sh --update --repo-name` command that allows it, with the stage's own names kept in the list.
+- The default rules say that the session's clock reads UTC and to use a zone the user's rules name, and `ham rules init` replaces an unedited copy of the earlier default. The Limits table gives the install route for a `uv.lock` that names PyPI's file host, and says that the session has only Python 3.12.
+- The help of `run.remove_earlier_records` and the guide say that a follow-up's records commit also removes scripts that earlier runs kept under `.ham/lifecycle` and `.ham/research`.
+- `ham` starts a run on the stage's default model when no `--model`, `HAMH_MODEL` or `default_model` is set and the run is on Cline; a run on another engine keeps its own default. `ham models --server`, the terminal app's New run form and its follow-ups show and use it the same way.
+- A file of `--attach` that does not fit in the request with the files before it is now uploaded instead of refused. A retry or a resume of such a run is refused with a sentence that says to start a new run, or `ham continue`, with the same `--attach`.
+
+### Fixed
+
+- The engine's home now holds the run's agent identity as its global git identity, so `git config --global user.name` in the engine's shell answers “ham agent”; a repository with its own identity, such as a test fixture, keeps its own.
+- The lifecycle self-check's build-and-test check (LC-5) now judges the last test run: a logged run of the self-check or the scanner kit no longer makes it fail or hides a red test run before it.
+- A run's summary no longer reports the last log entry as red when that entry is the self-check, the scanner kit, or a check run at the base commit and noted `(at BASE)`; the fact under the outcome now reads "The last test run in the run log is red: ...".
+- On the default (`auto`) lifecycle flow, a run that takes the eight steps is asked for one cycle sentence at the end, not two: the quick path's sentence now says it is for the quick path only.
+- The lifecycle rules now give `git worktree add --detach "$(mktemp -d)/base" <base>` for a clean base-commit worktree and say to use it as written, so in a run the worktree lands in the session's temp folder, where git does not refuse it.
+
 ## [5.51] - 2026-12-04
 
 ### Added

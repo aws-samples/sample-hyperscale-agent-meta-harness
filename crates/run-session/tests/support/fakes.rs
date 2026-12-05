@@ -837,6 +837,7 @@ impl Mem {
             read_repos: Vec::new(),
             start_when: None,
             content_filter_switch: None,
+            uploads: Vec::new(),
             test_command: None,
         };
         let body = serde_json::to_vec(&request).unwrap();

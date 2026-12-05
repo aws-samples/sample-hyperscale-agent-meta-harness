@@ -147,7 +147,7 @@ fn b478_a_session_that_changed_code_first_makes_its_red_run_in_a_clean_worktree(
     let s = skill_step(9);
     for want in [
         "say so in your last message",
-        "a clean worktree of the base commit outside the repository (git worktree add)",
+        "a clean worktree of the base commit outside the repository (git worktree add --detach \"$(mktemp -d)/base\" <base>; in a session git can refuse one under /tmp or beside the repository)",
         "copy only the test files into it",
         "commit just the test files and the record in your own tree, before the code",
         "If you cannot, write no red record.",

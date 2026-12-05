@@ -311,7 +311,7 @@ async fn i1082_a_read_outside_the_name_rule_is_refused_before_any_lookup() {
             .await
             .unwrap_err();
     assert!(
-        matches!(&e, DeliveryError::Refused(m) if m == "refused for --read: cc:python-calc is outside the hamh-e2e- prefix"),
+        matches!(&e, DeliveryError::Refused(m) if m == "refused for --read: cc:python-calc is outside the hamh-e2e- prefix; the stage owner can allow it with ./setup.sh --update --repo-name 'python-calc,hamh-e2e-*'"),
         "{e:?}"
     );
     assert!(w.gw.codecommit.calls().is_empty());

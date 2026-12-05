@@ -181,7 +181,7 @@ const OPT_DIRECT: &str =
 const OPT_PROMPT: &str =
     "Give your prompt here when it starts with a dash or equals a command name.";
 const OPT_BASE: &str = "Start --repo from this repository branch instead of its default branch.";
-const OPT_MODEL: &str = "Choose an id or alias ({aliases}) listed by ham models. The default is default_model when set, otherwise {default_model}.";
+const OPT_MODEL: &str = "Choose an id or alias ({aliases}) listed by ham models. The default is default_model when set, then the stage's own default model for a run on the default engine, otherwise {default_model}.";
 const OPT_RULES: &str = "Send a rule folder or one .md file instead of ~/.config/ham/rules/.";
 const OPT_NO_RULES: &str = "Send no rules; starting without rules requires this option.";
 const OPT_SKILLS: &str = "Send a folder of skill folders instead of ~/.config/ham/skills/.";
@@ -196,7 +196,7 @@ const OPT_NO_RESEARCH: &str = "Turn off web research for this run.";
 const OPT_ALLOW_THIRD_PARTY: &str = "Allow identical downloaded third-party files, reported as findings; otherwise, matching files prevent zip delivery.";
 const OPT_READ: &str = "Give the coding agent a read-only copy of another CodeCommit repository of this stage, at its default branch or the \
      one after @; repeat --read for more. The copy sits beside the run's own repository and is never delivered; for a few files of your own use --attach.";
-const OPT_ATTACH: &str = "Send your own files for the coding agent: text, or any other file such as a data file a test needs; repeat --attach for more. The files, the prompt and the rules together must fit in one request, which carries about 6 MiB (a file that is not text counts about a third more).";
+const OPT_ATTACH: &str = "Send your own files for the coding agent: text, or any other file such as a data file a test needs; repeat --attach for more. A file goes in the request while it fits there with the files before it; the request carries about 6 MiB (a file that is not text counts about a third more), and a larger file is uploaded before the run starts, up to 5 GiB each.";
 const OPT_COMPUTE: &str = "Choose auto for service selection, microvm for the standard 2 vCPU session, or instances for EC2. The instances option uses one larger machine where your AWS service offers it.";
 const OPT_ENGINE: &str = "Choose the coding engine for this run: one of {engines}. The default is default_engine when set, otherwise {engine_id}. A run on the default engine sends no engine member.";
 const OPT_MAX_RUN_HOURS: &str = "Set the most hours this run may take in all, from 1 to 720; the default is 24. A run that is not finished when its 8-hour session ends continues in a new session until this time is used up, then stops as paused and ham resume continues it.";

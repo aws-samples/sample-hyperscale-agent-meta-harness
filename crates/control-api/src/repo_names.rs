@@ -118,14 +118,26 @@ impl RepoNames {
         self.0.iter().any(|e| e == DEFAULT_ENTRY) && name.starts_with(EARLIER_DEFAULT_PREFIX)
     }
 
-    /// The exact reason for a name the rule does not cover. The default rule keeps the text it had as a fixed prefix.
+    /// The exact reason for a name the rule does not cover. The default rule keeps the text it had as a fixed prefix. A rule that holds
+    /// [`MAX_ENTRIES`] entries names no command: one that added the name would hold one entry more than setup takes (issue 1067).
     pub fn refusal(&self, name: &str) -> String {
         if self.is_default() {
-            format!("refused: cc:{name} is outside the {DEFAULT_PREFIX} prefix")
+            format!(
+                "refused: cc:{name} is outside the {DEFAULT_PREFIX} prefix; the stage owner can allow it with \
+                 ./setup.sh --update --repo-name '{name},{DEFAULT_PREFIX}*'"
+            )
+        } else if self.0.len() >= MAX_ENTRIES {
+            format!(
+                "refused: cc:{name} is outside the repository names this stage allows ({}); the rule already has {MAX_ENTRIES} entries, \
+                 the most it can hold, so the stage owner can allow it only by replacing one of them with ./setup.sh --update --repo-name",
+                self.0.join(", ")
+            )
         } else {
             format!(
-                "refused: cc:{name} is outside the repository names this stage allows ({})",
-                self.0.join(", ")
+                "refused: cc:{name} is outside the repository names this stage allows ({}); the stage owner can allow it \
+                 with ./setup.sh --update --repo-name '{name},{}'",
+                self.0.join(", "),
+                self.0.join(",")
             )
         }
     }

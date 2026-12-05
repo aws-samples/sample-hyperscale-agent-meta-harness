@@ -120,6 +120,15 @@ pub mod s3 {
     pub fn read_bundle_key(run_id: &str, name: &str) -> String {
         format!("{}read/{name}.bundle", input_prefix(run_id))
     }
+    /// The prefix of the files a run's request lists in `uploads` (protocol 1.74.0, issue 1146): `runs/<run>/input/upload/`.
+    pub fn upload_prefix(run_id: &str) -> String {
+        format!("{}upload/", input_prefix(run_id))
+    }
+    /// One file of the request's `uploads`: `runs/<run>/input/upload/<name>`, written by `ham` through a PUT that control-api presigned, and read
+    /// by the run's own worker sessions. `name` passed [`crate::direct::check_uploads`].
+    pub fn upload_key(run_id: &str, name: &str) -> String {
+        format!("{}{name}", upload_prefix(run_id))
+    }
     /// The full `POST /v1/runs` body, which the `run` execution reads.
     pub fn request_key(run_id: &str) -> String {
         format!("{}request.json", input_prefix(run_id))

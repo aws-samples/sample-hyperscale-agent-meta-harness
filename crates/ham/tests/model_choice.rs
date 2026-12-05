@@ -641,3 +641,135 @@ async fn i1080_the_start_line_carries_the_base_ref_the_compute_and_the_time_limi
         assert!(first.get(key).is_none(), "{key}: {first}");
     }
 }
+
+// ---- the stage's own default model (issue 1065) ----------------------------------------------------------------------------
+
+/// A direct stage that serves `default` as its own default model, as control-api does with `HAMH_DEFAULT_MODEL`.
+async fn stage_with_default(default: &str) -> std::sync::Arc<Fake> {
+    let fake = direct_fake().await;
+    let list = control_api::direct_models::stage_list(Some(default));
+    *fake.faults.models_answer.lock().unwrap() = Some(serde_json::to_string(&list).unwrap());
+    fake
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1065_a_start_with_nothing_set_runs_the_stages_default_model() {
+    let fake = stage_with_default(OPUS).await;
+    let h = home(&fake, "i1065-stage", "");
+    let o = ham(&h, &start(&[]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    assert_eq!(posted_model(&fake, 0), OPUS);
+    let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
+    assert_eq!(first["model"], OPUS);
+    assert_eq!(first["modelSource"], "stage default");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1065_the_flag_the_variable_and_the_config_file_beat_the_stages_default() {
+    let fake = stage_with_default(OPUS).await;
+    let h = home(
+        &fake,
+        "i1065-order",
+        &format!("default_model = \"{SOL}\"\n"),
+    );
+    let o = ham(&h, &start(&[]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let o = ham(&h, &start(&[]), &[("HAMH_MODEL", ASTRA)]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let o = ham(&h, &start(&["--model", SONNET]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(
+        [
+            posted_model(&fake, 0),
+            posted_model(&fake, 1),
+            posted_model(&fake, 2)
+        ],
+        [SOL, ASTRA, SONNET]
+    );
+    // A start that sets its model does not ask the stage for its default.
+    let asks = fake
+        .mem
+        .seen()
+        .iter()
+        .filter(|s| s.method == "GET" && s.path == "/v1/direct/models")
+        .count();
+    assert_eq!(asks, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1065_a_stage_default_this_ham_does_not_list_stops_the_start_before_anything_is_sent() {
+    let fake = direct_fake().await;
+    let mut list = control_api::direct_models::stage_list(Some(OPUS));
+    list.default = "us.example.not-listed-1".into();
+    *fake.faults.models_answer.lock().unwrap() = Some(serde_json::to_string(&list).unwrap());
+    let h = home(&fake, "i1065-unlisted", "");
+    let o = ham(&h, &start(&[]), &[]).await;
+    assert_ne!(o.status.code(), Some(0), "{}", out(&o));
+    assert!(
+        err(&o).contains("stage default") && err(&o).contains("run ham update"),
+        "{}",
+        err(&o)
+    );
+    assert!(fake.mem.posts("/v1/direct/runs").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1065_models_server_shows_and_selects_the_stages_default_with_no_note_of_two_lists() {
+    let fake = stage_with_default(OPUS).await;
+    let h = home(&fake, "i1065-models", "");
+    let o = ham(&h, &["models", "--server", "--json"], &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
+    assert_eq!(v["default"], OPUS);
+    assert_eq!(v["selected"]["id"], OPUS);
+    assert_eq!(v["selected"]["source"], "stage default");
+    assert!(!err(&o).contains("the lists differ"), "{}", err(&o));
+}
+
+#[test]
+fn i1065_a_stage_that_chose_its_default_is_no_drift_of_the_lists() {
+    let list = control_api::direct_models::stage_list(Some(OPUS));
+    assert_eq!(ham::config_cmd::default_drift(&list), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1065_a_stage_whose_list_cannot_be_read_leaves_the_built_in_default() {
+    let fake = direct_fake().await;
+    *fake.faults.models_answer.lock().unwrap() = Some("this is not a model list".into());
+    let h = home(&fake, "i1065-unread", "");
+    let o = ham(&h, &start(&[]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    assert_eq!(posted_model(&fake, 0), SONNET);
+    let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
+    assert_eq!(first["modelSource"], "built-in default");
+}
+
+// M2 of the check of issue 1065: the stage serves its default for the rows of the default engine alone. GLM 5.3 is a model of the default engine
+// that OpenCode's list does not carry, so a start on OpenCode with nothing set keeps OpenCode's own default and does not ask the stage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1065_m2_a_stage_default_does_not_decide_a_start_or_the_selection_on_another_engine() {
+    const GLM: &str = "us.zai.glm-5.3";
+    let fake = stage_with_default(GLM).await;
+    let h = home(&fake, "i1065-m2-engine", "default_engine = \"opencode\"\n");
+    let o = ham(&h, &start(&[]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    assert_eq!(posted_model(&fake, 0), SONNET);
+    let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
+    assert_eq!(first["modelSource"], "built-in default", "{first}");
+    let asks = fake
+        .mem
+        .seen()
+        .iter()
+        .filter(|s| s.method == "GET" && s.path == "/v1/direct/models")
+        .count();
+    assert_eq!(
+        asks, 0,
+        "a start on OpenCode does not read the stage's list"
+    );
+    let o = ham(&h, &["models", "--server", "--json"], &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
+    assert_eq!(v["default"], GLM);
+    assert_eq!(v["selected"]["id"], SONNET, "{v}");
+    assert_eq!(v["selected"]["source"], "built-in default", "{v}");
+}

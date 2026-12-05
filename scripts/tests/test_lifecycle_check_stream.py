@@ -77,6 +77,26 @@ def load(path: Path, name: str):
     return module
 
 
+# Pack 1.21.0 changed LC-5 on purpose (issues 1127 and 1098: it judges the last test run, not the self-check, the scanner kit or a run at BASE). On these variants the
+# two scripts differ in the LC-5 line, the summary line and the exit code, and agree on every other line.
+LC5_CHANGED = {
+    "run log ends with a green self-check after a red test run",
+    "run log holds no test run but the self-check",
+    "run log ends with a red self-check after a green test run",
+    "run log ends with a red scanner kit row after a green test run",
+    "run log holds only a run at BASE",
+    "run log ends with a red run at BASE after a green test run",
+}
+
+# Pack 1.21.0 also names the run that LC-5's PASS line reports: "last test run green" where pack 1.19.0 printed "last run green". The
+# earlier output is read with that one change of the LC-5 line; every other byte must be the same.
+OLD_PASS, NEW_PASS = "; last run green and logged after the last code commit;", "; last test run green and logged after the last code commit;"
+
+
+def renamed_pass(out: str) -> str:
+    return "\n".join(line.replace(OLD_PASS, NEW_PASS, 1) if line.startswith("LC-5 ") else line for line in out.split("\n"))
+
+
 def run(script: Path, repo: Path, *extra: str) -> tuple:
     done = subprocess.run([sys.executable, "-I", "-B", str(script), "--repo", str(repo), *extra], capture_output=True, text=True)  # nosec B603: argument list, no shell, program under test
     return done.returncode, done.stdout, done.stderr
@@ -329,7 +349,7 @@ class SameVerdictsCase(unittest.TestCase):
     def same(self, name: str, repo: Path, *extra: str) -> str:
         old = run(EARLIER, repo, *extra)
         new = run(SCRIPT, repo, *extra)
-        self.assertEqual(new, old, "%s %s" % (name, " ".join(extra)))
+        self.assertEqual(new, (old[0], renamed_pass(old[1]), old[2]), "%s %s" % (name, " ".join(extra)))
         return new[1]
 
     def test_i1133_the_earlier_text_is_the_script_of_pack_1_19_0(self) -> None:
@@ -341,8 +361,23 @@ class SameVerdictsCase(unittest.TestCase):
         self.assertGreater(len(cases), 50)
         for name, mutation in cases:
             repo = build(self.fresh(), mutation)
+            if name in LC5_CHANGED:
+                self.differs_in_check_5_alone(name, repo)
+                continue
             out = self.same(name, repo)
             self.assertIn("LC-4 tests-kept ", out, name)
+            if name == "golden":
+                # TRIGGER PRESENT: the golden run passes LC-5, so the renamed words were in the comparison.
+                self.assertIn(NEW_PASS, out)
+
+    def differs_in_check_5_alone(self, name: str, repo: Path) -> None:
+        old = run(EARLIER, repo)
+        new = run(SCRIPT, repo)
+        self.assertNotEqual(new, old, name)
+        def others(out: str) -> list:
+            return [line for line in out.split("\n") if not line.startswith(("LC-5 ", "LIFECYCLE-CHECK "))]
+        self.assertEqual(others(new[1]), others(old[1]), name)
+        self.assertEqual(new[2], old[2], name)
         repo = build(self.fresh())
         for extra in (("--flow", "quick"), ("--flow", "full")):
             self.same("golden", repo, *extra)

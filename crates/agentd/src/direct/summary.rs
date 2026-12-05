@@ -189,7 +189,7 @@ pub struct SummaryExtras {
     pub fresh_sessions: Vec<DirectFreshSession>,
     /// Lead sentences of the detail, in this order, after `Ran on ...` and `Every route was down ...` and before the classifier's cause.
     pub input_notes: Vec<InputNote>,
-    /// Facts the harness read at the end of the run (the last entry of the run log when it is red), at most [`MAX_DIRECT_OBSERVATIONS`].
+    /// Facts the harness read at the end of the run (the last test run of the run log when it is red), at most [`MAX_DIRECT_OBSERVATIONS`].
     pub observations: Vec<DirectObservation>,
 }
 

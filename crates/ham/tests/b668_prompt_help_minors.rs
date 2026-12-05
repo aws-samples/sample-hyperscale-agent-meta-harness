@@ -350,6 +350,7 @@ fn started(app: &mut App, run_id: &str) {
     app.update(Msg::Started(Ok(StartRunResponse {
         run_id: run_id.into(),
         status: harness_protocol::goal::GoalStatus::Active,
+        upload: None,
     })));
     assert_eq!(app.screen(), Screen::Dashboard);
 }

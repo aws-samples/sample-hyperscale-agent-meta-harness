@@ -4,8 +4,9 @@
 //!
 //! What `on_startup` does (an `Err` ends the run `stopped_setup_failed`, "did not start", before any model call):
 //!
-//! 1. A request with no attachments and no repositories to read (`readRepos`, issue 1082) stops here: nothing is created, no variable is
-//!    set, no event and no log line are written, so a run without them is the run it was (the 13 golden files do not move).
+//! 1. A request with no attachments, no repositories to read (`readRepos`, issue 1082) and no uploaded files (`uploads`, issue 1146)
+//!    stops here: nothing is created, no variable is set, no event and no log line are written, so a run without them is the run it was
+//!    (the 13 golden files do not move).
 //! 2. The request's attachments pass the shared validator (`check_attachments`); a refusal names the item and the rule, never the text.
 //! 3. [`place::place`] writes them read-only into `<agent data>/context/attachments/` (outside the work tree, so nothing in them reaches a
 //!    snapshot, the zip or a pull request) with an index in the columns of the lifecycle pack's context index.
@@ -17,18 +18,23 @@
 //! read-only in `<agent data>/context/read-repos/`, the index lists them in a second table, `HAMH_ATTACHMENTS_DIR` is set as for files, and
 //! one `turn.progress` event of kind `read-repos` names each repository, branch and commit (never a file's text).
 //!
+//! Files that did not fit in the request (issue 1146, `uploads`): agentd's setup has measured the room for them and read each one with the
+//! run's credentials into `<agent data>/upload-files/`; [`place::place_all`] checks each one's size and SHA-256 ([`uploads::verify`]) and
+//! moves it into `context/attachments/` with the rows of an attachment, and the `attachments` event names it with the other files.
+//!
 //! The module does not depend on the research module: a stage or a run with research off still gets the user's own files. The exact-copy
 //! delivery rule never reads them (`delivery::third_party`): they are the user's, not material the research route stored.
 
 pub mod place;
 pub mod repos;
+pub mod uploads;
 
 use crate::BoxFuture;
 use crate::direct::compat;
 use crate::direct::context::ContextDir;
 use crate::direct::hooks::{DirectHook, HookEnv, StartupCtx};
 use crate::time::{format_rfc3339, now_unix};
-use harness_protocol::direct::{DIRECT_TURN, check_attachments, check_read_repos};
+use harness_protocol::direct::{DIRECT_TURN, check_attachments, check_read_repos, check_uploads};
 use harness_protocol::envelope::EventType;
 use serde_json::json;
 use std::sync::Arc;
@@ -63,17 +69,24 @@ impl DirectHook for AttachmentsHook {
         Box::pin(async move {
             let items = &ctx.request.attachments;
             let reads = &ctx.request.read_repos;
-            if items.is_empty() && reads.is_empty() {
+            let sent = &ctx.request.uploads;
+            if items.is_empty() && reads.is_empty() && sent.is_empty() {
                 return Ok(());
             }
             check_attachments(items).map_err(|e| e.to_string())?;
             check_read_repos(reads).map_err(|e| e.to_string())?;
+            check_uploads(sent, items).map_err(|e| e.to_string())?;
             let context = ContextDir::create(&ctx.env.agent_data)?;
             let copies = repos::place(&context, &ctx.env.agent_data, reads)?;
-            let placed = place::place_with_repos(
+            let files: Vec<_> = sent
+                .iter()
+                .map(|u| (u.clone(), uploads::path(&ctx.env.agent_data, &u.name)))
+                .collect();
+            let placed = place::place_all(
                 &context,
                 &ctx.env.run_id,
                 items,
+                &files,
                 &format_rfc3339(now_unix()),
                 &copies,
             )?;
@@ -83,7 +96,7 @@ impl DirectHook for AttachmentsHook {
                 "ATTACHMENTS_DIR",
                 placed.dir.display().to_string(),
             );
-            if !items.is_empty() {
+            if !items.is_empty() || !sent.is_empty() {
                 let bytes: u64 = placed.items.iter().map(|i| i.bytes).sum();
                 let names: Vec<&str> = placed.items.iter().map(|i| i.name.as_str()).collect();
                 ctx.env.log.line(&format!(

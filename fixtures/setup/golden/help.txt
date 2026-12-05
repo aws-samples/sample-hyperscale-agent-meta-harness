@@ -41,6 +41,9 @@ Full-setup options:
   --invocation-logging MODE  read-only (default) or enable-and-restore: what the deploy may do with Bedrock invocation logging
   --repo-name NAME     CodeCommit repository names in which a run may open a pull request, once the operator has allowed the repository. Use a name, a prefix ending in * (team-*), or * for every name.
                        Repeat the option or separate entries with commas. Use up to 10 different entries. Default: hamh-e2e-*
+  --default-model ID|ALIAS  the model a run of the stage on the default engine uses when the user picks none (no --model, HAMH_MODEL or default_model).
+                       Use an id or short name that ham models lists, or off for the list's own default (Claude Sonnet 5.5). An update keeps the stage's
+                       setting unless you give this option.
 
 Later life of the system (they read or change this deployment only; --profile, --region and --account-id select it):
   --status        what is deployed, which build runs, what the last setup did, whether the client fits the stage

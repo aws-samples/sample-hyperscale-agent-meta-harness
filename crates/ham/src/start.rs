@@ -55,9 +55,23 @@ pub async fn start_direct_set_by<P: ControlPlane>(
     nonce: &str,
     copy_key: Option<Key>,
 ) -> Result<Started, ApiError> {
+    start_direct_with_files(api, request, nonce, copy_key, &[]).await
+}
+
+/// [`start_direct_set_by`] for a request that lists files to upload (issue 1146): `files` says where each one is, and the start PUTs each
+/// file the stage waits for before the run starts ([`Api::start_direct_run_with_files`]).
+pub async fn start_direct_with_files<P: ControlPlane>(
+    api: &Api<P>,
+    request: &StartDirectRunRequest,
+    nonce: &str,
+    copy_key: Option<Key>,
+    files: &[ham_core::attachments::LocalUpload],
+) -> Result<Started, ApiError> {
     // With several backends the Api is aimed at one and its alias is part of the key; with one backend the key is the one of before.
     let key = direct_idempotency_key_on(request, nonce, api.target());
-    let r = api.start_direct_run_set_by(request, &key, copy_key).await?;
+    let r = api
+        .start_direct_run_with_files(request, &key, copy_key, files)
+        .await?;
     Ok(Started {
         run_id: r.run_id,
         status: r.status,

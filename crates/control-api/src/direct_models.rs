@@ -76,3 +76,50 @@ pub fn models_response_of(list: &DirectModels) -> ModelsResponse {
         excluded: Vec::new(),
     }
 }
+
+/// The environment variable of the stage's own default model (issue 1065). The CDK app sets it from the `defaultModel` of the account-file entry; unset
+/// or blank, the stage serves the list's own default (the row marked `"default": true` of `models.json`).
+pub const DEFAULT_MODEL_ENV: &str = "HAMH_DEFAULT_MODEL";
+
+/// The stage's default model, read once when control-api starts: `None` when [`DEFAULT_MODEL_ENV`] is unset or blank, the `id` when it names a
+/// selectable model of the default engine's list, and an error that names the variable and the choices otherwise, so a stage with a wrong value
+/// does not start. A short name is not taken: it is the client's, and setup writes the `id`.
+pub fn stage_default_from_lookup(
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Option<String>, String> {
+    let Some(value) = get(DEFAULT_MODEL_ENV).filter(|v| !v.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let list = builtin();
+    if let Some(m) = list
+        .models()
+        .iter()
+        .find(|m| m.id == value && m.selectable())
+    {
+        return Ok(Some(m.id.clone()));
+    }
+    let choices: Vec<&str> = list
+        .models()
+        .iter()
+        .filter(|m| m.selectable())
+        .map(|m| m.id.as_str())
+        .collect();
+    Err(format!(
+        "{DEFAULT_MODEL_ENV}: {value:?} is not the id of a selectable model of this release; choose one of: {}",
+        choices.join(", ")
+    ))
+}
+
+/// The list `GET /v1/direct/models` serves: the compiled-in lists, with the stage's default model (issue 1065) when the stage has one. `default`
+/// then names it and it is the one row of the default engine marked `default`, so the list and its rows agree on the model a run uses when the
+/// user sets none. The rows of another engine keep their own mark.
+pub fn stage_list(default: Option<&str>) -> ModelList {
+    let mut list = builtin_catalog().list();
+    if let Some(id) = default {
+        list.default = id.to_string();
+        for row in list.models.iter_mut().filter(|r| r.engine.is_none()) {
+            row.default = row.id == id;
+        }
+    }
+    list
+}

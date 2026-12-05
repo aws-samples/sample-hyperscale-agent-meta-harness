@@ -363,6 +363,7 @@ async fn the_servers_refusal_of_a_model_is_shown_verbatim_and_not_retried() {
         read_repos: Vec::new(),
         start_when: None,
         content_filter_switch: None,
+        uploads: Vec::new(),
         test_command: None,
     };
     let e = api

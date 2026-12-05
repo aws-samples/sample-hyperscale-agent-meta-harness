@@ -185,6 +185,7 @@ async fn follow_up_result(
             text: "now add the docs".into(),
             head: None,
             engine: None,
+            stage_model: None,
         },
         &env,
     )

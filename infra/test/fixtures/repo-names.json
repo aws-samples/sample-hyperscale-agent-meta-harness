@@ -59,9 +59,9 @@
       "refuses": []}
   ],
   "refusal": [
-    {"rule": ["hamh-e2e-*"], "name": "python-calc", "text": "refused: cc:python-calc is outside the hamh-e2e- prefix"},
-    {"rule": ["my-app"], "name": "other", "text": "refused: cc:other is outside the repository names this stage allows (my-app)"},
-    {"rule": ["team-*", "my-app"], "name": "other", "text": "refused: cc:other is outside the repository names this stage allows (team-*, my-app)"},
-    {"rule": ["hamh-e2e-*", "team-*"], "name": "other", "text": "refused: cc:other is outside the repository names this stage allows (hamh-e2e-*, team-*)"}
+    {"rule": ["hamh-e2e-*"], "name": "python-calc", "text": "refused: cc:python-calc is outside the hamh-e2e- prefix; the stage owner can allow it with ./setup.sh --update --repo-name 'python-calc,hamh-e2e-*'"},
+    {"rule": ["my-app"], "name": "other", "text": "refused: cc:other is outside the repository names this stage allows (my-app); the stage owner can allow it with ./setup.sh --update --repo-name 'other,my-app'"},
+    {"rule": ["team-*", "my-app"], "name": "other", "text": "refused: cc:other is outside the repository names this stage allows (team-*, my-app); the stage owner can allow it with ./setup.sh --update --repo-name 'other,team-*,my-app'"},
+    {"rule": ["hamh-e2e-*", "team-*"], "name": "other", "text": "refused: cc:other is outside the repository names this stage allows (hamh-e2e-*, team-*); the stage owner can allow it with ./setup.sh --update --repo-name 'other,hamh-e2e-*,team-*'"}
   ]
 }

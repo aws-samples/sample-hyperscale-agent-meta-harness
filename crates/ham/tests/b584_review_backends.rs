@@ -209,6 +209,7 @@ async fn follow_up(api: &Api<Backends<Fake>>, label: &str) -> Result<String, Str
             text: "now add the docs".into(),
             head: None,
             engine: None,
+            stage_model: None,
         },
         &env,
     )
@@ -245,6 +246,7 @@ async fn b584_a_follow_up_in_the_terminal_app_starts_on_the_backend_that_holds_t
             head: None,
             repo: "cc:my-service".parse().unwrap(),
             engine: None,
+            stage_model: None,
         },
         &env,
     )

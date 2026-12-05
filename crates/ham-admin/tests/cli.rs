@@ -105,7 +105,8 @@ async fn allow_deny_and_list_change_the_allowlist_and_refusals_print_the_exact_r
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(
         text(&o.stderr).trim_end(),
-        "ham-admin: refused: cc:other-repo is outside the hamh-e2e- prefix"
+        "ham-admin: refused: cc:other-repo is outside the hamh-e2e- prefix; the stage owner can allow it with \
+         ./setup.sh --update --repo-name 'other-repo,hamh-e2e-*'"
     );
     // The operator allows any other repository without a review record: no organization is singled out.
     let o = admin(&h, &["repos", "allow", "gh:amzn/app"]).await;

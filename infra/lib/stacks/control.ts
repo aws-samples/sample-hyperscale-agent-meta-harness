@@ -10,7 +10,7 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as assets from "aws-cdk-lib/aws-s3-assets";
 import type { Construct } from "constructs";
 import {
-  ACCOUNT, ENGINE_POLICY_VERSION, INFERENCE_REGIONS, names, OPERATOR_PRINCIPALS, REPO_NAMES, type ResearchAlarmSettings, type ResearchProvider, RUN_ENGINE, RUN_ENGINE_SET, type StageConfig,
+  ACCOUNT, DEFAULT_MODEL, ENGINE_POLICY_VERSION, INFERENCE_REGIONS, names, OPERATOR_PRINCIPALS, REPO_NAMES, type ResearchAlarmSettings, type ResearchProvider, RUN_ENGINE, RUN_ENGINE_SET, type StageConfig,
 } from "../config.ts";
 import type { DataStack } from "./data.ts";
 import type { NetworkStack } from "./network.ts";
@@ -42,6 +42,8 @@ function deploymentId(stack: Stack, base: string, snapshot: { routes: string[]; 
  * wildcard names every stage, method and path of this API, as the `execute-api:/*` shorthand did
  * (Access Analyzer rejects the shorthand as MISSING_ARN_FIELD). */
 const thisApi = (region: string) => `arn:aws:execute-api:${region}:${ACCOUNT}:*/*`;
+/** A run id in an IAM pattern: a ULID is 26 characters, and `?` matches one (issue 1146). */
+const RUN_ID = "?".repeat(26);
 
 export interface ControlStackProps extends StackProps {
   cfg: StageConfig;
@@ -178,6 +180,9 @@ export class ControlStack extends Stack {
     this.v1ApiUrl = this.publicApi(props, workerSessionRoleArn);
     new CfnOutput(this, "V1ApiUrl", { value: this.v1ApiUrl, description: "base URL ham signs /v1/* requests to" });
     new CfnOutput(this, "RepoNames", { value: REPO_NAMES.join(","), description: "the repository names a run may open a pull request in (setup.sh reads this rule to preserve it during an update)" });
+    if (DEFAULT_MODEL) {
+      new CfnOutput(this, "DefaultModel", { value: DEFAULT_MODEL, description: "the stage's own default model (setup.sh reads it to keep it during an update)" });
+    }
   }
 
   /** The /v1 API and control-api; returns the stage base URL. */
@@ -225,6 +230,14 @@ export class ControlStack extends Stack {
             // under PresignArtifacts.
             { Sid: "ListDeliveredHead", Effect: "Allow", Action: ["s3:ListBucket"], Resource: `arn:aws:s3:::${bucket}`,
               Condition: { StringLike: { "s3:prefix": ["runs/*/deliverable/verified.bundle"] } } },
+            // Issue 1146 (protocol 1.74.0): the files of `--attach` that do not fit in one request. `ham` PUTs each one through a URL this role
+            // presigns, so the PUT carries this role's permission: one file under a run's own input, and nothing else of the input prefix. A run
+            // id is a ULID of 26 characters, so 26 `?` fix the shape of the path where `*` would also match a slash. The route checks that the
+            // caller owns the run (IAM cannot name the caller's runs) and signs each PUT's length, SHA-256 and `If-None-Match: *`.
+            { Sid: "UploadRunFiles", Effect: "Allow", Action: ["s3:PutObject"], Resource: `arn:aws:s3:::${bucket}/runs/${RUN_ID}/input/upload/*` },
+            // Whether each file is there, with its size, is asked by one listing of that prefix: the route never reads the user's file.
+            { Sid: "ListRunUploads", Effect: "Allow", Action: ["s3:ListBucket"], Resource: `arn:aws:s3:::${bucket}`,
+              Condition: { StringLike: { "s3:prefix": [`runs/${RUN_ID}/input/upload/`] } } },
             // A presigned download URL carries this role's permissions; never runs/*/hidden/*.
             { Sid: "PresignArtifacts", Effect: "Allow", Action: ["s3:GetObject"],
               Resource: [`arn:aws:s3:::${bucket}/runs/*/deliverable/*`, `arn:aws:s3:::${bucket}/runs/*/evidence/*`] },
@@ -357,6 +370,8 @@ export class ControlStack extends Stack {
         OPERATOR_PRINCIPALS,
         // The CodeCommit repository names an operator may allow (the stage's rule from the account file; lib/repo-names.ts). The delivery functions get the same list.
         HAMH_REPO_NAMES: REPO_NAMES.join(","),
+        // Issue 1065: the stage's own default model from the account file, which GET /v1/direct/models serves; absent, the list's own default.
+        ...(DEFAULT_MODEL ? { HAMH_DEFAULT_MODEL: DEFAULT_MODEL } : {}),
         // The key that verifies a route ladder (set: the stage reads and verifies ladders, so
         // GET /v1/routes works), the switch that makes StartRun pin one (off until an operator has published
         // and activated a ladder), and the namespace that counts the versions a walk skipped.

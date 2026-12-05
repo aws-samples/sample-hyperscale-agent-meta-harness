@@ -259,10 +259,11 @@ fn the_skills_member_stays_inside_the_requests_limits() {
     // gained its bandit and secret-shape parts (pack 1.11.0, 117,994 bytes), 132 KiB since the delivery and build-and-test skills and the DOX starter
     // gained the words for a starter the harness writes before the first prompt (pack 1.14.0, about 131,400 bytes), 133 KiB since the scanner step
     // of the check skill starts the kit in a process group of its own and waits with a command that also ends when the kit is gone (pack 1.18.0,
-    // about 135,500 bytes). The skills have no size of their own in the protocol; the pack stays small so that it leaves the request room
-    // for the user's own files.
+    // about 135,500 bytes), 141 KiB since the self-check judges the last test run of the log and the scanner kit counts only findings on changed lines (pack 1.21.0, about
+    // 143,300 bytes). The skills have no
+    // size of their own in the protocol; the pack stays small so that it leaves the request room for the user's own files.
     assert!(
-        total < 133 * 1024,
+        total < 141 * 1024,
         "the pack is small enough to travel in every start request: {total} bytes"
     );
 }

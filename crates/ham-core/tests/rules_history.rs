@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// SHA-256 of the current `assets/default-rules.md`. A change to that file fails the test below until the text it replaces is in
 /// `fixtures/rules/default-earlier/` and its hash is in the history; then this value moves to the new text.
-const CURRENT_SHA256: &str = "1da7d795ec2ba16d673b2630525e81afd7e00b3b2f753cf3742735e7dfed3ab0";
+const CURRENT_SHA256: &str = "b5c948688df808ea031a9d0f0acca599a2423f8e3189eea20dfd53408613eeba";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -1204,4 +1204,27 @@ fn b1042_an_update_that_cannot_be_written_names_the_rules_file_and_not_the_hidde
         assert_eq!(names(&dir), [DEFAULT_RULES_NAME]);
     }
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+// Issue 1126: the text the default rules had from c770eb6dc (2026-11-17) is an earlier text, so `ham rules init` replaces an unedited copy
+// of it with the text whose dated rule names the session's clock.
+#[test]
+fn i1126_the_default_of_c770eb6dc_is_an_earlier_text_dated_2026_11_17() {
+    let bytes = std::fs::read(
+        repo().join("fixtures/rules/default-earlier/2026-11-17-c770eb6dc-00-my-rules.md.txt"),
+    )
+    .unwrap();
+    assert_eq!(
+        sha(&bytes),
+        "1da7d795ec2ba16d673b2630525e81afd7e00b3b2f753cf3742735e7dfed3ab0"
+    );
+    assert_eq!(
+        History::default_rules().earlier_version(DEFAULT_RULES_NAME, &bytes),
+        Some("2026-11-17")
+    );
+    assert_ne!(
+        sha(DEFAULT_RULES.as_bytes()),
+        sha(&bytes),
+        "the default rules are no longer the text of c770eb6dc"
+    );
 }

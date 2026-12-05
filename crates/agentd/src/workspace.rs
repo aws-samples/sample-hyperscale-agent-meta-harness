@@ -657,14 +657,60 @@ pub async fn prepare_local(
 }
 
 /// Gives the worktree's repository a local identity, the one the engine's work is committed as ([`AGENT_AUTHOR`]), so that `git commit`
-/// in the engine's shell works with no author or committer variable and no global configuration (a direct session has none, so the engine
-/// would commit with a one-off identity). Idempotent; it leaves every other setting alone.
+/// in the engine's shell works with no author or committer variable; the engine's home gets the same identity as its global one
+/// ([`write_global_identity`]). Idempotent; it leaves every other setting alone.
 /// The harness's own commits keep [`HARNESS_AUTHOR`] through the environment, which outranks this configuration.
 pub async fn set_repo_identity(wt: &Worktree) -> Result<(), WsError> {
     check_git_dir(&wt.repo)?;
     git(&wt.repo, &["config", "user.name", AGENT_AUTHOR.0]).await?;
     git(&wt.repo, &["config", "user.email", AGENT_AUTHOR.1]).await?;
     Ok(())
+}
+
+/// What [`write_global_identity`] did with `<home>/.gitconfig`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlobalIdentity {
+    /// The file was made, with [`AGENT_AUTHOR`].
+    Written,
+    /// Something was at the path already (the file of an earlier invocation of the run, one the engine changed, a directory or a link): it
+    /// is left as it is.
+    Kept,
+}
+
+/// The engine's global git configuration: [`AGENT_AUTHOR`] and nothing else.
+fn global_identity_text() -> String {
+    format!(
+        "# The identity the engine's work is committed as. A repository's own user.name and user.email outrank it.\n[user]\n\tname = {}\n\temail = {}\n",
+        AGENT_AUTHOR.0, AGENT_AUTHOR.1
+    )
+}
+
+/// Gives the engine the run's agent identity ([`AGENT_AUTHOR`]) as its global git identity: `<home>/.gitconfig`, the file git reads for
+/// `--global` when `HOME` is the engine's home, so `git config --global user.name` in the engine's shell answers it and a repository the
+/// engine makes commits as the agent. An engine that finds no global identity can copy one, such as the newest commit's author, which can
+/// be the harness's own. No author or committer variable and no `GIT_CONFIG_GLOBAL` is set: a repository's own `user.name` (a test
+/// fixture's) and a fixture home that a test names in `HOME` keep precedence. The engine's home is the run's and outlives an invocation,
+/// so the file is made only when nothing is at the path ([`FileCalls::create`]: `O_EXCL` and `O_NOFOLLOW`, so no link is followed), and
+/// what is there is kept. A file whose write or close was refused is taken away again, so a later invocation never keeps half of it.
+pub fn write_global_identity(
+    calls: &dyn FileCalls,
+    home: &Path,
+) -> std::io::Result<GlobalIdentity> {
+    let path = home.join(".gitconfig");
+    let mut file = match calls.create(&path, 0o644) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Ok(GlobalIdentity::Kept);
+        }
+        Err(e) => return Err(e),
+    };
+    let written = calls.write(&mut file, global_identity_text().as_bytes());
+    let closed = calls.close(file);
+    if let Err(e) = written.and(closed) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(GlobalIdentity::Written)
 }
 
 /// Clones a git bundle into the worktree, reusing one the session already has.

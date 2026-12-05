@@ -10,7 +10,9 @@
 //! 1. the `--model <id|alias>` flag,
 //! 2. the `HAMH_MODEL` environment variable,
 //! 3. `default_model` in `config.toml` (`ham config set default_model <id|alias>`, or the TUI's "save as default"),
-//! 4. the built-in default, Claude Sonnet 5.5 ([`DEFAULT_MODEL_ID`]).
+//! 4. the stage's own default model, when its operator chose one (`GET /v1/direct/models` serves it as `default`; issue 1065): `ham` asks the
+//!    stage only when none of the layers above is set ([`wants_stage_default`], [`resolve_with_stage`]),
+//! 5. the built-in default, Claude Sonnet 5.5 ([`DEFAULT_MODEL_ID`]).
 //!
 //! An empty or blank environment or config value is unset. A value that is set and wrong is an error that names its source: it
 //! never falls through to a weaker layer, so a typo in `HAMH_MODEL` cannot silently run another model.
@@ -823,6 +825,8 @@ pub enum ModelSource {
     BuiltIn,
     /// A value typed to `ham config set default_model`, which is checked before it is stored.
     Given,
+    /// The stage's own default model (`GET /v1/direct/models`, issue 1065), when it is not this build's own default.
+    Stage,
 }
 
 impl ModelSource {
@@ -834,6 +838,7 @@ impl ModelSource {
             ModelSource::Config => "config default_model",
             ModelSource::BuiltIn => "built-in default",
             ModelSource::Given => "the value given",
+            ModelSource::Stage => "stage default",
         }
     }
 
@@ -852,6 +857,9 @@ impl ModelSource {
             ModelSource::Env => "; unset HAMH_MODEL, or set it to one of these",
             ModelSource::Config => {
                 "; fix it with ham config set default_model <alias>, or remove it with ham config unset default_model"
+            }
+            ModelSource::Stage => {
+                "; this ham does not list the stage's default model: run ham update, or choose a model with --model or ham config set default_model <alias>"
             }
             ModelSource::BuiltIn | ModelSource::Given => "",
         }
@@ -920,6 +928,34 @@ pub fn resolve<'a>(
         });
     };
     lookup(models, input, source)
+}
+
+/// Whether nothing the user set chooses the model: no `--model`, and `HAMH_MODEL` and `default_model` unset or blank. Only then does the stage's
+/// own default model decide (issue 1065), and only then does `ham` ask the stage for it before a start.
+pub fn wants_stage_default(flag: Option<&str>, prefs: &ModelPrefs) -> bool {
+    let set = |v: &Option<String>| v.as_ref().is_some_and(|s| !s.trim().is_empty());
+    flag.is_none() && !set(&prefs.env) && !set(&prefs.config)
+}
+
+/// [`resolve`] with the stage's own default model (`stage`, the `default` of `GET /v1/direct/models`; issue 1065) as the layer after `default_model`
+/// and before the built-in default. A stage default that is this build's own default is the built-in default. One this build does not list, or lists
+/// without a passing smoke record, is an error that names the stage and `ham update`: a run never starts on a model the stage did not choose.
+pub fn resolve_with_stage<'a>(
+    models: &'a Models,
+    flag: Option<&str>,
+    prefs: &ModelPrefs,
+    stage: Option<&str>,
+) -> Result<Resolved<'a>, ModelError> {
+    let own = models.default_model().map(|m| m.id.as_str());
+    match stage
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && Some(*s) != own)
+    {
+        Some(s) if wants_stage_default(flag, prefs) => {
+            lookup(models, s.to_string(), ModelSource::Stage)
+        }
+        _ => resolve(models, flag, prefs),
+    }
 }
 
 /// `value` as typed to `ham config set default_model`: the same lookup, with no layer to blame.

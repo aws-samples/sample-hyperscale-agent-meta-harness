@@ -478,7 +478,7 @@ fn error_messages_name_the_rule_and_never_a_value() {
 
 #[test]
 fn the_body_limit_and_the_constants_are_the_contract_values() {
-    assert_eq!(PROTOCOL_VERSION, "1.73.0");
+    assert_eq!(PROTOCOL_VERSION, "1.74.0");
     assert_eq!(DIRECT_AGENT_ID, "direct");
     assert_eq!(DIRECT_TURN, 1);
     assert_eq!(DIRECT_TASK_ID, "root");
@@ -1159,7 +1159,7 @@ fn a_red_last_log_entry_is_an_observation_with_plain_fields_and_no_claim() {
     assert_eq!(
         serde_json::to_value(&o).unwrap(),
         json!({"kind": "last_log_entry_red", "command": "pytest -q", "exit": "1", "failed": "2",
-            "text": "The last entry of the run log is a red run: pytest -q exited 1 and 2 failed."})
+            "text": "The last test run in the run log is red: pytest -q exited 1 and 2 failed."})
     );
     assert_eq!(o.kind, DirectObservationKind::LastLogEntryRed);
     // no failed count above zero: it is left out of the text and of the members
@@ -1167,7 +1167,7 @@ fn a_red_last_log_entry_is_an_observation_with_plain_fields_and_no_claim() {
         let o = DirectObservation::last_log_entry_red("make test", "2", failed);
         assert_eq!(
             o.text,
-            "The last entry of the run log is a red run: make test exited 2."
+            "The last test run in the run log is red: make test exited 2."
         );
         assert_eq!(o.failed, None, "{failed:?}");
     }
@@ -1175,7 +1175,7 @@ fn a_red_last_log_entry_is_an_observation_with_plain_fields_and_no_claim() {
     let o = DirectObservation::last_log_entry_red("pytest -q", "0", Some("3"));
     assert_eq!(
         o.text,
-        "The last entry of the run log is a red run: pytest -q exited 0 and 3 failed."
+        "The last test run in the run log is red: pytest -q exited 0 and 3 failed."
     );
 }
 
@@ -1188,10 +1188,7 @@ fn an_observation_never_carries_a_claim_word_a_control_character_or_a_long_comma
             None,
         );
         assert_eq!(o.command, None, "{word}");
-        assert_eq!(
-            o.text,
-            "The last entry of the run log is a red run: exit 1."
-        );
+        assert_eq!(o.text, "The last test run in the run log is red: exit 1.");
         assert_eq!(direct::banned_claim_word(&o.text), None);
     }
     let o = DirectObservation::last_log_entry_red("pytest\n-q\u{1b}[31m  -x", "1", None);
@@ -1581,13 +1578,13 @@ fn validate_refuses_a_tools_note_the_contract_does_not_allow() {
 // ---- issue 1129: the copies that could not be saved, in the summary and in the packager's evidence (protocol 1.70.0) -------------
 
 #[test]
-fn i1129_the_protocol_is_1_73_0_and_the_runtime_schema_holds_the_members_of_failed_copies() {
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.73.0");
+fn i1129_the_protocol_is_1_74_0_and_the_runtime_schema_holds_the_members_of_failed_copies() {
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.74.0");
     let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
         .into_iter()
         .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.73.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.73.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.74.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.74.0");
     let runtime = docs["runtime.schema.json"].to_string();
     for word in [
         "firstFailedAt",

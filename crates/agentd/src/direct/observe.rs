@@ -1,5 +1,6 @@
-//! Facts agentd reads at the end of a run and records as it found them. Today one: the last entry of the run log
-//! (`.ham/lifecycle/LOG.md`, the lifecycle pack's record of what was run) when it is a red run. The harness does not judge the work and
+//! Facts agentd reads at the end of a run and records as it found them. Today one: the last test run of the run log
+//! (`.ham/lifecycle/LOG.md`, the lifecycle pack's record of what was run) when it is a red run; a run of the pack's self-check or scanner
+//! kit, or a run its note places at the base commit, is no test run and is read past ([`is_test_run`]). The harness does not judge the work and
 //! never uses a word that claims it; it writes down what the log says, so the card can show it beside the label. The lines are the
 //! pack's (`RUN | <command> | exit <n> | pass <n or unknown> fail <n or unknown> | <note>` and `NOT RUN | <what> | <reason>`).
 //!
@@ -8,6 +9,7 @@
 //! turned the records off nothing is read.
 
 use crate::direct::records::Records;
+use crate::direct::report::plan::names_base;
 use harness_protocol::direct::DirectObservation;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
@@ -23,14 +25,15 @@ fn nonzero(text: &str) -> bool {
     text.parse::<i128>() != Ok(0)
 }
 
-/// The last entry of a run log (the last line that starts a `RUN` or `NOT RUN` entry), as an observation when it is a run with a
-/// non-zero exit code or failed tests. `None` for a green last entry, a `NOT RUN` last entry, a line the format does not allow and a log
-/// with no entry.
+/// The last entry of a run log (the last line that starts a `RUN` or `NOT RUN` entry, a `RUN` row that is no test run left out:
+/// [`is_test_run`]), as an observation when it is a run with a non-zero exit code or failed tests. `None` for a green last entry, a
+/// `NOT RUN` last entry, a line the format does not allow and a log with no entry.
 pub fn parse_last_entry(text: &str) -> Option<DirectObservation> {
     let line = text
         .lines()
         .map(str::trim_end)
-        .rfind(|l| *l == "RUN" || l.starts_with("RUN |") || l.starts_with("NOT RUN"))?;
+        .filter(|l| *l == "RUN" || l.starts_with("RUN |") || l.starts_with("NOT RUN"))
+        .rfind(|l| parse_run(l).is_none_or(|r| is_test_run(r.cmd)))?;
     let run = parse_run(line)?;
     let red = nonzero(run.code)
         || (run.failed != "unknown" && nonzero(run.failed) && !note_says_pass(run.note));
@@ -70,6 +73,59 @@ pub fn note_says_pass(note: &str) -> bool {
                     "not" | "no" | "never" | "t"
                 ))
     })
+}
+
+/// The scripts of the lifecycle pack's check skill: a `RUN` row whose every step runs one of them checks the records or scans files.
+const CHECK_SCRIPTS: [&str; 2] = ["lifecycle_check.py", "scanner_kit.py"];
+
+/// Whether a `RUN` row with this command is a test run of this checkout: not when every step runs the self-check or the scanner kit (issue
+/// 1127), and not when a note at the end of the command places it at the base commit (`at_base`, issue 1098). The steps are the command
+/// split at `;`, `&&` and `||`, each without the spaces and tabs at its ends, a `cd`, `export` or `source` step not counted; a step runs a
+/// script when a word of it (split at spaces and tabs, without its quotes) is the script's file name or a path that ends with it. The
+/// self-check script and the scorer read a row the same way; `fixtures/lifecycle/last-test-run.json` holds the cases all three read.
+pub fn is_test_run(command: &str) -> bool {
+    if at_base(command) {
+        return false;
+    }
+    let joined = command.replace("&&", ";").replace("||", ";");
+    let steps: Vec<&str> = joined
+        .split(';')
+        .map(|s| s.trim_matches([' ', '\t']))
+        .filter(|s| {
+            !s.is_empty()
+                && !["cd ", "export ", "source "]
+                    .iter()
+                    .any(|p| s.starts_with(p))
+        })
+        .collect();
+    steps.is_empty()
+        || !steps.iter().all(|s| {
+            s.split([' ', '\t']).filter(|w| !w.is_empty()).any(|w| {
+                let w = w.trim_matches(['\'', '"']);
+                CHECK_SCRIPTS.contains(&w.rsplit('/').next().unwrap_or(w))
+            })
+        })
+}
+
+/// Whether a note in parentheses at the end of the command column, as the contract's `(at BASE)`, places the run at the base commit, outside
+/// this checkout (the test-report planner's [`names_base`]): the groups are read from the end, each after a space or tab and holding no
+/// parenthesis. A review round checks there that its new tests fail without the change, so such a row is expected to be red.
+fn at_base(command: &str) -> bool {
+    let mut text = command.trim_end_matches([' ', '\t']);
+    while let Some(inner_end) = text.strip_suffix(')') {
+        let Some(start) = inner_end.rfind('(') else {
+            return false;
+        };
+        let inner = &inner_end[start + 1..];
+        if start == 0 || !text[..start].ends_with([' ', '\t']) || inner.contains(')') {
+            return false;
+        }
+        if names_base(inner) {
+            return true;
+        }
+        text = text[..start].trim_end_matches([' ', '\t']);
+    }
+    false
 }
 
 fn is_count(s: &str) -> bool {

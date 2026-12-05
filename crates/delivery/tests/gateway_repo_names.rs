@@ -114,7 +114,7 @@ async fn an_allowlisted_repository_outside_the_rule_is_refused_before_any_lookup
     let reason = refused(w.gw.stage(&stage_req("cc:hamh-e2e-python-calc")).await);
     assert_eq!(
         reason,
-        "refused: cc:hamh-e2e-python-calc is outside the repository names this stage allows (my-app)"
+        "refused: cc:hamh-e2e-python-calc is outside the repository names this stage allows (my-app); the stage owner can allow it with ./setup.sh --update --repo-name 'hamh-e2e-python-calc,my-app'"
     );
     assert_eq!(*w.gw.allowlist.reads.lock().unwrap(), 0);
     assert!(w.gw.codecommit.calls().is_empty());
@@ -126,7 +126,7 @@ async fn the_default_rule_keeps_the_text_of_the_fixed_prefix() {
     let reason = refused(w.gw.stage(&stage_req("cc:python-calc")).await);
     assert_eq!(
         reason,
-        "refused: cc:python-calc is outside the hamh-e2e- prefix"
+        "refused: cc:python-calc is outside the hamh-e2e- prefix; the stage owner can allow it with ./setup.sh --update --repo-name 'python-calc,hamh-e2e-*'"
     );
 }
 
@@ -159,7 +159,7 @@ async fn new_repo_outside_the_rule_and_outside_the_harness_names_is_refused_with
     let reason = refused(w.gw.new_repo(&new_req("cc:new-20260925")).await);
     assert_eq!(
         reason,
-        "refused: cc:new-20260925 is outside the repository names this stage allows (my-app)"
+        "refused: cc:new-20260925 is outside the repository names this stage allows (my-app); the stage owner can allow it with ./setup.sh --update --repo-name 'new-20260925,my-app'"
     );
     assert!(w.gw.codecommit.calls().is_empty());
 }
@@ -192,7 +192,9 @@ async fn a_configured_rule_refuses_an_earlier_repository_before_any_lookup() {
     let reason = refused(w.gw.stage(&stage_req(&format!("cc:{name}"))).await);
     assert_eq!(
         reason,
-        format!("refused: cc:{name} is outside the repository names this stage allows (my-app)")
+        format!(
+            "refused: cc:{name} is outside the repository names this stage allows (my-app); the stage owner can allow it with ./setup.sh --update --repo-name '{name},my-app'"
+        )
     );
     assert_eq!(*w.gw.allowlist.reads.lock().unwrap(), 0);
     assert!(w.gw.codecommit.calls().is_empty());

@@ -29,6 +29,7 @@ use crate::handler::{
     valid_idempotency_key,
 };
 use crate::ids::sha256_hex;
+use ham_core::attachments::{UPLOADS_NOT_CARRIED, uploads_not_carried};
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::store::s3;
@@ -151,6 +152,15 @@ pub(crate) async fn retry<S: Store, B: Blobs, E: Execution>(
             );
         }
     };
+    // Issue 1146: the files of `uploads` sit under the blocked run's own input, and the new run would wait for them under its own id for
+    // ever. Refused before the claim, so the key stays free.
+    if !stored.uploads.is_empty() {
+        return error(
+            409,
+            UPLOADS_NOT_CARRIED,
+            &uploads_not_carried(run_id, true, None),
+        );
+    }
     // Held to what a fresh start is held to: a model the stage no longer lists, a rule that no longer passes, or a base run that lost its
     // delivered head refuses the retry with the words of a fresh start.
     let prepared = match direct::prepare(stored, direct::Route::Start, caller, deps).await {

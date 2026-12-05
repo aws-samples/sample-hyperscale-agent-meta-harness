@@ -23,7 +23,8 @@ The record paths below (.ham/lifecycle, .ham/research, .ham/context) follow `.ha
    Write unknown for a count the tool does not print. When a command printed nothing, write "(no output)" as the last field;
    never leave a field empty, and never put the runner's counts in place of pass unknown fail unknown. Never write a line for
    a run you did not just make.
-6. Commit the log with the work it describes. On success the last RUN line is a green run made after the last code change.
+6. Commit the log with the work it describes. On success the last test run (a RUN line of the self-check, the kit or a run noted
+   (at BASE) is none) is a green run made after the last code change.
 7. Install packages from the source your session provides. Do not write a local address of that source (such as 127.0.0.1)
    into a lockfile, a config file or a commit.
 8. Once the build and the tests have run, write their commands in backticks as the "Build:" and "Test:" lines of the root AGENTS.md project part if it still begins "Replace this paragraph", and keep the docs current as you work.

@@ -233,6 +233,7 @@ async fn the_start_posts_the_repository_as_the_target_with_the_commit_the_person
             head: Some(HEAD.into()),
             repo: calc(),
             engine: None,
+            stage_model: None,
         },
         &env,
     )
@@ -284,6 +285,7 @@ async fn without_a_head_the_start_leaves_it_to_control_api() {
             head: None,
             repo: calc(),
             engine: None,
+            stage_model: None,
         },
         &env,
     )
@@ -291,4 +293,80 @@ async fn without_a_head_the_start_leaves_it_to_control_api() {
     let calls = plane.calls.lock().unwrap().clone();
     assert_eq!(calls[0].3["continueFrom"], json!({"runId": RUN}));
     assert_eq!(calls[0].3["target"]["mode"], "repo");
+}
+
+// M1 of the check of issue 1065: a follow-up from the terminal app takes the stage's default model that the app read when it started, as the New run
+// form does. The job carries it, the start reads no list for it and sends one request, and a follow-up on another engine keeps that engine's own default.
+const STAGE_MODEL: &str = "us.anthropic.claude-opus-5-5";
+
+#[test]
+fn i1065_m1_the_follow_up_job_carries_the_stage_default_the_session_read() {
+    for target in [repo_target(), json!({"mode": "s3-only"})] {
+        let mut app = finished_on(target);
+        app.set_stage_model(Some(STAGE_MODEL.into()));
+        let mut clock = Clock::new();
+        let (_, start) = second_enter(&mut app, &mut clock);
+        let carried: Vec<Option<String>> = jobs(&start)
+            .into_iter()
+            .filter_map(|j| match j {
+                Job::StartFollowUp { stage_model, .. }
+                | Job::StartRepoFollowUp { stage_model, .. } => Some(stage_model.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(carried, vec![Some(STAGE_MODEL.to_string())], "{start:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1065_m1_a_follow_up_runs_the_stage_default_it_carries_in_one_request() {
+    let sonnet = ham_core::models::builtin()
+        .default_model()
+        .unwrap()
+        .id
+        .clone();
+    for (repo, engine, want) in [
+        (true, None, STAGE_MODEL.to_string()),
+        (false, None, STAGE_MODEL.to_string()),
+        (false, Some("opencode".to_string()), sonnet.clone()),
+    ] {
+        let plane = Arc::new(Scripted::default());
+        let api = Api::new(plane.clone());
+        let env = env_with_rules("i1065-m1");
+        let job = if repo {
+            Job::StartRepoFollowUp {
+                run_id: RUN.into(),
+                text: "now add the docs".into(),
+                head: Some(HEAD.into()),
+                repo: calc(),
+                engine: engine.clone(),
+                stage_model: Some(STAGE_MODEL.into()),
+            }
+        } else {
+            Job::StartFollowUp {
+                run_id: RUN.into(),
+                text: "now add the docs".into(),
+                head: Some(HEAD.into()),
+                engine: engine.clone(),
+                stage_model: Some(STAGE_MODEL.into()),
+            }
+        };
+        match perform_with_env(&api, job, &env).await {
+            Done::FollowUpStarted { result, .. } => assert_eq!(result, Ok(NEW.to_string())),
+            other => panic!("{other:?}"),
+        }
+        let calls = plane.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls.len(),
+            1,
+            "one request and no read of the list: {calls:?}"
+        );
+        let (_, path, _, body) = &calls[0];
+        assert_eq!(path, "/v1/direct/runs");
+        assert_eq!(
+            body["model"],
+            want.as_str(),
+            "repo={repo} engine={engine:?}"
+        );
+    }
 }

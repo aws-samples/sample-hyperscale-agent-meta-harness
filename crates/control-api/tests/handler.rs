@@ -299,6 +299,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         account: "800000000022".into(),
         operators: vec!["arn:aws:sts::800000000022:assumed-role/Admin/*".into()],
         repo_names: Default::default(),
+        default_model: None,
     }
 }
 
@@ -1137,7 +1138,9 @@ async fn a_configured_repository_name_rule_refuses_the_other_names_with_the_rule
         assert_eq!(
             e["message"],
             format!(
-                "refused: {target} is outside the repository names this stage allows (my-app, team-*)"
+                "refused: {target} is outside the repository names this stage allows (my-app, team-*); the stage owner can allow it \
+                 with ./setup.sh --update --repo-name '{n},my-app,team-*'",
+                n = target.trim_start_matches("cc:")
             ),
             "{target}"
         );
@@ -1172,7 +1175,7 @@ async fn the_default_rule_refuses_a_name_outside_the_prefix_with_the_text_of_the
     let e: Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(
         e["message"],
-        "refused: cc:my-app is outside the hamh-e2e- prefix"
+        "refused: cc:my-app is outside the hamh-e2e- prefix; the stage owner can allow it with ./setup.sh --update --repo-name 'my-app,hamh-e2e-*'"
     );
 }
 
@@ -1211,7 +1214,9 @@ async fn a_configured_rule_without_the_default_entry_does_not_gain_the_earlier_p
     assert_eq!(
         e["message"],
         format!(
-            "refused: {target} is outside the repository names this stage allows (my-app, team-*)"
+            "refused: {target} is outside the repository names this stage allows (my-app, team-*); the stage owner can allow it \
+                 with ./setup.sh --update --repo-name '{n},my-app,team-*'",
+            n = target.trim_start_matches("cc:")
         )
     );
     assert!(f.allow.lock().unwrap().is_empty());
@@ -1234,7 +1239,9 @@ async fn an_earlier_prefix_look_alike_is_refused_with_the_text_of_the_fixed_pref
     let e: Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(
         e["message"],
-        format!("refused: cc:{name} is outside the hamh-e2e- prefix")
+        format!(
+            "refused: cc:{name} is outside the hamh-e2e- prefix; the stage owner can allow it with ./setup.sh --update --repo-name '{name},hamh-e2e-*'"
+        )
     );
 }
 
@@ -1306,7 +1313,7 @@ async fn allow_refuses_what_repo_gateway_would_refuse_with_the_exact_reason() {
     let d = deps(&f);
     for (body, reason) in [(
         json!({"action": "allow", "target": "cc:python-calc"}),
-        "refused: cc:python-calc is outside the hamh-e2e- prefix",
+        "refused: cc:python-calc is outside the hamh-e2e- prefix; the stage owner can allow it with ./setup.sh --update --repo-name 'python-calc,hamh-e2e-*'",
     )] {
         let r = handle(admin(ME, body.clone()), &d).await;
         assert_eq!(r.status, 422, "{body}: {}", r.body);

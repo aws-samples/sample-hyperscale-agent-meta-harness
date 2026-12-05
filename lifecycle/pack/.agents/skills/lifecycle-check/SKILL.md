@@ -20,7 +20,7 @@ description: Check your own lifecycle records with the bundled script before you
    LC-2 context: .ham/context/INDEX.md rows have origin, date, sha256 and licence; hashes of files in the repository recompute
    LC-3 red-first: red records exist, and a commit with tests only comes before the first code commit
    LC-4 tests-kept: no test deleted, no skip added, the number of assertions not lower
-   LC-5 build-test: .ham/lifecycle/LOG.md is well formed, its last run green and made after the last code commit
+   LC-5 build-test: .ham/lifecycle/LOG.md is well formed, its last test run (not this script, the kit or a run noted (at BASE)) green and made after the last code commit
    LC-6 loop: GOAL.md has the five labels and numbered checks with commands; BLOCKED: names what is missing
    LC-7 delivery: AGENTS.md, README.md and the last commit message are in order
    LC-8 order: research or context came before code; no secret-shaped string in the records
@@ -46,7 +46,7 @@ description: Check your own lifecycle records with the bundled script before you
    Later calls take seconds: run them in the foreground.
 8. KIT-FINDING lines give file:line, the rule and the message. The rule is a semgrep rule name, bandit/<test id> or secret-shape/<class>. Fix the code, or excuse a false
    positive in the form the repository uses for that scanner (semgrep and bandit each have their own comment: copy an existing one with its reason). Run the kit again until
-   it prints KIT-PASS.
+   it prints KIT-PASS. A KIT-NOTE unchanged since base line is a finding on a line your work did not change: it is not counted, so leave that line alone.
 9. A secret-shape finding is a URL with user:secret, a string literal assigned to a name that holds a secret, an AWS key id or a private key header. In a test, build the
    value from pieces at run time or use ${NAME}: the repository tree scan flags a literal. Bandit flags a hardcoded all-interfaces address (B104): in code bind to
    the loopback address; a test that needs the address as data builds it from pieces too, or carries the repository's bandit comment with the test id and reason.

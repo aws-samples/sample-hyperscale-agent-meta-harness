@@ -109,22 +109,30 @@ const OLD_FULL_1_18_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.18.0-AGENTS-full.md.txt");
 const OLD_QUICK_1_18_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.18.0-AGENTS-quick.md.txt");
+// The three texts of pack 1.20.0, before the `auto` text's quick-path sentence about the cycles named its path (issue 1093) and the base-commit
+// worktree of every text got its place (issue 1106, pack 1.21.0): the pack lists `auto`, and `lock.py --earlier` lists `full` and `quick`.
+const OLD_AUTO_1_20_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.20.0-AGENTS.md.txt");
+const OLD_FULL_1_20_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.20.0-AGENTS-full.md.txt");
+const OLD_QUICK_1_20_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.20.0-AGENTS-quick.md.txt");
 
 const PINS: [(LifecycleFlow, usize, &str); 3] = [
     (
         LifecycleFlow::Full,
-        9580,
-        "864448d117909ba0d9e3b01a80d94133b5f4f2dc26e88dd3cbeb960a6125e783",
+        9628,
+        "7e8eba531ac05514d2695aed9bd81ea429a10e86f6a466ea92e3b87c57e49e5f",
     ),
     (
         LifecycleFlow::Quick,
-        6985,
-        "006eb2f1363661a4743fda558bec984da7ef5d406a3ea7469f06811dcd52c914",
+        7033,
+        "3d88aab10dbf34ea6190470b34919fbe5a550b4c6475bde2b08c14882e971438",
     ),
     (
         LifecycleFlow::Auto,
-        12224,
-        "7500de9430cdfffbe7d76c8439340008f546f242fdf7056f297884cddf34c3b6",
+        12296,
+        "0916a39c13ccbc1fa75144f35965679b538a04702398c59b5efe57a2c7ef69a8",
     ),
 ];
 
@@ -356,8 +364,8 @@ fn the_texts_differ_and_stay_inside_their_caps() {
         pack::contract_text(LifecycleFlow::Quick),
     );
     assert!(auto != full && auto != quick && full != quick);
-    assert!(full.len() <= 9600, "{}", full.len());
-    assert!(quick.len() <= 7000, "{}", quick.len());
+    assert!(full.len() <= 9700, "{}", full.len());
+    assert!(quick.len() <= 7100, "{}", quick.len());
     assert!(auto.len() <= 12300, "{}", auto.len());
     // Rendering is a pure function of the setting: the same word, the same bytes.
     for flow in LifecycleFlow::ALL {
@@ -519,8 +527,8 @@ fn the_history_names_the_1_2_0_contract_and_an_install_of_any_flow_replaces_it()
 }
 
 #[test]
-fn the_pack_is_version_1_20_0_and_its_contract_is_the_auto_text() {
-    assert_eq!(pack::version(), "1.20.0");
+fn the_pack_is_version_1_21_0_and_its_contract_is_the_auto_text() {
+    assert_eq!(pack::version(), "1.21.0");
     let lock: serde_json::Value = serde_json::from_str(pack::LOCK).unwrap();
     assert_eq!(
         lock["files"]["AGENTS.md"].as_str(),
@@ -1199,5 +1207,51 @@ fn the_history_names_the_1_4_0_loop_skill_and_an_install_replaces_it_and_keeps_a
     assert_eq!(
         pack::install_skill_file(&mine, "lifecycle-loop", "SKILL.md", current.content).unwrap(),
         Installed::KeptEdited
+    );
+}
+
+#[test]
+fn i1106_the_history_names_the_three_1_20_0_texts_and_an_install_of_any_flow_replaces_them() {
+    // Pack 1.21.0 scoped the quick path's sentence about the cycles in the `auto` text (issue 1093) and gave the base-commit worktree of every
+    // text its place under the session's temp folder (issue 1106). A machine that holds an unedited 1.20.0 text of any flow gets the new one
+    // from `ham rules init`, whichever flow it asks for.
+    for (label, old) in [
+        ("auto", OLD_AUTO_1_20_0),
+        ("full", OLD_FULL_1_20_0),
+        ("quick", OLD_QUICK_1_20_0),
+    ] {
+        assert_eq!(
+            History::pack().earlier_version("AGENTS.md", old.as_bytes()),
+            Some("1.20.0"),
+            "{label}"
+        );
+        assert!(old.contains("(`git worktree add`)"), "{label}");
+        for flow in LifecycleFlow::ALL {
+            let rule = scratch(&format!("rule-1-20-0-{label}-{}", flow.word()));
+            std::fs::write(rule.join(pack::CONTRACT_RULE), old).unwrap();
+            assert_eq!(
+                pack::install_rule(&rule, pack::CONTRACT_RULE, pack::contract_text(flow)).unwrap(),
+                Installed::Updated {
+                    was: "1.20.0".to_string()
+                },
+                "{label} to {}",
+                flow.word()
+            );
+            let now = std::fs::read_to_string(rule.join(pack::CONTRACT_RULE)).unwrap();
+            assert_eq!(now, pack::contract_text(flow));
+            assert!(
+                now.contains("(mktemp -d)/base\" <base>`; as written)."),
+                "{label} to {}",
+                flow.word()
+            );
+        }
+    }
+    assert!(
+        OLD_AUTO_1_20_0
+            .contains("   Each message that ends a prompt also says \"The work took <M> cycles.\"")
+    );
+    assert!(
+        pack::contract_text(LifecycleFlow::Auto)
+            .contains("On the quick path only, each message that ends a prompt also says")
     );
 }

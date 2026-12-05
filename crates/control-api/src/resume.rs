@@ -23,6 +23,7 @@ use crate::handler::{
     valid_idempotency_key,
 };
 use crate::ids::sha256_hex;
+use ham_core::attachments::{UPLOADS_NOT_CARRIED, uploads_not_carried};
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{CONTINUATION_MARK, ContinueFrom};
 use harness_protocol::goal::{GoalStatus, ResumeMode};
@@ -166,6 +167,15 @@ pub(crate) async fn resume<S: Store, B: Blobs, E: Execution>(
             );
         }
     };
+    // Issue 1146: the files of `uploads` sit under the stopped run's own input, and the new run would wait for them under its own id for
+    // ever. Refused before the claim, so the key stays free; a follow-up with the same --attach continues the delivered code.
+    if !stored.uploads.is_empty() {
+        return error(
+            409,
+            UPLOADS_NOT_CARRIED,
+            &uploads_not_carried(run_id, false, None),
+        );
+    }
     // The continuation: the delivered head of the stopped run is the base, so a branch the person named or a repository the run created are
     // the stopped run's business, not this one's. `control-api` resolves the head (and refuses a run that delivered none) in `prepare`.
     stored.continue_from = Some(ContinueFrom {

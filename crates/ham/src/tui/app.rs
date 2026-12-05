@@ -59,7 +59,7 @@ use ham_core::command::{
 use ham_core::history::{HistoryRing, Recall, ReverseSearch};
 use ham_core::input::{InputRequest, check_text_for};
 use ham_core::meters::{Link, elapsed_s};
-use ham_core::models::{ModelError, ModelPrefs, ModelSource, Models, builtin, resolve};
+use ham_core::models::{ModelError, ModelPrefs, ModelSource, Models, builtin};
 use ham_core::paste::{PasteStore, Pasted};
 use ham_core::poll::PollPlan;
 use ham_core::registry;
@@ -709,6 +709,8 @@ pub struct DirectSettings {
 struct Direct {
     models: &'static Models,
     settings: DirectSettings,
+    /// The stage's own default model (`GET /v1/direct/models`, issue 1065), read when the TUI started; the layer after `default_model`.
+    stage_model: Option<String>,
     /// Runs this session started: the Idempotency-Key nonce moves on after each, so the same prompt sent twice is two runs.
     started: u32,
 }
@@ -1108,6 +1110,7 @@ impl App {
         let direct = Direct {
             models,
             settings,
+            stage_model: None,
             started: 0,
         };
         Self {
@@ -1304,7 +1307,13 @@ impl App {
     pub(crate) fn direct_view(&self) -> Option<DirectView> {
         let d = &self.direct;
         let p = &self.composer.direct;
-        let effective = resolve(d.models, None, &d.settings.prefs).ok();
+        let effective = ham_core::models::resolve_with_stage(
+            d.models,
+            None,
+            &d.settings.prefs,
+            self.composer_stage_model(),
+        )
+        .ok();
         let rows = d
             .models
             .models()
@@ -1318,6 +1327,7 @@ impl App {
                         Some(r) if r.model.id == m.id => match r.source {
                             ModelSource::Config => "your default".to_string(),
                             ModelSource::Env => "default (HAMH_MODEL)".to_string(),
+                            ModelSource::Stage => "stage default".to_string(),
                             _ => "default".to_string(),
                         },
                         _ => String::new(),
@@ -2580,14 +2590,37 @@ impl App {
     /// model goes back to the user's default: a pick never persists by itself.
     fn open_composer(&mut self) -> Vec<Effect> {
         self.screen = Screen::Composer;
-        // The composer lists the compiled-in models: nothing to load.
+        // The composer lists the compiled-in models: nothing to load. The engine comes first: the stage's default model is the default engine's.
+        self.composer.engine = self.initial_engine_pick();
+        self.composer.direct = initial_pick(&self.direct, self.composer_stage_model());
         let c = &mut self.composer;
-        c.direct = initial_pick(&self.direct);
         c.focus = Field::Prompt;
         c.error = None;
         c.notice = None;
-        self.composer.engine = self.initial_engine_pick();
         vec![]
+    }
+
+    /// The stage's own default model (issue 1065), which the caller read from `GET /v1/direct/models` when nothing the user set chooses the model.
+    /// A composer whose model is still the default one moves to it.
+    pub fn set_stage_model(&mut self, id: Option<String>) {
+        self.direct.stage_model = id;
+        self.repick_default_model();
+    }
+
+    /// The stage's default model for the composer (issue 1065): only while its Engine box is on the default engine, the one control-api serves
+    /// it for. On another engine the box's model is that engine's own default.
+    fn composer_stage_model(&self) -> Option<&str> {
+        self.direct.stage_model.as_deref().filter(|_| {
+            ham_core::engines::find(self.composer.engine.id).is_some_and(|e| e.is_default())
+        })
+    }
+
+    /// After the stage's model arrives or the Engine box moves: a Model field that still shows the user's default moves to the default for that
+    /// engine; a model picked by hand stays.
+    fn repick_default_model(&mut self) {
+        if matches!(self.composer.direct.source, PickSource::Default(_)) {
+            self.composer.direct = initial_pick(&self.direct, self.composer_stage_model());
+        }
     }
 
     /// Tells the screen the `default_engine` of the config file, read at the start. A word that is no engine is ignored here; the start refuses it
@@ -2635,6 +2668,7 @@ impl App {
             id: all[j].id,
             chosen: true,
         };
+        self.repick_default_model();
     }
 
     /// `/engine [<name>]`: with no name, the engines a person can choose and the one new runs start on; with a name, the engine the runs this
@@ -2680,6 +2714,7 @@ impl App {
         );
         if wanted.is_some() && self.screen == Screen::Composer {
             self.composer.engine = self.initial_engine_pick();
+            self.repick_default_model();
             text.push_str("\nThe New run screen shows it now.");
         }
         self.panel = Some(Panel::info("Engine", &text));
@@ -6144,6 +6179,7 @@ impl App {
                 self.file_engine = engine;
                 if !self.composer.engine.chosen {
                     self.composer.engine = self.initial_engine_pick();
+                    self.repick_default_model();
                 }
             }
             SettingKey::DefaultRepo => {
@@ -6426,7 +6462,8 @@ impl Composer {
             error: None,
             notice: None,
             submitting: false,
-            direct: initial_pick(d),
+            // A fresh composer is on the default engine, so the stage's default model applies.
+            direct: initial_pick(d, d.stage_model.as_deref()),
             engine: EnginePick::default_pick(),
             sharing: None,
             help: None,
@@ -6436,7 +6473,7 @@ impl Composer {
 
 /// The composer's pick at its opening: the user's default; a stored choice that names nothing selectable falls back to the list's
 /// default with a note.
-fn initial_pick(d: &Direct) -> DirectPick {
+fn initial_pick(d: &Direct, stage: Option<&str>) -> DirectPick {
     let index_of = |id: &str| d.models.models().iter().position(|m| m.id == id);
     let first = d
         .models
@@ -6444,7 +6481,7 @@ fn initial_pick(d: &Direct) -> DirectPick {
         .iter()
         .position(|m| m.selectable())
         .unwrap_or(0);
-    match resolve(d.models, None, &d.settings.prefs) {
+    match ham_core::models::resolve_with_stage(d.models, None, &d.settings.prefs, stage) {
         Ok(r) => DirectPick {
             index: index_of(&r.model.id).unwrap_or(first),
             source: PickSource::Default(r.source),

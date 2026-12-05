@@ -3,7 +3,7 @@
 
 use crate::handler::{
     Blobs, CancelWrite, DeployLock, DeployedAs, Execution, ObjectError, ObjectInfo, ObjectPage,
-    ObjectPrefix, ReadOrRefused, RunUsage, Store, StoreError, TagRead,
+    ObjectPrefix, PresignedPut, ReadOrRefused, RunUsage, Store, StoreError, TagRead,
 };
 use crate::ids::rfc3339;
 use aws_sdk_dynamodb::error::DisplayErrorContext;
@@ -1720,6 +1720,54 @@ impl Blobs for S3Blobs {
             .unwrap_or(0);
         Ok(DownloadUrlResponse {
             url: signed.uri().to_string(),
+            expires_at: rfc3339(secs),
+        })
+    }
+
+    /// Issue 1146: a PUT of one key, presigned as [`Blobs::presign_put`] says. The expiry is computed as for a presigned GET.
+    async fn presign_put(
+        &self,
+        key: &str,
+        size: u64,
+        sha256_b64: &str,
+        ttl: Duration,
+    ) -> Result<PresignedPut, StoreError> {
+        let length = i64::try_from(size)
+            .map_err(|_| StoreError::Unavailable(format!("a PUT of {size} bytes")))?;
+        let now = SystemTime::now();
+        let config = PresigningConfig::builder()
+            .start_time(now)
+            .expires_in(ttl)
+            .build()
+            .map_err(unavailable)?;
+        let signed = self
+            .client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .content_length(length)
+            .checksum_sha256(sha256_b64)
+            .if_none_match("*")
+            .presigned(config)
+            .await
+            .map_err(unavailable)?;
+        let mut expires = now + ttl;
+        if let Some(provider) = &self.credentials
+            && let Ok(creds) = provider.provide_credentials().await
+            && let Some(lapse) = creds.expiry()
+        {
+            expires = expires.min(lapse);
+        }
+        let secs = expires
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Ok(PresignedPut {
+            url: signed.uri().to_string(),
+            headers: signed
+                .headers()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
+                .collect(),
             expires_at: rfc3339(secs),
         })
     }

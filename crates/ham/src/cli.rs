@@ -21,14 +21,14 @@ use crate::output::{Output, Stream};
 use crate::pull::{card, pull_with, range_bytes, select};
 use crate::push::{PushError, PushRequest, push_run};
 use crate::sigv4::Signer;
-use crate::start::{launch_nonce, start_direct_set_by};
+use crate::start::{launch_nonce, start_direct_with_files};
 use crate::tui::{App, DirectSettings};
 use crate::watch::{WatchOptions, exit_of, pulled_json, watch};
 use ham_core::command::{Command, DirectArgs, Invocation, PullArtifact, TargetArg, parse};
 use ham_core::config::{Config, download_dir};
 use ham_core::exit::{ERROR, USAGE, exit_code};
 use ham_core::render::{FinalCard, final_card};
-use ham_core::request::resolve_run_settings;
+use ham_core::request::{resolve_run_settings_with_stage, wants_stage_model};
 use ham_core::sanitize::sanitize_line;
 use ham_core::state::RunState;
 use harness_protocol::api::v1::{RunSummary, RunTarget};
@@ -745,10 +745,18 @@ async fn cmd_start_direct(
     // there and to none for any other client (design decision B). A start with `--no-follow` shows nothing after its line (issue 1068).
     let follow = crate::watch::follow_of_start(args.no_follow, json, interactive());
     let dashboard = follow == crate::watch::Follow::Dashboard;
-    let resolved = match resolve_run_settings(cfg, &env, args, dashboard) {
-        Ok(r) => r,
-        Err(e) => return fail(e),
+    // When nothing the user set chooses the model, the stage's own default does (issue 1065): one GET /v1/direct/models asks for it. A list that
+    // cannot be read leaves the built-in default, as before the setting existed; the model line names the source.
+    let stage = if wants_stage_model(cfg, &env, args) {
+        api.direct_models().await.ok().map(|served| served.default)
+    } else {
+        None
     };
+    let resolved =
+        match resolve_run_settings_with_stage(cfg, &env, args, dashboard, stage.as_deref()) {
+            Ok(r) => r,
+            Err(e) => return fail(e),
+        };
     let chosen = (
         resolved.model.id.clone(),
         resolved.model.name.clone(),
@@ -765,6 +773,8 @@ async fn cmd_start_direct(
         }
         Err(e) => return fail(e),
     };
+    // Issue 1146: the files that do not fit in one request; the start PUTs each one before the run starts, and says so first.
+    let files = inputs.uploads.clone();
     let request = match resolved.request(inputs) {
         Ok(r) => r,
         Err(e) => return fail(e),
@@ -786,23 +796,35 @@ async fn cmd_start_direct(
     if let Some(line) = &cleared.note {
         eprintln!("{line}");
     }
+    for f in &files {
+        eprintln!(
+            "ham: {} does not fit in the request ({} bytes); ham uploads it to the run's input before the run starts",
+            f.path.display(),
+            f.item.size
+        );
+    }
     // The start is told which key of the file set the copy interval: a stage that predates it is answered with that key's name.
-    let started =
-        match start_direct_set_by(&cleared.api, &request, &nonce, resolved.copy_interval_key())
-            .await
-        {
-            Ok(s) => s,
-            // A stage that is being updated says so in one sentence, which is shown alone
-            Err(e) if crate::api::stage_updating(&e) => return fail(crate::api::start_failure(&e)),
-            Err(e) => {
-                let code = fail(format!("POST /v1/direct/runs: {e}"));
-                // A stage whose model list lacks a model this client lists is named, with its version, under the service's message.
-                if let Some(line) = crate::api::older_backend_note(&e, &request) {
-                    eprintln!("ham: {line}");
-                }
-                return code;
+    let started = match start_direct_with_files(
+        &cleared.api,
+        &request,
+        &nonce,
+        resolved.copy_interval_key(),
+        &files,
+    )
+    .await
+    {
+        Ok(s) => s,
+        // A stage that is being updated says so in one sentence, which is shown alone
+        Err(e) if crate::api::stage_updating(&e) => return fail(crate::api::start_failure(&e)),
+        Err(e) => {
+            let code = fail(format!("POST /v1/direct/runs: {e}"));
+            // A stage whose model list lacks a model this client lists is named, with its version, under the service's message.
+            if let Some(line) = crate::api::older_backend_note(&e, &request) {
+                eprintln!("ham: {line}");
             }
-        };
+            return code;
+        }
+    };
     if json {
         let mut start = json!({"runId": started.run_id, "status": started.status, "idempotencyKey": started.idempotency_key,
                    "model": chosen.0, "modelSource": chosen.2.label()});
@@ -951,7 +973,7 @@ async fn cmd_models_server<P: ControlPlane>(
         out.err_line(format!("ham: {note}"));
     }
     let (mut o, mut e) = (out.writer(Stream::Out), out.writer(Stream::Err));
-    let code = config_cmd::print_models(&list, env, cfg, json, &mut o, &mut e);
+    let code = config_cmd::print_stage_models(&list, env, cfg, json, &mut o, &mut e);
     // The stage's rows are printed as the stage holds them; a short name it holds differently from this build is said under the table.
     if let Some(note) = config_cmd::name_drift(&list) {
         out.err_line(format!("ham: {note}"));
@@ -1000,6 +1022,7 @@ async fn tui_dashboard(api: &CliApi, run_id: &str, dir: PathBuf, cfg: &Config) -
         Err(e) => return fail(e),
     };
     let mut app = tui_app(nonce, cfg);
+    app.set_stage_model(stage_model_for_tui(api, cfg, &env).await);
     let mut first = app.open_run(run_id);
     // The chat opens without the Runs screen: the list is read once, so that the history has the prompts of earlier runs.
     first.extend(app.load_earlier_runs());
@@ -1036,6 +1059,31 @@ pub fn head_from(env: EnvFn<'_>, cfg: &Config) -> crate::tui::head::Head {
         ham_core::config::mascot_mode(env, cfg),
         crate::tui::mascot::look_from_env(|key| env(key)),
     )
+}
+
+/// The stage's own default model for the TUI's composer (issue 1065): read only when nothing the user set chooses the model. A stage whose list
+/// cannot be read leaves the built-in default; the composer shows the model a run starts on.
+pub async fn stage_model_for_tui<P: ControlPlane>(
+    api: &Api<P>,
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if !ham_core::models::wants_stage_default(None, &config_cmd::model_prefs(env, cfg)) {
+        return None;
+    }
+    api.direct_models().await.ok().map(|list| list.default)
+}
+
+/// [`stage_model_for_tui`] through the backend the New run form starts on (`backend`: `--backend`, else `default_backend`; issue 1065). It is read
+/// once, when the app starts; with no backend named the client's own target answers.
+pub async fn stage_model_for_tui_on<P: ControlPlane>(
+    api: &Api<P>,
+    backend: Option<&str>,
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let aimed = backend.map_or_else(|| api.clone(), |alias| api.on(alias));
+    stage_model_for_tui(&aimed, cfg, env).await
 }
 
 /// The TUI of a direct run: its composer starts direct runs on the user's model (`HAMH_MODEL`, then the config file's
@@ -1105,13 +1153,11 @@ async fn tui_session(backend: Option<String>) -> i32 {
         Ok(n) => n,
         Err(e) => return fail(e),
     };
+    let start_on = chosen.or_else(|| cfg.default_backend.clone());
     let mut app = tui_app(nonce, &cfg);
+    app.set_stage_model(stage_model_for_tui_on(&api, start_on.as_deref(), &cfg, &env).await);
     // The Runs list names the backend of a run from the plane's run map; the composer starts on the backend `--backend` or `default_backend` names.
-    crate::tui::attach_backends(
-        &mut app,
-        api.plane(),
-        chosen.or_else(|| cfg.default_backend.clone()),
-    );
+    crate::tui::attach_backends(&mut app, api.plane(), start_on);
     let mut first = app.start();
     // The first look for a newer release does not wait for the first tick.
     first.extend(app.update_look_first());

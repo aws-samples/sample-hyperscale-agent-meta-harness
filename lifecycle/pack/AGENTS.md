@@ -18,7 +18,7 @@ Q4 Update the nearest AGENTS.md and the docs your change makes untrue. Every pat
 Q5 `git status` must show only files the task needs. Commit test and fix together with what, why and the command that proved it; never --no-verify. End the commit message with a blank
    line and then, as its very last line, `Flow: quick`. Your last message quotes the failing line each new test showed, lists each command with its exit code, the level you saw it at and
    the requirement it shows, then a NOT DONE line for each unmet or unchecked requirement and your NOT RUN lines.
-   Each message that ends a prompt also says "The work took <M> cycles." (a cycle: one change followed by a full test run).
+   On the quick path only, each message that ends a prompt also says "The work took <M> cycles." (a cycle: one change followed by a full test run).
 
 The eight steps. Follow them in order; return to step 2 or 3 when a new unknown appears. Each step names its
 skill and its check (LC-n). Without skills, follow the steps as written.
@@ -81,8 +81,8 @@ Rules for every step
 - After two different fixes fail on one problem, write down the competing explanations and what you saw before the third.
 - Add a dependency only when the card or a research note says why. Pin its version and prefer what is installed.
 - Read the staged diff before each commit: no secrets, no unintended files, one behavior.
-- To claim a failure predates your change, run the same command in a clean base-commit worktree (`git worktree add`). Compare failing test names, never counts. Avoid `git
-  stash`; it leaves untracked files in place.
+- To claim a failure predates your change, run the same command in a clean base-commit worktree (`git worktree add --detach "$(mktemp -d)/base" <base>`; as written).
+  Compare failing test names, never counts. Avoid `git stash`; it leaves untracked files in place.
 - After changing a file, search the whole repository for its name, exports and definitions. Include scripts, build files and test fixtures that use it. Run those users' tests.
 - After correcting a comment, doc or message, search for the exact phrase. Also search for the same claim in other words. Fix every copy.
 - In an established repository, add no top-level folder or root index row unless the request names it for this repository. Put evidence, architecture notes or tracker

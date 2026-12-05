@@ -370,8 +370,9 @@ fn names_base_part(words: &[&str]) -> bool {
 /// that row can leave a whole suite out of the report. The note is read in parts, cut at `(`, `)`, `;`, `,`, `:` and `#`, and a part counts when
 /// [`names_base_part`] says so; `(at BASE worktree)`, `at BASE worktree`, `(in the base worktree)`, `(base-commit checkout)` and `(clean base-commit
 /// worktree)` are such notes, and `(base case)` and `(database tests)` are not. A note that also names the head (`at base: 2 failed, head: 0 failed`)
-/// sets two runs side by side and is a row of the head. A word is made of letters, digits and `_`.
-fn names_base(note: &str) -> bool {
+/// sets two runs side by side and is a row of the head. A word is made of letters, digits and `_`. The run log's observation reads the note of
+/// a row the same way (`crate::direct::observe::is_test_run`).
+pub(crate) fn names_base(note: &str) -> bool {
     let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     if note
         .split(|c: char| !is_word(c))

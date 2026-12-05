@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::path::Path;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Response {
@@ -79,6 +80,22 @@ pub trait ControlPlane: Send + Sync + 'static {
         range: Option<(u64, u64)>,
         if_match: Option<&str>,
     ) -> impl Future<Output = Result<Response, TransportError>> + Send;
+
+    /// An unsigned PUT of the file at `path` to a presigned object URL (issue 1146), with exactly `headers` (the signed ones the stage named) and
+    /// the file's bytes streamed from the disk as the body. A plane with no network of its own (a stand-in of the tests) refuses it.
+    fn put_file(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        path: &Path,
+    ) -> impl Future<Output = Result<Response, TransportError>> + Send {
+        let _ = (url, headers, path);
+        async {
+            Err(TransportError::Refused(
+                "this transport cannot upload a file".into(),
+            ))
+        }
+    }
 
     /// [`ControlPlane::call`] aimed at one backend by its alias. A plane with one backend ignores the alias; the set of backends
     /// (`crate::backends::Backends`) sends the call to that backend and to no other.

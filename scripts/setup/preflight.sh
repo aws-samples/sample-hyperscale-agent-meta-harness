@@ -892,10 +892,20 @@ pf_zones() {
     names=$STAGE_REPO_NAMES
   fi
   [ "$names" != "hamh-e2e-*" ] || names=""
+  PF_MODEL=$DEFAULT_MODEL
+  if [ "$DEFAULT_MODEL_SET" != 1 ] && [ "${FULL_ACTION:-}" = update ]; then
+    # an update keeps the default model the stage has unless --default-model names another (issue 1065)
+    pf_stage_default_model
+    PF_MODEL=$STAGE_DEFAULT_MODEL
+    if [ -n "$PF_MODEL" ] && ! full_default_model_id "$PF_MODEL"; then
+      setup_exit 1 "the stage's default model $PF_MODEL is not a model this release lists" \
+        "Give --default-model with one of: ${FULL_MODEL_CHOICES:-the models $HAMH_CLIENT_BIN models lists}, or --default-model off for the list's own default. Nothing was changed."
+    fi
+  fi
   pf_record_identity "$zones"
   # the zone of a stage without a record is kept also when the Region does not list it as available now (pf_live_zone)
   [ -z "$PF_ZONE_EXTRA" ] || zones="$zones$NL$PF_ZONE_EXTRA"
-  acct_generate "$ACCOUNT" "$REGION" "$file_profile" "$zones" "$AZS" "$INV_LOGGING" "$CALLER_ARN" "$names" "$PF_WANT_ZONES" || exit 1
+  acct_generate "$ACCOUNT" "$REGION" "$file_profile" "$zones" "$AZS" "$INV_LOGGING" "$CALLER_ARN" "$names" "$PF_WANT_ZONES" "$PF_MODEL" || exit 1
   ok "zone $(printf '%s' "$ACCT_DIRECT_AZ" | cut -d, -f1) (${ZONE_FROM:-the AgentCore zone id decides; the zone name differs between accounts})"
 }
 
@@ -1100,6 +1110,21 @@ pf_stage_repo_names() {
     case $AWS_OUT in
       ''|None) ;;
       *) STAGE_REPO_NAMES=$AWS_OUT ;;
+    esac
+  elif ! aws_missing; then
+    setup_exit 1 "could not read the outputs of the stack hamh-$STAGE-control: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks. Nothing was changed."
+  fi
+}
+
+# pf_stage_default_model: STAGE_DEFAULT_MODEL, the stage's own default model (the output DefaultModel of the control stack), empty when the stage, the output or the
+# setting is not there (issue 1065).
+STAGE_DEFAULT_MODEL=""
+pf_stage_default_model() {
+  STAGE_DEFAULT_MODEL=""
+  if aws_run cloudformation describe-stacks --stack-name "hamh-$STAGE-control" --query "Stacks[0].Outputs[?OutputKey=='DefaultModel'].OutputValue" --output text; then
+    case $AWS_OUT in
+      ''|None) ;;
+      *) STAGE_DEFAULT_MODEL=$AWS_OUT ;;
     esac
   elif ! aws_missing; then
     setup_exit 1 "could not read the outputs of the stack hamh-$STAGE-control: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks. Nothing was changed."

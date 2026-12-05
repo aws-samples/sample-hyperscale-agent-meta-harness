@@ -56,7 +56,7 @@ async fn a_run_that_ends_with_a_red_last_log_entry_records_it_and_keeps_the_engi
     );
     assert_eq!(
         o.text,
-        "The last entry of the run log is a red run: pytest -q exited 1 and 2 failed."
+        "The last test run in the run log is red: pytest -q exited 1 and 2 failed."
     );
     // the summary stays valid and no word of it claims the work
     assert_eq!(s.validate(), Ok(()));

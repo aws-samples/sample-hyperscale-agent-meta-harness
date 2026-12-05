@@ -40,6 +40,7 @@ pub use crate::direct_recovery::*;
 pub use crate::direct_request::*;
 pub use crate::direct_review::*;
 pub use crate::direct_skills::*;
+pub use crate::direct_uploads::*;
 pub use crate::test_report::*;
 pub use crate::tools::{DirectToolsCounts, DirectToolsNote};
 
@@ -909,7 +910,8 @@ impl DirectLeftOut {
 }
 
 impl DirectObservation {
-    /// The last entry of the run log is a red run. `command`, `exit` and `failed` are as the log wrote them: the command is put on one
+    /// The last test run in the run log is red (rows of the self-check, the scanner kit and runs noted at the base commit are read past by
+    /// agentd). `command`, `exit` and `failed` are as the log wrote them: the command is put on one
     /// line and cut (and left out when it holds a banned claim word); an exit code that is no plain token reads `unknown`; a failed count
     /// is carried only when it is a number above zero.
     pub fn last_log_entry_red(command: &str, exit: &str, failed: Option<&str>) -> Self {
@@ -942,8 +944,8 @@ impl DirectObservation {
             None => format!("exit {exit}"),
         };
         let text = match &failed {
-            Some(f) => format!("The last entry of the run log is a red run: {who} and {f} failed."),
-            None => format!("The last entry of the run log is a red run: {who}."),
+            Some(f) => format!("The last test run in the run log is red: {who} and {f} failed."),
+            None => format!("The last test run in the run log is red: {who}."),
         };
         Self {
             kind: DirectObservationKind::LastLogEntryRed,

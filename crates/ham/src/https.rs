@@ -12,6 +12,9 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 /// A `/v1` call answers within this time or is a timeout.
@@ -23,6 +26,68 @@ pub struct HttpsPlane {
     base: String,
     signer: Signer,
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    /// The same connector for a PUT whose body is a file read as the connection takes it (issue 1146).
+    upload_client: Client<HttpsConnector<HttpConnector>, FileBody>,
+}
+
+/// The body of a PUT of one file (issue 1146): the file read in pieces of 1 MiB as the connection takes them, with its exact length, so a file
+/// of gigabytes is never held in memory. A file that ends before its length is an error: it changed after `ham` read it.
+pub(crate) struct FileBody {
+    file: tokio::fs::File,
+    left: u64,
+    buf: Vec<u8>,
+}
+
+impl FileBody {
+    fn new(file: tokio::fs::File, len: u64) -> Self {
+        Self {
+            file,
+            left: len,
+            buf: vec![0u8; 1 << 20],
+        }
+    }
+}
+
+impl hyper::body::Body for FileBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Bytes>, std::io::Error>>> {
+        let this = &mut *self;
+        if this.left == 0 {
+            return Poll::Ready(None);
+        }
+        let want = usize::try_from(this.left).map_or(this.buf.len(), |l| l.min(this.buf.len()));
+        let mut read = tokio::io::ReadBuf::new(&mut this.buf[..want]);
+        match tokio::io::AsyncRead::poll_read(Pin::new(&mut this.file), cx, &mut read) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Some(Err(e))),
+            Poll::Ready(Ok(())) => {
+                let n = read.filled().len();
+                if n == 0 {
+                    return Poll::Ready(Some(Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "the file is shorter than when ham read it",
+                    ))));
+                }
+                this.left -= n as u64;
+                Poll::Ready(Some(Ok(hyper::body::Frame::data(Bytes::copy_from_slice(
+                    &this.buf[..n],
+                )))))
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.left == 0
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        hyper::body::SizeHint::with_exact(self.left)
+    }
 }
 
 impl std::fmt::Debug for HttpsPlane {
@@ -91,7 +156,8 @@ impl HttpsPlane {
         Ok(Self {
             base: api_endpoint.trim_end_matches('/').to_string(),
             signer,
-            client: Client::builder(TokioExecutor::new()).build(https),
+            client: Client::builder(TokioExecutor::new()).build(https.clone()),
+            upload_client: Client::builder(TokioExecutor::new()).build(https),
         })
     }
 
@@ -104,36 +170,46 @@ impl HttpsPlane {
         timeout: Duration,
         stage_host: Option<&str>,
     ) -> Result<Response, TransportError> {
-        let exchange = async {
-            let resp = self
-                .client
-                .request(req)
-                .await
-                .map_err(|e| match stage_host {
-                    Some(host) if is_dns_failure(&e) => {
-                        TransportError::Unresolved(host.to_string())
-                    }
-                    _ => TransportError::Network(format!("{what}: {}", error_chain(&e))),
-                })?;
-            let status = resp.status().as_u16();
-            let headers = lower_headers(resp.headers());
-            let body = resp
-                .into_body()
-                .collect()
-                .await
-                .map_err(|e| TransportError::Network(format!("{what}: {}", error_chain(&e))))?
-                .to_bytes()
-                .to_vec();
-            Ok(Response {
-                status,
-                headers,
-                body,
-            })
-        };
-        tokio::time::timeout(timeout, exchange)
-            .await
-            .map_err(|_| TransportError::Timeout(what.to_string()))?
+        exchange(&self.client, req, what, timeout, stage_host).await
     }
+}
+
+/// One request through `client` and its whole answer within `timeout`; see [`HttpsPlane::send`] for `stage_host`.
+async fn exchange<B>(
+    client: &Client<HttpsConnector<HttpConnector>, B>,
+    req: http::Request<B>,
+    what: &str,
+    timeout: Duration,
+    stage_host: Option<&str>,
+) -> Result<Response, TransportError>
+where
+    B: hyper::body::Body + Send + Unpin + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let exchange = async {
+        let resp = client.request(req).await.map_err(|e| match stage_host {
+            Some(host) if is_dns_failure(&e) => TransportError::Unresolved(host.to_string()),
+            _ => TransportError::Network(format!("{what}: {}", error_chain(&e))),
+        })?;
+        let status = resp.status().as_u16();
+        let headers = lower_headers(resp.headers());
+        let body = resp
+            .into_body()
+            .collect()
+            .await
+            .map_err(|e| TransportError::Network(format!("{what}: {}", error_chain(&e))))?
+            .to_bytes()
+            .to_vec();
+        Ok(Response {
+            status,
+            headers,
+            body,
+        })
+    };
+    tokio::time::timeout(timeout, exchange)
+        .await
+        .map_err(|_| TransportError::Timeout(what.to_string()))?
 }
 
 impl HttpsPlane {
@@ -251,5 +327,37 @@ impl ControlPlane for HttpsPlane {
             .body(Full::new(Bytes::new()))
             .map_err(|e| TransportError::Refused(format!("{what}: {e}")))?;
         self.send(req, &what, FETCH_TIMEOUT, None).await
+    }
+
+    async fn put_file(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        path: &Path,
+    ) -> Result<Response, TransportError> {
+        let what = format!("PUT {}", redact_url(url));
+        let uri = check_url(url)?;
+        let refused = |e: std::io::Error| {
+            TransportError::Refused(format!("{what}: {}: {}", path.display(), e.kind()))
+        };
+        let file = tokio::fs::File::open(path).await.map_err(refused)?;
+        let len = file.metadata().await.map_err(refused)?.len();
+        let mut builder = http::Request::builder().method("PUT").uri(uri);
+        for (k, v) in headers {
+            builder = builder.header(k.as_str(), v.as_str());
+        }
+        let req = builder
+            .body(FileBody::new(file, len))
+            .map_err(|e| TransportError::Refused(format!("{what}: {e}")))?;
+        // The time a PUT may take grows with its length, at the rate a download is held to: one FETCH_TIMEOUT for each 16 MiB.
+        let pieces = u32::try_from(len.div_ceil(16 << 20).max(1)).unwrap_or(u32::MAX);
+        exchange(
+            &self.upload_client,
+            req,
+            &what,
+            FETCH_TIMEOUT.saturating_mul(pieces),
+            None,
+        )
+        .await
     }
 }

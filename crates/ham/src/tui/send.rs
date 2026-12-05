@@ -1386,6 +1386,8 @@ impl App {
             harness_protocol::target::RunTarget::S3Only => None,
         });
         let engine = Some(self.follow_up_engine().id.to_string());
+        // The stage's default model the session read when it started (issue 1065): the follow-up takes it as the composer does.
+        let stage_model = self.direct.stage_model.clone();
         match repo {
             Some(repo) => Job::StartRepoFollowUp {
                 run_id,
@@ -1393,12 +1395,14 @@ impl App {
                 head,
                 repo,
                 engine,
+                stage_model,
             },
             None => Job::StartFollowUp {
                 run_id,
                 text,
                 head,
                 engine,
+                stage_model,
             },
         }
     }

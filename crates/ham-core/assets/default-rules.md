@@ -31,7 +31,7 @@
 
 ## Dated rules
 
-- End each rule you write or change in AGENTS.md, a rules file or a steering file with a stamp, `YYYY-MM-DD HH:MM TZ`, for when it was added or last confirmed by the user. Take the time from `date`.
+- End each rule you write or change in AGENTS.md, a rules file or a steering file with a stamp, `YYYY-MM-DD HH:MM TZ`, for when it was added or last confirmed by the user. Take the time from `date`. Here `date` prints UTC; use the zone the user's rules name.
 - When you read a rule, use its stamp to judge whether the rule is stale or conflicts with the user's current goals or a newer rule. If so, say so once and propose the update. Change, re-stamp or remove a rule only after the user confirms.
 - A rule without a stamp is undated, not stale: if its age matters, say so instead of guessing it.
 

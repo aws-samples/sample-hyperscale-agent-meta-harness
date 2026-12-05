@@ -405,3 +405,12 @@ fn i1115_no_line_of_a_dry_run_reads_as_a_started_run() {
         assert!(resume::started_run_ids(&json).is_empty(), "{json:?}");
     }
 }
+
+// The check of issue 1146 (M1): the refusal of a resume for files ham uploaded before the run started shows its sentence alone, for the
+// stage's 409 and for the client's own end of a 202 that waits for a file.
+#[test]
+fn i1146_a_resume_refused_for_uploads_shows_the_sentence_alone() {
+    let m = ham_core::attachments::uploads_not_carried("01K6A0000000000000000000S7", false, None);
+    assert_eq!(resume::explain(409, "uploads-not-carried", &m), m);
+    assert_eq!(resume::explain(202, "uploads-not-carried", &m), m);
+}

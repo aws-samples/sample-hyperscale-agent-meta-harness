@@ -2581,6 +2581,13 @@
               }
             ],
             "description": "Protocol 1.38.0: what a delivered copy of a stored third-party file does. Absent means `block` (the run ends\nwithout a zip); `ham ... --allow-third-party` sends `allow`, which `run-session` passes to the bundle validator. `block` (what another\nclient may send) is the same as no member."
+          },
+          "uploads": {
+            "description": "Protocol 1.74.0: the files of `--attach` that do not fit in one request (issue 1146). `ham` puts each one at\n[`crate::store::s3::upload_key`] before the run starts, and the stage starts the run only when every one is there with its size; agentd\nchecks each SHA-256 and places the files read-only with the attachments. [`crate::direct::check_uploads`] is the one check of `ham`,\ncontrol-api (400 `invalid-attachments`) and agentd. Empty (the default) is left out, so a request without it is byte for byte the request\nof 1.71.0. A stage that predates the member refuses a request that holds it.",
+            "items": {
+              "$ref": "#/components/schemas/Upload"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -2597,6 +2604,17 @@
           },
           "status": {
             "$ref": "#/components/schemas/GoalStatus"
+          },
+          "upload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UploadTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.74.0 (issue 1146): the one file of the request's `uploads` that the stage still waits for, with a presigned PUT; the answer is\nthen `202` and the run has not started. The client PUTs the file and sends the same start again with the same Idempotency-Key. Absent when\nevery file is there (the answer is `201` and the run started), and in every answer to a request without `uploads`."
           }
         },
         "required": [
@@ -2701,6 +2719,63 @@
           }
         ]
       },
+      "Upload": {
+        "additionalProperties": false,
+        "description": "One file of `uploads`: what `ham` puts at [`crate::store::s3::upload_key`] before the run starts.",
+        "properties": {
+          "name": {
+            "description": "The file's own name, by the rule of an attachment's name.",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "The lowercase hex SHA-256 of the file's bytes.",
+            "type": "string"
+          },
+          "size": {
+            "description": "The file's length in bytes, 1 to [`MAX_UPLOAD_BYTES`].",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "size",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "UploadTarget": {
+        "description": "The one file the stage still waits for, in the answer to a start (`StartRunResponse.upload`): a presigned PUT of\n[`crate::store::s3::upload_key`]. The client sends exactly `headers` with the file's bytes as the body; they are signed, so S3 refuses\nanother length, another SHA-256 and an object that is already there.",
+        "properties": {
+          "expiresAt": {
+            "description": "When the URL stops working (RFC 3339).",
+            "type": "string"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The headers to send, with lowercase names.",
+            "type": "object"
+          },
+          "name": {
+            "description": "The file's name, as the request lists it.",
+            "type": "string"
+          },
+          "url": {
+            "description": "The presigned URL.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url",
+          "headers",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
       "Usage": {
         "description": "Token accounting for one turn.",
         "properties": {
@@ -2761,7 +2836,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.73.0"
+    "version": "1.74.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

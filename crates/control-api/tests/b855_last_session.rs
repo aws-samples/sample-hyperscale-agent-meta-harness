@@ -69,6 +69,7 @@ async fn page(t: &Tables, b: &Bucket) -> TranscriptPage {
         account: "123456789012".into(),
         operators: vec![],
         repo_names: Default::default(),
+        default_model: None,
     };
     let req = V1Request {
         method: "GET".into(),

@@ -75,6 +75,8 @@ NETWORK_WAIT_MIN=0
 INV_LOGGING=read-only
 REPO_NAMES=""
 REPO_NAMES_SET=0
+DEFAULT_MODEL=""
+DEFAULT_MODEL_SET=0
 VERBOSE=0
 FULL_ONLY=0
 PREFIX=""
@@ -301,6 +303,9 @@ Full-setup options:
   --invocation-logging MODE  read-only (default) or enable-and-restore: what the deploy may do with Bedrock invocation logging
   --repo-name NAME     CodeCommit repository names in which a run may open a pull request, once the operator has allowed the repository. Use a name, a prefix ending in * (team-*), or * for every name.
                        Repeat the option or separate entries with commas. Use up to 10 different entries. Default: hamh-e2e-*
+  --default-model ID|ALIAS  the model a run of the stage on the default engine uses when the user picks none (no --model, HAMH_MODEL or default_model).
+                       Use an id or short name that @CLIENT@ models lists, or off for the list's own default (Claude Sonnet 5.5). An update keeps the stage's
+                       setting unless you give this option.
 
 Later life of the system (they read or change this deployment only; --profile, --region and --account-id select it):
   --status        what is deployed, which build runs, what the last setup did, whether the client fits the stage
@@ -407,6 +412,7 @@ set_opt() { # option value
     --network-wait-minutes) NETWORK_WAIT_OPT=$2; NETWORK_WAIT_SET=1 ;;
     --invocation-logging) INV_LOGGING=$2; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
     --repo-name) REPO_NAMES=${REPO_NAMES:+$REPO_NAMES,}$2; REPO_NAMES_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
+    --default-model) DEFAULT_MODEL=$2; DEFAULT_MODEL_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
   esac
 }
 
@@ -442,13 +448,13 @@ while [ $# -gt 0 ]; do
     --force-deploy) FORCE_DEPLOY=1 ;;
     --change-operator) CHANGE_OPERATOR=1 ;;
     --preflight-only) PREFLIGHT_ONLY=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
-    --prefix|--endpoint|--profile|--region|--default-repo|--from|--sha256|--build-on|--stage|--azs|--account-id|--revision|--only|--invocation-logging|--repo-name|--network-wait-minutes|--wait-for-runs)
+    --prefix|--endpoint|--profile|--region|--default-repo|--from|--sha256|--build-on|--stage|--azs|--account-id|--revision|--only|--invocation-logging|--repo-name|--default-model|--network-wait-minutes|--wait-for-runs)
       [ $# -ge 2 ] || usage_die "$1 needs a value"
       case $2 in --*) usage_die "$1 needs a value, not the option $2" ;; esac
       set_opt "$1" "$2"
       shift
       ;;
-    --prefix=*|--endpoint=*|--profile=*|--region=*|--default-repo=*|--from=*|--sha256=*|--build-on=*|--stage=*|--azs=*|--account-id=*|--revision=*|--only=*|--invocation-logging=*|--repo-name=*|--network-wait-minutes=*|--wait-for-runs=*)
+    --prefix=*|--endpoint=*|--profile=*|--region=*|--default-repo=*|--from=*|--sha256=*|--build-on=*|--stage=*|--azs=*|--account-id=*|--revision=*|--only=*|--invocation-logging=*|--repo-name=*|--default-model=*|--network-wait-minutes=*|--wait-for-runs=*)
       set_opt "${1%%=*}" "${1#*=}" ;;
     *) usage_die "unknown option: $1" ;;
   esac
@@ -469,6 +475,12 @@ if [ -n "$REGION" ]; then
 fi
 if [ "$REPO_NAMES_SET" = 1 ]; then
   check_repo_names
+fi
+if [ "$DEFAULT_MODEL_SET" = 1 ]; then # the shape here; the model list is read once the helper files are loaded (full_default_model_check)
+  [ -n "$DEFAULT_MODEL" ] || usage_die "--default-model has an empty value. Use a model id or short name that $HAMH_CLIENT_BIN models lists, or off."
+  case $DEFAULT_MODEL in
+    *[!A-Za-z0-9._:-]*) usage_die "--default-model '$DEFAULT_MODEL' is not a model id or short name. Use one that $HAMH_CLIENT_BIN models lists, or off." ;;
+  esac
 fi
 if [ -n "$DEFAULT_REPO" ]; then
   if [ -z "$REPO_NAMES" ]; then
@@ -568,8 +580,14 @@ if [ -n "$CMD" ]; then
   if [ "$CMD" != update ] && [ "$REPO_NAMES_SET" = 1 ]; then
     usage_die "--$CMD does not take --repo-name. --repo-name sets the repository names for the stage deployed by --full or --update."
   fi
+  if [ "$CMD" != update ] && [ "$DEFAULT_MODEL_SET" = 1 ]; then
+    usage_die "--$CMD does not take --default-model. --default-model sets the default model of the stage deployed by --full or --update."
+  fi
 else
   if [ "$FULL_ONLY" = 1 ]; then
+    if [ "$DEFAULT_MODEL_SET" = 1 ] && [ "$MODE" = client ]; then
+      usage_die "--client-only does not take --default-model. --default-model sets the default model of the stage deployed by the full setup. Set your own with $HAMH_CLIENT_BIN config set default_model <alias>."
+    fi
     if [ "$REPO_NAMES_SET" = 1 ] && [ "$MODE" = client ]; then
       usage_die "--client-only does not take --repo-name. --repo-name sets the repository names for the stage deployed by the full setup. Set your default repository with --default-repo or $HAMH_CLIENT_BIN config set default_repo."
     fi
@@ -1434,6 +1452,10 @@ if [ "$HELPERS_OK" = 1 ]; then
     # shellcheck disable=SC1090
     . "$SELF_DIR/scripts/setup/$helper.sh"
   done
+fi
+# --default-model names a model of the list this release ships, as an id or a short name; the account file gets its id (issue 1065).
+if [ "$DEFAULT_MODEL_SET" = 1 ] && [ "$HELPERS_OK" = 1 ]; then
+  full_default_model_check
 fi
 need_helpers() { # what needs them
   [ "$HELPERS_OK" = 1 ] || die "$1 needs the helper files in scripts/setup/ of the repository, and they are missing next to this setup.sh. Get the whole repository (git clone) and run its setup.sh. A client-only setup needs setup.sh alone."

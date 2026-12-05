@@ -654,3 +654,95 @@ fn snapshots_of_the_direct_composer() {
     app.update(Msg::DefaultSaved(Ok(id)));
     insta::assert_snapshot!("dm_composer_glm_saved_80x24", screen_text(&app, 80, 24));
 }
+
+// Issue 1065: the stage's own default model, read when the TUI starts, is the composer's model when nothing the user set chooses one, and its row says so.
+#[test]
+fn i1065_the_composer_opens_on_the_stages_default_model() {
+    const STAGE_MODEL: &str = "us.anthropic.claude-opus-5-5";
+    let mut app = App::new_direct(
+        "nonce-1".into(),
+        Some("cc:hamh-e2e-python-calc".into()),
+        settings(ModelPrefs::default()),
+    );
+    app.set_stage_model(Some(STAGE_MODEL.into()));
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.screen(), Screen::Composer);
+    assert_eq!(app.chosen_model(), Some(STAGE_MODEL));
+    let text = screen_text(&app, 120, 40);
+    assert!(
+        line_with(&text, STAGE_MODEL).contains("stage default"),
+        "{text}"
+    );
+    // The config file's default_model beats it.
+    let mut app = App::new_direct(
+        "nonce-1".into(),
+        None,
+        settings(prefs(None, Some("sonnet"))),
+    );
+    app.set_stage_model(Some(STAGE_MODEL.into()));
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(
+        app.chosen_model(),
+        Some(builtin().default_model().unwrap().id.as_str())
+    );
+    // A composer that is open already moves to the stage's model while its model is still the default one.
+    let mut app = composer(ModelPrefs::default());
+    app.set_stage_model(Some(STAGE_MODEL.into()));
+    assert_eq!(app.chosen_model(), Some(STAGE_MODEL));
+}
+
+// M2 of the check of issue 1065: the stage's default model is the default engine's. The Model field shows it only while the Engine box is on that
+// engine; on another engine the field is on that engine's own default, and it moves back with the box.
+#[test]
+fn i1065_m2_the_composers_default_model_follows_the_engine_box() {
+    const GLM: &str = "us.zai.glm-5.3";
+    let sonnet = builtin().default_model().unwrap().id.clone();
+    let mut app = App::new_direct("nonce-1".into(), None, settings(ModelPrefs::default()));
+    app.set_default_engine(Some("opencode"));
+    app.set_stage_model(Some(GLM.into()));
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(
+        app.chosen_model(),
+        Some(sonnet.as_str()),
+        "default_engine = opencode"
+    );
+    let mut app = App::new_direct("nonce-1".into(), None, settings(ModelPrefs::default()));
+    app.set_stage_model(Some(GLM.into()));
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.chosen_model(), Some(GLM));
+    press(&mut app, KeyCode::Tab); // Target, where Down and Up move the engine
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        app.chosen_model(),
+        Some(sonnet.as_str()),
+        "the box moved to OpenCode"
+    );
+    let text = screen_text(&app, 120, 40);
+    assert!(
+        !line_with(&text, &sonnet).contains("stage default"),
+        "{text}"
+    );
+    assert!(!line_with(&text, GLM).contains("stage default"), "{text}");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        app.chosen_model(),
+        Some(GLM),
+        "the box wrapped back to Cline"
+    );
+}
+
+// m5 of the check of issue 1065: a model picked by hand stays when the stage's model arrives.
+#[test]
+fn i1065_m5_a_model_picked_by_hand_stays_when_the_stages_model_arrives() {
+    const GLM: &str = "us.zai.glm-5.3";
+    let mut app = composer(ModelPrefs::default());
+    focus_model(&mut app);
+    press(&mut app, KeyCode::Down);
+    let picked = app.chosen_model().unwrap().to_string();
+    assert_ne!(
+        picked, GLM,
+        "the premise: the hand pick is another model than the stage's"
+    );
+    app.set_stage_model(Some(GLM.into()));
+    assert_eq!(app.chosen_model(), Some(picked.as_str()));
+}

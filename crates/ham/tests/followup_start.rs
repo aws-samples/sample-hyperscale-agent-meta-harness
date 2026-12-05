@@ -99,6 +99,7 @@ async fn the_second_enter_posts_a_start_with_continue_from_and_the_followup_key(
             text: text.into(),
             head: None,
             engine: None,
+            stage_model: None,
         },
         &env,
     )
@@ -148,6 +149,7 @@ async fn an_edited_text_is_another_key_and_the_same_text_is_the_same_key() {
                 text: text.into(),
                 head: None,
                 engine: None,
+                stage_model: None,
             },
             &env,
         )
@@ -184,6 +186,7 @@ async fn a_refusal_of_the_server_comes_back_in_its_own_words() {
             text: "go".into(),
             head: None,
             engine: None,
+            stage_model: None,
         },
         &env,
     )
@@ -217,6 +220,7 @@ async fn missing_rules_stop_the_start_before_anything_is_sent() {
             text: "go".into(),
             head: None,
             engine: None,
+            stage_model: None,
         },
         &env,
     )
@@ -320,6 +324,7 @@ async fn the_start_names_the_head_in_continue_from_and_in_the_key() {
             text: text.into(),
             head: Some(HEAD.into()),
             engine: None,
+            stage_model: None,
         },
         &env,
     )
@@ -364,6 +369,7 @@ async fn another_head_or_an_edited_text_is_another_key() {
                 text: text.into(),
                 head: Some(head.into()),
                 engine: None,
+                stage_model: None,
             },
             &env,
         )

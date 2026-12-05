@@ -29,7 +29,7 @@ The record paths below (.ham/lifecycle, .ham/research, .ham/context) follow `.ha
 8. Never edit a test to get green, delete one, add a skip, an expected-failure mark or the like, or lower a threshold. If a
    test is wrong, say why and fix it alone in a commit whose subject starts "test-fix:".
 9. If you changed code before the red run, say so in your last message. You can still make a true red run on the original
-   code: add a clean worktree of the base commit outside the repository (git worktree add), copy only the test files into
-   it, run the test there and save that run. Then commit just the test files and the record in your own tree, before the
-   code. If you cannot, write no red record. Never write a red record for a run you did not make.
+   code: add a clean worktree of the base commit outside the repository (git worktree add --detach "$(mktemp -d)/base" <base>; in a session git can refuse one under /tmp or beside the repository),
+   copy only the test files into it, run the test there and save that run. Then commit just the test files and the record in
+   your own tree, before the code. If you cannot, write no red record. Never write a red record for a run you did not make.
 10. When the whole suite is green, go to lifecycle-build-test.

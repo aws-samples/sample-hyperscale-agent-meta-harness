@@ -62,8 +62,8 @@ Rules for every step
 - After two different fixes fail on one problem, write down the competing explanations and what you saw before the third.
 - Add a dependency only when the card or a research note says why. Pin its version and prefer what is installed.
 - Read the staged diff before each commit: no secrets, no unintended files, one behavior.
-- To claim a failure predates your change, run the same command in a clean base-commit worktree (`git worktree add`). Compare failing test names, never counts. Avoid `git
-  stash`; it leaves untracked files in place.
+- To claim a failure predates your change, run the same command in a clean base-commit worktree (`git worktree add --detach "$(mktemp -d)/base" <base>`; as written).
+  Compare failing test names, never counts. Avoid `git stash`; it leaves untracked files in place.
 - After changing a file, search the whole repository for its name, exports and definitions. Include scripts, build files and test fixtures that use it. Run those users' tests.
 - After correcting a comment, doc or message, search for the exact phrase. Also search for the same claim in other words. Fix every copy.
 - In an established repository, add no top-level folder or root index row unless the request names it for this repository. Put evidence, architecture notes or tracker

@@ -265,6 +265,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         account: "123456789012".into(),
         operators: vec![],
         repo_names: Default::default(),
+        default_model: None,
     }
 }
 

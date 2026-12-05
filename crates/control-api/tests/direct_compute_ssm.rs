@@ -83,6 +83,7 @@ async fn start_instances(instances: (u16, String)) -> (World, u16, Value, Vec<St
         account: "123456789012".into(),
         operators: vec![],
         repo_names: Default::default(),
+        default_model: None,
     };
     let body = json!({
         "prompt": "Add percent_change(a, b) with tests",
@@ -231,6 +232,7 @@ async fn start_under(
         account: "123456789012".into(),
         operators: vec![],
         repo_names: Default::default(),
+        default_model: None,
     };
     let body = json!({
         "prompt": "Add percent_change(a, b) with tests",

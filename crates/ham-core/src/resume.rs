@@ -102,7 +102,8 @@ pub fn explain(status: u16, code: &str, message: &str) -> String {
         }
         (404, _)
         | (409, "run-active" | "run-not-resumable")
-        | (422, "stored-request-unreadable") => m,
+        | (422, "stored-request-unreadable")
+        | (409 | 202, crate::attachments::UPLOADS_NOT_CARRIED) => m,
         (409, "no-delivered-head" | "head-mismatch") => {
             format!("{m}; start a new run instead")
         }

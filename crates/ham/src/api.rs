@@ -275,6 +275,52 @@ pub fn predates_read_repos_words() -> String {
     "this stage predates repositories read by a run, so it cannot start a run with --read; start the run without it or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
 }
 
+/// What `ham` says when the stage predates files uploaded before a run starts (issue 1146, protocol 1.74.0): a file of `--attach` that does
+/// not fit in one request, and the two ways out. Such a stage would start the run without the file, so the request is not sent again without
+/// the member.
+pub fn predates_uploads_words() -> String {
+    "this stage predates files uploaded before a run starts, so it cannot take a file of --attach that does not fit in one request; attach smaller files or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
+}
+
+/// An end of a start that the client makes itself while it uploads a file (issue 1146): `status` is the answer that led to it.
+fn upload_end(status: u16, code: &str, message: String) -> ApiError {
+    ApiError::Http {
+        status,
+        error: WireError {
+            code: code.into(),
+            message,
+            request_id: None,
+        },
+    }
+}
+
+/// Issue 1146: an answer of the retry or the resume route that waits for a file to upload (`upload`, a `202`) started nothing: the new run
+/// waits for files `ham` uploaded for the earlier run, which neither route brings. A stage of this build refuses such a call itself (409
+/// [`ham_core::attachments::UPLOADS_NOT_CARRIED`]); for a stage that answers `202`, `ham` ends the call with the same code and words, which
+/// name the run the stage recorded, and uploads nothing.
+fn no_start_for_uploads(
+    source: &str,
+    retry: bool,
+    resp: StartRunResponse,
+) -> Result<StartRunResponse, ApiError> {
+    if resp.upload.is_none() {
+        return Ok(resp);
+    }
+    Err(upload_end(
+        202,
+        ham_core::attachments::UPLOADS_NOT_CARRIED,
+        ham_core::attachments::uploads_not_carried(source, retry, Some(&resp.run_id)),
+    ))
+}
+
+/// The `<Code>` of an S3 error answer, when the body has one.
+fn s3_code(body: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(body);
+    let start = text.find("<Code>")? + "<Code>".len();
+    let end = text[start..].find("</Code>")? + start;
+    Some(text[start..end].to_string())
+}
+
 /// The keys of the file behind the members of a request's `memoryGuard`, in registry order.
 fn memory_guard_keys(m: &harness_protocol::direct::MemoryGuardOptions) -> Vec<&'static str> {
     [
@@ -644,6 +690,99 @@ impl<P: ControlPlane> Api<P> {
         idempotency_key: &str,
         copy_key: Option<Key>,
     ) -> Result<StartRunResponse, ApiError> {
+        self.start_direct_run_with_files(req, idempotency_key, copy_key, &[])
+            .await
+    }
+
+    /// Issue 1146: [`Api::start_direct_run_set_by`] for a request that lists files to upload; `files` says where each one is. While the stage
+    /// answers with the one file it waits for (`upload`, a `202`), `ham` PUTs that file with exactly the headers the stage named and sends the
+    /// same start again with the same key and body, until the run starts. A PUT that S3 refuses because the object is there (412, an answer
+    /// that was lost), because the URL expired, or with a fault of its own, is settled by the next start, which names the file again when it is
+    /// missing. A file the stage asks for more often than the retry count allows, a file the start did not list, and a file S3 refuses because
+    /// its bytes are not the ones `ham` hashed end the start with a sentence that names the file.
+    pub async fn start_direct_run_with_files(
+        &self,
+        req: &StartDirectRunRequest,
+        idempotency_key: &str,
+        copy_key: Option<Key>,
+        files: &[ham_core::attachments::LocalUpload],
+    ) -> Result<StartRunResponse, ApiError> {
+        let mut asked: BTreeMap<String, u32> = BTreeMap::new();
+        let mut resp = self
+            .start_direct_run_once(req, idempotency_key, copy_key)
+            .await?;
+        while let Some(target) = resp.upload.take() {
+            let tries = asked.entry(target.name.clone()).or_insert(0);
+            *tries += 1;
+            if *tries > self.retry.attempts.max(1) {
+                return Err(upload_end(
+                    202,
+                    "upload-not-taken",
+                    format!(
+                        "the stage still waits for the file {} after ham uploaded it {} times; start the run again",
+                        target.name,
+                        *tries - 1
+                    ),
+                ));
+            }
+            let Some(file) = files.iter().find(|f| f.item.name == target.name) else {
+                return Err(upload_end(
+                    202,
+                    "upload-unknown",
+                    format!(
+                        "the stage waits for a file {} that this start did not list; start the run again",
+                        target.name
+                    ),
+                ));
+            };
+            match self
+                .plane
+                .put_file(&target.url, &target.headers, &file.path)
+                .await
+            {
+                Ok(r) if (200..300).contains(&r.status) || r.status == 412 => {}
+                Ok(r)
+                    if r.status == 403 && String::from_utf8_lossy(&r.body).contains("expired") => {}
+                Ok(r) if r.status >= 500 => {}
+                Ok(r) if s3_code(&r.body).as_deref() == Some("BadDigest") => {
+                    return Err(upload_end(
+                        r.status,
+                        "upload-changed",
+                        format!(
+                            "the file {} changed after ham read it (its SHA-256 is no longer the one ham listed); start the run again",
+                            file.path.display()
+                        ),
+                    ));
+                }
+                Ok(r) => {
+                    return Err(upload_end(
+                        r.status,
+                        "upload-refused",
+                        format!(
+                            "the stage's bucket refused the upload of {} with HTTP {} {}",
+                            file.path.display(),
+                            r.status,
+                            s3_code(&r.body).unwrap_or_default()
+                        ),
+                    ));
+                }
+                Err(e) if e.is_retryable() => {}
+                Err(e) => return Err(e.into()),
+            }
+            resp = self
+                .start_direct_run_once(req, idempotency_key, copy_key)
+                .await?;
+        }
+        Ok(resp)
+    }
+
+    /// One `POST /v1/direct/runs` of [`Api::start_direct_run_set_by`], with the words for a stage that predates a member.
+    async fn start_direct_run_once(
+        &self,
+        req: &StartDirectRunRequest,
+        idempotency_key: &str,
+        copy_key: Option<Key>,
+    ) -> Result<StartRunResponse, ApiError> {
         let body = serde_json::to_vec(req).map_err(|e| ApiError::Decode {
             what: "StartDirectRunRequest".into(),
             msg: e.to_string(),
@@ -885,6 +1024,23 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-read-repos".into(),
                         message: predates_read_repos_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // Issue 1146: the files that do not fit in one request, the `uploads` member (protocol 1.74.0). The request is not sent again without
+        // the member: a stage that predates it would start the run without the files the prompt may count on.
+        let result = match (result, !req.uploads.is_empty()) {
+            (Err(ApiError::Http { status: 400, error }), true)
+                if names_member(&error, &body, "uploads") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-uploads".into(),
+                        message: predates_uploads_words(),
                         request_id: error.request_id,
                     },
                 });
@@ -1397,30 +1553,36 @@ impl<P: ControlPlane> Api<P> {
     /// was started with, linked to the blocked run, and answers like a start. The body is empty and the client sends none of the request
     /// (`ham` keeps no copy of it). The key is `retry-<blocked run id>` (`ham_core::retry::start_key`), so a repeat, or a send that got no
     /// answer, returns the run the first one started; the call is retried like the reads for that reason.
+    /// An answer that waits for a file to upload started nothing and comes back as an error (issue 1146, [`no_start_for_uploads`]).
     pub async fn retry_run(&self, run_id: &str) -> Result<StartRunResponse, ApiError> {
-        self.retried(
-            "StartRunResponse",
-            "POST",
-            &format!("/v1/runs/{run_id}/retry"),
-            &json_headers(Some(&ham_core::retry::start_key(run_id))),
-            b"{}",
-        )
-        .await
+        let r = self
+            .retried(
+                "StartRunResponse",
+                "POST",
+                &format!("/v1/runs/{run_id}/retry"),
+                &json_headers(Some(&ham_core::retry::start_key(run_id))),
+                b"{}",
+            )
+            .await?;
+        no_start_for_uploads(run_id, true, r)
     }
 
     /// `POST /v1/runs/{runId}/resume`: the service starts a follow-up run from the code a paused or
     /// stalled run delivered, with the request that run was started with, and answers like a start. The key is `resume-<stopped run id>`
     /// (`ham_core::resume::start_key`), so a repeat, a second press or a send that got no answer returns the run the first one started; the call is
     /// retried like the reads for that reason.
+    /// An answer that waits for a file to upload started nothing and comes back as an error (issue 1146, [`no_start_for_uploads`]).
     pub async fn resume_run(&self, run_id: &str) -> Result<StartRunResponse, ApiError> {
-        self.retried(
-            "StartRunResponse",
-            "POST",
-            &format!("/v1/runs/{run_id}/resume"),
-            &json_headers(Some(&ham_core::resume::start_key(run_id))),
-            b"{}",
-        )
-        .await
+        let r = self
+            .retried(
+                "StartRunResponse",
+                "POST",
+                &format!("/v1/runs/{run_id}/resume"),
+                &json_headers(Some(&ham_core::resume::start_key(run_id))),
+                b"{}",
+            )
+            .await?;
+        no_start_for_uploads(run_id, false, r)
     }
 
     /// `POST /v1/runs/{runId}/cancel` (`ham cancel`, the dashboard's `c` twice): on the direct stage it asks Cline to stop and

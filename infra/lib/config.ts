@@ -25,6 +25,28 @@ export interface Target {
   owner?: string;
   /** The CodeCommit repository names a run may open a pull request in (lib/repo-names.ts). Absent: `["hamh-e2e-*"]`. */
   repoNames?: string[];
+  /** The stage's own default model (issue 1065): the `id` of a selectable model of the default engine ([`selectableDefaultModels`]). Absent: the list's own default. */
+  defaultModel?: string;
+}
+
+/** engine/catalog/models.json, the model list Rust compiles into control-api and `ham`. */
+const MODELS_URL = new URL("../../engine/catalog/models.json", import.meta.url);
+
+/** The models a stage may name as its own default (issue 1065): the `id` of each row of the default engine (a row with no `engine`) with a smoke record, the rows control-api calls selectable. */
+export function selectableDefaultModels(): string[] {
+  const doc = JSON.parse(readFileSync(MODELS_URL, "utf8"));
+  return (doc.models as any[])
+    .filter((m) => m.engine === undefined && typeof m.smokeRecordId === "string" && m.smokeRecordId.trim() !== "")
+    .map((m) => m.id as string);
+}
+
+/** The optional `defaultModel` of an account-file entry: one of [`selectableDefaultModels`]; a short name is the client's and is not taken here. */
+export function parseDefaultModel(v: unknown, where: string): string {
+  const ids = selectableDefaultModels();
+  if (typeof v !== "string" || !ids.includes(v)) {
+    throw new Error(`${where}: defaultModel must be the id of a selectable model (${ids.join(", ")}), not ${JSON.stringify(v)}`);
+  }
+  return v;
 }
 
 const SELECTOR = "HAMH_AWS_PROFILE";
@@ -66,8 +88,10 @@ export function selectTarget(doc: any, env: Record<string, string | undefined>):
     const operator = Object.prototype.hasOwnProperty.call(e, "operator") ? parseOperator(e.operator, where) : undefined;
     const owner = Object.prototype.hasOwnProperty.call(e, "owner") ? parseOwner(e.owner, where) : undefined;
     const repoNames = Object.prototype.hasOwnProperty.call(e, "repoNames") ? parseRepoNames(e.repoNames, where) : undefined;
+    const defaultModel = Object.prototype.hasOwnProperty.call(e, "defaultModel") ? parseDefaultModel(e.defaultModel, where) : undefined;
     return { account: e.account, region: e.region, profile: e.profile, role: e.role, azs: e.azs, azIds: e.azIds,
-      invocationLogging: e.invocationLogging, ...(operator ? { operator } : {}), ...(owner ? { owner } : {}), ...(repoNames ? { repoNames } : {}) };
+      invocationLogging: e.invocationLogging, ...(operator ? { operator } : {}), ...(owner ? { owner } : {}), ...(repoNames ? { repoNames } : {}),
+      ...(defaultModel ? { defaultModel } : {}) };
   });
   const seen = new Set<string>();
   for (const t of entries) {
@@ -126,6 +150,9 @@ export const PROJECT = "hyperscale-agent-meta-harness";
 export const OWNER = ownerOf(TARGET, process.env);
 /** The repository-name rule of the stage: `HAMH_REPO_NAMES` when it is set, else the entry's `repoNames`, else `["hamh-e2e-*"]` (lib/repo-names.ts). The control-api and delivery functions read it as `HAMH_REPO_NAMES`. */
 export const REPO_NAMES: string[] = repoNamesOf(TARGET, process.env);
+/** The stage's own default model (issue 1065): the entry's `defaultModel`, else none. The control-api function reads it as `HAMH_DEFAULT_MODEL`, and the control stack prints
+ * it as the output `DefaultModel`, which setup.sh reads to keep it during an update. */
+export const DEFAULT_MODEL: string | undefined = TARGET.defaultModel;
 
 /**
  * The characters a stage setting is trimmed of (`HAMH_TOOLS_MODE`, `HAMH_KEEP_TAG` and the others): space, tab, line feed, carriage return, form feed and vertical tab. Python's

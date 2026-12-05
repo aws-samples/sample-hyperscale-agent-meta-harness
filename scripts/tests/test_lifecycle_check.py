@@ -200,6 +200,38 @@ m_log_ends_with_failures_and_a_note_that_denies_pass = log_ends_with("exit 0 | p
 m_log_ends_with_failures_and_pass_beside_failed = log_ends_with("exit 0 | pass 2 fail 1 | PASS expected, 1 FAILED observed")
 m_log_ends_with_a_non_zero_exit_and_pass_in_its_note = log_ends_with("exit 1 | pass 2 fail 0 | PASS")
 
+# The self-check and the scanner kit are no test runs (issue 1127), so LC-5 reads the last test run before a row of either.
+SELF_CHECK_ROW = "RUN | python3 .agents/skills/lifecycle-check/scripts/lifecycle_check.py | exit %s | pass 7 fail %s | LIFECYCLE-CHECK %s\n"
+GREEN_SELF_CHECK = SELF_CHECK_ROW % ("0", "0", "PASS pass=8 na=0 fail=0")
+
+
+def log_then(*rows: str):
+    """The golden log with more rows after its one green test run."""
+    def mutation(specs):
+        spec_of(specs, "deliver")["files"][".ham/lifecycle/LOG.md"] = LOG + "".join(rows)
+    return mutation
+
+
+m_log_ends_with_a_red_self_check = log_then(SELF_CHECK_ROW % ("1", "1", "FAIL LC-7 pass=7 na=0 fail=1"))
+m_log_ends_with_a_red_scanner_kit_row = log_then("RUN | python3 .agents/skills/lifecycle-check/scripts/scanner_kit.py | exit 1 | pass unknown fail 1 | KIT-FINDINGS 1 files=2\n")
+
+
+def m_log_ends_with_a_green_self_check_after_a_red_test_run(specs):
+    m_log_ends_red(specs)
+    spec_of(specs, "deliver")["files"][".ham/lifecycle/LOG.md"] += GREEN_SELF_CHECK
+
+
+def m_log_holds_no_test_run_but_the_self_check(specs):
+    spec_of(specs, "deliver")["files"][".ham/lifecycle/LOG.md"] = "# Log\n\nNOT RUN | the tests | no test runner in this session\n" + GREEN_SELF_CHECK
+
+
+# A run the contract's note (at BASE) places at the base commit was made outside this checkout and is no test run of it (issue 1098).
+m_log_ends_with_a_red_run_at_base = log_then("RUN | python3 -m unittest discover -s tests (at BASE) | exit 1 | pass 0 fail 2 | FAILED (failures=2)\n")
+
+
+def m_log_holds_only_a_run_at_base(specs):
+    spec_of(specs, "deliver")["files"][".ham/lifecycle/LOG.md"] = LOG.replace("discover -s tests |", "discover -s tests (at BASE) |")
+
 
 def m_log_older_than_last_code(specs):
     log = spec_of(specs, "deliver")["files"].pop(".ham/lifecycle/LOG.md")
@@ -606,6 +638,9 @@ BROKEN = {
     "run log ends with failed tests and a note that denies PASS": (m_log_ends_with_failures_and_a_note_that_denies_pass, "LC-5"),
     "run log ends with failed tests and a note with PASS beside FAILED": (m_log_ends_with_failures_and_pass_beside_failed, "LC-5"),
     "run log ends with a non-zero exit and PASS in its note": (m_log_ends_with_a_non_zero_exit_and_pass_in_its_note, "LC-5"),
+    "run log ends with a green self-check after a red test run": (m_log_ends_with_a_green_self_check_after_a_red_test_run, "LC-5"),
+    "run log holds no test run but the self-check": (m_log_holds_no_test_run_but_the_self_check, "LC-5"),
+    "run log holds only a run at BASE": (m_log_holds_only_a_run_at_base, "LC-5"),
     "run log older than the last code commit": (m_log_older_than_last_code, "LC-5"),
     "run log line malformed": (m_log_line_malformed, "LC-5"),
     "uncommitted code change": (m_uncommitted_code_change, "LC-5"),
@@ -646,6 +681,9 @@ HARMLESS = {
     "README with placeholder connection URLs": m_readme_documents_placeholder_urls,
     "run log notes that are empty, indented or glued to the bar": m_log_notes_that_are_empty_indented_or_glued_to_the_bar,
     "run log ends with failed tests and PASS in its note (a wrapper that compares with the failures of the base commit)": m_log_ends_with_failures_and_pass_in_its_note,
+    "run log ends with a red self-check after a green test run": m_log_ends_with_a_red_self_check,
+    "run log ends with a red scanner kit row after a green test run": m_log_ends_with_a_red_scanner_kit_row,
+    "run log ends with a red run at BASE after a green test run": m_log_ends_with_a_red_run_at_base,
     "contract check script committed with the first test": m_contract_check_script_with_the_first_test,
     "harness commit after the delivery commit": m_harness_commit_at_the_end,
     "notes and context index written with the research tool": m_records_of_the_research_tool,
@@ -1621,6 +1659,76 @@ class PassNoteCase(CaseInAFolder):
                 self.assertEqual(code, 1, out)
                 self.assertEqual(verdicts(out)["LC-5"], "FAIL", out)
                 self.assertIn("the last run is red", line_of(out, "LC-5"))
+
+
+# Issue 1127: LC-5 reads the last test run. The rows and logs that agentd's observation (crates/agentd/src/direct/observe.rs) and the scorer
+# read the same way are in fixtures/lifecycle/last-test-run.json.
+LAST_TEST_RUN = REPO / "fixtures" / "lifecycle" / "last-test-run.json"
+
+
+class LastTestRunCase(CaseInAFolder):
+    def test_i1127_the_script_reads_every_shared_row_as_agentd_and_the_scorer_do(self) -> None:
+        import json
+        module = script_module()
+        rows = json.loads(LAST_TEST_RUN.read_text(encoding="utf-8"))["rows"]
+        self.assertGreaterEqual(len(rows), 20)
+        self.assertTrue(any(r["test_run"] for r in rows) and any(not r["test_run"] for r in rows))
+        for row in rows:
+            with self.subTest(command=row["command"]):
+                self.assertIs(module.is_test_run(row["command"]), row["test_run"])
+
+    def test_i1127_the_script_takes_the_last_test_run_of_every_shared_log(self) -> None:
+        import json
+        module = script_module()
+        logs = json.loads(LAST_TEST_RUN.read_text(encoding="utf-8"))["logs"]
+        self.assertGreaterEqual(len(logs), 6)
+        for log in logs:
+            with self.subTest(log=log["name"]):
+                runs, _not_runs, _blocked, problems = module.parse_log("\n".join(log["lines"]) + "\n")
+                self.assertEqual((problems, len(runs)), ([], len(log["lines"])))
+                final = module.last_test_run(runs)
+                got = None if final is None else {"exit": final.group("code"), "failed": final.group("failed")}
+                self.assertEqual(got, log["last"])
+
+    def test_i1127_a_red_self_check_or_kit_row_after_a_green_test_run_leaves_check_5_green(self) -> None:
+        for label, mutation in (("the self-check", m_log_ends_with_a_red_self_check), ("the scanner kit", m_log_ends_with_a_red_scanner_kit_row)):
+            with self.subTest(label):
+                code, out = self.check(mutation)
+                self.assertEqual(verdicts(out)["LC-5"], "PASS", out)
+                self.assertEqual(code, 0, out)
+
+    def test_i1127_the_pass_line_of_check_5_names_the_last_test_run(self) -> None:
+        # The row logged last is the red self-check; the line must not call it the last run.
+        _code, out = self.check(m_log_ends_with_a_red_self_check)
+        self.assertEqual(verdicts(out)["LC-5"], "PASS", out)
+        self.assertIn("; last test run green and logged after the last code commit;", line_of(out, "LC-5"))
+
+    def test_i1127_a_green_self_check_does_not_hide_a_red_test_run_before_it(self) -> None:
+        code, out = self.check(m_log_ends_with_a_green_self_check_after_a_red_test_run)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(verdicts(out)["LC-5"], "FAIL", out)
+        self.assertIn("the last run is red (exit 1, fail 1)", line_of(out, "LC-5"))
+
+    def test_i1127_the_check_skill_names_the_rows_that_are_no_test_run(self) -> None:
+        skill = " ".join((SCRIPT.parent.parent / "SKILL.md").read_text(encoding="utf-8").split())
+        self.assertIn("LC-5 build-test: .ham/lifecycle/LOG.md is well formed, its last test run (not this script, the kit or a run noted (at BASE)) green", skill)
+        build_test = " ".join((REPO / "lifecycle" / "pack" / ".agents" / "skills" / "lifecycle-build-test" / "SKILL.md").read_text(encoding="utf-8").split())
+        self.assertIn("On success the last test run (a RUN line of the self-check, the kit or a run noted (at BASE) is none) is a green run made after the last code change.", build_test)
+
+    def test_i1098_a_red_run_at_base_after_a_green_test_run_leaves_check_5_green(self) -> None:
+        code, out = self.check(m_log_ends_with_a_red_run_at_base)
+        self.assertEqual(verdicts(out)["LC-5"], "PASS", out)
+        self.assertEqual(code, 0, out)
+
+    def test_i1098_a_log_whose_only_run_is_at_base_has_no_test_run(self) -> None:
+        code, out = self.check(m_log_holds_only_a_run_at_base)
+        self.assertEqual(code, 1, out)
+        self.assertIn("no test run in the log besides the self-check, the scanner kit and runs at BASE", line_of(out, "LC-5"))
+
+    def test_i1127_a_log_with_no_test_run_but_the_self_check_fails_check_5(self) -> None:
+        code, out = self.check(m_log_holds_no_test_run_but_the_self_check)
+        self.assertEqual(code, 1, out)
+        self.assertIn("no test run in the log besides the self-check, the scanner kit and runs at BASE", line_of(out, "LC-5"))
 
 
 class RecordsLocatorCase(CaseInAFolder):

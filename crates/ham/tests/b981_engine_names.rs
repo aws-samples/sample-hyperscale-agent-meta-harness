@@ -178,6 +178,7 @@ fn started(app: &mut App, run_id: &str) -> Option<String> {
     app.update(Msg::Started(Ok(StartRunResponse {
         run_id: run_id.into(),
         status: GoalStatus::Active,
+        upload: None,
     })));
     assert_eq!(app.focused_run(), Some(run_id));
     engine

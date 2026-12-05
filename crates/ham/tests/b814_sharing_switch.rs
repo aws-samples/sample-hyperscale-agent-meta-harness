@@ -486,6 +486,7 @@ async fn b814_the_follow_up_stops_on_a_denied_switch_as_well() {
             text: "now the docs".into(),
             head: None,
             engine: None,
+            stage_model: None,
         },
         &s.env(),
     )
@@ -670,6 +671,7 @@ fn b814_the_switch_line_is_shown_on_the_run_screen() {
         response: StartRunResponse {
             run_id: "01M4ZHFBV5SDX7J92E6YRH4QTW".into(),
             status: harness_protocol::goal::GoalStatus::Active,
+            upload: None,
         },
         note: "ham switched the Bedrock data retention mode of AWS account 111122223333".into(),
     });
@@ -700,6 +702,7 @@ fn b814_the_whole_switch_line_stays_on_the_run_screen_as_a_card() {
             response: StartRunResponse {
                 run_id: "01M4ZHFBV5SDX7J92E6YRH4QTW".into(),
                 status: harness_protocol::goal::GoalStatus::Active,
+                upload: None,
             },
             note: note.clone(),
         });
@@ -726,6 +729,7 @@ fn b814_a_follow_up_that_started_keeps_its_line_as_a_card_of_the_new_run() {
     app.update(Msg::Started(Ok(StartRunResponse {
         run_id: "01M4ZHFBV5SDX7J92E6YRH4QTW".into(),
         status: harness_protocol::goal::GoalStatus::Active,
+        upload: None,
     })));
     assert_eq!(app.screen(), Screen::Dashboard);
     let before = flat(&screen_text(&app, 160, 40));
@@ -1144,6 +1148,7 @@ fn fix515_a_follow_up_that_failed_after_the_switch_shows_the_switch_first() {
     app.update(Msg::Started(Ok(StartRunResponse {
         run_id: "01M4ZHFBV5SDX7J92E6YRH4QTW".into(),
         status: harness_protocol::goal::GoalStatus::Active,
+        upload: None,
     })));
     app.update(Msg::Ext(Done::FollowUpNoted {
         run_id: "01M4ZHFBV5SDX7J92E6YRH4QTW".into(),
@@ -1180,6 +1185,7 @@ fn fix515_a_retry_and_a_resume_that_switched_keep_the_line_as_a_card_of_the_new_
     app.update(Msg::Started(Ok(StartRunResponse {
         run_id: BLOCKED.into(),
         status: harness_protocol::goal::GoalStatus::Active,
+        upload: None,
     })));
     app.update(Msg::Ext(Done::RetryNoted {
         run_id: BLOCKED.into(),

@@ -222,6 +222,7 @@ pub fn direct_inputs(
         nudge,
         skills: skill_set,
         attachments: Vec::new(),
+        uploads: Vec::new(),
         engine_config: None,
         review,
         test_command: None,
@@ -329,15 +330,16 @@ pub fn read_test_command(path: &str) -> Result<String, String> {
 }
 
 /// `inputs` with the files `--attach` names read from disk: text as text, any other file as base64 (protocol 1.69.0), as many
-/// and as large as one request carries.
+/// and as large as one request carries, and a file that does not fit listed as an upload (issue 1146), which the start PUTs before the run starts.
 /// A file that cannot be read, or breaks a rule of the shared validator, stops the run before anything is sent, like a bad rule. `--no-rules` does not
 /// drop them: the user named each one.
 pub fn with_attachments(
     mut inputs: ham_core::request::DirectInputs,
     paths: &[String],
 ) -> Result<ham_core::request::DirectInputs, String> {
-    inputs.attachments =
-        ham_core::attachments::read_attachments(paths).map_err(|e| e.to_string())?;
+    let files = ham_core::attachments::read_files(paths).map_err(|e| e.to_string())?;
+    inputs.attachments = files.attachments;
+    inputs.uploads = files.uploads;
     Ok(inputs)
 }
 

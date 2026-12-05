@@ -7,6 +7,10 @@
 //!   INDEX.json  INDEX.md            0444, one row per file: name, SHA-256, bytes, path
 //! ```
 //!
+//! A file that did not fit in the request (issue 1146) was uploaded before the run started and downloaded by setup ([`super::uploads`]): it is
+//! checked (size and SHA-256) and moved here, with the same rows as an attachment and `"uploaded": true` in `INDEX.json`; its row in
+//! `INDEX.md` tells the engine to use it by its path and not read it whole. Every file is checked before the index is written.
+//!
 //! A file that is not text arrives as base64 (protocol 1.69.0): what is written is its decoded bytes ([`Attachment::bytes`]), never the
 //! base64 text, and its row in both indexes says so (`"binary": true` in `INDEX.json`, "not text: use the file by its path" in `INDEX.md`),
 //! so the engine points a test at the file and does not read it as context.
@@ -19,7 +23,9 @@
 
 use super::repos::ReadCopy;
 use crate::direct::context::ContextDir;
-use harness_protocol::direct::{Attachment, is_reserved_attachment_name, valid_attachment_name};
+use harness_protocol::direct::{
+    Attachment, Upload, is_reserved_attachment_name, valid_attachment_name,
+};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -44,6 +50,8 @@ pub struct PlacedItem {
     pub path: PathBuf,
     /// The file came as base64: it is not text (protocol 1.69.0).
     pub binary: bool,
+    /// The file did not fit in the request and was uploaded before the run started (issue 1146).
+    pub uploaded: bool,
 }
 
 /// What was placed.
@@ -118,6 +126,29 @@ pub fn place_with_repos(
     now: &str,
     repos: &[ReadCopy],
 ) -> Result<Placed, String> {
+    place_all(context, run_id, items, &[], now, repos)
+}
+
+/// [`place_with_repos`], with the files of the request's `uploads` (issue 1146): each pair is the item and the file setup downloaded. Each file
+/// is checked ([`super::uploads::verify`]) and moved into the directory after the attachments; nothing is placed while one fails. Without
+/// uploads the directory and the indexes are those of [`place_with_repos`] byte for byte.
+pub fn place_all(
+    context: &ContextDir,
+    run_id: &str,
+    items: &[Attachment],
+    uploads: &[(Upload, PathBuf)],
+    now: &str,
+    repos: &[ReadCopy],
+) -> Result<Placed, String> {
+    for (u, from) in uploads {
+        if !valid_attachment_name(&u.name) || is_reserved_attachment_name(&u.name) {
+            return Err(format!(
+                "attachments: a name is not a plain file name or is one agentd keeps for its index ({} bytes)",
+                u.name.len()
+            ));
+        }
+        super::uploads::verify(from, u)?;
+    }
     for a in items {
         if !valid_attachment_name(&a.name) || is_reserved_attachment_name(&a.name) {
             return Err(format!(
@@ -149,7 +180,7 @@ pub fn place_with_repos(
         Err(e) => return Err(io("the directory", &e)),
     }
     std::fs::create_dir(&dir).map_err(|e| io("the directory", &e))?;
-    let result = write_all(&dir, run_id, items, now, repos);
+    let result = write_all(&dir, run_id, items, uploads, now, repos);
     if result.is_err() {
         // Only what this call made: the directory did not exist (or was agentd's own) before it.
         let _ = std::fs::remove_dir_all(&dir);
@@ -161,6 +192,7 @@ fn write_all(
     dir: &Path,
     run_id: &str,
     items: &[Attachment],
+    uploads: &[(Upload, PathBuf)],
     now: &str,
     repos: &[ReadCopy],
 ) -> Result<Placed, String> {
@@ -170,6 +202,7 @@ fn write_all(
         items
             .iter()
             .map(|a| a.sha256.as_str())
+            .chain(uploads.iter().map(|(u, _)| u.sha256.as_str()))
             .collect::<Vec<_>>()
             .join("\n")
             .as_bytes(),
@@ -187,6 +220,24 @@ fn write_all(
             bytes: bytes.len() as u64,
             path,
             binary: a.is_binary(),
+            uploaded: false,
+        });
+    }
+    for (u, from) in uploads {
+        let path = dir.join(&u.name);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(format!("attachments: {} is there already", path.display()));
+        }
+        std::fs::rename(from, &path).map_err(|e| io("an uploaded file", &e))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))
+            .map_err(|e| io("an uploaded file", &e))?;
+        placed.push(PlacedItem {
+            name: u.name.clone(),
+            sha256: u.sha256.clone(),
+            bytes: u.size,
+            path,
+            binary: false,
+            uploaded: true,
         });
     }
     let rows: Vec<_> = placed
@@ -195,6 +246,9 @@ fn write_all(
             let mut row = json!({"name": p.name, "sha256": p.sha256, "bytes": p.bytes, "path": p.path.display().to_string(), "rel": format!("{DIR}/{}", p.name)});
             if p.binary {
                 row["binary"] = json!(true);
+            }
+            if p.uploaded {
+                row["uploaded"] = json!(true);
             }
             row
         })
@@ -216,6 +270,8 @@ fn write_all(
     for p in &placed {
         let use_it = if p.binary {
             "; not text: use the file by its path, do not read it as text"
+        } else if p.uploaded {
+            "; a large file: use it by its path, do not read it whole"
         } else {
             ""
         };

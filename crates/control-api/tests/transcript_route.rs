@@ -144,6 +144,7 @@ fn deps<'a>(t: &'a Tables, b: &'a Bucket) -> Deps<&'a Tables, &'a Bucket, NoExec
         account: "800000000022".into(),
         operators: vec![],
         repo_names: Default::default(),
+        default_model: None,
     }
 }
 

@@ -257,6 +257,7 @@ fn follow_up() -> Job {
         text: "now the docs".into(),
         head: None,
         engine: None,
+        stage_model: None,
     }
 }
 

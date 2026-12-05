@@ -854,6 +854,15 @@ const FROZEN: &[(&str, &str)] = &[
         "1.73.0",
         "8dc7950f7b4c58a9a3fd7323c8168090aefc38d2dcc9614f69aa3158c1238573",
     ),
+    // 1.74.0, the files of `--attach` that do not fit in one request (issue 1146). `StartDirectRunRequest` gains the optional
+    // `uploads` (`Upload {name, size, sha256}`): files the client puts into the run's own input before the run starts, and
+    // `StartRunResponse` gains the optional `upload` (`UploadTarget {name, url, headers, expiresAt}`): the one file the stage still waits
+    // for. A request without files to upload, and every answer to it, is byte for byte the one of 1.71.0. Both OpenAPI documents change
+    // their info.version. The wire format of every other member is unchanged.
+    (
+        "1.74.0",
+        "fca4edf33ead354afe37b3d1e34acc3b476d545c425a035409eac9eeb1bad95f",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -1910,7 +1919,8 @@ fn i1148_frozen_1_72_0_is_a_new_line_and_the_1_71_0_line_did_not_move() {
 }
 
 /// 1.73.0 (the switch of the move to the same vendor's next model after a content filter: `StartDirectRunRequest.contentFilterSwitch`)
-/// follows the 1.72.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+/// follows the 1.72.0 line: that line keeps its hash, the new line differs from it, and it was the newest
+/// until 1.74.0 followed it.
 #[test]
 fn i1151_frozen_1_73_0_is_a_new_line_and_the_1_72_0_line_did_not_move() {
     let v172: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.72.0").collect();
@@ -1925,7 +1935,8 @@ fn i1151_frozen_1_73_0_is_a_new_line_and_the_1_72_0_line_did_not_move() {
         "10fae408447c1f56a8a355226e77a37832758e9fb15e392d9397972aa650b58a"
     );
     assert_ne!(v172[0].1, v173[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.73.0"));
+    // 1.74.0 followed it (issue 1146): the line after it is that one's.
+    assert_eq!(next_line_after("1.73.0"), Some("1.74.0"));
 }
 
 /// 1.73.0 (the cache reads and writes of the review round: `DirectReview.cacheReadInputTokens` and `cacheWriteInputTokens`, issue 1094)
@@ -1944,6 +1955,25 @@ fn i1094_frozen_1_73_0_is_a_new_line_and_the_1_72_0_line_did_not_move() {
         "10fae408447c1f56a8a355226e77a37832758e9fb15e392d9397972aa650b58a"
     );
     assert_ne!(v172[0].1, v173[0].1);
+}
+
+/// 1.74.0 (the files of `--attach` that do not fit in one request: `StartDirectRunRequest.uploads` and `StartRunResponse.upload`)
+/// follows the 1.73.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1146_frozen_1_74_0_is_a_new_line_and_the_1_73_0_line_did_not_move() {
+    let v173: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.73.0").collect();
+    let v174: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.74.0").collect();
+    assert_eq!(
+        (v173.len(), v174.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v173[0].1,
+        "8dc7950f7b4c58a9a3fd7323c8168090aefc38d2dcc9614f69aa3158c1238573"
+    );
+    assert_ne!(v173[0].1, v174[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.74.0"));
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.

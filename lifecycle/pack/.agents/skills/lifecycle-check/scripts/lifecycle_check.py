@@ -8,7 +8,7 @@ AGENTS.md and README) and the git history, and prints one line per check:
   LC-2 context     .ham/context/INDEX.md: origin, date, sha256, licence per row; hashes recompute; size caps
   LC-3 red-first   .ham/lifecycle/red/*.txt: a failing run kept for each behavior; a test-only commit before the first code commit
   LC-4 tests-kept  no test file deleted, no skip added, no fall in the number of assertions (commits that start "test-fix:" are exempt)
-  LC-5 build-test  .ham/lifecycle/LOG.md: well formed, last run green, written after the last code commit, no uncommitted code
+  LC-5 build-test  .ham/lifecycle/LOG.md: well formed, last test run green (this script, the scanner kit and a run noted (at BASE) are no test run), written after the last code commit, no uncommitted code
   LC-6 loop        .ham/lifecycle/GOAL.md: five labelled lines and numbered checks that name a command; a BLOCKED ending names what is missing
   LC-7 delivery    root AGENTS.md (build and test), README.md (run), last commit message (what, why, evidence); a goal card that says to write no AGENTS.md
                    asks for no root file and fails when the run wrote one
@@ -537,6 +537,74 @@ def parse_log(text: str) -> tuple:
     return runs, not_runs, blocked, problems
 
 
+# The scripts of this skill. A RUN row whose every step runs one of them checks the records or scans files, and is no test run.
+CHECK_SCRIPTS = ("lifecycle_check.py", "scanner_kit.py")
+
+
+def runs_a_check_script(step: str) -> bool:
+    """Whether a word of the step, without its quotes, is the file name of a script of CHECK_SCRIPTS or a path that ends with it."""
+    return any(w.strip("'\"").rsplit("/", 1)[-1] in CHECK_SCRIPTS for w in re.split(r"[ \t]", step) if w)
+
+
+# The nouns after `base` that name a copy of the tree, as in `base worktree` and `base-commit checkout`.
+BASE_NOUNS = ("commit", "worktree", "worktrees", "checkout", "tree", "copy")
+
+
+def names_base_part(words: list) -> bool:
+    """Whether the words of one part of a note place the run at the base commit: `at`, `in` or `on`, the words the, a, clean, fresh or git,
+    `base` in any letter case, then nothing, a noun of BASE_NOUNS or a commit id (7 to 40 hexadecimal digits); or `base` and such a noun; or
+    the capital word BASE alone."""
+    placed = bool(words) and words[0].lower() in ("at", "in", "on")
+    rest = words[1:] if placed else words
+    while rest and rest[0].lower() in ("the", "a", "clean", "fresh", "git"):
+        rest = rest[1:]
+    if not rest or rest[0].lower() != "base":
+        return False
+    if len(rest) == 1:
+        return placed or rest[0] == "BASE"
+    after = rest[1]
+    return after.lower() in BASE_NOUNS or (placed and 7 <= len(after) <= 40 and all(c in "0123456789abcdefABCDEF" for c in after))
+
+
+def names_base(note: str) -> bool:
+    """Whether a note (its parts cut at ( ) ; , : and #, its words of letters, digits and _) places the run at the base commit; a note that
+    also names the head sets two runs side by side and belongs to a run of the head."""
+    if any(w.lower() == "head" for w in re.split(r"[^A-Za-z0-9_]+", note)):
+        return False
+    return any(names_base_part([w for w in re.split(r"[^A-Za-z0-9_]+", part) if w]) for part in re.split(r"[();,:#]", note))
+
+
+def at_base(command: str) -> bool:
+    """Whether a note in parentheses at the end of the command column, as the contract's (at BASE), places the run at the base commit, outside
+    this checkout. The groups are read from the end, each after a space or tab and holding no parenthesis."""
+    text = command.rstrip(" \t")
+    while text.endswith(")"):
+        start = text.rfind("(")
+        if start <= 0 or text[start - 1] not in " \t" or ")" in text[start + 1:-1]:
+            return False
+        if names_base(text[start + 1:-1]):
+            return True
+        text = text[:start].rstrip(" \t")
+    return False
+
+
+def is_test_run(command: str) -> bool:
+    """Whether a RUN row with this command is a test run of this checkout: not when its note places it at the base commit (at_base), and not
+    when every step (the command split at ;, && and ||, a cd, export or source step not counted) runs this script or the scanner kit. The twin
+    implementations of this rule in the harness are kept equal by tests in the harness repository."""
+    steps = [s.strip(" \t") for s in command.replace("&&", ";").replace("||", ";").split(";")]
+    steps = [s for s in steps if s and not s.startswith(("cd ", "export ", "source "))]
+    return not at_base(command) and (not steps or not all(runs_a_check_script(s) for s in steps))
+
+
+def last_test_run(runs: list):
+    """The last RUN row that is a test run, or None."""
+    for m in reversed(runs):
+        if is_test_run(m.group("cmd")):
+            return m
+    return None
+
+
 def dirty_code(root: Path) -> list:
     code, out = git(root, "status", "--porcelain")
     paths = [line[3:] for line in out.split("\n") if len(line) > 3]
@@ -574,16 +642,19 @@ def check_build_test(root: Path, commits: list, start: int = 0) -> tuple:
     if not runs:
         problems.append("no RUN entry although the history holds code")
     else:
-        final = runs[-1]
-        failed = final.group("failed")
-        if int(final.group("code")) != 0 or (failed != "unknown" and int(failed) != 0 and not note_says_pass(final.group("note"))):
-            problems.append("the last run is red (exit %s, fail %s)" % (final.group("code"), final.group("failed")))
+        final = last_test_run(runs)
+        if final is None:
+            problems.append("no test run in the log besides the self-check, the scanner kit and runs at BASE")
+        else:
+            failed = final.group("failed")
+            if int(final.group("code")) != 0 or (failed != "unknown" and int(failed) != 0 and not note_says_pass(final.group("note"))):
+                problems.append("the last run is red (exit %s, fail %s)" % (final.group("code"), final.group("failed")))
     if last_touch(commits, log) < last_code:
         problems.append("%s was last committed before the last code commit (%s); run again and log it" % (log, commits[last_code].sha[:7]))
     changed = dirty_code(root)
     if changed:
         problems.append("uncommitted changes to %s" % ", ".join(changed[:3]))
-    return verdict(problems, "%d run(s) logged; last run green and logged after the last code commit; no uncommitted code" % len(runs))
+    return verdict(problems, "%d run(s) logged; last test run green and logged after the last code commit; no uncommitted code" % len(runs))
 
 
 def check_loop(root: Path, commits: list, start: int = 0) -> tuple:

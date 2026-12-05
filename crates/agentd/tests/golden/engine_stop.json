@@ -424,7 +424,7 @@
     "usage": null,
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.73.0"
+      "protocol": "1.74.0"
     }
   },
   "wire": [

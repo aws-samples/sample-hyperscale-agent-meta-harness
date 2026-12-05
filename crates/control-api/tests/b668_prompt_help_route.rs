@@ -95,6 +95,7 @@ async fn send<E: Execution>(execution: E, req: V1Request) -> (u16, Value, Vec<St
         account: "123456789012".into(),
         operators: vec![],
         repo_names: Default::default(),
+        default_model: None,
     };
     let (out, logs) = handle_logged(req, &deps).await;
     // Nothing is stored and nothing is read: no item, no object, no call of the object store, no search read.

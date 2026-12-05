@@ -176,6 +176,8 @@ pub struct World {
     /// `Last-Modified` of an object as RFC 3339; an object not listed was written long ago.
     pub modified: Mutex<BTreeMap<String, String>>,
     pub presigned: Mutex<Vec<(String, Duration)>>,
+    /// Issue 1146: every presigned PUT, as (key, size, base64 SHA-256, lifetime).
+    pub presigned_puts: Mutex<Vec<(String, u64, String, Duration)>>,
     /// The version each presign was pinned to, in the order of `presigned`.
     pub presigned_versions: Mutex<Vec<Option<String>>>,
     /// Versions of objects that a newer object replaced at their key, by (key, version id), as a bucket that keeps versions
@@ -297,6 +299,7 @@ pub fn deps(w: &World) -> Deps<&World, &World, &World> {
         account: "700000000011".into(),
         operators: vec![],
         repo_names: Default::default(),
+        default_model: None,
     }
 }
 
@@ -914,6 +917,61 @@ impl Blobs for &World {
             ),
             expires_at: "2026-10-15T13:25:00Z".into(),
         })
+    }
+    async fn presign_put(
+        &self,
+        key: &str,
+        size: u64,
+        sha256_b64: &str,
+        ttl: Duration,
+    ) -> Result<control_api::handler::PresignedPut, StoreError> {
+        self.log(format!("presign_put {key}"));
+        if self.presign_down.load(Ordering::SeqCst) {
+            return Err(unavailable("presign"));
+        }
+        self.presigned_puts
+            .lock()
+            .unwrap()
+            .push((key.into(), size, sha256_b64.into(), ttl));
+        Ok(control_api::handler::PresignedPut {
+            url: format!(
+                "https://{BUCKET}.s3.us-east-1.amazonaws.com/{key}?X-Amz-Signature=0123456789abcdef&X-Amz-Security-Token=SESSIONTOKENVALUE"
+            ),
+            headers: [
+                ("content-length".to_string(), size.to_string()),
+                ("if-none-match".to_string(), "*".to_string()),
+                ("x-amz-checksum-sha256".to_string(), sha256_b64.to_string()),
+            ]
+            .into_iter()
+            .collect(),
+            expires_at: "2026-10-15T13:25:00Z".into(),
+        })
+    }
+    async fn list_objects(
+        &self,
+        prefix: &str,
+        start_after: Option<&str>,
+        max_keys: usize,
+    ) -> Result<control_api::handler::ObjectPage, StoreError> {
+        self.log(format!("list {prefix}"));
+        if self.objects_down.load(Ordering::SeqCst) {
+            return Err(unavailable("object list"));
+        }
+        let g = self.objects.lock().unwrap();
+        let mut keys = g
+            .iter()
+            .filter(|(k, _)| k.starts_with(prefix) && start_after.is_none_or(|a| k.as_str() > a));
+        let objects: Vec<control_api::handler::ObjectInfo> = keys
+            .by_ref()
+            .take(max_keys)
+            .map(|(k, v)| control_api::handler::ObjectInfo {
+                key: k.clone(),
+                size: v.len() as u64,
+                etag: None,
+            })
+            .collect();
+        let truncated = keys.next().is_some();
+        Ok(control_api::handler::ObjectPage { objects, truncated })
     }
     async fn exists(&self, key: &str) -> Result<bool, StoreError> {
         self.log(format!("exists {key}"));

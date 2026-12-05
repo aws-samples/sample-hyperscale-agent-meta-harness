@@ -1,0 +1,257 @@
+{
+ "about": "The last test run of the lifecycle run log: a RUN row is a test run unless every step of its command (the command split at ;, && and ||, steps that start with cd, export or source not counted) runs the self-check script lifecycle_check.py or the scanner kit scanner_kit.py, named as a word of the step (a path that ends with the file name, quotes left out), or a note in parentheses at the end of its command column places the run at the base commit, as the contract's note (at BASE) does (the groups are read from the end, each after a space or tab; a note that also names the head is a row of the head). Every row of a log here is red, with its own exit code and failed count, and `last` holds those of the last test run (null when no row is a test run). Read by crates/agentd/tests/direct_observe.rs (the last entry the observation reads), crates/ham-e2e/tests/lifecycle_core.rs (the scorer's LC-5) and scripts/tests/test_lifecycle_check.py (the self-check's LC-5), so the three readers take the same row. A NOT RUN line is left out of the logs: the observation reads it as the last entry, and LC-5 reads past it.",
+ "rows": [
+  {
+   "command": "python3 -m unittest discover -s tests",
+   "test_run": true
+  },
+  {
+   "command": "python3 \"$HAMH_ENGINE_CONFIG_ROOT/skills/lifecycle-check/scripts/lifecycle_check.py\" (after add1e60)",
+   "test_run": false
+  },
+  {
+   "command": "python3 ${HAMH_ENGINE_CONFIG_ROOT}/skills/lifecycle-check/scripts/scanner_kit.py",
+   "test_run": false
+  },
+  {
+   "command": "python3 .agents/skills/lifecycle-check/scripts/lifecycle_check.py",
+   "test_run": false
+  },
+  {
+   "command": "python3 \"$HOME/../config/skills/lifecycle-check/scripts/scanner_kit.py\"",
+   "test_run": false
+  },
+  {
+   "command": "uv run python lifecycle_check.py --repo .",
+   "test_run": false
+  },
+  {
+   "command": "cd /work/repo && python3 lifecycle_check.py",
+   "test_run": false
+  },
+  {
+   "command": "export X=1; python3 scanner_kit.py --base abc1234",
+   "test_run": false
+  },
+  {
+   "command": "source .venv/bin/activate && python3 'lifecycle_check.py'",
+   "test_run": false
+  },
+  {
+   "command": "python3 lifecycle_check.py; python3 scanner_kit.py",
+   "test_run": false
+  },
+  {
+   "command": "python3 lifecycle_check.py | tail -3",
+   "test_run": false
+  },
+  {
+   "command": "pytest -q && python3 lifecycle_check.py",
+   "test_run": true
+  },
+  {
+   "command": "python3 lifecycle_check.py || pytest",
+   "test_run": true
+  },
+  {
+   "command": "python3 scanner_kit.py && make test",
+   "test_run": true
+  },
+  {
+   "command": "python3 -m unittest scripts/tests/test_lifecycle_check.py",
+   "test_run": true
+  },
+  {
+   "command": "pytest tests/test_my_scanner_kit.py",
+   "test_run": true
+  },
+  {
+   "command": "pytest -k scanner_kit",
+   "test_run": true
+  },
+  {
+   "command": "pytest -k lifecycle_check.pyc",
+   "test_run": true
+  },
+  {
+   "command": "cd sub",
+   "test_run": true
+  },
+  {
+   "command": "make check",
+   "test_run": true
+  },
+  {
+   "command": "python3 -m pytest -q (at BASE)",
+   "test_run": false
+  },
+  {
+   "command": "pytest -q (at BASE worktree)",
+   "test_run": false
+  },
+  {
+   "command": "pytest (in the base worktree)",
+   "test_run": false
+  },
+  {
+   "command": "pytest (clean base-commit worktree)",
+   "test_run": false
+  },
+  {
+   "command": "pytest (at BASE abc1234)",
+   "test_run": false
+  },
+  {
+   "command": "pytest (at BASE) (3 tests)",
+   "test_run": false
+  },
+  {
+   "command": "pytest (3 tests) (at BASE)",
+   "test_run": false
+  },
+  {
+   "command": "pytest -q (at BASE)\t",
+   "test_run": false
+  },
+  {
+   "command": "pytest -k '(BASE)'",
+   "test_run": true
+  },
+  {
+   "command": "pytest(at BASE)",
+   "test_run": true
+  },
+  {
+   "command": "(at BASE)",
+   "test_run": true
+  },
+  {
+   "command": "pytest (green; was red at base)",
+   "test_run": true
+  },
+  {
+   "command": "pytest (ran on base and head)",
+   "test_run": true
+  },
+  {
+   "command": "pytest (at base: 2 failed, head: 0 failed)",
+   "test_run": true
+  },
+  {
+   "command": "pytest (base case)",
+   "test_run": true
+  },
+  {
+   "command": "pytest (database tests)",
+   "test_run": true
+  },
+  {
+   "command": "pytest (at BASE (x))",
+   "test_run": true
+  },
+  {
+   "command": "(cd base && pytest)",
+   "test_run": true
+  },
+  {
+   "command": "review step 4: tests with split_triage.py and durations_fresh.py removed (BASE has neither), TEST vars unset and set",
+   "test_run": true
+  }
+ ],
+ "logs": [
+  {
+   "name": "the self-check logged after the last test run",
+   "lines": [
+    "RUN | python3 -m unittest discover -s tests | exit 2 | pass 5 fail 3 | FAILED (failures=3)",
+    "RUN | python3 \"$HAMH_ENGINE_CONFIG_ROOT/skills/lifecycle-check/scripts/lifecycle_check.py\" (after add1e60) | exit 1 | pass 7 fail 1 | LIFECYCLE-CHECK FAIL LC-7 pass=7 na=0 fail=1"
+   ],
+   "last": {
+    "exit": "2",
+    "failed": "3"
+   }
+  },
+  {
+   "name": "the scanner kit logged after the last test run",
+   "lines": [
+    "RUN | pytest -q | exit 4 | pass 9 fail 2 | 2 failed, 9 passed",
+    "RUN | python3 ${HAMH_ENGINE_CONFIG_ROOT}/skills/lifecycle-check/scripts/scanner_kit.py | exit 1 | pass unknown fail 1 | KIT-FINDINGS 1 files=3"
+   ],
+   "last": {
+    "exit": "4",
+    "failed": "2"
+   }
+  },
+  {
+   "name": "a test run after the self-check",
+   "lines": [
+    "RUN | python3 .agents/skills/lifecycle-check/scripts/lifecycle_check.py | exit 1 | pass 6 fail 2 | LIFECYCLE-CHECK FAIL LC-5 pass=6 na=0 fail=2",
+    "RUN | python3 -m unittest discover -s tests | exit 5 | pass 1 fail 6 | FAILED (failures=6)"
+   ],
+   "last": {
+    "exit": "5",
+    "failed": "6"
+   }
+  },
+  {
+   "name": "only the self-check and the scanner kit",
+   "lines": [
+    "RUN | python3 lifecycle_check.py | exit 1 | pass 7 fail 1 | LIFECYCLE-CHECK FAIL LC-7 pass=7 na=0 fail=1",
+    "RUN | python3 scanner_kit.py | exit 1 | pass unknown fail 1 | KIT-FINDINGS 1 files=1"
+   ],
+   "last": null
+  },
+  {
+   "name": "a run of the tests and the script together",
+   "lines": [
+    "RUN | pytest -q | exit 3 | pass 4 fail 1 | 1 failed, 4 passed",
+    "RUN | pytest -q && python3 lifecycle_check.py | exit 1 | pass 3 fail 2 | 2 failed, 3 passed"
+   ],
+   "last": {
+    "exit": "1",
+    "failed": "2"
+   }
+  },
+  {
+   "name": "a test file whose name holds the script's name",
+   "lines": [
+    "RUN | make check | exit 7 | pass 2 fail 4 | 4 failed",
+    "RUN | python3 -m unittest scripts/tests/test_lifecycle_check.py | exit 1 | pass 8 fail 5 | FAILED (failures=5)",
+    "RUN | python3 lifecycle_check.py | exit 1 | pass 7 fail 1 | LIFECYCLE-CHECK FAIL LC-7 pass=7 na=0 fail=1"
+   ],
+   "last": {
+    "exit": "1",
+    "failed": "5"
+   }
+  },
+  {
+   "name": "a run at the base commit logged after the last test run",
+   "lines": [
+    "RUN | python3 -m unittest discover -s tests | exit 6 | pass 26 fail 1 | FAILED (failures=1)",
+    "RUN | python3 -m unittest discover -s tests (at BASE) | exit 1 | pass 10 fail 17 | FAILED (failures=17)"
+   ],
+   "last": {
+    "exit": "6",
+    "failed": "1"
+   }
+  },
+  {
+   "name": "a run at the base commit and the self-check after the last test run",
+   "lines": [
+    "RUN | pytest -q | exit 8 | pass 3 fail 2 | 2 failed, 3 passed",
+    "RUN | pytest -q (in the base worktree) | exit 1 | pass 1 fail 4 | 4 failed, 1 passed",
+    "RUN | python3 lifecycle_check.py | exit 1 | pass 7 fail 1 | LIFECYCLE-CHECK FAIL LC-7 pass=7 na=0 fail=1"
+   ],
+   "last": {
+    "exit": "8",
+    "failed": "2"
+   }
+  },
+  {
+   "name": "only runs at the base commit",
+   "lines": [
+    "RUN | pytest -q (at BASE) | exit 1 | pass 0 fail 3 | 3 failed"
+   ],
+   "last": null
+  }
+ ]
+}

@@ -200,7 +200,7 @@ async fn stage_outside_the_prefix_is_refused_before_any_lookup() {
     let reason = refused(w.gw.stage(&stage_req("cc:python-calc")).await);
     assert_eq!(
         reason,
-        "refused: cc:python-calc is outside the hamh-e2e- prefix"
+        "refused: cc:python-calc is outside the hamh-e2e- prefix; the stage owner can allow it with ./setup.sh --update --repo-name 'python-calc,hamh-e2e-*'"
     );
     assert_eq!(*w.gw.allowlist.reads.lock().unwrap(), 0);
     assert!(w.gw.codecommit.calls().is_empty());

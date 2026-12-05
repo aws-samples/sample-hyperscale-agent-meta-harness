@@ -146,6 +146,7 @@ async fn follow_up(config: &str, label: &str) -> Value {
             text: "now add the docs".into(),
             head: None,
             engine: None,
+            stage_model: None,
         },
         &env,
     )

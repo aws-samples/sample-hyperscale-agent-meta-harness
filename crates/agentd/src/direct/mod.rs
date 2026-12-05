@@ -1246,6 +1246,16 @@ async fn start_and_prompt(
     workspace::set_repo_identity(&wt)
         .await
         .map_err(|e| format!("worktree: {e}"))?;
+    // The same agent is the engine's global git identity, in its home: an engine that looks up `git config --global` and finds none can
+    // commit as an identity it copies, such as the newest commit's author, which can be the harness's DOX starter.
+    match workspace::write_global_identity(&crate::checked_write::Host, &home)
+        .map_err(|e| format!("engine home: {e}"))?
+    {
+        workspace::GlobalIdentity::Written => {}
+        workspace::GlobalIdentity::Kept => app
+            .log
+            .line("direct engine git identity: the engine's home keeps its own .gitconfig"),
+    }
     // The user's build member (protocol 1.48.0): `target/` is listed unless `excludeTargetDir` is false.
     let build = start.build.unwrap_or_default();
     workspace::exclude_generated_with(&wt, build.exclude_target_dir())
@@ -1421,6 +1431,36 @@ async fn start_and_prompt(
             )
             .await
             .map_err(|e| format!("read repositories: {}: {e}", item.repo))?;
+        }
+    }
+
+    // 4c. Issue 1146: the files of `--attach` that did not fit in the request, which `ham` put under the run's own input before the run
+    // started; the run's credentials read that prefix. Before any download, the files must fit on the root volume with its low-room mark
+    // left free. The attachments module checks each file's size and SHA-256 and moves it beside the other attachments.
+    if !start.uploads.is_empty() {
+        harness_protocol::direct::check_uploads(&start.uploads, &start.attachments)
+            .map_err(|e| e.to_string())?;
+        let bucket = s3::split_uri(&req.request.uri)
+            .map(|(bucket, _)| bucket.to_string())
+            .ok_or_else(|| "uploaded files: the request names no bucket".to_string())?;
+        let files = agent_data.join(attachments::uploads::DIR);
+        mkdirs(&[&files])?;
+        attachments::uploads::room(&files, &start.uploads, cfg.direct.disk_low_mb)?;
+        for item in &start.uploads {
+            let uri = s3::uri(
+                &bucket,
+                &harness_protocol::store::s3::upload_key(run, &item.name),
+            );
+            start_read(
+                app,
+                &s3_objects,
+                "an uploaded file",
+                &uri,
+                &creds,
+                &attachments::uploads::path(&agent_data, &item.name),
+            )
+            .await
+            .map_err(|e| attachments::uploads::unread_words(&item.name, &e))?;
         }
     }
 
@@ -5421,7 +5461,7 @@ async fn finish(
         classified = classify::upload_conflict(object);
     }
 
-    // Facts to record beside the label: the last entry of the run log when it is red. Read from the work tree the engine
+    // Facts to record beside the label: the last test run of the run log when it is red. Read from the work tree the engine
     // left, without following a link; nothing the engine wrote reaches the summary unless it is a plain token or a cleaned command.
     let observations: Vec<harness_protocol::direct::DirectObservation> = match st.wt.clone() {
         Some(wt) => {

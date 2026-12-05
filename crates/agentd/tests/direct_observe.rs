@@ -7,7 +7,9 @@
 
 mod common;
 
-use agentd::direct::observe::{LOG_FILE, last_log_observation, note_says_pass, parse_last_entry};
+use agentd::direct::observe::{
+    LOG_FILE, is_test_run, last_log_observation, note_says_pass, parse_last_entry,
+};
 use common::scratch;
 use harness_protocol::direct::{DirectObservationKind, banned_claim_word};
 
@@ -33,7 +35,7 @@ fn a_last_entry_that_is_a_run_with_a_non_zero_exit_is_red() {
     );
     assert_eq!(
         o.text,
-        "The last entry of the run log is a red run: pytest -q exited 1 and 2 failed."
+        "The last test run in the run log is red: pytest -q exited 1 and 2 failed."
     );
     assert_eq!(banned_claim_word(&o.text), None);
 }
@@ -337,6 +339,63 @@ fn every_shared_note_case_is_read_as_the_script_and_the_scorer_read_it() {
     for c in cases {
         let note = c["note"].as_str().unwrap();
         assert_eq!(note_says_pass(note), c["says_pass"] == true, "{note:?}");
+    }
+}
+
+/// The logs the self-check script (`scripts/tests/test_lifecycle_check.py`, `LastTestRunCase`) and the scorer read
+/// too (issue 1127): a run of the self-check or the scanner kit logged last is no test run, so the card names the last test run before it.
+#[test]
+fn i1127_every_shared_row_is_read_as_the_script_and_the_scorer_read_it() {
+    let path = common::repo_root().join("fixtures/lifecycle/last-test-run.json");
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let rows = v["rows"].as_array().unwrap();
+    assert!(rows.len() >= 20, "{}", rows.len());
+    for row in rows {
+        let cmd = row["command"].as_str().unwrap();
+        assert_eq!(is_test_run(cmd), row["test_run"] == true, "{cmd}");
+    }
+}
+
+/// A check the review round runs at the base commit and logs with the contract's note `(at BASE)` is expected to fail there; it is no test run
+/// of the delivered tree, so a green test run before it leaves the card without an observation (issue 1098).
+#[test]
+fn i1098_a_red_run_noted_at_base_after_a_green_test_run_is_no_observation() {
+    let text = "RUN | python3 -m unittest -v | exit 0 | pass 29 fail 0 | OK\nRUN | python3 -m unittest -v (at BASE) | exit 1 | pass 10 fail 17 | FAILED (failures=17)\n";
+    assert_eq!(red(text), None);
+    // The same row without the note is the last entry, and it is red.
+    let unnoted = text.replace(" (at BASE)", "");
+    assert_eq!(
+        red(&unnoted),
+        Some((
+            "python3 -m unittest -v".to_string(),
+            "1".to_string(),
+            Some("17".to_string())
+        ))
+    );
+}
+
+#[test]
+fn i1127_the_last_entry_of_every_shared_log_is_its_last_test_run() {
+    let path = common::repo_root().join("fixtures/lifecycle/last-test-run.json");
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let logs = v["logs"].as_array().unwrap();
+    assert!(logs.len() >= 6, "{}", logs.len());
+    for log in logs {
+        let lines: Vec<&str> = log["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l.as_str().unwrap())
+            .collect();
+        let got =
+            red(&format!("{}\n", lines.join("\n"))).map(|(_cmd, exit, failed)| (exit, failed));
+        let want = (!log["last"].is_null()).then(|| {
+            (
+                log["last"]["exit"].as_str().unwrap().to_string(),
+                log["last"]["failed"].as_str().map(str::to_string),
+            )
+        });
+        assert_eq!(got, want, "{}", log["name"]);
     }
 }
 

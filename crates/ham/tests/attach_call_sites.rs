@@ -16,9 +16,9 @@ use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;
 use ham::sigv4::Signer;
 use ham::tui::{Effect, Msg, perform};
-use ham_core::attachments::read_attachments;
+use ham_core::attachments::read_files;
 use ham_core::command::{Command, parse};
-use harness_protocol::direct::MAX_REQUEST_BYTES;
+use harness_protocol::direct::MAX_UPLOAD_BYTES;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
@@ -224,13 +224,14 @@ fn bad_cases(dir: &Path) -> Vec<(&'static str, Vec<String>)> {
         ),
         ("an empty file", vec![write(dir, "empty.md", b"")]),
         (
-            // Longer than a whole request can be: refused before it is read, so a file of holes is as good as one of text.
-            "a file longer than a request",
+            // Longer than one upload can be (issue 1146: a file longer than a request is uploaded, and one upload holds at most S3's single
+            // PUT): refused before it is read, so a file of holes is as good as one of text.
+            "a file longer than one upload",
             vec![{
                 let p = dir.join("big.txt");
                 std::fs::File::create(&p)
                     .unwrap()
-                    .set_len(MAX_REQUEST_BYTES as u64 + 1)
+                    .set_len(MAX_UPLOAD_BYTES + 1)
                     .unwrap();
                 p.display().to_string()
             }],
@@ -280,7 +281,7 @@ async fn the_command_line_refuses_a_file_it_cannot_send_before_anything_is_sent(
     let fake = Fake::start_with(true).await;
     let h = home(&fake, "attach-cli-bad");
     for (what, files) in bad_cases(&h.root) {
-        let expected = read_attachments(&files).unwrap_err().to_string();
+        let expected = read_files(&files).unwrap_err().to_string();
         let o = ham(&h, &start_line(&files)).await;
         assert_eq!(o.status.code(), Some(1), "{what}: {}\n{}", out(&o), err(&o));
         assert!(
@@ -368,7 +369,7 @@ async fn the_composer_refuses_a_file_it_cannot_send_before_anything_is_sent() {
     let a = api(&fake);
     let dir = support::scratch("attach-sites-bad");
     for (n, (what, files)) in bad_cases(&dir).into_iter().enumerate() {
-        let expected = read_attachments(&files).unwrap_err().to_string();
+        let expected = read_files(&files).unwrap_err().to_string();
         let msg = composer_submit(&a, &files, &format!("attach-bad-{n}")).await;
         let Msg::Started(Err(shown)) = msg else {
             panic!("{what}: the start was not refused: {msg:?}");

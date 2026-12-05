@@ -35,6 +35,7 @@ fn inputs() -> DirectInputs {
         nudge: None,
         skills: vec![],
         attachments: vec![],
+        uploads: Vec::new(),
         review: None,
         engine_config: None,
         test_command: None,
