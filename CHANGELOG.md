@@ -6,6 +6,49 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.51] - 2026-12-04
+
+### Added
+
+- When the model provider's content filter blocks a response, a run moves to the next model of the same vendor, for example from Claude Opus 5.5 to Claude Sonnet 5.5, and sends nothing more to the blocked model for the rest of that session, also in the review round or after your answer to a question. When no other model of that vendor can take the session, the run stops on the provider and asks you what to do when it can. The setting `run.content_filter_switch` turns this off.
+- `ham watch <runId> --once` reads a run once, prints one line (with `--json` the run's state, the time and number of its newest saved copy and each agent's turns), downloads nothing and returns with the exit code of the run's state.
+- `ham watch <runId> --no-download` follows a run to its end without downloading the zip and returns the run's exit code.
+- A start and `ham continue` take `--no-follow`: they print the start line and return at once with the exit code of the run's state.
+- `ham say <runId> <text> --next` sends the text to a working run as a message for after its current turn, and `--now` sends it as an interrupt of the turn; without a switch `ham say` still only answers an open question, and when none is open it names the switches the run's session takes.
+- `ham rules show` takes `--skills <dir>`, `--no-skills` and `--no-rules`, and shows what a run started with the same options would send.
+- `EVIDENCE.md` has a section `Goal-loop rounds` that lists each round of the goal loop with its start and end times, how it ended and its model calls, including the rounds the goal plugin started by itself; `summary.json` keeps the same list as `goalRounds`.
+
+### Changed
+
+- A run that the model provider stopped ends `stalled` instead of `complete`, and `ham watch` exits with 16 for it. Its pull request title begins `ham: [provider error]`, and its description says the work is not finished and quotes the provider's text.
+- `ham runs` ends the line of a paused, stalled or blocked run with why it stopped, and the Runs screen's note says why the selected blocked run is blocked.
+- A blocked run now carries `statusReason` and `resumeMode` in `ham runs --json`.
+- The default review prompt asks a review that changes code or tests to update, or mark as superseded, each statement in the records under `.ham` that names a final commit, a test count or a result; the run log only gets new rows.
+- The default review prompt asks for one changed line of the tested code when a change holds no non-test code file, and for the note `(at BASE)` on the runs it logs outside the work tree.
+- The default review prompt says that a test of text in a data file or a document checks only what holds for every valid file and must pass the edits the repository documents for that file.
+- `ham rules init` replaces an unedited copy of the earlier default review file with the new one.
+- A run that delivers to a repository tells Cline which branch the delivery pushes and that the delivery is no `NOT DONE` item; a follow-up is also told where its pull request goes.
+- A plain `ham say <runId> <text>` stays an answer to an open question: a message to a working run needs `--next` or `--now`.
+- `ham resume` refuses `--compute` and says that a resume keeps the compute, model and settings of the run it resumes; `ham continue <runId> --compute instances` starts a follow-up run on the other kind of compute. The advice after a nearly full session storage names that command.
+- The stop detail of a goal-loop stall, except `round-no-progress`, names its rule in a sentence of its own, such as `Rule: blocked-twice.`.
+- `EVIDENCE.md` quotes the whole prompt the run received, up to about 256 KiB, instead of its first 8,000 characters.
+- A longer prompt's quote in `EVIDENCE.md` ends with a line that says how many of its characters it holds and that `ham watch <runId>` shows the whole prompt.
+- The pull request of a run started from a branch other than `main` names that branch and its commit, says it also lists that branch's commits, and points to `ham continue <runId>` for a pull request stacked on an earlier run's.
+- A follow-up's pull request names the commit that took the earlier request's records out, and `EVIDENCE.md` gets a `Measured from` row when the session summary counts its changed files from a commit other than Base.
+
+### Fixed
+
+- The step list of the clean-checkout test report keeps each step's exit code and counts when its command is long; the command is cut and ends with `...`.
+- The review round's line in `EVIDENCE.md` labels its input count as not cached and names its cache reads and writes, and the review record in `evidence/direct.json` holds them.
+- `ham status`, `ham logs`, `ham stop`, `ham login`, `ham start` and `ham run` alone say they are no command and name the commands you likely want, in place of a message about a missing run target; `ham help <word>` names the same commands.
+- `ham pr` of a blocked or cleared run that started from another run names that run and where its work is.
+- `EVIDENCE.md` says that the harness committed what Cline left only when the run summary says the end of the session made a commit; a zip without a readable run summary names no commit.
+- The evidence zip's `EVIDENCE.md` lists only what that zip holds and names the source zip for `src/` and `repo.bundle`; both files name the session summary only when the run has one.
+- The stop detail of a `blocked-twice` stall quotes Cline's whole `BLOCKED:` line when it fits; a longer line is cut at a word with an ellipsis, and the detail says that Cline's last message in `EVIDENCE.md` holds the whole line.
+- A pull request title no longer comes from a first line that is exactly a sentence that bans the docs, such as `Write no AGENTS.md docs.`: the next line names the work.
+- A pull request and `EVIDENCE.md` of a delivery of the files the service read back after a lost session say so (`files read back`) instead of calling them the last snapshot.
+- A run no longer loses a file that the harness left out of its commit when the session that left it out hands the run over and its summary is not stored: the next session does not start, and the run is started again or ends with the earlier session's work, whose copy holds the file.
+
 ## [5.50] - 2026-12-04
 
 ### Changed

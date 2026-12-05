@@ -1029,6 +1029,8 @@ impl TestReport {
     /// nothing in their place have a line for each reason behind the step that carries them, the first of the report
     /// ([`TestStep::left_out_notes`]), so the lines are among those kept.
     ///
+    /// A line ends with the step's result: a command too long for the line is cut from its end and marked ([`command_line`], issue 1085).
+    ///
     /// The details hold at most [`MAX_SUMMARY_DETAILS`] lines. A line about the plan (the line of a step that stands in place of logged
     /// commands, a line of commands left out) is kept whatever its place, because [`TestReportSummary::sentence`] reads those lines; the
     /// other lines fill the rest in their order.
@@ -1040,15 +1042,21 @@ impl TestReport {
             let line = if let Some(sentence) = s.stand_in() {
                 Some(match (s.is_not_run(), s.exit_code) {
                     (false, Some(0)) => sentence.to_string(),
-                    (true, _) => format!(
-                        "`{}` was not run ({}). {sentence}",
-                        quoted(&s.command),
-                        cut_chars(s.not_run_reason().unwrap_or("it did not start"), 120)
+                    (true, _) => command_line(
+                        &s.command,
+                        &format!(
+                            " was not run ({}). {sentence}",
+                            cut_chars(s.not_run_reason().unwrap_or("it did not start"), 120)
+                        ),
+                        0,
                     ),
-                    (false, code) => format!(
-                        "`{}` exited {}. {sentence}",
-                        quoted(&s.command),
-                        code.map_or_else(|| "with no code".to_string(), |c| c.to_string())
+                    (false, code) => command_line(
+                        &s.command,
+                        &format!(
+                            " exited {}. {sentence}",
+                            code.map_or_else(|| "with no code".to_string(), |c| c.to_string())
+                        ),
+                        0,
                     ),
                 })
             } else if s.role == TestStepRole::Test {
@@ -1102,22 +1110,22 @@ impl TestReport {
                         },
                     }
                 };
-                let mut line = format!("`{}`: {result}", quoted(&s.command));
+                let mut tail = format!(": {result}");
                 let ran_without = s.needs();
                 if !ran_without.is_empty() {
                     let list: Vec<String> = ran_without
                         .iter()
                         .map(|(n, why)| format!("{n} ({})", cut_chars(why, 100)))
                         .collect();
-                    line.push_str(&format!("; it ran without {}", list.join(", ")));
+                    tail.push_str(&format!("; it ran without {}", list.join(", ")));
                 }
-                if let Some(words) = in_place_of {
-                    // A line that is still too long (a long command of the step's own) gives way from its end, in front of the words.
-                    let room = MAX_SUMMARY_DETAIL_CHARS.saturating_sub(words.chars().count() + 1);
-                    line = cut_chars(&line, room);
-                    line.push_str(&words);
-                }
-                line.push('.');
+                // The result and what the step ran without stay whole and the command gives way first (issue 1085). The words about
+                // the plan close the line: a line that is still too long gives way from its end, in front of them.
+                let end = format!("{}.", in_place_of.as_deref().unwrap_or(""));
+                let room = MAX_SUMMARY_DETAIL_CHARS.saturating_sub(end.chars().count());
+                let mut line =
+                    cut_chars(&command_line(&s.command, &tail, end.chars().count()), room);
+                line.push_str(&end);
                 Some(line)
             } else {
                 None
@@ -1288,6 +1296,22 @@ fn plain(s: &str) -> String {
 /// The first `max` characters of `s`.
 fn cut_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+/// The mark that ends a command a line of the details cuts (issue 1085).
+const CUT_MARK: &str = "...";
+
+/// `` `<command>`<tail> `` for a line of the details that `reserved` more characters follow, inside [`MAX_SUMMARY_DETAIL_CHARS`]: the tail
+/// stays whole and the quoted command gives way, cut from its end and marked with [`CUT_MARK`] inside the backticks (issue 1085). A tail
+/// that leaves no room for the command leaves the mark alone between the backticks.
+fn command_line(command: &str, tail: &str, reserved: usize) -> String {
+    let command = quoted(command);
+    let room = MAX_SUMMARY_DETAIL_CHARS.saturating_sub(plain(tail).chars().count() + reserved + 2);
+    if command.chars().count() <= room {
+        return format!("`{command}`{tail}");
+    }
+    let cut = cut_chars(&command, room.saturating_sub(CUT_MARK.len()));
+    format!("`{cut}{CUT_MARK}`{tail}")
 }
 
 /// One line of a test command file (`.ham/test-command`, or the file a run sends): `None` for a blank line or a `#` comment, else the role

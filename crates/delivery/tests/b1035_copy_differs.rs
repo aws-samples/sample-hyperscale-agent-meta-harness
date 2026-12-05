@@ -947,8 +947,14 @@ async fn b1035_the_evidence_file_of_a_run_that_was_not_lost_is_the_file_of_the_r
  {
     // The golden file is EVIDENCE.md as release 5.44 wrote it for this request: it was written by the packager of that release, before
     // the change (the fixture's commits have fixed dates and names, so its commit ids are the same on every machine).
+    // Issue 1112: the sentence on the end commit follows the zip's copy of the plan's record, which plan-delivery writes before the
+    // packager runs; this run's record says the end of the session made the commit `harness: turn 1`.
     let w = world();
     let (_, r) = final_run(&w);
+    w.p.blobs.insert(
+        &format!("runs/{RUN}/evidence/direct.json"),
+        br#"{"summary": {"git": {"committedByHarness": true}}}"#.to_vec(),
+    );
     let (_, entries) = packaged(&w.p, &r).await;
     let md = evidence_md(&entries);
     let path = concat!(

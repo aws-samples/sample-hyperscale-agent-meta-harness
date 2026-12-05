@@ -12,8 +12,15 @@ pub const PR_DESCRIPTION_MAX_CHARS: usize = 10_240;
 pub const COMMENT_MAX_CHARS: usize = 10_240;
 /// The most characters of Cline's message in the description; a longer message goes whole into comments of at most [`COMMENT_MAX_CHARS`].
 pub const DESCRIPTION_MESSAGE_CHARS: usize = 6_000;
-/// The most characters of the prompt in the package request (`objective`).
+/// The most characters of the prompt in the package request (`objective`), which travels in the state of the run's machine. EVIDENCE.md
+/// quotes the plan's record instead when it can ([`OBJECTIVE_RECORD_MAX_BYTES`]).
 pub const OBJECTIVE_MAX_CHARS: usize = 8_000;
+/// Issue 1100: the most bytes of JSON text of the prompt in the plan's record (`objective` of `evidence/direct.json`). The readers of the
+/// record (control-api's route to the engine's last message, `ham`'s flow read) take at most 2 MiB of it, and the summary in it is at most
+/// 1 MiB; this is the Goal item's own limit of the prompt.
+pub const OBJECTIVE_RECORD_MAX_BYTES: usize = 256 * 1024;
+/// The branch every pull request that is no follow-up targets (`delivery::checks::DESTINATION_BRANCH`; a test holds the two equal).
+pub const PR_DESTINATION_BRANCH: &str = "main";
 /// The first line of the prompt cut to this many characters in the title.
 pub const TITLE_LINE_CHARS: usize = 120;
 
@@ -43,22 +50,103 @@ fn without_heading_marks(line: &str) -> &str {
     }
 }
 
+/// The verbs, the words before the file name and the nouns after it of a line that holds only the ban of the docs ([`only_the_ban`]).
+const BAN_VERBS: &[&str] = &["write", "create", "add", "make", "generate", "include"];
+const BAN_ARTICLES: &[&str] = &["a", "an", "any", "the", "root"];
+const BAN_NOUNS: &[&str] = &["doc", "docs", "file", "files", "documentation"];
+
+/// Issue 1105: whether `line` holds only the ban of the docs that the harness reads in the request (`agentd::direct::dox::bans`, the
+/// pattern the DOX starter obeys), and nothing else: an optional `please`; `do not`, `don't` or `never` and a verb, a verb and `no`, `no`,
+/// or `without`; any of `a`, `an`, `any`, `the` and `root`; `AGENTS.md`; an optional `doc`, `docs`, `file`, `files` or `documentation`;
+/// and a closing `.` or `!`. Case does not matter. A line that says anything more (`Fix the parser and write no AGENTS.md.`,
+/// `Write no AGENTS.md docs; create documentation.`) is not such a line.
+fn only_the_ban(line: &str) -> bool {
+    if !agentd::direct::dox::bans(line) {
+        return false;
+    }
+    let words: Vec<String> = line
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let at = |i: usize, set: &[&str]| words.get(i).is_some_and(|w| set.contains(&w.as_str()));
+    let mut i = usize::from(at(0, &["please"]));
+    if at(i, &["do"]) && at(i + 1, &["not"]) && at(i + 2, BAN_VERBS) {
+        i += 3;
+    } else if (at(i, &["don't", "never"]) && at(i + 1, BAN_VERBS))
+        || (at(i, BAN_VERBS) && at(i + 1, &["no"]))
+    {
+        i += 2;
+    } else if at(i, &["no", "without"]) {
+        i += 1;
+    } else {
+        return false;
+    }
+    while at(i, BAN_ARTICLES) {
+        i += 1;
+    }
+    if !at(i, &["agents.md"]) {
+        return false;
+    }
+    i += 1;
+    if at(i, BAN_NOUNS) {
+        i += 1;
+    }
+    i == words.len()
+}
+
 /// `ham: ` and the first non-blank line of the prompt without the marks of a Markdown heading, cut to [`TITLE_LINE_CHARS`] characters
-/// with `…`. A heading with no text counts as a blank line. A prompt with no text gives `ham: direct run`. Never starts `[goal:`.
+/// with `…`. A heading with no text counts as a blank line. Leading lines that hold only the ban of the docs ([`only_the_ban`], issue
+/// 1105) are left out, so the title names the work; a prompt that holds nothing else keeps its first such line. A prompt with no text
+/// gives `ham: direct run`. Never starts `[goal:`.
 pub fn title(prompt: &str) -> String {
-    let first = prompt
+    title_for(prompt, DirectOutcome::ReportedDone)
+}
+
+/// [`title`] for a run that ended with `outcome`. Issue 1151: a run the model provider stopped reads `ham: [provider error] <line>`, so the
+/// pull request does not read like finished work.
+pub fn title_for(prompt: &str, outcome: DirectOutcome) -> String {
+    let mut lines = prompt
         .lines()
         .map(one_line)
         .map(|l| without_heading_marks(&l).to_string())
-        .find(|l| !l.is_empty())
-        .unwrap_or_else(|| "direct run".to_string());
+        .filter(|l| !l.is_empty());
+    let first = match lines.next() {
+        Some(f) if only_the_ban(&f) => lines.find(|l| !only_the_ban(l)).unwrap_or(f),
+        Some(f) => f,
+        None => "direct run".to_string(),
+    };
     let cut = if first.chars().count() > TITLE_LINE_CHARS {
         format!("{}…", head_chars(&first, TITLE_LINE_CHARS))
     } else {
         first
     };
-    let t = format!("ham: {cut}");
+    let mark = if outcome == DirectOutcome::StoppedProviderError {
+        "[provider error] "
+    } else {
+        ""
+    };
+    let t = format!("ham: {mark}{cut}");
     head_chars(&t, PR_TITLE_MAX_CHARS).to_string()
+}
+
+/// Issue 1151: the paragraph the description of a run the model provider stopped begins with, under the label and the run line: the work is
+/// not finished, the provider's text (the label's detail) as a quote, and the command that goes on from the work.
+fn provider_paragraph(f: &PrFacts<'_>) -> String {
+    let name = f.engine.display_name();
+    let mut p = format!(
+        "The model provider stopped the run before {name} finished. This pull request keeps the work so far; it is not finished work."
+    );
+    if let Some(d) = f.detail.map(str::trim).filter(|d| !d.is_empty()) {
+        p.push_str("\nThe provider's text:\n");
+        p.push_str(&quote(d));
+    }
+    p.push_str(&format!(
+        "\n`ham continue {}` goes on from this work; `--model` picks another model.",
+        f.run_id
+    ));
+    p
 }
 
 /// `3731` as `1h 2m 11s`; the units that are zero at the front are left out.
@@ -104,13 +192,22 @@ pub struct PrFacts<'a> {
     pub detail: Option<&'a str>,
     /// The head is the session's last saved snapshot, not its final bundle (a lost session).
     pub from_snapshot: bool,
+    /// Issue 1122: that head is the copy the service read back from the session's storage after the session ended, not a snapshot
+    /// the worker saved: the description says so in place of the sentence about the last saved snapshot.
+    pub read_back: bool,
     /// When that snapshot was taken, as `2026-10-13 18:50 UTC`.
     pub snapshot_at: Option<&'a str>,
     /// The earlier run this run continues.
     pub continues: Option<Continues<'a>>,
+    /// Issue 1114: the branch a run that is no follow-up started from, when it is not [`PR_DESTINATION_BRANCH`], and the commit it had: the
+    /// pull request targets [`PR_DESTINATION_BRANCH`] all the same, so it also lists the starting branch's commits that branch lacks.
+    pub started_from: Option<StartedFrom<'a>>,
     /// Issue 1095: the DOX starter commit agentd measured the run from and the head the repository had, which the pull request
     /// compares with. `None` for a run measured from that head and for a follow-up.
     pub starter: Option<StarterCommit<'a>>,
+    /// Issue 1111: the commit agentd measured a follow-up from, which took the earlier request's records out of the work tree before the
+    /// first prompt, and the head it was made on. `None` for a first request and for a follow-up measured from that head.
+    pub records_commit: Option<StarterCommit<'a>>,
     /// What the review round did, from the summary: when it changed files and paths outside `.ham/` differ between the head when it began and
     /// the delivered head, the header says so ([`review_line`]).
     pub review: Option<&'a DirectReview>,
@@ -248,6 +345,37 @@ fn starter_sentence(s: &StarterCommit<'_>) -> String {
     )
 }
 
+/// Issue 1111: the harness's sentence on a follow-up's records commit. The pull request holds the removals, and the session summary counts
+/// its changed files from the commit, so the reader learns both ranges.
+fn records_sentence(s: &StarterCommit<'_>) -> String {
+    let short = |sha: &str| sha.chars().take(12).collect::<String>();
+    let (commit, base) = (short(s.commit), short(s.base));
+    format!(
+        "Before the first prompt the harness committed `{commit}` on top of `{base}`: it took the earlier request's records out of the work \
+         tree, and this pull request holds those removals. The session summary counts its changed files from `{commit}`; `git show --stat \
+         {commit}` lists the files the commit removed."
+    )
+}
+
+/// Issue 1114: the branch and commit a run started from (the staged `baseRef` and `baseSha`).
+#[derive(Clone, Copy, Debug)]
+pub struct StartedFrom<'a> {
+    pub branch: &'a str,
+    pub commit: &'a str,
+}
+
+/// Issue 1114: the sentence on the branch the run started from. A run started with `--base <branch>` is no follow-up, so its pull request
+/// targets [`PR_DESTINATION_BRANCH`]; a pull request stacked on an earlier run's comes from `ham continue`.
+fn started_from_sentence(s: &StartedFrom<'_>) -> String {
+    let commit = s.commit.chars().take(12).collect::<String>();
+    let (branch, main) = (s.branch, PR_DESTINATION_BRANCH);
+    format!(
+        "This run started from the branch `{branch}` at `{commit}`. This pull request targets `{main}`, so it also lists any commits of \
+         `{branch}` that `{main}` does not have. To open a pull request on top of an earlier run's pull request, continue that run with \
+         `ham continue <runId>`."
+    )
+}
+
 /// The earlier run a follow-up run continues, and the link of its pull request when it opened one.
 #[derive(Clone, Copy, Debug)]
 pub struct Continues<'a> {
@@ -284,10 +412,13 @@ pub fn review_line(f: &PrFacts<'_>) -> Option<String> {
 
 /// The description: the label on its own line; `Run <runId>. Model <modelId>. Wall time <h m s>.`; a blank line; the line about the review
 /// round ([`review_line`]) and a blank line when there is one; for a follow-up run, the sentence
-/// that names the run it continues and that run's pull request, and a blank line;
+/// that names the run it continues and that run's pull request, and a blank line; for a run that started from another branch than
+/// [`PR_DESTINATION_BRANCH`], the sentence that names it (issue 1114), and a blank line;
 /// `Cline's last message:` and the message as a quote, cut to [`DESCRIPTION_MESSAGE_CHARS`]; a blank line; for a head that is
-/// a snapshot, the sentence that says so and when it was taken, and a blank line; for a run measured from the DOX starter commit, the sentence
-/// that names it and the head it was made on (issue 1095), and a blank line; and the sentence that the harness checked nothing. At most
+/// a snapshot, the sentence that says so and when it was taken (for the files the service read back, the sentence that says that), and a
+/// blank line; for a run measured from the DOX starter commit, the sentence
+/// that names it and the head it was made on (issue 1095), and a blank line; for a follow-up measured from the commit that took the earlier
+/// request's records out, the sentence that names it (issue 1111), and a blank line; and the sentence that the harness checked nothing. At most
 /// [`PR_DESCRIPTION_MAX_CHARS`] characters.
 pub fn description(f: &PrFacts<'_>) -> String {
     description_with(f, false)
@@ -339,6 +470,10 @@ fn description_parts(f: &PrFacts<'_>, with_report: bool, switch_room: usize) -> 
         out.push_str(&format!(" Wall time {}.", wall_time(w)));
     }
     out.push_str("\n\n");
+    if f.outcome == DirectOutcome::StoppedProviderError {
+        out.push_str(&provider_paragraph(f));
+        out.push_str("\n\n");
+    }
     // Issue 1131: the paragraph and the blank line after it take at most `switch_room` characters; cut, it ends with `…`.
     if let Some(s) = &f.switched {
         let p = switch_paragraph(s);
@@ -365,6 +500,10 @@ fn description_parts(f: &PrFacts<'_>, with_report: bool, switch_room: usize) -> 
                 c.run_id
             )),
         }
+        out.push_str("\n\n");
+    }
+    if let Some(s) = &f.started_from {
+        out.push_str(&started_from_sentence(s));
         out.push_str("\n\n");
     }
     let last = f.message.map(str::trim).filter(|m| !m.is_empty());
@@ -400,7 +539,12 @@ fn description_parts(f: &PrFacts<'_>, with_report: bool, switch_room: usize) -> 
             }
         }
     }
-    if f.from_snapshot {
+    if f.from_snapshot && f.read_back {
+        out.push_str(&format!(
+            "\n\nThis pull request holds the files the service read back from the session's storage after the session ended, not \
+             {name}'s final result."
+        ));
+    } else if f.from_snapshot {
         out.push_str("\n\nThis pull request holds the last saved snapshot of the work");
         if let Some(t) = f.snapshot_at {
             out.push_str(&format!(", taken at {t}"));
@@ -410,6 +554,10 @@ fn description_parts(f: &PrFacts<'_>, with_report: bool, switch_room: usize) -> 
     if let Some(s) = &f.starter {
         out.push_str("\n\n");
         out.push_str(&starter_sentence(s));
+    }
+    if let Some(c) = &f.records_commit {
+        out.push_str("\n\n");
+        out.push_str(&records_sentence(c));
     }
     out.push_str("\n\n");
     out.push_str(&if with_report {

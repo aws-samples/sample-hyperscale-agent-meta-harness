@@ -15,7 +15,7 @@ mod common;
 mod direct_support;
 
 use agentd::config::Config;
-use agentd::direct::delivery_word::{HEADING, block};
+use agentd::direct::delivery_word::{HEADING, Pushed, block, block_all};
 use direct_support::{Answer, BUCKET, CfgEdit, Direct, Opts, PROMPT, RUN};
 use harness_protocol::direct::{
     DirectDelivery, DirectSlice, InstructAction, REPOSITORY_REFUSES, s3 as keys,
@@ -33,6 +33,17 @@ fn zip_block() -> String {
 
 fn pull_request_block() -> String {
     block(Some(&DirectDelivery::pull_request(REPO))).unwrap()
+}
+
+/// What the engine of a pull request run reads first: the block, then the sentence on what the delivery does after the session (issues
+/// 1120 and 1121), with the run's own id.
+fn pull_request_note() -> String {
+    note_of(&DirectDelivery::pull_request(REPO))
+}
+
+/// [`block_all`] of `delivery` for the run of these tests: a zip run reads the block alone.
+fn note_of(delivery: &DirectDelivery) -> String {
+    block_all(Some(delivery), None, Pushed::of(RUN, None).as_ref()).unwrap()
 }
 
 /// The options of a run that delivers as `delivery` says: its stored request names the target and the user kept the default, so the
@@ -87,7 +98,8 @@ async fn b847_the_first_prompt_of_a_zip_only_run_says_that_the_run_delivers_only
 async fn b847_the_first_prompt_of_a_pull_request_run_names_the_repository_and_what_the_delivery_refuses()
  {
     let p = first_prompt_of(Some(DirectDelivery::pull_request(REPO))).await;
-    assert_eq!(p, format!("{}\n\n{PROMPT}", pull_request_block()));
+    assert!(pull_request_note().starts_with(&pull_request_block()));
+    assert_eq!(p, format!("{}\n\n{PROMPT}", pull_request_note()));
     assert!(
         p.contains(&format!("this run delivers a pull request to {REPO}.")),
         "{p}"
@@ -194,7 +206,7 @@ async fn b847_the_first_prompt_of_the_second_session_of_a_pull_request_run_says_
     let prompts = d2.prompts_received();
     assert_eq!(prompts.len(), 1, "{prompts:?}");
     assert!(
-        prompts[0].starts_with(&format!("{}\n\n", pull_request_block())),
+        prompts[0].starts_with(&format!("{}\n\n", pull_request_note())),
         "{}",
         prompts[0]
     );
@@ -269,10 +281,7 @@ async fn b847_the_block_comes_before_the_line_on_the_earlier_records_folder() {
         );
         assert_eq!(
             prompts[0],
-            format!(
-                "{}\n\n{records_line}\n\n{PROMPT}",
-                block(Some(&delivery)).unwrap()
-            ),
+            format!("{}\n\n{records_line}\n\n{PROMPT}", note_of(&delivery)),
             "{delivery:?}: the block, the line on the records folder, the user's text"
         );
     }
@@ -319,7 +328,8 @@ async fn b847_a_fresh_session_inside_a_session_is_told_how_the_run_delivers() {
         );
         d.invoke().await;
         d.wait_healthy().await;
-        let want = block(Some(&delivery)).unwrap();
+        // The block, and for a pull request run the sentence on the push after it (issues 1120 and 1121): a fresh session reads both.
+        let want = note_of(&delivery);
         let prompts = d.prompts_received();
         let fresh: Vec<&String> = prompts
             .iter()
@@ -406,7 +416,7 @@ async fn b823_b847_a_session_with_a_look_every_15_seconds_and_a_delivery_runs_an
         assert_eq!(prompts.len(), 1, "{prompts:?}");
         assert_eq!(
             prompts[0],
-            format!("{}\n\n{PROMPT}", block(Some(&delivery)).unwrap()),
+            format!("{}\n\n{PROMPT}", note_of(&delivery)),
             "{delivery:?}: the block, then the prompt as typed"
         );
         let s = d.summary();
@@ -442,7 +452,8 @@ async fn b842_b847_a_later_session_reads_the_block_first_and_then_the_words_on_t
         let prompts = d2.prompts_received();
         assert_eq!(prompts.len(), 1, "{prompts:?}");
         let p = &prompts[0];
-        let b = block(Some(&delivery)).unwrap();
+        // The block, and for a pull request run the sentence on the push after it (issues 1120 and 1121).
+        let b = note_of(&delivery);
         println!(
             "B842-B847 TRIGGER PRESENT: the later session got the block and the words on the earlier session: {} {}",
             p.contains(&b),

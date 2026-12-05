@@ -288,6 +288,10 @@ pub struct RunTable {
     /// `idleTimeoutRetries`. Unset, or the default, sends no member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_timeout_retries: Option<u32>,
+    /// Issue 1151: the switch of the move to another model of the same vendor after the model provider's content filter blocked a response;
+    /// the request carries only `false`, as `contentFilterSwitch`. Unset and `true` leave it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_filter_switch: Option<bool>,
 }
 
 /// The keys of `[research]`.
@@ -450,7 +454,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 58] = [
+pub const KEYS: [(&str, &str); 59] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -509,6 +513,7 @@ pub const KEYS: [(&str, &str); 58] = [
     ("run.memory_guard_floor_mib", "run.memory_guard_floor_mib"),
     ("run.memory_guard_every_ms", "run.memory_guard_every_ms"),
     ("run.idle_timeout_retries", "run.idle_timeout_retries"),
+    ("run.content_filter_switch", "run.content_filter_switch"),
 ];
 
 /// The default of `run.prompt_help`: prompt help is on.

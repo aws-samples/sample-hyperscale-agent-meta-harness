@@ -175,10 +175,16 @@ fn a_block_by_the_provider_s_filter_and_the_output_limit_are_never_retried() {
         "Internal error: Model returned no content because the response was blocked by a content filter. Retrying is unlikely to help — try rephrasing the request.",
         "Internal error: Model reached the maximum output token limit before completing the turn",
     ] {
-        assert_eq!(
-            classify_failure(&rpc(message, Some(json!({"isRetryable": true})))),
-            RetryClass::Never,
+        // Since issue 1151 the filter's sentence has a class of its own; neither class gets a resume on the route.
+        let class = classify_failure(&rpc(message, Some(json!({"isRetryable": true}))));
+        assert!(
+            matches!(class, RetryClass::Never | RetryClass::ContentFilter),
             "{message}: the words win over the flag"
+        );
+        assert_eq!(
+            RetryPolicy::new(3, std::time::Duration::from_secs(5)).allowed(class),
+            0,
+            "{message}"
         );
     }
 }
@@ -570,4 +576,33 @@ fn the_list_is_cut_to_its_limit_and_a_long_detail_to_1000_characters() {
             .all(|a| a.detail.as_deref().unwrap().chars().count() <= 1_000)
     );
     summary.validate().unwrap();
+}
+
+// Issue 1151: the engine's sentence for a response the provider's content filter blocked is a class of its own, never retried on the
+// route; another use of the same words is no such block and stays final.
+#[test]
+fn i1151_a_response_the_content_filter_blocked_is_its_own_class_and_gets_no_resume() {
+    let policy = RetryPolicy::new(3, std::time::Duration::from_secs(5));
+    for message in [
+        "Internal error: Model returned no content because the response was blocked by a content filter. Retrying is unlikely to help — try rephrasing the request.",
+        "Internal error: The response was blocked by a content filter",
+    ] {
+        let class = classify_failure(&rpc(message, Some(json!({"isRetryable": true}))));
+        assert_eq!(class.as_str(), "content_filter", "{message}");
+        assert_eq!(policy.allowed(class), 0, "{message}");
+    }
+    for message in [
+        "Internal error: The output was blocked by a content filter.",
+        "Internal error: Model reached the maximum output token limit before completing the turn",
+    ] {
+        let class = classify_failure(&rpc(message, Some(json!({"isRetryable": true}))));
+        assert_eq!(class, RetryClass::Never, "{message}");
+    }
+    // Only the engine's error -32603 is read.
+    let other = AcpError::Rpc {
+        code: -32602,
+        message: "Internal error: The response was blocked by a content filter".into(),
+        data: None,
+    };
+    assert_eq!(classify_failure(&other), RetryClass::Never);
 }

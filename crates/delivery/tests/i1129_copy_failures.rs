@@ -65,7 +65,7 @@ fn section(md: &str) -> String {
     md[from..to].to_string()
 }
 
-const PLAIN: &str = "## What the harness did\n\nThe harness hosted the session, committed what Cline left in the tree, scanned the commits for secrets and packaged this zip. It ran no test and made no judgment on the work.\n\n";
+const PLAIN: &str = "## What the harness did\n\nThe harness hosted the session, scanned the commits for secrets and packaged this zip. It ran no test and made no judgment on the work.\n\n";
 
 fn copies(
     count: u32,

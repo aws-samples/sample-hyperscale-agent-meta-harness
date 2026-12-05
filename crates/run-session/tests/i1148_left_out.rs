@@ -4,7 +4,7 @@
 
 mod support;
 
-use harness_protocol::direct::{DirectLeftOut, DirectObservation, DirectOutcome};
+use harness_protocol::direct::{DirectLeftOut, DirectObservation, DirectOutcome, s3};
 use run_session::error::RunSessionError;
 use run_session::ops::{Op, handle};
 use serde_json::{Value, json};
@@ -98,6 +98,58 @@ async fn i1148_a_summary_without_files_left_out_keeps_its_observations() {
     let (p, completed) = completed_of(None, true).await;
     assert_eq!(p["observations"].as_array().unwrap().len(), 1);
     assert_eq!(completed["observations"][0]["kind"], "last_log_entry_red");
+}
+
+/// The check's m4: after a hand-over the card comes from the last slice's summary. The files the last slice's end left out
+/// come first in `run.completed`.
+#[tokio::test]
+async fn i1148_the_files_the_last_slice_left_out_come_first_in_run_completed() {
+    let mem = Mem::default();
+    mem.seed(repo_target(), "p", MODEL);
+    mem.put_bundle_t(1);
+    let mut s1 = summary(DirectOutcome::StoppedTimeout, Some("m"), true);
+    s1.left_out = Some(left());
+    mem.put_summary_t(1, &s1);
+    let bundle2 = format!("s3://{BUCKET}/{}", s3::bundle_key_t(RUN, 2));
+    mem.put_bundle_t(2);
+    let mut s2 = summary(DirectOutcome::ReportedDone, Some("m"), true);
+    s2.turn = 2;
+    s2.git.bundle_uri = Some(bundle2.clone());
+    s2.left_out = Some(DirectLeftOut { files: 2, ..left() });
+    mem.put_summary_t(2, &s2);
+    call(
+        &mem,
+        json!({"op": "start-session", "runId": RUN, "taskToken": "t", "staged": staged()}),
+    )
+    .await
+    .unwrap();
+    let mut turn = turn_output(true);
+    turn["turn"] = json!(2);
+    turn["bundleUri"] = json!(bundle2);
+    let p = call(
+        &mem,
+        json!({"op": "plan-delivery", "runId": RUN, "staged": staged(),
+            "session": {"turn": turn, "failure": {}}, "loop": {"slice": 2}}),
+    )
+    .await
+    .unwrap();
+    mem.clear_events();
+    finalize(&mem, &p).await.unwrap();
+    let completed = mem
+        .events()
+        .into_iter()
+        .find(|(t, _)| t == "run.completed")
+        .unwrap()
+        .1;
+    assert_eq!(
+        completed["observations"][0]["kind"], "untracked_files_left_out",
+        "{completed}"
+    );
+    let text = completed["observations"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("The harness did not commit 2 files that the engine never added to git"),
+        "the card names the last slice's files: {text}"
+    );
 }
 
 #[tokio::test]

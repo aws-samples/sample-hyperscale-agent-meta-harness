@@ -694,6 +694,12 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
     if request.recover_after_stop == Some(true) {
         request.recover_after_stop = None;
     }
+    // Issue 1151: the move to the same vendor's next model after a content filter is on unless the request says `false`. `true` is the
+    // default said out loud and is stored as no member, so the stored request of a default run is the one of the version before; `false`
+    // is stored as sent, and the worker reads it there.
+    if request.content_filter_switch == Some(true) {
+        request.content_filter_switch = None;
+    }
     // The worker's memory guard is on with its defaults unless the request says otherwise. What a request says that is the
     // default (`enabled: true`, the default floor, the default interval) is stored as no member, so the stored request of a default run
     // is the one of the protocol version before, which a worker image that predates the member reads. What differs is stored as sent.

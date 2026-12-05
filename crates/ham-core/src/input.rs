@@ -584,6 +584,16 @@ pub fn left_text(secs: i64) -> String {
     }
 }
 
+/// Whether a question that ended this way (the `how` of an [`InputOutcome`]) ends the run (issue 1123): a finish, the run's time limit,
+/// the user's cancel and the end of the run. No turn follows such a close, so a message sent after it is never taken. A question that
+/// expired, was replaced or closed when a model route answered again does not end the run: the run goes on or asks again.
+pub fn close_ends_the_run(how: &str) -> bool {
+    matches!(
+        how,
+        "finish" | "answered:finish" | "deadline" | "cancelled" | "ended"
+    )
+}
+
 /// How a question ended, in words that read after "Its last question was": the `how` of an [`InputOutcome`].
 pub fn outcome_phrase(how: &str) -> String {
     match how {

@@ -1473,6 +1473,12 @@ pub struct Faults {
     pub post_503: AtomicU32,
     /// `POST /v1/runs`: run the handler, then drop the connection this many times.
     pub post_drop_after_commit: AtomicU32,
+    /// `POST /v1/runs/{id}/messages` (issue 1123): before the handler, open a `needs-input` question on that run, this many times: a
+    /// question that opens between the client's read of the run and its send.
+    pub question_before_message: AtomicU32,
+    /// `POST /v1/runs/{id}/messages` (issue 1123): run the handler, then drop the connection, this many times: the message is stored and
+    /// its answer is lost.
+    pub message_drop_after_commit: AtomicU32,
     /// `POST /v1/direct/runs` with a `snapshotEveryS` member: answer this many times as a stage of a release before that member does, whose strict
     /// request type refuses the body and names the member (400 `bad-request`, serde's `unknown field`).
     pub predates_copy_interval: AtomicU32,
@@ -1771,6 +1777,13 @@ impl Fake {
                 return api_error(400, "bad-request", "nextToken is not valid");
             }
         }
+        let message_route = method == Method::POST
+            && v1_path.starts_with("/v1/runs/")
+            && v1_path.ends_with("/messages");
+        if message_route && take(&self.faults.question_before_message) {
+            let run = v1_path["/v1/runs/".len()..v1_path.len() - "/messages".len()].to_string();
+            self.mem.needs_input(&run, "engine_stop");
+        }
         let deps = Deps {
             store: self.mem.clone(),
             blobs: self.mem.clone(),
@@ -1798,6 +1811,10 @@ impl Fake {
         {
             // The run is recorded; the answer is lost: the client must retry with its key.
             panic!("fake: dropping the connection after the run was recorded");
+        }
+        if message_route && take(&self.faults.message_drop_after_commit) {
+            // The message is stored; its answer is lost.
+            panic!("fake: dropping the connection after the message was stored");
         }
         let mut answer = (
             StatusCode::from_u16(out.status).unwrap(),

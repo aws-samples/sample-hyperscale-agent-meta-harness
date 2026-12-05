@@ -180,7 +180,7 @@ fn the_default_prompt_has_both_tokens_the_six_points_and_the_scratch_worktree_ru
     assert!(DEFAULT_REVIEW_PROMPT.contains("outside the repository"));
     assert!(DEFAULT_REVIEW_PROMPT.contains("git worktree remove"));
     // The harness reads the lifecycle records, and a review must not rewrite history.
-    assert!(DEFAULT_REVIEW_PROMPT.contains("Leave the lifecycle records under .ham/ as they are"));
+    assert!(DEFAULT_REVIEW_PROMPT.contains("Leave the lifecycle records under .ham/ in place"));
     assert!(DEFAULT_REVIEW_PROMPT.contains("do not rewrite commits that exist"));
     assert!(DEFAULT_REVIEW_PROMPT.contains("any build or setup error"));
     // The default passes the check it is sent through.
@@ -200,6 +200,8 @@ fn ran() -> DirectReview {
         seconds: Some(312),
         input_tokens: Some(4321),
         output_tokens: Some(876),
+        cache_read_input_tokens: None,
+        cache_write_input_tokens: None,
         result: Some(REVIEW_COMPLETED.into()),
         delivered_changed_path_count: None,
         delivered_changed_paths: None,
@@ -281,7 +283,10 @@ fn the_sentence_says_what_happened_and_claims_nothing_about_the_work() {
     let s = ran().sentence();
     assert!(s.contains("asked Cline once"), "{s}");
     assert!(s.contains("312 s"), "{s}");
-    assert!(s.contains("4321 input and 876 output tokens"), "{s}");
+    assert!(
+        s.contains("4321 input (not cached) and 876 output tokens"),
+        "{s}"
+    );
     assert!(s.contains("changed files"), "{s}");
     assert!(s.contains("aaaaaaaaaaaa to bbbbbbbbbbbb"), "{s}");
     assert!(
@@ -328,6 +333,8 @@ fn the_sentence_says_what_happened_and_claims_nothing_about_the_work() {
         seconds: None,
         input_tokens: None,
         output_tokens: None,
+        cache_read_input_tokens: None,
+        cache_write_input_tokens: None,
         result: None,
         delivered_changed_path_count: None,
         delivered_changed_paths: None,

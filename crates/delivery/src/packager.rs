@@ -8,14 +8,16 @@
 //!                     (Unix mode 0120777) holding its target, as `git archive` wrote it
 //!   repo.bundle       full history of refs/heads/harness/<runId>, with HEAD
 //!   EVIDENCE.md       what Cline reported and what the harness did (`PackageRequest.direct`)
-//!   evidence/         every object under runs/<run>/evidence/, among them the session summary
+//!   evidence/         every object under runs/<run>/evidence/; the plan's record evidence/direct.json holds the session summary
+//!                     when the session wrote one
 //!   MANIFEST.sha256   `sha256sum -c` lines for every other file, sorted by path
 //! ```
 //!
 //! EVIDENCE.md shows what Cline reported and what the harness did: the harness checked nothing about the work and says
 //! so. A delivery from a saved copy of the work tree (a lost session) also says which files of the copy differ from the engine's last
 //! commit. Every package also writes the evidence archive (`<top>-evidence/`: EVIDENCE.md, `evidence/`, MANIFEST.sha256;
-//! `s3::evidence_archive_key`), each with its `ART#` item, so `ham pull --artifact evidence` finds it.
+//! `s3::evidence_archive_key`), each with its `ART#` item, so `ham pull --artifact evidence` finds it. Each zip has its own
+//! EVIDENCE.md, whose `## Contents` lists what that zip holds (issue 1116, [`ZipKind`]).
 //!
 //! Entries carry the head's commit time in UTC on a machine in any time zone (those of `src/` are written by the sandbox's git,
 //! whose zone is UTC), so the same inputs give the same bytes; the artifact id
@@ -34,7 +36,7 @@ use crate::git::Git;
 use crate::ports::{Artifacts, Blobs, PutMeta};
 use crate::validator::{DeliveryTarget, Protected, protected};
 use harness_protocol::common::Usage;
-use harness_protocol::direct::{DirectEvidence, HeadSource, TestReportStatus};
+use harness_protocol::direct::{DirectEvidence, DirectGoalRounds, HeadSource, TestReportStatus};
 use harness_protocol::orchestration::DeliveryReadyPayload;
 use harness_protocol::store::{ArtifactItem, ArtifactKind, s3};
 use serde::{Deserialize, Serialize};
@@ -171,16 +173,102 @@ fn detail_row(detail: Option<&str>, zip_holds: Option<&str>) -> Option<String> {
 /// [`render_evidence`] with the sentence on what the zip holds that a repository would have refused,
 /// which the packager reads from the bundle it packages. The sentence ends the Detail row, as it ends the Detail of the run card.
 pub fn render_evidence_with(r: &PackageRequest, zip_holds: Option<&str>) -> String {
-    render_evidence_for(r, zip_holds, None)
+    render_evidence_for(r, zip_holds, None, &PlanFacts::default())
+}
+
+/// What EVIDENCE.md takes from the plan's own record ([`PLAN_RECORD`], written by run-session's `plan-delivery` before the packager runs,
+/// and zipped). Every member has the value of a record that says nothing of it, so a record that is missing, larger than
+/// [`MAX_PLAN_RECORD_BYTES`], no JSON, or of another run gives the file EVIDENCE.md was before.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlanFacts {
+    /// Issue 1122: the head is the copy the service read back from the session's storage after the session ended (`readBack`).
+    pub read_back: bool,
+    /// Issue 1111: the commit the session summary counts its changed files from (`summary.git.baseSha`), when it is a commit id.
+    pub measured_from: Option<String>,
+    /// Issue 1100: the run's prompt as the record holds it (`objective`, at most 256 KiB of JSON text).
+    pub objective: Option<String>,
+    /// Issue 1086: the length of the run's whole prompt in characters (`objectiveChars`).
+    pub objective_chars: Option<u64>,
+}
+
+/// A commit id: 40 or 64 lowercase hexadecimal characters.
+fn is_commit(s: &str) -> bool {
+    matches!(s.len(), 40 | 64)
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl PlanFacts {
+    /// The facts of `record`, the bytes of the plan's record, for run `run_id`.
+    pub fn from_record(record: &[u8], run_id: &str) -> PlanFacts {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(record) else {
+            return PlanFacts::default();
+        };
+        if v.get("runId").and_then(serde_json::Value::as_str) != Some(run_id) {
+            return PlanFacts::default();
+        }
+        PlanFacts {
+            read_back: v.get("readBack").and_then(serde_json::Value::as_bool) == Some(true),
+            measured_from: v
+                .pointer("/summary/git/baseSha")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| is_commit(s))
+                .map(str::to_string),
+            objective: v
+                .get("objective")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+            objective_chars: v.get("objectiveChars").and_then(serde_json::Value::as_u64),
+        }
+    }
 }
 
 /// [`render_evidence_with`] with the section on a delivered copy of the work tree: which of its files differ from the
 /// engine's last commit, as the packager read it from the bundle it packages ([`CopyDiffers`]). The section stands before "What the
 /// harness did". Without `copy` (every run that is delivered from its final bundle) the file is the one [`render_evidence_with`] writes.
+/// `plan` holds what the plan's own record says ([`PlanFacts`]).
 pub fn render_evidence_for(
     r: &PackageRequest,
     zip_holds: Option<&str>,
     copy: Option<&CopyDiffers>,
+    plan: &PlanFacts,
+) -> String {
+    render_evidence_all(r, zip_holds, copy, plan, None, ZipKind::Source)
+}
+
+/// Which of the two zips an EVIDENCE.md is written for (issue 1116): its `## Contents` lists what that zip holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZipKind {
+    /// `<top>.zip`: `src/`, `repo.bundle`, EVIDENCE.md, `evidence/` and the manifest.
+    Source,
+    /// `<top>-evidence.zip`: EVIDENCE.md, `evidence/` and the manifest, no source; the list names the source zip.
+    Evidence,
+}
+
+/// [`render_evidence_for`] with what the zip's own copy of the plan's record says about the session ([`RecordFacts`], issue 1112), as the
+/// packager read it: the sentence of "What the harness did" names a commit of the harness's own only when the summary says the end of the
+/// session made one. `None` (no record the packager could read, and a caller that read none) names no commit there; the rest of the file
+/// is the one [`render_evidence_for`] always wrote. `zip` is the zip the file goes into (issue 1116): the list under `## Contents` names what that zip holds, and the
+/// session summary only when the record holds one.
+pub fn render_evidence_read(
+    r: &PackageRequest,
+    zip_holds: Option<&str>,
+    copy: Option<&CopyDiffers>,
+    record: Option<&RecordFacts>,
+    zip: ZipKind,
+) -> String {
+    render_evidence_all(r, zip_holds, copy, &PlanFacts::default(), record, zip)
+}
+
+/// [`render_evidence_read`] with what the plan's own record says as well ([`PlanFacts`], as [`render_evidence_for`] takes it): the
+/// packager reads both from the zip's copy of the record, so its EVIDENCE.md keeps the facts of each.
+pub fn render_evidence_all(
+    r: &PackageRequest,
+    zip_holds: Option<&str>,
+    copy: Option<&CopyDiffers>,
+    plan: &PlanFacts,
+    record: Option<&RecordFacts>,
+    zip: ZipKind,
 ) -> String {
     let d = &r.direct;
     // The engine that ran the session: every line that says who reported, left, stopped or worked takes its name from here.
@@ -200,6 +288,17 @@ pub fn render_evidence_for(
         Some(b) => format!("| Base | `{b}` |"),
         None => "| Base | empty |".into(),
     });
+    // Issue 1111: the commit the session summary counts its changed files from, when it is not Base (the commit the harness made on Base
+    // before the first prompt: the DOX starter, or the removal of a follow-up's earlier records).
+    if let Some(m) = plan
+        .measured_from
+        .as_deref()
+        .filter(|m| r.base_sha.as_deref() != Some(*m))
+    {
+        line(format!(
+            "| Measured from | `{m}`: the session summary counts its changed files from this commit, not from Base |"
+        ));
+    }
     line(format!("| Head | `{}` |", r.head_sha));
     line(format!(
         "| Pull request | {} |",
@@ -269,13 +368,30 @@ pub fn render_evidence_for(
         "| Delivered from | {} |",
         match d.head_source {
             HeadSource::Final => "final bundle",
+            // Issue 1122: the files the service read back are not a snapshot the worker saved.
+            HeadSource::Snapshot if plan.read_back => "files read back",
             HeadSource::Snapshot => "last snapshot",
         }
     ));
     line(String::new());
     line("## Objective".into());
     line(String::new());
-    line(quote(&r.objective));
+    // Issue 1100: the prompt as the plan's record holds it, when it begins with the package's own copy (its first 8,000 characters).
+    let objective = plan
+        .objective
+        .as_deref()
+        .filter(|o| o.starts_with(r.objective.as_str()))
+        .unwrap_or(r.objective.as_str());
+    line(quote(objective));
+    // Issue 1086: a quote that holds less than the whole prompt says so, with both counts, and where the whole prompt is.
+    let held = u64::try_from(objective.chars().count()).unwrap_or(u64::MAX);
+    if let Some(total) = plan.objective_chars.filter(|t| *t > held) {
+        line(format!(
+            "> … (cut here: the quote holds the first {held} of {total} characters of the prompt; the chat that `ham watch {}` opens in a \
+             terminal starts with the whole prompt)",
+            r.run_id
+        ));
+    }
     line(String::new());
     // What the harness told the engine about the delivery at the start of the session: its own block, word for word, as the worker
     // recorded it. A run that was told nothing (the user switched the block off, or the run has no summary) has no section.
@@ -338,6 +454,45 @@ pub fn render_evidence_for(
             line(String::new());
         }
     }
+    // Issue 1110: the rounds of the goal loop that the summary in the zip's record lists, the ones the goal plugin started by itself among
+    // them (they have no prompt and no try of their own). The engine's own numbers, times and words.
+    if let Some(g) = record
+        .and_then(|f| f.goal_rounds.as_ref())
+        .filter(|g| !g.rounds.is_empty())
+    {
+        line("## Goal-loop rounds".into());
+        line(String::new());
+        line(format!(
+            "The runs of {name} in the goal loop, as the loop's rounds log recorded them, with {name}'s own times (UTC) and words. Rounds the goal plugin started by itself, if any, are among them; they have no prompt of the harness."
+        ));
+        line(String::new());
+        line("| Process | Round | Started | Ended | Ended as | Model calls |".into());
+        line("| --- | --- | --- | --- | --- | --- |".into());
+        for r in &g.rounds {
+            let started = r.started_at.as_deref().map_or("unknown".to_string(), cell);
+            let ended = match (&r.ended_at, &r.status) {
+                (Some(t), _) => cell(t),
+                (None, None) => "no end line".to_string(),
+                (None, Some(_)) => "unknown".to_string(),
+            };
+            let word = r.status.as_deref().map_or("-".to_string(), |s| {
+                format!("`{}`", cell(&s.replace('`', "'")))
+            });
+            let calls = r.iterations.map_or("-".to_string(), |i| i.to_string());
+            line(format!(
+                "| {} | {} | {started} | {ended} | {word} | {calls} |",
+                r.process, r.n
+            ));
+        }
+        if g.left_out > 0 {
+            line(String::new());
+            line(format!(
+                "{} rounds in the middle of the loop are left out of this list.",
+                g.left_out
+            ));
+        }
+        line(String::new());
+    }
     // The review round: one sentence from the summary's record, which holds the allowed wording. It sits beside the label and never in it.
     if let Some(rv) = &d.review {
         // The sentence about the delivered head describes the session's final head: a delivered snapshot leaves it out, as the pull
@@ -363,15 +518,23 @@ pub fn render_evidence_for(
     }
     let ran_tests = report
         .is_some_and(|s| matches!(s.status, TestReportStatus::Ran | TestReportStatus::TimedOut));
+    // Issue 1112: the sentence names a commit of the harness's own at the end only when the summary in the zip's record says the end of the
+    // session made one, says so when the summary says it made none, and names no commit when the record holds no summary or when there is
+    // no record the packager could read (nothing then says whether the end made a commit).
+    let did = match record.and_then(|f| f.committed_by_harness) {
+        Some(true) => format!("committed what {name} left in the tree, "),
+        Some(false) => "made no commit at the end of the session, ".to_string(),
+        None => String::new(),
+    };
     line("## What the harness did".into());
     line(String::new());
     if ran_tests {
         line(format!(
-            "The harness hosted the session, committed what {name} left in the tree, scanned the commits for secrets and packaged this zip. It made no judgment on the work. It also ran the repository's own test commands in a clean checkout of the delivered head and recorded what they did in the section above."
+            "The harness hosted the session, {did}scanned the commits for secrets and packaged this zip. It made no judgment on the work. It also ran the repository's own test commands in a clean checkout of the delivered head and recorded what they did in the section above."
         ));
     } else {
         line(format!(
-            "The harness hosted the session, committed what {name} left in the tree, scanned the commits for secrets and packaged this zip. It ran no test and made no judgment on the work."
+            "The harness hosted the session, {did}scanned the commits for secrets and packaged this zip. It ran no test and made no judgment on the work."
         ));
     }
     line(String::new());
@@ -380,21 +543,43 @@ pub fn render_evidence_for(
         line(copies_sentence(c, &r.run_id));
         line(String::new());
     }
+    // Issue 1116: each zip lists what it holds. The evidence zip holds no source and names the zip that does; the session summary is
+    // named only when the zip's record holds one (without a record the list names it, as earlier releases did).
     line("## Contents".into());
     line(String::new());
-    line(format!(
-        "- `src/`: `git archive` of `{}`, verbatim (in-tree export attributes are ignored)",
+    let src = format!(
+        "`src/`: `git archive` of `{}`, verbatim (in-tree export attributes are ignored)",
         r.head_sha
-    ));
-    line(format!(
-        "- `repo.bundle`: full history of `refs/heads/harness/{}`",
+    );
+    let history = format!(
+        "`repo.bundle`: full history of `refs/heads/harness/{}`",
         r.run_id
-    ));
-    line("- `evidence/`: the run's evidence objects, among them the session summary".into());
+    );
+    match zip {
+        ZipKind::Source => {
+            line(format!("- {src}"));
+            line(format!("- {history}"));
+        }
+        ZipKind::Evidence => line("- `EVIDENCE.md`: this file".into()),
+    }
+    if record.is_none_or(|f| f.summary) {
+        line("- `evidence/`: the run's evidence objects, among them the session summary".into());
+    } else {
+        line("- `evidence/`: the run's evidence objects".into());
+    }
     if report.is_some_and(|s| s.status != TestReportStatus::Off) {
         line("- `evidence/test-report.json`: the clean-checkout test report, step by step".into());
     }
     line("- `MANIFEST.sha256`: SHA-256 of every other file, `sha256sum -c` format".into());
+    if zip == ZipKind::Evidence {
+        line(String::new());
+        line(format!(
+            "This zip holds no source. `src/` (`git archive` of `{}`) and `repo.bundle` (full history of `refs/heads/harness/{}`) are in the source zip `{}.zip`.",
+            r.head_sha,
+            r.run_id,
+            top_dir(&r.repo, &r.run_id, &r.head_sha)
+        ));
+    }
     md
 }
 
@@ -517,6 +702,62 @@ pub const ZIP_HOLDS_MEMBER: &str = "zipHolds";
 /// smaller; a larger file is copied as the bucket holds it.
 const MAX_PLAN_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 
+/// The facts of the plan's record downloaded to `file` ([`PlanFacts::from_record`]); the defaults for a record larger than
+/// [`MAX_PLAN_RECORD_BYTES`] or one that cannot be read.
+fn plan_facts(file: &Path, run_id: &str) -> PlanFacts {
+    if !std::fs::metadata(file).is_ok_and(|m| m.len() <= MAX_PLAN_RECORD_BYTES) {
+        return PlanFacts::default();
+    }
+    std::fs::read(file).map_or_else(
+        |_| PlanFacts::default(),
+        |b| PlanFacts::from_record(&b, run_id),
+    )
+}
+
+/// What the zip's own copy of the plan's record (`evidence/direct.json`) says about the session, as the packager read it (issue 1112).
+/// `plan-delivery` writes the record before the packager runs; a run whose record the packager cannot find or read has none, and its
+/// EVIDENCE.md names no commit of the harness's own and is otherwise the file of earlier releases.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordFacts {
+    /// The record holds the worker's summary of the session (`summary` is an object).
+    pub summary: bool,
+    /// `summary.git.committedByHarness`: the end of the session made a commit for what the engine left uncommitted.
+    pub committed_by_harness: Option<bool>,
+    /// `summary.goalRounds` (protocol 1.73.0, issue 1110): the rounds of the goal loop; `None` when the summary lists none or the member is
+    /// not of its form.
+    pub goal_rounds: Option<DirectGoalRounds>,
+}
+
+impl RecordFacts {
+    /// The facts of a record's text: `None` for a text that is no JSON object; a record whose `summary` is no object (`null` after a lost
+    /// session) holds no summary.
+    pub fn of_json(text: &str) -> Option<RecordFacts> {
+        let record = serde_json::from_str::<serde_json::Value>(text).ok()?;
+        record.as_object()?;
+        let Some(summary) = record.get("summary").filter(|s| s.is_object()) else {
+            return Some(RecordFacts::default());
+        };
+        Some(RecordFacts {
+            summary: true,
+            committed_by_harness: summary
+                .get("git")
+                .and_then(|g| g.get("committedByHarness"))
+                .and_then(serde_json::Value::as_bool),
+            goal_rounds: summary
+                .get("goalRounds")
+                .and_then(|g| serde_json::from_value(g.clone()).ok()),
+        })
+    }
+
+    /// The facts of the record file the packager fetched: `None` for a file larger than [`MAX_PLAN_RECORD_BYTES`] or one it cannot read.
+    fn of_file(file: &Path) -> Option<RecordFacts> {
+        if std::fs::metadata(file).ok()?.len() > MAX_PLAN_RECORD_BYTES {
+            return None;
+        }
+        RecordFacts::of_json(&std::fs::read_to_string(file).ok()?)
+    }
+}
+
 /// The plan's record (`evidence/direct.json`) as the zip of a zip-only run holds it when the zip holds a workflow file or a root
 /// build specification: every byte `plan-delivery` wrote up to the brace that closes the record, then one more member,
 /// [`ZIP_HOLDS_MEMBER`], with the sentence that ends the Detail of the run card and of EVIDENCE.md. `plan-delivery` writes its record
@@ -596,10 +837,10 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         let zip_holds = self.zip_holds(repo, r).await;
         // What a delivered copy of the work tree holds beyond the engine's last commit.
         let copy = self.copy_differs(repo, r).await;
-        rest.insert(
-            "EVIDENCE.md".into(),
-            Body::Bytes(render_evidence_for(r, zip_holds.as_deref(), copy.as_ref()).into_bytes()),
-        );
+        // EVIDENCE.md is written after the evidence objects are read: it takes facts from the plan's own record ([`PlanFacts`] and,
+        // issue 1112, [`RecordFacts`]).
+        let mut plan = PlanFacts::default();
+        let mut record: Option<RecordFacts> = None;
         let prefix = s3::evidence_prefix(&r.run_id);
         let mut keys = self.blobs.list(&prefix).await?;
         keys.sort();
@@ -609,6 +850,10 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
             };
             let file = work.path().join(format!("evidence-{i}"));
             if self.blobs.get_to_file(key, &file).await?.is_some() {
+                if rel == PLAN_RECORD {
+                    plan = plan_facts(&file, &r.run_id);
+                    record = RecordFacts::of_file(&file);
+                }
                 // The zip's copy of the plan's record also says what the zip holds; every other evidence object, and the record
                 // of a zip with no such file, is copied as the bucket holds it.
                 let body = match zip_holds.as_deref() {
@@ -629,6 +874,21 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 rest.insert(rel, body);
             }
         }
+        // Issue 1112: EVIDENCE.md says what the zip's own copy of the plan's record says, so it is written after the record is read.
+        rest.insert(
+            "EVIDENCE.md".into(),
+            Body::Bytes(
+                render_evidence_all(
+                    r,
+                    zip_holds.as_deref(),
+                    copy.as_ref(),
+                    &plan,
+                    record.as_ref(),
+                    ZipKind::Source,
+                )
+                .into_bytes(),
+            ),
+        );
 
         let when = zip_time(self.git.commit_time(repo, &r.head_sha).await?);
         let zip_path = work.path().join(format!("{top}.zip"));
@@ -651,6 +911,21 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         // The evidence tree alone: EVIDENCE.md, evidence/ and their manifest.
         let mut evidence = rest;
         evidence.remove("repo.bundle");
+        // Issue 1116: its own EVIDENCE.md, whose list names what this zip holds and the source zip for `src/` and `repo.bundle`.
+        evidence.insert(
+            "EVIDENCE.md".into(),
+            Body::Bytes(
+                render_evidence_all(
+                    r,
+                    zip_holds.as_deref(),
+                    copy.as_ref(),
+                    &plan,
+                    record.as_ref(),
+                    ZipKind::Evidence,
+                )
+                .into_bytes(),
+            ),
+        );
         let ev_top = format!("{top}-evidence");
         let ev_path = work.path().join(format!("{ev_top}.zip"));
         write_zip(&ev_path, None, &ev_top, &evidence, when)?;

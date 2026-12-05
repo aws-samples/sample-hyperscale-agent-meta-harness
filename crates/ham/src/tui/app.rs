@@ -3927,7 +3927,12 @@ impl App {
                 action: EngineAction::Choose,
             }) => self.engine_word(std::slice::from_ref(engine)),
             // The router put the focused run into the argv when the line named none, so a confirmed `watch` never reads the live focus.
-            Command::Watch { run_id } => {
+            // A watch with `--no-download` or `--once` (issues 1068, 1079) goes to the runner, which says they are for a shell.
+            Command::Watch {
+                run_id,
+                no_download: false,
+                once: false,
+            } => {
                 self.clear_chat();
                 self.panel = None;
                 match run_id {

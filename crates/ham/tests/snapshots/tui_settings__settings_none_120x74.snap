@@ -65,6 +65,7 @@ ham · Settings · config.toml (no file yet)
    Memory floor         1024 MiB                                                                 default  next run
    Memory interval      100 ms                                                                   default  next run
    Idle retries         1 retry                                                                  default  next run
+   Filter switch        on                                                                       default  next run
  Connection
    Service address      none                                                                     default  restart
    Region               AWS chain                                                                default  restart

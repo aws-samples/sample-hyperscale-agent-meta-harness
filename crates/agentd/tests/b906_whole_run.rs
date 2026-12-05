@@ -431,6 +431,15 @@ async fn session_two_from_the_final_bundle(
         &first.base,
     )
     .await;
+    // Issue 1148: the stage's one bucket holds session 1's summary beside its bundle; a later session reads it before the engine starts.
+    d2.aws.put(
+        &keys::summary_key_t(RUN, 1),
+        first
+            .d1
+            .aws
+            .get(&keys::summary_key(RUN))
+            .expect("session 1's summary"),
+    );
     if let Some(copy) = copy {
         d2.aws.put(&keys::snapshot_bundle_key_t(RUN, 1), copy);
     }

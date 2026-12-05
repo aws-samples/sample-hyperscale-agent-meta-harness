@@ -283,10 +283,13 @@ pub struct RunItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_from: Option<String>,
     /// Why the run is `paused` or `stalled`, as a short code, a colon and a plain sentence (`total_time: the run used the 24 hours it
-    /// was given`). Written by `finalize` with the status; absent for every other status and for an item written before the member existed.
+    /// was given`). Written by `finalize` with the status. Protocol 1.73.0 (issue 1107): a `blocked` run's too, written by `mark-blocked` with
+    /// the status: the code `blocked` and the first 1,000 characters of the reason of its `goal.blocked` event. Absent for every other status,
+    /// for a held run that never started, and for an item written before the member existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_reason: Option<String>,
-    /// How a `paused` or `stalled` run can go on. Written with `status_reason`.
+    /// How a `paused` or `stalled` run can go on; `none` for a `blocked` run with a `status_reason` (protocol 1.73.0, issue 1107).
+    /// Written with `status_reason`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_mode: Option<crate::goal::ResumeMode>,
     /// The number of the run's last slice (the session the run ended in, or is in now); absent for a run of one session written before the

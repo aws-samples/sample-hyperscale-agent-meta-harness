@@ -225,6 +225,13 @@ pub fn predates_memory_guard_words(keys: &[&str]) -> String {
     )
 }
 
+/// What `ham` says when the stage predates the switch of the move to the same vendor's next model after a content filter (issue 1151):
+/// the key that put the member into the request, with its value, and the two ways out. The request is not sent again without the member,
+/// because the run must not look as if it had taken the setting.
+pub fn predates_content_filter_switch_words() -> String {
+    "this stage predates the switch of the move to the same vendor's next model after a content filter, so it cannot start a run with run.content_filter_switch = false; run `ham config unset run.content_filter_switch` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
+}
+
 /// What `ham` says when the stage predates the retries after the engine's idle timeout (issues 1130 and 1138): the key that put the member
 /// into the request, with its value, and the two ways out. Such a stage keeps its own count of resumes on the chosen route, and the
 /// request is not sent again without the member, because the run must not look as if it had taken the setting.
@@ -804,6 +811,23 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-held-runs".into(),
                         message: predates_held_runs_words(&condition),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // Issue 1151: the switch of the move to the same vendor's next model after a content filter, the `contentFilterSwitch` member of
+        // `run.content_filter_switch = false`. The request is not sent again without the member.
+        let result = match (result, req.content_filter_switch) {
+            (Err(ApiError::Http { status: 400, error }), Some(false))
+                if names_member(&error, &body, "contentFilterSwitch") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-content-filter-switch".into(),
+                        message: predates_content_filter_switch_words(),
                         request_id: error.request_id,
                     },
                 });

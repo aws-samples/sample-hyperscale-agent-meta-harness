@@ -103,6 +103,7 @@ pub fn direct_run_request(
         idle_timeout_retries: None,
         read_repos: args.read.clone(),
         start_when: None,
+        content_filter_switch: None,
         test_command: inputs.test_command,
     })
 }
@@ -314,6 +315,9 @@ pub struct ResolvedRun {
     /// The resumes on the chosen route after the engine's own idle timeout (issues 1130 and 1138, `run.idle_timeout_retries`): a count other
     /// than the default reaches the request as `idleTimeoutRetries`; the default or nothing set sends no member.
     pub idle_timeout_retries: Option<u32>,
+    /// Issue 1151: `run.content_filter_switch` of the file: only `false` reaches the request, as `contentFilterSwitch`; on, or nothing set,
+    /// sends no member.
+    pub content_filter_switch: Option<bool>,
     /// The six keys that move limits of the worker:
     /// what is set reaches the request as the `limits` member, the
     /// research budgets in bytes. Nothing set sends no member.
@@ -373,6 +377,7 @@ impl ResolvedRun {
             .map(|r| with_build_settings(r, &self.build))
             .map(|r| with_memory_guard_settings(r, &self.memory_guard))
             .map(|r| with_idle_timeout_retries_setting(r, self.idle_timeout_retries))
+            .map(|r| with_content_filter_switch_setting(r, self.content_filter_switch))
             .map(|r| with_limits_setting(r, &self.limits))
             .map(|r| with_engine_choice(r, self.engine))
             .map(|mut r| {
@@ -625,6 +630,10 @@ pub fn resolve_run_settings_in(
         Key::RunIdleTimeoutRetries,
         layer(false, run.idle_timeout_retries.is_some()),
     ));
+    origins.push((
+        Key::RunContentFilterSwitch,
+        layer(false, run.content_filter_switch.is_some()),
+    ));
     origins.sort_by_key(|(k, _)| *k);
     Ok(ResolvedRun {
         args: out,
@@ -670,6 +679,7 @@ pub fn resolve_run_settings_in(
         idle_timeout_retries: run
             .idle_timeout_retries
             .filter(|n| *n != harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES),
+        content_filter_switch: run.content_filter_switch.filter(|on| !on),
         limits: RunLimits {
             interrupts: run.max_interrupts,
             questions: run.max_questions,
@@ -899,6 +909,17 @@ pub fn with_build_settings(
 ) -> StartDirectRunRequest {
     let mut request = request;
     request.build = (!build.is_empty()).then_some(*build);
+    request
+}
+
+/// `request` with the user's `run.content_filter_switch` (issue 1151): the move to the same vendor's next model after a content filter is
+/// on by default, so only `false` is sent (`contentFilterSwitch: false`); on, or no setting, leaves the member out and the request as it was.
+pub fn with_content_filter_switch_setting(
+    request: StartDirectRunRequest,
+    on: Option<bool>,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    request.content_filter_switch = (on == Some(false)).then_some(false);
     request
 }
 

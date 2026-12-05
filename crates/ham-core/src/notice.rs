@@ -105,6 +105,7 @@ fn class_words(class: &str) -> String {
         "transient" => "temporary".into(),
         "permanent" => "permanent".into(),
         "unavailable" => "route unavailable".into(),
+        "content_filter" => "content filter".into(),
         other => clean(other),
     }
 }
@@ -153,6 +154,10 @@ fn switch(v: &Value) -> String {
         Some("transient") => ", after a temporary failure".to_string(),
         Some("permanent") => ", after a permanent failure".to_string(),
         Some("unavailable") => ", because the route was unavailable".to_string(),
+        // Issue 1151: the worker moved the run to another model of the same vendor after the provider's content filter blocked a response.
+        Some("content_filter") => {
+            ", because the model provider's content filter blocked a response".to_string()
+        }
         Some(other) => format!(", after a failure ({})", class_words(other)),
         None => String::new(),
     };

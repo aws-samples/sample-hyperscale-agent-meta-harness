@@ -131,6 +131,7 @@ async fn run(first: Script, later: Vec<Script>, confirms: Vec<Option<String>>) -
     let wiring = InputWiring {
         delivery: None,
         starter: None,
+        pushed: None,
         policy: InputPolicy {
             wait: Duration::from_secs(1800),
             max_requests: 3,

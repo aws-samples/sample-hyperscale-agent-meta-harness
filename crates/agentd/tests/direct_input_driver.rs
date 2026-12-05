@@ -388,6 +388,7 @@ fn start(s: Setup) -> Live {
     let wiring = InputWiring {
         delivery: None,
         starter: None,
+        pushed: None,
         policy: s.policy,
         instructions: rx,
         cancel: cancel_rx,
@@ -1455,4 +1456,277 @@ async fn b889_a_fresh_conversation_inside_a_session_does_not_say_the_note_again(
         "{notes} events with reason disk_note, expected the two rows once: {reasons:?}"
     );
     assert_eq!(reasons, ["disk_low", "disk_note", "disk_note"]);
+}
+
+// ---- issue 1151: a model the content filter blocked stays out for the session's later prompts (the check's major M1) ------------
+
+const I1151_FILTER: &str = "Internal error: Model returned no content because the response was blocked by a content filter. Retrying is unlikely to help — try rephrasing the request.";
+
+fn i1151_filter() -> Vec<Step> {
+    vec![Step::ErrorWith(-32603, I1151_FILTER, json!({}))]
+}
+
+/// The user's Claude Opus 5.5 US, its global profile and Claude Sonnet 5.5 US: a block on Opus moves the session to Sonnet.
+fn i1151_setup(script: Script) -> Setup {
+    let mut s = Setup::new(script);
+    s.plan.failover = Some(FailoverPlan::new(vec![
+        route(MODEL),
+        route(MODEL_B),
+        route(MODEL_C),
+    ]));
+    s.routes = vec![model(MODEL), model(MODEL_B), model(MODEL_C)];
+    s
+}
+
+fn i1151_models_set(proc: &Received) -> Vec<String> {
+    proc.lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m["method"] == "session/set_config_option")
+        .map(|m| m["params"]["value"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn i1151_offered(q: &Value) -> Vec<String> {
+    q["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_a_prompt_the_person_sends_after_a_block_does_not_go_back_to_the_blocked_model() {
+    let mut live = start(i1151_setup(Script::new(vec![vec![
+        // Stage one: Opus is blocked, the session moves to Sonnet and the turn ends there.
+        i1151_filter(),
+        end_turn("I looked at the code."),
+        // Stage two, the person's prompt: Sonnet is blocked too.
+        i1151_filter(),
+        // Only a session that went back to the blocked Opus reaches this answer.
+        end_turn("Added it on Opus."),
+    ]])));
+    let q = live.needs_input(1).await;
+    let id = q["requestId"].as_str().unwrap().to_string();
+    live.answer(&id, InstructAction::ContinueWithPrompt, Some("go on"), None)
+        .await;
+    let (end, _, procs) = live.finish().await;
+    assert_eq!(
+        i1151_models_set(&procs[0]),
+        [MODEL_C],
+        "the session never goes back to the blocked Opus 5.5"
+    );
+    assert_eq!(end.switches.len(), 1, "{:?}", end.switches);
+    assert_ne!(end.raw.message, "Added it on Opus.");
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_the_question_after_a_block_does_not_offer_the_blocked_model() {
+    let mut live = start(i1151_setup(Script::new(vec![vec![
+        i1151_filter(),
+        end_turn("I looked at the code."),
+    ]])));
+    let q = live.needs_input(1).await;
+    // The engine is on Sonnet; both routes of the blocked Opus are left out, so no other model is offered.
+    assert_eq!(q["models"], json!([]), "{q}");
+    let id = q["requestId"].as_str().unwrap().to_string();
+    live.answer(&id, InstructAction::Finish, None, None).await;
+    let (_, _, procs) = live.finish().await;
+    assert_eq!(i1151_models_set(&procs[0]), [MODEL_C]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_a_block_with_no_switch_keeps_the_blocked_model_out_of_the_question() {
+    let mut script = Script::new(vec![vec![i1151_filter(), end_turn("never")]]);
+    // The engine does not take the model it is asked for: the switch to Sonnet fails and the session stays on the blocked Opus.
+    script.refuse_model = true;
+    let mut live = start(i1151_setup(script));
+    let q = live.needs_input(1).await;
+    assert_eq!(
+        i1151_offered(&q),
+        [MODEL_C],
+        "the blocked model's other profile is not offered: {q}"
+    );
+    let id = q["requestId"].as_str().unwrap().to_string();
+    live.answer(&id, InstructAction::Finish, None, None).await;
+    let (end, _, _) = live.finish().await;
+    assert!(end.switches.is_empty(), "{:?}", end.switches);
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_a_fresh_session_offers_the_blocked_model_again() {
+    // The fresh session is refused an engine that kept the model it was switched to (the scripted engine keeps it for every session of
+    // its process), so it begins on the user's model in a new process.
+    let mut s = i1151_setup(Script::new(vec![vec![
+        i1151_filter(),
+        end_turn("I looked at the code."),
+    ]]));
+    s.later = vec![Script::new(vec![vec![end_turn("I looked again.")]])];
+    s.tree = vec![Some(0), Some(0), Some(0)];
+    let mut live = start(s);
+    let q = live.needs_input(1).await;
+    assert_eq!(q["models"], json!([]), "{q}");
+    let id = q["requestId"].as_str().unwrap().to_string();
+    live.answer(
+        &id,
+        InstructAction::NewSessionWithPrompt,
+        Some("start over"),
+        None,
+    )
+    .await;
+    // The fresh session begins on the user's Opus 5.5 with a new history: the blocks of the first session do not hold in it.
+    let q2 = live.needs_input(2).await;
+    assert_eq!(i1151_offered(&q2), [MODEL_B, MODEL_C], "{q2}");
+    let id2 = q2["requestId"].as_str().unwrap().to_string();
+    live.answer(&id2, InstructAction::Finish, None, None).await;
+    live.finish().await;
+}
+
+// ---- review of the fix round of issue 1151: a later prompt after a block whose switch could not be made ------------------------
+
+#[tokio::test(start_paused = true)]
+async fn q774c_an_answer_after_a_switch_that_failed_does_not_send_the_prompt_to_the_blocked_model()
+{
+    let mut script = Script::new(vec![vec![
+        i1151_filter(),
+        end_turn("Answered on the blocked Opus."),
+    ]]);
+    // The engine does not take the model it is asked for: the switch to Sonnet fails and the session stays on the blocked Opus.
+    script.refuse_model = true;
+    let mut live = start(i1151_setup(script));
+    let q = live.needs_input(1).await;
+    let id = q["requestId"].as_str().unwrap().to_string();
+    live.answer(&id, InstructAction::ContinueWithPrompt, Some("go on"), None)
+        .await;
+    let (end, _, procs) = live.finish().await;
+    let prompts = methods(&procs[0])
+        .iter()
+        .filter(|m| *m == "session/prompt")
+        .count();
+    assert_eq!(
+        prompts, 1,
+        "the person's prompt went to the blocked Opus 5.5: {:?}",
+        end.raw.message
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn q774c_an_answer_after_a_block_with_no_model_of_the_vendor_left_does_not_go_to_the_blocked_model()
+ {
+    // Claude Opus 5.5 US, its global profile and a model of another vendor: no model of the vendor is left after the block.
+    let mut s = Setup::new(Script::new(vec![vec![
+        i1151_filter(),
+        end_turn("Answered on the blocked Opus."),
+    ]]));
+    s.plan.failover = Some(FailoverPlan::new(vec![
+        route(MODEL),
+        route(MODEL_B),
+        route("us.openai.gpt-6-2-sol"),
+    ]));
+    s.routes = vec![model(MODEL), model(MODEL_B), model("us.openai.gpt-6-2-sol")];
+    let mut live = start(s);
+    let q = live.needs_input(1).await;
+    assert_eq!(i1151_offered(&q), ["us.openai.gpt-6-2-sol"], "{q}");
+    let id = q["requestId"].as_str().unwrap().to_string();
+    live.answer(&id, InstructAction::ContinueWithPrompt, Some("go on"), None)
+        .await;
+    let (end, _, procs) = live.finish().await;
+    let prompts = methods(&procs[0])
+        .iter()
+        .filter(|m| *m == "session/prompt")
+        .count();
+    assert_eq!(
+        prompts, 1,
+        "the person's prompt went to the blocked Opus 5.5: {:?}",
+        end.raw.message
+    );
+}
+
+/// Issue 1151: what follows a prompt the guard did not send. When every move away from the blocked model fails, the next
+/// question offers no route of the blocked model and nothing more is sent to it.
+#[tokio::test(start_paused = true)]
+async fn i1151_after_a_prompt_the_guard_held_back_the_run_asks_again_without_the_blocked_model() {
+    let mut script = Script::new(vec![vec![
+        i1151_filter(),
+        end_turn("Answered on the blocked Opus."),
+    ]]);
+    // The engine does not take the model it is asked for: every move away from the blocked Opus fails.
+    script.refuse_model = true;
+    let mut live = start(i1151_setup(script));
+    let q = live.needs_input(1).await;
+    let id = q["requestId"].as_str().unwrap().to_string();
+    live.answer(&id, InstructAction::ContinueWithPrompt, Some("go on"), None)
+        .await;
+    let q2 = live.needs_input(2).await;
+    assert_eq!(
+        i1151_offered(&q2),
+        [MODEL_C],
+        "the second question offers no route of the blocked Opus: {q2}"
+    );
+    let id2 = q2["requestId"].as_str().unwrap().to_string();
+    live.answer(&id2, InstructAction::Finish, None, None).await;
+    let (end, _, procs) = live.finish().await;
+    let prompts = methods(&procs[0])
+        .iter()
+        .filter(|m| *m == "session/prompt")
+        .count();
+    assert_eq!(prompts, 1, "{:?}", end.raw.message);
+    assert_eq!(
+        classify(&end.raw).outcome,
+        DirectOutcome::StoppedProviderError,
+        "{:?}",
+        end.raw.watched
+    );
+    assert_eq!(
+        i1151_models_set(&procs[0]),
+        [MODEL_C, MODEL_C],
+        "the block asked for Sonnet once and the held prompt asked for it again"
+    );
+}
+
+/// Issue 1151: after such a prompt the person can move the run to a model of another vendor, and the run goes on there.
+#[tokio::test(start_paused = true)]
+async fn i1151_after_a_prompt_the_guard_held_back_the_person_can_move_the_run_to_another_vendor() {
+    let sol = "us.openai.gpt-6-2-sol";
+    let mut s = Setup::new(Script::new(vec![vec![
+        i1151_filter(),
+        end_turn("Built on Sol."),
+    ]]));
+    s.plan.failover = Some(FailoverPlan::new(vec![
+        route(MODEL),
+        route(MODEL_B),
+        route(sol),
+    ]));
+    s.routes = vec![model(MODEL), model(MODEL_B), model(sol)];
+    s.tree = vec![Some(0), Some(0), Some(3), Some(3)];
+    let mut live = start(s);
+    let q = live.needs_input(1).await;
+    let id = q["requestId"].as_str().unwrap().to_string();
+    live.answer(&id, InstructAction::ContinueWithPrompt, Some("go on"), None)
+        .await;
+    let q2 = live.needs_input(2).await;
+    assert_eq!(i1151_offered(&q2), [sol], "{q2}");
+    let id2 = q2["requestId"].as_str().unwrap().to_string();
+    live.answer(
+        &id2,
+        InstructAction::TryModel,
+        Some("go on, on Sol"),
+        Some(sol),
+    )
+    .await;
+    let (end, _, procs) = live.finish().await;
+    let prompts = methods(&procs[0])
+        .iter()
+        .filter(|m| *m == "session/prompt")
+        .count();
+    assert_eq!(prompts, 2, "{:?}", end.raw.message);
+    assert_eq!(i1151_models_set(&procs[0]), [sol]);
+    assert_eq!(end.raw.message, "Built on Sol.");
+    assert_eq!(
+        end.switches.last().map(|s| s.class.as_str()),
+        Some("user"),
+        "{:?}",
+        end.switches
+    );
 }

@@ -43,6 +43,10 @@
 //! before the service moves the run to the next route. Its bounds and default are the protocol's; a count other than the default reaches a
 //! request as `idleTimeoutRetries`.
 //!
+//! The row `run.content_filter_switch` (issue 1151) is the switch of the move to another model of the same vendor after the model provider's
+//! content filter blocked a response. It is on unless the file says `false`, which is the only value that reaches a request (the
+//! `contentFilterSwitch` member).
+//!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
 //! `run.report_command_minutes`) live in the tables `[run]`,
@@ -138,11 +142,12 @@ pub enum Key {
     RunMemoryGuardFloorMib,
     RunMemoryGuardEveryMs,
     RunIdleTimeoutRetries,
+    RunContentFilterSwitch,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 58] = [
+    pub const ALL: [Key; 59] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -201,6 +206,7 @@ impl Key {
         Key::RunMemoryGuardFloorMib,
         Key::RunMemoryGuardEveryMs,
         Key::RunIdleTimeoutRetries,
+        Key::RunContentFilterSwitch,
     ];
 
     /// The row of this key.
@@ -416,6 +422,12 @@ impl Key {
                     .run
                     .get_or_insert_with(RunTable::default)
                     .idle_timeout_retries,
+            ),
+            Key::RunContentFilterSwitch => Slot::Bool(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .content_filter_switch,
             ),
             Key::RunProviderSharing => Slot::Bool(
                 &mut cfg
@@ -745,7 +757,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 58] = [
+pub static ROWS: [Row; 59] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1707,6 +1719,21 @@ pub static ROWS: [Row; 58] = [
             },
             "Idle retries",
             "How many times the service resumes a run on the model route you chose after the engine's own idle timeout ends a model request, before it moves the run to the next route: the same model's other route first, then the next model. A higher number waits longer on a slow route; 0 moves the run at the first timeout. Every other failure keeps the service's own count, which also bounds this one, and a run with one route keeps that count.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(true),
+        default_text: "on",
+        wire: Some("contentFilterSwitch"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunContentFilterSwitch,
+            ("run", "content_filter_switch"),
+            "run.content_filter_switch",
+            Kind::Bool,
+            "Filter switch",
+            "On, when the model provider's content filter blocks a response, the run moves to the next model of the same vendor that the run may use (Claude Opus 5.5 moves to Claude Sonnet 5.5), and the blocked model is not tried again in that session. Off, the run ends on the model provider: it is stalled, and its card shows the provider's text.",
         )
     },
 ];

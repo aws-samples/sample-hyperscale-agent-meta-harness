@@ -153,6 +153,7 @@ fn b981_a_start_refuses_a_rules_file_named_agents_md_in_the_words_of_the_engine_
             engine: engine.map(str::to_string),
             provider_sharing: None,
             start_when: None,
+            no_follow: false,
             test_command_file: None,
             read: Vec::new(),
         };

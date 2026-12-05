@@ -167,11 +167,20 @@ fn runs_leaves_out_probe_runs_unless_probes_asks_for_them() {
 
 #[test]
 fn subcommands_parse() {
-    assert_eq!(cmd(&["watch"]), Command::Watch { run_id: None });
+    assert_eq!(
+        cmd(&["watch"]),
+        Command::Watch {
+            run_id: None,
+            no_download: false,
+            once: false
+        }
+    );
     assert_eq!(
         cmd(&["watch", "R1"]),
         Command::Watch {
-            run_id: Some("R1".into())
+            run_id: Some("R1".into()),
+            no_download: false,
+            once: false
         }
     );
     assert_eq!(
@@ -327,6 +336,8 @@ fn every_command_variant_round_trips_through_to_argv() {
         Command::Runs { probes: true },
         Command::Watch {
             run_id: Some("R1".into()),
+            no_download: false,
+            once: false,
         },
         Command::Cancel {
             run_id: "R1".into(),
@@ -380,6 +391,7 @@ fn every_command_variant_round_trips_through_to_argv() {
             engine: None,
             provider_sharing: None,
             start_when: None,
+            no_follow: false,
             test_command_file: None,
             read: Vec::new(),
         }),
@@ -388,6 +400,8 @@ fn every_command_variant_round_trips_through_to_argv() {
             text: "go on".into(),
             request_id: Some("Q1".into()),
             no_wait: true,
+            next: false,
+            now: false,
         },
         Command::NewSession {
             run_id: "R1".into(),
@@ -487,6 +501,7 @@ fn direct_args() -> impl Strategy<Value = DirectArgs> {
                 engine: None,
                 provider_sharing: None,
                 start_when: None,
+                no_follow: false,
                 test_command_file: None,
                 read: Vec::new(),
             },
@@ -496,7 +511,13 @@ fn command() -> impl Strategy<Value = Command> {
     prop_oneof![
         direct_args().prop_map(Command::StartDirect),
         any::<bool>().prop_map(|probes| Command::Runs { probes }),
-        proptest::option::of(id()).prop_map(|run_id| Command::Watch { run_id }),
+        (proptest::option::of(id()), any::<bool>(), any::<bool>()).prop_map(
+            |(run_id, no_download, once)| Command::Watch {
+                run_id,
+                no_download,
+                once
+            }
+        ),
         (id(), any::<bool>()).prop_map(|(run_id, discard)| Command::Cancel { run_id, discard }),
         (
             id(),

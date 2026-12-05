@@ -149,6 +149,8 @@ where
     if !inner.failover.switches.is_empty() {
         inner.failover.final_model = Some(plan.model.clone());
     }
+    // Issue 1151: a block of the content filter belongs to the session whose history holds the blocked turn.
+    inner.failover.blocked_models.clear();
     inner.fresh.push(DirectFreshSession {
         n: inner.sessions,
         trigger: spec.trigger.as_str().to_string(),

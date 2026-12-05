@@ -1715,7 +1715,7 @@ expression: value
               "type": "null"
             }
           ],
-          "description": "How a `paused` or `stalled` run can go on. Written with `status_reason`."
+          "description": "How a `paused` or `stalled` run can go on; `none` for a `blocked` run with a `status_reason` (protocol 1.73.0, issue 1107).\nWritten with `status_reason`."
         },
         "runId": {
           "type": "string"
@@ -1765,7 +1765,7 @@ expression: value
           "$ref": "#/$defs/GoalStatus"
         },
         "statusReason": {
-          "description": "Why the run is `paused` or `stalled`, as a short code, a colon and a plain sentence (`total_time: the run used the 24 hours it\nwas given`). Written by `finalize` with the status; absent for every other status and for an item written before the member existed.",
+          "description": "Why the run is `paused` or `stalled`, as a short code, a colon and a plain sentence (`total_time: the run used the 24 hours it\nwas given`). Written by `finalize` with the status. Protocol 1.73.0 (issue 1107): a `blocked` run's too, written by `mark-blocked` with\nthe status: the code `blocked` and the first 1,000 characters of the reason of its `goal.blocked` event. Absent for every other status,\nfor a held run that never started, and for an item written before the member existed.",
           "type": [
             "string",
             "null"

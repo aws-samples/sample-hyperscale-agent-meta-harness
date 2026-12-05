@@ -40,6 +40,8 @@ fn say_takes_the_run_and_the_text() {
             text: "Run the sleeps in the background.".into(),
             request_id: None,
             no_wait: false,
+            next: false,
+            now: false,
         }
     );
 }

@@ -1106,6 +1106,8 @@ async fn start_and_prompt(
     // The resumes on the chosen route after the engine's own idle timeout (issues 1130 and 1138): checked again here, before anything is
     // placed; the failover plan below gets them.
     let idle_retries = request::idle_timeout_retries(&start)?;
+    // Issue 1151: the move to another model of the same vendor after a content filter, unless the request switched it off.
+    let filter_switch = request::content_filter_switch(&start);
     st.request_sha = req.request.sha256.clone();
     st.prompt_bytes = start.prompt.len() as u64;
     st.nudge_max = start.nudge.as_ref().map(|n| n.max_nudges);
@@ -2042,7 +2044,13 @@ async fn start_and_prompt(
         }
         // The block as the engine reads it, for the summary: the run's records say what the engine was told. It becomes a member of the
         // summary only once the first prompt was written (after the stage loop, below).
-        let delivery_note = delivery_word::block_with(delivery.as_ref(), st.starter.as_ref());
+        // Issues 1120 and 1121: the branch the delivery pushes, and the run a follow-up continues.
+        let pushed = delivery_word::Pushed::of(
+            &req.run_id,
+            start.continue_from.as_ref().map(|c| c.run_id.as_str()),
+        );
+        let delivery_note =
+            delivery_word::block_all(delivery.as_ref(), st.starter.as_ref(), pushed.as_ref());
         let plan = PromptPlan {
             cwd: top,
             engine: req.engine.clone(),
@@ -2050,9 +2058,10 @@ async fn start_and_prompt(
             // The user's text as typed; a run in the earlier records folder gets one line before it (COMPAT-CAH-DATA). The
             // harness's word on how the run delivers comes first, in every session of the run; a run that switched the block off
             // gets nothing before its text.
-            prompt: delivery_word::with_block_and(
+            prompt: delivery_word::with_block_all(
                 delivery.as_ref(),
                 st.starter.as_ref(),
+                pushed.as_ref(),
                 &match &st.records_line {
                     Some(line) => format!("{line}\n\n{first}"),
                     None => first.to_string(),
@@ -2088,6 +2097,7 @@ async fn start_and_prompt(
                 let mut f = FailoverPlan::new(routes.clone());
                 f.fallback_retries = cfg.direct.failover_retries;
                 f.idle_timeout_retries = idle_retries;
+                f.content_filter_switch = filter_switch;
                 f.return_dwell = cfg.direct.failover_dwell;
                 f.wait_base = cfg.direct.failover_wait;
                 f.wait_cap = cfg.direct.failover_wait_cap;
@@ -2123,6 +2133,7 @@ async fn start_and_prompt(
             start.limits.unwrap_or_default(),
             delivery,
             st.starter.clone(),
+            pushed,
         )
         .await;
         let end = run_direct_stages(
@@ -2483,6 +2494,7 @@ async fn input_wiring(
     limits: harness_protocol::direct::RunLimits,
     delivery: Option<harness_protocol::direct::DirectDelivery>,
     starter: Option<dox::Made>,
+    pushed: Option<delivery_word::Pushed>,
 ) -> Option<InputWiring> {
     let d = &app.cfg.direct;
     let wait = req
@@ -2545,6 +2557,7 @@ async fn input_wiring(
         task: task.to_string(),
         delivery,
         starter,
+        pushed,
         engine_label: crate::engine::direct::engine_label(&req.engine).to_string(),
         routes: if routes.len() > 1 {
             routes
@@ -3122,11 +3135,14 @@ pub const CARRY_FAILED: &str = "carry: ";
 /// ([`slice::carry_into_tree`]). Each copy of this session then holds them, and its own end commit leaves them out again and names them.
 ///
 /// That session's summary (`turns/<k>/summary.json`) says whether anything is to be carried: its `leftOut` with `copied` (the copy of the
-/// end was saved after the commit and holds the files). No summary, a summary without `leftOut`, and one whose copy was not saved carry
-/// nothing, and the copy is then not read. Once the summary names files left out and copied, every further step must work: an `Err` ends
+/// end was saved after the commit and holds the files). A summary without `leftOut`, and one whose copy was not saved, carry nothing, and
+/// the copy is then not read. A missing summary carries nothing only when the record of that session's newest copy shows no copy of its
+/// end on another commit than the restored head ([`end_copy_off_the_head`]); otherwise it ends the setup, because the summary's upload can
+/// fail after the copy of the end was stored. Once the summary names files left out and copied, every further step must work: an `Err` ends
 /// the setup, and the caller keeps this session from writing a commit, a bundle or a copy, so the service starts the session again from
 /// the same bundle or delivers the earlier session's work, whose copy is then still the run's newest. The copy's own commit decides what
-/// is carried: the entries it adds to the restored head, when it is on top of exactly that head.
+/// is carried: the entries it adds to the restored head. A copy that is not on top of exactly that head, or adds nothing to it, is not the
+/// copy the summary names, and it ends the setup too: a session that started would let its own copies replace the one that holds the files.
 #[allow(clippy::too_many_arguments)]
 async fn carry_left_out(
     app: &App,
@@ -3159,8 +3175,29 @@ async fn carry_left_out(
     {
         Ok(_) => {}
         // The worker's role may list the bucket only under its own prefixes, and S3 answers 403 for an absent key to a caller that may not
-        // list it, so a 403 is a missing summary too ([`copies_before`]).
-        Err(e) if e.contains(" returned 404") || e.contains(" returned 403") => return Ok(()),
+        // list it, so a 403 is a missing summary too ([`copies_before`]). A missing summary does not show that nothing was left out: its
+        // upload can fail after the bundle and the copy of the end were stored, and the service hands the run over all the same. The
+        // record of that session's newest copy then decides ([`end_copy_off_the_head`]).
+        Err(e) if e.contains(" returned 404") || e.contains(" returned 403") => {
+            return if end_copy_off_the_head(
+                app,
+                s3_objects,
+                creds,
+                bucket,
+                run,
+                k,
+                &restored.restore_head,
+                agent_data,
+            )
+            .await?
+            {
+                Err(format!(
+                    "{CARRY_FAILED}the summary of session {k} is missing, and its copy of the end is of another commit than the one this session started on, so that copy may hold files the session left out"
+                ))
+            } else {
+                Ok(())
+            };
+        }
         Err(e) => {
             return Err(format!(
                 "{CARRY_FAILED}the summary of session {k} could not be read: {}",
@@ -3202,19 +3239,85 @@ async fn carry_left_out(
         .await
         .map_err(|e| format!("{CARRY_FAILED}{e}"))?
     {
-        slice::Carry::Nothing => app.log.line(&format!(
-            "{CARRIED}the summary of session {k} names {} file(s) left out, and its copy of the end adds none to the commit this session started on",
+        slice::Carry::Nothing => Err(format!(
+            "{CARRY_FAILED}the summary of session {k} names {} file(s) left out, and its copy of the end adds none to the commit this session started on",
             left.files
         )),
-        slice::Carry::NotOnHead => app.log.line(&format!(
-            "{CARRIED}the copy of session {k}'s end is not on top of the commit this session started on, so nothing is carried"
+        slice::Carry::NotOnHead => Err(format!(
+            "{CARRY_FAILED}the copy of session {k}'s end is not on top of the commit this session started on, so the {} file(s) its summary names cannot be put back",
+            left.files
         )),
-        slice::Carry::Carried { written, there } => app.log.line(&format!(
-            "{CARRIED}{} file(s) that the commit of session {k} left out are in the work tree, untracked ({written} written, {there} there already); the end of this session scans them again",
-            written.saturating_add(there)
-        )),
+        slice::Carry::Carried { written, there } => {
+            app.log.line(&format!(
+                "{CARRIED}{} file(s) that the commit of session {k} left out are in the work tree, untracked ({written} written, {there} there already); the end of this session scans them again",
+                written.saturating_add(there)
+            ));
+            Ok(())
+        }
     }
-    Ok(())
+}
+
+/// Issue 1148, root invariant 9: whether the newest copy of session `k`, whose summary is missing, is a copy of its end on another commit
+/// than `head`, the commit the later session restored from that session's final bundle. A copy of the end that left nothing out is that
+/// head itself, unless the copy of the head failed and the end saved its fallback copy (`final_copy(None)`): that copy is a new commit on
+/// the parent of the last periodic copy, whose record says `final` with another `headSha` although nothing was left out, so a later
+/// session whose earlier summary is missing too stops its setup (it fails closed: nothing is lost, and the run may end early). A copy
+/// that left files out is a commit on top of the head, and only that one can hold a file no bundle holds. The copy's record
+/// (`turns/<k>/snapshot.json`) says which: `"final": true` and its `headSha`. No record (404, or 403 to a role that may not list the
+/// bucket) and a record without `"final"` (a periodic copy: the copy of the end was not stored, and the files left out were then committed
+/// after all) are `false`. A record that cannot be read, or not read as the record of a copy, is an `Err`: it does not show that nothing
+/// was left out.
+#[allow(clippy::too_many_arguments)]
+async fn end_copy_off_the_head(
+    app: &App,
+    s3_objects: &S3Objects,
+    creds: &harness_protocol::api::internal::ProcessCredentials,
+    bucket: &str,
+    run: &str,
+    k: u32,
+    head: &str,
+    agent_data: &Path,
+) -> Result<bool, String> {
+    let file = agent_data.join("carry-record.json");
+    let uri = s3::uri(bucket, &s3::snapshot_json_key_t(run, k));
+    match start_read(
+        app,
+        s3_objects,
+        "the record of an earlier session's copy",
+        &uri,
+        creds,
+        &file,
+    )
+    .await
+    {
+        Ok(_) => {}
+        Err(e) if e.contains(" returned 404") || e.contains(" returned 403") => return Ok(false),
+        Err(e) => {
+            return Err(format!(
+                "{CARRY_FAILED}the summary of session {k} is missing, and the record of its copy of the end could not be read: {}",
+                scrub_detail(&e)
+            ));
+        }
+    }
+    let unreadable = || {
+        format!(
+            "{CARRY_FAILED}the summary of session {k} is missing, and the record of its copy of the end cannot be read as one"
+        )
+    };
+    let record = std::fs::read(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .filter(serde_json::Value::is_object)
+        .ok_or_else(unreadable)?;
+    match record.get("final") {
+        None | Some(serde_json::Value::Bool(false)) => Ok(false),
+        Some(serde_json::Value::Bool(true)) => record
+            .get("headSha")
+            .and_then(serde_json::Value::as_str)
+            .map(|sha| sha != head)
+            .ok_or_else(unreadable),
+        Some(_) => Err(unreadable()),
+    }
 }
 
 /// How long the start of a session waits for what names the copy it started from: the time the watch of the storage waits

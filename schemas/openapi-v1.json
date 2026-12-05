@@ -2082,7 +2082,7 @@
                 "type": "null"
               }
             ],
-            "description": "How a `paused` or `stalled` run can go on. Absent for every other status."
+            "description": "How a `paused` or `stalled` run can go on. Protocol 1.73.0 (issue 1107): a `blocked` run that carries `statusReason` carries\n`none`, because the service resumes no blocked run. Absent for every other run."
           },
           "runId": {
             "type": "string"
@@ -2118,7 +2118,7 @@
             "$ref": "#/components/schemas/GoalStatus"
           },
           "statusReason": {
-            "description": "Why a `paused` or `stalled` run stopped, as the Run item stores it (`code: sentence`). Absent for every other status.",
+            "description": "Why a `paused` or `stalled` run stopped, as the Run item stores it (`code: sentence`). Protocol 1.73.0 (issue 1107): also why\na `blocked` run is blocked, with the code `blocked` and as its sentence the first 1,000 characters of the reason of the run's\n`goal.blocked` event. Absent for every other status, for a held run that never started (its `startWhen` says what it waited\nfor), and for a run that a service before 1.73.0 blocked.",
             "type": [
               "string",
               "null"
@@ -2333,6 +2333,13 @@
               }
             ],
             "description": "Protocol 1.45.0: the user's choice of machine for the session, `microvm` or `instances`. Absent means the stage's own policy\n(what `auto` means too); `ham` sends the member only for the two explicit words, so a user who never sets `run.compute` sends the request\nof an older client. The request type refuses an unknown word before anything is stored. The choice made at session start is recorded on\nthe Agent item and does not change for the run."
+          },
+          "contentFilterSwitch": {
+            "description": "Protocol 1.73.0 (issue 1151): `false` switches off the move to another model of the same vendor after the provider's content filter\nblocked a response, from the user's `run.content_filter_switch`. Otherwise the worker answers such a block with no resume on the\nblocked model and switches the session to the first failover route, in the request's order, of another model of the same vendor.\nWith `false` the run ends on the provider, as in the releases before. Absent (the default) and `true` leave the switch on; only\n`false` is ever sent or stored, so a request that keeps the default is byte for byte the request of protocol 1.70.0. A stage that\npredates the member refuses a request that holds it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "continueFrom": {
             "anyOf": [
@@ -2754,7 +2761,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.72.0"
+    "version": "1.73.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

@@ -67,6 +67,8 @@ fn ran() -> DirectReview {
         seconds: Some(312),
         input_tokens: Some(4321),
         output_tokens: Some(876),
+        cache_read_input_tokens: None,
+        cache_write_input_tokens: None,
         result: Some(REVIEW_COMPLETED.into()),
         delivered_changed_path_count: None,
         delivered_changed_paths: None,
@@ -90,7 +92,10 @@ fn a_round_that_ran_adds_a_section_with_the_one_sentence() {
     assert!(text.contains("## Review round"), "{text}");
     assert!(text.contains(&ran().sentence()), "{text}");
     assert!(text.contains("312 s"), "{text}");
-    assert!(text.contains("4321 input and 876 output tokens"), "{text}");
+    assert!(
+        text.contains("4321 input (not cached) and 876 output tokens"),
+        "{text}"
+    );
     // The section sits between Cline's message and what the harness did; the outcome row is untouched.
     let (a, b, c) = (
         text.find("## Cline's last message").unwrap(),

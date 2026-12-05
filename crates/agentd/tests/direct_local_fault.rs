@@ -264,6 +264,7 @@ async fn run(refuse_switch: bool, prompt_error: (&'static str, Value), answer: P
     let wiring = InputWiring {
         delivery: None,
         starter: None,
+        pushed: None,
         policy: policy(),
         instructions: rx,
         cancel: cancel_rx,

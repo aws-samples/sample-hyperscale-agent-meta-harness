@@ -590,3 +590,19 @@ fn producer_members_match_the_collector() {
         assert!(block.contains(&format!("\"{m}\"")), "permission: {m}");
     }
 }
+
+// Issue 1151: the switch after a response the model provider's content filter blocked says so in plain words.
+#[test]
+fn i1151_a_switch_after_a_content_filter_says_the_filter_blocked_a_response() {
+    let n = only(&progress(
+        1,
+        json!({"turn": 1, "kind": "provider-switch", "n": 1, "from": "us.anthropic.claude-opus-5-5",
+               "to": "global.anthropic.claude-sonnet-5-5", "switchKind": "model", "class": "content_filter",
+               "detail": "engine error -32603: Internal error: Model returned no content because the response was blocked by a content filter."}),
+    ));
+    assert_eq!(n.kind, NoticeKind::ProviderSwitch);
+    assert_eq!(
+        n.text,
+        "Switched to another model (switch 1): Claude Opus 5.5 to Claude Sonnet 5.5, because the model provider's content filter blocked a response."
+    );
+}

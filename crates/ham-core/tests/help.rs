@@ -311,7 +311,7 @@ fn the_usage_forms_of_the_grouped_commands_are_the_ones_the_parser_prints() {
 // ---- every option the parser accepts is in the help of its command --------------------------------------------------------
 
 /// The options of a run, as the parser's arms name them.
-const START_OPTIONS: [&str; 19] = [
+const START_OPTIONS: [&str; 20] = [
     "--prompt",
     "--repo",
     "--new-repo",
@@ -331,11 +331,14 @@ const START_OPTIONS: [&str; 19] = [
     "--allow-third-party",
     "--attach",
     "--compute",
+    "--no-follow",
 ];
 
 /// Every option word of any form of any command: the candidates the parser is asked about.
-const CANDIDATES: [&str; 29] = [
+const CANDIDATES: [&str; 33] = [
     "--probes",
+    "--no-download",
+    "--once",
     "--server",
     "--artifact",
     "--snapshot",
@@ -344,6 +347,8 @@ const CANDIDATES: [&str; 29] = [
     "--request",
     "--no-wait",
     "--text",
+    "--now",
+    "--next",
     "--strict",
     "--replace",
     "--kiro",
@@ -399,7 +404,7 @@ fn every_option_a_command_accepts_is_in_its_help_and_nothing_else_is_offered() {
     // (command, prefix that reaches its option scan, the options it takes)
     let table: Vec<(&str, Vec<&str>, BTreeSet<&str>)> = vec![
         ("runs", vec!["runs"], set(&["--probes"])),
-        ("watch", vec!["watch"], set(&[])),
+        ("watch", vec!["watch"], set(&["--no-download", "--once"])),
         ("cancel", vec!["cancel", RUN], set(&[])),
         ("models", vec!["models"], set(&["--server"])),
         ("pr", vec!["pr", RUN], set(&[])),
@@ -415,7 +420,7 @@ fn every_option_a_command_accepts_is_in_its_help_and_nothing_else_is_offered() {
         (
             "say",
             vec!["say", RUN],
-            set(&["--request", "--no-wait", "--text"]),
+            set(&["--request", "--no-wait", "--text", "--now", "--next"]),
         ),
         (
             "new-session",
@@ -440,7 +445,13 @@ fn every_option_a_command_accepts_is_in_its_help_and_nothing_else_is_offered() {
         (
             "rules",
             vec!["rules", "show"],
-            set(&["--rules", "--continue"]),
+            set(&[
+                "--rules",
+                "--no-rules",
+                "--continue",
+                "--skills",
+                "--no-skills",
+            ]),
         ),
         ("config", vec!["config", "check"], set(&["--strict"])),
         (

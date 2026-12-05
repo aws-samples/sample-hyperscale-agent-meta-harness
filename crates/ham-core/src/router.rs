@@ -660,7 +660,7 @@ fn plain_id(id: &str) -> bool {
 /// The run id a parsed command names, if it takes one.
 fn run_id_of(command: &Command) -> Option<&str> {
     match command {
-        Command::Watch { run_id } => run_id.as_deref(),
+        Command::Watch { run_id, .. } => run_id.as_deref(),
         Command::Resume { run_id, .. } => run_id.as_deref(),
         Command::Cancel { run_id, .. }
         | Command::Pr { run_id }
@@ -816,11 +816,32 @@ fn preview_of(inv: &Invocation) -> Preview {
                 ""
             }
         )),
-        Command::Say { run_id, text, .. } => plain(format!(
-            "Send your message to run {}: \"{}\"",
-            clip(run_id, 40),
-            clip(text, 60)
-        )),
+        // Issue 1123: a message says when it goes; `--now` interrupts the turn, as the app's own `/now` preview asks.
+        Command::Say {
+            run_id,
+            text,
+            next,
+            now,
+            ..
+        } => plain(if *now {
+            format!(
+                "Interrupt the current turn of run {} with your message: \"{}\"",
+                clip(run_id, 40),
+                clip(text, 60)
+            )
+        } else if *next {
+            format!(
+                "Send your message to run {} for after its current turn: \"{}\"",
+                clip(run_id, 40),
+                clip(text, 60)
+            )
+        } else {
+            format!(
+                "Send your message to run {}: \"{}\"",
+                clip(run_id, 40),
+                clip(text, 60)
+            )
+        }),
         Command::Push {
             run_id,
             url,

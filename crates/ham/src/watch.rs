@@ -69,6 +69,65 @@ pub enum WatchError {
     Io(String),
 }
 
+/// What the client does with a run after `ham watch` or a start line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    /// The terminal app's dashboard (a terminal on both ends and no `--json`); it downloads the zip when the run delivers.
+    Dashboard,
+    /// Line output until the run has ended; `download` is false for `--no-download` (issue 1068).
+    Lines { download: bool },
+    /// `ham watch --once` (issues 1079, 1125): one read of the run, one line, nothing downloaded.
+    Once,
+    /// A start with `--no-follow` (issue 1068): nothing after the start line.
+    Detach,
+}
+
+/// [`Follow`] of `ham watch`: `--once` wins; `--no-download` follows in lines on a terminal too, because the dashboard downloads the zip.
+pub fn follow_of_watch(no_download: bool, once: bool, json: bool, terminal: bool) -> Follow {
+    if once {
+        Follow::Once
+    } else if no_download {
+        Follow::Lines { download: false }
+    } else if terminal && !json {
+        Follow::Dashboard
+    } else {
+        Follow::Lines { download: true }
+    }
+}
+
+/// [`Follow`] of a start line (a new run and `ham continue`): `--no-follow` returns after the line, otherwise the run is watched as by
+/// `ham watch`.
+pub fn follow_of_start(no_follow: bool, json: bool, terminal: bool) -> Follow {
+    if no_follow {
+        Follow::Detach
+    } else {
+        follow_of_watch(false, false, json, terminal)
+    }
+}
+
+/// `ham watch <runId> --once` (issues 1079, 1125): the owner check, one read of every event shard, and the line a follow prints first,
+/// the view as JSON (`{"run": ...}`, with `savedCopy` and each agent's `turns`) or the status line. Nothing is followed and nothing is
+/// downloaded; the caller returns with the code of the view's status. The service writes a run's first status event when it creates the
+/// run, so the view of a run that has not started has its status too.
+pub async fn watch_once<P: ControlPlane, O: Write>(
+    api: &Api<P>,
+    run_id: &str,
+    json: bool,
+    out: &mut O,
+) -> Result<RunView, WatchError> {
+    api.get_run(run_id).await.map_err(WatchError::Api)?;
+    let mut state = RunState::new(run_id);
+    api.poll(&mut state).await.map_err(WatchError::Api)?;
+    let view = state.view_at(Some(now_unix()));
+    let line = if json {
+        json!({ "run": view_json(&view) }).to_string()
+    } else {
+        status_line(&view)
+    };
+    writeln!(out, "{line}").map_err(out_err)?;
+    Ok(view)
+}
+
 fn out_err(e: std::io::Error) -> WatchError {
     WatchError::Io(e.to_string())
 }

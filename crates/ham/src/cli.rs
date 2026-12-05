@@ -403,6 +403,14 @@ pub async fn execute<P: ControlPlane>(
             out,
             "a new run starts from the New run form after you confirm it, never from a typed line",
         ),
+        // Issues 1068 and 1079: the two options are for a shell; the terminal app opens the run with a plain watch.
+        Command::Watch {
+            no_download: true, ..
+        }
+        | Command::Watch { once: true, .. } => not_here(
+            out,
+            "--no-download and --once are options of ham watch in a shell; here, watch <runId> opens the run",
+        ),
         Command::Watch { .. } => not_here(
             out,
             "watch follows a run until it ends; the terminal app opens the run instead",
@@ -513,6 +521,8 @@ pub async fn execute<P: ControlPlane>(
             text,
             request_id,
             no_wait,
+            next,
+            now,
         } => {
             let opts = AnswerOptions {
                 request_id: request_id.clone(),
@@ -520,7 +530,17 @@ pub async fn execute<P: ControlPlane>(
                 ..AnswerOptions::default()
             };
             match read_text(text, ctx.stdin) {
-                Ok(t) => commands::cmd_say(api, run_id, &t, &opts, json, out).await,
+                Ok(t) => {
+                    // Issue 1123: a switch sends the text as a message; none answers the open question.
+                    let send = if *now {
+                        Some(harness_protocol::messages::MessageMode::Now)
+                    } else if *next {
+                        Some(harness_protocol::messages::MessageMode::Next)
+                    } else {
+                        None
+                    };
+                    commands::cmd_say(api, run_id, &t, send, &opts, json, out).await
+                }
                 Err(e) => fail_out(out, e),
             }
         }
@@ -673,7 +693,11 @@ async fn dispatch(inv: Invocation, api: &CliApi, cfg: &Config, dir: PathBuf, chu
         Command::Continue(args, explicit) => {
             cmd_continue(api, args, explicit.as_ref(), json, dir, cfg).await
         }
-        Command::Watch { run_id } => {
+        Command::Watch {
+            run_id,
+            no_download,
+            once,
+        } => {
             let run_id = match run_id {
                 Some(r) => r.clone(),
                 None if api.target().is_none() && api.plane().backend_view().is_some() => {
@@ -689,7 +713,8 @@ async fn dispatch(inv: Invocation, api: &CliApi, cfg: &Config, dir: PathBuf, chu
                     Err(e) => return fail(e),
                 },
             };
-            watch_run(api, &run_id, json, dir, cfg).await
+            let follow = crate::watch::follow_of_watch(*no_download, *once, json, interactive());
+            follow_run(api, &run_id, follow, json, dir, cfg).await
         }
         _ => {
             let ctx = ExecContext {
@@ -717,8 +742,10 @@ async fn cmd_start_direct(
 ) -> i32 {
     // The settings first, in the order flag, environment, file, default: a model or a wait that names nothing stops the start before the
     // rules are read or anything is sent. A terminal on both ends and no --json shows the dashboard, so the wait defaults to 30 minutes
-    // there and to none for any other client (design decision B).
-    let resolved = match resolve_run_settings(cfg, &env, args, interactive() && !json) {
+    // there and to none for any other client (design decision B). A start with `--no-follow` shows nothing after its line (issue 1068).
+    let follow = crate::watch::follow_of_start(args.no_follow, json, interactive());
+    let dashboard = follow == crate::watch::Follow::Dashboard;
+    let resolved = match resolve_run_settings(cfg, &env, args, dashboard) {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
@@ -810,7 +837,11 @@ async fn cmd_start_direct(
         );
     }
     let _ = std::io::stdout().flush();
-    watch_run(api, &started.run_id, json, dir, cfg).await
+    if follow == crate::watch::Follow::Detach {
+        // Issue 1068: the start line is the answer; the code is the one of the state that line names (10 for an active run).
+        return exit_code(Some(started.status));
+    }
+    follow_run(api, &started.run_id, follow, json, dir, cfg).await
 }
 
 /// What `ham continue` adds to the start line of `--json`: the target of the new run as the service stores it (`{"mode":"repo","repo":"cc:calc"}`
@@ -928,17 +959,35 @@ async fn cmd_models_server<P: ControlPlane>(
     code
 }
 
-/// The TUI dashboard on a terminal, else line output until the run is finished.
-async fn watch_run(api: &CliApi, run_id: &str, json: bool, dir: PathBuf, cfg: &Config) -> i32 {
-    if !json && interactive() {
-        return tui_dashboard(api, run_id, dir, cfg).await;
-    }
+/// `ham watch` and a start line: the TUI dashboard on a terminal, else line output until the run is finished, with the zip or (issue 1068)
+/// without it, or (issues 1079 and 1125) one read of the run.
+async fn follow_run(
+    api: &CliApi,
+    run_id: &str,
+    follow: crate::watch::Follow,
+    json: bool,
+    dir: PathBuf,
+    cfg: &Config,
+) -> i32 {
+    use crate::watch::Follow;
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let download = match follow {
+        Follow::Dashboard => return tui_dashboard(api, run_id, dir, cfg).await,
+        Follow::Once => {
+            return match crate::watch::watch_once(api, run_id, json, &mut out).await {
+                Ok(view) => exit_of(&view),
+                Err(e) => fail(e),
+            };
+        }
+        Follow::Lines { download } => download,
+        // A start with `--no-follow` returns before it reaches here; nothing else asks for it.
+        Follow::Detach => return 0,
+    };
     let opts = WatchOptions {
         interval: FOCUSED_POLL,
         json,
-        download_dir: Some(dir),
+        download_dir: download.then_some(dir),
     };
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
     match watch(api, run_id, &opts, &mut out, &mut err).await {
         Ok(done) => exit_of(&done.view),
         Err(e) => fail(e),
@@ -1683,6 +1732,23 @@ pub fn clean_tags(tags: &[String]) -> Vec<String> {
     ham_core::runtag::effective::effective("", &[], &cleaned, &[]).tags
 }
 
+/// Issue 1107: `<status>: <sentence>` for a paused, stalled or blocked run whose summary carries `statusReason`, the sentence after its
+/// code, cleaned like every API string. `None` for every other run and for a run without the member (a stage before it stored one).
+fn stop_words(r: &RunSummary) -> Option<String> {
+    use harness_protocol::goal::GoalStatus;
+    let word = match r.status {
+        GoalStatus::Paused => "paused",
+        GoalStatus::Stalled => "stalled",
+        GoalStatus::Blocked => "blocked",
+        _ => return None,
+    };
+    let reason = r.status_reason.as_deref()?;
+    let sentence = reason.split_once(": ").map_or(reason, |(_, t)| t);
+    let sentence = sanitize_line(sentence);
+    let sentence = sentence.trim();
+    (!sentence.is_empty()).then(|| format!("{word}: {sentence}"))
+}
+
 /// Issue 1145: what a run the stage holds waits for, from the service's member alone. A run that is `active` and has a start condition
 /// waits; a run that has ended and still has one never started, because only the stage's launch of the run takes the condition off.
 fn held_words(r: &RunSummary) -> Option<String> {
@@ -1754,6 +1820,12 @@ pub fn runs_line_tagged(r: &RunSummary, name: Option<&str>, tags: &[String]) -> 
     if let Some(a) = &r.aborted {
         line.push_str("  ended early: ");
         line.push_str(&ham_core::state::AbortedView::of(a).line());
+    }
+    // Issue 1107: why a paused, stalled or blocked run stopped, in the service's own words (`statusReason` is `code: sentence`; the line
+    // says the status and the sentence, as the note of the Runs screen does).
+    if let Some(words) = stop_words(r) {
+        line.push_str("  ");
+        line.push_str(&words);
     }
     if let Some(n) = &r.needs_input {
         line.push_str("  needs input: ");

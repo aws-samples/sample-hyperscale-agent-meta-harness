@@ -34,6 +34,29 @@ const OLD_CLOSING: &str = "and give the final message stating only what you ran 
 /// The last words of the default, word for word.
 const CLOSING: &str = "and give the final message stating only what you ran and saw; end it with any closing line that the run's rules ask of every message that ends a prompt.\n";
 
+/// The default review prompt as made it, the default of releases 5.45 to 5.50 that a later change replaced (issues 1128, 1098, 1087
+/// and 1118, `tests/i1128_review_prompt_points.rs`): the body of its recorded copy in
+/// `fixtures/rules/review-defaults.json` (found by the hash of the file), the review file without its frontmatter.
+fn made_by_b1037() -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/rules/review-defaults.json");
+    let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let entry = doc["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["sha256"] == "a58ac962b02eeccad19f35bc32d66ff492e34fefcf85595cfdaf61ac82b0c197")
+        .expect("the recorded copy of the earlier default");
+    let text = entry["text"].as_str().unwrap();
+    let body = &text[text.find("\n---\n").unwrap() + "\n---\n".len()..];
+    assert_eq!(
+        ReviewOptions::with_text(body, None).sha256.as_deref(),
+        Some("91c4c7f466dc3f21cb08565202925d9f2e64dd0f24708ddf0f710001c386320a"),
+        "the review prompt of the earlier default"
+    );
+    body.to_string()
+}
+
 /// The one line of the default that starts point 5.
 fn point_5() -> &'static str {
     let lines: Vec<&str> = DEFAULT_REVIEW_PROMPT
@@ -159,8 +182,10 @@ fn b1037_the_fixture_is_the_default_as_it_was_before_the_change() {
 
 #[test]
 fn b1037_the_default_differs_from_the_text_before_in_two_places_and_no_third() {
+    // The text made: a later change of three other points is pinned by its own test.
+    let made = made_by_b1037();
     let before: Vec<&str> = BEFORE.lines().collect();
-    let now: Vec<&str> = DEFAULT_REVIEW_PROMPT.lines().collect();
+    let now: Vec<&str> = made.lines().collect();
     assert_eq!(before.len(), now.len(), "the default keeps its lines");
     let changed: Vec<usize> = (0..before.len())
         .filter(|&i| before[i] != now[i])
@@ -174,8 +199,8 @@ fn b1037_the_default_differs_from_the_text_before_in_two_places_and_no_third() {
     // The same as one text: the text before with its point 5 and its last words exchanged, and nothing else.
     let with_point = BEFORE.replacen(OLD_POINT_5, POINT_5, 1);
     let expected = format!("{}{CLOSING}", with_point.strip_suffix(OLD_CLOSING).unwrap());
-    assert_eq!(DEFAULT_REVIEW_PROMPT, expected);
-    assert_eq!(point_5(), POINT_5);
+    assert_eq!(made, expected);
+    assert_eq!(made.lines().find(|l| l.starts_with("5 ")), Some(POINT_5));
 }
 
 #[test]

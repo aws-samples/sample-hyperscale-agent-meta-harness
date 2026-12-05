@@ -6,10 +6,12 @@
 use crate::api::Api;
 use crate::api::ApiError;
 use crate::http::ControlPlane;
+use crate::message_routes::mint_message_id;
 use crate::output::Output;
 use ham_core::exit::ERROR;
 use ham_core::input::{
-    InputRequest, check_text_for, ignored_phrase, outcome_phrase, resolve_offered,
+    InputRequest, check_text_for, close_ends_the_run, ignored_phrase, outcome_phrase,
+    resolve_offered,
 };
 use ham_core::models;
 use ham_core::render::model_name;
@@ -23,6 +25,7 @@ use harness_protocol::direct::{
 };
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload};
 use harness_protocol::goal::GoalStatus;
+use harness_protocol::messages::MessageMode;
 use harness_protocol::store::event_shard;
 use harness_protocol::target::RunTarget;
 use serde_json::json;
@@ -109,8 +112,8 @@ pub async fn cmd_cancel<P: ControlPlane>(
 /// A delivered run on a repository target delivered a zip too and opened no pull request
 /// (issue 1075: it changed no file, or the push failed): the line says so, then how the run ended and the run's own detail, which names
 /// the reason. When the run's target cannot be read, the line claims no design and still says how the run ended. A run that ended
-/// blocked or was cleared delivered nothing and opens none: the line says so and where the saved copy of its work is. Any other run
-/// may still get one.
+/// blocked or was cleared delivered nothing and opens none: the line says so and where the saved copy of its work is, and, for a run that
+/// started from another run (a follow-up or a retry, issue 1108), where that run's work is, by its status. Any other run may still get one.
 async fn no_pr_text<P: ControlPlane>(
     api: &Api<P>,
     v: &RunView,
@@ -118,10 +121,17 @@ async fn no_pr_text<P: ControlPlane>(
     status: &str,
 ) -> String {
     if matches!(v.status, Some(GoalStatus::Blocked | GoalStatus::Cleared)) {
-        return format!(
+        let line = format!(
             "run {run_id} has no PR and opens none (status {status}): the run ended without a delivery. {}",
             ham_core::saved_copy::blocked_work(run_id, v.saved.as_ref())
         );
+        return match api.get_run(run_id).await.map(|d| d.summary.continue_from) {
+            Ok(Some(earlier)) => {
+                let status = api.get_run(&earlier).await.map(|d| d.summary.status).ok();
+                format!("{line} {}", earlier_run_text(&earlier, status))
+            }
+            _ => line,
+        };
     }
     if !v.status.is_some_and(GoalStatus::is_delivered) {
         return format!("run {run_id} has no PR yet (status {status})");
@@ -140,6 +150,27 @@ async fn no_pr_text<P: ControlPlane>(
         Err(_) => format!(
             "run {run_id} has no PR (status {status}).{} Get the code with {get_code}",
             how_it_ended(v)
+        ),
+    }
+}
+
+/// The sentence for a run that delivered nothing and started from `earlier` (issue 1108), by that run's `status`: a run that delivered has
+/// its pull request and zip; a blocked or cleared one (the earlier run of a retry) has at most a saved copy; a status that could not be read
+/// names both commands with "if".
+fn earlier_run_text(earlier: &str, status: Option<GoalStatus>) -> String {
+    let e = sanitize_line(earlier);
+    match status {
+        Some(s) if s.is_delivered() => format!(
+            "This run started from run {e}, which delivered its work: ham pr {e} shows its pull request if it opened one, and ham pull {e} \
+             downloads its zip."
+        ),
+        Some(GoalStatus::Blocked | GoalStatus::Cleared) => format!(
+            "This run started from run {e}, which delivered nothing either: ham pull {e} --snapshot downloads its last saved copy, if it \
+             saved one."
+        ),
+        _ => format!(
+            "This run started from run {e}: ham pr {e} shows that run's pull request if it opened one, and ham pull {e} downloads its zip \
+             if it delivered one."
         ),
     }
 }
@@ -630,7 +661,12 @@ pub async fn cmd_answer<P: ControlPlane>(
     json: bool,
     out: &Output,
 ) -> i32 {
-    match answer(api, run_id, want, opts).await {
+    write_answered(answer(api, run_id, want, opts).await, json, out)
+}
+
+/// Writes the result of [`answer`]: the plain sentence (stdout on success, stderr with `ham: ` otherwise) or one JSON line.
+fn write_answered(result: Result<Answered, AnswerError>, json: bool, out: &Output) -> i32 {
+    match result {
         Ok(a) => {
             let (text, code) = answered_text(&a);
             if json {
@@ -646,16 +682,180 @@ pub async fn cmd_answer<P: ControlPlane>(
     }
 }
 
-/// `ham say <runId> '<text>'`.
+/// `ham say <runId> '<text>' [--next | --now]`. Without a switch the text answers the run's open question, or the one `--request` names,
+/// exactly as before: with no open question the command exits 1 with the sentence of [`not_waiting`], so a repeated answer and a say after
+/// `ham finish` send nothing (issue 1123). That sentence names the switches ([`message_hint`]) when the run's session takes messages. With
+/// `send` (`--next` or `--now`) the text goes to the run as a message, after the current turn or as an interrupt ([`say_message`]).
 pub async fn cmd_say<P: ControlPlane>(
     api: &Api<P>,
     run_id: &str,
     text: &str,
+    send: Option<MessageMode>,
     opts: &AnswerOptions,
     json: bool,
     out: &Output,
 ) -> i32 {
-    cmd_answer(api, run_id, &Want::Say(text.to_string()), opts, json, out).await
+    if let Some(mode) = send {
+        return say_message(api, run_id, text, mode, json, out).await;
+    }
+    let want = Want::Say(text.to_string());
+    let result = match answer(api, run_id, &want, opts).await {
+        Err(AnswerError::NotWaiting(s)) => Err(AnswerError::NotWaiting(
+            match message_hint(api, run_id).await {
+                Some(hint) => format!("{s} {hint}"),
+                None => s,
+            },
+        )),
+        other => other,
+    };
+    write_answered(result, json, out)
+}
+
+/// The sentence a plain `ham say` that found no question adds (issue 1123): the switches that send the text as a message. Only for a run
+/// that is active, whose newest closed question did not end it ([`close_ends_the_run`]), and whose session record offers `message.next`;
+/// `--now` is named when the record offers it too. `None` when the run cannot be read, nothing is known of its session, or the session takes
+/// no message: the sentence stays the one of before.
+async fn message_hint<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Option<&'static str> {
+    let mut state = RunState::new(run_id);
+    api.poll(&mut state).await.ok()?;
+    let view = state.view_at(Some(now_unix()));
+    if view.status.is_some_and(|s| s != GoalStatus::Active)
+        || view.input.waiting().is_some()
+        || view
+            .input
+            .history
+            .last()
+            .is_some_and(|l| close_ends_the_run(&l.how))
+    {
+        return None;
+    }
+    let caps = ham_core::engines::Capabilities::from_state(&state);
+    if !caps.is_known() || !caps.offers(ham_core::engines::NEXT_CONTROL) {
+        return None;
+    }
+    Some(if caps.offers(ham_core::engines::NOW_CONTROL) {
+        "To send the text as a message, add --next (after the current turn) or --now (an interrupt)."
+    } else {
+        "To send the text as a message after the current turn, add --next."
+    })
+}
+
+/// `ham say <runId> '<text>' --next | --now` (issue 1123): the text as a message to an active run with no open question, through
+/// `Api::send_message` with a minted id, as the app's chat sends it. Nothing is sent, and the command exits 1, while a question is open (the
+/// text would be its answer), on a run that has ended, after a close that ends the run ([`close_ends_the_run`]: no turn follows to take the
+/// message), and for `--now` when the session's record does not offer an interrupt. A refusal of the message route is the message's
+/// refusal: nothing falls back to the answer path. A send whose answer never came back names the message id: the service may hold it.
+async fn say_message<P: ControlPlane>(
+    api: &Api<P>,
+    run_id: &str,
+    text: &str,
+    mode: MessageMode,
+    json: bool,
+    out: &Output,
+) -> i32 {
+    let flag = match mode {
+        MessageMode::Next => "--next",
+        MessageMode::Now => "--now",
+    };
+    let id = sanitize_line(run_id);
+    let mut state = RunState::new(run_id);
+    if let Err(e) = api.poll(&mut state).await {
+        return fail(
+            out,
+            format!("reading run {id}: {e}; the message was not sent"),
+        );
+    }
+    let view = state.view_at(Some(now_unix()));
+    let engine = ham_core::engines::of_view(&view);
+    if view.input.waiting().is_some() {
+        return fail(
+            out,
+            format!(
+                "{} is waiting for your answer to a question; without {flag}, ham say answers it",
+                engine.name
+            ),
+        );
+    }
+    if view.status.is_some_and(|s| s != GoalStatus::Active) {
+        return fail(
+            out,
+            match mode {
+                MessageMode::Now => format!("run {id} has ended: there is no turn to interrupt"),
+                MessageMode::Next => {
+                    format!("run {id} has ended: no turn follows to take the message")
+                }
+            },
+        );
+    }
+    if let Some(last) = view
+        .input
+        .history
+        .last()
+        .filter(|l| close_ends_the_run(&l.how))
+    {
+        return fail(
+            out,
+            format!(
+                "run {id} takes no further turn: its last question was {}; the message was not sent",
+                last.phrase
+            ),
+        );
+    }
+    if let Err(e) = check_text_for(Some(engine.id), text) {
+        return fail(out, e);
+    }
+    if mode == MessageMode::Now
+        && !ham_core::engines::Capabilities::from_state(&state)
+            .offers(ham_core::engines::NOW_CONTROL)
+    {
+        return fail(
+            out,
+            "this session does not take --now, an interrupt; --next sends the text as a message for after the turn",
+        );
+    }
+    let message_id = mint_message_id();
+    let request = ham_core::messages::plain(message_id.clone(), text, mode);
+    match api.send_message(run_id, &request).await {
+        Ok(sent) => {
+            let m = &sent.message;
+            if json {
+                out.out_line(
+                    json!({"runId": run_id, "messageId": m.message_id, "mode": mode.word(),
+                    "state": m.state, "outcome": sent.outcome}),
+                );
+            } else {
+                out.out_line(format!(
+                    "message {} for run {id} is {}: {}",
+                    m.message_id,
+                    m.state.word(),
+                    ham_core::messages::status_line_for(Some(engine.id), m, m.epoch_no)
+                ));
+            }
+            0
+        }
+        // The service answered: the message was refused, with its words. For a question that opened after the read above, the sentence
+        // adds that `ham say` without the switch answers it.
+        Err(e @ ApiError::Http { .. }) => {
+            let open = matches!(&e, ApiError::Http { error, .. }
+                if error.code == harness_protocol::messages::codes::QUESTION_OPEN);
+            fail(
+                out,
+                if open {
+                    format!(
+                        "run {id} did not take the message: {e}. Without {flag}, ham say answers it."
+                    )
+                } else {
+                    format!("run {id} did not take the message: {e}")
+                },
+            )
+        }
+        Err(e) => fail(
+            out,
+            format!(
+                "it is not known whether run {id} stored message {message_id} ({e}); sending the text again makes a second message"
+            ),
+        ),
+    }
 }
 
 /// `ham new-session <runId> ['<text>']`.

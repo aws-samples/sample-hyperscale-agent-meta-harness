@@ -38,6 +38,9 @@ const AUTHOR: TurnAuthor<'static> = TurnAuthor {
 /// The session record a project's test writes and never adds to git.
 const SESSION: &str = "records/sessions/session-0001.json";
 
+/// The id of another run, made up.
+const OTHER_RUN: &str = "01K6A0000000000000000000S7";
+
 /// The scanner of the build host (`GITLEAKS_BIN`, else `gitleaks` on `PATH`): the pinned gitleaks of `tools.lock`, the delivery's version.
 fn gitleaks() -> PathBuf {
     if let Some(p) = std::env::var_os("GITLEAKS_BIN") {
@@ -447,6 +450,9 @@ struct Case {
     opts: fn(&mut Opts),
     /// A change of the run before it is invoked (the request, the bucket, agentd's data directory).
     before: fn(&mut Direct),
+    /// The first PUT of the copy of the end is held in the store (`before` sets the hold): a line is added to `.git/config` while it is
+    /// held, after the end commit, and then the PUT goes on.
+    settings_change_at_the_held_copy: bool,
 }
 
 impl Default for Case {
@@ -457,6 +463,7 @@ impl Default for Case {
             cfg: |_| {},
             opts: |_| {},
             before: |_| {},
+            settings_change_at_the_held_copy: false,
         }
     }
 }
@@ -483,6 +490,7 @@ async fn whole_run(label: &str, case: Case) -> (Direct, InvocationResponse, Path
     let mut d = Direct::start(opts).await;
     (case.before)(&mut d);
     let end_turn = case.end_turn;
+    let settings_change = case.settings_change_at_the_held_copy;
     let gate = async {
         let until = Instant::now() + Duration::from_secs(60);
         while !the_scenario_is_in_the_tree(&d) {
@@ -499,6 +507,29 @@ async fn whole_run(label: &str, case: Case) -> (Direct, InvocationResponse, Path
         write(&repo, SESSION, &record);
         if end_turn {
             std::fs::write(&steps, "1000000\n").unwrap();
+        }
+        if settings_change {
+            let until = Instant::now() + Duration::from_secs(120);
+            while !d.aws.put_body_held() {
+                assert!(
+                    Instant::now() < until,
+                    "the copy of the end was not held within 120 s"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                d.log
+                    .lines()
+                    .iter()
+                    .any(|l| l.starts_with("direct turn commit left out: ")),
+                "TRIGGER PRESENT: the end commit left the file out before the copy of the end was held: {:?}",
+                d.log.lines()
+            );
+            let config = repo.join(".git").join("config");
+            let mut text = std::fs::read_to_string(&config).unwrap();
+            text.push_str("[ham-test]\n\tnote = changed after the end commit\n");
+            std::fs::write(&config, text).unwrap();
+            d.aws.release_put_body();
         }
     };
     let ((_, resp), ()) = tokio::join!(d.invoke(), gate);
@@ -592,7 +623,7 @@ async fn i1148_a_run_without_time_for_the_scan_commits_every_file() {
     assert_eq!(d.summary().left_out, None);
     assert!(
         d.log.lines().iter().any(|l| l
-            == "direct turn commit secret scan not run: the scanner did not end within 0 s, the time the copy of the end may take"),
+            == "direct turn commit secret scan not run: the scanner did not end within 1 ms, the time the copy of the end may take"),
         "{:?}",
         d.log.lines()
     );
@@ -1001,7 +1032,8 @@ async fn i1148_a_later_session_that_cannot_carry_the_left_out_file_does_not_star
     );
 }
 
-/// A later session whose earlier session left no summary in the bucket starts as before: nothing is carried, and the copy is not read.
+/// A later session whose earlier session left no summary and no record of a copy in the bucket starts as before: nothing is carried, and
+/// the copy is not read.
 #[tokio::test(flavor = "multi_thread")]
 async fn i1148_a_later_session_without_the_earlier_summary_starts_as_before() {
     let (d1, base, head, bundle, _) = session_that_hands_over("i1148-nosummary").await;
@@ -1018,6 +1050,187 @@ async fn i1148_a_later_session_without_the_earlier_summary_starts_as_before() {
         "{:?}",
         d2.log.lines()
     );
+}
+
+/// The later session `d2` did not start: its answer is a failure, the engine got no prompt, its summary is a failed setup whose detail holds
+/// `detail`, and it wrote no bundle and no copy of its own, so the run's newest copy is still session 1's.
+fn setup_stopped(d2: &Direct, resp2: &InvocationResponse, detail: &str) {
+    assert_eq!(resp2.outcome, TurnOutcome::Failed, "{resp2:?}");
+    assert!(d2.prompts_received().is_empty(), "the engine got no prompt");
+    let s2 = summary_2(d2);
+    assert_eq!(s2.outcome, DirectOutcome::StoppedSetupFailed);
+    assert!(
+        s2.detail.as_deref().is_some_and(|d| d.contains(detail)),
+        "{:?}",
+        s2.detail
+    );
+    assert!(
+        d2.aws.get(&keys::bundle_key_t(RUN, 2)).is_none(),
+        "no bundle of session 2"
+    );
+    assert!(
+        d2.aws.get(&keys::snapshot_bundle_key_t(RUN, 2)).is_none(),
+        "no copy of session 2: session 1's copy stays the run's newest"
+    );
+}
+
+/// The check's m1 (root invariant 9): session 1's summary is not in the bucket (its upload failed after its bundle and its copy of the end
+/// were stored), and the service still hands the run over. The record of session 1's copy of the end names a copy on top of the head that
+/// session 2 restored, so session 2 cannot tell that nothing is to be carried: it does not start, and the run's newest copy is still
+/// session 1's, which holds the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1148_a_hand_over_whose_summary_is_missing_keeps_the_file_in_the_newest_copy() {
+    let (d1, base, head, bundle, record) = session_that_hands_over("i1148-no-summary").await;
+    let d2 = second_session(&base, &head, true).await;
+    the_bucket_of_session_2(&d1, &d2, &bundle, true);
+    d2.aws.remove(&keys::summary_key_t(RUN, 1));
+    assert!(
+        d2.aws.get(&keys::summary_key_t(RUN, 1)).is_none()
+            && d2.aws.get(&keys::snapshot_json_key_t(RUN, 1)).is_some(),
+        "TRIGGER PRESENT: the bucket holds session 1's copy and its record, and not its summary"
+    );
+    let (_, resp2) = d2.invoke().await;
+    let prior = d2.dir.join("i1148-no-summary-1.bundle");
+    std::fs::write(&prior, &bundle).unwrap();
+    // The run's newest copy, which `ham pull <run> --snapshot` serves: session 2's when it saved one, else session 1's.
+    let copy2 = d2.aws.get(&keys::snapshot_bundle_key_t(RUN, 2));
+    let newest = copy2
+        .clone()
+        .or_else(|| d2.aws.get(&keys::snapshot_bundle_key_t(RUN, 1)))
+        .expect("a copy of the run");
+    let held = in_copy(&prior, &newest, "i1148-no-summary-newest", SESSION);
+    let named = d2
+        .aws
+        .get(&keys::summary_key_t(RUN, 2))
+        .and_then(|b| serde_json::from_slice::<DirectSummary>(&b).ok())
+        .and_then(|s| s.left_out);
+    println!(
+        "session 2 outcome={:?} copy2-present={} newest-holds-file={} leftOut={named:?}",
+        resp2.outcome,
+        copy2.is_some(),
+        held.as_deref() == Some(record.as_str())
+    );
+    assert!(
+        held.as_deref() == Some(record.as_str()) || named.is_some(),
+        "root invariant 9: after the hand-over the newest copy no longer holds the file the run wrote, and nothing names it"
+    );
+    setup_stopped(
+        &d2,
+        &resp2,
+        "carry: the summary of session 1 is missing, and its copy of the end is of another commit than the one this session started on",
+    );
+}
+
+/// The check's m1: without session 1's summary, the record of session 1's newest copy decides. A record of a periodic copy, or of a copy of
+/// the end at the head this session restored, shows that the end commit left nothing out: the session starts. A record that cannot be read,
+/// or not read as the record of a copy, shows nothing: the setup stops, and no copy of session 2 replaces session 1's.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1148_without_the_earlier_summary_the_record_of_its_copy_decides() {
+    const UNREAD: &str = "carry: the summary of session 1 is missing, and the record of its copy of the end cannot be read as one";
+    let (d1, base, head, bundle, _) = session_that_hands_over("i1148-record-decides").await;
+    let record: serde_json::Value = serde_json::from_slice(
+        &d1.aws
+            .get(&keys::snapshot_json_key_t(RUN, 1))
+            .expect("session 1's record"),
+    )
+    .unwrap();
+    assert!(
+        record["final"] == true && record["headSha"].as_str().is_some_and(|c| c != head),
+        "TRIGGER PRESENT: session 1's record is the record of its copy of the end, a commit on top of its head: {record}"
+    );
+    let mut periodic = record.clone();
+    periodic.as_object_mut().unwrap().remove("final");
+    let mut at_head = record.clone();
+    at_head["headSha"] = serde_json::Value::String(head.clone());
+    let mut no_commit = record.clone();
+    no_commit.as_object_mut().unwrap().remove("headSha");
+    let mut odd = record.clone();
+    odd["final"] = serde_json::Value::String("yes".to_string());
+    let bytes = |v: &serde_json::Value| serde_json::to_vec(v).unwrap();
+    let cases: Vec<(&str, Vec<u8>, bool, Option<&str>)> = vec![
+        ("a periodic copy", bytes(&periodic), false, None),
+        (
+            "a copy of the end at the head",
+            bytes(&at_head),
+            false,
+            None,
+        ),
+        (
+            "a record that is no JSON",
+            b"not a record".to_vec(),
+            false,
+            Some(UNREAD),
+        ),
+        (
+            "a copy of the end without its commit",
+            bytes(&no_commit),
+            false,
+            Some(UNREAD),
+        ),
+        (
+            "a final member that is no boolean",
+            bytes(&odd),
+            false,
+            Some(UNREAD),
+        ),
+        (
+            "a record that is null",
+            b"null".to_vec(),
+            false,
+            Some(UNREAD),
+        ),
+        (
+            "a record that is an empty list",
+            b"[]".to_vec(),
+            false,
+            Some(UNREAD),
+        ),
+        (
+            "a record the bucket does not give",
+            bytes(&record),
+            true,
+            Some(
+                "carry: the summary of session 1 is missing, and the record of its copy of the end could not be read",
+            ),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (case, rec, unreadable, stops) in cases {
+        let d2 = second_session(&base, &head, true).await;
+        the_bucket_of_session_2(&d1, &d2, &bundle, true);
+        d2.aws.remove(&keys::summary_key_t(RUN, 1));
+        d2.aws.put(&keys::snapshot_json_key_t(RUN, 1), rec);
+        if unreadable {
+            d2.aws.fail_gets(&keys::snapshot_json_key_t(RUN, 1), 1000);
+        }
+        let (_, resp2) = d2.invoke().await;
+        let detail = d2
+            .aws
+            .get(&keys::summary_key_t(RUN, 2))
+            .and_then(|b| serde_json::from_slice::<DirectSummary>(&b).ok())
+            .and_then(|s| s.detail);
+        let copy2 = d2.aws.get(&keys::snapshot_bundle_key_t(RUN, 2)).is_some();
+        match stops {
+            None if resp2.outcome != TurnOutcome::Completed => {
+                wrong.push(format!(
+                    "{case}: the session did not start: {:?} {detail:?}",
+                    resp2.outcome
+                ));
+            }
+            Some(text)
+                if resp2.outcome != TurnOutcome::Failed
+                    || !detail.as_deref().is_some_and(|d| d.contains(text))
+                    || copy2 =>
+            {
+                wrong.push(format!(
+                    "{case}: the setup did not stop with its reason: {:?} {detail:?} copy2={copy2}",
+                    resp2.outcome
+                ));
+            }
+            _ => {}
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The check's m5: a session that saves no copies scans nothing, because a file left out would then be kept nowhere: the commit holds every
@@ -1102,6 +1315,46 @@ async fn i1148_a_copy_of_the_end_that_is_not_saved_puts_the_left_out_files_back_
         "{:?}",
         d.log.lines()
     );
+}
+
+/// The earlier check's m3: the commit that puts the left-out files back checks the git settings as the end commit does. Settings that changed
+/// after the end commit (a line added to `.git/config` while the first try of the copy of the end is held in the store, which then refuses
+/// it) end that commit: the file stays out of the bundle, the log says why, and the second try of the copy of the end holds the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1148_the_commit_that_puts_files_back_checks_the_git_settings() {
+    let (d, resp, clone, record) = whole_run(
+        "i1148-put-back-settings",
+        Case {
+            timeout_s: Some(600),
+            cfg: |c| c.direct.upload_retry_pause = Duration::from_millis(100),
+            opts: |o| o.snapshot_every_s = Some(0),
+            before: |d| {
+                d.aws.hold_put_body("snapshot.bundle", 0);
+                d.aws.fail_puts("snapshot.bundle", 4);
+            },
+            settings_change_at_the_held_copy: true,
+            ..Case::default()
+        },
+    )
+    .await;
+    println!("outcome={:?}", resp.outcome);
+    assert!(
+        d.aws.put_attempts(&keys::snapshot_bundle_key(RUN)) >= 4,
+        "TRIGGER PRESENT: the first try of the copy of the end failed"
+    );
+    assert!(
+        d.log.lines().iter().any(
+            |l| l.starts_with("direct turn commit left out not undone: ")
+                && l.contains(".git/config is not what the run started with")
+        ),
+        "{:?}",
+        d.log.lines()
+    );
+    assert!(
+        !clone.join(SESSION).exists(),
+        "the bundle does not hold the file the settings check kept out of the commit"
+    );
+    the_copy_of_the_end_holds(&d, &record, "i1148-put-back-settings-copy");
 }
 
 /// The check's m4 (R1): the delivery ignores `gitleaks:allow`, so the scan of the end commit judges such a file as the delivery does.
@@ -1521,7 +1774,8 @@ fn copy_bundle_at(prior: &[u8], label: &str, commit: &str, above_parent_of_head:
 }
 
 /// A later session whose earlier session's summary names files left out and copied, but whose copy is `copy` (in place of the real one):
-/// the session starts, carries nothing and says why in one line.
+/// that copy cannot hold the files the summary names, so the session does not start, writes no bundle and no copy (session 1's copy, which
+/// holds them, stays the run's newest), and its detail says why.
 async fn carry_with_copy(label: &str, above_parent_of_head: bool, says: &str) {
     let (d1, base, head, bundle, _) = session_that_hands_over(label).await;
     let d2 = second_session(&base, &head, true).await;
@@ -1536,61 +1790,42 @@ async fn carry_with_copy(label: &str, above_parent_of_head: bool, says: &str) {
         ),
     );
     let (_, resp2) = d2.invoke().await;
-    assert_eq!(resp2.outcome, TurnOutcome::Completed, "{resp2:?}");
-    assert!(!d2.worktree().join(SESSION).exists(), "nothing is carried");
-    assert!(
-        d2.log.lines().iter().any(|l| l
-            .contains("direct turn carried from the copy of an earlier session's end: ")
-            && l.contains(says)),
-        "{:?}",
-        d2.log.lines()
-    );
+    setup_stopped(&d2, &resp2, says);
 }
 
-/// The summary names a file left out and copied, and the copy of the end is the head itself: nothing is carried, and the log says so.
+/// The summary names a file left out and copied, and the copy of the end is the head itself: nothing can be carried, and the setup stops
+/// and says so.
 #[tokio::test(flavor = "multi_thread")]
 async fn i1148_a_copy_of_the_end_at_the_head_carries_nothing_and_says_so() {
     carry_with_copy(
         "i1148-copy-at-head",
         false,
-        "the summary of session 1 names 1 file(s) left out, and its copy of the end adds none to the commit this session started on",
+        "carry: the summary of session 1 names 1 file(s) left out, and its copy of the end adds none to the commit this session started on",
     )
     .await;
 }
 
-/// The summary names a file left out and copied, and the copy is not on top of the head this session started on: nothing is carried, and
-/// the log says so.
+/// The summary names a file left out and copied, and the copy is not on top of the head this session started on: nothing can be carried,
+/// and the setup stops and says so.
 #[tokio::test(flavor = "multi_thread")]
 async fn i1148_a_copy_of_the_end_not_on_the_head_carries_nothing_and_says_so() {
     carry_with_copy(
         "i1148-copy-not-on-head",
         true,
-        "the copy of session 1's end is not on top of the commit this session started on, so nothing is carried",
+        "carry: the copy of session 1's end is not on top of the commit this session started on, so the 1 file(s) its summary names cannot be put back",
     )
     .await;
 }
 
 /// A later session whose setup must stop: `prepare` sets up session 2's bucket beside session 1's bundle, summary and copy; the session does
-/// not start, its summary's detail holds `detail`, and it writes no bundle.
+/// not start, its summary's detail holds `detail`, and it writes no bundle and no copy ([`setup_stopped`]).
 async fn carry_stops(label: &str, prepare: fn(&Direct), detail: &str) {
     let (d1, base, head, bundle, _) = session_that_hands_over(label).await;
     let d2 = second_session(&base, &head, true).await;
     the_bucket_of_session_2(&d1, &d2, &bundle, true);
     prepare(&d2);
     let (_, resp2) = d2.invoke().await;
-    assert_eq!(resp2.outcome, TurnOutcome::Failed, "{resp2:?}");
-    assert!(d2.prompts_received().is_empty(), "the engine got no prompt");
-    let s2 = summary_2(&d2);
-    assert_eq!(s2.outcome, DirectOutcome::StoppedSetupFailed);
-    assert!(
-        s2.detail.as_deref().is_some_and(|d| d.contains(detail)),
-        "{:?}",
-        s2.detail
-    );
-    assert!(
-        d2.aws.get(&keys::bundle_key_t(RUN, 2)).is_none(),
-        "no bundle of session 2"
-    );
+    setup_stopped(&d2, &resp2, detail);
 }
 
 /// A summary that the bucket does not give (every read answers 500) is not taken as nothing to carry: the setup stops.
@@ -1615,6 +1850,27 @@ async fn i1148_a_summary_that_is_no_summary_of_the_run_stops_the_setup() {
     .await;
 }
 
+/// The check's m4: a well-formed summary of another run at this run's key is not taken for this run's: the setup stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1148_a_summary_of_another_run_stops_the_setup() {
+    carry_stops(
+        "i1148-summary-other-run",
+        |d2| {
+            let key = keys::summary_key_t(RUN, 1);
+            let mut s: DirectSummary =
+                serde_json::from_slice(&d2.aws.get(&key).expect("session 1's summary")).unwrap();
+            assert!(
+                s.left_out.as_ref().is_some_and(|l| l.copied),
+                "TRIGGER PRESENT: the summary names the file left out and copied"
+            );
+            s.run_id = OTHER_RUN.to_string();
+            d2.aws.put(&key, serde_json::to_vec(&s).unwrap());
+        },
+        "carry: the summary of session 1 is no summary of this run",
+    )
+    .await;
+}
+
 /// A copy on top of the head that only changes a file of the head adds nothing to carry.
 #[tokio::test]
 async fn i1148_a_copy_that_only_changes_files_of_the_head_carries_nothing() {
@@ -1628,6 +1884,60 @@ async fn i1148_a_copy_that_only_changes_files_of_the_head_carries_nothing() {
         std::fs::read_to_string(b.join("README.md")).unwrap(),
         "carry\n"
     );
+}
+
+/// `git <args>` in `repo` with `input` on its standard input; its output, trimmed.
+fn git_with_input(repo: &Path, args: &[&str], input: &str) -> String {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// The check's m4: a copy that adds a file on a path git does not write (a folder named `.GIT` on the way) stops the carry before any write.
+/// The copy's trees are made with `mktree`, which writes such a name.
+#[tokio::test]
+async fn i1148_a_copy_that_names_a_path_git_does_not_write_stops_the_carry() {
+    let (b, h, _, _) = copy_above_head(
+        "i1148-carry-plain-path",
+        &[("records/kept.json", "{}\n", 0o100644)],
+    );
+    let blob = git_with_input(&b, &["hash-object", "-w", "--stdin"], "kept\n");
+    let inner = git_with_input(&b, &["mktree"], &format!("100644 blob {blob}\tkept.json\n"));
+    let dot = git_with_input(&b, &["mktree"], &format!("040000 tree {inner}\t.GIT\n"));
+    let readme = git(&b, &["rev-parse", &format!("{h}:README.md")])
+        .trim()
+        .to_string();
+    let root = git_with_input(
+        &b,
+        &["mktree"],
+        &format!("100644 blob {readme}\tREADME.md\n040000 tree {dot}\trecords\n"),
+    );
+    let c = git(
+        &b,
+        &["commit-tree", &root, "-p", &h, "-m", "harness: snapshot 1"],
+    )
+    .trim()
+    .to_string();
+    let e = carry_into_tree(&b, &h, &c).await.unwrap_err();
+    assert!(
+        e.contains("records/.GIT/kept.json") && e.contains("which git does not write"),
+        "{e}"
+    );
+    assert!(!b.join("records").exists(), "nothing is written");
 }
 
 /// A regular file where the copy adds a symbolic link is other content: the carry stops, and the file is kept.

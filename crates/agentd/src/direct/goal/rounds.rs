@@ -6,9 +6,13 @@
 //! a time, each line bounded, and a file that shrank or changed identity is "damaged" (the supervisor then falls back to the ACP stream, the
 //! silence watchdog and the deadline). It steers and measures the loop; the done claim rests on the ACP stream, which the model cannot write.
 
-use harness_protocol::common::Usage;
+use harness_protocol::common::{Usage, rfc3339_of_unix};
+use harness_protocol::direct::{
+    DirectGoalRound, DirectGoalRounds, MAX_DIRECT_ATTEMPTS, MAX_DIRECT_DETAIL_CHARS,
+};
 use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 
@@ -18,8 +22,6 @@ pub const POLL_BYTES: usize = 256 * 1024;
 pub const MAX_LINE: usize = 64 * 1024;
 /// The most characters of a round's final text kept (the observer writes at most 1,500).
 pub const MAX_TEXT_CHARS: usize = 2000;
-/// The most characters of a blocked line shown in words a person reads.
-pub const SHOWN_CHARS: usize = 120;
 /// The most tokens of one kind one end line is believed to count: ten thousand calls of a one-million-token context. The file is the
 /// engine user's to write, so a larger number is not taken.
 pub const MAX_RUN_TOKENS: u64 = 10_000_000_000;
@@ -424,7 +426,7 @@ pub fn last_line(text: &str) -> Option<&str> {
 pub struct BlockedLine {
     /// The whole line, lower case: two rounds are the same when the keys are equal.
     pub key: String,
-    /// The start of the line as written, for words a person reads.
+    /// The line as written, whole, for words a person reads (issue 1104: the detail that quotes it fits it to its own room).
     pub shown: String,
 }
 
@@ -432,8 +434,140 @@ pub fn blocked_line(text: &str) -> Option<BlockedLine> {
     let line = last_line(text)?;
     line.starts_with("BLOCKED:").then(|| BlockedLine {
         key: line.to_lowercase(),
-        shown: line.chars().take(SHOWN_CHARS).collect(),
+        shown: line.to_string(),
     })
+}
+
+/// The last millisecond the four-digit year of RFC 3339 can write (9999-12-31T23:59:59.999Z).
+const LAST_RFC3339_MS: u64 = 253_402_300_799_999;
+
+/// An engine time of the rounds log (milliseconds since the epoch) as RFC 3339 in whole seconds; `None` past the year 9999.
+fn rfc3339_of_ms(ms: u64) -> Option<String> {
+    if ms > LAST_RFC3339_MS {
+        return None;
+    }
+    i64::try_from(ms / 1_000).ok().map(rfc3339_of_unix)
+}
+
+/// Issue 1110: the rounds of the goal loop as the worker read them in the rounds log, for the run's summary (`DirectSummary.goalRounds`):
+/// the rounds a prompt of the harness started and the rounds the goal plugin started by itself. Every read of the log comes here (the
+/// goal hook's `note_rounds`), and the reader reads each line once. A start line opens a round of its engine process (a start numbered 1,
+/// and the first start read, opens a process); an end line closes the newest KEPT round of its number in the process, which is not the
+/// round it ended when a newer round of that number is no longer kept; an end whose start was not read stands alone, unless its process
+/// has rounds that are no longer kept: then it is dropped, as it may be the end of one of them; a second end of one round is not read again.
+///
+/// The log is the engine user's file and nothing bounds its length, so the collector keeps only what the summary can list: the first
+/// [`HEAD_ROUNDS`] rounds, the newest [`TAIL_ROUNDS`] after them, and a count of the rounds between (the summary's `leftOut`). An end
+/// line looks only at the rounds kept: it matches the newest kept round of its number, and an end with no start is dropped once its
+/// process has rounds that are no longer kept. This keeps the list bounded; it is a rule of thumb, not an exact match of each end.
+#[derive(Debug, Default)]
+pub struct RoundsSeen {
+    /// The first rounds read, at most [`HEAD_ROUNDS`].
+    first: Vec<DirectGoalRound>,
+    /// The newest rounds read after them, at most [`TAIL_ROUNDS`].
+    last: VecDeque<DirectGoalRound>,
+    /// The rounds read between the two that are no longer kept.
+    left_out: u64,
+    /// The engine process of the newest round no longer kept; 0 while every round is kept.
+    left_out_process: u32,
+    process: u32,
+}
+
+/// The newest rounds [`RoundsSeen`] keeps after the first ones: the summary lists as many ([`MAX_DIRECT_ATTEMPTS`], as for the tries).
+pub const TAIL_ROUNDS: usize = MAX_DIRECT_ATTEMPTS / 2;
+/// The first rounds [`RoundsSeen`] keeps.
+pub const HEAD_ROUNDS: usize = MAX_DIRECT_ATTEMPTS - TAIL_ROUNDS;
+
+impl RoundsSeen {
+    pub fn read(&mut self, polled: &Polled) {
+        let (mut starts, mut ends) = (polled.starts.iter(), polled.ends.iter());
+        for line in &polled.lines {
+            match line {
+                RoundLine::Start { .. } => {
+                    let Some(start) = starts.next() else {
+                        continue;
+                    };
+                    if start.n == 1 || self.process == 0 {
+                        self.process += 1;
+                    }
+                    self.keep(DirectGoalRound {
+                        process: self.process,
+                        n: start.n,
+                        started_at: start.t_ms.and_then(rfc3339_of_ms),
+                        ended_at: None,
+                        status: None,
+                        iterations: None,
+                    });
+                }
+                RoundLine::End(e) => {
+                    let Some(ended) = ends.next() else {
+                        continue;
+                    };
+                    self.process = self.process.max(1);
+                    let process = self.process;
+                    let ended_at = ended.t_ms.and_then(rfc3339_of_ms);
+                    let status: String = e.status.chars().take(MAX_DIRECT_DETAIL_CHARS).collect();
+                    let open = self
+                        .last
+                        .iter_mut()
+                        .rev()
+                        .chain(self.first.iter_mut().rev())
+                        .take_while(|r| r.process == process)
+                        .find(|r| r.n == e.n);
+                    match open {
+                        Some(r) if r.status.is_some() => {}
+                        Some(r) => {
+                            r.ended_at = ended_at;
+                            r.status = Some(status);
+                            r.iterations = Some(e.iterations);
+                        }
+                        // The process has rounds that are no longer kept: the end may be one of theirs, so it is dropped.
+                        None if self.left_out_process == process => {}
+                        None => self.keep(DirectGoalRound {
+                            process,
+                            n: e.n,
+                            started_at: None,
+                            ended_at,
+                            status: Some(status),
+                            iterations: Some(e.iterations),
+                        }),
+                    }
+                }
+            }
+        }
+    }
+
+    /// A round in the order read: among the first ones while they are fewer than [`HEAD_ROUNDS`], else among the newest ones, whose
+    /// oldest is counted as left out once they are more than [`TAIL_ROUNDS`].
+    fn keep(&mut self, round: DirectGoalRound) {
+        if self.first.len() < HEAD_ROUNDS {
+            self.first.push(round);
+            return;
+        }
+        self.last.push_back(round);
+        if self.last.len() > TAIL_ROUNDS
+            && let Some(old) = self.last.pop_front()
+        {
+            self.left_out = self.left_out.saturating_add(1);
+            self.left_out_process = old.process;
+        }
+    }
+
+    /// How many rounds the collector holds: at most [`MAX_DIRECT_ATTEMPTS`].
+    pub fn kept(&self) -> usize {
+        self.first.len() + self.last.len()
+    }
+
+    /// The rounds the summary lists: none for a log that held no round; past [`MAX_DIRECT_ATTEMPTS`] the first and the last ones, as for the
+    /// tries, with how many were left out between them.
+    pub fn listed(&self) -> Option<DirectGoalRounds> {
+        if self.first.is_empty() {
+            return None;
+        }
+        let rounds = self.first.iter().chain(&self.last).cloned().collect();
+        let left_out = u32::try_from(self.left_out).unwrap_or(u32::MAX);
+        Some(DirectGoalRounds { rounds, left_out })
+    }
 }
 
 /// What one read of the log found.

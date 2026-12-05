@@ -1370,7 +1370,7 @@ pub struct DirectAttempt {
     /// RFC 3339.
     pub ended_at: String,
     pub result: DirectAttemptResult,
-    /// For a failed try: what kind of failure decided the next step: `transient`, `permanent`, `unavailable` (the route itself is refused) or `never`.
+    /// For a failed try: what kind of failure decided the next step: `transient`, `permanent`, `unavailable` (the route itself is refused), `content_filter` (the provider's content filter blocked the response) or `never`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_class: Option<String>,
     /// For a failed try: the engine's error, scrubbed; at most [`MAX_DIRECT_DETAIL_CHARS`].
@@ -1409,7 +1409,7 @@ pub struct DirectSwitch {
     /// The model id the engine reported after the switch.
     pub to: String,
     pub kind: DirectSwitchKind,
-    /// What kind of failure caused it: `transient`, `permanent` or `unavailable` (the route was down or refused before any prompt).
+    /// What caused it: a failure of the kind `transient`, `permanent`, `unavailable` (the route was down or refused before any prompt) or `content_filter` (the provider's content filter blocked a response), or `user` (the person chose the model in answer to a question).
     pub class: String,
     /// The failure that caused it, scrubbed; at most [`MAX_DIRECT_DETAIL_CHARS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1543,6 +1543,47 @@ pub struct DirectSummary {
     /// the summary of 1.71.0, and a reader of 1.71.0 ignores the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<DirectLeftOut>,
+    /// Protocol 1.73.0 (issue 1110): the rounds of the goal loop the worker read in the loop's rounds log ([`DirectGoalRounds`]): the rounds
+    /// a prompt of the harness started and the rounds the goal plugin started by itself, which have no prompt and no try in `attempts`. Left
+    /// out for a run whose loop wrote no round, so the summary of such a run is byte for byte what it was. A fact the harness recorded,
+    /// never a claim about the work: nothing reads it to decide an outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_rounds: Option<DirectGoalRounds>,
+}
+
+/// Protocol 1.73.0 (issue 1110): the rounds of the goal loop in the order the rounds log holds them, at most [`MAX_DIRECT_ATTEMPTS`]: past
+/// that the first and the last ones, as for the tries, and how many were left out between them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectGoalRounds {
+    pub rounds: Vec<DirectGoalRound>,
+    /// The rounds left out between the first and the last ones; 0 is left out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub left_out: u32,
+}
+
+/// Protocol 1.73.0 (issue 1110): one run of the engine in the goal loop, from the observer's start and end lines. The numbers, times and
+/// words are the engine's own, as the log gives them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectGoalRound {
+    /// The engine process the round ran in, from 1: the observer numbers the rounds of each engine process from 1.
+    pub process: u32,
+    /// The round's number in its engine process.
+    pub n: u64,
+    /// RFC 3339, the engine's time of the start line; absent when no start line was read or it gave no time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// RFC 3339, the engine's time of the end line; absent when no end line was read or it gave no time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+    /// The engine's own word for the end of the round (`completed`, `aborted`, `failed`, ...); at most [`MAX_DIRECT_DETAIL_CHARS`]
+    /// characters; absent when no end line was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// Model calls in the round, from its end line; absent when no end line was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iterations: Option<u32>,
 }
 
 /// The first rule of [`DirectSummary::validate`] a summary breaks.
@@ -1557,6 +1598,8 @@ pub enum DirectSummaryError {
     MessageTooLong,
     /// More than [`MAX_DIRECT_ATTEMPTS`] tries are listed.
     TooManyAttempts,
+    /// More than [`MAX_DIRECT_ATTEMPTS`] rounds of the goal loop are listed (protocol 1.73.0).
+    TooManyGoalRounds,
     /// More than [`MAX_DIRECT_SWITCHES`] switches are listed.
     TooManySwitches,
     /// More than [`MAX_DIRECT_INTERVENTIONS`] interventions or fresh sessions are listed (protocol 1.37.0).
@@ -1598,6 +1641,9 @@ impl fmt::Display for DirectSummaryError {
             ),
             Self::TooManyAttempts => {
                 write!(f, "attempts lists at most {MAX_DIRECT_ATTEMPTS} tries")
+            }
+            Self::TooManyGoalRounds => {
+                write!(f, "goalRounds lists at most {MAX_DIRECT_ATTEMPTS} rounds")
             }
             Self::TooManySwitches => {
                 write!(f, "switches lists at most {MAX_DIRECT_SWITCHES} switches")
@@ -1674,6 +1720,14 @@ impl DirectSummary {
         }
         if self.attempts.len() > MAX_DIRECT_ATTEMPTS {
             return Err(DirectSummaryError::TooManyAttempts);
+        }
+        if let Some(g) = &self.goal_rounds {
+            if g.rounds.len() > MAX_DIRECT_ATTEMPTS {
+                return Err(DirectSummaryError::TooManyGoalRounds);
+            }
+            if g.rounds.iter().any(|r| too_long(&r.status)) {
+                return Err(DirectSummaryError::DetailTooLong);
+            }
         }
         if self.switches.len() > MAX_DIRECT_SWITCHES {
             return Err(DirectSummaryError::TooManySwitches);

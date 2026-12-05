@@ -133,7 +133,8 @@ pub struct RunInputState {
 ///   (`FailoverRecord.stage`);
 /// * `attempts`, `tool_calls` <- the attempt list and `DirectCollector`;
 /// * `files_changed`, `client_alive`, `prompt_answered`, `run_s` <- the driver (through [`TreeSource`] and the `watch` result);
-/// * `routes` <- the plan's routes that the ladder has not excluded, less the one the engine is on.
+/// * `routes` <- the invocation's routes, less the one the engine is on and every route of a model the content filter blocked in the
+///   session (issue 1151, `FailoverRecord::blocks`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AssessFacts {
     /// False after `Closed`, `Io` or `CancelIgnored`, after a stall and after the deadline: the prompt future was dropped and the

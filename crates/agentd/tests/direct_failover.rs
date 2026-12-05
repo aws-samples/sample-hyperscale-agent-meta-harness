@@ -477,8 +477,9 @@ async fn a_route_the_provider_refuses_is_left_without_a_resume() {
 
 #[tokio::test(start_paused = true)]
 async fn a_failure_the_work_causes_is_not_answered_with_another_route() {
+    // The output limit. Since issue 1151 a content filter moves the session to the vendor's next model (the i1151_ tests).
     let script = Script::new(vec![vec![Step::Fail(
-        "Internal error: Model returned no content because the response was blocked by a content filter.",
+        "Internal error: Model reached the maximum output token limit before completing the turn",
         json!({"isRetryable": true}),
     )]]);
     let run = drive(script, plan(four()), None).await;
@@ -1218,12 +1219,17 @@ async fn the_ends_that_are_not_provider_failures_never_switch_or_resume() {
 
 #[tokio::test(start_paused = true)]
 async fn a_content_filter_a_permanent_failure_and_a_refused_route_keep_their_slice_two_answers() {
-    // Never: the work causes it. Unavailable: left at once. Permanent: one resume, then the switch.
+    // A content filter with the switch of issue 1151 off: no resume, no switch. Unavailable: left at once. Permanent: one resume, then
+    // the switch.
     let filter = vec![Step::Fail(
         "Internal error: The response was blocked by a content filter",
         json!({"statusCode": 400}),
     )];
-    let run = drive(Script::new(vec![filter, done("never")]), plan(four()), None).await;
+    let mut off = plan(four());
+    if let Some(f) = off.failover.as_mut() {
+        f.content_filter_switch = false;
+    }
+    let run = drive(Script::new(vec![filter, done("never")]), off, None).await;
     assert_eq!(texts(&run).len(), 1);
     assert!(set_calls(&run).is_empty());
     let run = drive(
@@ -2374,4 +2380,450 @@ async fn i1130_each_try_and_switch_of_the_default_idle_ladder_names_the_engines_
     for s in &run.end.switches {
         assert_eq!(s.detail.as_deref(), Some(I1130_WANT), "switch {}", s.n);
     }
+}
+
+// ---- issue 1151: a content filter moves the session to the next model of the same vendor -----------------------------------
+
+/// The engine's text in the run of issue 1151 (Cline, Claude Opus 5.5).
+const I1151_FILTER: &str = "Internal error: Model returned no content because the response was blocked by a content filter. Retrying is unlikely to help — try rephrasing the request.";
+const SONNET_US: &str = "us.anthropic.claude-sonnet-5-5";
+
+fn i1151_blocked() -> Vec<Step> {
+    vec![Step::Fail(I1151_FILTER, json!({}))]
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_the_issue_s_content_filter_moves_the_session_to_sonnet() {
+    let script = Script::new(vec![i1151_blocked(), done("Built on Sonnet.")]);
+    let run = drive(script, plan(four()), None).await;
+    assert_eq!(models_by_prompt(&run), [OPUS_US, SONNET_GLOBAL]);
+    assert_eq!(set_calls(&run), [SONNET_GLOBAL]);
+    assert_eq!(texts(&run)[1], RESUME_PROMPT);
+    assert_eq!(run.end.switches.len(), 1);
+    let s = &run.end.switches[0];
+    assert_eq!(s.kind, DirectSwitchKind::Model);
+    assert_eq!(s.class, "content_filter");
+    assert!(
+        s.detail
+            .as_deref()
+            .is_some_and(|d| d.contains("blocked by a content filter")),
+        "{s:?}"
+    );
+    assert_eq!(
+        run.end.attempts[0].retry_class.as_deref(),
+        Some("content_filter")
+    );
+    assert_eq!(run.end.raw.message, "Built on Sonnet.");
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_a_refused_switch_to_sonnet_tries_its_other_profile_and_never_another_vendor() {
+    let mut script = Script::new(vec![i1151_blocked(), done("On Sonnet US.")]);
+    script.setting = Setting::Refuse(vec![SONNET_GLOBAL]);
+    let routes = vec![
+        route(OPUS_US),
+        route(OPUS_GLOBAL),
+        route(SONNET_GLOBAL),
+        route(SONNET_US),
+        route(SOL_US),
+    ];
+    let run = drive(script, plan(routes), None).await;
+    assert_eq!(models_by_prompt(&run), [OPUS_US, SONNET_US]);
+    assert_eq!(run.end.raw.message, "On Sonnet US.");
+    let mut script = Script::new(vec![i1151_blocked(), done("never")]);
+    script.setting = Setting::Refuse(vec![SONNET_GLOBAL]);
+    let run = drive(script, plan(four()), None).await;
+    assert_eq!(texts(&run).len(), 1, "Sol is never the answer to a block");
+    assert!(run.end.switches.is_empty());
+    assert_eq!(
+        classify(&run.end.raw).outcome,
+        DirectOutcome::StoppedProviderError
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_with_the_switch_off_the_session_stays_and_the_run_ends_on_the_provider() {
+    let mut p = plan(four());
+    if let Some(f) = p.failover.as_mut() {
+        f.content_filter_switch = false;
+    }
+    let run = drive(Script::new(vec![i1151_blocked(), done("never")]), p, None).await;
+    assert_eq!(texts(&run).len(), 1);
+    assert!(set_calls(&run).is_empty());
+    assert!(run.end.switches.is_empty());
+    assert_eq!(
+        classify(&run.end.raw).outcome,
+        DirectOutcome::StoppedProviderError
+    );
+}
+
+// ---- issue 1151: a later prompt of the session never goes to a model the content filter blocked -----------------------------
+// The third round of the lane: the engine can still be on the blocked model when the move away from it could not be made. The tests
+// call the loop as the driver does for a later prompt: a plan that starts on the model the engine is on and carries the blocks.
+
+/// The block on the first call, then one later call of the same session with the plan the driver builds for it (`stage_plan`).
+async fn i1151_later_call(
+    script: Script,
+    plan: &PromptPlan,
+) -> (
+    Result<String, String>,
+    FailoverRecord,
+    Vec<String>,
+    Vec<(String, String)>,
+) {
+    i1151_later_call_with(script, plan, |_| {}).await
+}
+
+/// [`i1151_later_call`], with `between` run on the record between the two calls.
+async fn i1151_later_call_with(
+    script: Script,
+    plan: &PromptPlan,
+    between: impl FnOnce(&mut FailoverRecord),
+) -> (
+    Result<String, String>,
+    FailoverRecord,
+    Vec<String>,
+    Vec<(String, String)>,
+) {
+    let (mut client, wire, prompts) = engine(script, OPUS_US);
+    let activity = Activity::new();
+    client = client.with_activity(activity.clone());
+    let rec = EventRecorder::new("run1", "direct");
+    let mut collector = DirectCollector::new(rec.clone());
+    client
+        .request("initialize", json!({"protocolVersion": 1}), &mut collector)
+        .await
+        .unwrap();
+    client
+        .request(
+            "session/new",
+            json!({"cwd": TOP, "mcpServers": []}),
+            &mut collector,
+        )
+        .await
+        .unwrap();
+    let mut attempts = Vec::new();
+    let mut record = FailoverRecord::default();
+    let first = prompt_with_retry(
+        &mut client,
+        &mut collector,
+        &activity,
+        "s-1",
+        PROMPT,
+        plan,
+        &mut attempts,
+        &mut record,
+    )
+    .await;
+    assert!(first.is_err(), "the first call ends on the block");
+    assert_eq!(record.blocked_models, [OPUS_US]);
+    between(&mut record);
+    let before = record.switches.len();
+    rec.drain();
+    let mut later = plan.clone();
+    later.failover = plan.failover.clone().map(|f| {
+        f.starting_on(record.final_model.as_deref())
+            .blocking(&record.blocked_models)
+    });
+    let second = prompt_with_retry_from(
+        &mut client,
+        &mut collector,
+        &activity,
+        "s-1",
+        "The user's new instruction",
+        &later,
+        &mut attempts,
+        &mut record,
+        DirectAttemptKind::Prompt,
+    )
+    .await;
+    let switch_events = rec
+        .drain()
+        .into_iter()
+        .filter(|e| {
+            matches!(&e.payload, harness_protocol::envelope::Payload::Inline { value }
+                if value["kind"] == "provider-switch")
+        })
+        .count();
+    assert_eq!(
+        switch_events,
+        record.switches.len() - before,
+        "one provider-switch event for each switch of the later call"
+    );
+    let sets = wire
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _)| m == "session/set_config_option")
+        .map(|(_, p)| p["value"].as_str().unwrap().to_string())
+        .collect();
+    let sent = prompts.lock().unwrap().clone();
+    (
+        second
+            .map(|_| collector.final_message())
+            .map_err(|e| e.to_string()),
+        record,
+        sets,
+        sent,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_a_later_prompt_on_a_blocked_model_moves_first_to_the_vendors_next_model() {
+    // Sonnet does not answer its small test request at the block, so the session stays on Opus; at the next prompt it answers.
+    let probes = Probes::new(&[(
+        SONNET_GLOBAL,
+        vec![ProbeAnswer::Down("503".into()), ProbeAnswer::Healthy],
+    )]);
+    let mut p = plan(four());
+    p.failover = Some(FailoverPlan::new(four()).with_probe(probes.clone()));
+    let script = Script::new(vec![i1151_blocked(), done("Built on Sonnet.")]);
+    let (second, record, sets, sent) = i1151_later_call(script, &p).await;
+    assert_eq!(second.as_deref(), Ok("Built on Sonnet."));
+    assert_eq!(
+        sent,
+        [
+            (PROMPT.to_string(), OPUS_US.to_string()),
+            (
+                "The user's new instruction".to_string(),
+                SONNET_GLOBAL.to_string()
+            )
+        ],
+        "the later prompt goes to Sonnet, never to the blocked Opus"
+    );
+    assert_eq!(sets, [SONNET_GLOBAL]);
+    assert_eq!(record.switches.len(), 1, "{:?}", record.switches);
+    let s = &record.switches[0];
+    assert_eq!((s.from.as_str(), s.to.as_str()), (OPUS_US, SONNET_GLOBAL));
+    assert_eq!(s.kind, DirectSwitchKind::Model);
+    assert_eq!(s.class, "content_filter");
+    assert!(
+        s.detail
+            .as_deref()
+            .is_some_and(|d| d.contains("blocked by a content filter")),
+        "{s:?}"
+    );
+    assert_eq!(record.final_model.as_deref(), Some(SONNET_GLOBAL));
+    assert_eq!(
+        record.probes, 2,
+        "one small test request at the block and one before the later prompt"
+    );
+}
+
+/// Issue 1151: the guard's move before a later prompt is a switch of the ladder too, so the attempt of that prompt names the route it
+/// went to (`ladder.switched(to)` in `leave_blocked_model`).
+#[tokio::test(start_paused = true)]
+async fn i1151_the_attempt_of_a_prompt_after_the_guards_move_names_the_route_it_went_to() {
+    // Sonnet does not answer its small test request at the block, so the session stays on Opus; at the next prompt it answers.
+    let probes = Probes::new(&[(
+        SONNET_GLOBAL,
+        vec![ProbeAnswer::Down("503".into()), ProbeAnswer::Healthy],
+    )]);
+    let mut p = plan(four());
+    p.failover = Some(FailoverPlan::new(four()).with_probe(probes.clone()));
+    let script = Script::new(vec![i1151_blocked(), done("Built on Sonnet.")]);
+    let (mut client, _wire, prompts) = engine(script, OPUS_US);
+    let activity = Activity::new();
+    client = client.with_activity(activity.clone());
+    let rec = EventRecorder::new("run1", "direct");
+    let mut collector = DirectCollector::new(rec.clone());
+    client
+        .request("initialize", json!({"protocolVersion": 1}), &mut collector)
+        .await
+        .unwrap();
+    client
+        .request(
+            "session/new",
+            json!({"cwd": TOP, "mcpServers": []}),
+            &mut collector,
+        )
+        .await
+        .unwrap();
+    let mut attempts = Vec::new();
+    let mut record = FailoverRecord::default();
+    let first = prompt_with_retry(
+        &mut client,
+        &mut collector,
+        &activity,
+        "s-1",
+        PROMPT,
+        &p,
+        &mut attempts,
+        &mut record,
+    )
+    .await;
+    assert!(first.is_err(), "the first call ends on the block");
+    let before = attempts.len();
+    let mut later = p.clone();
+    later.failover = p.failover.clone().map(|f| {
+        f.starting_on(record.final_model.as_deref())
+            .blocking(&record.blocked_models)
+    });
+    let second = prompt_with_retry_from(
+        &mut client,
+        &mut collector,
+        &activity,
+        "s-1",
+        "The user's new instruction",
+        &later,
+        &mut attempts,
+        &mut record,
+        DirectAttemptKind::Prompt,
+    )
+    .await;
+    assert!(second.is_ok(), "{:?}", second.err());
+    let sent = prompts.lock().unwrap().clone();
+    assert_eq!(
+        sent.last().map(|(_, m)| m.as_str()),
+        Some(SONNET_GLOBAL),
+        "{sent:?}"
+    );
+    let named: Vec<Option<String>> = attempts[before..]
+        .iter()
+        .map(|a| a.model_id.clone())
+        .collect();
+    assert_eq!(
+        named,
+        [Some(SONNET_GLOBAL.to_string())],
+        "the attempt of the later prompt names the route it went to"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_a_later_prompt_is_not_sent_when_no_model_of_the_vendor_is_left() {
+    let routes = vec![route(OPUS_US), route(OPUS_GLOBAL), route(SOL_US)];
+    let script = Script::new(vec![i1151_blocked(), done("Answered on the blocked Opus.")]);
+    let (second, record, sets, sent) = i1151_later_call(script, &plan(routes)).await;
+    assert_eq!(
+        sent.len(),
+        1,
+        "the later prompt went to the blocked Opus: {sent:?}"
+    );
+    assert!(
+        sets.is_empty(),
+        "Sol is never the answer to a block: {sets:?}"
+    );
+    let err = second.expect_err("the call ends as the block ended");
+    assert!(err.contains("blocked by a content filter"), "{err}");
+    assert!(
+        err.contains("Model returned no content"),
+        "the call ends with the provider's own answer: {err}"
+    );
+    assert!(record.switches.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_a_later_prompt_is_not_sent_when_every_move_is_refused() {
+    let mut script = Script::new(vec![i1151_blocked(), done("Answered on the blocked Opus.")]);
+    script.setting = Setting::Refuse(vec![SONNET_GLOBAL]);
+    let (second, record, sets, sent) = i1151_later_call(script, &plan(four())).await;
+    assert_eq!(
+        sent.len(),
+        1,
+        "the later prompt went to the blocked Opus: {sent:?}"
+    );
+    assert_eq!(
+        sets,
+        [SONNET_GLOBAL, SONNET_GLOBAL],
+        "the later prompt asks for the move again before it would be sent"
+    );
+    let err = second.expect_err("the call ends as the block ended");
+    assert!(err.contains("blocked by a content filter"), "{err}");
+    assert!(record.switches.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_a_later_prompt_on_a_blocked_model_goes_on_past_a_target_that_fails() {
+    let five = || {
+        vec![
+            route(OPUS_US),
+            route(OPUS_GLOBAL),
+            route(SONNET_GLOBAL),
+            route(SONNET_US),
+            route(SOL_US),
+        ]
+    };
+    // At the block both Sonnet routes are silent, so the session stays on Opus. At the next prompt Sonnet global is silent again, its
+    // small test request is refused, or the engine refuses the switch to it: the move goes on to Sonnet US.
+    let cases: [(&str, ProbeAnswer, Setting, &[&str]); 3] = [
+        (
+            "silent",
+            ProbeAnswer::Down("503".into()),
+            Setting::Accept,
+            &[SONNET_US],
+        ),
+        (
+            "probe refused",
+            ProbeAnswer::Refused("403".into()),
+            Setting::Accept,
+            &[SONNET_US],
+        ),
+        (
+            "switch refused",
+            ProbeAnswer::Healthy,
+            Setting::Refuse(vec![SONNET_GLOBAL]),
+            &[SONNET_GLOBAL, SONNET_US],
+        ),
+    ];
+    for (case, later, setting, want_sets) in cases {
+        let probes = Probes::new(&[
+            (SONNET_GLOBAL, vec![ProbeAnswer::Down("503".into()), later]),
+            (
+                SONNET_US,
+                vec![ProbeAnswer::Down("503".into()), ProbeAnswer::Healthy],
+            ),
+        ]);
+        let mut p = plan(five());
+        p.failover = Some(FailoverPlan::new(five()).with_probe(probes.clone()));
+        let mut script = Script::new(vec![i1151_blocked(), done("Built on Sonnet US.")]);
+        script.setting = setting;
+        let (second, record, sets, sent) = i1151_later_call(script, &p).await;
+        assert_eq!(second.as_deref(), Ok("Built on Sonnet US."), "{case}");
+        assert_eq!(sent.len(), 2, "{case}: {sent:?}");
+        assert_eq!(
+            sent[1].1, SONNET_US,
+            "{case}: the later prompt goes to Sonnet US: {sent:?}"
+        );
+        assert_eq!(sets, want_sets, "{case}");
+        assert_eq!(record.switches.len(), 1, "{case}: {:?}", record.switches);
+        assert_eq!(record.switches[0].to, SONNET_US, "{case}");
+        assert_eq!(record.final_model.as_deref(), Some(SONNET_US), "{case}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_a_later_prompt_on_a_blocked_model_does_not_move_past_the_switch_limit() {
+    let probes = Probes::new(&[(
+        SONNET_GLOBAL,
+        vec![ProbeAnswer::Down("503".into()), ProbeAnswer::Healthy],
+    )]);
+    let mut p = plan(four());
+    p.failover = Some(FailoverPlan::new(four()).with_probe(probes.clone()));
+    let script = Script::new(vec![i1151_blocked(), done("Answered on the blocked Opus.")]);
+    // The run has made as many switches as its summary can list: the ladder is on hold and switches nothing more.
+    let (second, record, sets, sent) = i1151_later_call_with(script, &p, |r| {
+        let s = harness_protocol::direct::DirectSwitch {
+            n: 1,
+            at: "2026-01-01T00:00:00Z".into(),
+            from: OPUS_GLOBAL.into(),
+            to: OPUS_US.into(),
+            kind: DirectSwitchKind::Return,
+            class: "transient".into(),
+            detail: None,
+        };
+        r.switches = vec![s; harness_protocol::direct::MAX_DIRECT_SWITCHES];
+    })
+    .await;
+    assert_eq!(
+        sent.len(),
+        1,
+        "the later prompt went to the blocked Opus: {sent:?}"
+    );
+    assert!(sets.is_empty(), "{sets:?}");
+    assert!(second.is_err());
+    assert_eq!(
+        record.switches.len(),
+        harness_protocol::direct::MAX_DIRECT_SWITCHES
+    );
 }

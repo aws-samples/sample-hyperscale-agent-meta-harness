@@ -2072,3 +2072,28 @@ fn b885_the_cancel_key_names_the_engine_of_the_run() {
         );
     }
 }
+
+/// Issues 1068 and 1079: a watch typed with `--once` or `--no-download` opens no run: it goes to the runner, which says the options are
+/// for a shell (the terminal app downloads the zip of the run it opens).
+#[test]
+fn i1079_a_typed_watch_with_once_or_no_download_goes_to_the_runner_and_opens_nothing() {
+    for line in [
+        format!("/watch {RUN2} --once"),
+        format!("/watch {RUN2} --no-download"),
+    ] {
+        let mut app = ready(false);
+        let mut clock = Clock::new();
+        let effects = send(&mut app, &mut clock, &line);
+        let argv = run_command(&effects);
+        assert_eq!(
+            argv.first().map(String::as_str),
+            Some("watch"),
+            "{line}: {argv:?}"
+        );
+        assert_ne!(
+            app.focused_run(),
+            Some(RUN2),
+            "{line}: the run is not opened"
+        );
+    }
+}

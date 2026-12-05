@@ -217,6 +217,14 @@ pub struct StartDirectRunRequest {
     /// and on the Run item. A stage that predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_when: Option<StartWhen>,
+    /// Protocol 1.73.0 (issue 1151): `false` switches off the move to another model of the same vendor after the provider's content filter
+    /// blocked a response, from the user's `run.content_filter_switch`. Otherwise the worker answers such a block with no resume on the
+    /// blocked model and switches the session to the first failover route, in the request's order, of another model of the same vendor.
+    /// With `false` the run ends on the provider, as in the releases before. Absent (the default) and `true` leave the switch on; only
+    /// `false` is ever sent or stored, so a request that keeps the default is byte for byte the request of protocol 1.70.0. A stage that
+    /// predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_filter_switch: Option<bool>,
 }
 
 /// Protocol 1.71.0 (issue 1145): when a held run starts. Exactly one member: `at`, a UTC time in the form of the Step Functions Wait
@@ -308,10 +316,14 @@ pub struct RunSummary {
     /// `continueFrom` object (with the head control-api resolved) stays in the stored start request. `RunDetail` carries it in its `summary`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_from: Option<String>,
-    /// Why a `paused` or `stalled` run stopped, as the Run item stores it (`code: sentence`). Absent for every other status.
+    /// Why a `paused` or `stalled` run stopped, as the Run item stores it (`code: sentence`). Protocol 1.73.0 (issue 1107): also why
+    /// a `blocked` run is blocked, with the code `blocked` and as its sentence the first 1,000 characters of the reason of the run's
+    /// `goal.blocked` event. Absent for every other status, for a held run that never started (its `startWhen` says what it waited
+    /// for), and for a run that a service before 1.73.0 blocked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_reason: Option<String>,
-    /// How a `paused` or `stalled` run can go on. Absent for every other status.
+    /// How a `paused` or `stalled` run can go on. Protocol 1.73.0 (issue 1107): a `blocked` run that carries `statusReason` carries
+    /// `none`, because the service resumes no blocked run. Absent for every other run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_mode: Option<crate::goal::ResumeMode>,
     /// The number of the run's last session (slice); 1 for a run that never renewed its session. Absent for a run written before the

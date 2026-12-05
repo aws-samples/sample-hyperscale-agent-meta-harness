@@ -228,14 +228,20 @@ fn rules_subcommands_parse_and_round_trip() {
             vec!["rules", "show"],
             RulesCommand::Show {
                 rules: None,
+                no_rules: false,
                 continue_file: None,
+                skills: None,
+                no_skills: false,
             },
         ),
         (
             vec!["rules", "show", "--rules", "d", "--continue", "c.md"],
             RulesCommand::Show {
                 rules: Some("d".into()),
+                no_rules: false,
                 continue_file: Some("c.md".into()),
+                skills: None,
+                no_skills: false,
             },
         ),
     ] {

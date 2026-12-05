@@ -20,7 +20,8 @@ use crate::direct::disk::{self, DiskCheck, Limits, Reading};
 use crate::direct::driver::{PromptPlan, send_prompt};
 use crate::direct::engine_stop::{StopReport, Verdict};
 use crate::direct::failover::{
-    FRUITLESS_PROMPTS_MAX, FailoverRecord, Ladder, LadderPolicy, Next, ProbeAnswer, Route,
+    FRUITLESS_PROMPTS_MAX, FailoverPlan, FailoverRecord, Ladder, LadderPolicy, Next, ProbeAnswer,
+    Route,
 };
 use crate::direct::local_fault::{self, Tally};
 use crate::direct::storage_watch::{Seen, StorageWatch, StorageWrite};
@@ -86,9 +87,12 @@ pub enum RetryClass {
     /// The provider refuses the route itself: the model is not found, or access to it is denied. The same route cannot work, so
     /// there is no resume on it, and with failover the route is out for the session.
     Unavailable,
-    /// Another try cannot help: the provider's filter blocked the answer, the context is full, the output limit was hit, or the
-    /// failure is not a provider failure this slice handles.
+    /// Another try cannot help: the output limit was hit, or the failure is not a provider failure this slice handles.
     Never,
+    /// The provider's content filter blocked the model's response (issue 1151): the engine's sentence says another try is unlikely to
+    /// help. No resume on the route; with failover the ladder moves the session to another model of the same vendor
+    /// ([`crate::direct::failover::Ladder::failed`]) unless the request switched that off (`contentFilterSwitch`).
+    ContentFilter,
     /// The conversation the engine replays is what the provider refuses, not the route: a 400 that names a message of the history
     /// (`messages.7.content.0.toolUse.input is invalid`), or a context that no longer fits. Another try, another route and another model
     /// would send the same history; the remedy is a fresh session from a digest. No
@@ -109,6 +113,7 @@ impl RetryClass {
             Self::Permanent => "permanent",
             Self::Unavailable => "unavailable",
             Self::Never => "never",
+            Self::ContentFilter => "content_filter",
             Self::EngineStop => "engine_stop",
             Self::HistoryUnusable => "history_unusable",
         }
@@ -193,6 +198,7 @@ impl RetryPolicy {
             RetryClass::Permanent => self.max_permanent,
             RetryClass::Unavailable
             | RetryClass::Never
+            | RetryClass::ContentFilter
             | RetryClass::EngineStop
             | RetryClass::HistoryUnusable => 0,
         }
@@ -247,7 +253,13 @@ pub fn retry_after(err: &AcpError) -> Option<Duration> {
     .map(Duration::from_secs_f64)
 }
 
-/// Words in an error that mean another try changes nothing: the provider's filter blocked the answer, the output limit was reached.
+/// The words of the engine's sentence for a response the provider's content filter blocked (issue 1151): "Model returned no content because
+/// the response was blocked by a content filter. Retrying is unlikely to help — try rephrasing the request." They make
+/// [`RetryClass::ContentFilter`]; another use of "blocked by a content filter" stays [`RetryClass::Never`].
+const CONTENT_FILTER_WORDS: &str = "the response was blocked by a content filter";
+
+/// Words in an error that mean another try changes nothing: a filter blocked the answer (other than [`CONTENT_FILTER_WORDS`]), the output
+/// limit was reached.
 const NEVER_WORDS: [&str; 2] = ["blocked by a content filter", "maximum output token limit"];
 
 /// Words in an error that mean the conversation no longer fits the model's window ([`RetryClass::HistoryUnusable`]).
@@ -317,6 +329,9 @@ pub fn classify_failure(err: &AcpError) -> RetryClass {
         .strip_prefix("Internal error: ")
         .unwrap_or(message)
         .to_lowercase();
+    if text.contains(CONTENT_FILTER_WORDS) {
+        return RetryClass::ContentFilter;
+    }
     if NEVER_WORDS.iter().any(|w| text.contains(w)) {
         return RetryClass::Never;
     }
@@ -485,6 +500,118 @@ where
     }
 }
 
+/// Issue 1151: no prompt goes to a model the provider's content filter blocked earlier in the engine session. The engine can still be
+/// on such a model when the move after the block could not be made (every target was refused or did not answer its small test request,
+/// or no model of the vendor was left). Before the first send of a call the session then moves first, by the ladder's own rule
+/// ([`Ladder::leave_blocked`]), to the first usable route of another model of the same vendor; a target that does not answer or that
+/// the engine refuses is replaced by the next. When no route takes the session, nothing is sent and the call ends as the block ended:
+/// with the provider's answer that blocked the model ([`FailoverRecord::block_error`]).
+async fn leave_blocked_model<R, W>(
+    client: &mut AcpClient<R, W>,
+    collector: &mut DirectCollector,
+    session_id: &str,
+    plan: &PromptPlan,
+    failover: Option<&FailoverPlan>,
+    ladder: &mut Ladder,
+    record: &mut FailoverRecord,
+) -> Result<(), AcpError>
+where
+    R: AsyncRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
+{
+    let on = record
+        .final_model
+        .clone()
+        .unwrap_or_else(|| plan.model.clone());
+    if !record.blocks(&on) {
+        return Ok(());
+    }
+    let blocked = record.block_error.clone().unwrap_or_else(|| AcpError::Rpc {
+        code: -32603,
+        message: format!(
+            "Internal error: the response was blocked by a content filter on {on} earlier in this session"
+        ),
+        data: None,
+    });
+    let detail = scrub_detail(&blocked.to_string());
+    let log = |line: String| {
+        if let Some(log) = &plan.retry.log {
+            log.line(&line);
+        }
+    };
+    let now = || tokio::time::Instant::now().into_std();
+    if record.switches.len() >= MAX_DIRECT_SWITCHES {
+        ladder.force_hold();
+    }
+    let mut decision = ladder.leave_blocked(&on);
+    loop {
+        let (Some(f), Next::Switch { to, kind }) = (failover, decision) else {
+            log(format!(
+                "direct turn the engine is on {on}, which the content filter blocked in this session, and no other model of its vendor took the session: the prompt is not sent"
+            ));
+            return Err(blocked);
+        };
+        let target = ladder.route(to).clone();
+        if let Some(probe) = f.probe.as_ref() {
+            record.probes += 1;
+            let answer = probe.probe(&target).await;
+            log(format!(
+                "direct turn probe of {} before a prompt on a blocked model: {answer:?}",
+                target.id
+            ));
+            match answer {
+                ProbeAnswer::Healthy => {}
+                ProbeAnswer::Down(_) => {
+                    decision = ladder.unanswered(to, now());
+                    continue;
+                }
+                ProbeAnswer::Refused(_) => {
+                    decision = ladder.refused(to, now());
+                    continue;
+                }
+            }
+        }
+        match set_model(
+            client,
+            collector,
+            session_id,
+            &plan.engine,
+            &target,
+            f.switch_timeout,
+        )
+        .await
+        {
+            Ok(()) => {
+                let switch = DirectSwitch {
+                    n: u32::try_from(record.switches.len() + 1).unwrap_or(u32::MAX),
+                    at: format_rfc3339(now_unix()),
+                    from: on.clone(),
+                    to: target.id.clone(),
+                    kind,
+                    class: ladder.last_class().to_string(),
+                    detail: Some(detail.clone()).filter(|d| !d.is_empty()),
+                };
+                ladder.switched(to);
+                record.final_model = Some(target.id.clone());
+                collector.record_provider_switch(&switch);
+                log(format!(
+                    "direct turn provider switch {} before the prompt: {} -> {} ({kind:?}, {}); the engine was on a blocked model",
+                    switch.n, switch.from, switch.to, switch.class
+                ));
+                record.switches.push(switch);
+                return Ok(());
+            }
+            Err(why) => {
+                log(format!(
+                    "direct turn provider switch to {} refused: {why}",
+                    target.id
+                ));
+                decision = ladder.refused(to, now());
+            }
+        }
+    }
+}
+
 /// The wake-up spread of an outage wait: up to a tenth above the plain wait, and at least 5 s.
 fn outage_wait(plain: Duration) -> Duration {
     let nanos = std::time::SystemTime::now()
@@ -634,6 +761,17 @@ where
     let mut diagnosed = false;
     // The last try was answered (not an error), and the loop has not returned that answer: when it goes on, the answer is dropped.
     let mut answered = false;
+    // Issue 1151: no prompt goes to a model the content filter blocked earlier in the engine session.
+    leave_blocked_model(
+        client,
+        collector,
+        session_id,
+        plan,
+        failover,
+        &mut ladder,
+        record,
+    )
+    .await?;
     loop {
         // Here only when the loop goes on: every other way out of it returns the result of the try before.
         answer_dropped(collector, &mut answered);
@@ -929,6 +1067,14 @@ where
         }
         let mut decision =
             ladder.failed(class, &err_for_wait, tokio::time::Instant::now().into_std());
+        // Issue 1151: a model the content filter blocked stays out for the session's later prompts, also when no switch follows.
+        record.keep_blocked(ladder.blocked());
+        if class == RetryClass::ContentFilter
+            && record.blocks(&model_now)
+            && let Err(e) = &result
+        {
+            record.block_error = Some(e.clone());
+        }
         // What the walk over the routes meets after this failure: a pass in which every route answers its small test request and then
         // refuses the switch with the engine's bare error is the machine failing, not a provider.
         let mut tally = Tally::default();

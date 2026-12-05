@@ -8,8 +8,12 @@
 //! Order of the answer: a done claim, then BLOCKED twice, then a text-only stall, then rounds that change nothing, then a round in flight
 //! (wait), then a goal that left the state file, then a dead loop (continue, or end the run after too many continues with nothing changed).
 //! A brake that fired stays the answer.
+//!
+//! The detail of a brake names its rule word in a sentence of its own after the first (issue 1104), and the quote of the engine's `BLOCKED:`
+//! line keeps the whole line when the detail holds it ([`fit_quote`]).
 
 use crate::direct::goal::rounds::{RoundEnd, blocked_line};
+use harness_protocol::direct::MAX_DIRECT_DETAIL_CHARS;
 use std::time::{Duration, Instant};
 
 /// The thresholds of the rules. `Default` holds the numbers of the decision record.
@@ -110,6 +114,30 @@ impl Rule {
             Self::RoundNoProgress => "round-no-progress",
         }
     }
+}
+
+/// Issue 1104: `line` whole when it has at most `room` characters. A longer line is cut so that the kept part and an ellipsis (`…`) fill at
+/// most `room`: at the last space in it, when that space comes after the line's first word, else where the room ends. The detail of a run
+/// is cut at [`MAX_DIRECT_DETAIL_CHARS`] with no mark, so the quote is fitted before.
+pub fn fit_quote(line: &str, room: usize) -> String {
+    if line.chars().count() <= room {
+        return line.to_string();
+    }
+    let Some(keep) = room.checked_sub(1) else {
+        return String::new();
+    };
+    let head: String = line.chars().take(keep).collect();
+    let at_a_word_end = line[head.len()..].starts_with(' ');
+    let first_space = line.find(' ');
+    let kept = if at_a_word_end && first_space.is_some_and(|f| f < head.len()) {
+        head.trim_end()
+    } else {
+        match head.rfind(' ') {
+            Some(i) if first_space.is_some_and(|f| i > f) => head[..i].trim_end(),
+            _ => head.as_str(),
+        }
+    };
+    format!("{kept}…")
 }
 
 /// An end of the run chosen by the harness, with the words that say so.
@@ -305,7 +333,33 @@ impl Machine {
         self.last_end = Some((end, at));
     }
 
-    fn take_brake(&mut self, rule: Rule, detail: String) -> Decision {
+    /// Issue 1104: `first` is the first sentence, the one the run's label carries (`DirectOutcome::label_for_engine`); the detail adds the
+    /// rule word in a sentence of its own, `Rule: <word>.`.
+    fn take_brake(&mut self, rule: Rule, first: String) -> Decision {
+        self.take_brake_quoting(rule, first, None)
+    }
+
+    /// [`Self::take_brake`] with the engine's own line after `Its words:`, where the client reads it (its notice shows what comes
+    /// before), cut by [`fit_quote`] to what the detail holds. A cut quote follows a sentence that says where the whole line is: the
+    /// engine's last message, which EVIDENCE.md quotes (the line ends a round's text, at most [`super::rounds::MAX_TEXT_CHARS`]
+    /// characters, and the summary keeps the last `MAX_CLINE_MESSAGE_CHARS` of the message).
+    fn take_brake_quoting(&mut self, rule: Rule, first: String, quote: Option<&str>) -> Decision {
+        let mut detail = format!("{first} Rule: {}.", rule.word());
+        if let Some(line) = quote {
+            let whole = format!("{detail} Its words: \"{line}\"");
+            if whole.chars().count() <= MAX_DIRECT_DETAIL_CHARS {
+                detail = whole;
+            } else {
+                detail.push_str(&format!(
+                    " The quote is cut; {}'s last message in EVIDENCE.md holds the whole line.",
+                    self.limits.who
+                ));
+                detail.push_str(" Its words: \"");
+                let room = MAX_DIRECT_DETAIL_CHARS.saturating_sub(detail.chars().count() + 1);
+                detail.push_str(&fit_quote(line, room));
+                detail.push('"');
+            }
+        }
         let b = Brake { rule, detail };
         self.brake = Some(b.clone());
         Decision::Brake(b)
@@ -321,11 +375,12 @@ impl Machine {
         if let Some((_, shown, n)) = &self.blocked
             && *n >= self.limits.blocked_rounds
         {
-            let detail = format!(
-                "The harness ended the run: {} ended {n} rounds in a row with the same last line. Its words: \"{shown}\"",
+            let first = format!(
+                "The harness ended the run: {} ended {n} rounds in a row with the same last line.",
                 self.limits.who
             );
-            return self.take_brake(Rule::Blocked, detail);
+            let shown = shown.clone();
+            return self.take_brake_quoting(Rule::Blocked, first, Some(&shown));
         }
         if self.text_only >= self.limits.stall_rounds {
             let detail = format!(

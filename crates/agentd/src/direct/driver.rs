@@ -1549,6 +1549,9 @@ pub struct InputWiring {
     pub delivery: Option<harness_protocol::direct::DirectDelivery>,
     /// Issue 1095: the DOX starter commit the run's work is measured from, said again after the block in the first prompt of a fresh session.
     pub starter: Option<crate::direct::dox::Made>,
+    /// Issues 1120 and 1121: the run the delivery pushes for and the run it follows, said after the block in the first prompt of a fresh
+    /// session as in the session's own first prompt.
+    pub pushed: Option<crate::direct::delivery_word::Pushed>,
     /// How the engine is named in the texts of the events (`engine::direct::engine_label`): the driver itself names no engine.
     pub engine_label: String,
     /// The routes `try_model` may name: the invocation's own, which the session credentials cover.
@@ -1761,16 +1764,26 @@ async fn end_round(
     let fp_after = tree.fingerprint().await;
     let after = inner.usage.total();
     // Tokens only when the engine reported something for the round; a total that did not move says nothing, it is not zero.
-    let (input_tokens, output_tokens) = match after {
-        Some(a) if after != r.usage_before => {
-            let b = r.usage_before.unwrap_or_default();
-            (
-                Some(a.input_tokens.saturating_sub(b.input_tokens)),
-                Some(a.output_tokens.saturating_sub(b.output_tokens)),
-            )
-        }
-        _ => (None, None),
-    };
+    // The cache reads and writes are taken the same way as the input and the output (issue 1094).
+    let (input_tokens, output_tokens, cache_read_input_tokens, cache_write_input_tokens) =
+        match after {
+            Some(a) if after != r.usage_before => {
+                let b = r.usage_before.unwrap_or_default();
+                (
+                    Some(a.input_tokens.saturating_sub(b.input_tokens)),
+                    Some(a.output_tokens.saturating_sub(b.output_tokens)),
+                    Some(
+                        a.cache_read_input_tokens
+                            .saturating_sub(b.cache_read_input_tokens),
+                    ),
+                    Some(
+                        a.cache_write_input_tokens
+                            .saturating_sub(b.cache_write_input_tokens),
+                    ),
+                )
+            }
+            _ => (None, None, None, None),
+        };
     let note = DirectReview {
         status: REVIEW_RAN.to_string(),
         reason: None,
@@ -1781,6 +1794,8 @@ async fn end_round(
         seconds: Some(r.started.elapsed().as_secs()),
         input_tokens,
         output_tokens,
+        cache_read_input_tokens,
+        cache_write_input_tokens,
         result: Some(result.to_string()),
         delivered_changed_path_count: None,
         delivered_changed_paths: None,
@@ -1935,7 +1950,7 @@ impl Machine {
                 .w
                 .routes
                 .iter()
-                .filter(|m| m.id != current)
+                .filter(|m| m.id != current && !inner.failover.blocks(&m.id))
                 .cloned()
                 .collect(),
             run_s: self.started.elapsed().as_secs(),
@@ -2171,9 +2186,10 @@ impl Machine {
             engine,
         );
         // The harness's word on how the run delivers comes first in every session, this one included.
-        let prompt = crate::direct::delivery_word::with_block_and(
+        let prompt = crate::direct::delivery_word::with_block_all(
             self.w.delivery.as_ref(),
             self.w.starter.as_ref(),
+            self.w.pushed.as_ref(),
             &prompt,
         );
         FreshSpec {
@@ -2421,11 +2437,15 @@ where
 // ---- the stages ---------------------------------------------------------------------------------------------------------------
 
 /// The plan one stage runs under: the same settings, and a ladder that begins on the route the engine is really on (after earlier
-/// switches, a user's prompt must not begin on route 0). A fresh session begins on the route the user chose.
+/// switches, a user's prompt must not begin on route 0) and keeps out every model the content filter blocked earlier in the session
+/// (issue 1151). A fresh session begins on the route the user chose, with no block.
 fn stage_plan(plan: &PromptPlan, inner: &Inner, on_real_route: bool) -> PromptPlan {
     let mut p = plan.clone();
     if on_real_route && let Some(f) = p.failover.take() {
-        p.failover = Some(f.starting_on(inner.failover.final_model.as_deref()));
+        p.failover = Some(
+            f.starting_on(inner.failover.final_model.as_deref())
+                .blocking(&inner.failover.blocked_models),
+        );
     }
     p
 }

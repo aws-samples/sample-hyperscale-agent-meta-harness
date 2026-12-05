@@ -140,6 +140,29 @@ pub fn read_review(path: &Path) -> Result<harness_protocol::direct::ReviewOption
     parse_review(&text)
 }
 
+/// The skills a run sends from disk and the folder they are read from. `--no-rules` sends none of the user's files, skills included;
+/// `--no-skills` sends no skills; `--skills <dir>` names the folder to read instead of `~/.config/ham/skills/`. A skill that cannot be read
+/// stops the run before anything is sent, like a bad rule. `direct_inputs` and `ham rules show` both read them here (issue 1070).
+fn read_skill_set(
+    env: Env<'_>,
+    no_rules: bool,
+    skills_path: Option<&str>,
+    no_skills: bool,
+) -> Result<(Option<PathBuf>, Vec<harness_protocol::direct::Skill>), String> {
+    if no_rules || no_skills {
+        return Ok((None, Vec::new()));
+    }
+    if let Some(p) = skills_path {
+        let dir = PathBuf::from(p);
+        let found =
+            skills::read_skills_path(&dir).map_err(|e| skills_error(&e, Some(dir.as_path())))?;
+        return Ok((Some(dir), found));
+    }
+    let dir = skills::skills_dir(env);
+    let found = skills::read_default(env).map_err(|e| skills_error(&e, dir.as_deref()))?;
+    Ok((dir, found))
+}
+
 /// What a direct run sends from disk: the rules (the default directory, or `rules` when given, or none for `--no-rules`) and the
 /// nudge (`continue_file` when given, else `continue.md` when it exists). `engine` is the id of the engine the run starts on: a refusal
 /// that names an engine names that one.
@@ -193,16 +216,7 @@ pub fn direct_inputs(
             None
         }
     };
-    // `--no-rules` sends none of the user's files, skills included; `--no-skills` sends no skills; `--skills <dir>` names the folder to read
-    // instead of `~/.config/ham/skills/`. A skill that cannot be read stops the run before anything is sent, like a bad rule.
-    let skill_set = if no_rules || no_skills {
-        Vec::new()
-    } else if let Some(p) = skills_path {
-        skills::read_skills_path(Path::new(p)).map_err(|e| skills_error(&e, Some(Path::new(p))))?
-    } else {
-        skills::read_default(env)
-            .map_err(|e| skills_error(&e, skills::skills_dir(env).as_deref()))?
-    };
+    let (_, skill_set) = read_skill_set(env, no_rules, skills_path, no_skills)?;
     Ok(ham_core::request::DirectInputs {
         rules: rule_files,
         nudge,
@@ -935,7 +949,7 @@ fn edit(p: &Paths, which: Option<&str>, env: Env<'_>, out: &mut dyn Write) -> Re
 }
 
 fn show_json(
-    dir: &Path,
+    dir: Option<&Path>,
     files: &[RuleFile],
     nudge: Option<(&Path, &ContinueSettings)>,
     review: Option<(&Path, &harness_protocol::direct::ReviewOptions)>,
@@ -950,7 +964,7 @@ fn show_json(
             "files": s.files.len(),
             "bytes": s.files.iter().map(|f| f.size).sum::<u64>(),
         })).collect::<Vec<_>>(),
-        "rulesDir": dir.display().to_string(),
+        "rulesDir": dir.map(|d| d.display().to_string()),
         "rules": files.iter().map(|f| json!({
             "path": f.path, "bytes": f.content.len(), "sha256": f.sha256, "content": f.content,
         })).collect::<Vec<_>>(),
@@ -963,23 +977,45 @@ fn show_json(
     })
 }
 
-/// `ham rules show [--rules <path>] [--continue <file>]`.
+/// The options of `ham rules show` that pick what it reads, as a start line names them (issue 1070).
+struct ShowFrom<'a> {
+    rules: Option<&'a str>,
+    no_rules: bool,
+    continue_file: Option<&'a str>,
+    skills: Option<&'a str>,
+    no_skills: bool,
+}
+
+/// The words for a part that a run started with `--no-rules` or `--no-skills` does not send.
+const NO_RULES_SENT: &str = "--no-rules: no rule file and no skill is sent";
+const NO_SKILLS_SENT: &str = "--no-skills: no skills are sent";
+
+/// `ham rules show [--rules <path>|--no-rules] [--continue <file>] [--skills <dir>|--no-skills]`: what a run started with the same
+/// options sends, read as `direct_inputs` reads it.
 fn show(
     p: &Paths,
     env: Env<'_>,
-    rules: Option<&str>,
-    continue_file: Option<&str>,
+    from: &ShowFrom<'_>,
     json_out: bool,
     out: &mut dyn Write,
 ) -> Result<(), String> {
-    let dir: PathBuf = rules.map_or_else(|| p.dir.clone(), PathBuf::from);
-    if rules.is_none() && !dir.exists() {
-        return Err(no_rules_message(&dir));
-    }
-    let files = read_rules_path(&dir).map_err(|e| e.words_for(Some(next_run_engine(env).id)))?;
-    if files.is_empty() {
-        return Err(no_rules_message(&dir));
-    }
+    let (rules, continue_file) = (from.rules, from.continue_file);
+    let dir: Option<PathBuf> =
+        (!from.no_rules).then(|| rules.map_or_else(|| p.dir.clone(), PathBuf::from));
+    let files = match &dir {
+        None => Vec::new(),
+        Some(dir) => {
+            if rules.is_none() && !dir.exists() {
+                return Err(no_rules_message(dir));
+            }
+            let files =
+                read_rules_path(dir).map_err(|e| e.words_for(Some(next_run_engine(env).id)))?;
+            if files.is_empty() {
+                return Err(no_rules_message(dir));
+            }
+            files
+        }
+    };
     let cont_path: PathBuf = continue_file.map_or_else(|| p.continue_md.clone(), PathBuf::from);
     let nudge = if continue_file.is_some() || cont_path.exists() {
         Some(read_continue(&cont_path).map_err(|e| e.to_string())?)
@@ -992,12 +1028,19 @@ fn show(
     } else {
         None
     };
-    // The skills the next run would send (`~/.config/ham/skills/`); a skill that cannot be read is the same error a run would stop with.
-    let skills_dir = skills::skills_dir(env);
-    let found = skills::read_default(env).map_err(|e| skills_error(&e, skills_dir.as_deref()))?;
+    // The skills the next run would send, as `direct_inputs` reads them: none for `--no-rules` or `--no-skills`, the folder `--skills`
+    // names, else `~/.config/ham/skills/`; a skill that cannot be read is the same error a run would stop with.
+    let not_sent = if from.no_rules {
+        Some(NO_RULES_SENT)
+    } else if from.no_skills {
+        Some(NO_SKILLS_SENT)
+    } else {
+        None
+    };
+    let (skills_dir, found) = read_skill_set(env, from.no_rules, from.skills, from.no_skills)?;
     if json_out {
         let v = show_json(
-            &dir,
+            dir.as_deref(),
             &files,
             nudge.as_ref().map(|c| (cont_path.as_path(), c)),
             review.as_ref().map(|r| (p.review_md.as_path(), r)),
@@ -1007,7 +1050,14 @@ fn show(
         let _ = writeln!(out, "{v}");
         return Ok(());
     }
-    let _ = writeln!(out, "rules: {}", dir.display());
+    match &dir {
+        Some(dir) => {
+            let _ = writeln!(out, "rules: {}", dir.display());
+        }
+        None => {
+            let _ = writeln!(out, "rules: none ({NO_RULES_SENT})");
+        }
+    }
     for f in &files {
         let _ = writeln!(
             out,
@@ -1075,7 +1125,12 @@ fn show(
                 d.display()
             );
         }
-        None => {}
+        // `--no-rules` and `--no-skills` read no folder (issue 1070).
+        None => {
+            if let Some(why) = not_sent {
+                let _ = writeln!(out, "skills: none ({why})");
+            }
+        }
     }
     for f in &files {
         let _ = writeln!(out, "\n----- {} -----\n{}", f.path, f.content.trim_end());
@@ -1153,12 +1208,20 @@ pub fn run(
         RulesCommand::Edit { which } => edit(&p, which.as_deref(), env, out),
         RulesCommand::Show {
             rules,
+            no_rules,
             continue_file,
+            skills,
+            no_skills,
         } => show(
             &p,
             env,
-            rules.as_deref(),
-            continue_file.as_deref(),
+            &ShowFrom {
+                rules: rules.as_deref(),
+                no_rules: *no_rules,
+                continue_file: continue_file.as_deref(),
+                skills: skills.as_deref(),
+                no_skills: *no_skills,
+            },
             json_out,
             out,
         ),

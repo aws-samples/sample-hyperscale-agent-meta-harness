@@ -142,3 +142,25 @@ fn b862_the_row_check_takes_any_launch_level_and_names_a_row_that_is_wrong() {
         "{e}"
     );
 }
+
+/// Issue 1151: the vendor word the worker reads from a route's id (`agentd::direct::failover::vendor_of`, the provider word after the
+/// profile type) is the row's `vendor` for every route the shipped model list can put in a request (each row's id and its alternate
+/// routes): the same vendor the control plane groups the failover routes by. It lives here for the reason in the file's first lines.
+#[test]
+fn i1151_the_vendor_word_of_every_shipped_route_is_its_catalog_vendor() {
+    use agentd::direct::failover::vendor_of;
+    let text = std::fs::read_to_string(repo_root().join("engine/catalog/models.json")).unwrap();
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    let rows = doc["models"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    for row in rows {
+        let vendor = row["vendor"].as_str().unwrap();
+        let mut ids = vec![row["id"].as_str().unwrap()];
+        if let Some(alts) = row["alternateRoutes"].as_array() {
+            ids.extend(alts.iter().map(|a| a["id"].as_str().unwrap()));
+        }
+        for id in ids {
+            assert_eq!(vendor_of(id), Some(vendor), "{id}");
+        }
+    }
+}

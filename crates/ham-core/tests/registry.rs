@@ -23,7 +23,15 @@ const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 fn samples() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
     vec![
         ("runs", vec![vec![], vec!["--probes"]]),
-        ("watch", vec![vec![], vec![RUN]]),
+        (
+            "watch",
+            vec![
+                vec![],
+                vec![RUN],
+                vec![RUN, "--no-download"],
+                vec![RUN, "--once"],
+            ],
+        ),
         ("cancel", vec![vec![RUN]]),
         ("models", vec![vec![], vec!["--server"]]),
         ("pr", vec![vec![RUN]]),

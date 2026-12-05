@@ -832,6 +832,28 @@ const FROZEN: &[(&str, &str)] = &[
         "1.72.0",
         "10fae408447c1f56a8a355226e77a37832758e9fb15e392d9397972aa650b58a",
     ),
+    // 1.73.0, the switch of the move to the same vendor's next model after a content filter (issue 1151). `StartDirectRunRequest` gains
+    // the optional `contentFilterSwitch` (`openapi-v1.json`): only `false` is sent, and it keeps a run on its model when the provider's
+    // content filter blocks a response. A request without it is byte for byte the request of 1.70.0, and a service or a worker of 1.70.0
+    // refuses a request that holds it. Both OpenAPI documents change their info.version. The wire format of every other member is unchanged.
+    // With it, 1.73.0 carries why a blocked run is blocked (issue 1107). No member is added: `RunSummary.statusReason` and `resumeMode`
+    // (`openapi-v1.json`) and the Run item's (`items.schema.json`) are now also set for a `blocked` run (`blocked: <reason>`, the first
+    // 1,000 characters of the reason of its `goal.blocked` event, and `none`); and their descriptions say so. A summary of any other run
+    // is byte for byte the summary of 1.72.0, and a reader of 1.72.0 reads a blocked run's members as optional text and an enum it knows.
+    // Both OpenAPI documents change their info.version. The wire format of every member is unchanged.
+    // With it, 1.73.0 carries the cache reads and writes of the review round (issue 1094). `DirectReview` gains the optional `cacheReadInputTokens` and
+    // `cacheWriteInputTokens` (`runtime.schema.json`): the input tokens the round read from and wrote to the cache. A record without them is
+    // byte for byte the record of 1.72.0, and a reader of 1.72.0 ignores them. Both OpenAPI documents change their info.version. The wire
+    // format of every other member is unchanged.
+    // With it, 1.73.0 carries the rounds of the goal loop (issue 1110). `DirectSummary` gains the optional `goalRounds` (`DirectGoalRounds`: the
+    // `rounds` the worker read in the loop's rounds log, each a `DirectGoalRound` with the engine process, its number there, the engine's
+    // times of its start and end, its word for the end and its model calls, and `leftOut`). A run whose loop wrote no round leaves it out,
+    // so its summary is byte for byte one of 1.72.0, and a reader of 1.72.0 ignores the member. Both OpenAPI documents change their
+    // info.version. The wire format of every other member is unchanged.
+    (
+        "1.73.0",
+        "8dc7950f7b4c58a9a3fd7323c8168090aefc38d2dcc9614f69aa3158c1238573",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -1776,6 +1798,42 @@ fn i1142_frozen_1_71_0_is_a_new_line_and_the_1_70_0_line_did_not_move() {
     assert_eq!(next_line_after("1.71.0"), Some("1.72.0"));
 }
 
+/// 1.73.0 (why a blocked run is blocked: the descriptions of `statusReason` and `resumeMode`, issue 1107) follows the 1.72.0 line: that
+/// line keeps its hash and the new line differs from it.
+#[test]
+fn i1107_frozen_1_73_0_is_a_new_line_and_the_1_72_0_line_did_not_move() {
+    let v172: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.72.0").collect();
+    let v173: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.73.0").collect();
+    assert_eq!(
+        (v172.len(), v173.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v172[0].1,
+        "10fae408447c1f56a8a355226e77a37832758e9fb15e392d9397972aa650b58a"
+    );
+    assert_ne!(v172[0].1, v173[0].1);
+}
+
+/// 1.73.0 (the rounds of the goal loop: `DirectSummary.goalRounds`, issue 1110) follows the 1.72.0 line: that line keeps its hash and
+/// the new line differs from it.
+#[test]
+fn i1110_frozen_1_73_0_is_a_new_line_and_the_1_72_0_line_did_not_move() {
+    let v172: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.72.0").collect();
+    let v173: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.73.0").collect();
+    assert_eq!(
+        (v172.len(), v173.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v172[0].1,
+        "10fae408447c1f56a8a355226e77a37832758e9fb15e392d9397972aa650b58a"
+    );
+    assert_ne!(v172[0].1, v173[0].1);
+}
+
 /// 1.71.0 (the backend version a run started on: `RunItem.backendVersion` and `DirectEvidence.backendVersion`) follows the 1.70.0 line:
 /// that line keeps its hash and the new line differs from it.
 #[test]
@@ -1831,7 +1889,8 @@ fn i1145_frozen_1_71_0_is_a_new_line_and_the_1_70_0_line_did_not_move() {
 }
 
 /// 1.72.0 (the files the end of a session left out of the harness's own commit: `DirectSummary.leftOut` and the observation kind
-/// `untracked_files_left_out`) follows the 1.71.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+/// `untracked_files_left_out`) follows the 1.71.0 line: that line keeps its hash, the new line differs from it, and it was the newest
+/// until 1.73.0 followed it.
 #[test]
 fn i1148_frozen_1_72_0_is_a_new_line_and_the_1_71_0_line_did_not_move() {
     let v171: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.71.0").collect();
@@ -1846,7 +1905,45 @@ fn i1148_frozen_1_72_0_is_a_new_line_and_the_1_71_0_line_did_not_move() {
         "bbf17b4bab2fced245ba90bdf37cf77184cc8a0abf6463876afbfe837cb0b74f"
     );
     assert_ne!(v171[0].1, v172[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.72.0"));
+    // 1.73.0 followed it (issue 1151): the line after it is that one's.
+    assert_eq!(next_line_after("1.72.0"), Some("1.73.0"));
+}
+
+/// 1.73.0 (the switch of the move to the same vendor's next model after a content filter: `StartDirectRunRequest.contentFilterSwitch`)
+/// follows the 1.72.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1151_frozen_1_73_0_is_a_new_line_and_the_1_72_0_line_did_not_move() {
+    let v172: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.72.0").collect();
+    let v173: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.73.0").collect();
+    assert_eq!(
+        (v172.len(), v173.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v172[0].1,
+        "10fae408447c1f56a8a355226e77a37832758e9fb15e392d9397972aa650b58a"
+    );
+    assert_ne!(v172[0].1, v173[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.73.0"));
+}
+
+/// 1.73.0 (the cache reads and writes of the review round: `DirectReview.cacheReadInputTokens` and `cacheWriteInputTokens`, issue 1094)
+/// follows the 1.72.0 line: that line keeps its hash and the new line differs from it.
+#[test]
+fn i1094_frozen_1_73_0_is_a_new_line_and_the_1_72_0_line_did_not_move() {
+    let v172: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.72.0").collect();
+    let v173: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.73.0").collect();
+    assert_eq!(
+        (v172.len(), v173.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v172[0].1,
+        "10fae408447c1f56a8a355226e77a37832758e9fb15e392d9397972aa650b58a"
+    );
+    assert_ne!(v172[0].1, v173[0].1);
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.

@@ -122,8 +122,10 @@ pub fn delivery_to_say(
 }
 
 /// The most characters of `deliveryNote` in `summary.json` and in the evidence: the block is one line of at most 400 characters and a
-/// repository target of at most [`MAX_DELIVERY_REPO_BYTES`] bytes.
-pub const MAX_DELIVERY_NOTE_CHARS: usize = 1_000;
+/// repository target of at most [`MAX_DELIVERY_REPO_BYTES`] bytes, followed by the sentence on a DOX starter commit (issue 1095) and the
+/// sentence on what the delivery does after the session (issues 1120 and 1121). The worker's test of the longest such note keeps it inside
+/// this number; a reader of an earlier protocol leaves a note over its own 1,000 out of the evidence.
+pub const MAX_DELIVERY_NOTE_CHARS: usize = 2_000;
 
 /// Whether `note` is a text the evidence shows as what the engine was told: one line with no control character, not empty, of at most
 /// [`MAX_DELIVERY_NOTE_CHARS`] characters.

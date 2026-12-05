@@ -81,6 +81,7 @@ fn non_defaults() -> Vec<(&'static str, &'static str, String)> {
         ("run.memory_guard_floor_mib", "512", "512".into()),
         ("run.memory_guard_every_ms", "250", "250".into()),
         ("run.idle_timeout_retries", "0", "0".into()),
+        ("run.content_filter_switch", "off", "false".into()),
     ]
 }
 
@@ -96,8 +97,8 @@ fn all_set() -> Config {
 fn unset_of_each_new_key_leaves_the_other_sixteen_alone() {
     let full = all_set();
     // `run.copy_every_seconds` is not in the list: it cannot be set beside `run.copy_every_minutes` (tests/b823_copy_seconds_key.rs).
-    assert_eq!(non_defaults().len(), 57);
-    assert_eq!(KEYS.len(), 58);
+    assert_eq!(non_defaults().len(), 58);
+    assert_eq!(KEYS.len(), 59);
     for (key, _, printed) in non_defaults() {
         assert_eq!(
             get_key(&full, key).unwrap().as_deref(),

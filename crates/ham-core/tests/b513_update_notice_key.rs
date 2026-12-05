@@ -22,9 +22,9 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> +
 
 #[test]
 fn b513_the_switch_is_a_row_of_the_registry() {
-    assert_eq!(Key::ALL.len(), 58);
-    assert_eq!(ROWS.len(), 58);
-    assert_eq!(KEYS.len(), 58);
+    assert_eq!(Key::ALL.len(), 59);
+    assert_eq!(ROWS.len(), 59);
+    assert_eq!(KEYS.len(), 59);
     assert_eq!(Key::ALL[50], Key::UiUpdateNotice);
     assert_eq!(KEYS[50], ("ui.update_notice", "ui.update_notice"));
     assert_eq!(Key::lookup("ui.update_notice"), Some(Key::UiUpdateNotice));
@@ -69,12 +69,12 @@ fn b513_the_switch_is_a_row_of_the_registry() {
     );
 
     // The line `ham config docs` prints for it, which the user guide holds between its two markers.
-    // It is the eighth row from the end: added the row of the earlier run's records after it the row of the prompt as
-    // the goal after that the row of prompt help the three rows of the memory guard, and the row of the retries after
-    // the engine's idle timeout (issues 1130 and 1138) last.
+    // It is the ninth row from the end: added the row of the earlier run's records after it the row of the prompt as
+    // the goal after that the row of prompt help the three rows of the memory guard, the row of the retries after
+    // the engine's idle timeout (issues 1130 and 1138), and the row of the content filter switch (issue 1151) last.
     let table = reference_markdown();
     assert_eq!(
-        table.lines().rev().nth(7).unwrap(),
+        table.lines().rev().nth(8).unwrap(),
         "| `ui.update_notice` | true or false | on | none | `HAMH_NO_UPDATE_NOTICE` (forces off) | now |"
     );
 }

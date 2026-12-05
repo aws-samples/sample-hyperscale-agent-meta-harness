@@ -1187,3 +1187,24 @@ async fn the_shell_names_the_closest_command_for_a_mistyped_word_and_exits_2() {
         assert!(o.err.contains(name), "{name} missing from {}", o.err);
     }
 }
+
+/// Issues 1068 and 1079: the runner of the terminal app answers a watch with `--once` or `--no-download` with one sentence: they are
+/// options of a shell, and a plain watch opens the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1079_the_panel_runner_says_that_once_and_no_download_are_for_a_shell() {
+    let fake = Fake::start().await;
+    let run = new_run(&fake, "router-once").await;
+    let pn = side(&fake, "once-panel");
+    for line in [
+        format!("/watch {run} --once"),
+        format!("/watch {run} --no-download"),
+    ] {
+        let (p, _) = panel_full(&fake, &pn, &line, &ctx_for(&run)).await;
+        assert_eq!(p.code, 2, "{line}: {p:?}");
+        assert!(
+            p.err
+                .contains("--no-download and --once are options of ham watch in a shell"),
+            "{line}: {p:?}"
+        );
+    }
+}

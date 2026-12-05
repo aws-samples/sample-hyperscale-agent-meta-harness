@@ -82,8 +82,14 @@ pub enum Command {
     Runs {
         probes: bool,
     },
+    /// `ham watch [<runId>] [--no-download] [--once]`: follows the run (the newest when none is named) until it ends and downloads its zip.
     Watch {
         run_id: Option<String>,
+        /// Issue 1068: `--no-download`: follow the run in lines until it ends and download nothing; the exit code is still the run's.
+        no_download: bool,
+        /// Issues 1079 and 1125: `--once`: read the run once, print the line a follow prints first, download nothing and return with the
+        /// code of the run's status.
+        once: bool,
     },
     Cancel {
         run_id: String,
@@ -134,12 +140,16 @@ pub enum Command {
         wait_minutes: Option<u32>,
     },
     /// `ham say <runId> '<text>'`: answer the run's open "Cline needs you" question with a message into the same Cline
-    /// session. `text` is `-` when the caller is to read standard input.
+    /// session. With `next` (`--next`) or `now` (`--now`) the text goes instead as a message to an active run with no open question,
+    /// after the current turn or as an interrupt of it (issue 1123); never both, and never with `request_id`. `text` is `-` when the
+    /// caller is to read standard input.
     Say {
         run_id: String,
         text: String,
         request_id: Option<String>,
         no_wait: bool,
+        next: bool,
+        now: bool,
     },
     /// `ham new-session <runId> ['<text>']`: answer with a fresh Cline session on the same files, the user's text optional.
     NewSession {
@@ -235,6 +245,9 @@ pub struct DirectArgs {
     /// Issue 1145: `--start-at <time>` or `--after <runId>`: the stage holds the run and starts it at the time, or when the named run has
     /// delivered. `None` starts the run at once and sends the request an older client sends.
     pub start_when: Option<harness_protocol::api::v1::StartWhen>,
+    /// Issue 1068: `--no-follow`: print the start line and return with the code of the run's status, without following the run or
+    /// downloading its zip. Not a member of the request.
+    pub no_follow: bool,
 }
 
 /// `ham rules` subcommands.
@@ -258,10 +271,14 @@ pub enum RulesCommand {
     },
     /// Open a rules file (`None`: `00-my-rules.md`; `continue`: the nudge file) in `$VISUAL`, `$EDITOR`, else `vi`.
     Edit { which: Option<String> },
-    /// Print what the next run would send.
+    /// Print what the next run would send, with `--rules`/`--no-rules`, `--continue` and `--skills`/`--no-skills` read as a start line
+    /// reads them (issue 1070).
     Show {
         rules: Option<String>,
+        no_rules: bool,
         continue_file: Option<String>,
+        skills: Option<String>,
+        no_skills: bool,
     },
 }
 
@@ -627,6 +644,7 @@ fn parse_start_mode(
     let mut start_at: Option<String> = None;
     let mut after: Option<String> = None;
     let mut provider_sharing: Option<bool> = None;
+    let mut no_follow = false;
     let mut pending = first;
     while let Some(tok) = pending.take().or_else(|| a.next()) {
         if mode == StartMode::Continue && tok == "--new-repo" {
@@ -699,6 +717,7 @@ fn parse_start_mode(
             "--research" => research_on = true,
             "--no-research" => research_off = true,
             "--allow-third-party" => allow_third_party = true,
+            "--no-follow" => no_follow = true,
             "--attach" => attach.push(a.value("--attach")?),
             "--read" => read.push(parse_read(&a.value("--read")?)?),
             "--compute" => {
@@ -814,6 +833,7 @@ fn parse_start_mode(
             (provider_sharing.is_some(), "--provider-sharing"),
             (start_at.is_some(), "--start-at"),
             (after.is_some(), "--after"),
+            (no_follow, "--no-follow"),
         ] {
             if given {
                 return err(format!("{flag} is an option of a direct run; add --direct"));
@@ -875,6 +895,7 @@ fn parse_start_mode(
             }),
             _ => None,
         },
+        no_follow,
     };
     Ok(if mode == StartMode::Continue {
         Command::Continue(args, explicit_target)
@@ -932,8 +953,12 @@ impl Sub {
     }
 }
 
+/// What a resume keeps (issue 1109): it sends the stopped run's own request again. The refusal of `ham resume --compute` starts with it.
+pub const RESUME_KEEPS: &str =
+    "ham resume keeps the compute, model and settings of the run it resumes";
+
 /// The forms of `ham rules`, joined by ` | `: the text of the parser's errors and of `ham rules --help` (`crate::help`).
-pub const RULES_FORMS: &str = "ham rules init [--pack lifecycle|none] [--skills-as-rules] [--skills|--no-skills] | ham rules edit [<file.md>|continue|review] | ham rules show [--rules <path>] [--continue <file>]";
+pub const RULES_FORMS: &str = "ham rules init [--pack lifecycle|none] [--skills-as-rules] [--skills|--no-skills] | ham rules edit [<file.md>|continue|review] | ham rules show [--rules <path>|--no-rules] [--continue <file>] [--skills <dir>|--no-skills]";
 /// The forms of `ham lifecycle`: the text of the parser's errors and of `ham lifecycle --help`.
 pub const LIFECYCLE_FORMS: &str = "ham lifecycle init <dir> [--kiro]";
 /// The forms of `ham config`: the text of the parser's errors and of `ham config --help`.
@@ -1006,10 +1031,28 @@ fn parse_rules(mut a: Args) -> Result<Command, ParseError> {
                 .cloned(),
         },
         "show" => {
-            let s = scan("rules show", a, &["--rules", "--continue"], &[], 0)?;
+            let s = scan(
+                "rules show",
+                a,
+                &["--rules", "--continue", "--skills"],
+                &["--no-rules", "--no-skills"],
+                0,
+            )?;
+            let (rules, no_rules) = (s.opt("--rules"), s.has("--no-rules"));
+            let (skills, no_skills) = (s.opt("--skills"), s.has("--no-skills"));
+            // The start line's rules for the same options (issue 1070).
+            if no_rules && rules.is_some() {
+                return err("--no-rules and --rules say opposite things; give one");
+            }
+            if no_skills && skills.is_some() {
+                return err("--no-skills and --skills say opposite things; give one");
+            }
             RulesCommand::Show {
-                rules: s.opt("--rules"),
+                rules,
+                no_rules,
                 continue_file: s.opt("--continue"),
+                skills,
+                no_skills,
             }
         }
         other => return err(format!("unknown rules command {other:?}; {FORMS}")),
@@ -1167,6 +1210,10 @@ struct Answer {
     text_option: Option<String>,
     request_id: Option<String>,
     no_wait: bool,
+    /// `--next`, which only `say` takes (issue 1123).
+    next: bool,
+    /// `--now`, which only `say` takes (issue 1123).
+    now: bool,
 }
 
 fn scan_answer(
@@ -1180,6 +1227,8 @@ fn scan_answer(
         text_option: None,
         request_id: None,
         no_wait: false,
+        next: false,
+        now: false,
     };
     while let Some(tok) = a.next() {
         match tok.as_str() {
@@ -1189,6 +1238,8 @@ fn scan_answer(
                 }
             }
             "--no-wait" => out.no_wait = true,
+            "--next" if name == "say" => out.next = true,
+            "--now" if name == "say" => out.now = true,
             "--text" if text_option => {
                 if out.text_option.replace(a.value("--text")?).is_some() {
                     return err(format!("--text is given twice for ham {name}"));
@@ -1240,11 +1291,23 @@ fn parse_answer(name: &str, a: Args) -> Result<Command, ParseError> {
                     "ham say needs <text> (a message for the coding agent; - reads standard input)",
                 );
             };
+            if s.next && s.now {
+                return err(
+                    "ham say takes --next or --now, not both: --next sends the message after the current turn, --now interrupts it",
+                );
+            }
+            if (s.next || s.now) && request_id.is_some() {
+                return err(
+                    "--request names a question to answer, and --next and --now send a message instead: use one or the other",
+                );
+            }
             Command::Say {
                 run_id,
                 text,
                 request_id,
                 no_wait,
+                next: s.next,
+                now: s.now,
             }
         }
         "new-session" => Command::NewSession {
@@ -1281,9 +1344,14 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
         "runs" => Command::Runs {
             probes: scan(name, a, &[], &["--probes"], 0)?.has("--probes"),
         },
-        "watch" => Command::Watch {
-            run_id: scan(name, a, &[], &[], 1)?.positional.first().cloned(),
-        },
+        "watch" => {
+            let s = scan(name, a, &[], &["--no-download", "--once"], 1)?;
+            Command::Watch {
+                run_id: s.positional.first().cloned(),
+                no_download: s.has("--no-download"),
+                once: s.has("--once"),
+            }
+        }
         "cancel" => {
             let s = scan(name, a, &[], &["--discard"], 1)?;
             Command::Cancel {
@@ -1423,6 +1491,31 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
         "lifecycle" => parse_lifecycle(a)?,
         "continue" => parse_continue(a)?,
         "resume" => {
+            // Issue 1109: a resume sends the stopped run's own request again, so it keeps that run's compute; the refusal of `--compute`
+            // names the follow-up that takes another one, with the run id and the kind the line gave.
+            let rest = &a.tokens[a.pos..];
+            if let Some(i) = rest.iter().position(|t| t == "--compute") {
+                let kind = rest
+                    .get(i + 1)
+                    .filter(|k| ComputeMode::parse(k).is_some())
+                    .map_or("instances", String::as_str);
+                let run_id = rest
+                    .iter()
+                    .enumerate()
+                    .find(|(j, t)| {
+                        *j != i + 1
+                            && !t.is_empty()
+                            && t.len() <= 64
+                            && !t.starts_with('-')
+                            && t.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    })
+                    .map_or("<runId>", |(_, t)| t.as_str());
+                return err(format!(
+                    "{RESUME_KEEPS}, so it takes no --compute; ham continue {run_id} --compute {kind} starts a follow-up run from \
+                     the code that run delivered, with the compute you name"
+                ));
+            }
             let s = scan(name, a, &[], &["--all", "--dry-run"], 1)?;
             let (run_id, all) = (s.positional.first().cloned(), s.has("--all"));
             if run_id.is_some() == all {
@@ -1499,10 +1592,11 @@ const START_VALUE_OPTIONS: [&str; 15] = [
     "--provider-sharing",
 ];
 
-/// The message for a first word that is no subcommand but one edit from one, such as `ham pul` or `ham psuh`. Any other
-/// first word is the prompt of a new run, and the old messages for a start that lacks its target still say what is missing. The
-/// word is refused only when nothing else says "this is a start": no target flag, no `--prompt`, and no second word. A word of two
-/// letters or fewer, or one with a character other than a letter, a digit, `-` or `_`, is a prompt. The text names both readings.
+/// The message for a first word that is no subcommand but one edit from one, such as `ham pul` or `ham psuh`, or one of the
+/// words the user guide names as no command (`registry::NOT_COMMANDS`, issue 1066: `ham status`, `ham stop`). Any other first word is the
+/// prompt of a new run, and the old messages for a start that lacks its target still say what is missing. The word is refused only when
+/// nothing else says "this is a start": no target flag, no `--prompt`, and no second word. A word of two letters or fewer, or one with a
+/// character other than a letter, a digit, `-` or `_`, is a prompt. The text names both readings.
 fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
     let plain = first.len() >= 3
         && first.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -1530,13 +1624,36 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
         .filter(|(d, _)| *d <= 1)
         .collect();
     near.sort_by_key(|(d, _)| *d);
-    if near.is_empty() {
-        return None;
+    let Some(meant) = crate::registry::meant_by(&typed) else {
+        if near.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = near.into_iter().map(|(_, n)| n).collect();
+        return Some(format!(
+            "no command \"{first}\"; closest: {}; to start a run with \"{first}\" as the prompt, add --repo, --new-repo or --s3-only and --direct",
+            names.join(", ")
+        ));
+    };
+    // Issue 1066: the commands the word means lead, then the ones a typo is near.
+    let mut names: Vec<&str> = meant.to_vec();
+    for (_, n) in near {
+        if !names.contains(&n) {
+            names.push(n);
+        }
     }
-    let names: Vec<&str> = near.into_iter().map(|(_, n)| n).collect();
+    let closest = if names.is_empty() {
+        String::new()
+    } else {
+        format!("; closest: {}", names.join(", "))
+    };
+    let start_line = if meant.is_empty() {
+        "; a new run is ham \"<prompt>\" with --repo, --new-repo or --s3-only and --direct"
+    } else {
+        ""
+    };
     Some(format!(
-        "no command \"{first}\"; closest: {}; to start a run with \"{first}\" as the prompt, add --repo, --new-repo or --s3-only and --direct",
-        names.join(", ")
+        "no command \"{first}\"{closest}{start_line}; to start a run with \"{first}\" as the prompt, give it as --prompt {first} with \
+         --repo, --new-repo or --s3-only and --direct"
     ))
 }
 
@@ -1649,6 +1766,9 @@ fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs) {
     }
     if d.allow_third_party {
         push(&["--allow-third-party"]);
+    }
+    if d.no_follow {
+        push(&["--no-follow"]);
     }
     for f in &d.attach {
         push(&["--attach", f]);
@@ -1815,14 +1935,26 @@ impl Invocation {
                 }
                 RulesCommand::Show {
                     rules,
+                    no_rules,
                     continue_file,
+                    skills,
+                    no_skills,
                 } => {
                     push(&["rules", "show"]);
                     if let Some(r) = rules {
                         push(&["--rules", r]);
                     }
+                    if *no_rules {
+                        push(&["--no-rules"]);
+                    }
                     if let Some(c) = continue_file {
                         push(&["--continue", c]);
+                    }
+                    if let Some(k) = skills {
+                        push(&["--skills", k]);
+                    }
+                    if *no_skills {
+                        push(&["--no-skills"]);
                     }
                 }
             },
@@ -1832,10 +1964,20 @@ impl Invocation {
                     push(&["--probes"]);
                 }
             }
-            Command::Watch { run_id } => {
+            Command::Watch {
+                run_id,
+                no_download,
+                once,
+            } => {
                 push(&["watch"]);
                 if let Some(r) = run_id {
                     push(&[r]);
+                }
+                if *no_download {
+                    push(&["--no-download"]);
+                }
+                if *once {
+                    push(&["--once"]);
                 }
             }
             Command::Cancel { run_id, discard } => {
@@ -1963,10 +2105,18 @@ impl Invocation {
                 text,
                 request_id,
                 no_wait,
+                next,
+                now,
             } => {
                 push(&["say", run_id]);
                 push_text(&mut push, Some(text.as_str()));
                 push_answer_options(&mut push, request_id.as_deref(), *no_wait);
+                if *next {
+                    push(&["--next"]);
+                }
+                if *now {
+                    push(&["--now"]);
+                }
             }
             Command::NewSession {
                 run_id,

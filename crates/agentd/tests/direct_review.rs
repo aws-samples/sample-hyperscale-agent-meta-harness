@@ -408,6 +408,7 @@ async fn run(s: Setup) -> Ran {
     let wiring = InputWiring {
         delivery: None,
         starter: None,
+        pushed: None,
         policy: policy(),
         instructions: instr_rx,
         cancel: cancel_rx.clone(),
@@ -601,6 +602,32 @@ async fn the_round_is_recorded_with_its_commits_files_seconds_and_tokens() {
     // The run's usage is the sum of both turns.
     let total = r.end.usage.unwrap();
     assert_eq!((total.input_tokens, total.output_tokens), (5321, 1076));
+}
+
+// Issue 1094: the cache reads and writes of the round are recorded beside its input and output.
+#[tokio::test(start_paused = true)]
+async fn i1094_the_round_records_its_cache_reads_and_writes() {
+    let usage1 = json!({"inputTokens": 232, "outputTokens": 313795, "cacheReadInputTokens": 1000, "cacheWriteInputTokens": 300});
+    let usage2 = json!({"inputTokens": 58, "outputTokens": 19095, "cacheReadInputTokens": 31379958u64, "cacheWriteInputTokens": 610542});
+    let mut s = Setup::new(vec![
+        vec![
+            chunk("Added percent_change."),
+            Step::Finish("end_turn", Some(usage1)),
+        ],
+        vec![chunk("Reviewed."), Step::Finish("end_turn", Some(usage2))],
+    ]);
+    s.heads = vec![Some(HEAD_A), Some(HEAD_B)];
+    s.fingerprints = vec!["a\nt1", "b\nt2"];
+    let r = run(s).await;
+    let rec = r.end.review.as_ref().expect("a record");
+    println!("I1094 TRIGGER PRESENT: the round's usage had cache reads and writes: {rec:?}");
+    assert_eq!(
+        (rec.input_tokens, rec.output_tokens),
+        (Some(58), Some(19095))
+    );
+    assert_eq!(rec.cache_read_input_tokens, Some(31_379_958));
+    assert_eq!(rec.cache_write_input_tokens, Some(610_542));
+    assert!(rec.is_valid());
 }
 
 #[tokio::test(start_paused = true)]

@@ -48,11 +48,11 @@ fn at(t: &str) -> StartWhen {
 }
 
 #[test]
-fn i1145_the_protocol_is_1_72_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.72.0");
+fn i1145_the_protocol_is_1_73_0_in_both_openapi_documents() {
+    assert_eq!(PROTOCOL_VERSION, "1.73.0");
     let d = docs();
-    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.72.0");
-    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.72.0");
+    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.73.0");
+    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.73.0");
 }
 
 #[test]

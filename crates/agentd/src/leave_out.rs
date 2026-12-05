@@ -151,6 +151,15 @@ pub fn flagged(entries: &[IndexEntry], findings: &[Finding]) -> (Vec<Vec<u8>>, V
     (names, rules)
 }
 
+/// A limit in the words of a log line: whole seconds, or milliseconds for a limit under a second, which would read `0 s`.
+fn within(limit: std::time::Duration) -> String {
+    if limit < std::time::Duration::from_secs(1) {
+        format!("{} ms", limit.as_millis())
+    } else {
+        format!("{} s", limit.as_secs())
+    }
+}
+
 /// A name of agentd's scratch folders that no other call of this process uses.
 fn fresh_name(what: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -292,8 +301,8 @@ async fn scan_in(
         })?,
         Err(_) => {
             return Err(format!(
-                "the scanner did not end within {} s, the time the copy of the end may take",
-                scan.limit.as_secs()
+                "the scanner did not end within {}, the time the copy of the end may take",
+                within(scan.limit)
             ));
         }
     };

@@ -102,7 +102,7 @@ fn md_with(summary: Option<TestReportSummary>) -> String {
     render_evidence(&request(d))
 }
 
-const WITHOUT: &str = "The harness hosted the session, committed what Cline left in the tree, scanned the commits for secrets and packaged this zip. It ran no test and made no judgment on the work.";
+const WITHOUT: &str = "The harness hosted the session, scanned the commits for secrets and packaged this zip. It ran no test and made no judgment on the work.";
 
 #[test]
 fn a_run_without_a_report_renders_exactly_as_before() {

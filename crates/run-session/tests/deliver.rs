@@ -467,11 +467,13 @@ async fn a_run_cline_stopped_halfway_still_completes_and_the_label_says_how_it_s
             .find(|(t, _)| t == "run.completed")
             .unwrap()
             .1;
-        // A run that stopped at the time limit is paused; a run whose session was lost or whose Cline went silent is stalled. Every
-        // other end stays complete, and the label says how Cline stopped in all of them.
+        // A run that stopped at the time limit is paused; a run whose session was lost or whose Cline went silent is stalled, and so
+        // is a run the model provider stopped (issue 1151). Every other end stays complete, and the label says how Cline stopped in all of them.
         let want = match outcome {
             DirectOutcome::StoppedTimeout => "paused",
-            DirectOutcome::StoppedSessionLost | DirectOutcome::StoppedSilence => "stalled",
+            DirectOutcome::StoppedSessionLost
+            | DirectOutcome::StoppedSilence
+            | DirectOutcome::StoppedProviderError => "stalled",
             _ => "complete",
         };
         assert_eq!(completed["status"], want, "{outcome:?}");

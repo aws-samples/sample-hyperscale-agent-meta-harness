@@ -2490,6 +2490,15 @@ fn runs_note(runs: &[harness_protocol::api::v1::RunSummary], selected: usize) ->
             note.push_str(&format!(" · session {n}"));
         }
     }
+    // Issue 1107: why the selected blocked run is blocked, when the service stored it (`blocked: <reason>`); a blocked run of an older
+    // stage has no reason and its note is what it was.
+    if let Some(r) = runs.get(selected)
+        && r.status == harness_protocol::goal::GoalStatus::Blocked
+        && let Some(reason) = r.status_reason.as_deref()
+    {
+        let sentence = reason.split_once(": ").map_or(reason, |(_, t)| t);
+        note.push_str(&format!(" · blocked: {}", s(sentence)));
+    }
     note
 }
 

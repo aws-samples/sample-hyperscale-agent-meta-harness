@@ -243,7 +243,7 @@
           "$ref": "#/$defs/DirectAttemptResult"
         },
         "retryClass": {
-          "description": "For a failed try: what kind of failure decided the next step: `transient`, `permanent`, `unavailable` (the route itself is refused) or `never`.",
+          "description": "For a failed try: what kind of failure decided the next step: `transient`, `permanent`, `unavailable` (the route itself is refused), `content_filter` (the provider's content filter blocked the response) or `never`.",
           "type": [
             "string",
             "null"
@@ -722,6 +722,79 @@
       "required": [
         "committedByHarness",
         "filesChanged"
+      ],
+      "type": "object"
+    },
+    "DirectGoalRound": {
+      "description": "Protocol 1.73.0 (issue 1110): one run of the engine in the goal loop, from the observer's start and end lines. The numbers, times and\nwords are the engine's own, as the log gives them.",
+      "properties": {
+        "endedAt": {
+          "description": "RFC 3339, the engine's time of the end line; absent when no end line was read or it gave no time.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "iterations": {
+          "description": "Model calls in the round, from its end line; absent when no end line was read.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "n": {
+          "description": "The round's number in its engine process.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "process": {
+          "description": "The engine process the round ran in, from 1: the observer numbers the rounds of each engine process from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startedAt": {
+          "description": "RFC 3339, the engine's time of the start line; absent when no start line was read or it gave no time.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "The engine's own word for the end of the round (`completed`, `aborted`, `failed`, ...); at most [`MAX_DIRECT_DETAIL_CHARS`]\ncharacters; absent when no end line was read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "process",
+        "n"
+      ],
+      "type": "object"
+    },
+    "DirectGoalRounds": {
+      "description": "Protocol 1.73.0 (issue 1110): the rounds of the goal loop in the order the rounds log holds them, at most [`MAX_DIRECT_ATTEMPTS`]: past\nthat the first and the last ones, as for the tries, and how many were left out between them.",
+      "properties": {
+        "leftOut": {
+          "description": "The rounds left out between the first and the last ones; 0 is left out.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rounds": {
+          "items": {
+            "$ref": "#/$defs/DirectGoalRound"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rounds"
       ],
       "type": "object"
     },
@@ -1317,6 +1390,24 @@
     "DirectReview": {
       "description": "What the review round did in a run (protocol 1.44.0), in `summary.json` and in the evidence. A fact the harness read, never a claim about the\nwork: the round asks Cline to look again, and the harness makes no judgment of the result.",
       "properties": {
+        "cacheReadInputTokens": {
+          "description": "Protocol 1.73.0: the input tokens the round read from the cache, when the engine reported its usage (issue 1094). Absent in a\nrecord an older worker wrote and in a round that was not sent; a reader of an earlier version ignores it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cacheWriteInputTokens": {
+          "description": "Protocol 1.73.0: the input tokens the round wrote to the cache, when the engine reported its usage (issue 1094).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "changedFiles": {
           "description": "Whether the round changed any file (the work tree after differs from the work tree before); left out when the harness could not tell.",
           "type": [
@@ -1358,7 +1449,7 @@
           ]
         },
         "inputTokens": {
-          "description": "Input tokens the round used, when the engine reported them.",
+          "description": "Input tokens the round used, when the engine reported them: the input that was not read from the cache, as the run's own\nTokens row counts it.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1680,6 +1771,17 @@
         "git": {
           "$ref": "#/$defs/DirectGit"
         },
+        "goalRounds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectGoalRounds"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.73.0 (issue 1110): the rounds of the goal loop the worker read in the loop's rounds log ([`DirectGoalRounds`]): the rounds\na prompt of the harness started and the rounds the goal plugin started by itself, which have no prompt and no try in `attempts`. Left\nout for a run whose loop wrote no round, so the summary of such a run is byte for byte what it was. A fact the harness recorded,\nnever a claim about the work: nothing reads it to decide an outcome."
+        },
         "interventions": {
           "description": "Every question the run raised and what became of it (protocol 1.37.0); at most [`MAX_DIRECT_INTERVENTIONS`], the last ones; left\nout when there was none. Never carries the user's text.",
           "items": {
@@ -1937,7 +2039,7 @@
           "type": "string"
         },
         "class": {
-          "description": "What kind of failure caused it: `transient`, `permanent` or `unavailable` (the route was down or refused before any prompt).",
+          "description": "What caused it: a failure of the kind `transient`, `permanent`, `unavailable` (the route was down or refused before any prompt) or `content_filter` (the provider's content filter blocked a response), or `user` (the person chose the model in answer to a question).",
           "type": "string"
         },
         "detail": {

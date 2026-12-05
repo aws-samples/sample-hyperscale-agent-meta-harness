@@ -276,6 +276,8 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
         .map(|m| tail_chars(&m, MAX_CLINE_MESSAGE_CHARS).to_string());
     let mut summary = DirectSummary {
         message_before_review: None,
+        // Issue 1110: the goal hook writes the rounds of the loop in `on_summary`.
+        goal_rounds: None,
         schema_version: SUMMARY_SCHEMA_VERSION,
         run_id: i.run_id,
         agent_id: DIRECT_AGENT_ID.to_string(),

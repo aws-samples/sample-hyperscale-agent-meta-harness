@@ -17,6 +17,8 @@ fn ran() -> DirectReview {
         seconds: Some(12),
         input_tokens: None,
         output_tokens: None,
+        cache_read_input_tokens: None,
+        cache_write_input_tokens: None,
         result: None,
         delivered_changed_path_count: None,
         delivered_changed_paths: None,

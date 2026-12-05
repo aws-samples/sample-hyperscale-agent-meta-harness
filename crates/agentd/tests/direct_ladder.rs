@@ -1000,3 +1000,402 @@ fn i1130_the_plan_carries_the_count_into_its_ladder() {
         Next::Switch { to: 1, .. }
     ));
 }
+
+// ---- issue 1151: a content filter moves the session to the next model of the same vendor -----------------------------------
+
+const FABLE_GLOBAL: &str = "global.anthropic.claude-fable-5-2";
+/// The engine's text in the run of issue 1151 (Cline, Claude Opus 5.5).
+const I1151_FILTER: &str = "Internal error: Model returned no content because the response was blocked by a content filter. Retrying is unlikely to help — try rephrasing the request.";
+
+fn i1151_err() -> AcpError {
+    AcpError::Rpc {
+        code: -32603,
+        message: I1151_FILTER.into(),
+        data: None,
+    }
+}
+
+fn i1151_class() -> RetryClass {
+    agentd::direct::retry::classify_failure(&i1151_err())
+}
+
+#[test]
+fn i1151_a_content_filter_moves_to_the_first_route_of_the_vendors_next_model() {
+    let mut l = ladder(five());
+    assert_eq!(
+        l.failed(i1151_class(), &i1151_err(), Instant::now()),
+        Next::Switch {
+            to: 2,
+            kind: DirectSwitchKind::Model
+        },
+        "Sonnet 5.5 global, never the blocked model's other profile"
+    );
+}
+
+#[test]
+fn i1151_the_blocked_model_is_left_for_the_session() {
+    let mut l = ladder(five());
+    let t = Instant::now();
+    assert!(matches!(
+        l.failed(i1151_class(), &i1151_err(), t),
+        Next::Switch { to: 2, .. }
+    ));
+    l.switched(2);
+    assert!(l.excluded(0) && l.excluded(1), "both Opus routes are out");
+    assert!(!l.excluded(2) && !l.excluded(3) && !l.excluded(4));
+    // Later failures on Sonnet never go back to Opus, also after the dwell of the return trial.
+    let mut targets = Vec::new();
+    for k in 0..8u64 {
+        match l.failed(RetryClass::Transient, &boom(), at(t, 200 + k * 200)) {
+            Next::Switch { to, .. } => {
+                targets.push(to);
+                l.switched(to);
+            }
+            Next::AllDown { .. } => {
+                let _ = l.begin_pass(l.current(), at(t, 200 + k * 200));
+            }
+            _ => {}
+        }
+    }
+    assert!(!targets.is_empty());
+    assert!(targets.iter().all(|i| *i >= 2), "{targets:?}");
+}
+
+#[test]
+fn i1151_a_silent_or_refused_target_is_replaced_within_the_vendor() {
+    let mut l = ladder(five());
+    let t = Instant::now();
+    assert!(matches!(
+        l.failed(i1151_class(), &i1151_err(), t),
+        Next::Switch { to: 2, .. }
+    ));
+    assert_eq!(
+        l.unanswered(2, t),
+        Next::Switch {
+            to: 3,
+            kind: DirectSwitchKind::Model
+        },
+        "Sonnet's other profile"
+    );
+    assert_eq!(
+        l.refused(3, t),
+        Next::Stop(StopWhy::Never),
+        "no other model of the vendor: never Sol"
+    );
+}
+
+#[test]
+fn i1151_a_second_block_goes_to_the_vendors_next_model_or_stops() {
+    let mut l = ladder(routes(&[
+        OPUS_US,
+        OPUS_GLOBAL,
+        SONNET_GLOBAL,
+        FABLE_GLOBAL,
+        SOL_US,
+    ]));
+    let t = Instant::now();
+    assert!(matches!(
+        l.failed(i1151_class(), &i1151_err(), t),
+        Next::Switch { to: 2, .. }
+    ));
+    l.switched(2);
+    assert_eq!(
+        l.failed(i1151_class(), &i1151_err(), at(t, 30)),
+        Next::Switch {
+            to: 3,
+            kind: DirectSwitchKind::Model
+        }
+    );
+    l.switched(3);
+    assert_eq!(
+        l.failed(i1151_class(), &i1151_err(), at(t, 60)),
+        Next::Stop(StopWhy::Never)
+    );
+    // Five routes with Sonnet's two profiles: a block on Sonnet leaves no model of the vendor.
+    let mut l = ladder(five());
+    assert!(matches!(
+        l.failed(i1151_class(), &i1151_err(), t),
+        Next::Switch { to: 2, .. }
+    ));
+    l.switched(2);
+    assert_eq!(
+        l.failed(i1151_class(), &i1151_err(), at(t, 30)),
+        Next::Stop(StopWhy::Never)
+    );
+}
+
+#[test]
+fn i1151_on_hold_with_one_route_or_without_a_vendor_word_a_content_filter_stops() {
+    let t = Instant::now();
+    let mut held = ladder(five());
+    held.force_hold();
+    assert_eq!(
+        held.failed(i1151_class(), &i1151_err(), t),
+        Next::Stop(StopWhy::Never)
+    );
+    let mut one = ladder(routes(&[OPUS_US]));
+    assert_eq!(
+        one.failed(i1151_class(), &i1151_err(), t),
+        Next::Stop(StopWhy::Never)
+    );
+    let mut nameless = ladder(routes(&["opus-5-5", "sonnet-5-5", SOL_US]));
+    assert_eq!(
+        nameless.failed(i1151_class(), &i1151_err(), t),
+        Next::Stop(StopWhy::Never)
+    );
+}
+
+#[test]
+fn i1151_the_output_limit_still_stops_the_ladder() {
+    let err = AcpError::Rpc {
+        code: -32603,
+        message: "Internal error: Model reached the maximum output token limit before completing the turn".into(),
+        data: None,
+    };
+    let mut l = ladder(five());
+    let class = agentd::direct::retry::classify_failure(&err);
+    assert_eq!(
+        l.failed(class, &err, Instant::now()),
+        Next::Stop(StopWhy::Never)
+    );
+}
+
+#[test]
+fn i1151_with_the_switch_off_a_content_filter_stops_the_ladder() {
+    let mut policy = LadderPolicy::new(RetryPolicy::new(3, Duration::from_secs(5)));
+    policy.content_filter_switch = false;
+    let mut l = Ladder::new(five(), policy);
+    assert_eq!(
+        l.failed(i1151_class(), &i1151_err(), Instant::now()),
+        Next::Stop(StopWhy::Never)
+    );
+    assert!(!l.excluded(0) && !l.excluded(1));
+}
+
+#[test]
+fn i1151_the_vendor_word_of_an_id() {
+    use agentd::direct::failover::vendor_of;
+    assert_eq!(vendor_of(OPUS_US), Some("anthropic"));
+    assert_eq!(vendor_of(SONNET_GLOBAL), Some("anthropic"));
+    assert_eq!(vendor_of("anthropic.claude-opus-5-5"), Some("anthropic"));
+    assert_eq!(vendor_of("us.openai.gpt-6.2-sol"), Some("openai"));
+    assert_eq!(vendor_of("aws-mantle/openai.gpt-6.2-sol"), Some("openai"));
+    assert_eq!(vendor_of("us.zai.glm-5.3"), Some("zai"));
+    for none in ["opus-5-5", "us.opus", "", ".x", "Anthropic.claude"] {
+        assert_eq!(vendor_of(none), None, "{none:?}");
+    }
+}
+
+// The check of issue 1151 (major M1): a model the content filter blocked stays out for the session's later prompts. The driver gives each
+// later prompt a new ladder that begins on the route the engine is on (`FailoverPlan::starting_on`) and carries the models the filter
+// blocked in the session (`FailoverRecord::blocked_models`, `FailoverPlan::blocking`).
+
+fn i1151_policy() -> RetryPolicy {
+    RetryPolicy::new(3, Duration::from_secs(5))
+}
+
+#[test]
+fn i1151_a_later_prompt_of_the_session_does_not_go_back_to_the_blocked_model() {
+    use agentd::direct::failover::FailoverPlan;
+    let t = Instant::now();
+    let mut first = FailoverPlan::new(five()).ladder(i1151_policy());
+    assert!(matches!(
+        first.failed(i1151_class(), &i1151_err(), t),
+        Next::Switch { to: 2, .. }
+    ));
+    first.switched(2);
+    assert_eq!(first.blocked(), [OPUS_US]);
+    let plan = FailoverPlan::new(five())
+        .starting_on(Some(SONNET_GLOBAL))
+        .blocking(first.blocked());
+    let mut l = plan.ladder(i1151_policy());
+    assert_eq!(l.current(), 2, "the next prompt starts on Sonnet");
+    assert!(l.excluded(0) && l.excluded(1), "both Opus routes stay out");
+    let next = l.failed(i1151_class(), &i1151_err(), t);
+    assert!(
+        !matches!(next, Next::Switch { to: 0 | 1, .. }),
+        "the blocked Opus 5.5 is tried again in the same session: {next:?}"
+    );
+    assert_eq!(
+        next,
+        Next::Stop(StopWhy::Never),
+        "no other model of the vendor is left, and Sol is never the answer to a block"
+    );
+    assert_eq!(l.blocked(), [OPUS_US, SONNET_GLOBAL]);
+}
+
+#[test]
+fn i1151_a_ladder_keeps_a_blocked_model_only_when_it_left_it() {
+    let t = Instant::now();
+    // Left: the switch is on, the ladder is not on hold, there are other routes and the id names its vendor.
+    let mut l = ladder(five());
+    let _ = l.failed(i1151_class(), &i1151_err(), t);
+    assert_eq!(l.blocked(), [OPUS_US]);
+    // Left also when no route of the vendor remains and the ladder stops: the model stays out for the session's later prompts.
+    let mut alone = ladder(routes(&[OPUS_US, OPUS_GLOBAL, SOL_US]));
+    assert_eq!(
+        alone.failed(i1151_class(), &i1151_err(), t),
+        Next::Stop(StopWhy::Never)
+    );
+    assert_eq!(alone.blocked(), [OPUS_US]);
+    // Not left: the switch is off, the ladder is on hold, the run has one route, or the id names no vendor.
+    let mut policy = LadderPolicy::new(i1151_policy());
+    policy.content_filter_switch = false;
+    let mut off = Ladder::new(five(), policy);
+    let _ = off.failed(i1151_class(), &i1151_err(), t);
+    let mut held = ladder(five());
+    held.force_hold();
+    let _ = held.failed(i1151_class(), &i1151_err(), t);
+    let mut one = ladder(routes(&[OPUS_US]));
+    let _ = one.failed(i1151_class(), &i1151_err(), t);
+    let mut nameless = ladder(routes(&["opus-5-5", "sonnet-5-5", SOL_US]));
+    let _ = nameless.failed(i1151_class(), &i1151_err(), t);
+    for (name, l) in [
+        ("off", &off),
+        ("on hold", &held),
+        ("one route", &one),
+        ("no vendor", &nameless),
+    ] {
+        assert!(l.blocked().is_empty(), "{name}: {:?}", l.blocked());
+    }
+    // A failure of another class blocks nothing.
+    let mut other = ladder(five());
+    let _ = other.failed(RetryClass::Transient, &boom(), t);
+    assert!(other.blocked().is_empty());
+}
+
+#[test]
+fn i1151_a_carried_block_holds_for_every_later_failure_of_the_prompt() {
+    use agentd::direct::failover::FailoverPlan;
+    let t = Instant::now();
+    let plan = FailoverPlan::new(five())
+        .starting_on(Some(SONNET_GLOBAL))
+        .blocking(&[OPUS_GLOBAL.to_string()]);
+    let mut l = plan.ladder(i1151_policy());
+    assert!(
+        l.excluded(0) && l.excluded(1),
+        "every route of the blocked model, whichever of its ids was recorded"
+    );
+    assert!(!l.excluded(2) && !l.excluded(3) && !l.excluded(4));
+    assert_eq!(l.blocked(), [OPUS_GLOBAL]);
+    // Failures on Sonnet that pass by themselves: neither the return trial to the user's route nor any other move goes to Opus, also after
+    // the dwell, and no probe asks it.
+    let mut targets = Vec::new();
+    for k in 0..8u64 {
+        match l.failed(RetryClass::Transient, &boom(), at(t, 200 + k * 200)) {
+            Next::Switch { to, .. } => {
+                targets.push(to);
+                l.switched(to);
+            }
+            Next::AllDown { .. } => {
+                assert!(
+                    l.probe_targets().iter().all(|i| *i >= 2),
+                    "{:?}",
+                    l.probe_targets()
+                );
+                let _ = l.begin_pass(l.current(), at(t, 200 + k * 200));
+            }
+            _ => {}
+        }
+    }
+    assert!(!targets.is_empty());
+    assert!(targets.iter().all(|i| *i >= 2), "{targets:?}");
+    l.force_hold();
+    assert!(
+        l.probe_targets().iter().all(|i| *i >= 2),
+        "on hold a blocked user's route is not probed: {:?}",
+        l.probe_targets()
+    );
+    // An id of a model the run does not have changes nothing.
+    let none = FailoverPlan::new(five())
+        .blocking(&["us.zai.glm-5.3".to_string()])
+        .ladder(i1151_policy());
+    assert!((0..5).all(|i| !none.excluded(i)));
+}
+
+#[test]
+fn i1151_the_record_keeps_each_blocked_model_once() {
+    use agentd::direct::failover::FailoverRecord;
+    let mut r = FailoverRecord::default();
+    r.keep_blocked(&[OPUS_US.to_string()]);
+    r.keep_blocked(&[OPUS_GLOBAL.to_string(), SONNET_GLOBAL.to_string()]);
+    assert_eq!(
+        r.blocked_models,
+        [OPUS_US, SONNET_GLOBAL],
+        "one id of each model, in the order they were blocked"
+    );
+    assert!(r.blocks(OPUS_GLOBAL) && r.blocks(OPUS_US) && r.blocks(SONNET_US));
+    assert!(!r.blocks(SOL_US));
+}
+
+// ---- issue 1151, the third round: a later prompt that would go to a blocked model moves first, by the same rule -----------------
+
+#[test]
+fn i1151_a_later_prompt_on_a_blocked_model_names_the_vendors_next_route() {
+    use agentd::direct::failover::FailoverPlan;
+    let t = Instant::now();
+    let mut l = FailoverPlan::new(five())
+        .blocking(&[OPUS_US.to_string()])
+        .ladder(i1151_policy());
+    assert_eq!(l.current(), 0, "the engine is still on the blocked Opus");
+    assert_eq!(
+        l.leave_blocked(OPUS_US),
+        Next::Switch {
+            to: 2,
+            kind: DirectSwitchKind::Model
+        },
+        "Sonnet 5.5 global, never the blocked model's other profile"
+    );
+    assert_eq!(l.last_class(), "content_filter");
+    assert_eq!(
+        l.unanswered(2, t),
+        Next::Switch {
+            to: 3,
+            kind: DirectSwitchKind::Model
+        },
+        "a silent target is replaced by the vendor's next route"
+    );
+    assert_eq!(
+        l.refused(3, t),
+        Next::Stop(StopWhy::Never),
+        "Sol is never the answer to a block"
+    );
+}
+
+#[test]
+fn i1151_a_later_prompt_on_a_blocked_model_with_no_move_left_stops() {
+    use agentd::direct::failover::FailoverPlan;
+    let blocked = [OPUS_US.to_string()];
+    let mut l = FailoverPlan::new(routes(&[OPUS_US, OPUS_GLOBAL, SOL_US]))
+        .blocking(&blocked)
+        .ladder(i1151_policy());
+    assert_eq!(
+        l.leave_blocked(OPUS_US),
+        Next::Stop(StopWhy::Never),
+        "no model of the vendor is left"
+    );
+    let mut off = FailoverPlan::new(five()).blocking(&blocked);
+    off.content_filter_switch = false;
+    assert_eq!(
+        off.ladder(i1151_policy()).leave_blocked(OPUS_US),
+        Next::Stop(StopWhy::Never),
+        "the switch is off"
+    );
+    let mut held = FailoverPlan::new(five())
+        .blocking(&blocked)
+        .ladder(i1151_policy());
+    held.force_hold();
+    assert_eq!(
+        held.leave_blocked(OPUS_US),
+        Next::Stop(StopWhy::Never),
+        "on hold"
+    );
+    let mut one = FailoverPlan::new(routes(&[OPUS_US]))
+        .blocking(&blocked)
+        .ladder(i1151_policy());
+    assert_eq!(
+        one.leave_blocked(OPUS_US),
+        Next::Stop(StopWhy::Never),
+        "one route"
+    );
+}

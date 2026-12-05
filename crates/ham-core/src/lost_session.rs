@@ -145,7 +145,9 @@ pub struct LostStorage {
 }
 
 /// What the run says after the words about a storage that was nearly full: the way to a workspace folder off that storage.
-pub const STORAGE_FULL_COMPUTE: &str = "A new run with --compute instances, where the stage has such machines, keeps the workspace folder on the machine's own disk.";
+/// It names the command (issue 1109): `ham resume` sends the run's own request again and keeps its compute.
+pub const STORAGE_FULL_COMPUTE: &str = "A follow-up run on --compute instances, where the stage has such machines, keeps the workspace \
+     folder on the machine's own disk: ham continue <runId> --compute instances starts one, and ham resume keeps this run's compute.";
 
 impl LostStorage {
     /// `944 MiB used against a stop mark of 960 MiB`, with `at least` for a walk cut short.

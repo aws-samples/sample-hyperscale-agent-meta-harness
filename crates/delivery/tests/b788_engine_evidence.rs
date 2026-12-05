@@ -2,7 +2,9 @@
 //! reported, left, stopped and worked, and the heading of the last message reads `## OpenCode's last message`. The client reads either heading.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
-use delivery::packager::{PackageRequest, render_evidence};
+use delivery::packager::{
+    PackageRequest, RecordFacts, ZipKind, render_evidence, render_evidence_read,
+};
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{
     DirectEvidence, DirectOutcome, DirectReview, DirectRuleRef, HeadSource, REVIEW_SKIP_BLOCKED,
@@ -43,7 +45,11 @@ fn evidence(engine: Engine, message: Option<&str>) -> DirectEvidence {
 }
 
 fn md(d: DirectEvidence) -> String {
-    render_evidence(&PackageRequest {
+    render_evidence(&request(d))
+}
+
+fn request(d: DirectEvidence) -> PackageRequest {
+    PackageRequest {
         run_id: RUN.into(),
         repo: "hamh-e2e-python-calc".into(),
         base_sha: None,
@@ -53,7 +59,7 @@ fn md(d: DirectEvidence) -> String {
         target: Default::default(),
         pr_url: None,
         direct: d,
-    })
+    }
 }
 
 #[test]
@@ -79,8 +85,20 @@ fn b788_the_rows_and_the_heading_of_an_opencode_run_name_opencode() {
     assert!(open.contains("| OpenCode version | 9.9.9 |"), "{open}");
     assert!(open.contains("\n## OpenCode's last message\n"), "{open}");
     assert!(
-        open.contains("committed what OpenCode left in the tree"),
+        open.contains("The harness hosted the session, scanned the commits"),
         "{open}"
+    );
+    // The clause about the end commit, from the zip's record (issue 1112), names the engine too.
+    let d = evidence(Engine::OPENCODE, Some("Added pct."));
+    let facts = RecordFacts {
+        summary: true,
+        committed_by_harness: Some(true),
+        goal_rounds: None,
+    };
+    let read = render_evidence_read(&request(d), None, None, Some(&facts), ZipKind::Source);
+    assert!(
+        read.contains("committed what OpenCode left in the tree"),
+        "{read}"
     );
 }
 

@@ -398,14 +398,10 @@ fn a_blocked_line_starts_the_last_line_and_compares_without_case_or_edge_spaces(
     assert!(blocked_line("not BLOCKED: here").is_none());
     assert!(blocked_line("blocked: lower case start").is_none());
     assert!(blocked_line("").is_none());
-    // a very long reason is kept whole for the key and cut for the words shown
+    // a very long reason is kept whole for the key and for the words shown (issue 1104: the detail that quotes it fits it to its own room)
     let long = format!("BLOCKED: {}", "w".repeat(1000));
     let b = blocked_line(&long).unwrap();
-    assert!(
-        b.shown.chars().count() <= 120,
-        "{}",
-        b.shown.chars().count()
-    );
+    assert_eq!(b.shown, long);
     assert_eq!(b.key.len(), long.len());
 }
 

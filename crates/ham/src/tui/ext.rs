@@ -414,6 +414,7 @@ async fn start_follow_up<P: ControlPlane>(
         engine: engine.map(str::to_string),
         provider_sharing: None,
         start_when: None,
+        no_follow: false,
     };
     // A follow-up reads the file afresh and inherits no flag of the source run: the goal loop, research, rules, skills, wait, model and
     // report switch are what the file says now (the same function the command line and the composer call).

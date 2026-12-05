@@ -24,7 +24,7 @@ use crate::pinned::{self, Read, Trust};
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use crate::prepare::{read_request, repo_name};
 use crate::slices::{self, EndReason, LoopState};
-use crate::text::{self, Continues, OBJECTIVE_MAX_CHARS, PrFacts, StarterCommit};
+use crate::text::{self, Continues, OBJECTIVE_MAX_CHARS, PrFacts, StartedFrom, StarterCommit};
 use harness_protocol::api::internal::TurnCompleteRequest;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::common::{Engine, parse_utc_unix};
@@ -159,6 +159,23 @@ pub struct EvidenceFile {
     /// form of a version. Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_version: Option<String>,
+    /// Issue 1122: the delivered head is the copy the service read back from the session's storage after the session ended, not a
+    /// snapshot the worker saved; `headSource` is `snapshot` for both. Absent for every other delivery. The packager reads it for the
+    /// `Delivered from` row of EVIDENCE.md.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_back: bool,
+    /// Issue 1100: the run's prompt, at most [`text::OBJECTIVE_RECORD_MAX_BYTES`] of JSON text, cut at a character; EVIDENCE.md quotes it.
+    /// Absent in a record written before the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objective: Option<String>,
+    /// Issue 1086: the length of the run's whole prompt in characters. The package request carries only its first
+    /// [`text::OBJECTIVE_MAX_CHARS`]; the packager reads this to mark a quote that holds fewer. Absent in a record written before the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objective_chars: Option<u64>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// `snapshot.json`.
@@ -763,6 +780,8 @@ struct Decision {
     source_key: Option<String>,
     integrity_refusal: Option<String>,
     cancel_requested_at: Option<String>,
+    /// Issue 1122: the head is a copy the service read back ([`EvidenceFile::read_back`]).
+    read_back: bool,
 }
 
 impl From<EvidenceFile> for Decision {
@@ -778,6 +797,7 @@ impl From<EvidenceFile> for Decision {
             source_key: e.source_key,
             integrity_refusal: e.integrity_refusal,
             cancel_requested_at: e.cancel_requested_at,
+            read_back: e.read_back,
         }
     }
 }
@@ -855,6 +875,7 @@ where
         source_key,
         integrity_refusal,
         cancel_requested_at,
+        read_back,
     } = match existing {
         Some(d) => d,
         None => {
@@ -1024,6 +1045,17 @@ where
                 // The time of the cancel is part of the decision when the run ends because of it.
                 cancel_requested_at: cancel_at.clone().filter(|_| unanswered_cancel || by_loop),
                 backend_version: started_on.clone(),
+                read_back: read_back && head_source == Some(HeadSource::Snapshot),
+                objective: Some(
+                    harness_protocol::direct::head_json_bytes(
+                        &request.prompt,
+                        text::OBJECTIVE_RECORD_MAX_BYTES,
+                    )
+                    .to_string(),
+                ),
+                objective_chars: Some(
+                    u64::try_from(request.prompt.chars().count()).unwrap_or(u64::MAX),
+                ),
             };
             let body = serde_json::to_vec_pretty(&file)
                 .map_err(|e| RunSessionError::Invalid(format!("evidence/direct.json: {e}")))?;
@@ -1235,6 +1267,12 @@ where
                     }
                     _ => None,
                 };
+                // Issue 1114: the branch the run started from, when it is not the branch every pull request that is no follow-up targets.
+                let started_branch = staged
+                    .get("baseRef")
+                    .and_then(Value::as_str)
+                    .map(|r| r.strip_prefix("refs/heads/").unwrap_or(r))
+                    .filter(|b| !b.is_empty() && *b != text::PR_DESTINATION_BRANCH);
                 let facts = PrFacts {
                     run_id,
                     engine,
@@ -1245,15 +1283,33 @@ where
                     message_before_review: ev.message_before_review.as_deref(),
                     detail: detail.as_deref(),
                     from_snapshot: head_source == HeadSource::Snapshot,
+                    read_back: read_back && head_source == HeadSource::Snapshot,
                     snapshot_at: snapshot_words.as_deref(),
                     continues: follow_up.as_ref().map(|(c, url)| Continues {
                         run_id: &c.run_id,
                         pull_request_url: url.as_deref(),
                     }),
                     // Issue 1095: a first request that agentd measured from another commit than the staged base was measured from the DOX
-                    // starter commit; the other commit of a follow-up is the one that took the earlier records out, and says nothing here.
+                    // starter commit; the other commit of a follow-up is the one that took the earlier records out: `records_commit`.
                     starter: match (&request.continue_from, measured_from, base_sha.as_deref()) {
                         (None, Some(commit), Some(base)) if commit != base => {
+                            Some(StarterCommit { commit, base })
+                        }
+                        _ => None,
+                    },
+                    // Issue 1114: a pull request that the gateway does not aim (no follow-up) targets `main`.
+                    started_from: match (&follow_up, started_branch, base_sha.as_deref()) {
+                        (None, Some(branch), Some(commit)) => Some(StartedFrom { branch, commit }),
+                        _ => None,
+                    },
+                    // Issue 1111: a follow-up that agentd measured from another commit than the staged base was measured from the commit that
+                    // took the earlier request's records out of the work tree.
+                    records_commit: match (
+                        &request.continue_from,
+                        measured_from,
+                        base_sha.as_deref(),
+                    ) {
+                        (Some(_), Some(commit), Some(base)) if commit != base => {
                             Some(StarterCommit { commit, base })
                         }
                         _ => None,
@@ -1269,7 +1325,7 @@ where
                     .map_err(|e| RunSessionError::Invalid(e.to_string()))?;
                 let mut push = json!({
                     "operation": "push-pr", "runId": run_id, "target": target, "headSha": head_sha,
-                    "title": text::title(&request.prompt),
+                    "title": text::title_for(&request.prompt, outcome),
                     "description": text::description_with(&facts, report_sentence.is_some()),
                     "comments": text::comments_for_run(engine, ev.message_before_review.as_deref(), message, report_sentence.as_deref()),
                 });

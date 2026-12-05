@@ -1,9 +1,10 @@
 //! `finalize` and `mark-blocked`: the two ends of a run.
 //!
 //! "Complete" on a direct run means the harness delivered what the session left; what Cline said about itself is the
-//! `outcome` and `label` of `run.completed`. A run that Cline stopped halfway (silence, timeout, the mistake limit)
-//! still ends `complete` with a label that says so, because the zip and the pull request exist. A run is `blocked`
-//! only when nothing could be delivered.
+//! `outcome` and `label` of `run.completed`. A run that Cline stopped itself halfway (the mistake limit, a refusal)
+//! still ends `complete` with a label that says so, because the zip and the pull request exist; a run that stopped at its
+//! time limit is `paused`, and one that lost its progress or that the model provider stopped is `stalled` ([`run_stop`]).
+//! A run is `blocked` only when nothing could be delivered.
 
 use crate::compute::Compute;
 use crate::error::RunSessionError;
@@ -57,8 +58,9 @@ fn stop_reason(code: &str, sentence: &str) -> String {
 }
 
 /// The status a delivered run ends in. The loop's own end reason decides first; without one the outcome does: a run that stopped at the
-/// time limit is paused, a run whose session was lost or whose Cline went silent is stalled, and every other end (Cline's own, a refusal, a
-/// provider error, the mistake limit) stays `complete` with its label, as before.
+/// time limit is paused, a run whose session was lost or whose Cline went silent is stalled, a run the model provider stopped (issue 1151:
+/// `stopped_provider_error`, after the worker's resumes and switches) is stalled with the reason `provider_error`, and every other end
+/// (Cline's own, a refusal, the mistake limit) stays `complete` with its label, as before.
 pub fn run_stop(plan: &PlannedDelivery, engine_name: &str) -> Option<RunStop> {
     let paused = |code: &str, sentence: &str| RunStop {
         status: GoalStatus::Paused,
@@ -96,7 +98,24 @@ pub fn run_stop(plan: &PlannedDelivery, engine_name: &str) -> Option<RunStop> {
             "total_time",
             "the run used the total time it was given",
         )),
+        // Issue 1151: what the run delivers is the work so far, not finished work.
+        (None, DirectOutcome::StoppedProviderError) => Some(stalled(
+            "provider_error",
+            &provider_stop_sentence(engine_name, plan.detail.as_deref()),
+        )),
         (Some(EndReason::RunEnded), _) | (None, _) => None,
+    }
+}
+
+/// Issue 1151: the sentence of the reason of a run the model provider stopped. These are the harness's own words, never the provider's text,
+/// which stays in the detail of the label (the continuation paragraph of a resumed run gives this sentence to the engine). A detail with the
+/// engine's words for a response the content filter blocked adds that cause.
+fn provider_stop_sentence(engine_name: &str, detail: Option<&str>) -> String {
+    let sentence = format!("the model provider stopped the run before {engine_name} finished");
+    if detail.is_some_and(|d| d.to_lowercase().contains("blocked by a content filter")) {
+        format!("{sentence} (its content filter blocked a response)")
+    } else {
+        sentence
     }
 }
 
@@ -635,6 +654,10 @@ fn failed_validation(state: &Value) -> Option<&Value> {
         .filter(|v| v.get("pass").and_then(Value::as_bool) == Some(false))
 }
 
+/// The most characters of a blocked reason that the answer of `mark-blocked` and the Run item's `statusReason` (issue 1107) carry; the
+/// `goal.blocked` event keeps the whole reason.
+const BLOCKED_REASON_CHARS: usize = 1_000;
+
 /// The last sentence of a blocked reason when `ham pull --snapshot` has nothing to download and no follow-up brings the work
 /// back. True whether the run saved no snapshot or its newest snapshot record has no bundle that can be read.
 const NO_SNAPSHOT_NOTE: &str = "The run has no snapshot to download.";
@@ -1009,11 +1032,21 @@ where
         .await?;
     if run.status != GoalStatus::Blocked {
         let event = events::goal_blocked_status(run_id, ms);
-        if !deps
-            .store
-            .set_run_status(&run, GoalStatus::Blocked, &event)
-            .await?
-        {
+        // Issue 1107: the Run item keeps why the run is blocked, in the same write as the status, so the run listings can say it: the
+        // reason of the event behind the code `blocked`, cut as the answer of this step is, and the resume mode `none` (the service
+        // resumes no blocked run). A held run that never started keeps no reason (issue 1145): its condition stays on the item, and the
+        // run list says from it that the run did not start and what it waited for.
+        let moved = if run.start_when.is_some() {
+            deps.store
+                .set_run_status(&run, GoalStatus::Blocked, &event)
+                .await?
+        } else {
+            let stored = format!("blocked: {}", head_chars(&reason, BLOCKED_REASON_CHARS));
+            deps.store
+                .set_run_stop(&run, GoalStatus::Blocked, &event, &stored, ResumeMode::None)
+                .await?
+        };
+        if !moved {
             run =
                 deps.store.get_run(run_id).await?.ok_or_else(|| {
                     RunSessionError::Invalid(format!("run {run_id} has no Run item"))
@@ -1041,6 +1074,6 @@ where
     crate::index::best_effort(deps, run_id).await;
     Ok(Blocked {
         status: GoalStatus::Blocked,
-        reason: Some(head_chars(&reason, 1_000).to_string()),
+        reason: Some(head_chars(&reason, BLOCKED_REASON_CHARS).to_string()),
     })
 }

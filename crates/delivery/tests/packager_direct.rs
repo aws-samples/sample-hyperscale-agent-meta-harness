@@ -381,7 +381,7 @@ fn evidence_md_shows_the_label_the_model_the_rules_and_what_the_harness_did() {
     assert!(md.contains("## What the harness did"), "{md}");
     assert!(
         md.contains(
-            "The harness hosted the session, committed what Cline left in the tree, scanned the commits for secrets and packaged this zip. It ran no test and made no judgment on the work."
+            "The harness hosted the session, scanned the commits for secrets and packaged this zip. It ran no test and made no judgment on the work."
         ),
         "{md}"
     );

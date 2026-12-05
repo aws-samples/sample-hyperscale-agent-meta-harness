@@ -37,11 +37,11 @@ pub const REVIEW_GUARD_S: GoalRange = GoalRange {
 pub const DEFAULT_REVIEW_PROMPT: &str = "Review this delivery as the maintainer who must merge it, and assume it has defects. BASE is the commit you started from: {{base}}.
 Facts the harness computed:
 {{facts}}
-1 Scope: run git status --porcelain and git diff --stat BASE. Remove what the task did not need: scratch files, new top-level folders and unrelated edits. Leave the lifecycle records under .ham/ as they are, because the harness reads them; remove them only when the repository's own checks reject them.
+1 Scope: run git status --porcelain and git diff --stat BASE. Remove what the task did not need: scratch files, new top-level folders and unrelated edits. Leave the lifecycle records under .ham/ in place, because the harness reads them; remove them only when the repository's own checks reject them. When this review changes code or tests, update each statement in those records that names a final commit, a test count or a result, or mark it as superseded and give the new commit and counts; the run log LOG.md only gets new rows.
 2 Other users: for each changed file, symbol and claim, git grep -n its name and its old wording, and fix stale copies. If a script gained an import or a dependency, find the other scripts, build files and fixtures that use it and run their tests.
 3 Clean base: make a scratch worktree of BASE outside the repository (git worktree add --detach \"$(mktemp -d)/base\" BASE), run the repository's own checks there and here, and compare the NAMES of the failing tests and any build or setup error, never counts and never git stash. A failure here that is not there is yours.
-4 Red first: in a second scratch worktree that holds your work (HEAD plus any change you have not committed) put the non-test files back to BASE and run the new tests. They must fail on an assertion about the reported problem, not on an import, a setup or an environment variable; try the relevant variables set and unset.
-5 Every line this review rewrites needs a test that fails when it is reverted. Never edit the work tree for a try and never write a script that loops over files or reverts: revert one change at a time in a scratch worktree that holds your work and run only the focused test command for it. Time that command once on your unchanged work; then run each try as timeout <limit> <the test command>, with a limit you choose from that time, and say the measured time and the limit in your final message. A try that reaches the limit goes into your final message as a NOT RUN line, never as a pass; go on.
+4 Red first: in a second scratch worktree that holds your work (HEAD plus any change you have not committed) put the non-test files back to BASE and run the new tests. They must fail on an assertion about the reported problem, not on an import, a setup or an environment variable; try the relevant variables set and unset. When your diff changes no non-test code file (only tests, docs or records), make the new tests fail on one mutant instead: change one line of the code they pin in that worktree, run them and quote the failing assertion; if they pin code that was already right, say so. When you log the runs of points 3 and 4 that ran outside your work tree in .ham/lifecycle/LOG.md, write the note (at BASE) after each command.
+5 Every line this review rewrites needs a test that fails when it is reverted. A test of text in a data file or a document pins only what holds for every valid file (a key, a path that exists), never its wording, and each new assertion must pass after every edit the repository's README or AGENTS.md documents for that file: try each such edit once in a scratch worktree. Never edit the work tree for a try and never write a script that loops over files or reverts: revert one change at a time in a scratch worktree that holds your work and run only the focused test command for it. Time that command once on your unchanged work; then run each try as timeout <limit> <the test command>, with a limit you choose from that time, and say the measured time and the limit in your final message. A try that reaches the limit goes into your final message as a NOT RUN line, never as a pass; go on.
 6 Claims: list each claim in your commit messages, docs and last message and prove it with a command you ran now, or remove it.
 Time box: about 15 minutes. Run the checks only for the modules you touched and for the scripts, tests and callers that use them; do not build or test the whole workspace of a large project. What you could not run in that time goes into your final message as a NOT RUN line.
 Scratch worktrees live outside the repository: remove them (git worktree remove, then git worktree prune) when you finish. Fix what you find, rerun the checks, commit in new commits (do not rewrite commits that exist), and give the final message stating only what you ran and saw; end it with any closing line that the run's rules ask of every message that ends a prompt.
@@ -262,12 +262,20 @@ pub struct DirectReview {
     /// How long the round took.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
-    /// Input tokens the round used, when the engine reported them.
+    /// Input tokens the round used, when the engine reported them: the input that was not read from the cache, as the run's own
+    /// Tokens row counts it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
     /// Output tokens the round used, when the engine reported them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
+    /// Protocol 1.73.0: the input tokens the round read from the cache, when the engine reported its usage (issue 1094). Absent in a
+    /// record an older worker wrote and in a round that was not sent; a reader of an earlier version ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_input_tokens: Option<u64>,
+    /// Protocol 1.73.0: the input tokens the round wrote to the cache, when the engine reported its usage (issue 1094).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_input_tokens: Option<u64>,
     /// A round that ran: [`REVIEW_COMPLETED`], [`REVIEW_FAILED`] or [`REVIEW_CANCELLED`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
@@ -303,6 +311,8 @@ impl DirectReview {
             seconds: None,
             input_tokens: None,
             output_tokens: None,
+            cache_read_input_tokens: None,
+            cache_write_input_tokens: None,
             result: None,
             delivered_changed_path_count: None,
             delivered_changed_paths: None,
@@ -432,11 +442,25 @@ impl DirectReview {
         if let Some(sec) = self.seconds {
             facts.push(format!("It took {sec} s"));
         }
-        match (self.input_tokens, self.output_tokens) {
-            (Some(i), Some(o)) => facts.push(format!("it used {i} input and {o} output tokens")),
-            (Some(i), None) => facts.push(format!("it used {i} input tokens")),
-            (None, Some(o)) => facts.push(format!("it used {o} output tokens")),
-            (None, None) => {}
+        // The four counts of the run's own Tokens row, each when the record has it (issue 1094).
+        let used: Vec<String> = [
+            self.input_tokens.map(|i| format!("{i} input (not cached)")),
+            self.output_tokens.map(|o| format!("{o} output")),
+            self.cache_read_input_tokens
+                .map(|r| format!("{r} cache read")),
+            self.cache_write_input_tokens
+                .map(|w| format!("{w} cache write")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if let Some((last, rest)) = used.split_last() {
+            let list = if rest.is_empty() {
+                last.clone()
+            } else {
+                format!("{} and {last}", rest.join(", "))
+            };
+            facts.push(format!("it used {list} tokens"));
         }
         if !facts.is_empty() {
             s.push(' ');

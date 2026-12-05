@@ -322,7 +322,7 @@ async fn two_identical_blocked_replies_end_the_run_and_the_engines_loop_is_stopp
     );
     assert!(
         detail.ends_with(
-            " rounds in a row with the same last line. Its words: \"BLOCKED: need the API key\""
+            " rounds in a row with the same last line. Rule: blocked-twice. Its words: \"BLOCKED: need the API key\""
         ),
         "{detail}"
     );
@@ -523,7 +523,9 @@ async fn three_text_only_rounds_with_an_unchanged_tree_end_the_run() {
         "{detail}"
     );
     assert!(
-        detail.ends_with(" rounds in a row had no tool call and changed no file."),
+        detail.ends_with(
+            " rounds in a row had no tool call and changed no file. Rule: text-only-stall."
+        ),
         "{detail}"
     );
     // rounds that end within one read of the log are counted together, so the count can pass the limit of 3
@@ -543,7 +545,7 @@ async fn five_rounds_with_tool_calls_and_no_change_end_the_run() {
         d.engine_trace()
     );
     assert!(
-        detail(&d).ends_with(" rounds in a row changed no file."),
+        detail(&d).ends_with(" rounds in a row changed no file. Rule: no-progress."),
         "{}",
         detail(&d)
     );

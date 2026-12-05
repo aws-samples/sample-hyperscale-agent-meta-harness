@@ -18,7 +18,17 @@
 //!   flight), so every switch and every return happens at a failure.
 //! * When every usable route has been used in a pass, [`Next::AllDown`] says how long to wait; the loop then probes the routes and
 //!   [`Ladder::begin_pass`] starts the next pass on a healthy one (or on the preferred route when it cannot probe).
-//! * A failure the work causes (content filter, context window, output limit) stops the ladder: another route is no answer to it.
+//! * A failure the work causes (context window, output limit) stops the ladder: another route is no answer to it.
+//! * A response the provider's content filter blocked (`RetryClass::ContentFilter`, issue 1151) gets no resume. Every route of the blocked
+//!   model is out for the session (the history holds the blocked turn), and the session moves to the first usable route, in the request's
+//!   order, of another model of the same vendor ([`vendor_of`]): Claude Opus 5.5 to Claude Sonnet 5.5. A target that is refused or does not
+//!   answer is replaced by the next such route, never by another vendor's. The ladder stops, as it did before, when the request switched
+//!   this off ([`LadderPolicy::content_filter_switch`]), on hold, with one route, or when no such route remains. The block outlives the
+//!   prompt: the loop keeps the model in [`FailoverRecord::blocked_models`], the session's later prompts carry it
+//!   ([`FailoverPlan::blocking`]), and a fresh session starts without it. No later prompt goes to a blocked model: when the engine is
+//!   still on one (every move after the block was refused or unanswered, or no model of the vendor was left), the loop first moves the
+//!   session by the same rule ([`Ladder::leave_blocked`]) and, when no route takes it, sends nothing and ends the call with the
+//!   provider's answer that blocked the model ([`FailoverRecord::block_error`]).
 //! * A stop the engine chose itself never reaches the ladder's decisions: it switches nothing,
 //!   excludes nothing and counts toward nothing ([`Ladder::engine_stopped`] only clears the mark of a fresh route).
 //! * The bound on prompts that achieve nothing: [`FRUITLESS_PROMPTS_MAX`] provider-failed prompts in a row
@@ -83,6 +93,18 @@ fn base_model(id: &str) -> &str {
     }
 }
 
+/// The vendor an id names (issue 1151): the provider word of a Bedrock model id after its profile type, `anthropic` in
+/// `us.anthropic.claude-opus-5-5` and `openai` in `aws-mantle/openai.gpt-6.2-sol`; the word the catalog's `vendor` holds for every shipped
+/// row. `None` for an id without such a word: that route is never the target of a switch after a content filter.
+pub fn vendor_of(id: &str) -> Option<&str> {
+    let (vendor, model) = base_model(id).split_once('.')?;
+    let word = !vendor.is_empty()
+        && vendor
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    (word && !model.is_empty()).then_some(vendor)
+}
+
 /// True when both ids are the same model (only the profile type differs).
 pub fn same_model(a: &str, b: &str) -> bool {
     base_model(a) == base_model(b)
@@ -119,6 +141,9 @@ pub struct LadderPolicy {
     /// Resumes on the preferred route after the engine's own idle timeout, at most the transient budget of `preferred`
     /// ([`harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES`]). A run with one route does not use it.
     pub idle_timeout_retries: u32,
+    /// Issue 1151: a response the provider's content filter blocked moves the session to another model of the same vendor. `false` (the
+    /// request's `contentFilterSwitch: false`, the user's `run.content_filter_switch`) stops the ladder on it, as before.
+    pub content_filter_switch: bool,
 }
 
 impl LadderPolicy {
@@ -132,6 +157,7 @@ impl LadderPolicy {
             wait_factor: 1.5,
             wait_cap: Duration::from_secs(300),
             idle_timeout_retries: harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES,
+            content_filter_switch: true,
         }
     }
 }
@@ -212,6 +238,12 @@ pub struct Ladder {
     awaiting_first: bool,
     /// Switching is on hold: the fruitless bound was reached.
     hold: bool,
+    /// Issue 1151: a content filter is being answered: the vendor whose next model the switch looks for, until the engine is on it.
+    filter_vendor: Option<String>,
+    /// The routes of that search that did not answer their small test request.
+    filter_skip: Vec<usize>,
+    /// Issue 1151: the models the content filter blocked in this engine session, one route id of each ([`Ladder::blocked`]).
+    blocked: Vec<String>,
 }
 
 fn class_word(c: RetryClass) -> &'static str {
@@ -219,6 +251,7 @@ fn class_word(c: RetryClass) -> &'static str {
         RetryClass::EngineStop => "engine_stop",
         RetryClass::HistoryUnusable => "history_unusable",
         RetryClass::Transient | RetryClass::Never => "transient",
+        RetryClass::ContentFilter => "content_filter",
         RetryClass::Permanent => "permanent",
         RetryClass::Unavailable => "unavailable",
     }
@@ -268,6 +301,9 @@ impl Ladder {
             fruitless_prompts: 0,
             awaiting_first: false,
             hold: false,
+            filter_vendor: None,
+            filter_skip: Vec::new(),
+            blocked: Vec::new(),
         }
     }
 
@@ -289,6 +325,26 @@ impl Ladder {
 
     pub fn excluded(&self, i: usize) -> bool {
         self.slots.get(i).is_none_or(|s| s.excluded)
+    }
+
+    /// Issue 1151: the models the content filter blocked in this engine session, one route id of each: the ones the plan carried in
+    /// ([`FailoverPlan::blocking`]) and the ones this ladder left. The loop keeps them in [`FailoverRecord::blocked_models`].
+    pub fn blocked(&self) -> &[String] {
+        &self.blocked
+    }
+
+    /// Issue 1151: the models of `ids` are out from the start: every route of each is excluded.
+    fn carry_blocked(&mut self, ids: &[String]) {
+        for id in ids {
+            for s in &mut self.slots {
+                if same_model(&s.route.id, id) {
+                    s.excluded = true;
+                }
+            }
+            if !self.blocked.iter().any(|b| same_model(b, id)) {
+                self.blocked.push(id.clone());
+            }
+        }
     }
 
     /// Waits with every route down so far.
@@ -393,6 +449,9 @@ impl Ladder {
     /// A submission on the current route ended in a failure of `class`.
     pub fn failed(&mut self, class: RetryClass, err: &AcpError, now: Instant) -> Next {
         self.last_class = class_word(class);
+        if class == RetryClass::ContentFilter {
+            return self.after_content_filter(now);
+        }
         // An engine stop and an unusable history are no failure of the route: nothing to retry here, nothing to switch to.
         if matches!(
             class,
@@ -442,8 +501,71 @@ impl Ladder {
         self.pick_next(now)
     }
 
+    /// Issue 1151: the provider's content filter blocked the response on the current route (see the module notes).
+    fn after_content_filter(&mut self, now: Instant) -> Next {
+        let cur = self.cur;
+        self.slots[cur].last_failed = Some(now);
+        self.fresh = false;
+        let vendor = vendor_of(&self.slots[cur].route.id).map(str::to_string);
+        let Some(vendor) = vendor
+            .filter(|_| self.policy.content_filter_switch && !self.hold && self.slots.len() > 1)
+        else {
+            return Next::Stop(StopWhy::Never);
+        };
+        let blocked = self.slots[cur].route.id.clone();
+        for s in &mut self.slots {
+            if same_model(&s.route.id, &blocked) {
+                s.excluded = true;
+            }
+        }
+        if !self.blocked.iter().any(|b| same_model(b, &blocked)) {
+            self.blocked.push(blocked);
+        }
+        self.filter_vendor = Some(vendor);
+        self.filter_skip.clear();
+        self.next_of_vendor()
+    }
+
+    /// The first usable route, in the request's order, of the vendor a content filter is being answered for; none: the ladder stops.
+    fn next_of_vendor(&mut self) -> Next {
+        let vendor = self.filter_vendor.clone().unwrap_or_default();
+        let target = (0..self.slots.len()).find(|i| {
+            !self.slots[*i].excluded
+                && !self.filter_skip.contains(i)
+                && vendor_of(&self.slots[*i].route.id) == Some(vendor.as_str())
+        });
+        match target {
+            Some(to) => Next::Switch {
+                to,
+                kind: self.kind_to(to),
+            },
+            None => {
+                self.filter_vendor = None;
+                Next::Stop(StopWhy::Never)
+            }
+        }
+    }
+
+    /// Issue 1151: a later prompt of the session would go to `model`, which the content filter blocked earlier in the session (the plan
+    /// carried the block, [`FailoverPlan::blocking`]): the session moves first, by the rule of the block itself, to the first usable
+    /// route, in the request's order, of another model of the same vendor; [`Ladder::unanswered`] and [`Ladder::refused`] go on to the
+    /// next. `Stop` when none remains, when the request switched this off, on hold, or with one route: then no prompt is sent.
+    pub fn leave_blocked(&mut self, model: &str) -> Next {
+        self.last_class = class_word(RetryClass::ContentFilter);
+        let vendor = vendor_of(model).map(str::to_string);
+        let Some(vendor) = vendor.filter(|_| self.policy.content_filter_switch && !self.hold)
+        else {
+            return Next::Stop(StopWhy::Never);
+        };
+        self.filter_vendor = Some(vendor);
+        self.filter_skip.clear();
+        self.next_of_vendor()
+    }
+
     /// The engine is on route `to` now.
     pub fn switched(&mut self, to: usize) {
+        self.filter_vendor = None;
+        self.filter_skip.clear();
         let returning = to == 0 && self.cur != 0;
         self.cur = to;
         self.slots[to].visited = true;
@@ -456,6 +578,9 @@ impl Ladder {
     /// The engine refused route `route` (or it cannot be selected): it is out for the session, and the next one is chosen.
     pub fn refused(&mut self, route: usize, now: Instant) -> Next {
         self.slots[route].excluded = true;
+        if self.filter_vendor.is_some() {
+            return self.next_of_vendor();
+        }
         self.pick_next(now)
     }
 
@@ -464,6 +589,10 @@ impl Ladder {
     pub fn unanswered(&mut self, route: usize, now: Instant) -> Next {
         self.slots[route].visited = true;
         self.slots[route].last_failed = Some(now);
+        if self.filter_vendor.is_some() {
+            self.filter_skip.push(route);
+            return self.next_of_vendor();
+        }
         self.pick_next(now)
     }
 
@@ -597,6 +726,12 @@ pub struct FailoverPlan {
     /// End the call at the cap of [`FRUITLESS_PROMPTS_MAX`] fruitless prompts instead of holding and waiting for the deadline: set for a
     /// run that can ask its user what to do. Off, the ladder holds as it always did.
     pub stop_at_cap: bool,
+    /// Issue 1151: a content filter moves the session to another model of the same vendor ([`LadderPolicy::content_filter_switch`]);
+    /// `false` from the request's `contentFilterSwitch: false`.
+    pub content_filter_switch: bool,
+    /// Issue 1151: the models the content filter blocked earlier in the engine session ([`FailoverRecord::blocked_models`]); every route
+    /// of each is out from this plan's first prompt on.
+    pub blocked: Vec<String>,
     pub probe: Option<Arc<dyn RouteProbe>>,
 }
 
@@ -614,6 +749,8 @@ impl FailoverPlan {
             notice_after: Duration::from_secs(OUTAGE_NOTICE_AFTER_S),
             start: None,
             stop_at_cap: false,
+            content_filter_switch: true,
+            blocked: Vec::new(),
             probe: None,
         }
     }
@@ -630,15 +767,24 @@ impl FailoverPlan {
         self
     }
 
+    /// The plan with the models the content filter blocked earlier in the engine session (issue 1151).
+    pub fn blocking(mut self, ids: &[String]) -> Self {
+        self.blocked = ids.to_vec();
+        self
+    }
+
     /// The ladder over these routes, with the user's resume policy on the preferred one.
     pub fn ladder(&self, preferred: RetryPolicy) -> Ladder {
         let mut policy = LadderPolicy::new(preferred);
         policy.fallback_transient_retries = self.fallback_retries;
         policy.idle_timeout_retries = self.idle_timeout_retries;
+        policy.content_filter_switch = self.content_filter_switch;
         policy.return_dwell = self.return_dwell;
         policy.wait_base = self.wait_base;
         policy.wait_cap = self.wait_cap;
-        Ladder::new_at(self.routes.clone(), policy, self.start.unwrap_or(0))
+        let mut l = Ladder::new_at(self.routes.clone(), policy, self.start.unwrap_or(0));
+        l.carry_blocked(&self.blocked);
+        l
     }
 
     pub fn effective_limits(&self) -> (u32, u32) {
@@ -654,6 +800,13 @@ pub struct FailoverRecord {
     pub timed_out: Option<Duration>,
     /// The model the engine ended on, once it switched.
     pub final_model: Option<String>,
+    /// Issue 1151: the models the provider's content filter blocked in the current engine session, one route id of each
+    /// ([`Ladder::blocked`]). The session's later prompts carry them ([`FailoverPlan::blocking`]), the models a question offers leave
+    /// them out, and a fresh session starts without them.
+    pub blocked_models: Vec<String>,
+    /// Issue 1151: the provider's answer that blocked the latest of them. A later prompt that cannot leave a blocked model is not sent
+    /// and its call ends with this answer, as the block ended. It is read only while a block is kept; the next block replaces it.
+    pub block_error: Option<AcpError>,
     pub passes: u32,
     pub probes: u32,
     pub waited_s: u64,
@@ -672,6 +825,20 @@ impl FailoverRecord {
     /// A new stage begins: its facts start over (the switches, the passes and the other totals of the run go on).
     pub fn begin_stage(&mut self) {
         self.stage = StageFacts::default();
+    }
+
+    /// Keeps the models a ladder blocked (issue 1151), each once, in the order they were blocked.
+    pub fn keep_blocked(&mut self, ids: &[String]) {
+        for id in ids {
+            if !self.blocked_models.iter().any(|b| same_model(b, id)) {
+                self.blocked_models.push(id.clone());
+            }
+        }
+    }
+
+    /// True when `id` is a route of a model the content filter blocked in this engine session (issue 1151).
+    pub fn blocks(&self, id: &str) -> bool {
+        self.blocked_models.iter().any(|b| same_model(b, id))
     }
 
     /// Seconds the run has been in a stretch with every route down, when it ended in one.

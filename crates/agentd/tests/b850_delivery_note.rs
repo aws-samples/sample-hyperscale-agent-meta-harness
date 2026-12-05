@@ -17,11 +17,13 @@
 mod common;
 mod direct_support;
 
-use agentd::direct::delivery_word::{HEADING, block, with_block};
-use direct_support::{Direct, Opts, PROMPT};
-use harness_protocol::direct::{DirectDelivery, DirectOutcome, validate_direct_invocation};
+use agentd::direct::delivery_word::{HEADING, Pushed, block, block_all, with_block};
+use direct_support::{Direct, Opts, PROMPT, RUN, sha};
+use harness_protocol::direct::{
+    DirectDelivery, DirectOutcome, s3 as keys, validate_direct_invocation,
+};
 use harness_protocol::runtime::TurnOutcome;
-use serde_json::json;
+use serde_json::{Value, json};
 
 const REPO: &str = "cc:hamh-e2e-python-calc";
 
@@ -31,6 +33,31 @@ fn zip_block() -> String {
 
 fn pull_request_block() -> String {
     block(Some(&DirectDelivery::pull_request(REPO))).unwrap()
+}
+
+/// The block of a pull request run with the sentence on what the delivery does after the session (issues 1120 and 1121): the run's own
+/// id, and the run it follows.
+fn pull_request_note(follows: Option<&str>) -> String {
+    block_all(
+        Some(&DirectDelivery::pull_request(REPO)),
+        None,
+        Pushed::of(RUN, follows).as_ref(),
+    )
+    .unwrap()
+}
+
+/// A run this one follows (`continueFrom.runId`): a made-up id.
+const EARLIER: &str = "01K6A0000000000000000000R1";
+
+fn with_members(d: &mut Direct, members: Value) {
+    let mut v: Value = serde_json::from_slice(&d.request_json).unwrap();
+    for (k, val) in members.as_object().unwrap() {
+        v[k] = val.clone();
+    }
+    let bytes = serde_json::to_vec(&v).unwrap();
+    d.aws.put(&keys::request_key(RUN), bytes.clone());
+    d.req.request.sha256 = sha(&bytes);
+    d.request_json = bytes;
 }
 
 /// A run whose user kept the default: the stored request has no `deliveryNote`.
@@ -77,9 +104,76 @@ async fn b850_a_pull_request_run_reads_the_block_of_the_repository_its_stored_re
         None,
     )
     .await;
+    // The block, then the sentence on the push (issues 1120 and 1121).
+    assert!(pull_request_note(None).starts_with(&pull_request_block()));
     assert_eq!(
         d.prompts_received()[0],
-        format!("{}\n\n{PROMPT}", pull_request_block())
+        format!("{}\n\n{PROMPT}", pull_request_note(None))
+    );
+}
+
+/// Issue 1121: the engine of a repository run is told the branch the delivery pushes, `harness/<run>`, and that the branch of its
+/// checkout, `harness/<run>/direct`, exists only in the session; the summary records what it read.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1121_a_repository_run_reads_the_branch_the_delivery_pushes() {
+    let d = run(
+        Opts {
+            target: Some(json!({"mode": "repo", "repo": REPO})),
+            ..default_note()
+        },
+        None,
+    )
+    .await;
+    let p = &d.prompts_received()[0];
+    println!("I1121 TRIGGER PRESENT: a repository run of {RUN}: {p}");
+    assert!(
+        p.contains(&format!("pushes the head to branch `harness/{RUN}`")),
+        "{p}"
+    );
+    assert!(
+        p.contains(&format!(
+            "`harness/{RUN}/direct` is only this checkout's name"
+        )),
+        "{p}"
+    );
+    let s = d.summary();
+    assert_eq!(
+        s.delivery_note.as_deref(),
+        Some(pull_request_note(None).as_str())
+    );
+    s.validate().expect("the summary is valid");
+}
+
+/// Issue 1120: a follow-up on a repository is told where its pull request points and that the delivery is no NOT DONE item.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1120_a_follow_up_on_a_repository_reads_the_run_it_continues() {
+    let mut d = Direct::start(Opts {
+        target: Some(json!({"mode": "repo", "repo": REPO})),
+        ..default_note()
+    })
+    .await;
+    let seed = common::git(&d.dir.join("python-calc"), &["rev-parse", "HEAD"]);
+    with_members(
+        &mut d,
+        json!({"continueFrom": {"runId": EARLIER, "headSha": seed}}),
+    );
+    validate_direct_invocation(&d.req).expect("the invocation is valid");
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let p = &d.prompts_received()[0];
+    println!("I1120 TRIGGER PRESENT: a follow-up of {EARLIER}: {p}");
+    assert_eq!(
+        *p,
+        format!("{}\n\n{PROMPT}", pull_request_note(Some(EARLIER)))
+    );
+    assert!(
+        p.contains(&format!("As a follow-up of run {EARLIER},")),
+        "{p}"
+    );
+    assert!(p.contains("no NOT DONE item"), "{p}");
+    assert_eq!(
+        d.summary().delivery_note.as_deref(),
+        Some(pull_request_note(Some(EARLIER)).as_str())
     );
 }
 

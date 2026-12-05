@@ -354,6 +354,7 @@ fn start(s: Setup) -> Live {
     let wiring = InputWiring {
         delivery: None,
         starter: None,
+        pushed: None,
         policy: s.policy,
         instructions: rx,
         cancel: cancel_rx,

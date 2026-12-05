@@ -2018,6 +2018,9 @@ pub struct Opts {
     /// Issues 1130 and 1138: `StartDirectRunRequest.idleTimeoutRetries`. `None` leaves the member out of `request.json`, so the
     /// request of every other test is byte for byte what it was.
     pub idle_timeout_retries: Option<u32>,
+    /// Issue 1151: `StartDirectRunRequest.contentFilterSwitch`. `None` leaves the member out of `request.json`, so the request of every
+    /// other test is byte for byte what it was.
+    pub content_filter_switch: Option<bool>,
     /// The parameters of the tests of the rig's own start ([`StartTest`]); the default changes nothing.
     pub start_test: StartTest,
 }
@@ -2105,6 +2108,7 @@ impl Default for Opts {
             memory: None,
             memory_guard: None,
             idle_timeout_retries: None,
+            content_filter_switch: None,
             start_test: StartTest::default(),
         }
     }
@@ -2916,6 +2920,9 @@ impl Direct {
         }
         if let Some(n) = opts.idle_timeout_retries {
             request_value["idleTimeoutRetries"] = serde_json::json!(n);
+        }
+        if let Some(on) = opts.content_filter_switch {
+            request_value["contentFilterSwitch"] = serde_json::json!(on);
         }
         if let Some(t) = &opts.test_command {
             request_value["testCommand"] = serde_json::json!(t);

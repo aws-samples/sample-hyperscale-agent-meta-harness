@@ -48,6 +48,18 @@ const RECORDED: &[(&str, &str, &str, &str)] = &[
         "a58ac962b02eeccad19f35bc32d66ff492e34fefcf85595cfdaf61ac82b0c197",
         "91c4c7f466dc3f21cb08565202925d9f2e64dd0f24708ddf0f710001c386320a",
     ),
+    (
+        "2026-12-04",
+        "0cedaaed6",
+        "f62db484fc18d7a2aedba22ffed4e7ac66587aa893f1306e40265e62e23660d8",
+        "00a94a7ed38c2b8f347397c6113b29431d0ce7e6bb70a13312e93901cf35c825",
+    ),
+    (
+        "2026-12-04",
+        "7e114a04b",
+        "8956d5ed8fef5ff0424a3963ee4c1b7d0e37a9d00247ba972c874d6979411257",
+        "08968f7131c218559a9243bedaf302fc1936df03e6f2c2dc6c239032705ba0d1",
+    ),
 ];
 
 /// What to do when the default review file changes; every failure of the three keeper tests ends with it.

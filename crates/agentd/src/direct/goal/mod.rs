@@ -44,8 +44,8 @@ use crate::BoxFuture;
 use crate::acp::{AcpError, Dir, Watched};
 use crate::direct::classify::scrub_detail;
 use crate::direct::hooks::{
-    DirectHook, DriverCtl, EngineStop, Event, HookEnv, LadderEvent, Shutdown, StartupCtx, TurnEnd,
-    TurnVote, Wire,
+    DirectHook, DriverCtl, EngineStop, Event, HookEnv, LadderEvent, Shutdown, StartupCtx,
+    SummaryCtx, TurnEnd, TurnVote, Wire,
 };
 use crate::direct::retry::RESUME_PROMPT;
 use crate::engine::goal::{GoalEngine, LoopKind, goal_engine};
@@ -581,6 +581,8 @@ pub struct GoalHook {
     own_starts: Mutex<rounds::OwnStarts>,
     /// Which ends of the rounds log are noted.
     ends_noted: Mutex<rounds::EndsNoted>,
+    /// Issue 1110: every round the rounds log held, for the summary's `goalRounds`.
+    seen: Mutex<rounds::RoundsSeen>,
 }
 
 impl std::fmt::Debug for GoalHook {
@@ -708,6 +710,7 @@ impl GoalHook {
             outside: Mutex::new(OutsideUsage::default()),
             own_starts: Mutex::new(rounds::OwnStarts::default()),
             ends_noted: Mutex::new(rounds::EndsNoted::default()),
+            seen: Mutex::new(rounds::RoundsSeen::default()),
         })
     }
 
@@ -1363,6 +1366,8 @@ impl GoalHook {
         if polled.starts.is_empty() && polled.ends.is_empty() {
             return;
         }
+        // Issue 1110: the summary lists the rounds the log held.
+        lock(&self.seen).read(polled);
         let lines = rounds::round_lines(
             polled,
             &mut lock(&self.own_starts),
@@ -1770,6 +1775,13 @@ impl DirectHook for GoalHook {
         // or changed and no vote is cast. The loop the harness drives has no such log: its rounds are prompts.
         let path = lock(&self.reader).as_ref().map(|r| r.path().to_path_buf());
         path.is_some_and(|p| rounds::follow_up_open(&p, prompts_begun))
+    }
+
+    /// Issue 1110: the rounds of the goal loop, after the read at the run's end (`usage_outside_prompts` comes before this hook).
+    fn on_summary<'a>(&'a self, ctx: SummaryCtx<'a>) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            ctx.summary.goal_rounds = lock(&self.seen).listed();
+        })
     }
 
     fn usage_outside_prompts(&self) -> Option<Usage> {

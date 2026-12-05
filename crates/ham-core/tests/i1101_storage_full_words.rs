@@ -42,8 +42,9 @@ fn payload(storage: Option<Value>) -> Value {
 
 const HEAD: &str = "Session 1 was lost: the service received no heartbeat from it for 600 seconds (the last one came at 2026-12-02 \
                     23:12 UTC).";
-const COMPUTE: &str = "A new run with --compute instances, where the stage has such machines, keeps the workspace folder on the \
-                       machine's own disk.";
+const COMPUTE: &str = "A follow-up run on --compute instances, where the stage has such machines, keeps the workspace folder on \
+                       the machine's own disk: ham continue <runId> --compute instances starts one, and ham resume keeps this run's \
+                       compute.";
 
 #[test]
 fn i1101_the_run_says_why_no_new_session_starts_on_a_nearly_full_storage() {

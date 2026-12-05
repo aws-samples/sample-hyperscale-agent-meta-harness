@@ -45,7 +45,8 @@
 use crate::direct::dox::{Made, short};
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{
-    DirectDelivery, DirectDeliveryKind, REPOSITORY_REFUSES, check_delivery, delivery_to_say,
+    DIRECT_AGENT_ID, DirectDelivery, DirectDeliveryKind, REPOSITORY_REFUSES, check_delivery,
+    delivery_to_say,
 };
 
 /// The first words of the block: the harness names itself as the writer.
@@ -114,14 +115,78 @@ pub fn starter_sentence(made: &Made) -> Option<String> {
     ))
 }
 
+/// Issues 1120 and 1121: the run a delivery to a repository pushes for, and the run it follows when it is a follow-up (`ham continue`,
+/// the stored request's `continueFrom`), for the sentence [`pushed_sentence`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pushed {
+    /// This run's id: the delivery pushes the head to `harness/<run>`.
+    pub run: String,
+    /// The run this one follows, whose pull request the delivery continues.
+    pub follows: Option<String>,
+}
+
+/// A run id as a prompt may name it: 26 ASCII letters and digits.
+fn run_id_ok(id: &str) -> bool {
+    id.len() == 26 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+impl Pushed {
+    /// `None` when `run` is not a run id; a `follows` that is not one is left out: nothing unchecked is written into a prompt.
+    pub fn of(run: &str, follows: Option<&str>) -> Option<Pushed> {
+        run_id_ok(run).then(|| Pushed {
+            run: run.to_string(),
+            follows: follows.filter(|f| run_id_ok(f)).map(str::to_string),
+        })
+    }
+}
+
+/// Issues 1120 and 1121: what the delivery to a repository does after the session. It commits what the tree still holds, pushes the head
+/// to `harness/<run>` (`crates/delivery/src/checks.rs`, `harness_ref`) and opens the pull request; the checkout's own branch,
+/// `harness/<run>/direct` (`crate::workspace`), exists only in the session. For a follow-up it says where the pull request points as the
+/// delivery decides it (`crates/delivery/src/follow_up.rs`, `decide`): the destination of the earlier run's pull request once that one is
+/// merged or its branch is gone, else the earlier run's branch while it still points at the commit that run delivered, and none when that
+/// branch moved. The delivery is the harness's step, no NOT DONE item of the engine's. `None` for a zip delivery: it pushes no branch.
+pub fn pushed_sentence(delivery: &DirectDelivery, pushed: &Pushed) -> Option<String> {
+    if delivery.kind != DirectDeliveryKind::PullRequest {
+        return None;
+    }
+    let run = &pushed.run;
+    let mut s = format!(
+        "After the session, when the delivery accepts the run, the harness commits what the tree still holds, pushes the head to branch \
+         `harness/{run}` and opens the pull request itself; `harness/{run}/{DIRECT_AGENT_ID}` is only this checkout's name, and that \
+         delivery is the harness's step, no NOT DONE item."
+    );
+    if let Some(old) = &pushed.follows {
+        s.push_str(&format!(
+            " As a follow-up of run {old}, the pull request goes into the destination of run {old}'s pull request when that one is merged \
+             or its branch is gone, else into `harness/{old}` while that branch still points at the commit run {old} delivered; a moved \
+             branch opens none."
+        ));
+    }
+    Some(s)
+}
+
 /// The block, with the sentence on the starter commit after it when `made` names one ([`starter_sentence`]), one line in all. `None` when
 /// there is no block: a run that switched the block off reads nothing before its prompt, the sentence on the starter included.
 pub fn block_with(delivery: Option<&DirectDelivery>, made: Option<&Made>) -> Option<String> {
-    let b = block(delivery)?;
-    Some(match made.and_then(starter_sentence) {
-        Some(s) => format!("{b} {s}"),
-        None => b,
-    })
+    block_all(delivery, made, None)
+}
+
+/// [`block_with`], and after it the sentence on what the delivery does after the session when `pushed` names the run
+/// ([`pushed_sentence`], issues 1120 and 1121), one line in all. `None` when there is no block.
+pub fn block_all(
+    delivery: Option<&DirectDelivery>,
+    made: Option<&Made>,
+    pushed: Option<&Pushed>,
+) -> Option<String> {
+    let mut parts = vec![block(delivery)?];
+    parts.extend(made.and_then(starter_sentence));
+    parts.extend(
+        delivery
+            .zip(pushed)
+            .and_then(|(d, p)| pushed_sentence(d, p)),
+    );
+    Some(parts.join(" "))
 }
 
 /// `prompt` with [`block_with`] before it and one empty line between the two; `prompt` as it is when there is no block.
@@ -130,7 +195,17 @@ pub fn with_block_and(
     made: Option<&Made>,
     prompt: &str,
 ) -> String {
-    match block_with(delivery, made) {
+    with_block_all(delivery, made, None, prompt)
+}
+
+/// `prompt` with [`block_all`] before it and one empty line between the two; `prompt` as it is when there is no block.
+pub fn with_block_all(
+    delivery: Option<&DirectDelivery>,
+    made: Option<&Made>,
+    pushed: Option<&Pushed>,
+    prompt: &str,
+) -> String {
+    match block_all(delivery, made, pushed) {
         Some(b) => format!("{b}\n\n{prompt}"),
         None => prompt.to_string(),
     }
@@ -381,6 +456,177 @@ mod tests {
         let lower = s.to_lowercase();
         for word in BANNED_CLAIM_WORDS {
             assert!(!lower.contains(word), "{word} in: {s}");
+        }
+        for (_, shown) in ENGINE_DISPLAY_NAMES {
+            assert!(!s.contains(shown), "{shown} in: {s}");
+        }
+        for word in ["reported done", "complete"] {
+            assert!(!lower.contains(word), "{word} in: {s}");
+        }
+    }
+    // ---- issues 1120 and 1121: what the delivery does after the session ------------------------------------------------------------
+
+    const RUN: &str = "01K6A0000000000000000000S7";
+    const EARLIER: &str = "01K6A0000000000000000000R1";
+
+    fn first_run() -> Pushed {
+        Pushed::of(RUN, None).unwrap()
+    }
+
+    fn follow_up() -> Pushed {
+        Pushed::of(RUN, Some(EARLIER)).unwrap()
+    }
+
+    #[test]
+    fn i1121_a_repository_run_is_told_the_branch_the_delivery_pushes_and_that_its_checkout_branch_is_the_sessions()
+     {
+        let s =
+            pushed_sentence(&DirectDelivery::pull_request(REPO), &first_run()).unwrap_or_default();
+        println!(
+            "I1121 TRIGGER PRESENT: the checkout's branch is harness/<run>/direct and the delivery pushes harness/<run>: {s}"
+        );
+        assert!(
+            s.contains(&format!("pushes the head to branch `harness/{RUN}`")),
+            "{s}"
+        );
+        assert!(
+            s.contains(&format!(
+                "`harness/{RUN}/direct` is only this checkout's name"
+            )),
+            "{s}"
+        );
+        assert!(s.contains("opens the pull request itself"), "{s}");
+        assert!(s.contains("commits what the tree still holds"), "{s}");
+        assert!(
+            !s.contains(EARLIER) && !s.contains("follow-up"),
+            "a first run reads nothing of a follow-up: {s}"
+        );
+    }
+
+    #[test]
+    fn i1120_the_delivery_of_the_harness_is_no_not_done_item() {
+        let s =
+            pushed_sentence(&DirectDelivery::pull_request(REPO), &first_run()).unwrap_or_default();
+        assert!(
+            s.contains("that delivery is the harness's step, no NOT DONE item"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn i1120_a_follow_up_is_told_where_its_pull_request_points_in_each_case_the_delivery_decides() {
+        let s =
+            pushed_sentence(&DirectDelivery::pull_request(REPO), &follow_up()).unwrap_or_default();
+        println!("I1120 TRIGGER PRESENT: a follow-up of run {EARLIER} on a repository: {s}");
+        assert!(
+            s.contains(&format!("As a follow-up of run {EARLIER},")),
+            "{s}"
+        );
+        // The three cases of the delivery's decision (crates/delivery/src/follow_up.rs, `decide`).
+        assert!(
+            s.contains(&format!("into the destination of run {EARLIER}'s pull request when that one is merged or its branch is gone")),
+            "merged work and a gone branch: {s}"
+        );
+        assert!(
+            s.contains(&format!("else into `harness/{EARLIER}` while that branch still points at the commit run {EARLIER} delivered")),
+            "the earlier branch that still holds the delivered commit: {s}"
+        );
+        assert!(
+            s.contains("a moved branch opens none"),
+            "a moved branch: {s}"
+        );
+        assert!(s.starts_with(
+            &pushed_sentence(&DirectDelivery::pull_request(REPO), &first_run()).unwrap_or_default()
+        ));
+    }
+
+    #[test]
+    fn i1120_a_zip_run_reads_nothing_of_a_push() {
+        assert_eq!(pushed_sentence(&DirectDelivery::zip(), &follow_up()), None);
+        let z = DirectDelivery::zip();
+        assert_eq!(
+            block_all(Some(&z), None, Some(&follow_up())),
+            block(Some(&z))
+        );
+    }
+
+    #[test]
+    fn i1120_the_sentence_comes_after_the_block_and_the_starter_sentence_and_nothing_is_said_without_a_block()
+     {
+        let d = DirectDelivery::pull_request(REPO);
+        let m = made(&["AGENTS.md"]);
+        let all = block_all(Some(&d), Some(&m), Some(&follow_up())).unwrap_or_default();
+        let expected = format!(
+            "{} {}",
+            block_with(Some(&d), Some(&m)).unwrap_or_default(),
+            pushed_sentence(&d, &follow_up()).unwrap_or_default()
+        );
+        assert_eq!(all, expected);
+        assert_eq!(block_all(Some(&d), None, None), block(Some(&d)));
+        assert_eq!(block_all(None, Some(&m), Some(&follow_up())), None);
+        assert_eq!(
+            with_block_all(Some(&d), None, Some(&first_run()), "task"),
+            format!(
+                "{}\n\ntask",
+                block_all(Some(&d), None, Some(&first_run())).unwrap_or_default()
+            )
+        );
+    }
+
+    #[test]
+    fn i1120_an_unchecked_run_id_adds_nothing() {
+        assert_eq!(Pushed::of("not-a-run", None), None);
+        assert_eq!(Pushed::of("01K6A0000000000000000000S", None), None);
+        assert_eq!(Pushed::of("01K6A000000000000000000`S7", None), None);
+        // A follow-up member that is not a run id is left out; the run's own sentence stays.
+        assert_eq!(Pushed::of(RUN, Some("bad id")), Some(first_run()));
+    }
+
+    #[test]
+    fn i1120_the_longest_note_with_the_sentence_is_one_line_the_summary_keeps() {
+        // The longest repository the protocol check takes, of either kind of name, with both starter files and a follow-up.
+        let longest = ["cc:", "gl:g/"]
+            .iter()
+            .flat_map(|p| {
+                (1..=harness_protocol::direct::MAX_DELIVERY_REPO_BYTES)
+                    .map(move |n| format!("{p}{}", "r".repeat(n.saturating_sub(p.len()))))
+            })
+            .filter(|r| check_delivery(&DirectDelivery::pull_request(r)))
+            .max_by_key(String::len)
+            .unwrap_or_default();
+        let b = block_all(
+            Some(&DirectDelivery::pull_request(&longest)),
+            Some(&made(&["AGENTS.md", "THIRD-PARTY-NOTICES.md"])),
+            Some(&follow_up()),
+        )
+        .unwrap_or_default();
+        println!(
+            "I1120 TRIGGER PRESENT: the longest repository has {} bytes and the note {} characters",
+            longest.len(),
+            b.chars().count()
+        );
+        assert!(!b.contains('\n'), "{b}");
+        assert!(
+            harness_protocol::direct::delivery_note_ok(&b),
+            "{} characters: {b}",
+            b.chars().count()
+        );
+    }
+
+    #[test]
+    fn i1120_the_sentence_is_no_outcome_label_and_claims_nothing_about_the_work() {
+        let s =
+            pushed_sentence(&DirectDelivery::pull_request(REPO), &follow_up()).unwrap_or_default();
+        let lower = s.to_lowercase();
+        for word in BANNED_CLAIM_WORDS {
+            assert!(!lower.contains(word), "{word} in: {s}");
+        }
+        for outcome in DirectOutcome::ALL {
+            for (_, shown) in ENGINE_DISPLAY_NAMES {
+                let sentence = outcome.label_text_named(shown);
+                assert!(!s.contains(&sentence), "{outcome:?} of {shown} in: {s}");
+            }
+            assert!(!s.contains(outcome.as_str()), "{outcome:?} in: {s}");
         }
         for (_, shown) in ENGINE_DISPLAY_NAMES {
             assert!(!s.contains(shown), "{shown} in: {s}");

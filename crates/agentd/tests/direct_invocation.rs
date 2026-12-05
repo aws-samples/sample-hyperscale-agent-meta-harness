@@ -3434,3 +3434,109 @@ fn i1130_the_bound_of_the_idle_resumes_is_the_bound_of_the_configured_retries() 
         agentd::direct::retry::MAX_CONFIGURED_RETRIES
     );
 }
+
+// Issue 1151: the provider's content filter blocks the first prompt (the scenario `content_filter_then_done`, the engine's error text of
+// the issue); the second prompt is answered.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1151_a_content_filter_moves_the_run_to_the_vendors_next_model() {
+    let d = Direct::start(Opts {
+        scenario: "content_filter_then_done",
+        edit_cfg: Some(quick_failover()),
+        failover: vec![
+            route_spec(OPUS_GLOBAL, 1_000_000, 128_000),
+            route_spec(SONNET_GLOBAL, 1_000_000, 64_000),
+        ],
+        ..Opts::default()
+    })
+    .await;
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    assert_eq!(d.prompts_received().len(), 2);
+    assert_eq!(count_in_engine_log(&d, "session/new"), 1);
+    assert_eq!(
+        models_asked_of_the_engine(&d),
+        [SONNET_GLOBAL],
+        "never the blocked model's other profile"
+    );
+    let s = d.summary();
+    assert_eq!(s.outcome, DirectOutcome::ReportedDone);
+    assert_eq!(s.switches.len(), 1);
+    assert_eq!(s.switches[0].class, "content_filter");
+    assert_eq!(
+        s.switches[0].kind,
+        harness_protocol::direct::DirectSwitchKind::Model
+    );
+    assert_eq!(s.attempts[0].retry_class.as_deref(), Some("content_filter"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1151_a_request_with_the_switch_off_ends_the_run_on_the_provider() {
+    let d = Direct::start(Opts {
+        scenario: "content_filter_then_done",
+        edit_cfg: Some(quick_failover()),
+        failover: vec![
+            route_spec(OPUS_GLOBAL, 1_000_000, 128_000),
+            route_spec(SONNET_GLOBAL, 1_000_000, 64_000),
+        ],
+        content_filter_switch: Some(false),
+        ..Opts::default()
+    })
+    .await;
+    let (_, resp) = d.invoke().await;
+    assert_eq!(d.prompts_received().len(), 1, "{resp:?}");
+    assert!(models_asked_of_the_engine(&d).is_empty());
+    let s = d.summary();
+    assert_eq!(s.outcome, DirectOutcome::StoppedProviderError);
+    assert!(s.switches.is_empty(), "{:?}", s.switches);
+    assert!(
+        s.detail
+            .as_deref()
+            .is_some_and(|d| d.contains("blocked by a content filter")),
+        "{:?}",
+        s.detail
+    );
+}
+
+// The check of issue 1151 (major M1): the review round is a later prompt of the same session. The scenario `content_filter_review_blocked`
+// blocks the first prompt on Opus 5.5, answers the resume on Sonnet 5.5 with two edits and a message, and blocks the review round's prompt
+// on Sonnet; its fourth turn answers only a session that went back to the blocked Opus.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1151_the_review_round_after_a_block_does_not_go_back_to_the_blocked_model() {
+    let edit: direct_support::CfgEdit = Box::new(|c| {
+        quick_failover()(c);
+        c.direct.review_round = true;
+        c.direct.review_guard = Duration::from_secs(60);
+    });
+    let d = Direct::start(Opts {
+        scenario: "content_filter_review_blocked",
+        edit_cfg: Some(edit),
+        // The run's own model is Claude Opus 5.5 US; the list holds the other routes.
+        failover: vec![
+            route_spec(OPUS_GLOBAL, 1_000_000, 128_000),
+            route_spec(SONNET_GLOBAL, 1_000_000, 64_000),
+            route_spec("us.openai.gpt-6-2-sol", 400_000, 128_000),
+        ],
+        timeout_s: 900,
+        ..Opts::default()
+    })
+    .await;
+    d.invoke().await;
+    assert_eq!(
+        models_asked_of_the_engine(&d),
+        [SONNET_GLOBAL],
+        "never back to the blocked Opus 5.5"
+    );
+    assert_eq!(
+        d.prompts_received().len(),
+        3,
+        "the first prompt, the resume on Sonnet and the review round"
+    );
+    let s = d.summary();
+    assert_eq!(s.switches.len(), 1, "{:?}", s.switches);
+    assert_eq!(
+        s.outcome,
+        DirectOutcome::ReportedDone,
+        "the turn before the round stands"
+    );
+}

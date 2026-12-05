@@ -368,7 +368,7 @@ pub const ENTRIES: &[Entry] = &[
         ..sub(
             "say",
             "[--run <id>] <text>",
-            "Answer the coding agent's open question with a message",
+            "Answer the coding agent's open question, or send it a message while it works",
             Fx::REMOTE_MUTATION,
             Required,
             2,
@@ -622,14 +622,44 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 /// The most edits a suggestion may be away from the typed word.
 pub const SUGGEST_MAX_EDITS: usize = 2;
 
+/// The words the user guide names as no command of ham, each with the commands a person means by it, in the order they are suggested
+/// (issue 1066). `start` and `run` mean the start line, which has no command word.
+pub const NOT_COMMANDS: [(&str, &[&str]); 6] = [
+    ("status", &["runs", "watch"]),
+    ("logs", &["watch"]),
+    ("stop", &["cancel"]),
+    ("login", &["doctor", "config"]),
+    ("start", &[]),
+    ("run", &[]),
+];
+
+/// The commands meant by `word` (any case) when it is one of [`NOT_COMMANDS`]; `None` for any other word.
+pub fn meant_by(word: &str) -> Option<&'static [&'static str]> {
+    let word = word.to_ascii_lowercase();
+    NOT_COMMANDS
+        .iter()
+        .find(|(w, _)| *w == word)
+        .map(|(_, meant)| *meant)
+}
+
 /// The built entries of `table` nearest to `word`, as their own names, at most `limit`: a name that starts with the typed word, or a
 /// name at most [`SUGGEST_MAX_EDITS`] edits away. Prefix matches come first, then the fewest edits. An alias leads to its entry's
-/// name, once. A planned entry is never suggested.
+/// name, once. A planned entry is never suggested. For a word of [`NOT_COMMANDS`] the commands it means come first.
 pub fn closest_in(table: &[Entry], word: &str, limit: usize) -> Vec<&'static str> {
     let word = word.to_ascii_lowercase();
     if word.is_empty() || limit == 0 {
         return Vec::new();
     }
+    let meant: Vec<&'static str> = meant_by(&word)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| {
+            table
+                .iter()
+                .find(|e| e.status == Availability::Built && e.name == *m)
+                .map(|e| e.name)
+        })
+        .collect();
     let mut scored: Vec<(bool, usize, &'static str)> = Vec::new();
     for e in table.iter().filter(|e| e.status == Availability::Built) {
         let best = std::iter::once(e.name)
@@ -642,11 +672,11 @@ pub fn closest_in(table: &[Entry], word: &str, limit: usize) -> Vec<&'static str
         }
     }
     scored.sort();
-    scored
+    let near = scored
         .into_iter()
-        .take(limit)
         .map(|(_, _, name)| name)
-        .collect()
+        .filter(|name| !meant.contains(name));
+    meant.iter().copied().chain(near).take(limit).collect()
 }
 
 /// [`closest_in`] over the registry.
