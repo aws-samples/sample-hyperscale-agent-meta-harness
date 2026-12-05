@@ -667,10 +667,11 @@ async fn i1065_a_start_with_nothing_set_runs_the_stages_default_model() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i1065_the_flag_the_variable_and_the_config_file_beat_the_stages_default() {
     let fake = stage_with_default(OPUS).await;
+    // The file names the engine as well: a start that names no engine asks the stage for its own default engine (the test below).
     let h = home(
         &fake,
         "i1065-order",
-        &format!("default_model = \"{SOL}\"\n"),
+        &format!("default_model = \"{SOL}\"\ndefault_engine = \"cline\"\n"),
     );
     let o = ham(&h, &start(&[]), &[]).await;
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
@@ -772,4 +773,147 @@ async fn i1065_m2_a_stage_default_does_not_decide_a_start_or_the_selection_on_an
     assert_eq!(v["default"], GLM);
     assert_eq!(v["selected"]["id"], SONNET, "{v}");
     assert_eq!(v["selected"]["source"], "built-in default", "{v}");
+}
+
+// ---- the stage's own default engine (issue 1065) --------------------------------------------------------------------------
+
+/// A direct stage that serves `engine` as its own default engine (and `model` as its default model, when given), as control-api does with
+/// `HAMH_DEFAULT_ENGINE` and `HAMH_DEFAULT_MODEL`.
+async fn stage_with_engine(
+    model: Option<&str>,
+    engine: harness_protocol::common::Engine,
+) -> std::sync::Arc<Fake> {
+    let fake = direct_fake().await;
+    let list = control_api::direct_models::stage_list_with(model, Some(engine));
+    *fake.faults.models_answer.lock().unwrap() = Some(serde_json::to_string(&list).unwrap());
+    fake
+}
+
+/// The `engine` member of the `n`th start request: `None` for a run on the default engine, which leaves the member out.
+fn posted_engine(fake: &Fake, n: usize) -> Option<String> {
+    let posts = fake.mem.posts("/v1/direct/runs");
+    let b: Value = serde_json::from_slice(&posts[n].body).unwrap();
+    b.get("engine").and_then(Value::as_str).map(str::to_string)
+}
+
+const GLM: &str = "us.zai.glm-5.3";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1065_a_start_that_names_no_engine_runs_on_the_stages_engine() {
+    let fake = stage_with_engine(Some(GLM), harness_protocol::common::Engine::OPENCODE).await;
+    let h = home(&fake, "i1065-engine", "");
+    let o = ham(&h, &start(&[]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    assert_eq!(posted_engine(&fake, 0).as_deref(), Some("opencode"));
+    // The stage's default model is the default engine's, so a run on the stage's engine takes that engine's own default.
+    assert_eq!(posted_model(&fake, 0), SONNET);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1065_the_flag_and_the_config_file_beat_the_stages_engine() {
+    let fake = stage_with_engine(Some(GLM), harness_protocol::common::Engine::OPENCODE).await;
+    let by_file = home(&fake, "i1065-engine-file", "default_engine = \"cline\"\n");
+    let o = ham(&by_file, &start(&[]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let by_flag = home(&fake, "i1065-engine-flag", "");
+    let o = ham(&by_flag, &start(&["--engine", "cline"]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    // Both run on Cline (the member is left out) and on the stage's default model, which is Cline's.
+    for n in 0..2 {
+        assert_eq!(posted_engine(&fake, n), None, "start {n}");
+        assert_eq!(posted_model(&fake, n), GLM, "start {n}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1065_models_server_names_the_stages_engine() {
+    let fake = stage_with_engine(Some(GLM), harness_protocol::common::Engine::OPENCODE).await;
+    let h = home(&fake, "i1065-engine-models", "");
+    let o = ham(&h, &["models", "--server", "--json"], &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
+    assert_eq!(v["defaultEngine"], "opencode", "{v}");
+    // The next run is on OpenCode, so the stage's default model of Cline does not select it.
+    assert_eq!(v["selected"]["source"], "built-in default", "{v}");
+    let o = ham(&h, &["models", "--server"], &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(
+        out(&o).contains("The stage's default engine is OpenCode (opencode)"),
+        "{}",
+        out(&o)
+    );
+    // A user whose default_engine names one hears that it decides their runs.
+    let mine = home(
+        &fake,
+        "i1065-engine-models-file",
+        "default_engine = \"cline\"\n",
+    );
+    let o = ham(&mine, &["models", "--server"], &[]).await;
+    assert!(
+        out(&o).contains("default_engine in config.toml names cline"),
+        "{}",
+        out(&o)
+    );
+    // A stage without one says nothing about an engine.
+    let plain = direct_fake().await;
+    let h = home(&plain, "i1065-engine-models-plain", "");
+    let o = ham(&h, &["models", "--server"], &[]).await;
+    assert!(!out(&o).contains("default engine"), "{}", out(&o));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1065_a_start_that_sets_its_model_and_no_engine_asks_once_for_the_stages_engine_and_keeps_its_model()
+ {
+    let fake = stage_with_engine(Some(GLM), harness_protocol::common::Engine::OPENCODE).await;
+    let h = home(&fake, "i1065-engine-ask", "");
+    let o = ham(&h, &start(&["--model", SONNET]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let asks = fake
+        .mem
+        .seen()
+        .iter()
+        .filter(|s| s.method == "GET" && s.path == "/v1/direct/models")
+        .count();
+    assert_eq!(asks, 1);
+    assert_eq!(posted_engine(&fake, 0).as_deref(), Some("opencode"));
+    assert_eq!(posted_model(&fake, 0), SONNET);
+}
+
+// Issue 1114: `ham runs --json` names the branch a run started from, as its start request named it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1114_runs_json_names_the_branch_a_run_started_from() {
+    let fake = direct_fake().await;
+    let h = home(&fake, "i1114-runs", "");
+    let o = ham(
+        &h,
+        &[
+            "Add a function",
+            "--repo",
+            "cc:hamh-e2e-python-calc",
+            "--base",
+            "harness/01K6A0000000000000000000T8",
+            "--direct",
+            "--no-rules",
+            "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
+    let run = first["runId"].as_str().unwrap().to_string();
+    let o = ham(&h, &["runs", "--json"], &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
+    let row = v["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["runId"] == run.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(
+        row["baseRef"], "harness/01K6A0000000000000000000T8",
+        "{row}"
+    );
 }

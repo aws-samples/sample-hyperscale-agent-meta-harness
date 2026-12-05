@@ -9,7 +9,7 @@
 //! - it has no `ownerPrincipalArn` attribute, so GSI1 (sparse on that attribute) never lists it;
 //! - four writers each own their fields and write with `if_not_exists`, a monotonic time or a condition, so the order they run in does
 //!   not matter: `control-api` at the start (the prompt head, model and repository) and in the backfill, `run-session` at the end of a
-//!   run (the outcome word and the last activity), and `run-session`'s `name-run` once, after the run exists (`runName`,
+//!   run (the outcome word, the provider's text of a run the model provider stopped, and the last activity), and `run-session`'s `name-run` once, after the run exists (`runName`,
 //!   `runNameSource`, `runNameModel`, written only when `runName` is absent);
 //! - the tag attributes belong to the tag writers, the tag branch of `name-run` and the tag edit route of `control-api`: the
 //!   start, the end of the run and the backfill never name them. They are the automatic, typed and removed tag lists (`runTags`,
@@ -169,6 +169,11 @@ pub struct RunIndexItem {
     /// The harness label of how Cline stopped (`Cline reported done`), set when the run ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+    /// Issue 1151: the detail of the label of a run the model provider stopped (a `stalled` run with the reason code `provider_error`):
+    /// the provider's text as the label holds it, at most `MAX_DIRECT_DETAIL_CHARS` characters. Written with the outcome by the end of the
+    /// run, and taken off by an end that is no such stop. Attribute `providerDetail`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_detail: Option<String>,
     #[serde(default)]
     pub last_activity: String,
     /// The checked name of the run, written once by run-session's `name-run`: at most 64 columns and 256 bytes, passes
@@ -239,6 +244,14 @@ pub struct RunIndexItem {
         deserialize_with = "lenient"
     )]
     pub run_tags_rev: Option<u32>,
+    /// Issue 1099: the tags of `run_tags` that a follow-up carries from its parent, in its order; written once by the tag branch with the
+    /// automatic list. Absent when none, and on an item written before the attribute. The list row names the shown ones (`tagsFromParent`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub run_tags_parent: Option<Vec<String>>,
 }
 
 impl RunIndexItem {
@@ -259,6 +272,7 @@ impl RunIndexItem {
             model: model.map(str::to_string),
             repository: target_text(target),
             outcome: None,
+            provider_detail: None,
             last_activity: created_at.to_string(),
             run_name: None,
             run_name_source: None,
@@ -271,6 +285,7 @@ impl RunIndexItem {
             run_tags_ver: None,
             run_tags_inh: None,
             run_tags_rev: None,
+            run_tags_parent: None,
         }
     }
 
@@ -310,6 +325,10 @@ pub struct RunRow {
     /// The harness label of how Cline stopped, once the run has ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+    /// Issue 1151: the provider's text of a run the model provider stopped (the item's `providerDetail`); absent for every other run and
+    /// from a stage that predates the member. Display text only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_detail: Option<String>,
     /// The run's name: the stored name when it passes [`runname::accept_stored`], else the seed built from the prompt head.
     /// Absent for a run with no item, and for an item with neither a name nor a prompt head. Display text only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,6 +341,11 @@ pub struct RunRow {
     /// row that has an item; absent on a row without one and from a backend that predates tags. Display and search text only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
+    /// Issue 1099: the tags of `tags` that the run, a follow-up, carries from its parent's automatic tags, in the order of `tags`. A tag the
+    /// person added is the person's and is not among them. Absent when there is none, on a row without an item and from a backend that
+    /// predates the member. Display and search text only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags_from_parent: Option<Vec<String>>,
     /// The prompt head the server matched `q` against. Never sent.
     #[serde(skip)]
     search_text: String,
@@ -335,9 +359,11 @@ impl PartialEq for RunRow {
             && self.model == other.model
             && self.last_activity == other.last_activity
             && self.outcome == other.outcome
+            && self.provider_detail == other.provider_detail
             && self.name == other.name
             && self.name_source == other.name_source
             && self.tags == other.tags
+            && self.tags_from_parent == other.tags_from_parent
     }
 }
 
@@ -381,9 +407,11 @@ impl RunRow {
             model: None,
             last_activity: None,
             outcome: None,
+            provider_detail: None,
             name: None,
             name_source: None,
             tags: None,
+            tags_from_parent: None,
             search_text: String::new(),
         };
         if let Some(i) = item {
@@ -391,17 +419,19 @@ impl RunRow {
             row.model.clone_from(&i.model);
             row.last_activity = Some(i.last_activity.clone()).filter(|t| !t.is_empty());
             row.outcome.clone_from(&i.outcome);
+            row.provider_detail.clone_from(&i.provider_detail);
             row.search_text.clone_from(&i.prompt_head);
             (row.name, row.name_source) = shown_name(i);
-            row.tags = Some(
-                effective(
-                    &i.tag_repository(&row.summary.target),
-                    i.run_tags.as_deref().unwrap_or_default(),
-                    i.run_tags_user.as_deref().unwrap_or_default(),
-                    i.run_tags_off.as_deref().unwrap_or_default(),
-                )
-                .tags,
-            );
+            let repository = i.tag_repository(&row.summary.target);
+            let shown = effective(
+                &repository,
+                i.run_tags.as_deref().unwrap_or_default(),
+                i.run_tags_user.as_deref().unwrap_or_default(),
+                i.run_tags_off.as_deref().unwrap_or_default(),
+            )
+            .tags;
+            row.tags_from_parent = carried_of(&shown, i, &repository);
+            row.tags = Some(shown);
         }
         row
     }
@@ -410,6 +440,40 @@ impl RunRow {
     pub fn is_indexed(&self) -> bool {
         self.title.is_some()
     }
+}
+
+/// Issue 1099: the shown tags whose key is among the tags the item carries from the parent, unless the person added that key or the
+/// repository gives it; `None` when that leaves none.
+fn carried_of(shown: &[String], item: &RunIndexItem, repository: &str) -> Option<Vec<String>> {
+    let carried: std::collections::HashSet<String> = item
+        .run_tags_parent
+        .iter()
+        .flatten()
+        .map(|t| crate::runtag::grammar::key_of(t))
+        .collect();
+    if carried.is_empty() {
+        return None;
+    }
+    let own: std::collections::HashSet<String> = item
+        .run_tags_user
+        .iter()
+        .flatten()
+        .map(|t| crate::runtag::grammar::key_of(t))
+        .chain(
+            crate::runtag::grammar::project_tag_of(repository)
+                .iter()
+                .map(|t| crate::runtag::grammar::key_of(t)),
+        )
+        .collect();
+    let named: Vec<String> = shown
+        .iter()
+        .filter(|t| {
+            let key = crate::runtag::grammar::key_of(t);
+            carried.contains(&key) && !own.contains(&key)
+        })
+        .cloned()
+        .collect();
+    (!named.is_empty()).then_some(named)
 }
 
 fn is_false(b: &bool) -> bool {

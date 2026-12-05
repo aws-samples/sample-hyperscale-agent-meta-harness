@@ -463,11 +463,13 @@ pub fn render_evidence_all(
         line("## Goal-loop rounds".into());
         line(String::new());
         line(format!(
-            "The runs of {name} in the goal loop, as the loop's rounds log recorded them, with {name}'s own times (UTC) and words. Rounds the goal plugin started by itself, if any, are among them; they have no prompt of the harness."
+            "The runs of {name} in the goal loop, as the loop's rounds log recorded them, with {name}'s own times (UTC) and words. Rounds the goal plugin started by itself, if any, are among them; they have no prompt of the harness. The last column is how many files of the work changed between the end of the round before and the end of this one, the lifecycle records left out, as the worker counted them when it read the round's end; `not measured` when it could not count them."
         ));
         line(String::new());
-        line("| Process | Round | Started | Ended | Ended as | Model calls |".into());
-        line("| --- | --- | --- | --- | --- | --- |".into());
+        line(
+            "| Process | Round | Started | Ended | Ended as | Model calls | Files changed |".into(),
+        );
+        line("| --- | --- | --- | --- | --- | --- | --- |".into());
         for r in &g.rounds {
             let started = r.started_at.as_deref().map_or("unknown".to_string(), cell);
             let ended = match (&r.ended_at, &r.status) {
@@ -479,8 +481,11 @@ pub fn render_evidence_all(
                 format!("`{}`", cell(&s.replace('`', "'")))
             });
             let calls = r.iterations.map_or("-".to_string(), |i| i.to_string());
+            let files = r
+                .changed_files
+                .map_or("not measured".to_string(), |n| n.to_string());
             line(format!(
-                "| {} | {} | {started} | {ended} | {word} | {calls} |",
+                "| {} | {} | {started} | {ended} | {word} | {calls} | {files} |",
                 r.process, r.n
             ));
         }

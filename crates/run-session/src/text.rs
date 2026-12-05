@@ -19,7 +19,8 @@ pub const OBJECTIVE_MAX_CHARS: usize = 8_000;
 /// record (control-api's route to the engine's last message, `ham`'s flow read) take at most 2 MiB of it, and the summary in it is at most
 /// 1 MiB; this is the Goal item's own limit of the prompt.
 pub const OBJECTIVE_RECORD_MAX_BYTES: usize = 256 * 1024;
-/// The branch every pull request that is no follow-up targets (`delivery::checks::DESTINATION_BRANCH`; a test holds the two equal).
+/// The branch a pull request that is no follow-up targets when the run started from it, or when the branch the run started from is gone or no
+/// longer holds its commit, or `run.pr_into_base` is off (`delivery::checks::DESTINATION_BRANCH`; a test holds the two equal).
 pub const PR_DESTINATION_BRANCH: &str = "main";
 /// The first line of the prompt cut to this many characters in the title.
 pub const TITLE_LINE_CHARS: usize = 120;
@@ -199,8 +200,9 @@ pub struct PrFacts<'a> {
     pub snapshot_at: Option<&'a str>,
     /// The earlier run this run continues.
     pub continues: Option<Continues<'a>>,
-    /// Issue 1114: the branch a run that is no follow-up started from, when it is not [`PR_DESTINATION_BRANCH`], and the commit it had: the
-    /// pull request targets [`PR_DESTINATION_BRANCH`] all the same, so it also lists the starting branch's commits that branch lacks.
+    /// Issue 1114: the branch a run that is no follow-up started from, when it is not [`PR_DESTINATION_BRANCH`], and the commit it had. The
+    /// pull request targets that branch ([`StartedFrom::aimed`]), or [`PR_DESTINATION_BRANCH`] when the request keeps it there, and then also
+    /// lists the starting branch's commits that branch lacks.
     pub started_from: Option<StartedFrom<'a>>,
     /// Issue 1095: the DOX starter commit agentd measured the run from and the head the repository had, which the pull request
     /// compares with. `None` for a run measured from that head and for a follow-up.
@@ -362,18 +364,27 @@ fn records_sentence(s: &StarterCommit<'_>) -> String {
 pub struct StartedFrom<'a> {
     pub branch: &'a str,
     pub commit: &'a str,
+    /// The pull request targets `branch` (the default); `false` when `run.pr_into_base` is off and it targets [`PR_DESTINATION_BRANCH`].
+    pub aimed: bool,
 }
 
-/// Issue 1114: the sentence on the branch the run started from. A run started with `--base <branch>` is no follow-up, so its pull request
-/// targets [`PR_DESTINATION_BRANCH`]; a pull request stacked on an earlier run's comes from `ham continue`.
+/// Issue 1114: the sentence on the branch the run started from. A run started with `--base <branch>` is no follow-up: its pull request
+/// targets that branch, which the gateway checks still holds the commit (else it targets [`PR_DESTINATION_BRANCH`] and comments why), or
+/// [`PR_DESTINATION_BRANCH`] when `run.pr_into_base` is off.
 fn started_from_sentence(s: &StartedFrom<'_>) -> String {
     let commit = s.commit.chars().take(12).collect::<String>();
     let (branch, main) = (s.branch, PR_DESTINATION_BRANCH);
-    format!(
-        "This run started from the branch `{branch}` at `{commit}`. This pull request targets `{main}`, so it also lists any commits of \
-         `{branch}` that `{main}` does not have. To open a pull request on top of an earlier run's pull request, continue that run with \
-         `ham continue <runId>`."
-    )
+    if s.aimed {
+        format!(
+            "This run started from the branch `{branch}` at `{commit}`. This pull request targets `{branch}`, so it lists only the commits \
+             this run made. When that branch no longer exists or no longer holds `{commit}`, it targets `{main}` and a comment says why."
+        )
+    } else {
+        format!(
+            "This run started from the branch `{branch}` at `{commit}`. This pull request targets `{main}` because `run.pr_into_base` is off, so \
+             it also lists any commits of `{branch}` that `{main}` does not have."
+        )
+    }
 }
 
 /// The earlier run a follow-up run continues, and the link of its pull request when it opened one.

@@ -292,6 +292,10 @@ pub struct RunTable {
     /// the request carries only `false`, as `contentFilterSwitch`. Unset and `true` leave it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_filter_switch: Option<bool>,
+    /// Issue 1114: the switch of where the pull request of a run started from another branch than `main` points; the request carries only
+    /// `false`, as `prIntoBase`. Unset and `true` aim it at the branch the run started from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_into_base: Option<bool>,
 }
 
 /// The keys of `[research]`.
@@ -454,7 +458,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 59] = [
+pub const KEYS: [(&str, &str); 60] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -514,6 +518,7 @@ pub const KEYS: [(&str, &str); 59] = [
     ("run.memory_guard_every_ms", "run.memory_guard_every_ms"),
     ("run.idle_timeout_retries", "run.idle_timeout_retries"),
     ("run.content_filter_switch", "run.content_filter_switch"),
+    ("run.pr_into_base", "run.pr_into_base"),
 ];
 
 /// The default of `run.prompt_help`: prompt help is on.

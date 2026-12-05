@@ -672,6 +672,8 @@ fn filtered_linked_runs(name: &str, word: &str) -> App {
         name: Some(name.into()),
         name_source: Some("ai".into()),
         tags: None,
+        provider_detail: None,
+        tags_from_parent: Vec::new(),
     };
     let mut app = App::new_direct("n".into(), None, DirectSettings::default());
     app.update(Msg::RunsIndexed(Ok(IndexedRead {

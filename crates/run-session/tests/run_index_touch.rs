@@ -207,7 +207,7 @@ async fn name_the_run(mem: &Mem) -> Value {
 }
 
 async fn end_the_run(mem: &Mem) {
-    mem.touch_run_index(&mem.run(), Some("Cline reported done"), END)
+    mem.touch_run_index(&mem.run(), Some("Cline reported done"), END, None)
         .await
         .unwrap();
 }
@@ -256,7 +256,7 @@ async fn each_writer_sets_only_its_own_attributes() {
     );
 
     let mem = named_run();
-    mem.touch_run_index(&mem.run(), Some("Cline reported done"), END)
+    mem.touch_run_index(&mem.run(), Some("Cline reported done"), END, None)
         .await
         .unwrap();
     let mut keys: Vec<String> = mem.search_item().unwrap().into_keys().collect();
@@ -273,12 +273,17 @@ async fn a_second_end_of_the_run_leaves_the_name_alone() {
     call(&mem, json!({"op": "name-run", "runId": RUN}))
         .await
         .unwrap();
-    mem.touch_run_index(&run, Some("Cline reported done"), END)
+    mem.touch_run_index(&run, Some("Cline reported done"), END, None)
         .await
         .unwrap();
-    mem.touch_run_index(&run, Some("Cline reported done"), "2026-10-13T19:06:00Z")
-        .await
-        .unwrap();
+    mem.touch_run_index(
+        &run,
+        Some("Cline reported done"),
+        "2026-10-13T19:06:00Z",
+        None,
+    )
+    .await
+    .unwrap();
     let item = mem.search_item().unwrap();
     assert_eq!(item["runName"], NAME);
     assert_eq!(item["lastActivity"], "2026-10-13T19:06:00Z");

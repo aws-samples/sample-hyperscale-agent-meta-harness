@@ -478,7 +478,7 @@ fn error_messages_name_the_rule_and_never_a_value() {
 
 #[test]
 fn the_body_limit_and_the_constants_are_the_contract_values() {
-    assert_eq!(PROTOCOL_VERSION, "1.74.0");
+    assert_eq!(PROTOCOL_VERSION, "1.75.0");
     assert_eq!(DIRECT_AGENT_ID, "direct");
     assert_eq!(DIRECT_TURN, 1);
     assert_eq!(DIRECT_TASK_ID, "root");
@@ -1578,13 +1578,13 @@ fn validate_refuses_a_tools_note_the_contract_does_not_allow() {
 // ---- issue 1129: the copies that could not be saved, in the summary and in the packager's evidence (protocol 1.70.0) -------------
 
 #[test]
-fn i1129_the_protocol_is_1_74_0_and_the_runtime_schema_holds_the_members_of_failed_copies() {
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.74.0");
+fn i1129_the_protocol_is_1_75_0_and_the_runtime_schema_holds_the_members_of_failed_copies() {
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.75.0");
     let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
         .into_iter()
         .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.74.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.74.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.75.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.75.0");
     let runtime = docs["runtime.schema.json"].to_string();
     for word in [
         "firstFailedAt",

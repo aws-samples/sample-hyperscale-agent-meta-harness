@@ -31,6 +31,8 @@ fn entry(id: &str, title: &str) -> IndexEntry {
         name: None,
         name_source: None,
         tags: None,
+        provider_detail: None,
+        tags_from_parent: Vec::new(),
     }
 }
 

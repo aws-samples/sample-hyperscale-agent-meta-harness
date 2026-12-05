@@ -131,11 +131,26 @@ impl TreeFp {
 
     /// The tree id of the work tree as it is now, less the excluded paths; `None` when it could not be made.
     pub async fn fingerprint(&self) -> Option<String> {
+        self.fingerprint_since(None).await.map(|(made, _)| made)
+    }
+
+    /// Issue 1110 (protocol 1.75.0): [`Self::fingerprint`], and how many paths of the work differ between `earlier` (a fingerprint made
+    /// before) and this one: the files added, changed and removed, the same paths left out. The count is made under the lock and before the
+    /// clean-up, which can remove an earlier tree; it is `None` without an earlier fingerprint, for one the private repository no longer
+    /// holds, and when the count takes longer than [`FINGERPRINT_TIMEOUT`].
+    pub async fn fingerprint_since(&self, earlier: Option<&str>) -> Option<(String, Option<u32>)> {
         let _one_at_a_time = self.lock.lock().await;
         let made = tokio::time::timeout(FINGERPRINT_TIMEOUT, self.make())
             .await
             .ok()?
             .ok()?;
+        let count = match earlier {
+            Some(e) => tokio::time::timeout(FINGERPRINT_TIMEOUT, self.count_between(e, &made))
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
         // Each fingerprint of a changed tree leaves the new versions of the changed files in this repository, and nothing removed
         // them: a run that rewrites a large file between its rounds filled the worker's disk that way. The clean-up runs when the
         // repository has grown by a mark, under the lock that serializes the fingerprints, so no prune runs beside a `git add`. It
@@ -143,7 +158,32 @@ impl TreeFp {
         // a fingerprint that was made into none and was ended in the middle. It has a limit of its own (`snapshot::TIDY_LIMIT`),
         // changes no fingerprint, and one that fails or is given up is logged once and fails nothing.
         self.scratch.tidy_logged().await;
-        Some(made)
+        Some((made, count))
+    }
+
+    /// The paths that differ between two trees of the private repository; `None` when either is not there.
+    async fn count_between(&self, earlier: &str, now: &str) -> Option<u32> {
+        if earlier == now {
+            return Some(0);
+        }
+        let envs: [(&str, &Path); 1] = [("GIT_DIR", &self.git_dir)];
+        let names = git_with_env(
+            &self.repo,
+            &[
+                "diff-tree",
+                "-r",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                earlier,
+                now,
+            ],
+            &envs,
+        )
+        .await
+        .ok()?;
+        let n = names.split('\0').filter(|p| !p.is_empty()).count();
+        Some(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
     async fn make(&self) -> Result<String, String> {

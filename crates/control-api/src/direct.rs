@@ -578,10 +578,14 @@ async fn earlier_records_kept<S: Store, B: Blobs, E: Execution>(
 }
 
 /// `GET /v1/direct/models`: the models a direct run may name, with the default marked (`ham models --server`). It reads the
-/// compiled-in `models.json` and the stage's own default model (`HAMH_DEFAULT_MODEL`, issue 1065) and nothing else.
-pub(crate) fn list_models(default: Option<&str>) -> Reply {
+/// compiled-in `models.json`, the stage's own default model (`HAMH_DEFAULT_MODEL`) and its own default engine (`HAMH_DEFAULT_ENGINE`; issue 1065) and
+/// nothing else.
+pub(crate) fn list_models(
+    default: Option<&str>,
+    engine: Option<harness_protocol::common::Engine>,
+) -> Reply {
     // The rows of the default engine as ever, then the rows of other engines (each names its engine); a build with rows of one engine lists what it always listed.
-    json(200, &direct_models::stage_list(default))
+    json(200, &direct_models::stage_list_with(default, engine))
 }
 
 pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(

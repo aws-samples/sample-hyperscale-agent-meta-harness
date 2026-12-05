@@ -232,6 +232,13 @@ pub fn predates_content_filter_switch_words() -> String {
     "this stage predates the switch of the move to the same vendor's next model after a content filter, so it cannot start a run with run.content_filter_switch = false; run `ham config unset run.content_filter_switch` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
 }
 
+/// What `ham` says when the stage predates the switch of where the pull request of a run started from another branch points (issue 1114): the
+/// key that put the member into the request, with its value, and the two ways out. The request is not sent again without the member, because the
+/// run must not look as if it had taken the setting.
+pub fn predates_pr_into_base_words() -> String {
+    "this stage predates the switch of where the pull request of a run started from another branch points, so it cannot start a run with run.pr_into_base = false; run `ham config unset run.pr_into_base` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
+}
+
 /// What `ham` says when the stage predates the retries after the engine's idle timeout (issues 1130 and 1138): the key that put the member
 /// into the request, with its value, and the two ways out. Such a stage keeps its own count of resumes on the chosen route, and the
 /// request is not sent again without the member, because the run must not look as if it had taken the setting.
@@ -973,6 +980,23 @@ impl<P: ControlPlane> Api<P> {
             }
             (other, _) => other,
         };
+        // Issue 1114: the switch of where the pull request of a run started from another branch points, the `prIntoBase` member of
+        // `run.pr_into_base = false`. The request is not sent again without the member.
+        let result = match (result, req.pr_into_base) {
+            (Err(ApiError::Http { status: 400, error }), Some(false))
+                if names_member(&error, &body, "prIntoBase") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-pr-into-base".into(),
+                        message: predates_pr_into_base_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
         // Protocol 1.69.0: an attachment that is not text, the `encoding` member of an item of `attachments`. The request is not sent
         // again without the member: a stage that predates it cannot place the file's bytes.
         let binary: Vec<&str> = req
@@ -1246,7 +1270,12 @@ impl<P: ControlPlane> Api<P> {
             let mut runs: Vec<RunSummary> = Vec::with_capacity(rows.len());
             let mut index: Vec<IndexEntry> = Vec::new();
             for r in rows {
-                if r.title.is_some() || r.model.is_some() || r.name.is_some() || r.tags.is_some() {
+                if r.title.is_some()
+                    || r.model.is_some()
+                    || r.name.is_some()
+                    || r.tags.is_some()
+                    || r.provider_detail.is_some()
+                {
                     index.push(IndexEntry {
                         run_id: r.summary.run_id.clone(),
                         title: r.title.clone(),
@@ -1254,6 +1283,8 @@ impl<P: ControlPlane> Api<P> {
                         name: r.name.clone(),
                         name_source: r.name_source.clone(),
                         tags: r.tags.clone(),
+                        provider_detail: r.provider_detail.clone(),
+                        tags_from_parent: r.tags_from_parent.clone().unwrap_or_default(),
                     });
                 }
                 runs.push(r.summary);
@@ -1274,7 +1305,12 @@ impl<P: ControlPlane> Api<P> {
                     runs: &mut Vec<RunSummary>,
                     index: &mut Vec<IndexEntry>| {
             for r in rows {
-                if r.title.is_some() || r.model.is_some() || r.name.is_some() || r.tags.is_some() {
+                if r.title.is_some()
+                    || r.model.is_some()
+                    || r.name.is_some()
+                    || r.tags.is_some()
+                    || r.provider_detail.is_some()
+                {
                     index.push(IndexEntry {
                         run_id: r.summary.run_id.clone(),
                         title: r.title.clone(),
@@ -1282,6 +1318,8 @@ impl<P: ControlPlane> Api<P> {
                         name: r.name.clone(),
                         name_source: r.name_source.clone(),
                         tags: r.tags.clone(),
+                        provider_detail: r.provider_detail.clone(),
+                        tags_from_parent: r.tags_from_parent.clone().unwrap_or_default(),
                     });
                 }
                 runs.push(r.summary);

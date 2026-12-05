@@ -102,6 +102,8 @@ async fn the_newest_page_gives_the_runs_and_the_entries_of_the_rows_that_have_an
                 name: None,
                 name_source: None,
                 tags: None,
+                provider_detail: None,
+                tags_from_parent: Vec::new(),
             },
             IndexEntry {
                 run_id: "R3".into(),
@@ -110,6 +112,8 @@ async fn the_newest_page_gives_the_runs_and_the_entries_of_the_rows_that_have_an
                 name: None,
                 name_source: None,
                 tags: None,
+                provider_detail: None,
+                tags_from_parent: Vec::new(),
             }
         ]
     );
@@ -288,4 +292,41 @@ async fn the_entries_carry_the_tags_of_their_rows_and_an_item_with_only_tags_giv
     assert!(entry("R3").is_none(), "no item: no entry");
     assert_eq!(entry("R4").unwrap().tags, None);
     assert_eq!(got.index.len(), 3);
+}
+
+// Issue 1151: the provider's text of a run the model provider stopped reaches the Runs screen's entry, also for a row with no title.
+#[tokio::test]
+async fn i1151_a_row_with_the_providers_text_gives_an_entry_that_holds_it() {
+    let mut r = row("R1", None, None);
+    r["providerDetail"] = json!("engine error -32603: Internal error: blocked");
+    let (api, _plane) = api(vec![json!({"runs": [r, row("R2", None, None)]})]);
+    let got = api.read_runs_indexed(Refresh::Timer).await.unwrap();
+    assert_eq!(got.index.len(), 1, "{:?}", got.index);
+    assert_eq!(got.index[0].run_id, "R1");
+    assert_eq!(
+        got.index[0].provider_detail.as_deref(),
+        Some("engine error -32603: Internal error: blocked")
+    );
+}
+
+// Issue 1099: the tags a follow-up carries from its parent reach the index entry of its row; a row without the member carries none.
+#[tokio::test]
+async fn i1099_the_entry_holds_the_tags_the_row_names_as_carried_from_the_parent() {
+    let mut carried = with_tags(
+        row("R1", Some("Fix the uploader"), None),
+        json!(["topic:own", "topic:older"]),
+    );
+    carried["tagsFromParent"] = json!(["topic:older"]);
+    let plain = with_tags(
+        row("R2", Some("Build a todo API"), None),
+        json!(["topic:x"]),
+    );
+    let (api, _plane) = api(vec![json!({"runs": [carried, plain]})]);
+    let got = api.read_runs_indexed(Refresh::Timer).await.unwrap();
+    assert_eq!(got.index.len(), 2, "{:?}", got.index);
+    assert_eq!(
+        got.index[0].tags_from_parent,
+        vec!["topic:older".to_string()]
+    );
+    assert!(got.index[1].tags_from_parent.is_empty());
 }

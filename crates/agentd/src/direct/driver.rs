@@ -1928,7 +1928,9 @@ impl Machine {
         let (client_alive, prompt_answered) = match &raw.watched {
             Watched::Done(Ok(_)) => (true, true),
             // An error answer is the engine's answer to the prompt: the session is alive and can take another prompt.
-            Watched::Done(Err(AcpError::Rpc { .. })) => (true, true),
+            Watched::Done(Err(AcpError::Rpc { .. } | AcpError::EngineBlocked { .. })) => {
+                (true, true)
+            }
             _ => (false, false),
         };
         let current = inner
@@ -2741,9 +2743,11 @@ where
         inner.nudges += 1;
         disk_boundary(&plan.retry, collector, &mut inner.failover).await;
         let nudge_text = crate::direct::memory_words::with_note(activity, &nudge.text);
-        let (next, reported) = send_prompt(client, collector, session_id, &nudge_text)
-            .await
-            .map_err(fail)?;
+        let (next, reported) = crate::direct::retry::read_answer(
+            &plan.engine,
+            send_prompt(client, collector, session_id, &nudge_text).await,
+        )
+        .map_err(fail)?;
         inner.usage.after_prompt(reported, collector.usage());
         done = next;
     }

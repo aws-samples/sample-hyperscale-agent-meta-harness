@@ -817,14 +817,45 @@ pub fn print_stage_models(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    // The stage's default decides only a run on the default engine (issue 1065): with `default_engine` naming another, the selection is that
-    // engine's own default.
-    let stage = ham_core::request::stage_default_applies(None, cfg.default_engine.as_deref())
-        .then_some(list.default.as_str());
+    // The stage's default decides only a run on the default engine (issue 1065): with `default_engine` naming another, or with nothing named and the
+    // stage's own default engine another, the selection is that engine's own default.
+    let stage_engine = list.default_engine.map(|e| e.as_str().to_string());
+    let stage = ham_core::request::stage_default_applies_with(
+        None,
+        cfg.default_engine.as_deref(),
+        stage_engine.as_deref(),
+    )
+    .then_some(list.default.as_str());
     let choice =
         ham_core::models::resolve_with_stage(builtin(), None, &model_prefs(env, cfg), stage)
             .map(|r| (r.model.id.clone(), r.source));
-    print_models_choosing(list, choice, json_out, out, err)
+    let code = print_models_choosing(list, choice, json_out, out, err);
+    if !json_out && let Some(line) = stage_engine_line(list, cfg) {
+        let _ = writeln!(out, "\n{line}");
+    }
+    code
+}
+
+/// The line under the table of `ham models --server` that names the stage's own default engine (issue 1065), when the stage has one: which engine a
+/// run uses when neither `--engine` nor `default_engine` names one, and, when the file names one, that the file decides.
+pub fn stage_engine_line(list: &ModelList, cfg: &Config) -> Option<String> {
+    let engine = list.default_engine?;
+    let mut line = format!(
+        "The stage's default engine is {} ({}): a run uses it when neither --engine nor default_engine names an engine.",
+        engine.display_name(),
+        engine.as_str()
+    );
+    if let Some(mine) = cfg
+        .default_engine
+        .as_deref()
+        .filter(|w| !w.trim().is_empty())
+    {
+        line.push_str(&format!(
+            " default_engine in config.toml names {}, which decides your runs.",
+            mine.trim()
+        ));
+    }
+    Some(line)
 }
 
 fn print_models_choosing(

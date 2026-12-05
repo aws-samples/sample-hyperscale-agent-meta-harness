@@ -1268,6 +1268,17 @@
             "description": "The `id` of the default model (Claude Sonnet 5.5 unless the list says otherwise).",
             "type": "string"
           },
+          "defaultEngine": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Engine"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.75.0 (issue 1065): the stage's own default engine, which a run uses when the user names none (no `--engine` and no\n`default_engine`). Left out when the stage has none, so such a list is byte for byte a list from before 1.75.0. The list allows members it does\nnot know, so a client before 1.75.0 ignores it and keeps its built-in engine. `default` stays the default model of the default engine."
+          },
           "models": {
             "items": {
               "$ref": "#/components/schemas/ModelRow"
@@ -2017,6 +2028,13 @@
             ],
             "description": "Why a cleared run ended when its `run` execution ended ABORTED, FAILED or TIMED_OUT before\nthe run finished."
           },
+          "baseRef": {
+            "description": "Protocol 1.75.0 (issue 1114): the branch the run started from, as its start request named it (`baseRef`) and the Run item stores it. Absent\nfor a run whose request named none (it started from the repository's default branch, or from the head an earlier run delivered) and from a\nservice that predates the member, so the summary of such a run is the one every earlier client read. `RunDetail` carries it in its `summary`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "cancelRequestedAt": {
             "description": "Protocol 1.63.0: when the user's keep-the-work cancel of this run was recorded (the Run item's `cancelRequestedAt`). Set only\nwhile the run is `active`: the run then starts no further session and ends when its session has answered or is called lost. Absent\nfor every other run and from a service that predates the member.",
             "type": [
@@ -2456,6 +2474,13 @@
             ],
             "description": "The user's nudge file; absent, agentd uses its built-in text and count."
           },
+          "prIntoBase": {
+            "description": "Protocol 1.75.0 (issue 1114): where the pull request of a run that started from another branch than `main` points (`run.pr_into_base`). The\nharness aims it at the branch the run started from, so it lists only the run's own commits; `false`, the only value that is sent, keeps it\naimed at `main`. Absent (the default) is left out, so a request without it is byte for byte a request from before 1.75.0. A stage that predates the\nmember refuses a request that holds it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "prompt": {
             "description": "Sent to Cline as typed: no trimming, no wrapping.",
             "type": "string"
@@ -2836,7 +2861,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.74.0"
+    "version": "1.75.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

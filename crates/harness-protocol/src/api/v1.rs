@@ -232,6 +232,12 @@ pub struct StartDirectRunRequest {
     /// of 1.71.0. A stage that predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uploads: Vec<crate::direct::Upload>,
+    /// Protocol 1.75.0 (issue 1114): where the pull request of a run that started from another branch than `main` points (`run.pr_into_base`). The
+    /// harness aims it at the branch the run started from, so it lists only the run's own commits; `false`, the only value that is sent, keeps it
+    /// aimed at `main`. Absent (the default) is left out, so a request without it is byte for byte a request from before 1.75.0. A stage that predates the
+    /// member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_into_base: Option<bool>,
 }
 
 /// Protocol 1.71.0 (issue 1145): when a held run starts. Exactly one member: `at`, a UTC time in the form of the Step Functions Wait
@@ -255,6 +261,11 @@ pub struct ModelList {
     /// The `id` of the default model (Claude Sonnet 5.5 unless the list says otherwise).
     pub default: String,
     pub models: Vec<ModelRow>,
+    /// Protocol 1.75.0 (issue 1065): the stage's own default engine, which a run uses when the user names none (no `--engine` and no
+    /// `default_engine`). Left out when the stage has none, so such a list is byte for byte a list from before 1.75.0. The list allows members it does
+    /// not know, so a client before 1.75.0 ignores it and keeps its built-in engine. `default` stays the default model of the default engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_engine: Option<crate::common::Engine>,
 }
 
 /// One model of the [`ModelList`].
@@ -365,6 +376,11 @@ pub struct RunSummary {
     // Boxed (wire-identical) like `aborted`, so every summary, and the `ham` TUI message that carries one, grows by a pointer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_when: Option<Box<StartWhen>>,
+    /// Protocol 1.75.0 (issue 1114): the branch the run started from, as its start request named it (`baseRef`) and the Run item stores it. Absent
+    /// for a run whose request named none (it started from the repository's default branch, or from the head an earlier run delivered) and from a
+    /// service that predates the member, so the summary of such a run is the one every earlier client read. `RunDetail` carries it in its `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
 }
 
 /// The one-line form of an open question in the run list.

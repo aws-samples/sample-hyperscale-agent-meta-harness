@@ -313,3 +313,29 @@ async fn cut_on_the_first_space_still_returns_the_id_for_every_shape_of_line() {
         .collect();
     assert_eq!(ids, [R1, R2, R3]);
 }
+
+// Issue 1099: tags a follow-up carries from its parent follow the run's own in a bracket of their own, and `--json` names them in
+// `tagsFromParent` beside the whole list in `tags`.
+#[tokio::test]
+async fn i1099_tags_carried_from_the_parent_print_in_a_bracket_of_their_own() {
+    let mut row = tagged(
+        R1,
+        Some("Login redirect loop fix"),
+        json!(["project:calc", "topic:oauth-callback", "topic:older"]),
+    );
+    row["tagsFromParent"] = json!(["topic:older"]);
+    let (p, _) = ham_runs(vec![json!({"runs": [row.clone()]})], &[]).await;
+    assert_eq!(
+        p.out,
+        format!(
+            "{R1}  {TODAY}  Login redirect loop fix  [project:calc topic:oauth-callback]  from parent [topic:older]\n"
+        )
+    );
+    let (j, _) = ham_runs(vec![json!({"runs": [row]})], &["--json"]).await;
+    let v: Value = serde_json::from_str(j.out.trim()).unwrap();
+    assert_eq!(
+        v["runs"][0]["tags"],
+        json!(["project:calc", "topic:oauth-callback", "topic:older"])
+    );
+    assert_eq!(v["runs"][0]["tagsFromParent"], json!(["topic:older"]));
+}

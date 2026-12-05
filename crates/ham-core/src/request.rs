@@ -55,6 +55,7 @@ pub fn direct_run_request(
 ) -> Result<StartDirectRunRequest, ModelError> {
     let model = resolve(models::builtin(), args.model.as_deref(), prefs)?;
     Ok(StartDirectRunRequest {
+        pr_into_base: None,
         prompt: args.prompt.clone(),
         target: run_target(&args.target),
         base_ref: args.base.clone(),
@@ -322,11 +323,14 @@ pub struct ResolvedRun {
     /// Issue 1151: `run.content_filter_switch` of the file: only `false` reaches the request, as `contentFilterSwitch`; on, or nothing set,
     /// sends no member.
     pub content_filter_switch: Option<bool>,
+    /// Issue 1114: `run.pr_into_base` of the file: only `false` reaches the request, as `prIntoBase`; on, or nothing set, sends no member.
+    pub pr_into_base: Option<bool>,
     /// The six keys that move limits of the worker:
     /// what is set reaches the request as the `limits` member, the
     /// research budgets in bytes. Nothing set sends no member.
     pub limits: RunLimits,
-    /// The engine of this run: `--engine` over `default_engine` of the file over the default engine.
+    /// The engine of this run: `--engine` over `default_engine` of the file over the stage's own default engine (issue 1065) over the
+    /// default engine.
     pub engine: &'static Engine,
     pub model: ChosenModel,
     origins: Vec<(Key, Origin)>,
@@ -382,6 +386,7 @@ impl ResolvedRun {
             .map(|r| with_memory_guard_settings(r, &self.memory_guard))
             .map(|r| with_idle_timeout_retries_setting(r, self.idle_timeout_retries))
             .map(|r| with_content_filter_switch_setting(r, self.content_filter_switch))
+            .map(|r| with_pr_into_base_setting(r, self.pr_into_base))
             .map(|r| with_limits_setting(r, &self.limits))
             .map(|r| with_engine_choice(r, self.engine))
             .map(|mut r| {
@@ -432,7 +437,23 @@ pub fn wants_stage_model(
 /// control-api serves `ModelList.default` for the rows of the default engine alone, so only a run on that engine takes it; a run on another
 /// engine keeps that engine's own default. A word that names no engine is no such run: the start refuses it with its layer named.
 pub fn stage_default_applies(flag: Option<&str>, file: Option<&str>) -> bool {
-    engines::resolve(flag, file).is_ok_and(|(engine, _)| engine.is_default())
+    stage_default_applies_with(flag, file, None)
+}
+
+/// [`stage_default_applies`] with the stage's own default engine (`stage`, issue 1065) as the layer after `default_engine`: a stage whose engine is
+/// another than the default one leaves its default model aside for a run whose user names no engine.
+pub fn stage_default_applies_with(
+    flag: Option<&str>,
+    file: Option<&str>,
+    stage: Option<&str>,
+) -> bool {
+    engines::resolve_with_stage(flag, file, stage).is_ok_and(|(engine, _)| engine.is_default())
+}
+
+/// Whether the engine of this start is the stage's to decide (issue 1065): no `--engine` and no `default_engine`. The caller then reads the stage's
+/// default engine (`defaultEngine` of `GET /v1/direct/models`) and passes it to [`resolve_run_settings_with_stage_defaults`].
+pub fn wants_stage_engine_of(cfg: &Config, args: &DirectArgs) -> bool {
+    engines::wants_stage_engine(args.engine.as_deref(), cfg.default_engine.as_deref())
 }
 
 /// [`resolve_run_settings`] with the stage's own default model (`stage`, the `default` of `GET /v1/direct/models`; issue 1065) as the layer after
@@ -444,7 +465,29 @@ pub fn resolve_run_settings_with_stage(
     interactive: bool,
     stage: Option<&str>,
 ) -> Result<ResolvedRun, SettingsError> {
-    resolve_run_settings_of(models::builtin(), cfg, env, args, interactive, stage)
+    resolve_run_settings_of(models::builtin(), cfg, env, args, interactive, stage, None)
+}
+
+/// [`resolve_run_settings_with_stage`] with the stage's own default engine as well (`engine`, the `defaultEngine` of `GET /v1/direct/models`; issue
+/// 1065), the layer after `default_engine` and before the built-in default ([`engines::resolve_with_stage`]). The stage's default model (`model`)
+/// decides only a run that is on the default engine after that choice.
+pub fn resolve_run_settings_with_stage_defaults(
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+    args: &DirectArgs,
+    interactive: bool,
+    model: Option<&str>,
+    engine: Option<&str>,
+) -> Result<ResolvedRun, SettingsError> {
+    resolve_run_settings_of(
+        models::builtin(),
+        cfg,
+        env,
+        args,
+        interactive,
+        model,
+        engine,
+    )
 }
 
 /// [`resolve_run_settings`] over another model list (tests): the chosen model is refused here, before any request exists, when its row needs provider data
@@ -456,7 +499,7 @@ pub fn resolve_run_settings_in(
     args: &DirectArgs,
     interactive: bool,
 ) -> Result<ResolvedRun, SettingsError> {
-    resolve_run_settings_of(models, cfg, env, args, interactive, None)
+    resolve_run_settings_of(models, cfg, env, args, interactive, None, None)
 }
 
 fn resolve_run_settings_of(
@@ -466,14 +509,20 @@ fn resolve_run_settings_of(
     args: &DirectArgs,
     interactive: bool,
     stage: Option<&str>,
+    stage_engine: Option<&str>,
 ) -> Result<ResolvedRun, SettingsError> {
     let prefs = ModelPrefs {
         env: env("HAMH_MODEL"),
         config: cfg.default_model.clone(),
     };
     // The stage's default is the default engine's (issue 1065): a run on another engine keeps that engine's own default.
-    let stage = stage
-        .filter(|_| stage_default_applies(args.engine.as_deref(), cfg.default_engine.as_deref()));
+    let stage = stage.filter(|_| {
+        stage_default_applies_with(
+            args.engine.as_deref(),
+            cfg.default_engine.as_deref(),
+            stage_engine,
+        )
+    });
     let chosen = models::resolve_with_stage(models, args.model.as_deref(), &prefs, stage)?;
     let run = cfg.run.clone().unwrap_or_default();
     let provider_sharing = args
@@ -635,15 +684,19 @@ fn resolve_run_settings_of(
         Key::RunMaxRunHours,
         layer(args.max_run_hours.is_some(), run.max_run_hours.is_some()),
     ));
-    let (engine, engine_layer) =
-        engines::resolve(args.engine.as_deref(), cfg.default_engine.as_deref())?;
+    // Issue 1065: the stage's own default engine is the layer after `default_engine`.
+    let (engine, engine_layer) = engines::resolve_with_stage(
+        args.engine.as_deref(),
+        cfg.default_engine.as_deref(),
+        stage_engine,
+    )?;
     out.engine = Some(engine.id.to_string());
     origins.push((
         Key::DefaultEngine,
         match engine_layer {
             engines::Layer::Flag => Origin::Flag,
             engines::Layer::File => Origin::File,
-            engines::Layer::Default => Origin::Default,
+            engines::Layer::Stage | engines::Layer::Default => Origin::Default,
         },
     ));
     origins.push((
@@ -693,6 +746,7 @@ fn resolve_run_settings_of(
         Key::RunContentFilterSwitch,
         layer(false, run.content_filter_switch.is_some()),
     ));
+    origins.push((Key::RunPrIntoBase, layer(false, run.pr_into_base.is_some())));
     origins.sort_by_key(|(k, _)| *k);
     Ok(ResolvedRun {
         args: out,
@@ -739,6 +793,7 @@ fn resolve_run_settings_of(
             .idle_timeout_retries
             .filter(|n| *n != harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES),
         content_filter_switch: run.content_filter_switch.filter(|on| !on),
+        pr_into_base: run.pr_into_base.filter(|on| !on),
         limits: RunLimits {
             interrupts: run.max_interrupts,
             questions: run.max_questions,
@@ -979,6 +1034,17 @@ pub fn with_content_filter_switch_setting(
 ) -> StartDirectRunRequest {
     let mut request = request;
     request.content_filter_switch = (on == Some(false)).then_some(false);
+    request
+}
+
+/// `request` with the user's `run.pr_into_base` (issue 1114): a pull request aimed at the branch the run started from is the default, so only
+/// `false` is sent (`prIntoBase: false`); on, or no setting, leaves the member out and the request as it was.
+pub fn with_pr_into_base_setting(
+    request: StartDirectRunRequest,
+    on: Option<bool>,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    request.pr_into_base = (on == Some(false)).then_some(false);
     request
 }
 

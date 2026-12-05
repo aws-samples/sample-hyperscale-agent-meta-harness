@@ -254,8 +254,8 @@ fn wall_clock_of(at: Instant) -> Option<SystemTime> {
 }
 
 /// The id the engine gave a tool call: a string, or a number written as one.
-/// The sentence every stop of the brake inside a round ends with: what the user can run next. The detail of a run is cut at 300
-/// characters, so the sentence is short.
+/// The sentence every stop of the brake inside a round ends with: what the user can run next. The detail of a run is cut at 1,000
+/// characters (`MAX_DIRECT_DETAIL_CHARS`), so the sentence is short.
 fn next_step_words(run_id: &str) -> String {
     format!("Next: ham pull {run_id} or ham continue {run_id} '<prompt>'.")
 }
@@ -583,6 +583,9 @@ pub struct GoalHook {
     ends_noted: Mutex<rounds::EndsNoted>,
     /// Issue 1110: every round the rounds log held, for the summary's `goalRounds`.
     seen: Mutex<rounds::RoundsSeen>,
+    /// Issue 1110 (protocol 1.75.0): the tree when the worker last read a round's end (the tree as the session began, before the first), the
+    /// base of the next round's count of changed files; `None` when it is not known.
+    last_end: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for GoalHook {
@@ -711,6 +714,7 @@ impl GoalHook {
             own_starts: Mutex::new(rounds::OwnStarts::default()),
             ends_noted: Mutex::new(rounds::EndsNoted::default()),
             seen: Mutex::new(rounds::RoundsSeen::default()),
+            last_end: Mutex::new(None),
         })
     }
 
@@ -868,6 +872,7 @@ impl GoalHook {
             .map_err(|e| format!("{}: {e}", state.display()))?;
             *lock(&self.reader) = Some(RoundsReader::new(rounds.clone()));
         }
+        *lock(&self.last_end) = base.clone();
         let mut c = lock(&self.core);
         c.machine = Machine::new(self.limits()).with_base(base.clone());
         if let Some(tree) = base {
@@ -1407,7 +1412,14 @@ impl GoalHook {
             .count();
         let fp = if ends > 0 {
             match self.tree.get() {
-                Some(t) => t.fingerprint().await,
+                Some(t) => {
+                    // Issue 1110: the files of the work that differ from the tree at the end read before, for the one round this read ended.
+                    let earlier = lock(&self.last_end).take();
+                    let made = t.fingerprint_since(earlier.as_deref()).await;
+                    *lock(&self.last_end) = made.as_ref().map(|(f, _)| f.clone());
+                    lock(&self.seen).note_changed(made.as_ref().and_then(|(_, n)| *n));
+                    made.map(|(f, _)| f)
+                }
                 None => None,
             }
         } else {

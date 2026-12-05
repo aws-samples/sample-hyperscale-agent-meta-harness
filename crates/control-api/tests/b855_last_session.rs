@@ -70,6 +70,7 @@ async fn page(t: &Tables, b: &Bucket) -> TranscriptPage {
         operators: vec![],
         repo_names: Default::default(),
         default_model: None,
+        default_engine: None,
     };
     let req = V1Request {
         method: "GET".into(),

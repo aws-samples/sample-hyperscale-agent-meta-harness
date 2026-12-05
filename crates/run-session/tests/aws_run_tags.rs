@@ -155,18 +155,18 @@ async fn writer_expressions_are_the_runtag_specs() {
 
     // The automatic list: stored, then the condition fails (the marker is there: kept), then a service fault.
     assert!(
-        s.put_run_tags_auto(&plain_run(), &tags, at, Some(answered))
+        s.put_run_tags_auto(&plain_run(), &tags, &[], at, Some(answered))
             .await
             .unwrap()
     );
     assert!(
-        !s.put_run_tags_auto(&plain_run(), &tags, at, Some(answered))
+        !s.put_run_tags_auto(&plain_run(), &tags, &[], at, Some(answered))
             .await
             .unwrap(),
         "the condition failed: another invocation stored its list"
     );
     let err = s
-        .put_run_tags_auto(&plain_run(), &tags, at, Some(answered))
+        .put_run_tags_auto(&plain_run(), &tags, &[], at, Some(answered))
         .await
         .unwrap_err();
     assert_eq!(err.error_type(), "RunSessionUnavailable");
@@ -197,7 +197,7 @@ async fn writer_expressions_are_the_runtag_specs() {
         5,
         "five calls were made, the empty copy made none"
     );
-    let auto = dynamo::auto_update(RUN, CREATED, &tags, at, Some(answered));
+    let auto = dynamo::auto_update(RUN, CREATED, &tags, &[], at, Some(answered));
     assert_eq!(dynamo::expr_rejects(&auto), None);
     for sent in &all[0..3] {
         assert_is_spec(sent, &auto);
@@ -229,11 +229,11 @@ async fn an_automatic_write_without_a_model_answer_names_neither_the_route_nor_t
     let r = replay(vec![ok(json!({}))]);
     let s = ddb(&r);
     let tags = strings(&["topic:backfill"]);
-    s.put_run_tags_auto(&plain_run(), &tags, "2026-10-13T18:00:09Z", None)
+    s.put_run_tags_auto(&plain_run(), &tags, &[], "2026-10-13T18:00:09Z", None)
         .await
         .unwrap();
     let b = &bodies(&r)[0];
-    let spec = dynamo::auto_update(RUN, CREATED, &tags, "2026-10-13T18:00:09Z", None);
+    let spec = dynamo::auto_update(RUN, CREATED, &tags, &[], "2026-10-13T18:00:09Z", None);
     assert_is_spec(b, &spec);
     assert!(
         !b["UpdateExpression"]
@@ -250,7 +250,7 @@ async fn an_automatic_write_without_a_model_answer_names_neither_the_route_nor_t
     // An empty list leaves the list attribute out and still sets the marker.
     let r = replay(vec![ok(json!({}))]);
     ddb(&r)
-        .put_run_tags_auto(&plain_run(), &[], "2026-10-13T18:00:09Z", None)
+        .put_run_tags_auto(&plain_run(), &[], &[], "2026-10-13T18:00:09Z", None)
         .await
         .unwrap();
     let b = &bodies(&r)[0];
@@ -520,5 +520,36 @@ async fn a_parent_of_another_owner_or_a_missing_one_has_no_tags_to_give() {
     assert_eq!(
         ddb(&r).parent_tags(&run()).await.unwrap_err().error_type(),
         "RunSessionUnavailable"
+    );
+}
+
+// Issue 1099: the one automatic write also stores the tags the run, a follow-up, carries from its parent: the UpdateItem the wire carries
+// is auto_update's spec with the carried list, and that list is one of its values.
+#[tokio::test]
+async fn i1099_the_automatic_write_sends_the_tags_carried_from_the_parent() {
+    let r = replay(vec![ok(json!({}))]);
+    let s = ddb(&r);
+    let tags = strings(&["topic:own-work", "topic:older-work"]);
+    let carried = strings(&["topic:older-work"]);
+    let at = "2026-10-13T18:00:09Z";
+    let answered = Answered {
+        route: ROUTE,
+        version: "rt-1",
+    };
+    assert!(
+        s.put_run_tags_auto(&plain_run(), &tags, &carried, at, Some(answered))
+            .await
+            .unwrap()
+    );
+    let all = bodies(&r);
+    assert_eq!(all.len(), 1, "one call");
+    let auto = dynamo::auto_update(RUN, CREATED, &tags, &carried, at, Some(answered));
+    assert_eq!(dynamo::expr_rejects(&auto), None);
+    assert_is_spec(&all[0], &auto);
+    assert!(
+        auto.values
+            .values()
+            .any(|v| matches!(v, Av::L(l) if *l == carried)),
+        "the carried list is a value of the write"
     );
 }

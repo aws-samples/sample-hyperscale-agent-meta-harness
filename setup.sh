@@ -77,6 +77,10 @@ REPO_NAMES=""
 REPO_NAMES_SET=0
 DEFAULT_MODEL=""
 DEFAULT_MODEL_SET=0
+DEFAULT_ENGINE=""
+DEFAULT_ENGINE_SET=0
+# The engines --default-engine may name: the engines this release deploys (infra/lib/config.ts RUN_ENGINE_SET; a test holds the two equal).
+SETUP_ENGINES="cline opencode"
 VERBOSE=0
 FULL_ONLY=0
 PREFIX=""
@@ -306,6 +310,8 @@ Full-setup options:
   --default-model ID|ALIAS  the model a run of the stage on the default engine uses when the user picks none (no --model, HAMH_MODEL or default_model).
                        Use an id or short name that @CLIENT@ models lists, or off for the list's own default (Claude Sonnet 5.5). An update keeps the stage's
                        setting unless you give this option.
+  --default-engine NAME  the engine a run of the stage uses when the user names none (no --engine or default_engine): cline or opencode, or off
+                       for the built-in default (Cline). An update keeps the stage's setting unless you give this option.
 
 Later life of the system (they read or change this deployment only; --profile, --region and --account-id select it):
   --status        what is deployed, which build runs, what the last setup did, whether the client fits the stage
@@ -413,6 +419,7 @@ set_opt() { # option value
     --invocation-logging) INV_LOGGING=$2; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
     --repo-name) REPO_NAMES=${REPO_NAMES:+$REPO_NAMES,}$2; REPO_NAMES_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
     --default-model) DEFAULT_MODEL=$2; DEFAULT_MODEL_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
+    --default-engine) DEFAULT_ENGINE=$2; DEFAULT_ENGINE_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
   esac
 }
 
@@ -448,13 +455,13 @@ while [ $# -gt 0 ]; do
     --force-deploy) FORCE_DEPLOY=1 ;;
     --change-operator) CHANGE_OPERATOR=1 ;;
     --preflight-only) PREFLIGHT_ONLY=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
-    --prefix|--endpoint|--profile|--region|--default-repo|--from|--sha256|--build-on|--stage|--azs|--account-id|--revision|--only|--invocation-logging|--repo-name|--default-model|--network-wait-minutes|--wait-for-runs)
+    --prefix|--endpoint|--profile|--region|--default-repo|--from|--sha256|--build-on|--stage|--azs|--account-id|--revision|--only|--invocation-logging|--repo-name|--default-model|--default-engine|--network-wait-minutes|--wait-for-runs)
       [ $# -ge 2 ] || usage_die "$1 needs a value"
       case $2 in --*) usage_die "$1 needs a value, not the option $2" ;; esac
       set_opt "$1" "$2"
       shift
       ;;
-    --prefix=*|--endpoint=*|--profile=*|--region=*|--default-repo=*|--from=*|--sha256=*|--build-on=*|--stage=*|--azs=*|--account-id=*|--revision=*|--only=*|--invocation-logging=*|--repo-name=*|--default-model=*|--network-wait-minutes=*|--wait-for-runs=*)
+    --prefix=*|--endpoint=*|--profile=*|--region=*|--default-repo=*|--from=*|--sha256=*|--build-on=*|--stage=*|--azs=*|--account-id=*|--revision=*|--only=*|--invocation-logging=*|--repo-name=*|--default-model=*|--default-engine=*|--network-wait-minutes=*|--wait-for-runs=*)
       set_opt "${1%%=*}" "${1#*=}" ;;
     *) usage_die "unknown option: $1" ;;
   esac
@@ -481,6 +488,14 @@ if [ "$DEFAULT_MODEL_SET" = 1 ]; then # the shape here; the model list is read o
   case $DEFAULT_MODEL in
     *[!A-Za-z0-9._:-]*) usage_die "--default-model '$DEFAULT_MODEL' is not a model id or short name. Use one that $HAMH_CLIENT_BIN models lists, or off." ;;
   esac
+fi
+if [ "$DEFAULT_ENGINE_SET" = 1 ]; then # issue 1065: an engine this release deploys, in any case, or off
+  [ -n "$DEFAULT_ENGINE" ] || usage_die "--default-engine has an empty value. Use one of: $SETUP_ENGINES, or off."
+  DEFAULT_ENGINE=$(printf '%s' "$DEFAULT_ENGINE" | tr '[:upper:]' '[:lower:]')
+  _de_known=0 # one whole engine word, or off: a value of two words is no engine
+  for _de in $SETUP_ENGINES off; do [ "$DEFAULT_ENGINE" = "$_de" ] && _de_known=1; done
+  [ "$_de_known" = 1 ] || usage_die "--default-engine '$DEFAULT_ENGINE' is not an engine this release deploys. Use one of: $SETUP_ENGINES, or off."
+  [ "$DEFAULT_ENGINE" != off ] || DEFAULT_ENGINE=""
 fi
 if [ -n "$DEFAULT_REPO" ]; then
   if [ -z "$REPO_NAMES" ]; then
@@ -583,10 +598,16 @@ if [ -n "$CMD" ]; then
   if [ "$CMD" != update ] && [ "$DEFAULT_MODEL_SET" = 1 ]; then
     usage_die "--$CMD does not take --default-model. --default-model sets the default model of the stage deployed by --full or --update."
   fi
+  if [ "$CMD" != update ] && [ "$DEFAULT_ENGINE_SET" = 1 ]; then
+    usage_die "--$CMD does not take --default-engine. --default-engine sets the default engine of the stage deployed by --full or --update."
+  fi
 else
   if [ "$FULL_ONLY" = 1 ]; then
     if [ "$DEFAULT_MODEL_SET" = 1 ] && [ "$MODE" = client ]; then
       usage_die "--client-only does not take --default-model. --default-model sets the default model of the stage deployed by the full setup. Set your own with $HAMH_CLIENT_BIN config set default_model <alias>."
+    fi
+    if [ "$DEFAULT_ENGINE_SET" = 1 ] && [ "$MODE" = client ]; then
+      usage_die "--client-only does not take --default-engine. --default-engine sets the default engine of the stage deployed by the full setup. Set your own with $HAMH_CLIENT_BIN config set default_engine <name>."
     fi
     if [ "$REPO_NAMES_SET" = 1 ] && [ "$MODE" = client ]; then
       usage_die "--client-only does not take --repo-name. --repo-name sets the repository names for the stage deployed by the full setup. Set your default repository with --default-repo or $HAMH_CLIENT_BIN config set default_repo."

@@ -266,6 +266,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         operators: vec![],
         repo_names: Default::default(),
         default_model: None,
+        default_engine: None,
     }
 }
 

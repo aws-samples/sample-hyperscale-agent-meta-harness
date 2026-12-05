@@ -1730,3 +1730,27 @@ async fn i1151_after_a_prompt_the_guard_held_back_the_person_can_move_the_run_to
         end.switches
     );
 }
+
+// Issue 1151: OpenCode ends a prompt whose response the content filter blocked with the stop reason `refusal`. The stage then ends on the
+// provider as after Cline's error: the session is alive, and the question leaves the blocked model out and offers the vendor's next one.
+
+#[tokio::test(start_paused = true)]
+async fn i1151_opencode_s_block_with_no_switch_asks_as_after_clines() {
+    let mut script = Script::new(vec![vec![
+        vec![Step::Finish("refusal", None)],
+        end_turn("never"),
+    ]]);
+    script.model = "amazon-bedrock/us.anthropic.claude-opus-5-5";
+    // The engine does not take the model it is asked for: the switch fails and the session stays on the blocked model.
+    script.refuse_model = true;
+    let mut s = i1151_setup(script);
+    s.plan.engine = "opencode".into();
+    let mut live = start(s);
+    let q = live.needs_input(1).await;
+    assert_eq!(q["reason"], "refused", "{q}");
+    assert_eq!(i1151_offered(&q), [MODEL_C], "{q}");
+    let id = q["requestId"].as_str().unwrap().to_string();
+    live.answer(&id, InstructAction::Finish, None, None).await;
+    let (end, _, _) = live.finish().await;
+    assert!(end.switches.is_empty(), "{:?}", end.switches);
+}

@@ -418,6 +418,9 @@ full_plan() {
       say "                 It needs provider data sharing, so a start on it with sharing off is refused until the user turns sharing on."
     fi
   fi
+  if [ -n "${ACCT_DEFAULT_ENGINE:-}" ]; then
+    say "  default engine: $ACCT_DEFAULT_ENGINE. A run uses it when the user names no engine (--engine or default_engine)."
+  fi
   if [ -n "${ACCT_REPO_NAMES:-}" ]; then
     say "  repository names: ${ACCT_REPO_NAMES//,/, }. A run may open a pull request only in a CodeCommit repository with a matching name. The stage operator must also allow that repository."
   fi

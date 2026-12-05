@@ -6,6 +6,30 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.53] - 2026-12-05
+
+### Added
+
+- The run list shows the provider's text of a run the model provider stopped: `ham runs` ends its line with `provider detail: <text>`, `ham runs --json` carries it as `providerDetail`, and the note under the Runs table shows it for the selected run.
+- The session summary names the run's base as `git.runBaseSha` beside `git.baseSha` when it counts its changed files from the harness's own commit (the DOX starter, or the removal of a follow-up's earlier records).
+- `ham runs`, `ham runs --json` (`tagsFromParent`) and the note line under the Runs table show the tags a follow-up carries from its parent apart from its own.
+- The Goal-loop rounds table in EVIDENCE.md and `goalRounds` in the run summary say how many files each round changed; the table says `not measured` when the worker did not count it.
+- `./setup.sh --default-engine <cline|opencode>` sets the engine a stage's runs use when the user names none. `--update` keeps it, and `--default-engine off` removes it.
+- `ham runs --json` carries `baseRef`, the branch a run started from when its start named one with `--base`.
+- `run.pr_into_base` (on by default) chooses where the pull request of a run started from another branch than main points: on, that branch; off, main.
+
+### Changed
+
+- A run the model provider stopped before the engine finished now reads `stalled (provider stopped it; work so far saved)` in `ham runs`, the status line and the card of `ham watch` and the card of `ham pull`, and `stalled (by provider)` in the terminal app, in place of `stalled (delivered)`; its zip, pull request and saved copies stay.
+- When OpenCode ends its answer because the provider's content filter blocked the response, the run now moves to the next model of the same vendor as a Cline run does, or ends stalled on the provider; before, it ended as the model's own refusal.
+- The commit that takes an earlier run's records out of a follow-up now says in its message that scripts a run kept there go too, and how to list every file it removed.
+- `ham` starts a run on the stage's default engine when neither `--engine` nor `default_engine` names one. `ham models --server` names the stage's default engine, and the terminal app's New run form opens on it.
+- The pull request of a run started from another branch than main (`--base harness/<runId>`, a release branch) now targets that branch, so it lists only the run's own commits. When that branch is gone or no longer holds the commit the run started from, the pull request targets main and a comment says why.
+
+### Fixed
+
+- Clean-checkout test reports no longer fail a test that commits in a new repository with “Author identity unknown”: the report's commands get the same global git identity as the engine's session, and a repository's own identity still comes first.
+
 ## [5.52] - 2026-12-04
 
 ### Added

@@ -752,6 +752,7 @@ impl Store for DynamoStore {
         run: &RunItem,
         outcome: Option<&str>,
         last_activity: &str,
+        provider_detail: Option<&str>,
     ) -> Res<()> {
         // The key fields only where the item is new, the end fields always; the start's fields (prompt head, model, repository) are not
         // here, so the start and the backfill cannot be undone by this and cannot undo it. A time that is not later than the one stored is
@@ -772,19 +773,30 @@ impl Store for DynamoStore {
             .expression_attribute_values(":t", s(last_activity));
         // On equal times the write goes through only when it cannot replace another outcome: the start and the end of a run may share a
         // second, and two attempts of the same end carry the same word.
+        let mut removes: Vec<&str> = Vec::new();
         let condition = if let Some(o) = outcome {
             sets.push("outcome = :o");
             update = update.expression_attribute_values(":o", s(o));
+            // Issue 1151: the provider's text of a run the model provider stopped goes with the outcome; an outcome without it takes the
+            // text of an earlier end off.
+            match provider_detail {
+                Some(d) => {
+                    sets.push("providerDetail = :p");
+                    update = update.expression_attribute_values(":p", s(d));
+                }
+                None => removes.push("providerDetail"),
+            }
             "attribute_not_exists(lastActivity) OR lastActivity < :t OR (lastActivity = :t AND (attribute_not_exists(outcome) OR outcome = :o))"
         } else {
             "attribute_not_exists(lastActivity) OR lastActivity < :t OR (lastActivity = :t AND attribute_not_exists(outcome))"
         };
         update = update.condition_expression(condition);
-        match update
-            .update_expression(format!("SET {}", sets.join(", ")))
-            .send()
-            .await
-        {
+        let expression = if removes.is_empty() {
+            format!("SET {}", sets.join(", "))
+        } else {
+            format!("SET {} REMOVE {}", sets.join(", "), removes.join(", "))
+        };
+        match update.update_expression(expression).send().await {
             Ok(_) => Ok(()),
             Err(e) if conditional_failed(&e) => Ok(()),
             Err(e) => Err(unavailable(context(e))),
@@ -954,10 +966,11 @@ impl Store for DynamoStore {
         &self,
         run: &RunItem,
         tags: &[String],
+        carried: &[String],
         at: &str,
         answered: Option<Answered<'_>>,
     ) -> Res<bool> {
-        let spec = dynamo::auto_update(&run.run_id, &run.created_at, tags, at, answered);
+        let spec = dynamo::auto_update(&run.run_id, &run.created_at, tags, carried, at, answered);
         self.send_tag_update(run, &spec).await
     }
 

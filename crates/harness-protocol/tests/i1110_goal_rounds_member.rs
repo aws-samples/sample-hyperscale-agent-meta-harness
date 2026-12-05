@@ -43,7 +43,7 @@ fn summary_json() -> Value {
         "packages": {"enabled": true, "requests": 57, "bytes": 123_456_789,
                      "byPrefix": {"go": 0, "maven": 0, "npm": 10, "pypi": 40}, "statuses": {"200": 55, "404": 2}},
         "faultHint": null,
-        "versions": {"agentd": "0.1.0", "protocol": "1.74.0"}
+        "versions": {"agentd": "0.1.0", "protocol": "1.75.0"}
     })
 }
 
@@ -55,7 +55,31 @@ fn round(process: u32, n: u64, ended: bool) -> DirectGoalRound {
         ended_at: ended.then(|| "2026-12-03T00:15:40Z".into()),
         status: ended.then(|| "completed".into()),
         iterations: ended.then_some(17),
+        changed_files: None,
     }
+}
+
+// Protocol 1.75.0: a round carries how many files of the work it changed, when the worker measured it; 0 is a round that changed none.
+#[test]
+fn i1110_a_round_carries_the_files_it_changed_when_they_were_measured() {
+    let mut r = round(1, 2, true);
+    r.changed_files = Some(3);
+    let v = serde_json::to_value(&r).unwrap();
+    assert_eq!(v["changedFiles"], 3, "{v}");
+    let back: DirectGoalRound = serde_json::from_value(v).unwrap();
+    assert_eq!(back, r);
+    r.changed_files = Some(0);
+    assert_eq!(serde_json::to_value(&r).unwrap()["changedFiles"], 0);
+}
+
+// Protocol 1.75.0: a round whose files were not measured leaves the member out, as a round of 1.74.0, and reads back as not measured.
+#[test]
+fn i1110_a_round_whose_files_were_not_measured_is_a_round_of_1_74_0() {
+    let v = serde_json::to_value(round(1, 2, true)).unwrap();
+    assert!(v.get("changedFiles").is_none(), "{v}");
+    let old = json!({"process": 1, "n": 2, "status": "completed", "iterations": 17});
+    let back: DirectGoalRound = serde_json::from_value(old).unwrap();
+    assert_eq!(back.changed_files, None);
 }
 
 #[test]
@@ -134,8 +158,8 @@ fn i1110_validate_refuses_more_rounds_than_the_limit_and_a_word_that_is_too_long
 }
 
 #[test]
-fn i1110_the_protocol_is_1_74_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.74.0");
+fn i1110_the_protocol_is_1_75_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.75.0");
 }
 
 #[test]

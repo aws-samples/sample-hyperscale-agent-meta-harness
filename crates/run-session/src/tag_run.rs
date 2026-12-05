@@ -32,7 +32,7 @@ use crate::utility::{UtilityCall, UtilityClient};
 use ham_core::runtag::dynamo::{Answered, VOCABULARY_WINDOW};
 use ham_core::runtag::edit::inherit;
 use ham_core::runtag::grammar::key_of;
-use ham_core::runtag::judge::{self, compose_auto, judge_reply, read_reply};
+use ham_core::runtag::judge::{self, compose_auto_carried, judge_reply, read_reply};
 use ham_core::runtag::vocab::Vocabulary;
 use ham_core::utility::{
     Excerpt, UtilityFault, UtilityModel, UtilityPurpose, UtilityReply, is_short,
@@ -490,13 +490,15 @@ async fn flow<S: Store>(
     let at = dispatcher::items::rfc3339(deps.now_ms / 1000);
     if let Some(model_tags) = answer {
         // The model answered, even with an empty list: the marker, the route and the version are written.
-        let tags = compose_auto(&model_tags, &parent_auto, &off);
+        // Issue 1099: the tags carried from the parent are stored beside the list, so the list row can show them as the parent's.
+        let composed = compose_auto_carried(&model_tags, &parent_auto, &off);
+        let tags = composed.tags;
         let answered = Answered {
             route: &deps.model.id,
             version: judge::PROMPT_VERSION,
         };
         let stored = retry_once(budget, || {
-            store.put_run_tags_auto(run, &tags, &at, Some(answered))
+            store.put_run_tags_auto(run, &tags, &composed.carried, &at, Some(answered))
         })
         .await;
         match stored {
@@ -517,9 +519,13 @@ async fn flow<S: Store>(
     }
 
     // No model answer. A follow-up still holds its parent's automatic tags; a plain run is left for a later catch-up.
-    let tags = compose_auto(&[], &parent_auto, &off);
+    let composed = compose_auto_carried(&[], &parent_auto, &off);
+    let tags = composed.tags;
     if follow_up.is_some() && !tags.is_empty() {
-        let stored = retry_once(budget, || store.put_run_tags_auto(run, &tags, &at, None)).await;
+        let stored = retry_once(budget, || {
+            store.put_run_tags_auto(run, &tags, &composed.carried, &at, None)
+        })
+        .await;
         match stored {
             Ok(true) => rep.end(outcome::INHERITED, no_answer),
             Ok(false) => rep.end(outcome::KEPT, why::KEPT),

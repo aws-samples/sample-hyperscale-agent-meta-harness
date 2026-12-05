@@ -27,6 +27,20 @@ export interface Target {
   repoNames?: string[];
   /** The stage's own default model (issue 1065): the `id` of a selectable model of the default engine ([`selectableDefaultModels`]). Absent: the list's own default. */
   defaultModel?: string;
+  /** The stage's own default engine (issue 1065): one of [`STAGE_DEFAULT_ENGINES`]. Absent: the stage names none, and a run uses the built-in default engine. */
+  defaultEngine?: string;
+}
+
+/** The engines a stage may name as its own default (issue 1065): the engines this release deploys (`RUN_ENGINE_SET` below; a test holds the two equal). It is
+ * declared here because `selectTarget` runs when this module loads, before the later declaration. */
+export const STAGE_DEFAULT_ENGINES = ["cline", "opencode"] as const;
+
+/** The optional `defaultEngine` of an account-file entry: the lowercase id of one of [`STAGE_DEFAULT_ENGINES`]. */
+export function parseDefaultEngine(v: unknown, where: string): string {
+  if (typeof v !== "string" || !(STAGE_DEFAULT_ENGINES as readonly string[]).includes(v)) {
+    throw new Error(`${where}: defaultEngine must be the id of an engine this release deploys (${STAGE_DEFAULT_ENGINES.join(", ")}), not ${JSON.stringify(v)}`);
+  }
+  return v;
 }
 
 /** engine/catalog/models.json, the model list Rust compiles into control-api and `ham`. */
@@ -89,9 +103,10 @@ export function selectTarget(doc: any, env: Record<string, string | undefined>):
     const owner = Object.prototype.hasOwnProperty.call(e, "owner") ? parseOwner(e.owner, where) : undefined;
     const repoNames = Object.prototype.hasOwnProperty.call(e, "repoNames") ? parseRepoNames(e.repoNames, where) : undefined;
     const defaultModel = Object.prototype.hasOwnProperty.call(e, "defaultModel") ? parseDefaultModel(e.defaultModel, where) : undefined;
+    const defaultEngine = Object.prototype.hasOwnProperty.call(e, "defaultEngine") ? parseDefaultEngine(e.defaultEngine, where) : undefined;
     return { account: e.account, region: e.region, profile: e.profile, role: e.role, azs: e.azs, azIds: e.azIds,
       invocationLogging: e.invocationLogging, ...(operator ? { operator } : {}), ...(owner ? { owner } : {}), ...(repoNames ? { repoNames } : {}),
-      ...(defaultModel ? { defaultModel } : {}) };
+      ...(defaultModel ? { defaultModel } : {}), ...(defaultEngine ? { defaultEngine } : {}) };
   });
   const seen = new Set<string>();
   for (const t of entries) {
@@ -153,6 +168,9 @@ export const REPO_NAMES: string[] = repoNamesOf(TARGET, process.env);
 /** The stage's own default model (issue 1065): the entry's `defaultModel`, else none. The control-api function reads it as `HAMH_DEFAULT_MODEL`, and the control stack prints
  * it as the output `DefaultModel`, which setup.sh reads to keep it during an update. */
 export const DEFAULT_MODEL: string | undefined = TARGET.defaultModel;
+/** The stage's own default engine (issue 1065): the entry's `defaultEngine`, else none. The control-api function reads it as `HAMH_DEFAULT_ENGINE`, and the control stack
+ * prints it as the output `DefaultEngine`, which setup.sh reads to keep it during an update. */
+export const DEFAULT_ENGINE: string | undefined = TARGET.defaultEngine;
 
 /**
  * The characters a stage setting is trimmed of (`HAMH_TOOLS_MODE`, `HAMH_KEEP_TAG` and the others): space, tab, line feed, carriage return, form feed and vertical tab. Python's

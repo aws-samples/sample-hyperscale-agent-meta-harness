@@ -165,7 +165,7 @@ where
         run.aborted = Some(Box::new(why.clone()));
         let events = abort_events(run_id, phase, &why, ms);
         if deps.store.abort_run(&run, goal.as_ref(), &events).await? {
-            crate::finalize::touch_index(deps, &run, None, ms).await;
+            crate::finalize::touch_index(deps, &run, None, None, ms).await;
             out.cleared = true;
             settled = true;
             break;

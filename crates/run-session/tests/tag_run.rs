@@ -1608,3 +1608,47 @@ fn has_hex_run(s: &str, n: usize) -> bool {
     }
     false
 }
+
+// Issue 1099: the automatic write of a follow-up stores which of its tags it carries from the parent, beside the list.
+#[tokio::test]
+async fn i1099_a_follow_up_stores_the_tags_it_carries_from_its_parent() {
+    let (mem, _client) = tagged(
+        FOLLOW_UP,
+        vec![Scripted::tags(&["topic:unit-tests", "tech:dynamodb"])],
+    );
+    mem.seed_parent(
+        PARENT,
+        TagItem {
+            auto: strings(&["topic:old", "tech:dynamodb"]),
+            at: Some("2026-10-13T17:00:20Z".into()),
+            rev: Some(2),
+            ..TagItem::default()
+        },
+    );
+    op(&mem).await.unwrap();
+    let item = mem.tag_item().unwrap();
+    assert_eq!(
+        item.auto,
+        strings(&["topic:unit-tests", "tech:dynamodb", "topic:old"])
+    );
+    assert_eq!(item.parent, strings(&["topic:old"]));
+}
+
+// Issue 1099: a follow-up with no model answer holds its parent's tags, every one of them carried.
+#[tokio::test]
+async fn i1099_a_follow_up_without_a_model_answer_carries_every_tag_it_holds() {
+    let (mem, _client) = tagged("also fix it", vec![]);
+    mem.seed_parent(
+        PARENT,
+        TagItem {
+            auto: strings(&["topic:old", "tech:dynamodb"]),
+            at: Some("2026-10-13T17:00:20Z".into()),
+            rev: Some(2),
+            ..TagItem::default()
+        },
+    );
+    op(&mem).await.unwrap();
+    let item = mem.tag_item().unwrap();
+    assert_eq!(item.auto, strings(&["topic:old", "tech:dynamodb"]));
+    assert_eq!(item.parent, item.auto);
+}

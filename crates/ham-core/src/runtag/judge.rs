@@ -229,23 +229,41 @@ pub fn judge_reply(stop: &str, text: &str, vocab: &Vocabulary, off: &[String]) -
 /// The automatic list to store: the model's kept tags first, then the parent's automatic tags that are not already there (by key), not
 /// on the off list and still valid as automatic tags, up to [`MAX_AUTO`] in all.
 pub fn compose_auto(model: &[String], parent_auto: &[String], off: &[String]) -> Vec<String> {
+    compose_auto_carried(model, parent_auto, off).tags
+}
+
+/// Issue 1099: the automatic list ([`compose_auto`]) and the tags of it that came from the parent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Composed {
+    /// The list to store, at most [`MAX_AUTO`]: the model's kept tags, then the parent's.
+    pub tags: Vec<String>,
+    /// The parent's tags that took a place in `tags`, in its order. A tag the model wrote itself is the run's own, even when the parent had
+    /// it too; the run's own are the model's, which [`judge`] holds to [`MAX_TOPICS`] topic and [`MAX_TECHS`] tech tags.
+    pub carried: Vec<String>,
+}
+
+/// [`compose_auto`], with the tags of the list that a follow-up carries from its parent (issue 1099).
+pub fn compose_auto_carried(model: &[String], parent_auto: &[String], off: &[String]) -> Composed {
     let off_keys: HashSet<String> = off.iter().map(|t| key_of(t)).collect();
     let mut seen: HashSet<String> = HashSet::new();
-    let mut out: Vec<String> = Vec::new();
+    let mut out = Composed::default();
     let from_model = model.iter().map(|t| (t, false));
     let from_parent = parent_auto.iter().map(|t| (t, true));
-    for (tag, check) in from_model.chain(from_parent) {
-        if out.len() >= MAX_AUTO {
+    for (tag, carried) in from_model.chain(from_parent) {
+        if out.tags.len() >= MAX_AUTO {
             break;
         }
-        if check && check_stored(tag, Origin::Model).is_err() {
+        if carried && check_stored(tag, Origin::Model).is_err() {
             continue;
         }
         let key = key_of(tag);
         if off_keys.contains(&key) || !seen.insert(key) {
             continue;
         }
-        out.push(tag.clone());
+        out.tags.push(tag.clone());
+        if carried {
+            out.carried.push(tag.clone());
+        }
     }
     out
 }

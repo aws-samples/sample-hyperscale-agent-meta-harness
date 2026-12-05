@@ -129,6 +129,65 @@ pub fn phase_listed(status: Option<GoalStatus>, phase: Option<GoalPhase>) -> Str
     }
 }
 
+/// Issue 1151: the code of the `statusReason` of a run the model provider stopped (run-session's `finalize::run_stop`).
+pub const PROVIDER_STOP_CODE: &str = "provider_error";
+
+/// Issue 1151: the words in the parenthesis of the status of a delivered run the model provider stopped, on the command line, in place of
+/// `delivered`. The zip, the pull request and the saved copies stay; they hold the work so far.
+pub const PROVIDER_STOP_LISTED: &str = "provider stopped it; work so far saved";
+
+/// Issue 1151: the words of the same run in the terminal app's phase column and on its run screen: `stalled (by provider)`. They fit the
+/// 12 columns of the Runs table's phase cell, which cuts a longer word.
+pub const PROVIDER_STOP_SHOWN: &str = "by provider";
+
+/// Issue 1151: whether a run is one the model provider stopped before its engine finished: `stalled`, with the reason code
+/// [`PROVIDER_STOP_CODE`] (`statusReason` is `code: sentence`).
+pub fn provider_stopped(status: Option<GoalStatus>, status_reason: Option<&str>) -> bool {
+    status == Some(GoalStatus::Stalled)
+        && status_reason.is_some_and(|r| {
+            r.split_once(": ").map_or(r, |(code, _)| code).trim() == PROVIDER_STOP_CODE
+        })
+}
+
+/// [`phase_listed`] with the run's reason (issue 1151): a delivered run the model provider stopped reads [`PROVIDER_STOP_LISTED`] in
+/// place of `delivered` on `ham runs`, the status line and the card the command prints. The `--json` views keep [`phase_listed`]'s word,
+/// and their `statusReason` says why the run stopped.
+pub fn phase_listed_for(
+    status: Option<GoalStatus>,
+    phase: Option<GoalPhase>,
+    status_reason: Option<&str>,
+) -> String {
+    if phase == Some(GoalPhase::Delivering) && provider_stopped(status, status_reason) {
+        return PROVIDER_STOP_LISTED.to_string();
+    }
+    phase_listed(status, phase)
+}
+
+/// [`phase_shown`] with the run's reason (issue 1151): a delivered run the model provider stopped reads [`PROVIDER_STOP_SHOWN`] on the
+/// screens of the terminal app.
+pub fn phase_shown_for(
+    status: Option<GoalStatus>,
+    phase: Option<GoalPhase>,
+    status_reason: Option<&str>,
+) -> Option<&'static str> {
+    if phase == Some(GoalPhase::Delivering) && provider_stopped(status, status_reason) {
+        return Some(PROVIDER_STOP_SHOWN);
+    }
+    phase_shown(status, phase)
+}
+
+/// Issue 1151: the provider's text of a run the model provider stopped as a run list shows it: cleaned like every API string and cut to its
+/// first `MAX_DIRECT_DETAIL_CHARS` characters with no mark. That is the cut the worker and run-session make of a run's detail
+/// (`harness_protocol::direct::head_chars`), so a longer text, which only a newer stage could send, reads as every other form shows it.
+pub fn provider_detail_shown(detail: &str) -> String {
+    let clean = crate::sanitize::sanitize_line(detail);
+    harness_protocol::direct::head_chars(
+        clean.trim(),
+        harness_protocol::direct::MAX_DIRECT_DETAIL_CHARS,
+    )
+    .to_string()
+}
+
 /// The `Zip` line: the local path with the delivered file's SHA-256 prefix and size, or `n/a` before delivery.
 fn zip_text(v: &RunView, card: &FinalCard) -> String {
     v.zip.as_ref().map_or_else(
@@ -396,13 +455,14 @@ pub fn final_card_shown(v: &RunView, card: &FinalCard) -> String {
 fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
     let na = || "n/a".to_string();
     let (zip, link) = (zip_text(v, card), link_text(card));
-    let run = match (on_screen, phase_shown(v.status, v.phase)) {
+    let reason = v.status_reason.as_deref();
+    let run = match (on_screen, phase_shown_for(v.status, v.phase, reason)) {
         (true, None) => status_str(v.status),
         (true, Some(phase)) => format!("{} ({phase})", status_str(v.status)),
         (false, _) => format!(
             "{} ({})",
             status_str(v.status),
-            phase_listed(v.status, v.phase)
+            phase_listed_for(v.status, v.phase, reason)
         ),
     };
     let mut lines = vec![format!("Run       {} {run}", v.run_id)];
@@ -502,7 +562,7 @@ pub fn status_line(v: &RunView) -> String {
     let phase = if v.report_running() {
         crate::report_progress::PHASE_WORDS.to_string()
     } else {
-        phase_listed(v.status, v.phase)
+        phase_listed_for(v.status, v.phase, v.status_reason.as_deref())
     };
     let mut s = format!(
         "run {} {} ({}) agents {}",

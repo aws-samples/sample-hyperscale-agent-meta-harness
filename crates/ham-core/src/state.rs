@@ -315,6 +315,10 @@ pub struct RunView {
     pub run_id: String,
     pub status: Option<GoalStatus>,
     pub phase: Option<GoalPhase>,
+    /// Issue 1151: why a paused, stalled or blocked run stopped, as the service's summary of the run stores it (`statusReason`, `code:
+    /// sentence`), cleaned like every API string. No event carries it: the screens set it from the run's detail when they read one
+    /// ([`RunView::with_status_reason`]); `None` until then.
+    pub status_reason: Option<String>,
     pub pr_url: Option<String>,
     pub zip: Option<ZipLink>,
     pub agents: BTreeMap<String, AgentLine>,
@@ -446,6 +450,16 @@ impl SessionGap {
 }
 
 impl RunView {
+    /// Issue 1151: the view with the reason the run's summary stores (`RunSummary.status_reason`), cleaned like every API string; a blank
+    /// reason is none.
+    pub fn with_status_reason(mut self, reason: Option<&str>) -> Self {
+        self.status_reason = reason
+            .map(crate::sanitize::sanitize_line)
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty());
+        self
+    }
+
     /// The session in progress says it writes an event at least every `beatS` seconds, and nothing of the run has been read for
     /// two beats or more: since when, and what the service does when that lasts. `None` for a view built without a clock, for a run that
     /// has ended or is delivering, between two sessions, for a session of a worker that writes no beat, and while the run waits for the
@@ -643,7 +657,7 @@ impl RunView {
         if self.report_running() {
             return Some(crate::report_progress::PHASE_WORDS);
         }
-        crate::render::phase_shown(self.status, self.phase)
+        crate::render::phase_shown_for(self.status, self.phase, self.status_reason.as_deref())
     }
 
     /// The status line's route part: `running on GPT-6.1 Sol after 2 switches`, `provider error, try 2 of 4`,
@@ -860,6 +874,7 @@ impl RunState {
             run_id: self.run_id.clone(),
             status: None,
             phase: None,
+            status_reason: None,
             pr_url: None,
             zip: None,
             agents: BTreeMap::new(),

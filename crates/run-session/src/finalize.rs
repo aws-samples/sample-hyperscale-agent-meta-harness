@@ -107,6 +107,16 @@ pub fn run_stop(plan: &PlannedDelivery, engine_name: &str) -> Option<RunStop> {
     }
 }
 
+/// Issue 1151: the provider's text of a run the model provider stopped, for the run list: the detail of the label, at most
+/// [`MAX_DIRECT_DETAIL_CHARS`] characters. `None` for every other end, so that the end's write of the search item takes off a text an
+/// earlier end of the run left there.
+fn provider_detail(stop: Option<&RunStop>, plan: &PlannedDelivery) -> Option<String> {
+    stop.filter(|s| s.reason.split_once(": ").map(|(code, _)| code) == Some("provider_error"))
+        .and(plan.detail.as_deref())
+        .map(|d| head_chars(d.trim(), MAX_DIRECT_DETAIL_CHARS).to_string())
+        .filter(|d| !d.is_empty())
+}
+
 /// Issue 1151: the sentence of the reason of a run the model provider stopped. These are the harness's own words, never the provider's text,
 /// which stays in the detail of the label (the continuation paragraph of a resumed run gives this sentence to the engine). A detail with the
 /// engine's words for a response the content filter blocked adds that cause.
@@ -195,12 +205,17 @@ pub(crate) async fn touch_index<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     run: &harness_protocol::store::RunItem,
     outcome: Option<&str>,
+    provider_detail: Option<&str>,
     at_ms: u64,
 ) where
     S: Store,
 {
     let at = dispatcher::items::rfc3339(at_ms / 1000);
-    if let Err(e) = deps.store.touch_run_index(run, outcome, &at).await {
+    if let Err(e) = deps
+        .store
+        .touch_run_index(run, outcome, &at, provider_detail)
+        .await
+    {
         println!(
             "{}",
             serde_json::json!({ "warning": "run-index", "runId": run.run_id, "reason": e.to_string() })
@@ -605,7 +620,14 @@ where
             plan.observations.clone(),
         ))
         .await?;
-    touch_index(deps, &run, Some(plan.label.as_str()), ms).await;
+    touch_index(
+        deps,
+        &run,
+        Some(plan.label.as_str()),
+        provider_detail(stop.as_ref(), plan).as_deref(),
+        ms,
+    )
+    .await;
     end_session(deps, run_id).await?;
     // The run has its final status and its session is stopped: index its chat for search. Never an error.
     crate::index::best_effort(deps, run_id).await;
@@ -1068,7 +1090,7 @@ where
     deps.store
         .put_event(&events::run_blocked(run_id, ms, engine, outcome, detail))
         .await?;
-    touch_index(deps, &run, label.as_deref(), ms).await;
+    touch_index(deps, &run, label.as_deref(), None, ms).await;
     end_session(deps, run_id).await?;
     // A blocked run's conversation is searchable too; never an error.
     crate::index::best_effort(deps, run_id).await;

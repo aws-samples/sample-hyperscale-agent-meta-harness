@@ -17,7 +17,8 @@ use delivery::checks::{pr_console_url, pull_request_id_in};
 use delivery::error::DeliveryError;
 use delivery::follow_up::{Aim, Facts, FollowUp, FollowUpOpened, Plan, decide};
 use delivery::gateway::{
-    CodeCommit, Gateway, GatewayRequest, NewComment, NewPullRequest, PushPrOutput, PushPrRequest,
+    AimBase, CodeCommit, Gateway, GatewayRequest, NewComment, NewPullRequest, PushPrOutput,
+    PushPrRequest,
 };
 use delivery::git::Git;
 use harness_protocol::store::s3::verified_bundle_key;
@@ -81,6 +82,7 @@ fn request(run: &str, head: &str, follow_up: Option<FollowUp>) -> PushPrRequest 
         comments: vec!["| table |".into()],
         source_ref: None,
         follow_up,
+        aim_base: None,
     }
 }
 
@@ -1085,4 +1087,218 @@ async fn the_note_does_not_claim_a_merged_pull_request_when_only_the_history_say
         .unwrap();
     assert!(note.contains("already in main"), "{note}");
     assert!(!note.contains("is merged"), "{note}");
+}
+
+// ---- issue 1114: a run that is no follow-up and started from another branch than main --------------------------------------------------------
+
+/// The branch the run started from, `harness/OLD`, with the commit it had then: the commit the old run delivered.
+fn started_from(d: &Delivered) -> AimBase {
+    AimBase {
+        branch_ref: format!("refs/heads/harness/{OLD}"),
+        sha: d.old_head.clone(),
+    }
+}
+
+fn based(head: &str, aim: Option<AimBase>) -> PushPrRequest {
+    let mut r = request(RUN, head, None);
+    r.aim_base = aim;
+    r
+}
+
+fn notes_of(w: &World, id: &str) -> String {
+    comments_on(w, id)
+        .iter()
+        .map(|c| c.content.clone())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn i1114_a_run_started_from_a_branch_opens_its_pull_request_into_that_branch() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let out =
+        w.gw.push_pr(&based(&d.new_head, Some(started_from(&d))))
+            .await
+            .unwrap();
+    let (pr, info) = pr_of_new_run(&w);
+    assert_eq!(pr.destination_ref, format!("refs/heads/harness/{OLD}"));
+    assert_eq!(
+        info.destination_commit, d.old_head,
+        "the list of changes starts at the commit the run started from"
+    );
+    assert!(out.follow_up.is_none());
+    assert!(!notes_of(&w, &out.pull_request_id).contains("targets `main`"));
+    // Without the member the pull request targets main, as before.
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    w.gw.push_pr(&based(&d.new_head, None)).await.unwrap();
+    assert_eq!(pr_of_new_run(&w).0.destination_ref, "refs/heads/main");
+}
+
+#[tokio::test]
+async fn i1114_a_branch_that_moved_on_keeps_the_aim() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    // Someone pushed one more commit to the branch after the run started from it: the run's own head does not hold it.
+    git(&d.work, &["checkout", "-q", "-b", "late", &d.old_head]);
+    let later = commit(&d.work, &[("late.md", Some("late\n"))], "someone's edit");
+    git(
+        &bare(&w),
+        &[
+            "fetch",
+            "-q",
+            d.work.to_str().unwrap(),
+            "HEAD:refs/hamh/late",
+        ],
+    );
+    w.gw.codecommit
+        .set_branch(FIXTURE, &format!("harness/{OLD}"), &later);
+    w.gw.push_pr(&based(&d.new_head, Some(started_from(&d))))
+        .await
+        .unwrap();
+    assert_eq!(
+        pr_of_new_run(&w).0.destination_ref,
+        format!("refs/heads/harness/{OLD}")
+    );
+}
+
+#[tokio::test]
+async fn i1114_a_deleted_branch_sends_the_pull_request_to_main_with_a_note() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    w.gw.codecommit
+        .delete_branch(FIXTURE, &format!("harness/{OLD}"));
+    let out =
+        w.gw.push_pr(&based(&d.new_head, Some(started_from(&d))))
+            .await
+            .unwrap();
+    assert_eq!(pr_of_new_run(&w).0.destination_ref, "refs/heads/main");
+    let notes = notes_of(&w, &out.pull_request_id);
+    assert_eq!(
+        out.comments,
+        comments_on(&w, &out.pull_request_id).len(),
+        "the count names every comment posted, the note on the base among them"
+    );
+    for want in [
+        &format!("harness/{OLD}") as &str,
+        "no longer exists",
+        "targets `main`",
+    ] {
+        assert!(notes.contains(want), "{want} in {notes}");
+    }
+}
+
+#[tokio::test]
+async fn i1114_a_rewritten_branch_sends_the_pull_request_to_main_with_a_note() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    git(&d.work, &["checkout", "-q", "--orphan", "elsewhere"]);
+    let other = commit(&d.work, &[("other.md", Some("other\n"))], "unrelated");
+    git(
+        &bare(&w),
+        &[
+            "fetch",
+            "-q",
+            d.work.to_str().unwrap(),
+            "HEAD:refs/hamh/other",
+        ],
+    );
+    w.gw.codecommit
+        .set_branch(FIXTURE, &format!("harness/{OLD}"), &other);
+    let out =
+        w.gw.push_pr(&based(&d.new_head, Some(started_from(&d))))
+            .await
+            .unwrap();
+    assert_eq!(pr_of_new_run(&w).0.destination_ref, "refs/heads/main");
+    let notes = notes_of(&w, &out.pull_request_id);
+    assert_eq!(
+        out.comments,
+        comments_on(&w, &out.pull_request_id).len(),
+        "the count names every comment posted, the note on the base among them"
+    );
+    for want in [
+        &format!("harness/{OLD}") as &str,
+        &d.old_head[..12],
+        "no longer holds",
+        "targets `main`",
+    ] {
+        assert!(notes.contains(want), "{want} in {notes}");
+    }
+}
+
+#[tokio::test]
+async fn i1114_an_aim_that_is_no_branch_other_than_main_or_comes_with_a_follow_up_is_refused_before_anything_is_pushed()
+ {
+    for (branch_ref, sha) in [
+        ("refs/heads/main", None),
+        ("refs/tags/v1", None),
+        ("harness/x", None),
+        ("refs/heads/harness/x", Some("not-a-sha")),
+    ] {
+        let w = world();
+        let d = after_first_delivery(&w).await;
+        let aim = AimBase {
+            branch_ref: branch_ref.into(),
+            sha: sha.map_or_else(|| d.old_head.clone(), str::to_string),
+        };
+        let m = invalid(w.gw.push_pr(&based(&d.new_head, Some(aim))).await);
+        assert!(m.contains("aimBase"), "{branch_ref}: {m}");
+        nothing_delivered(&w);
+    }
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let mut both = request(RUN, &d.new_head, Some(follow(&d)));
+    both.aim_base = Some(started_from(&d));
+    let m = invalid(w.gw.push_pr(&both).await);
+    assert!(m.contains("aimBase") && m.contains("followUp"), "{m}");
+    nothing_delivered(&w);
+}
+
+#[test]
+fn i1114_the_request_reads_aim_base_and_refuses_an_unknown_member_inside_it() {
+    let v = json!({"operation": "push-pr", "runId": RUN, "target": format!("cc:{FIXTURE}"), "headSha": "a".repeat(40),
+        "title": "t", "description": "d", "aimBase": {"ref": format!("refs/heads/harness/{OLD}"), "sha": "b".repeat(40)}});
+    let r: GatewayRequest = serde_json::from_value(v.clone()).unwrap();
+    let GatewayRequest::PushPr(p) = r else {
+        panic!("{v}")
+    };
+    assert_eq!(
+        p.aim_base.unwrap().branch_ref,
+        format!("refs/heads/harness/{OLD}")
+    );
+    let mut bad = v;
+    bad["aimBase"]["extra"] = json!(1);
+    assert!(serde_json::from_value::<GatewayRequest>(bad).is_err());
+}
+
+// Issue 1114: the commit of an aim is a whole commit id: a short id of 12 characters is refused before anything is pushed.
+#[tokio::test]
+async fn i1114_an_aim_whose_commit_is_a_short_id_is_refused_before_anything_is_pushed() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let aim = AimBase {
+        branch_ref: format!("refs/heads/harness/{OLD}"),
+        sha: d.old_head[..12].to_string(),
+    };
+    let m = invalid(w.gw.push_pr(&based(&d.new_head, Some(aim))).await);
+    assert!(m.contains("aimBase sha"), "{m}");
+    nothing_delivered(&w);
+}
+
+// Issue 1114: an aim whose commit the repository does not hold is a branch that no longer holds the start commit: the pull request targets
+// main with the note, and git is never asked whether a commit it does not know is an ancestor.
+#[tokio::test]
+async fn i1114_an_aim_whose_commit_the_repository_does_not_hold_sends_the_pull_request_to_main_with_a_note()
+ {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let aim = AimBase {
+        branch_ref: format!("refs/heads/harness/{OLD}"),
+        sha: "e".repeat(40),
+    };
+    let out = w.gw.push_pr(&based(&d.new_head, Some(aim))).await.unwrap();
+    assert_eq!(pr_of_new_run(&w).0.destination_ref, "refs/heads/main");
+    let notes = notes_of(&w, &out.pull_request_id);
+    assert!(notes.contains("no longer holds"), "{notes}");
 }

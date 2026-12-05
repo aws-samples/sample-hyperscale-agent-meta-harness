@@ -65,6 +65,7 @@ fn inputs(raw: &RawEnd) -> SummaryInputs {
         },
         git: DirectGit {
             base_sha: Some("1".repeat(40)),
+            run_base_sha: None,
             head_sha: Some("2".repeat(40)),
             committed_by_harness: true,
             files_changed: 12,

@@ -995,7 +995,8 @@ async fn the_name_attributes_decode_from_the_stored_item() {
 // This adapter only reads them: the start and the backfill never name them, and a tag attribute of a wrong type costs the row nothing but
 // its tags. A page that dropped anything logs one line of counts.
 
-const TAG_ATTRIBUTES: [&str; 8] = [
+const TAG_ATTRIBUTES: [&str; 9] = [
+    "runTagsParent",
     "runTags",
     "runTagsUser",
     "runTagsOff",
@@ -1792,4 +1793,24 @@ async fn i1145_the_hold_starts_and_stops_on_the_machine_beside_the_run_machine()
     );
     y.stop_hold("R1", "cancelled by tester").await.unwrap();
     assert_eq!(lone.actual_requests().count(), 0, "nothing was sent");
+}
+
+// Issue 1099: the tags a follow-up carries from its parent decode from the stored item; a value of a wrong type costs the row nothing but
+// that list, and the read counts it.
+#[tokio::test]
+async fn i1099_the_carried_tags_decode_and_a_wrong_type_is_counted() {
+    let (got, lines) = window(vec![stored_item(
+        RUN,
+        json!({
+            "runTags": {"L": [{"S": "topic:own"}, {"S": "topic:older"}]},
+            "runTagsParent": {"L": [{"S": "topic:older"}]}
+        }),
+    )])
+    .await;
+    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(got[0].run_tags_parent, Some(vec!["topic:older".into()]));
+    let (got, lines) = window(vec![stored_item(RUN, json!({"runTagsParent": {"N": "3"}}))]).await;
+    assert_eq!(got[0].run_tags_parent, None);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(counts(&lines[0]), (0, 1, 0), "{lines:?}");
 }

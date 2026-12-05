@@ -300,6 +300,7 @@ pub fn deps(w: &World) -> Deps<&World, &World, &World> {
         operators: vec![],
         repo_names: Default::default(),
         default_model: None,
+        default_engine: None,
     }
 }
 

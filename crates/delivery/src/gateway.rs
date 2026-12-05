@@ -233,6 +233,76 @@ pub struct PushPrRequest {
     /// requests link to each other.
     #[serde(default)]
     pub follow_up: Option<FollowUp>,
+    /// Issue 1114: the branch a run that is no follow-up started from, with the commit it had then. The pull request targets that branch while it
+    /// still holds that commit, so it lists only the run's own commits; otherwise it targets main and a comment says why. Never with `follow_up`.
+    #[serde(default)]
+    pub aim_base: Option<AimBase>,
+}
+
+/// Issue 1114: the branch a run started from (`refs/heads/<branch>`, a branch other than main) and the commit it had when the run started.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AimBase {
+    #[serde(rename = "ref")]
+    pub branch_ref: String,
+    /// 40 lowercase hex characters.
+    pub sha: String,
+}
+
+/// Where the pull request of a run started from another branch points, and why (issue 1114).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BaseAim {
+    /// The branch still holds the commit the run started from.
+    Branch,
+    /// The branch no longer exists in the repository.
+    Gone,
+    /// The branch exists and no longer holds the commit the run started from.
+    Rewritten,
+}
+
+/// The comment of a pull request that targets main because the branch the run started from is gone or was rewritten (issue 1114).
+fn base_note(branch: &str, sha: &str, aim: &BaseAim) -> Option<String> {
+    let short = sha.get(..12).unwrap_or(sha);
+    match aim {
+        BaseAim::Branch => None,
+        BaseAim::Gone => Some(format!(
+            "This run started from the branch `{branch}` at `{short}`, which no longer exists in the repository, so this pull request targets `main`. It also lists the commits of `{branch}` that `main` does not have."
+        )),
+        BaseAim::Rewritten => Some(format!(
+            "This run started from the branch `{branch}` at `{short}`, which that branch no longer holds, so this pull request targets `main`. It also lists the commits under `{short}` that `main` does not have."
+        )),
+    }
+}
+
+/// The checks of an `aimBase` before anything is read or pushed: a branch other than main, a commit id, and no follow-up beside it.
+fn check_aim_base(a: &AimBase, follow_up: bool) -> Result<(), DeliveryError> {
+    if follow_up {
+        return Err(DeliveryError::invalid(
+            "aimBase and followUp together: a follow-up's pull request points where its earlier run says",
+        ));
+    }
+    let is_branch = a
+        .branch_ref
+        .strip_prefix("refs/heads/")
+        .and_then(|b| normalize_base_ref(b).ok())
+        .is_some_and(|n| n == a.branch_ref);
+    if !is_branch || a.branch_ref == DESTINATION_REF {
+        return Err(DeliveryError::invalid(format!(
+            "aimBase {:?} is not a branch other than main",
+            a.branch_ref
+        )));
+    }
+    if !(a.sha.len() == 40
+        && a.sha
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+    {
+        return Err(DeliveryError::invalid(format!(
+            "aimBase sha {:?} is not a commit id",
+            a.sha
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -875,6 +945,9 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
         for c in &r.comments {
             check_comment(c)?;
         }
+        if let Some(a) = &r.aim_base {
+            check_aim_base(a, r.follow_up.is_some())?;
+        }
         let follow = r
             .follow_up
             .as_ref()
@@ -906,9 +979,19 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             Some(f) => Some(self.aim_follow_up(f, &name, &remote, &loaded.repo).await?),
             None => None,
         };
-        let destination_ref = aim
-            .as_ref()
-            .map_or(DESTINATION_REF, |a| a.destination_ref.as_str());
+        // Issue 1114: a run that is no follow-up and started from another branch than main aims at that branch while it holds the commit the run
+        // started from.
+        let base = match &r.aim_base {
+            Some(a) if follow.is_none() => {
+                Some((a, self.aim_base(a, &remote, &loaded.repo).await?))
+            }
+            _ => None,
+        };
+        let destination_ref = match (&aim, &base) {
+            (Some(a), _) => a.destination_ref.as_str(),
+            (None, Some((a, BaseAim::Branch))) => a.branch_ref.as_str(),
+            _ => DESTINATION_REF,
+        };
         self.git
             .push(&loaded.repo, &remote, &r.head_sha, &hr)
             .await?;
@@ -973,6 +1056,21 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             self.post(&name, &pr, content, format!("hamh-pr-{}-c{i}", r.run_id))
                 .await?;
         }
+        // Issue 1114: why the pull request of a run started from another branch targets main, with a token of its own.
+        let based = base.as_ref().and_then(|(a, aim)| {
+            base_note(
+                a.branch_ref
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(&a.branch_ref),
+                &a.sha,
+                aim,
+            )
+        });
+        if let (Some(text), true) = (&based, has_commits) {
+            check_comment(text)?;
+            self.post(&name, &pr, text, format!("hamh-pr-{}-base", r.run_id))
+                .await?;
+        }
         // The note follows the tables, with a token of its own; like them it needs a pull request with commits.
         let note = usize::from(!checked && has_commits);
         if note == 1 {
@@ -1022,7 +1120,7 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             source_ref: hr.as_str().into(),
             head_sha: r.head_sha.clone(),
             approval_rules: rules.iter().map(|(n, _)| (*n).to_string()).collect(),
-            comments: comments.len() + note,
+            comments: comments.len() + note + usize::from(based.is_some() && has_commits),
             follow_up,
         })
     }
@@ -1150,6 +1248,28 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             }),
             Plan::Conflict(message) => Err(DeliveryError::Refused(message)),
         }
+    }
+
+    /// Issue 1114: where the pull request of a run started from `a` points. The branch's tip is read from the repository; when it exists it is
+    /// fetched, and the branch is aimed at only when it still holds the commit the run started from.
+    async fn aim_base(
+        &self,
+        a: &AimBase,
+        remote: &Remote,
+        repo: &Path,
+    ) -> Result<BaseAim, DeliveryError> {
+        let Some(tip) = self.git.ls_remote(repo, remote, &a.branch_ref).await? else {
+            return Ok(BaseAim::Gone);
+        };
+        let refspec = format!("+{}:refs/hamh/base-destination", a.branch_ref);
+        self.git.fetch(repo, remote, &[refspec.as_str()]).await?;
+        let holds = self.git.rev_parse(repo, &a.sha).await?.is_some()
+            && self.git.is_ancestor(repo, &a.sha, &tip).await?;
+        Ok(if holds {
+            BaseAim::Branch
+        } else {
+            BaseAim::Rewritten
+        })
     }
 
     /// A comment on the old pull request that links to the new one. CodeCommit takes a comment only between two different commits, so the

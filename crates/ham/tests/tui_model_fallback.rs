@@ -202,6 +202,8 @@ fn a_run_opened_from_the_list_takes_the_model_the_run_index_holds() {
             name: None,
             name_source: None,
             tags: None,
+            provider_detail: None,
+            tags_from_parent: Vec::new(),
         }],
     })));
     assert!(

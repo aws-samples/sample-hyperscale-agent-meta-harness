@@ -1288,3 +1288,53 @@ fn a_huge_tag_list_shows_at_most_nineteen_tags_and_a_removal_at_its_end_still_wi
     assert_eq!(tags[0], "project:calc");
     assert!(!tags.iter().any(|t| t == "topic:csv-export"));
 }
+
+// Issue 1099: the row names the shown tags the run carries from its parent (`tagsFromParent`); a tag the person added is the person's, a tag
+// the person removed is not shown, and an item without the attribute has no member, so its row is the row of before.
+#[test]
+fn i1099_the_row_names_the_shown_tags_carried_from_the_parent() {
+    let mut it = tagged(
+        "cc:calc",
+        &["topic:own", "topic:carried", "tech:also"],
+        &["tech:also"],
+        &[],
+    );
+    it.run_tags_parent = Some(vec!["topic:carried".into(), "tech:also".into()]);
+    let r = RunRow::new(complete(), Some(&it));
+    assert_eq!(
+        tags_of(&r),
+        ["project:calc", "tech:also", "topic:own", "topic:carried"]
+    );
+    assert_eq!(r.tags_from_parent, Some(vec!["topic:carried".to_string()]));
+    let j = serde_json::to_value(&r).unwrap();
+    assert_eq!(j["tagsFromParent"], json!(["topic:carried"]));
+    let mut gone = tagged(
+        "cc:calc",
+        &["topic:own", "topic:carried"],
+        &[],
+        &["topic:carried"],
+    );
+    gone.run_tags_parent = Some(vec!["topic:carried".into()]);
+    let r = RunRow::new(complete(), Some(&gone));
+    assert_eq!(r.tags_from_parent, None);
+    assert!(
+        serde_json::to_value(&r)
+            .unwrap()
+            .get("tagsFromParent")
+            .is_none()
+    );
+    let r = RunRow::new(
+        complete(),
+        Some(&tagged("cc:calc", &["topic:own"], &[], &[])),
+    );
+    assert_eq!(r.tags_from_parent, None);
+    // The stored attribute is read from the search item.
+    let mut raw =
+        serde_json::to_value(tagged("cc:calc", &["topic:own", "topic:carried"], &[], &[])).unwrap();
+    raw["runTagsParent"] = json!(["topic:carried"]);
+    let stored: RunIndexItem = serde_json::from_value(raw).unwrap();
+    assert_eq!(
+        stored.run_tags_parent,
+        Some(vec!["topic:carried".to_string()])
+    );
+}

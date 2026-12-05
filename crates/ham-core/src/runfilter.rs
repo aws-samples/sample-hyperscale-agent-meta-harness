@@ -147,6 +147,8 @@ pub struct RunRow {
     pub resume_mode: Option<ResumeMode>,
     /// The session (slice) the run is in or ended in; absent for a run that never renewed its session or is older than the member.
     pub session: Option<u32>,
+    /// Issue 1151: the provider's text of a run the model provider stopped, from the run index, cleaned like the other words.
+    pub provider_detail: Option<String>,
 }
 
 impl RunRow {
@@ -199,6 +201,7 @@ impl RunRow {
                 .filter(|r| !r.is_empty()),
             resume_mode: s.resume_mode,
             session: s.session,
+            provider_detail: None,
         }
     }
 
@@ -226,6 +229,13 @@ impl RunRow {
             Some(list) => effective("", &[], list, &[]).tags,
             None => effective(&self.target, &[], &[], &[]).tags,
         };
+        self
+    }
+
+    /// Issue 1151: the same row with the provider's text the run index holds for a run the model provider stopped, cleaned like the other
+    /// words; a blank text is none.
+    pub fn with_provider_detail(mut self, detail: Option<&str>) -> RunRow {
+        self.provider_detail = detail.map(clean).filter(|d| !d.trim().is_empty());
         self
     }
 
@@ -610,6 +620,10 @@ pub struct IndexEntry {
     pub name_source: Option<String>,
     /// The run's effective tags as the server sent them. `Some` is final, an empty list too; `None` is a backend that sends none.
     pub tags: Option<Vec<String>>,
+    /// Issue 1151: the provider's text of a run the model provider stopped, as the list route sent it.
+    pub provider_detail: Option<String>,
+    /// Issue 1099: the tags of `tags` the run carries from its parent, as the server named them (`tagsFromParent`); empty when none.
+    pub tags_from_parent: Vec<String>,
 }
 
 /// A read of the list with the index entries of its rows: one entry for each row that has a title or a model.

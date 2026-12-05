@@ -1216,3 +1216,32 @@ async fn i1095_a_fresh_session_inside_a_session_is_told_of_the_starter_commit_ag
         fresh[0]
     );
 }
+
+// ---- issue 1111: the summary names the run's base beside the starter commit it counts from ------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1111_the_summary_names_the_runs_base_beside_the_starter_commit() {
+    let mut d = Direct::start(Opts::default()).await;
+    with_skills(&mut d, &[delivery_skill()]);
+    let orig = original_head(&d);
+    let (_, seen) = run_probed(&d).await;
+    seen.expect("the engine got a first prompt");
+    let s = d.summary();
+    assert_ne!(
+        s.git.base_sha.as_deref(),
+        Some(orig.as_str()),
+        "TRIGGER: the harness made the starter commit"
+    );
+    assert_eq!(s.git.run_base_sha.as_deref(), Some(orig.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1111_a_run_without_the_starter_names_one_base() {
+    let d = Direct::start(Opts::default()).await;
+    let orig = original_head(&d);
+    let (_, seen) = run_probed(&d).await;
+    seen.expect("the engine got a first prompt");
+    let s = d.summary();
+    assert_eq!(s.git.base_sha.as_deref(), Some(orig.as_str()));
+    assert_eq!(s.git.run_base_sha, None);
+}

@@ -208,6 +208,8 @@ pub fn choose(word: &str) -> Result<&'static Engine, ChoiceError> {
 pub enum Layer {
     Flag,
     File,
+    /// The stage's own default engine (`defaultEngine` of `GET /v1/direct/models`, issue 1065), when it is not the built-in one.
+    Stage,
     Default,
 }
 
@@ -232,6 +234,42 @@ pub fn resolve(
         return Ok((e, Layer::File));
     }
     Ok((default_engine(), Layer::Default))
+}
+
+/// Whether nothing the user set chooses the engine: no `--engine` and no `default_engine`. Only then does the stage's own default engine decide
+/// (issue 1065), and only then does a start ask the stage for it.
+pub fn wants_stage_engine(flag: Option<&str>, file: Option<&str>) -> bool {
+    flag.is_none() && file.is_none()
+}
+
+/// [`resolve`] with the stage's own default engine (`stage`, the `defaultEngine` of `GET /v1/direct/models`; issue 1065) as the layer after
+/// `default_engine` and before the built-in default. A stage engine that is the built-in one is the built-in default. One this build does not offer
+/// is an error that names the stage and `ham update`: a run never starts on an engine the stage did not choose.
+pub fn resolve_with_stage(
+    flag: Option<&str>,
+    file: Option<&str>,
+    stage: Option<&str>,
+) -> Result<(&'static Engine, Layer), LayerError> {
+    if !wants_stage_engine(flag, file) {
+        return resolve(flag, file);
+    }
+    match stage.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(word) => {
+            let e = choose(word).map_err(|source| LayerError {
+                layer: "the stage's default engine (this ham does not offer it: run ham update, or name an engine with --engine or default_engine)",
+                source,
+            })?;
+            Ok((
+                e,
+                if e.is_default() {
+                    Layer::Default
+                } else {
+                    Layer::Stage
+                },
+            ))
+        }
+        None => Ok((default_engine(), Layer::Default)),
+    }
 }
 
 /// The engine a harness-written `session.started` event names, if the event is one and the engine is in the table.

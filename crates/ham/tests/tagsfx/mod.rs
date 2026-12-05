@@ -56,6 +56,8 @@ pub fn entry(run: &str, tags: Option<&[&str]>) -> IndexEntry {
         name: None,
         name_source: None,
         tags: tags.map(|l| l.iter().map(|t| (*t).to_string()).collect()),
+        provider_detail: None,
+        tags_from_parent: Vec::new(),
     }
 }
 

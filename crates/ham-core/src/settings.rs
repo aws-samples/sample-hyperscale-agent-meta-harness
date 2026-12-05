@@ -47,6 +47,10 @@
 //! content filter blocked a response. It is on unless the file says `false`, which is the only value that reaches a request (the
 //! `contentFilterSwitch` member).
 //!
+//! The row `run.pr_into_base` (issue 1114) is the switch of where the pull request of a run that started from another branch than `main`
+//! points. It is on (the pull request targets that branch) unless the file says `false`, which is the only value that reaches a request (the
+//! `prIntoBase` member).
+//!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
 //! `run.report_command_minutes`) live in the tables `[run]`,
@@ -143,11 +147,12 @@ pub enum Key {
     RunMemoryGuardEveryMs,
     RunIdleTimeoutRetries,
     RunContentFilterSwitch,
+    RunPrIntoBase,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 59] = [
+    pub const ALL: [Key; 60] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -207,6 +212,7 @@ impl Key {
         Key::RunMemoryGuardEveryMs,
         Key::RunIdleTimeoutRetries,
         Key::RunContentFilterSwitch,
+        Key::RunPrIntoBase,
     ];
 
     /// The row of this key.
@@ -429,6 +435,9 @@ impl Key {
                     .get_or_insert_with(RunTable::default)
                     .content_filter_switch,
             ),
+            Key::RunPrIntoBase => {
+                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).pr_into_base)
+            }
             Key::RunProviderSharing => Slot::Bool(
                 &mut cfg
                     .run
@@ -757,7 +766,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 59] = [
+pub static ROWS: [Row; 60] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1734,6 +1743,21 @@ pub static ROWS: [Row; 59] = [
             Kind::Bool,
             "Filter switch",
             "On, when the model provider's content filter blocks a response, the run moves to the next model of the same vendor that the run may use (Claude Opus 5.5 moves to Claude Sonnet 5.5), and the blocked model is not tried again in that session. Off, the run ends on the model provider: it is stalled, and its card shows the provider's text.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(true),
+        default_text: "on",
+        wire: Some("prIntoBase"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunPrIntoBase,
+            ("run", "pr_into_base"),
+            "run.pr_into_base",
+            Kind::Bool,
+            "PR into base",
+            "On, the pull request of a run that started from another branch than main (--base <branch>, or a repository whose default branch is another) targets that branch, so it lists only the run's own commits; when that branch is gone or no longer holds the commit the run started from, the pull request targets main and a comment says why. Off, the pull request targets main and also lists that branch's commits that main does not have. A follow-up's pull request points where its earlier run says either way.",
         )
     },
 ];

@@ -27,6 +27,7 @@ const RUNS: [&str; 3] = [
 
 fn summary(id: &str) -> RunSummary {
     RunSummary {
+        base_ref: None,
         session_silent_since: None,
         start_when: None,
         engine: None,

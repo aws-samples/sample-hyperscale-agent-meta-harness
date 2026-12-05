@@ -1792,6 +1792,7 @@ impl Fake {
             operators: vec!["arn:aws:sts::800000000022:assumed-role/Admin/*".into()],
             repo_names: Default::default(),
             default_model: None,
+            default_engine: None,
         };
         let out = handle(
             V1Request {

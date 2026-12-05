@@ -10,7 +10,7 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as assets from "aws-cdk-lib/aws-s3-assets";
 import type { Construct } from "constructs";
 import {
-  ACCOUNT, DEFAULT_MODEL, ENGINE_POLICY_VERSION, INFERENCE_REGIONS, names, OPERATOR_PRINCIPALS, REPO_NAMES, type ResearchAlarmSettings, type ResearchProvider, RUN_ENGINE, RUN_ENGINE_SET, type StageConfig,
+  ACCOUNT, DEFAULT_ENGINE, DEFAULT_MODEL, ENGINE_POLICY_VERSION, INFERENCE_REGIONS, names, OPERATOR_PRINCIPALS, REPO_NAMES, type ResearchAlarmSettings, type ResearchProvider, RUN_ENGINE, RUN_ENGINE_SET, type StageConfig,
 } from "../config.ts";
 import type { DataStack } from "./data.ts";
 import type { NetworkStack } from "./network.ts";
@@ -182,6 +182,9 @@ export class ControlStack extends Stack {
     new CfnOutput(this, "RepoNames", { value: REPO_NAMES.join(","), description: "the repository names a run may open a pull request in (setup.sh reads this rule to preserve it during an update)" });
     if (DEFAULT_MODEL) {
       new CfnOutput(this, "DefaultModel", { value: DEFAULT_MODEL, description: "the stage's own default model (setup.sh reads it to keep it during an update)" });
+    }
+    if (DEFAULT_ENGINE) {
+      new CfnOutput(this, "DefaultEngine", { value: DEFAULT_ENGINE, description: "the stage's own default engine (setup.sh reads it to keep it during an update)" });
     }
   }
 
@@ -372,6 +375,8 @@ export class ControlStack extends Stack {
         HAMH_REPO_NAMES: REPO_NAMES.join(","),
         // Issue 1065: the stage's own default model from the account file, which GET /v1/direct/models serves; absent, the list's own default.
         ...(DEFAULT_MODEL ? { HAMH_DEFAULT_MODEL: DEFAULT_MODEL } : {}),
+        // Issue 1065: the stage's own default engine from the account file, which GET /v1/direct/models serves as defaultEngine; absent, none.
+        ...(DEFAULT_ENGINE ? { HAMH_DEFAULT_ENGINE: DEFAULT_ENGINE } : {}),
         // The key that verifies a route ladder (set: the stage reads and verifies ladders, so
         // GET /v1/routes works), the switch that makes StartRun pin one (off until an operator has published
         // and activated a ladder), and the namespace that counts the versions a walk skipped.

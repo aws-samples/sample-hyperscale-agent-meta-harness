@@ -27,7 +27,7 @@ use ham_core::poll::PollPlan;
 use ham_core::render::{final_card, status_line, wait_text};
 use ham_core::state::{RunState, RunView};
 use harness_protocol::api::v1::RunDetail;
-use harness_protocol::goal::GoalStatus;
+use harness_protocol::goal::{GoalPhase, GoalStatus};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::PathBuf;
@@ -115,10 +115,13 @@ pub async fn watch_once<P: ControlPlane, O: Write>(
     json: bool,
     out: &mut O,
 ) -> Result<RunView, WatchError> {
-    api.get_run(run_id).await.map_err(WatchError::Api)?;
+    let detail = api.get_run(run_id).await.map_err(WatchError::Api)?;
     let mut state = RunState::new(run_id);
     api.poll(&mut state).await.map_err(WatchError::Api)?;
-    let view = state.view_at(Some(now_unix()));
+    // Issue 1151: the reason the summary stores; no event carries it.
+    let view = state
+        .view_at(Some(now_unix()))
+        .with_status_reason(detail.summary.status_reason.as_deref());
     let line = if json {
         json!({ "run": view_json(&view) }).to_string()
     } else {
@@ -138,6 +141,13 @@ pub fn finished(v: &RunView) -> bool {
     v.completed
         || v.status == Some(GoalStatus::Cleared)
         || (v.status == Some(GoalStatus::Complete) && v.zip.is_some())
+}
+
+/// Issue 1151: whether the follow reads the run's reason now: the view shows a stalled run in its delivery phase, the one case whose status
+/// line the reason changes (`ham_core::render::phase_listed_for`). No event carries the reason; run-session stores it in the same write as
+/// the stalled status, so one read then holds it.
+pub fn reason_due(v: &RunView) -> bool {
+    v.status == Some(GoalStatus::Stalled) && v.phase == Some(GoalPhase::Delivering)
 }
 
 /// The run is [`finished`] but the harness's `run.completed` (the outcome label) has not been read, and it may still come: complete with
@@ -705,6 +715,8 @@ pub async fn watch_settled<P: ControlPlane, O: Write, E: Write>(
     let mut settling: Option<std::time::Instant> = None;
     // Set when the wait for `run.completed` ran out.
     let mut label_missing_after: Option<Duration> = None;
+    // Issue 1151: the run's reason, read once the view is due for it ([`reason_due`]); `None` until a read has answered.
+    let mut status_reason: Option<Option<String>> = None;
     let view = loop {
         // After a failed read during the wait for `run.completed` the loop goes on with the view it has, so the bound still counts.
         let mut pause = None;
@@ -747,6 +759,16 @@ pub async fn watch_settled<P: ControlPlane, O: Write, E: Write>(
             Err(e) => return Err(WatchError::Api(e)),
         }
         let view = state.view_at(Some(now_unix()));
+        // A read that fails is made again on the next cycle. When the run finishes in this cycle the follow ends without that second read,
+        // and the card at the end reads the run's detail once more.
+        if status_reason.is_none() && reason_due(&view) {
+            status_reason = api
+                .get_run(run_id)
+                .await
+                .ok()
+                .map(|d| d.summary.status_reason);
+        }
+        let view = view.with_status_reason(status_reason.as_ref().and_then(|r| r.as_deref()));
         let line = if opts.json {
             json!({ "run": view_json(&view) }).to_string()
         } else {
@@ -801,6 +823,12 @@ pub async fn watch_settled<P: ControlPlane, O: Write, E: Write>(
         None => None,
     };
     let detail = api.get_run(run_id).await.ok();
+    // Issue 1151: the card says why the run stopped with the reason the summary stores; no event carries it.
+    let view = view.with_status_reason(
+        detail
+            .as_ref()
+            .and_then(|d| d.summary.status_reason.as_deref()),
+    );
     // The `Tests` line of the clean-checkout test report in the zip that was just downloaded.
     let mut c = crate::report::with_tests(card(detail.as_ref(), pulled.as_ref()), pulled.as_ref());
     // The flow the run declared, from the same zip.

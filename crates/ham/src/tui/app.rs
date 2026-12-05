@@ -874,6 +874,9 @@ pub struct App {
     pub(crate) file_engine: Option<String>,
     /// The engine `/engine <name>` chose for the runs this session starts; `None` until the person chooses.
     pub(crate) session_engine: Option<&'static str>,
+    /// The stage's own default engine (`defaultEngine` of `GET /v1/direct/models`, issue 1065), read when the app started; the layer after the
+    /// file's `default_engine`. `None` when the stage names none or the user named an engine.
+    pub(crate) stage_engine: Option<String>,
     /// The Settings screen (`settings.rs`).
     pub(crate) settings: settings::SettingsState,
     /// The reconnect state of the run on screen: a failed poll shows the overlay only after the grace, a good read clears it.
@@ -1142,6 +1145,7 @@ impl App {
             update: update_notice::UpdateState::default(),
             caps: ham_core::engines::Capabilities::unknown(),
             file_engine: None,
+            stage_engine: None,
             session_engine: None,
             settings: settings::SettingsState::default(),
             link: Link::new(),
@@ -1446,6 +1450,14 @@ impl App {
             .or_else(|| self.run.as_ref().map(RunState::view))
     }
 
+    /// Issue 1151: the reason the summary of the run `run_id` stores (`statusReason`). No event carries it: it comes with the run's detail.
+    fn detail_reason(&self, run_id: &str) -> Option<String> {
+        self.detail
+            .as_ref()
+            .filter(|d| d.summary.run_id == run_id)
+            .and_then(|d| d.summary.status_reason.clone())
+    }
+
     fn scroll_chat(&mut self, action: ScrollAction) -> Vec<Effect> {
         self.chat.get_mut().scroll(action);
         self.hist_scrolled()
@@ -1490,6 +1502,8 @@ impl App {
             return;
         };
         let v = state.view();
+        let reason = self.detail_reason(&v.run_id);
+        let v = v.with_status_reason(reason.as_deref());
         self.agent_rows = rows(&v);
         self.list = Vec::with_capacity(self.agent_rows.len() + 2);
         let mut i = 0;
@@ -2629,16 +2643,51 @@ impl App {
         self.file_engine = word.map(str::to_string);
     }
 
-    /// The engine a new run would start on: the session's choice, else `default_engine` of the file, else the default engine.
+    /// The stage's own default engine (issue 1065), which the caller read from `GET /v1/direct/models` when the user named no engine. A New run
+    /// form whose Engine box was not picked by hand moves to it, and its model to that engine's default.
+    pub fn set_stage_engine(&mut self, id: Option<String>) {
+        self.stage_engine = id;
+        if !self.composer.engine.chosen {
+            self.composer.engine = self.initial_engine_pick();
+            self.repick_default_model();
+        }
+    }
+
+    /// The id of the engine the New run form's Engine box shows: the engine its start runs on.
+    pub fn composer_engine(&self) -> &'static str {
+        self.composer.engine.id
+    }
+
+    /// The engine a new run would start on: the session's choice, else `default_engine` of the file, else the stage's own default engine (issue
+    /// 1065), else the default engine.
     pub(crate) fn new_run_engine(&self) -> &'static ham_core::engines::Engine {
         self.session_engine
             .and_then(ham_core::engines::find)
             .or_else(|| {
-                ham_core::engines::resolve(None, self.file_engine.as_deref())
-                    .ok()
-                    .map(|(e, _)| e)
+                ham_core::engines::resolve_with_stage(
+                    None,
+                    self.file_engine.as_deref(),
+                    self.stage_engine.as_deref(),
+                )
+                .ok()
+                .map(|(e, _)| e)
             })
             .unwrap_or_else(ham_core::engines::default_engine)
+    }
+
+    /// Issue 1065: a stage default engine this ham does not offer stops a start of the New run form, as it stops one from the command line,
+    /// with the command line's sentence (it names `ham update`): the Engine box shows the built-in engine then, and the run would start on an
+    /// engine the stage did not choose. `None` when the person chose the engine in the box, when `default_engine` names one, or when the stage's
+    /// engine is one this ham offers or the stage named none.
+    fn stage_engine_refusal(&self) -> Option<String> {
+        if self.composer.engine.chosen
+            || !ham_core::engines::wants_stage_engine(None, self.file_engine.as_deref())
+        {
+            return None;
+        }
+        ham_core::engines::resolve_with_stage(None, None, self.stage_engine.as_deref())
+            .err()
+            .map(|e| e.to_string())
     }
 
     fn initial_engine_pick(&self) -> EnginePick {
@@ -2788,6 +2837,13 @@ impl App {
         self.earlier_feed();
     }
 
+    /// Issue 1099: the tags the run carries from its parent, as the run index holds them; none without an entry.
+    pub(crate) fn tags_from_parent_of(&self, run_id: &str) -> &[String] {
+        self.run_index
+            .get(run_id)
+            .map_or(&[], |e| e.tags_from_parent.as_slice())
+    }
+
     /// The rows of the Runs screen made again from the runs held and what the run index holds about them (the title, the model, the name and
     /// its source, the effective tags). The tag explorer follows the new rows when it is open.
     pub(crate) fn rebuild_rows(&mut self) {
@@ -2796,13 +2852,15 @@ impl App {
             .iter()
             .map(|s| {
                 let held = self.run_index.get(&s.run_id);
-                RunRow::from_summary(s).with_index(
-                    held.and_then(|e| e.title.as_deref()),
-                    held.and_then(|e| e.model.as_deref()),
-                    held.and_then(|e| e.name.as_deref()),
-                    held.and_then(|e| e.name_source.as_deref()),
-                    held.and_then(|e| e.tags.as_deref()),
-                )
+                RunRow::from_summary(s)
+                    .with_index(
+                        held.and_then(|e| e.title.as_deref()),
+                        held.and_then(|e| e.model.as_deref()),
+                        held.and_then(|e| e.name.as_deref()),
+                        held.and_then(|e| e.name_source.as_deref()),
+                        held.and_then(|e| e.tags.as_deref()),
+                    )
+                    .with_provider_detail(held.and_then(|e| e.provider_detail.as_deref()))
             })
             .collect();
         self.tags_rows_changed();
@@ -5076,6 +5134,10 @@ impl App {
     /// This is the first half: every check the form can make, in the order it always made them. It returns the checked start, or sets the
     /// form's error (a model that cannot be named and a command that is no start return nothing, silently, as before).
     fn start_ready(&mut self) -> Option<HeldStart> {
+        if let Some(why) = self.stage_engine_refusal() {
+            self.composer.error = Some(why);
+            return None;
+        }
         let model = self.chosen_model().map(str::to_string)?;
         if self.composer.direct.fallback {
             let name = self.direct_view().map_or_else(String::new, |v| v.title);
@@ -5099,8 +5161,11 @@ impl App {
             }
         };
         argv.extend(["--direct".to_string(), "--model".to_string(), model]);
-        // The engine goes into the start only when the person chose one: the file's `default_engine` decides otherwise, at the start.
-        if self.composer.engine.chosen {
+        // The engine goes into the start when the person chose one, and when the box shows the stage's own default engine (issue 1065), which the
+        // start does not read for itself: the file's `default_engine` decides otherwise, at the start.
+        let alone = ham_core::engines::resolve(None, self.file_engine.as_deref())
+            .map_or(ham_core::engines::default_engine().id, |(e, _)| e.id);
+        if self.composer.engine.chosen || self.composer.engine.id != alone {
             argv.extend(["--engine".to_string(), self.composer.engine.id.to_string()]);
         }
         match parse(&argv) {
@@ -5558,6 +5623,11 @@ impl App {
                     && self.focused_run() == Some(d.summary.run_id.as_str())
                 {
                     self.detail = Some(d);
+                    // Issue 1151: the view on screen takes the reason the detail brings.
+                    if let Some(v) = self.cached.take() {
+                        let reason = self.detail_reason(&v.run_id);
+                        self.cached = Some(v.with_status_reason(reason.as_deref()));
+                    }
                     // The prompt comes from the detail.
                     self.rebuild_chat();
                 }

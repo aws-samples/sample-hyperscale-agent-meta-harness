@@ -2827,3 +2827,154 @@ async fn i1151_a_later_prompt_on_a_blocked_model_does_not_move_past_the_switch_l
         harness_protocol::direct::MAX_DIRECT_SWITCHES
     );
 }
+
+// ---- issue 1151: OpenCode's form of a content-filter block ----------------------------------------------------------------------
+// The pinned OpenCode ends a prompt whose response the provider's content filter blocked with the stop reason `refusal` and sends no
+// error and no text. agentd reads that stop of that engine as the first engine's -32603 content-filter error: the same class, the same
+// move to the vendor's next model, the same stop on the provider.
+
+fn i1151_opencode(routes: Vec<Route>) -> PromptPlan {
+    PromptPlan {
+        engine: "opencode".into(),
+        ..plan(routes)
+    }
+}
+
+/// The catalog ids of the models the prompts went to (the engine takes them with its own prefix).
+fn i1151_catalog(run: &Run) -> Vec<String> {
+    models_by_prompt(run)
+        .iter()
+        .map(|m| agentd::engine::config::catalog_model_id("opencode", m))
+        .collect()
+}
+
+fn i1151_refused() -> Vec<Step> {
+    vec![Step::Stop("refusal")]
+}
+
+/// The value OpenCode reports for the run's model at `session/new`.
+const I1151_OPUS_OPENCODE: &str = "amazon-bedrock/us.anthropic.claude-opus-5-5";
+
+/// [`drive`] with the fake engine on OpenCode's value of the run's model.
+async fn i1151_drive_opencode(script: Script, plan: PromptPlan) -> Run {
+    assert_eq!(
+        agentd::engine::config::acp_model_value("opencode", OPUS_US),
+        I1151_OPUS_OPENCODE
+    );
+    let (client, wire, prompts) = engine(script, I1151_OPUS_OPENCODE);
+    let activity = Activity::new();
+    let mut client = client.with_activity(activity.clone());
+    let rec = EventRecorder::new("run1", "direct");
+    let mut collector = DirectCollector::new(rec.clone()).with_hooks(Hooks::none());
+    let end = run_direct_prompt(&mut client, &mut collector, &activity, &plan, &NoProbe).await;
+    Run {
+        end,
+        wire,
+        prompts,
+        rec,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_opencode_s_refusal_moves_the_session_to_the_vendors_next_model() {
+    let script = Script::new(vec![i1151_refused(), done("Built on Sonnet.")]);
+    let run = i1151_drive_opencode(script, i1151_opencode(four())).await;
+    assert_eq!(i1151_catalog(&run), [OPUS_US, SONNET_GLOBAL]);
+    assert_eq!(texts(&run)[1], RESUME_PROMPT);
+    assert_eq!(run.end.switches.len(), 1, "{:?}", run.end.switches);
+    let s = &run.end.switches[0];
+    assert_eq!(s.kind, DirectSwitchKind::Model);
+    assert_eq!(s.class, "content_filter");
+    assert!(
+        s.detail.as_deref().is_some_and(|d| d
+            .contains("OpenCode ended the prompt with stop reason refusal")
+            && d.contains("blocked by a content filter")),
+        "{s:?}"
+    );
+    assert_eq!(
+        run.end.attempts[0].retry_class.as_deref(),
+        Some("content_filter")
+    );
+    assert_eq!(run.end.raw.message, "Built on Sonnet.");
+    assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_opencode_s_refusal_with_the_switch_off_ends_the_run_on_the_provider() {
+    let mut p = i1151_opencode(four());
+    if let Some(f) = p.failover.as_mut() {
+        f.content_filter_switch = false;
+    }
+    let run = i1151_drive_opencode(Script::new(vec![i1151_refused(), done("never")]), p).await;
+    assert_eq!(texts(&run).len(), 1);
+    assert!(run.end.switches.is_empty());
+    let c = classify(&run.end.raw);
+    assert_eq!(c.outcome, DirectOutcome::StoppedProviderError);
+    let detail = c.detail.unwrap_or_default();
+    assert_eq!(
+        detail,
+        "OpenCode ended the prompt with stop reason refusal, its sign that the response was blocked by a content filter"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1151_opencode_s_refusal_of_a_nudge_ends_the_run_on_the_provider() {
+    let mut p = i1151_opencode(four());
+    p.nudge = Some(agentd::direct::driver::Nudge {
+        text: "Go on until the work is done.".into(),
+        max: 1,
+    });
+    let run =
+        i1151_drive_opencode(Script::new(vec![done("Half of it."), i1151_refused()]), p).await;
+    assert_eq!(texts(&run).len(), 2);
+    let c = classify(&run.end.raw);
+    assert_eq!(c.outcome, DirectOutcome::StoppedProviderError);
+    assert!(
+        c.detail
+            .as_deref()
+            .is_some_and(|d| d.contains("blocked by a content filter")),
+        "{c:?}"
+    );
+}
+
+/// The first engine sends its content-filter block as an error, so its `refusal` stays the model's own stop.
+#[tokio::test(start_paused = true)]
+async fn i1151_cline_s_refusal_stays_the_model_s_own_stop() {
+    let run = drive(
+        Script::new(vec![i1151_refused(), done("never")]),
+        plan(four()),
+        None,
+    )
+    .await;
+    assert_eq!(texts(&run).len(), 1);
+    assert!(run.end.switches.is_empty());
+    assert_eq!(
+        classify(&run.end.raw).outcome,
+        DirectOutcome::StoppedRefusal
+    );
+}
+
+/// The reading of the block was made on the pinned release of OpenCode: a move of the pin reads the new release again before this passes.
+#[test]
+fn i1151_the_opencode_pin_is_the_release_the_block_was_read_on() {
+    let pin = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../engine/sources/opencode.toml"
+    ))
+    .unwrap();
+    let version = pin
+        .lines()
+        .find_map(|l| l.strip_prefix("version = \""))
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap();
+    assert_eq!(
+        version,
+        agentd::engine::config::CONTENT_FILTER_STOP_READ_ON,
+        "the OpenCode pin moved: read the stop reason a content-filter block gives in that release, then move the constant"
+    );
+    assert_eq!(
+        agentd::engine::config::content_filter_stop("opencode"),
+        Some("refusal")
+    );
+    assert_eq!(agentd::engine::config::content_filter_stop("cline"), None);
+}

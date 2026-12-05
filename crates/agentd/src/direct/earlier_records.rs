@@ -41,7 +41,8 @@
 //! * HEAD is the seed and this invocation just cloned the checkout: the commit is put on it (the files, the index and, last, the branch) and
 //!   is the base. This is the first session, and a later session that restored the original bundle because nothing was saved.
 //! * HEAD is not the seed: nothing is made. The base is the commit when it is HEAD or in its history (a later session that restored its
-//!   predecessor's work; a second invocation after the commit was made), else the origin the caller names.
+//!   predecessor's work; a second invocation after the commit was made), or the commit a worker of an earlier release made for the seed
+//!   with its own message ([`made_before`]), else the origin the caller names.
 //! * HEAD is the seed in a checkout an earlier invocation left: nothing is made, as for the DOX starter, and the base is the origin.
 //!
 //! Best effort, as the DOX starter: a state in which the step cannot be made safely (a submodule below the records, more than
@@ -60,11 +61,15 @@ use std::path::{Path, PathBuf};
 /// The subject of the commit that takes the earlier request's records out of the work tree.
 pub const SUBJECT: &str = "harness: earlier request's records removed from the work tree";
 
-/// The message of the commit. It is a constant and names no folder: the commit is a function of the seed alone.
+/// The message of the commit. It is a constant and names no folder: the commit is a function of the seed alone. Since issue 1117 it says
+/// that every file only runs wrote in the two folders goes, a script a run kept there too, and how to list them. A worker before issue 1117
+/// wrote another message, so its commit for a seed is another commit; a later session finds it by [`made_before`].
 const MESSAGE: &str = "harness: earlier request's records removed from the work tree\n\n\
 This run is a follow-up of a run that reported done. Before its first prompt the harness took the lifecycle records of the earlier request \
-(the goal card, the run log, the red records and the research notes) out of the work tree, so that this request starts with records of its \
-own. Nothing is lost: they are in the parent of this commit and in the zip of the earlier run. `git show <this commit>^:<path>` prints one. \
+out of the work tree, so that this request starts with records of its own: every file that only runs wrote in the lifecycle and research \
+folders of the records folder, among them the goal card, the run log, the red records, the research notes and any script a run kept there. \
+A file a person committed there stays. Nothing is lost: they are in the parent of this commit and in the zip of the earlier run. \
+`git show --name-only <this commit>` lists every file that went, and `git show <this commit>^:<path>` prints one. \
 `run.remove_earlier_records = false` in ham's config.toml leaves them in place for your runs.\n";
 
 /// The folders of the records folder whose entries go: the card, the log and the red records, and the research notes.
@@ -146,6 +151,8 @@ struct Plan {
     all: Vec<Entry>,
     /// The entries that go.
     remove: Vec<Entry>,
+    /// The tree of the seed without them.
+    tree: String,
     /// The commit on the seed without them.
     commit: String,
 }
@@ -245,14 +252,20 @@ async fn settle_untimed(
             )
             .await
             .is_ok_and(|o| o.status.code() == Some(0));
-        return Ok(if inside {
+        // Issue 1117: a session before it ran on an earlier worker, whose message for the commit was another.
+        let found = if inside {
+            Some(plan.commit.clone())
+        } else {
+            made_before(repo, seed, &plan.tree, &head).await
+        };
+        return Ok(if let Some(found) = found {
             based(
-                &plan.commit,
+                &found,
                 format!(
                     "the run's base is the commit {} that took the earlier records out",
-                    dox::short(&plan.commit)
+                    dox::short(&found)
                 ),
-                &plan.commit,
+                &found,
             )
         } else {
             kept(
@@ -783,25 +796,66 @@ async fn plan(wt: &Worktree, seed: &str, agent_data: &Path) -> Result<Plan, Stri
             ));
         }
     }
-    let commit = build_commit(repo, agent_data, seed, &remove)
+    let (tree, commit) = build_commit(repo, agent_data, seed, &remove)
         .await
         .map_err(|e| git_why(&e))?;
     Ok(Plan {
         folder,
         all,
         remove,
+        tree,
         commit,
     })
 }
 
+/// Issue 1117: the commit an earlier worker made for this seed, found in the history from the seed to `head`: a commit whose only parent is
+/// the seed, whose tree is `tree` (the seed without the entries that go), whose subject is [`SUBJECT`] and whose author and committer
+/// addresses are the harness's. The message of a worker before issue 1117 was another, so a newer worker computes another commit for the
+/// same seed and must find the earlier one here; nothing of the work tree is read and nothing is written. `None` when there is none or a
+/// git call fails.
+async fn made_before(repo: &Path, seed: &str, tree: &str, head: &str) -> Option<String> {
+    let range = format!("{seed}..{head}");
+    let listing = dox::git_text(
+        repo,
+        &["rev-list", "--parents", "--ancestry-path", &range],
+        &[],
+        None,
+    )
+    .await
+    .ok()?;
+    for line in listing.lines() {
+        let mut ids = line.split(' ');
+        let (Some(id), Some(parent), None) = (ids.next(), ids.next(), ids.next()) else {
+            continue;
+        };
+        if parent != seed {
+            continue;
+        }
+        let facts = dox::git_text(
+            repo,
+            &["log", "-1", "--format=%T%n%ae%n%ce%n%s", id],
+            &[],
+            None,
+        )
+        .await
+        .ok()?;
+        let harness = workspace::HARNESS_AUTHOR.1;
+        let want = [tree, harness, harness, SUBJECT];
+        if facts.lines().eq(want.iter().copied()) {
+            return Some(id.to_string());
+        }
+    }
+    None
+}
+
 /// Builds the commit with plumbing only: no file of the work tree is read, no hook, no attribute and no setting of the repository is
-/// consulted. The result is a function of the seed and of the entries that go.
+/// consulted. The result, the tree and the commit, is a function of the seed and of the entries that go.
 async fn build_commit(
     repo: &Path,
     agent_data: &Path,
     seed: &str,
     remove: &[Entry],
-) -> Result<String, WsError> {
+) -> Result<(String, String), WsError> {
     let index = dox::index_path(agent_data);
     let result = build_commit_in(repo, &index, seed, remove).await;
     let _ = std::fs::remove_file(&index);
@@ -813,7 +867,7 @@ async fn build_commit_in(
     index: &Path,
     seed: &str,
     remove: &[Entry],
-) -> Result<String, WsError> {
+) -> Result<(String, String), WsError> {
     let _ = std::fs::remove_file(index);
     dox::git_text(repo, &["read-tree", seed], &[], Some(index)).await?;
     for chunk in remove.chunks(CHUNK) {
@@ -827,7 +881,7 @@ async fn build_commit_in(
     let when = dox::committer_time(&raw)
         .ok_or_else(|| WsError::Git("cat-file: the seed has no committer time".to_string()))?;
     let date = format!("{when} +0000");
-    dox::git_text(
+    let commit = dox::git_text(
         repo,
         &[
             "-c",
@@ -842,7 +896,8 @@ async fn build_commit_in(
         &[("GIT_AUTHOR_DATE", &date), ("GIT_COMMITTER_DATE", &date)],
         None,
     )
-    .await
+    .await?;
+    Ok((tree, commit))
 }
 
 // ---- part two: the checkout -----------------------------------------------------------------------------------------------------------
@@ -1113,6 +1168,30 @@ mod tests {
         }
         assert!(MESSAGE.contains("run.remove_earlier_records = false"));
         assert!(MESSAGE.contains("git show <this commit>^:<path>"));
+    }
+
+    // Issue 1117: the message says that scripts a run kept there go too, and how to list every file that went.
+    #[test]
+    fn i1117_the_message_names_the_scripts_and_how_to_list_what_went() {
+        assert!(
+            MESSAGE.contains("every file that only runs wrote"),
+            "{MESSAGE}"
+        );
+        assert!(MESSAGE.contains("any script a run kept there"), "{MESSAGE}");
+        assert!(
+            MESSAGE.contains("`git show --name-only <this commit>` lists every file that went"),
+            "{MESSAGE}"
+        );
+    }
+
+    // Issue 1117: the kinds of record the message names are examples, so its list says "among them": every file only runs wrote in the two
+    // folders goes, whatever it is.
+    #[test]
+    fn i1117_the_message_names_its_kinds_of_record_as_examples() {
+        assert!(
+            MESSAGE.contains("folders of the records folder, among them the goal card"),
+            "{MESSAGE}"
+        );
     }
 
     #[test]

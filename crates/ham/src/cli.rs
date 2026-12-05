@@ -28,7 +28,9 @@ use ham_core::command::{Command, DirectArgs, Invocation, PullArtifact, TargetArg
 use ham_core::config::{Config, download_dir};
 use ham_core::exit::{ERROR, USAGE, exit_code};
 use ham_core::render::{FinalCard, final_card};
-use ham_core::request::{resolve_run_settings_with_stage, wants_stage_model};
+use ham_core::request::{
+    resolve_run_settings_with_stage_defaults, wants_stage_engine_of, wants_stage_model,
+};
 use ham_core::sanitize::sanitize_line;
 use ham_core::state::RunState;
 use harness_protocol::api::v1::{RunSummary, RunTarget};
@@ -745,18 +747,29 @@ async fn cmd_start_direct(
     // there and to none for any other client (design decision B). A start with `--no-follow` shows nothing after its line (issue 1068).
     let follow = crate::watch::follow_of_start(args.no_follow, json, interactive());
     let dashboard = follow == crate::watch::Follow::Dashboard;
-    // When nothing the user set chooses the model, the stage's own default does (issue 1065): one GET /v1/direct/models asks for it. A list that
-    // cannot be read leaves the built-in default, as before the setting existed; the model line names the source.
-    let stage = if wants_stage_model(cfg, &env, args) {
-        api.direct_models().await.ok().map(|served| served.default)
+    // When nothing the user set chooses the model or the engine, the stage's own defaults do (issue 1065): one GET /v1/direct/models asks for
+    // them. A list that cannot be read leaves the built-in defaults, as before the settings existed; the model line names the source.
+    let served = if wants_stage_model(cfg, &env, args) || wants_stage_engine_of(cfg, args) {
+        api.direct_models().await.ok()
     } else {
         None
     };
-    let resolved =
-        match resolve_run_settings_with_stage(cfg, &env, args, dashboard, stage.as_deref()) {
-            Ok(r) => r,
-            Err(e) => return fail(e),
-        };
+    let stage = served.as_ref().map(|s| s.default.clone());
+    let stage_engine = served
+        .as_ref()
+        .and_then(|s| s.default_engine)
+        .map(|e| e.as_str().to_string());
+    let resolved = match resolve_run_settings_with_stage_defaults(
+        cfg,
+        &env,
+        args,
+        dashboard,
+        stage.as_deref(),
+        stage_engine.as_deref(),
+    ) {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
     let chosen = (
         resolved.model.id.clone(),
         resolved.model.name.clone(),
@@ -1022,7 +1035,9 @@ async fn tui_dashboard(api: &CliApi, run_id: &str, dir: PathBuf, cfg: &Config) -
         Err(e) => return fail(e),
     };
     let mut app = tui_app(nonce, cfg);
-    app.set_stage_model(stage_model_for_tui(api, cfg, &env).await);
+    let (stage_model, stage_engine) = stage_defaults_for_tui(api, cfg, &env).await;
+    app.set_stage_engine(stage_engine);
+    app.set_stage_model(stage_model);
     let mut first = app.open_run(run_id);
     // The chat opens without the Runs screen: the list is read once, so that the history has the prompts of earlier runs.
     first.extend(app.load_earlier_runs());
@@ -1072,6 +1087,40 @@ pub async fn stage_model_for_tui<P: ControlPlane>(
         return None;
     }
     api.direct_models().await.ok().map(|list| list.default)
+}
+
+/// The stage's own default model and default engine for the terminal app (issue 1065), read with one `GET /v1/direct/models` only when the user set
+/// nothing that chooses one of them. Each is `None` when the user chose it, when the stage names none, and when the stage's list cannot be read.
+pub async fn stage_defaults_for_tui<P: ControlPlane>(
+    api: &Api<P>,
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (Option<String>, Option<String>) {
+    let model = ham_core::models::wants_stage_default(None, &config_cmd::model_prefs(env, cfg));
+    let engine = ham_core::engines::wants_stage_engine(None, cfg.default_engine.as_deref());
+    if !model && !engine {
+        return (None, None);
+    }
+    match api.direct_models().await {
+        Ok(list) => (
+            model.then_some(list.default),
+            list.default_engine
+                .filter(|_| engine)
+                .map(|e| e.as_str().to_string()),
+        ),
+        Err(_) => (None, None),
+    }
+}
+
+/// [`stage_defaults_for_tui`] through the backend the New run form starts on, as [`stage_model_for_tui_on`] reads it.
+pub async fn stage_defaults_for_tui_on<P: ControlPlane>(
+    api: &Api<P>,
+    backend: Option<&str>,
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (Option<String>, Option<String>) {
+    let aimed = backend.map_or_else(|| api.clone(), |alias| api.on(alias));
+    stage_defaults_for_tui(&aimed, cfg, env).await
 }
 
 /// [`stage_model_for_tui`] through the backend the New run form starts on (`backend`: `--backend`, else `default_backend`; issue 1065). It is read
@@ -1155,7 +1204,10 @@ async fn tui_session(backend: Option<String>) -> i32 {
     };
     let start_on = chosen.or_else(|| cfg.default_backend.clone());
     let mut app = tui_app(nonce, &cfg);
-    app.set_stage_model(stage_model_for_tui_on(&api, start_on.as_deref(), &cfg, &env).await);
+    let (stage_model, stage_engine) =
+        stage_defaults_for_tui_on(&api, start_on.as_deref(), &cfg, &env).await;
+    app.set_stage_engine(stage_engine);
+    app.set_stage_model(stage_model);
     // The Runs list names the backend of a run from the plane's run map; the composer starts on the backend `--backend` or `default_backend` names.
     crate::tui::attach_backends(&mut app, api.plane(), start_on);
     let mut first = app.start();
@@ -1228,8 +1280,13 @@ async fn cmd_pull<P: ControlPlane>(
     if let Err(e) = api.poll(&mut state).await {
         return fail_out(out, format!("reading events: {e}"));
     }
-    let view = state.view();
     let detail = api.get_run(run_id).await.ok();
+    // Issue 1151: the card says why the run stopped with the reason the summary stores; no event carries it.
+    let view = state.view().with_status_reason(
+        detail
+            .as_ref()
+            .and_then(|d| d.summary.status_reason.as_deref()),
+    );
     // The clean-checkout test report of the zip, beside the label and never in it: the card carries its `Tests` line. The
     // zip is read once; the card and the `--json` member use the same summary.
     let report = crate::report::summary_of_pulled(&pulled);
@@ -1696,11 +1753,7 @@ async fn cmd_runs<P: ControlPlane>(api: &Api<P>, probes: bool, json: bool, out: 
         out.out_line(json!({ "runs": runs }));
     } else {
         for r in &rows {
-            let line = runs_line_tagged(
-                &r.summary,
-                r.name.as_deref(),
-                r.tags.as_deref().unwrap_or_default(),
-            );
+            let line = runs_row_line(r);
             out.out_line(if multi {
                 line_with_backend(&line, api.plane().backend_of(&r.summary.run_id))
             } else {
@@ -1743,7 +1796,9 @@ fn line_with_backend(line: &str, alias: Option<String>) -> String {
 /// (the harness label of how the run ended) are added when the row carries them (issues 1075, 1077 and 1080), each cleaned like every API
 /// string. The row's `title`, the first line of the prompt, is not added. The `phase` is written as the line writes it:
 /// `delivered` for a run that delivered (`complete`, `paused` or `stalled`) whose stored phase
-/// is `delivering`, every other pair as stored. `ham runs`, `ham watch --json` and this JSON agree.
+/// is `delivering`, every other pair as stored. `ham runs`, `ham watch --json` and this JSON agree, except that a run the model provider stopped
+/// reads `provider stopped it; work so far saved` on the line and keeps `delivered` here, where `statusReason` says why (issue 1151).
+/// `providerDetail` is that run's provider's text (issue 1151), as the line shows it.
 pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     let mut v = serde_json::to_value(&r.summary).unwrap_or_default();
     if let Some(obj) = v.as_object_mut() {
@@ -1767,6 +1822,17 @@ pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     }
     if let (Some(tags), Some(obj)) = (&r.tags, v.as_object_mut()) {
         obj.insert("tags".into(), json!(clean_tags(tags)));
+    }
+    // Issue 1151: the provider's text of a run the model provider stopped, as the line shows it.
+    if let (Some(d), Some(obj)) = (r.provider_detail.as_deref(), v.as_object_mut()) {
+        obj.insert(
+            "providerDetail".into(),
+            json!(ham_core::render::provider_detail_shown(d)),
+        );
+    }
+    // Issue 1099: the tags of the list that the run carries from its parent, when the row names any.
+    if let (Some(carried), Some(obj)) = (&r.tags_from_parent, v.as_object_mut()) {
+        obj.insert("tagsFromParent".into(), json!(clean_tags(carried)));
     }
     v
 }
@@ -1815,6 +1881,28 @@ fn held_words(r: &RunSummary) -> Option<String> {
     }
 }
 
+/// One `ham runs` line of a row of the list route: [`runs_line_carried`] of its summary, name, tags and the tags it carries from its
+/// parent (issue 1099), then (issue 1151) the provider's text of a run the model provider stopped, `  provider detail: <text>`, as
+/// [`ham_core::render::provider_detail_shown`] cuts it.
+pub fn runs_row_line(r: &ham_core::run_index::RunRow) -> String {
+    let mut line = runs_line_carried(
+        &r.summary,
+        r.name.as_deref(),
+        r.tags.as_deref().unwrap_or_default(),
+        r.tags_from_parent.as_deref().unwrap_or_default(),
+    );
+    if let Some(d) = r
+        .provider_detail
+        .as_deref()
+        .map(ham_core::render::provider_detail_shown)
+        .filter(|d| !d.is_empty())
+    {
+        line.push_str("  provider detail: ");
+        line.push_str(&d);
+    }
+    line
+}
+
 /// One `ham runs` line: run id, status (phase), target and creation time, then why a cleared run
 /// ended early (`ended early: <STATUS> <error>: <cause>`, the reaper's `aborted`), then `  probe` for
 /// a run a probe wrote.
@@ -1832,6 +1920,17 @@ pub fn runs_line_named(r: &RunSummary, name: Option<&str>) -> String {
 /// before the trailers, so every byte up to the name is what it was and the trailers still end the line. No tags, no bracket. The tags pass
 /// [`clean_tags`] whoever the caller is.
 pub fn runs_line_tagged(r: &RunSummary, name: Option<&str>, tags: &[String]) -> String {
+    runs_line_carried(r, name, tags, &[])
+}
+
+/// [`runs_line_tagged`] for a follow-up that carries tags from its parent (issue 1099): the run's own tags in the bracket, then
+/// `  from parent [d e]` with the tags of `tags` whose key is in `carried`. No carried tag, the line of [`runs_line_tagged`].
+pub fn runs_line_carried(
+    r: &RunSummary,
+    name: Option<&str>,
+    tags: &[String],
+    carried: &[String],
+) -> String {
     let v = serde_json::to_value(r).unwrap_or_default();
     let target = match &r.target {
         RunTarget::Repo { repo } => repo.to_string(),
@@ -1848,7 +1947,11 @@ pub fn runs_line_tagged(r: &RunSummary, name: Option<&str>, tags: &[String]) -> 
         "{}  {} ({}){}  {}  {}",
         sanitize_line(&r.run_id),
         v["status"].as_str().unwrap_or("-"),
-        ham_core::render::phase_listed(Some(r.status), Some(r.phase)),
+        ham_core::render::phase_listed_for(
+            Some(r.status),
+            Some(r.phase),
+            r.status_reason.as_deref()
+        ),
         session,
         sanitize_line(&target),
         sanitize_line(&r.created_at),
@@ -1858,9 +1961,21 @@ pub fn runs_line_tagged(r: &RunSummary, name: Option<&str>, tags: &[String]) -> 
         line.push_str(name.trim());
     }
     let tags = clean_tags(tags);
-    if !tags.is_empty() {
+    let carried: std::collections::HashSet<String> = clean_tags(carried)
+        .iter()
+        .map(|t| ham_core::runtag::grammar::key_of(t))
+        .collect();
+    let (from_parent, own): (Vec<String>, Vec<String>) = tags
+        .into_iter()
+        .partition(|t| carried.contains(&ham_core::runtag::grammar::key_of(t)));
+    if !own.is_empty() {
         line.push_str("  [");
-        line.push_str(&tags.join(" "));
+        line.push_str(&own.join(" "));
+        line.push(']');
+    }
+    if !from_parent.is_empty() {
+        line.push_str("  from parent [");
+        line.push_str(&from_parent.join(" "));
         line.push(']');
     }
     if let Some(a) = &r.aborted {

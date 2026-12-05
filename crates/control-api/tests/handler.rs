@@ -300,6 +300,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         operators: vec!["arn:aws:sts::800000000022:assumed-role/Admin/*".into()],
         repo_names: Default::default(),
         default_model: None,
+        default_engine: None,
     }
 }
 

@@ -162,6 +162,22 @@ pub fn prompt_guard(engine: &str) -> Option<crate::acp::PromptGuard> {
     }
 }
 
+/// Issue 1151: the release of the second engine on which [`content_filter_stop`] was read (the pin in `engine/sources/opencode.toml`). A
+/// test fails when the pin moves, so the stop is read again in the new release before the pin goes on.
+pub const CONTENT_FILTER_STOP_READ_ON: &str = "2.2.6";
+
+/// Issue 1151: the stop reason with which `engine` ends a prompt whose response the provider's content filter blocked, for an engine that
+/// says so with a stop reason and not with an error. The second engine, read on [`CONTENT_FILTER_STOP_READ_ON`], ends such a prompt
+/// `refusal` and sends no error and none of the provider's text: its ACP layer gives `refusal` exactly for the finish `content-filter`
+/// (Bedrock's `content_filtered` and `guardrail_intervened`, Anthropic's own `refusal`) and for its error `provider.content-filter`. The
+/// first engine answers such a prompt with error -32603 and its own sentence, so its `refusal` stays the model's own stop: `None`.
+pub fn content_filter_stop(engine: &str) -> Option<&'static str> {
+    match engine {
+        super::opencode::ENGINE => Some("refusal"),
+        _ => None,
+    }
+}
+
 /// The engine's last word on its launch environment, after the modules added theirs (the tool server's address) and the stage's kill
 /// switches are known. `template` is the profile's `[mcp]` template. An engine with nothing to add leaves the environment alone.
 pub fn finalize_env(

@@ -1358,3 +1358,31 @@ async fn b961_several_backends_hand_over_nothing() {
     assert_eq!(ids(&got.read), ids(&today.read));
     assert_eq!(got.index, today.index);
 }
+
+// Issue 1099: with two backends the index entry of a row holds the tags the row names as carried from the parent, as with one.
+#[tokio::test]
+async fn i1099_with_two_backends_the_entry_holds_the_carried_tags() {
+    let l = log();
+    let mut carried = row("W1", "2026-11-04T10:00:01Z");
+    carried["title"] = serde_json::json!("fix the thing");
+    carried["tags"] = serde_json::json!(["topic:own", "topic:older"]);
+    carried["tagsFromParent"] = serde_json::json!(["topic:older"]);
+    let mut planes = Planes::new();
+    planes.insert(
+        "work".into(),
+        Ok(Fake::new(&l, "work", ok_list(vec![carried]))),
+    );
+    planes.insert("spare".into(), Ok(Fake::new(&l, "spare", ok_list(vec![]))));
+    let b = Arc::new(
+        backends(vec![def("work", false), def("spare", false)], None, planes)
+            .await
+            .unwrap(),
+    );
+    let api = Api::new(Arc::clone(&b));
+    let read = api.read_runs_indexed(Refresh::Manual).await.unwrap();
+    assert_eq!(read.index.len(), 1, "{:?}", read.index);
+    assert_eq!(
+        read.index[0].tags_from_parent,
+        vec!["topic:older".to_string()]
+    );
+}

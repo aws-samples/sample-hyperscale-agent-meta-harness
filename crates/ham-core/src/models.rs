@@ -539,6 +539,8 @@ impl Models {
     /// The list as the server and `ham models --json` show it.
     pub fn list(&self) -> ModelList {
         ModelList {
+            // The stage's own default engine (issue 1065) is the server's to add; a compiled-in list names none.
+            default_engine: None,
             default: self
                 .default_model()
                 .map(|m| m.id.clone())

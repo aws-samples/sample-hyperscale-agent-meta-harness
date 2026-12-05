@@ -41,6 +41,9 @@ delivery) and (the run machine and `run-session`). `statemachines/` holds the tw
 - The stage's own default model (`lib/config.ts` `parseDefaultModel`, `selectableDefaultModels`, `DEFAULT_MODEL`; `lib/stacks/control.ts`; test `test/default-model.test.ts`): the optional
   `defaultModel` of the account-file entry is the id of a row of the default engine in `engine/catalog/models.json` with a smoke record; the control-api function gets it as
   `HAMH_DEFAULT_MODEL` and the control stack prints the output `DefaultModel`, both only when it is set, so a stage without it has the template it had.
+- The stage's own default engine (`lib/config.ts` `parseDefaultEngine`, `STAGE_DEFAULT_ENGINES`, `DEFAULT_ENGINE`; `lib/stacks/control.ts`; test `test/default-engine.test.ts`): the
+  optional `defaultEngine` of the account-file entry is the lowercase id of an engine this release deploys (`STAGE_DEFAULT_ENGINES`, held equal to `RUN_ENGINE_SET` by the test);
+  the control-api function gets it as `HAMH_DEFAULT_ENGINE` and the control stack prints the output `DefaultEngine`, both only when it is set.
 - Stacks, in deploy order (`scripts/lib/deploy.py` DEPLOY_PRIORITY, then the manifest's dependencies): `network` (the VPC, one NAT gateway and
   Network Firewall allowlist of the Bedrock names of the other inference Regions, the Mantle names and `api.osv.dev`; interface endpoints; the S3
   gateway endpoint policy that binds each bucket pattern to its owner or, for AgentCore session storage, to the AgentCore service principal; Route 53 Resolver query logging), `security` (the data key, the engine-policy signing key, the

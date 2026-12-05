@@ -1273,6 +1273,8 @@ where
                     .and_then(Value::as_str)
                     .map(|r| r.strip_prefix("refs/heads/").unwrap_or(r))
                     .filter(|b| !b.is_empty() && *b != text::PR_DESTINATION_BRANCH);
+                // Issue 1114: the pull request targets that branch unless the request keeps it on main (`run.pr_into_base = false`).
+                let aimed = request.pr_into_base != Some(false);
                 let facts = PrFacts {
                     run_id,
                     engine,
@@ -1297,9 +1299,13 @@ where
                         }
                         _ => None,
                     },
-                    // Issue 1114: a pull request that the gateway does not aim (no follow-up) targets `main`.
+                    // Issue 1114: a pull request that is no follow-up targets the branch the run started from, or `main` with the switch off.
                     started_from: match (&follow_up, started_branch, base_sha.as_deref()) {
-                        (None, Some(branch), Some(commit)) => Some(StartedFrom { branch, commit }),
+                        (None, Some(branch), Some(commit)) => Some(StartedFrom {
+                            branch,
+                            commit,
+                            aimed,
+                        }),
                         _ => None,
                     },
                     // Issue 1111: a follow-up that agentd measured from another commit than the staged base was measured from the commit that
@@ -1335,6 +1341,12 @@ where
                         member["pullRequestUrl"] = json!(u);
                     }
                     push["followUp"] = member;
+                }
+                // Issue 1114: the gateway aims the pull request at the branch the run started from while that branch holds the commit it had.
+                if let (None, Some(branch), Some(commit), true) =
+                    (&follow_up, started_branch, base_sha.as_deref(), aimed)
+                {
+                    push["aimBase"] = json!({"ref": format!("refs/heads/{branch}"), "sha": commit});
                 }
                 (Some(push), None)
             }

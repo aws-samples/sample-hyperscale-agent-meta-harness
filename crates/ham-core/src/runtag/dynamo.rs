@@ -34,8 +34,10 @@ pub const RUN_TAGS_OFF: &str = "runTagsOff";
 pub const RUN_TAGS_REV: &str = "runTagsRev";
 /// `runTagsInh`: the parent run whose user and off lists were copied.
 pub const RUN_TAGS_INH: &str = "runTagsInh";
-/// The eight attributes of the tag branch and the edit route.
-pub const TAG_ATTRIBUTES: [&str; 8] = [
+/// `runTagsParent` (issue 1099): the tags of `runTags` that a follow-up carries from its parent, in the list's order; absent when none.
+pub const RUN_TAGS_PARENT: &str = "runTagsParent";
+/// The nine attributes of the tag branch and the edit route.
+pub const TAG_ATTRIBUTES: [&str; 9] = [
     RUN_TAGS,
     RUN_TAGS_AT,
     RUN_TAGS_MODEL,
@@ -44,6 +46,7 @@ pub const TAG_ATTRIBUTES: [&str; 8] = [
     RUN_TAGS_OFF,
     RUN_TAGS_REV,
     RUN_TAGS_INH,
+    RUN_TAGS_PARENT,
 ];
 const RUN_ID: &str = "runId";
 const CREATED_AT: &str = "createdAt";
@@ -198,12 +201,14 @@ pub fn inherit_update(
     Some(b.finish("attribute_not_exists(#runTagsInh) AND attribute_not_exists(#runTagsRev)"))
 }
 
-/// The automatic step, once: the list (left out when empty), the marker `runTagsAt`, and the route and version when the model answered.
-/// The condition `attribute_not_exists(runTagsAt)` makes a second op, a retry or a duplicate event, a no-op.
+/// The automatic step, once: the list (left out when empty), the tags of it a follow-up carries from its parent (`runTagsParent`, left out
+/// when none; issue 1099), the marker `runTagsAt`, and the route and version when the model answered. The condition
+/// `attribute_not_exists(runTagsAt)` makes a second op, a retry or a duplicate event, a no-op.
 pub fn auto_update(
     run_id: &str,
     created_at: &str,
     tags: &[String],
+    carried: &[String],
     at: &str,
     answered: Option<Answered<'_>>,
 ) -> UpdateSpec {
@@ -211,6 +216,9 @@ pub fn auto_update(
     b.creation(run_id, created_at);
     if !tags.is_empty() {
         b.set(RUN_TAGS, ":tags", strings(tags));
+    }
+    if !carried.is_empty() {
+        b.set(RUN_TAGS_PARENT, ":parent", strings(carried));
     }
     b.set(RUN_TAGS_AT, ":at", Av::S(at.to_string()));
     if let Some(a) = answered {

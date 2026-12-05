@@ -148,11 +148,14 @@ pub trait Store: Send + Sync {
     /// Records the end of a run on its search item: the outcome word when there is one, and the time. An upsert that
     /// sets only those fields (and the key fields where the item is new), and never replaces a later time with an earlier one, so it holds
     /// in any order with the start's write and the backfill. A repeat is harmless.
+    /// Issue 1151: with an outcome, `provider_detail` is the provider's text of a run the model provider stopped, set in the same update,
+    /// and `None` takes an earlier one off; without an outcome it is not named.
     fn touch_run_index(
         &self,
         run: &RunItem,
         outcome: Option<&str>,
         last_activity: &str,
+        provider_detail: Option<&str>,
     ) -> impl Future<Output = Res<()>> + Send;
     /// The name stored on the run's search item, `None` when the item holds none or does not exist. A consistent read:
     /// a retry of the naming op must see the name its first invocation wrote. A store without search items has no names.
@@ -220,10 +223,11 @@ pub trait Store: Send + Sync {
         &self,
         run: &RunItem,
         tags: &[String],
+        carried: &[String],
         at: &str,
         answered: Option<Answered<'_>>,
     ) -> impl Future<Output = Res<bool>> + Send {
-        let _ = (run, tags, at, answered);
+        let _ = (run, tags, carried, at, answered);
         async { Ok(false) }
     }
     /// Writes the run's research policy row into the research table unless the run already has one, so a retried `prepare`

@@ -73,6 +73,7 @@ fn i1110_each_round_is_listed_with_the_engines_times_word_and_calls() {
                 ended_at: Some("2026-12-02T23:47:37Z".into()),
                 status: Some("completed".into()),
                 iterations: Some(4),
+                changed_files: None,
             },
             DirectGoalRound {
                 process: 1,
@@ -81,9 +82,35 @@ fn i1110_each_round_is_listed_with_the_engines_times_word_and_calls() {
                 ended_at: Some("2026-12-03T00:15:32Z".into()),
                 status: Some("completed".into()),
                 iterations: Some(17),
+                changed_files: None,
             },
         ]
     );
+}
+
+// Protocol 1.75.0: the files the worker counted when it read a round's end line alone go to that round; a read that ended two rounds
+// measured the tree once for both, so neither gets a count; a read that ended none gives none.
+#[test]
+fn i1110_the_files_counted_at_a_read_go_to_the_one_round_that_read_ended() {
+    let mut s = seen(&[start(1, T0), end(1, T0 + 1_000, "completed", 4)]);
+    s.note_changed(Some(2));
+    assert_eq!(s.listed().unwrap().rounds[0].changed_files, Some(2));
+    let mut s = seen(&[
+        start(1, T0),
+        end(1, T0 + 1_000, "completed", 4),
+        start(2, T0 + 2_000),
+        end(2, T0 + 3_000, "completed", 2),
+    ]);
+    s.note_changed(Some(5));
+    let g = s.listed().unwrap();
+    assert!(
+        g.rounds.iter().all(|r| r.changed_files.is_none()),
+        "{:?}",
+        g.rounds
+    );
+    let mut s = seen(&[start(1, T0)]);
+    s.note_changed(Some(1));
+    assert_eq!(s.listed().unwrap().rounds[0].changed_files, None);
 }
 
 #[test]
@@ -338,6 +365,36 @@ async fn i1110_the_summary_of_a_goal_loop_run_lists_every_round_of_the_log() {
     }
     let wire = serde_json::to_value(d.summary()).unwrap();
     assert!(wire.get("goalRounds").is_some(), "{wire}");
+}
+
+// Protocol 1.75.0: the whole agent. In the scenario the first follow-up round (2) edits one file and the next (3) edits none; each round's
+// start is followed by 400 ms of silence, far longer than the 20 ms between two reads, so each end line is read alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1110_the_summary_says_how_many_files_each_round_changed() {
+    let d = Direct::start(Opts {
+        scenario: "goal_loop_counts_changed_files",
+        timeout_s: 60,
+        ..Opts::default()
+    })
+    .await;
+    let goal =
+        GoalHook::for_engine("cline", settings()).expect("the plugin folder is in the repository");
+    run(&d, vec![goal]).await;
+    let s = d.summary();
+    assert_eq!(
+        s.outcome,
+        DirectOutcome::ReportedDone,
+        "{}",
+        d.engine_trace()
+    );
+    let g = s
+        .goal_rounds
+        .expect("the summary lists the goal loop's rounds");
+    let files = |n: u64| g.rounds.iter().find(|r| r.n == n).map(|r| r.changed_files);
+    // The first round, the prompt's, is counted against the tree as the session began: it wrote the files of its transcript.
+    assert!(files(1).flatten().is_some_and(|n| n >= 1), "{:?}", g.rounds);
+    assert_eq!(files(2), Some(Some(1)), "{:?}", g.rounds);
+    assert_eq!(files(3), Some(Some(0)), "{:?}", g.rounds);
 }
 
 #[tokio::test(flavor = "multi_thread")]

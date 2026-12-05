@@ -40,7 +40,7 @@ pub struct Classified {
     pub outcome: DirectOutcome,
     /// Telemetry only; the machine never branches on it.
     pub turn_outcome: TurnOutcome,
-    /// At most 300 characters, no control character, no secret.
+    /// At most 1,000 characters (`MAX_DIRECT_DETAIL_CHARS`), no control character, no secret.
     pub detail: Option<String>,
     pub fault_hint: Option<FaultHint>,
 }
@@ -98,7 +98,8 @@ pub fn redact_key_ids(text: &str) -> String {
     out
 }
 
-/// A detail line: on one line, control characters replaced by spaces, key IDs redacted, at most 300 characters.
+/// A detail line: on one line, control characters replaced by spaces, key IDs redacted, at most 1,000 characters (`MAX_DIRECT_DETAIL_CHARS`;
+/// a longer text is cut there with no mark).
 pub fn scrub_detail(text: &str) -> String {
     let one_line: String = text
         .chars()
@@ -208,7 +209,7 @@ fn engine_stop_hint(shape: Shape) -> FaultHint {
 }
 
 /// A stop a module of the seam asked for (`TurnVote::Stop`, `crate::direct::hooks`): the run ends here as a "stopped" row, with
-/// the module's words as the detail (one scrubbed line, at most 300 characters). It uses row 14 (`stopped_other`): the harness records
+/// the module's words as the detail (one scrubbed line, at most 1,000 characters). It uses row 14 (`stopped_other`): the harness records
 /// that it ended the run and why, and says nothing about the work. Pure.
 pub fn stopped_by_module(detail: &str) -> Classified {
     classified(
@@ -345,13 +346,16 @@ pub fn classify(raw: &RawEnd) -> Classified {
             Some("the engine did not answer session/cancel within the grace".into()),
             None,
         ),
-        // Row 10: a JSON-RPC error answering the prompt, after the engine's own retries.
-        Watched::Done(Err(e @ AcpError::Rpc { .. })) => classified(
-            O::StoppedProviderError,
-            T::Failed,
-            Some(e.to_string()),
-            e.fault_hint(),
-        ),
+        // Row 10: a JSON-RPC error answering the prompt, after the engine's own retries, or the stop with which an engine says that the
+        // provider's content filter blocked the response (issue 1151, `AcpError::EngineBlocked`).
+        Watched::Done(Err(e @ (AcpError::Rpc { .. } | AcpError::EngineBlocked { .. }))) => {
+            classified(
+                O::StoppedProviderError,
+                T::Failed,
+                Some(e.to_string()),
+                e.fault_hint(),
+            )
+        }
         // Row 11: the process closed its output or broke the protocol.
         Watched::Done(Err(e)) => classified(
             O::StoppedEngineDied,

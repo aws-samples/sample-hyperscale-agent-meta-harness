@@ -569,7 +569,7 @@ impl Watch {
     }
 
     /// The sentences after the first one of a stop. The first sentence is the reason the run's label carries (at most 120 characters). The
-    /// detail as a whole is cut at 300 characters (`MAX_DIRECT_DETAIL_CHARS`), so what the user can run next comes before the facts that explain
+    /// detail as a whole is cut at 1,000 characters (`MAX_DIRECT_DETAIL_CHARS`), so what the user can run next comes before the facts that explain
     /// the count: a cut then loses a fact and never the command.
     fn tail_sentences(&self, view: CpuView) -> String {
         let mut out: Vec<String> = Vec::new();

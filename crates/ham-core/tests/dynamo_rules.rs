@@ -308,6 +308,7 @@ fn all_updates() -> Vec<(&'static str, UpdateSpec)> {
                 "R1",
                 "2026-10-20T16:00:00Z",
                 &tags,
+                &[],
                 "2026-10-20T16:00:05Z",
                 answered,
             ),
@@ -318,6 +319,7 @@ fn all_updates() -> Vec<(&'static str, UpdateSpec)> {
                 "R1",
                 "2026-10-20T16:00:00Z",
                 &tags,
+                &[],
                 "2026-10-20T16:00:05Z",
                 None,
             ),
@@ -327,6 +329,7 @@ fn all_updates() -> Vec<(&'static str, UpdateSpec)> {
             auto_update(
                 "R1",
                 "2026-10-20T16:00:00Z",
+                &[],
                 &[],
                 "2026-10-20T16:00:05Z",
                 answered,
@@ -639,5 +642,41 @@ fn each_writer_names_only_its_own_attributes() {
     none_of(
         "inherit",
         &["runTags", "runTagsAt", "runTagsModel", "runTagsVer"],
+    );
+}
+
+// Issue 1099: the automatic write stores the tags a follow-up carries from its parent in `runTagsParent`, beside the list, and names no
+// such attribute when it carries none.
+#[test]
+fn i1099_the_automatic_write_stores_the_carried_tags_beside_the_list() {
+    let tags = vec!["topic:own".to_string(), "topic:carried".to_string()];
+    let spec = auto_update(
+        "R1",
+        "2026-10-20T16:00:00Z",
+        &tags,
+        &tags[1..],
+        "2026-10-20T16:00:05Z",
+        None,
+    );
+    assert_eq!(expr_rejects(&spec), None, "{spec:?}");
+    let alias = spec
+        .names
+        .iter()
+        .find(|(_, n)| n.as_str() == "runTagsParent")
+        .map(|(a, _)| a.clone())
+        .expect("the attribute is named");
+    assert!(spec.expression.contains(&alias), "{spec:?}");
+    assert!(TAG_ATTRIBUTES.contains(&"runTagsParent"));
+    let none = auto_update(
+        "R1",
+        "2026-10-20T16:00:00Z",
+        &tags,
+        &[],
+        "2026-10-20T16:00:05Z",
+        None,
+    );
+    assert!(
+        !none.names.values().any(|n| n == "runTagsParent"),
+        "{none:?}"
     );
 }

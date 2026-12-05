@@ -317,6 +317,10 @@ const UNAVAILABLE_WORDS: [&str; 5] = [
 /// request, is retried here; every other error is [`RetryClass::Never`]. A replayed history the provider refuses is
 /// [`RetryClass::HistoryUnusable`] whatever the retry flag says.
 pub fn classify_failure(err: &AcpError) -> RetryClass {
+    // Issue 1151: an engine's own stop for a content-filter block is the same block as the first engine's error.
+    if matches!(err, AcpError::EngineBlocked { .. }) {
+        return RetryClass::ContentFilter;
+    }
     let AcpError::Rpc {
         code: -32603,
         message,
@@ -665,6 +669,25 @@ pub(crate) async fn disk_boundary(
     }
 }
 
+/// Issue 1151: the answer of a prompt of `engine` as the ladder and the stop table read it. An answer whose stop reason is the engine's sign
+/// of a content-filter block (`crate::engine::config::content_filter_stop`) is [`AcpError::EngineBlocked`]; every other result is as it came.
+pub fn read_answer(
+    engine: &str,
+    result: Result<(PromptDone, Option<Usage>), AcpError>,
+) -> Result<(PromptDone, Option<Usage>), AcpError> {
+    match (&result, crate::engine::config::content_filter_stop(engine)) {
+        (Ok((done, _)), Some(stop)) if done.stop_reason == stop => Err(AcpError::EngineBlocked {
+            engine: harness_protocol::common::ENGINE_DISPLAY_NAMES
+                .iter()
+                .find(|(name, _)| *name == engine)
+                .map_or(engine, |(_, shown)| shown)
+                .to_string(),
+            stop_reason: done.stop_reason.clone(),
+        }),
+        _ => result,
+    }
+}
+
 /// The error is the engine's -32603, the code it uses for a failed model request.
 fn is_internal_error(err: &AcpError) -> bool {
     matches!(err, AcpError::Rpc { code: -32603, .. })
@@ -785,7 +808,10 @@ where
         } else {
             DirectAttemptKind::Resume
         };
-        let result = send_prompt(client, collector, session_id, &sending).await;
+        let result = read_answer(
+            &plan.engine,
+            send_prompt(client, collector, session_id, &sending).await,
+        );
         answered = result.is_ok();
         let mut attempt = DirectAttempt {
             n,

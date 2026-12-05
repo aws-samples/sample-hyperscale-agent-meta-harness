@@ -57,6 +57,8 @@ fn entry(id: &str, title: Option<&str>, name: Option<&str>, source: Option<&str>
         name: name.map(str::to_string),
         name_source: source.map(str::to_string),
         tags: None,
+        provider_detail: None,
+        tags_from_parent: Vec::new(),
     }
 }
 

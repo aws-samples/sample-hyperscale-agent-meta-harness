@@ -10,6 +10,7 @@
 
 use harness_protocol::api::v1::ModelsResponse;
 use harness_protocol::catalog::{CatalogRow, Lifecycle};
+use harness_protocol::common::Engine;
 
 pub use ham_core::models::{
     Catalog, Model as DirectModel, ModelList, ModelRefusal, ModelRow, Models as DirectModels,
@@ -114,7 +115,38 @@ pub fn stage_default_from_lookup(
 /// then names it and it is the one row of the default engine marked `default`, so the list and its rows agree on the model a run uses when the
 /// user sets none. The rows of another engine keep their own mark.
 pub fn stage_list(default: Option<&str>) -> ModelList {
+    stage_list_with(default, None)
+}
+
+/// The environment variable of the stage's own default engine (issue 1065). The CDK app sets it from the `defaultEngine` of the account-file entry;
+/// unset or blank, the stage names none, and a run whose user names no engine runs on the built-in default engine.
+pub const DEFAULT_ENGINE_ENV: &str = "HAMH_DEFAULT_ENGINE";
+
+/// The stage's default engine, read once when control-api starts: `None` when [`DEFAULT_ENGINE_ENV`] is unset or blank, the engine when the value is
+/// the id of an engine a person can choose (`ham_core::engines::available`), and an error that names the variable and the choices otherwise, so a
+/// stage with a wrong value does not start. The id is taken as setup writes it, in lowercase.
+pub fn stage_default_engine_from_lookup(
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Option<Engine>, String> {
+    let Some(value) = get(DEFAULT_ENGINE_ENV).filter(|v| !v.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let choices = ham_core::engines::available();
+    if let Some(e) = choices.iter().find(|e| e.id == value) {
+        return Engine::new(e.id).map(Some).map_err(|e| e.to_string());
+    }
+    let ids: Vec<&str> = choices.iter().map(|e| e.id).collect();
+    Err(format!(
+        "{DEFAULT_ENGINE_ENV}: {value:?} is not the id of an engine of this release; choose one of: {}",
+        ids.join(", ")
+    ))
+}
+
+/// [`stage_list`] with the stage's own default engine (issue 1065), which rides as `defaultEngine` when the stage has one. The rows and `default`
+/// do not move with it: the stage's default model stays the default engine's.
+pub fn stage_list_with(default: Option<&str>, engine: Option<Engine>) -> ModelList {
     let mut list = builtin_catalog().list();
+    list.default_engine = engine;
     if let Some(id) = default {
         list.default = id.to_string();
         for row in list.models.iter_mut().filter(|r| r.engine.is_none()) {

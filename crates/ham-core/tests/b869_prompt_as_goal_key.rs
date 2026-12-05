@@ -141,14 +141,14 @@ fn b869_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
     );
     // The row is the fifth from the end,
     // after the row of the earlier run's records.
-    assert_eq!(Key::ALL.len(), 59);
-    assert_eq!(ROWS.len(), 59);
-    assert_eq!(KEYS.len(), 59);
-    assert_eq!(Key::ALL[Key::ALL.len() - 7], Key::RunPromptAsGoal);
-    assert_eq!(Key::ALL[Key::ALL.len() - 8], Key::RunRemoveEarlierRecords);
-    assert_eq!(ROWS[ROWS.len() - 7].key, Key::RunPromptAsGoal);
+    assert_eq!(Key::ALL.len(), 60);
+    assert_eq!(ROWS.len(), 60);
+    assert_eq!(KEYS.len(), 60);
+    assert_eq!(Key::ALL[Key::ALL.len() - 8], Key::RunPromptAsGoal);
+    assert_eq!(Key::ALL[Key::ALL.len() - 9], Key::RunRemoveEarlierRecords);
+    assert_eq!(ROWS[ROWS.len() - 8].key, Key::RunPromptAsGoal);
     assert_eq!(
-        KEYS[KEYS.len() - 7],
+        KEYS[KEYS.len() - 8],
         ("run.prompt_as_goal", "run.prompt_as_goal")
     );
 }

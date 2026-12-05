@@ -53,6 +53,11 @@ struct Made {
 }
 
 fn made(label: &str, more: usize) -> Made {
+    made_with(label, more, &[])
+}
+
+/// [`made`] with `extra` files (path, text) the engine wrote beside the records.
+fn made_with(label: &str, more: usize, extra: &[(&str, &str)]) -> Made {
     let dir = common::scratch(label);
     let source = common::python_calc(&dir);
     write(&source, ".ham/lifecycle/GOAL.md", CARD);
@@ -60,6 +65,9 @@ fn made(label: &str, more: usize) -> Made {
     write(&source, ".ham/context/INDEX.md", "# Index\n");
     for i in 0..more {
         write(&source, &format!(".ham/lifecycle/red/{i:04}.txt"), "red\n");
+    }
+    for (rel, text) in extra {
+        write(&source, rel, text);
     }
     commit_as_engine(&source, "the earlier run");
     let seed = git(&source, &["rev-parse", "HEAD"]);
@@ -153,6 +161,117 @@ fn b866_step_the_subject_is_the_one_the_runs_see() {
         "harness: earlier request's records removed from the work tree"
     );
     assert_eq!(MAX_ENTRIES, 1000);
+}
+
+// Issue 1117: the engine reads the commit's message before its first prompt; the message says that scripts a run kept beside the
+// records go too, and how to list every file that went.
+#[tokio::test]
+async fn i1117_step_the_message_of_a_commit_that_takes_scripts_out_names_them_and_how_to_list_them()
+{
+    let m = made_with(
+        "i1117-scripts",
+        0,
+        &[
+            (".ham/lifecycle/mutants.sh", "#!/bin/sh\necho mutants\n"),
+            (".ham/lifecycle/stdlib_only.py", "print('stdlib')\n"),
+        ],
+    );
+    let out = settle(&m, true).await;
+    let commit = out.commit.clone().expect("the step computes a commit");
+    assert_eq!(out.settled.base, commit, "{out:?}");
+    let gone = git(&m.wt.repo, &["show", "--name-only", "--format=", &commit]);
+    for script in [".ham/lifecycle/mutants.sh", ".ham/lifecycle/stdlib_only.py"] {
+        assert!(gone.lines().any(|l| l == script), "{script} went: {gone}");
+    }
+    let body = git(&m.wt.repo, &["log", "-1", "--format=%B", &commit]);
+    assert!(body.contains("any script a run kept there"), "{body}");
+    assert!(
+        body.contains("`git show --name-only <this commit>` lists every file that went"),
+        "{body}"
+    );
+    assert!(
+        body.contains("`git show <this commit>^:<path>` prints one"),
+        "{body}"
+    );
+}
+
+/// The message a worker before issue 1117 gave the commit, as it was: a run whose later session runs on a newer worker restores that commit.
+const MESSAGE_BEFORE_1117: &str = "harness: earlier request's records removed from the work tree\n\n\
+This run is a follow-up of a run that reported done. Before its first prompt the harness took the lifecycle records of the earlier request \
+(the goal card, the run log, the red records and the research notes) out of the work tree, so that this request starts with records of its \
+own. Nothing is lost: they are in the parent of this commit and in the zip of the earlier run. `git show <this commit>^:<path>` prints one. \
+`run.remove_earlier_records = false` in ham's config.toml leaves them in place for your runs.\n";
+
+/// The output of a git call with the harness's identity and fixed dates.
+fn git_as_harness(repo: &Path, args: &[&str], date: &str) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .env("GIT_AUTHOR_NAME", "ham harness")
+        .env("GIT_AUTHOR_EMAIL", "harness@harness.invalid")
+        .env("GIT_COMMITTER_NAME", "ham harness")
+        .env("GIT_COMMITTER_EMAIL", "harness@harness.invalid")
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+// Issue 1117: the message changed, so a newer worker computes another commit for the same seed than an earlier worker made. A later
+// session of a run that began on the earlier worker restores the earlier commit with the engine's work on top; its base is that commit,
+// and the records it took out are not counted as the run's own change.
+#[tokio::test]
+async fn i1117_step_a_later_session_on_a_newer_worker_takes_the_commit_an_earlier_worker_made_as_the_base()
+ {
+    let m = made("i1117-earlier-worker", 0);
+    let first = settle(&m, true).await;
+    let computed = first.commit.clone().expect("the step computes a commit");
+    assert_eq!(first.settled.base, computed, "{first:?}");
+    let repo = &m.wt.repo;
+    let tree = git(repo, &["rev-parse", &format!("{computed}^{{tree}}")]);
+    let when = git(repo, &["show", "-s", "--format=%ct", &m.seed]);
+    let date = format!("{when} +0000");
+    let earlier = git_as_harness(
+        repo,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            &m.seed,
+            "-m",
+            MESSAGE_BEFORE_1117,
+        ],
+        &date,
+    );
+    assert_ne!(
+        earlier, computed,
+        "the earlier message gives another commit"
+    );
+    git(repo, &["checkout", "-q", "-B", BRANCH, &earlier]);
+    assert!(!repo.join(".ham/lifecycle/GOAL.md").exists());
+    write(repo, "calc.py", "# the engine's work\n");
+    commit_as_engine(repo, "the engine's work in the first session");
+    let out = settle(&m, false).await;
+    assert_eq!(out.settled.base, earlier, "{out:?}");
+    let note = out.settled.note.as_deref().unwrap_or_default();
+    assert!(note.contains("that took the earlier records out"), "{note}");
+    // The trigger: a commit of the harness on the seed with the same tree and another subject is not taken for it.
+    let other = git_as_harness(
+        repo,
+        &["commit-tree", &tree, "-p", &m.seed, "-m", "another subject"],
+        &date,
+    );
+    git(repo, &["checkout", "-q", "-B", BRANCH, &other]);
+    write(repo, "calc.py", "# the engine's work, once more\n");
+    commit_as_engine(repo, "the engine's work in the first session");
+    let out = settle(&m, false).await;
+    assert_eq!(out.settled.base, m.seed, "{out:?}");
 }
 
 #[tokio::test]
@@ -495,4 +614,97 @@ async fn b866_step_the_private_index_is_gone_after_the_step() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert!(left.is_empty(), "the private index is removed: {left:?}");
+}
+
+/// The output of a git call with the given author and committer and fixed dates.
+fn git_as(
+    repo: &Path,
+    args: &[&str],
+    date: &str,
+    author: (&str, &str),
+    committer: (&str, &str),
+) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .env("GIT_AUTHOR_NAME", author.0)
+        .env("GIT_AUTHOR_EMAIL", author.1)
+        .env("GIT_COMMITTER_NAME", committer.0)
+        .env("GIT_COMMITTER_EMAIL", committer.1)
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+// Issue 1117: the commit an earlier worker made has the seed as its only parent. A commit of the harness with the same tree and message on
+// another commit of the run is not taken for it: the base stays the seed.
+#[tokio::test]
+async fn i1117_step_a_commit_of_the_earlier_message_on_another_parent_is_not_taken() {
+    let m = made("i1117-other-parent", 0);
+    let first = settle(&m, true).await;
+    let computed = first.commit.clone().expect("the step computes a commit");
+    let repo = &m.wt.repo;
+    let tree = git(repo, &["rev-parse", &format!("{computed}^{{tree}}")]);
+    let when = git(repo, &["show", "-s", "--format=%ct", &m.seed]);
+    let date = format!("{when} +0000");
+    git(repo, &["checkout", "-q", "-B", BRANCH, &m.seed]);
+    write(repo, "calc.py", "# the engine's first change\n");
+    commit_as_engine(repo, "the engine's first change");
+    let between = git(repo, &["rev-parse", "HEAD"]);
+    let look_alike = git_as_harness(
+        repo,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            &between,
+            "-m",
+            MESSAGE_BEFORE_1117,
+        ],
+        &date,
+    );
+    git(repo, &["checkout", "-q", "-B", BRANCH, &look_alike]);
+    write(repo, "calc.py", "# the engine's work\n");
+    commit_as_engine(repo, "the engine's work in the first session");
+    let out = settle(&m, false).await;
+    assert_eq!(out.settled.base, m.seed, "{out:?}");
+}
+
+// Issue 1117: the commit an earlier worker made has the harness as its author and as its committer. A commit on the seed with the same tree,
+// message and author but another committer is not taken for it: the base stays the seed.
+#[tokio::test]
+async fn i1117_step_a_commit_of_the_earlier_message_with_another_committer_is_not_taken() {
+    let m = made("i1117-other-committer", 0);
+    let first = settle(&m, true).await;
+    let computed = first.commit.clone().expect("the step computes a commit");
+    let repo = &m.wt.repo;
+    let tree = git(repo, &["rev-parse", &format!("{computed}^{{tree}}")]);
+    let when = git(repo, &["show", "-s", "--format=%ct", &m.seed]);
+    let date = format!("{when} +0000");
+    let look_alike = git_as(
+        repo,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            &m.seed,
+            "-m",
+            MESSAGE_BEFORE_1117,
+        ],
+        &date,
+        ("ham harness", "harness@harness.invalid"),
+        ENGINE,
+    );
+    git(repo, &["checkout", "-q", "-B", BRANCH, &look_alike]);
+    write(repo, "calc.py", "# the engine's work\n");
+    commit_as_engine(repo, "the engine's work in the first session");
+    let out = settle(&m, false).await;
+    assert_eq!(out.settled.base, m.seed, "{out:?}");
 }

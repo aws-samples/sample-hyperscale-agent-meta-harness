@@ -31,6 +31,13 @@ pub enum AcpError {
     },
     #[error("protocol: {0}")]
     Protocol(String),
+    /// Issue 1151: the engine ended the prompt with the stop reason that is its own sign of a response the provider's content filter blocked
+    /// (`crate::engine::config::content_filter_stop`; `crate::direct::retry::read_answer` makes it). It carries no text of the provider:
+    /// the engine sent none. The ladder reads it as the first engine's -32603 content-filter error and the stop table as a provider error.
+    #[error(
+        "{engine} ended the prompt with stop reason {stop_reason}, its sign that the response was blocked by a content filter"
+    )]
+    EngineBlocked { engine: String, stop_reason: String },
     #[error("engine did not take model {wanted} (currentValue {got:?})")]
     ModelMismatch { wanted: String, got: Option<String> },
     #[error("the engine did not answer session/cancel within the grace")]

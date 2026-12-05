@@ -211,6 +211,35 @@ async fn i1110_evidence_has_a_row_for_each_round_the_summary_lists() {
     }
 }
 
+// Protocol 1.75.0: the last column is the count of files each round changed, as the worker counted them, or `not measured`.
+#[tokio::test]
+async fn i1110_the_files_each_round_changed_are_in_the_last_column() {
+    let w = world();
+    let rounds = serde_json::json!({"rounds": [
+        {"process": 1, "n": 1, "startedAt": "2026-12-02T22:31:52Z", "endedAt": "2026-12-02T23:47:36Z", "status": "completed",
+         "iterations": 120, "changedFiles": 4},
+        {"process": 1, "n": 2, "startedAt": "2026-12-02T23:47:49Z", "endedAt": "2026-12-03T00:15:32Z", "status": "completed",
+         "iterations": 17, "changedFiles": 0},
+        {"process": 1, "n": 3, "startedAt": "2026-12-03T00:15:42Z"}
+    ]});
+    for md in both(&w, record(Some(rounds))).await {
+        let s = section(&md);
+        assert!(
+            s.contains(
+                "| Process | Round | Started | Ended | Ended as | Model calls | Files changed |"
+            ),
+            "{s}"
+        );
+        assert!(s.contains("| `completed` | 120 | 4 |"), "{s}");
+        assert!(s.contains("| `completed` | 17 | 0 |"), "{s}");
+        assert!(s.contains("| no end line | - | - | not measured |"), "{s}");
+        assert!(
+            s.contains("The last column is how many files of the work changed"),
+            "{s}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn i1110_the_rounds_left_out_are_counted_under_the_table() {
     let w = world();

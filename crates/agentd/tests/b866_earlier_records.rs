@@ -1544,3 +1544,30 @@ async fn b866_an_unsafe_checkout_is_left_as_it_was() {
         "{lines:?}"
     );
 }
+
+// ---- issue 1111: the summary names the run's base beside the commit it counts from -------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1111_the_summary_names_the_runs_base_beside_the_records_commit() {
+    let (d, seed, _) = follow_up_with_records("writes_files", &done()).await;
+    let (resp, _) = run(&d).await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let s = d.summary();
+    let base = s.git.base_sha.clone().expect("the run has a base");
+    assert_ne!(
+        base, seed,
+        "TRIGGER: the harness made the commit that takes the earlier records out"
+    );
+    assert_eq!(s.git.run_base_sha.as_deref(), Some(seed.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1111_a_follow_up_that_keeps_the_records_names_one_base() {
+    let (d, seed, _) =
+        follow_up_with_records("writes_files", &json!({ "removeEarlierRecords": false })).await;
+    let (resp, _) = run(&d).await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let s = d.summary();
+    assert_eq!(s.git.base_sha.as_deref(), Some(seed.as_str()));
+    assert_eq!(s.git.run_base_sha, None);
+}

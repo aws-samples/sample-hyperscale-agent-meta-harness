@@ -263,6 +263,8 @@ fn list(app: &mut App, rows: &[(&str, &str, Option<&str>)]) {
                 name: None,
                 name_source: None,
                 tags: None,
+                provider_detail: None,
+                tags_from_parent: Vec::new(),
             })
         })
         .collect();

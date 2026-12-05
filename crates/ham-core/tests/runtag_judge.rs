@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)] // Test helpers outside #[test] fns may unwrap.
 
 use ham_core::runtag::grammar::{Origin, Reason, check_stored, key_of};
-use ham_core::runtag::judge::{compose_auto, judge, parse_reply};
+use ham_core::runtag::judge::{compose_auto, compose_auto_carried, judge, parse_reply};
 use ham_core::runtag::vocab::{VocabItem, Vocabulary};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -548,4 +548,29 @@ fn a_snap_to_a_spelling_the_model_may_not_write_is_not_taken() {
         v(&["topic:api-rate-limiting", "topic:csv-export", "tech:aws-s3"])
     );
     assert!(j.rejects.is_empty());
+}
+
+// Issue 1099: the automatic list says which of its tags came from the parent: the parent's tags that took a place, in the list's order. A
+// tag the model wrote itself is the run's own, even when the parent had it too; the run's own stay within 3 topic and 3 tech.
+#[test]
+fn i1099_compose_auto_names_the_tags_carried_from_the_parent() {
+    let model = v(&[
+        "topic:progress-log",
+        "topic:endurance-run",
+        "topic:stale-comments",
+        "tech:pytest",
+        "tech:github-actions",
+    ]);
+    let parent = v(&["topic:test-order-dependency", "tech:pytest", "tech:shell"]);
+    let c = compose_auto_carried(&model, &parent, &[]);
+    assert_eq!(c.tags, compose_auto(&model, &parent, &[]));
+    assert_eq!(c.tags.len(), 6);
+    assert_eq!(c.carried, v(&["topic:test-order-dependency"]));
+    let own: Vec<&String> = c.tags.iter().filter(|t| !c.carried.contains(t)).collect();
+    assert_eq!(own.iter().filter(|t| t.starts_with("topic:")).count(), 3);
+    // A follow-up with no model answer carries everything it holds.
+    assert_eq!(compose_auto_carried(&[], &parent, &[]).carried, parent);
+    // A removed tag takes no place and is carried by nobody.
+    let c = compose_auto_carried(&model[..2], &parent, &v(&["topic:test-order-dependency"]));
+    assert_eq!(c.carried, v(&["tech:pytest", "tech:shell"]));
 }

@@ -486,6 +486,7 @@ fn inputs(attempts: Vec<DirectAttempt>) -> SummaryInputs {
         },
         git: DirectGit {
             base_sha: None,
+            run_base_sha: None,
             head_sha: None,
             committed_by_harness: false,
             files_changed: 0,

@@ -73,7 +73,12 @@ fn run() -> RunItem {
 async fn the_touch_sets_the_outcome_and_the_time_and_the_key_fields_of_a_new_item() {
     let r = replay(vec![(200, "{}")]);
     ddb(&r)
-        .touch_run_index(&run(), Some("Cline reported done"), "2026-10-13T19:05:00Z")
+        .touch_run_index(
+            &run(),
+            Some("Cline reported done"),
+            "2026-10-13T19:05:00Z",
+            None,
+        )
         .await
         .unwrap();
     let b = &bodies(&r)[0];
@@ -125,7 +130,7 @@ async fn the_touch_sets_the_outcome_and_the_time_and_the_key_fields_of_a_new_ite
 async fn without_an_outcome_only_the_time_is_set() {
     let r = replay(vec![(200, "{}")]);
     ddb(&r)
-        .touch_run_index(&run(), None, "2026-10-13T19:05:00Z")
+        .touch_run_index(&run(), None, "2026-10-13T19:05:00Z", None)
         .await
         .unwrap();
     let b = &bodies(&r)[0];
@@ -146,11 +151,11 @@ async fn without_an_outcome_only_the_time_is_set() {
 async fn a_later_time_already_there_is_not_an_error_and_a_failed_call_is() {
     let r = replay(vec![(400, CCF), (500, DDB_500)]);
     let s = ddb(&r);
-    s.touch_run_index(&run(), None, "2026-10-13T19:05:00Z")
+    s.touch_run_index(&run(), None, "2026-10-13T19:05:00Z", None)
         .await
         .unwrap();
     assert!(
-        s.touch_run_index(&run(), None, "2026-10-13T19:05:00Z")
+        s.touch_run_index(&run(), None, "2026-10-13T19:05:00Z", None)
             .await
             .is_err()
     );
@@ -162,10 +167,15 @@ async fn a_later_time_already_there_is_not_an_error_and_a_failed_call_is() {
 async fn the_touch_never_names_the_name_attributes() {
     let r = replay(vec![(200, "{}"), (200, "{}")]);
     let s = ddb(&r);
-    s.touch_run_index(&run(), Some("Cline reported done"), "2026-10-13T19:05:00Z")
-        .await
-        .unwrap();
-    s.touch_run_index(&run(), None, "2026-10-13T19:05:00Z")
+    s.touch_run_index(
+        &run(),
+        Some("Cline reported done"),
+        "2026-10-13T19:05:00Z",
+        None,
+    )
+    .await
+    .unwrap();
+    s.touch_run_index(&run(), None, "2026-10-13T19:05:00Z", None)
         .await
         .unwrap();
     for b in bodies(&r) {
@@ -174,4 +184,61 @@ async fn the_touch_never_names_the_name_attributes() {
             assert!(!text.contains(name_attribute), "{name_attribute} in {text}");
         }
     }
+}
+
+// Issue 1151: the provider's text of a run the model provider stopped goes in the same update as the outcome; an outcome without it takes
+// an earlier one off, and a touch without an outcome names neither.
+#[tokio::test]
+async fn i1151_the_providers_text_is_set_with_the_outcome() {
+    let r = replay(vec![(200, "{}")]);
+    ddb(&r)
+        .touch_run_index(
+            &run(),
+            Some("Cline stopped: the model provider failed"),
+            "2026-10-13T19:05:00Z",
+            Some("engine error -32603: Internal error: blocked"),
+        )
+        .await
+        .unwrap();
+    let b = &bodies(&r)[0];
+    let expr = b["UpdateExpression"].as_str().unwrap();
+    assert!(expr.contains("providerDetail = :p"), "{expr}");
+    assert!(!expr.contains("REMOVE"), "{expr}");
+    assert_eq!(
+        b["ExpressionAttributeValues"][":p"]["S"],
+        "engine error -32603: Internal error: blocked"
+    );
+}
+
+#[tokio::test]
+async fn i1151_an_outcome_without_the_text_takes_an_earlier_one_off() {
+    let r = replay(vec![(200, "{}")]);
+    ddb(&r)
+        .touch_run_index(
+            &run(),
+            Some("Cline reported done"),
+            "2026-10-13T19:05:00Z",
+            None,
+        )
+        .await
+        .unwrap();
+    let expr = bodies(&r)[0]["UpdateExpression"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(expr.ends_with(" REMOVE providerDetail"), "{expr}");
+}
+
+#[tokio::test]
+async fn i1151_a_touch_without_an_outcome_names_no_providers_text() {
+    let r = replay(vec![(200, "{}")]);
+    ddb(&r)
+        .touch_run_index(&run(), None, "2026-10-13T19:05:00Z", None)
+        .await
+        .unwrap();
+    let expr = bodies(&r)[0]["UpdateExpression"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!expr.contains("providerDetail"), "{expr}");
 }

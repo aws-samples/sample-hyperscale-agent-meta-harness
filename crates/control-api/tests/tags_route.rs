@@ -819,6 +819,7 @@ async fn an_auto_write_between_read_and_write_loses_nothing() {
         &id,
         &at(1),
         &strs(&["topic:auto-one"]),
+        &[],
         TAGGED_AT,
         Some(Answered {
             route: HAIKU,
@@ -852,6 +853,7 @@ async fn a_removal_made_before_the_automatic_tags_arrive_still_hides_them() {
         &id,
         &at(1),
         &strs(&["topic:csv-export", "tech:python"]),
+        &[],
         TAGGED_AT,
         Some(Answered {
             route: HAIKU,

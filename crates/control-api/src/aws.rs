@@ -169,7 +169,7 @@ pub fn skip_line(skips: &PageSkips) -> Option<String> {
 /// The tag attributes of a raw item that carry a value (not DynamoDB NULL), read before the item is decoded, and whether the removal list
 /// is a list of text.
 struct TagPresence {
-    lists: [bool; 2],
+    lists: [bool; 3],
     scalars: [bool; 5],
     off: Option<bool>,
 }
@@ -188,7 +188,7 @@ fn tag_presence(raw: &Item) -> TagPresence {
             _ => false,
         });
     TagPresence {
-        lists: [has("runTags"), has("runTagsUser")],
+        lists: [has("runTags"), has("runTagsUser"), has("runTagsParent")],
         scalars: [
             has("runTagsAt"),
             has("runTagsModel"),
@@ -205,6 +205,7 @@ fn tag_attribute_skips(presence: &TagPresence, item: &RunIndexItem) -> (usize, u
     let lost = [
         (presence.lists[0], item.run_tags.is_none()),
         (presence.lists[1], item.run_tags_user.is_none()),
+        (presence.lists[2], item.run_tags_parent.is_none()),
         (presence.scalars[0], item.run_tags_at.is_none()),
         (presence.scalars[1], item.run_tags_model.is_none()),
         (presence.scalars[2], item.run_tags_ver.is_none()),

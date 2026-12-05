@@ -685,6 +685,9 @@ struct State {
     /// when the engine was told nothing about the delivery, which includes a session that ended before its first prompt was written.
     delivery_note: Option<String>,
     base: Option<String>,
+    /// Issue 1111: the run's base (the head the run started from, `origin`), when `base` is the harness's own commit on it; the summary
+    /// names it as `git.runBaseSha`.
+    run_base: Option<String>,
     /// Issue 1095: the DOX starter commit when it is `base` ([`dox::Settled::made`]): the engine is told of it, and the count of changed
     /// files leaves out a path that is as it was on the head the starter was made on.
     starter: Option<dox::Made>,
@@ -1380,6 +1383,7 @@ async fn start_and_prompt(
         .map_err(|e| format!("worktree: {e}"))?;
     let (base, earlier_records_commit, starter_made) =
         settle_base(app, &wt, &start, folder, &agent_data, &origin, fresh).await?;
+    st.run_base = (base != origin).then(|| origin.clone());
     st.base = Some(base.clone());
     st.starter = starter_made;
     // Issue 1148, root invariant 9: a later session puts back the files an earlier session's end commit left out, from that session's copy of
@@ -5181,6 +5185,7 @@ async fn finish(
     // 3 and 4. commit what the tree holds, bundle it, upload it
     let mut git = DirectGit {
         base_sha: st.base.clone(),
+        run_base_sha: st.run_base.clone(),
         head_sha: None,
         committed_by_harness: false,
         files_changed: 0,

@@ -48,7 +48,7 @@ fn item_ref() -> Value {
 
 #[test]
 fn the_protocol_is_at_its_research_version() {
-    assert_eq!(PROTOCOL_VERSION, "1.74.0");
+    assert_eq!(PROTOCOL_VERSION, "1.75.0");
 }
 
 #[test]

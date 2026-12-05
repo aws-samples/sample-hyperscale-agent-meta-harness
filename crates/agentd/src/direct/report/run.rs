@@ -4,7 +4,8 @@
 //! ignored file, no untracked file, no cache). `run_step` reads one command first: words become an argument
 //! vector with no shell, shell syntax goes to `sh -c` after `sh -n` has read it to the end, and a command that cannot be read is not run. It
 //! then runs the command as the unprivileged test user, in its own
-//! process group, with a clean environment (a fresh `HOME` and `TMPDIR`, the package-source variables of the run and nothing else of the
+//! process group, with a clean environment (a fresh `HOME` that holds the run's agent as its global git identity, a fresh `TMPDIR`, the
+//! package-source variables of the run and nothing else of the
 //! engine's), no input, a time limit, and a bounded reader of both output streams ([`super::parse::OutputScan`]). When the step ends,
 //! by itself or at its limit, its whole process group is stopped, so a background process cannot hold the report open. A process that
 //! starts its own session leaves the group; the microVM that ends the run is the last boundary for it.
@@ -641,13 +642,19 @@ fn copy_home_file(env: &RunEnv, home: &Path, dir: &str, file: &str) {
     }
 }
 
-/// The steps' `HOME` and `TMPDIR`, made once and given to the test user.
+/// The steps' `HOME` and `TMPDIR`, made once per report and given to the test user. The `HOME` holds the run's agent as its global git
+/// identity, the Maven settings of the engine's home and the package proxy's cargo configuration.
 async fn prepare_dirs(env: &RunEnv, home: &Path, tmp: &Path) {
     if home.exists() {
         return;
     }
     let _ = std::fs::create_dir_all(home);
     let _ = std::fs::create_dir_all(tmp);
+    // git: the identity the engine's home has ([`crate::workspace::write_global_identity`]), so a test that makes a repository and
+    // commits in it commits as the agent here as in the engine's session. The text is the harness's: the engine's `.gitconfig` is never
+    // read, since a file the engine wrote could name hooks or an include. A repository's own identity outranks it, a command that names
+    // its own `GIT_CONFIG_GLOBAL` or `HOME` goes without it, and a refused write leaves the steps without it, as for the other files here.
+    let _ = crate::workspace::write_global_identity(&crate::checked_write::Host, home);
     copy_home_file(env, home, ".m2", "settings.xml");
     // Cargo: the proxy's text, written by agentd into a directory it made; nothing of the engine's is read.
     if let Some(text) = &env.cargo_config {

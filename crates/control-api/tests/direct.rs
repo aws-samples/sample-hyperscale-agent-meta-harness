@@ -195,6 +195,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         operators: vec!["arn:aws:sts::700000000011:assumed-role/Admin/*".into()],
         repo_names: Default::default(),
         default_model: None,
+        default_engine: None,
     }
 }
 
@@ -746,6 +747,22 @@ async fn get_models(f: &Fake, caller: Option<&str>) -> (u16, Value) {
     (out.status, serde_json::from_str(&out.body).unwrap())
 }
 
+// Issue 1065: the stage's own default engine (`HAMH_DEFAULT_ENGINE`) rides in the list as `defaultEngine`; a stage without it leaves the member out.
+#[tokio::test]
+async fn i1065_a_stage_with_a_default_engine_serves_it_through_the_route() {
+    let f = Fake::direct();
+    let mut d = deps(&f);
+    d.default_engine = Some(harness_protocol::common::Engine::OPENCODE);
+    let out = handle(req("GET", "/v1/direct/models", Some(ME), None, ""), &d).await;
+    assert_eq!(out.status, 200, "{}", out.body);
+    let v: serde_json::Value = serde_json::from_str(&out.body).unwrap();
+    assert_eq!(v["defaultEngine"], "opencode");
+    assert_eq!(v["default"], MODEL);
+    let (_, plain) = get_models(&f, Some(ME)).await;
+    assert!(plain.get("defaultEngine").is_none(), "{plain}");
+    assert!(f.untouched());
+}
+
 // Issue 1065: the stage's own default model (`HAMH_DEFAULT_MODEL`) is the list's default, and its row is the one the default engine marks.
 #[tokio::test]
 async fn i1065_a_stage_with_a_default_model_serves_it_through_the_route() {
@@ -1277,4 +1294,26 @@ async fn b803_the_model_list_marks_the_row_that_needs_sharing() {
     for row in rows.iter().filter(|m| m["id"] != FABLE) {
         assert!(row.get("requiresProviderSharing").is_none(), "{row}");
     }
+}
+
+// Issue 1114: the answer about one run names the branch the run started from, as its request named it, in its summary (the summary the run list
+// shows); a run whose request named none leaves the member out.
+#[tokio::test]
+async fn i1114_the_summary_of_a_run_names_the_branch_it_started_from() {
+    let f = Fake::direct();
+    let mut b = body();
+    b["baseRef"] = json!("harness/01K6A0000000000000000000T8");
+    let (status, v) = post(&f, "k-1114-a", &b).await;
+    assert_eq!(status, 201, "{v}");
+    let (status, w) = post(&f, "k-1114-b", &body()).await;
+    assert_eq!(status, 201, "{w}");
+    let (status, one) = get_run(&f, v["runId"].as_str().unwrap()).await;
+    assert_eq!(status, 200, "{one}");
+    assert_eq!(
+        one["summary"]["baseRef"], "harness/01K6A0000000000000000000T8",
+        "{one}"
+    );
+    let (status, other) = get_run(&f, w["runId"].as_str().unwrap()).await;
+    assert_eq!(status, 200, "{other}");
+    assert!(other["summary"].get("baseRef").is_none(), "{other}");
 }

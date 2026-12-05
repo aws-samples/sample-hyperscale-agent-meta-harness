@@ -144,3 +144,17 @@ fn a_word_filter_gets_the_tags_too() {
         "{note:?}"
     );
 }
+
+// Issue 1099: the tags the selected follow-up carries from its parent follow the run's own as ` · from parent ...`.
+#[test]
+fn i1099_tags_carried_from_the_parent_follow_the_runs_own_in_the_note() {
+    let a = id(1);
+    let mut e = entry(&a, Some(&["tech:go", "topic:older"]));
+    e.tags_from_parent = vec!["topic:older".into()];
+    let app = app_with(vec![s3_only(&a, "2026-10-20T12:01:00Z")], vec![e]);
+    let (note, _) = bottom_two(&screen_text(&app, 200, 24));
+    assert_eq!(
+        note,
+        "1 runs \u{b7} tags tech:go \u{b7} from parent topic:older"
+    );
+}

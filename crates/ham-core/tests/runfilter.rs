@@ -1057,6 +1057,8 @@ fn index_entry_keeps_tags_and_the_newest_page_refresh_overwrites_them() {
         name: None,
         name_source: None,
         tags: list.map(tags),
+        provider_detail: None,
+        tags_from_parent: Vec::new(),
     };
     let built = |held: &std::collections::HashMap<String, IndexEntry>| {
         let e = held.get("A");

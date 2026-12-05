@@ -1058,3 +1058,34 @@ async fn i1137_the_header_names_the_harness_end_commit_when_there_was_one() {
         )
     );
 }
+
+// Issue 1151: the search item of a run the model provider stopped keeps the label's detail, the provider's text, for the run list; an end that
+// is no such stop leaves none.
+#[tokio::test]
+async fn i1151_the_search_item_of_a_run_the_provider_stopped_keeps_the_providers_text() {
+    let (mem, p) = planned_and_started(repo_target(), DirectOutcome::StoppedProviderError).await;
+    finalize(&mem, &p, json!({"prUrl": PR}), json!({}))
+        .await
+        .unwrap();
+    assert_eq!(mem.run().status, GoalStatus::Stalled);
+    let detail = p["detail"]
+        .as_str()
+        .expect("TRIGGER: the plan holds a detail");
+    let item = mem.search_item().unwrap();
+    assert_eq!(item.get("providerDetail").map(String::as_str), Some(detail));
+}
+
+#[tokio::test]
+async fn i1151_a_run_that_ends_otherwise_leaves_no_providers_text() {
+    for outcome in [DirectOutcome::ReportedDone, DirectOutcome::StoppedSilence] {
+        let (mem, p) = planned_and_started(repo_target(), outcome).await;
+        finalize(&mem, &p, json!({"prUrl": PR}), json!({}))
+            .await
+            .unwrap();
+        let item = mem.search_item().unwrap();
+        assert!(
+            !item.contains_key("providerDetail"),
+            "{outcome:?}: {item:?}"
+        );
+    }
+}

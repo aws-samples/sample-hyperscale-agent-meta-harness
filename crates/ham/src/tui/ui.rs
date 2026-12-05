@@ -25,7 +25,7 @@ use crossterm::event::KeyCode;
 use ham_core::history::ReverseSearch;
 use ham_core::input::InputRequest;
 use ham_core::render::{
-    CLONE_LABEL, LINK_LABEL, LinkLine, final_card_shown, link_host, link_line, phase_shown,
+    CLONE_LABEL, LINK_LABEL, LinkLine, final_card_shown, link_host, link_line, phase_shown_for,
 };
 use ham_core::runfilter::position_text;
 use ham_core::sanitize::{display_line, sanitize_line};
@@ -434,7 +434,8 @@ impl App {
                 }
                 if plan.phase {
                     cells.push(Cell::from(
-                        phase_shown(Some(r.status), Some(r.phase)).unwrap_or("-"),
+                        phase_shown_for(Some(r.status), Some(r.phase), r.status_reason.as_deref())
+                            .unwrap_or("-"),
                     ));
                 }
                 if plan.created {
@@ -534,13 +535,25 @@ impl App {
         let hidden = selected_run.map_or_else(String::new, |r| hidden_columns(&plan, r));
         // The selected run's tags come right after the count and the words about runs that wait, before the columns the width hides.
         let tags_part = selected_run
-            .and_then(|_| self.runs_rows.get(self.selected))
-            .map_or_else(String::new, |row| runs_note_tags(&row.tags));
+            .and_then(|s| self.runs_rows.get(self.selected).map(|row| (s, row)))
+            .map_or_else(String::new, |(s, row)| {
+                runs_note_tags(&row.tags, self.tags_from_parent_of(&s.run_id))
+            });
         // A run that continues another names it.
         let link_part = selected_run
             .and_then(|r| r.continue_from.as_deref())
             .map_or_else(String::new, |c| {
                 format!(" · {}", ham_core::retry::link_note(c))
+            });
+        // Issue 1151: the provider's text of the selected run the model provider stopped.
+        let detail_part = selected_run
+            .and_then(|_| self.runs_rows.get(self.selected))
+            .and_then(|row| row.provider_detail.as_deref())
+            .map_or_else(String::new, |d| {
+                format!(
+                    " · provider detail: {}",
+                    ham_core::render::provider_detail_shown(d)
+                )
             });
         let note = match (failed_text, self.runs.is_empty()) {
             // The words of a failed read, with the notice or the mouse hint in front of them when one holds the note.
@@ -564,10 +577,14 @@ impl App {
                     note.push_str(&format!(" · needs input: {}", s(&n.title)));
                 }
                 note.push_str(&runs_note_session(selected_run));
-                note + &tags_part + &link_part + &hidden
+                note + &tags_part + &link_part + &hidden + &detail_part
             }
             (None, false) => {
-                runs_note(&self.runs, self.selected) + &tags_part + &link_part + &hidden
+                runs_note(&self.runs, self.selected)
+                    + &tags_part
+                    + &link_part
+                    + &hidden
+                    + &detail_part
             }
         };
         if error_rows.is_empty() {
@@ -2379,7 +2396,8 @@ fn hidden_columns(plan: &RunsColumns, r: &harness_protocol::api::v1::RunSummary)
         out.push_str(&format!(" · target {}", target_text(&r.target)));
     }
     if !plan.phase
-        && let Some(phase) = phase_shown(Some(r.status), Some(r.phase))
+        && let Some(phase) =
+            phase_shown_for(Some(r.status), Some(r.phase), r.status_reason.as_deref())
     {
         out.push_str(&format!(" · phase {phase}"));
     }
@@ -2429,17 +2447,28 @@ fn marked_line(text: &str, ranges: &[std::ops::Range<usize>], skip: usize) -> Li
 }
 
 /// The words ` · tags a b c` for the tags of the selected run, each cleaned like every string from the API; empty without a tag.
-fn runs_note_tags(tags: &[String]) -> String {
+/// The tags the run carries from its parent (issue 1099, `carried`) follow as ` · from parent d e`.
+fn runs_note_tags(tags: &[String], carried: &[String]) -> String {
+    let carried: std::collections::HashSet<String> = carried
+        .iter()
+        .map(|t| ham_core::runtag::grammar::key_of(&s(t)))
+        .collect();
     let cleaned: Vec<String> = tags
         .iter()
         .map(|t| s(t))
         .filter(|t| !t.is_empty())
         .collect();
-    if cleaned.is_empty() {
-        String::new()
-    } else {
-        format!(" · tags {}", cleaned.join(" "))
+    let (from_parent, own): (Vec<String>, Vec<String>) = cleaned
+        .into_iter()
+        .partition(|t| carried.contains(&ham_core::runtag::grammar::key_of(t)));
+    let mut words = String::new();
+    if !own.is_empty() {
+        words.push_str(&format!(" · tags {}", own.join(" ")));
     }
+    if !from_parent.is_empty() {
+        words.push_str(&format!(" · from parent {}", from_parent.join(" ")));
+    }
+    words
 }
 
 /// What the service says about the session of the selected run, as the rows of `ham runs` say it: ` · cancel recorded`

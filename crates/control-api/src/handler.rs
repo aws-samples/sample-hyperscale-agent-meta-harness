@@ -739,6 +739,9 @@ pub struct Deps<S, B, E> {
     pub repo_names: RepoNames,
     /// The stage's own default model (`HAMH_DEFAULT_MODEL`, from the `defaultModel` of the account-file entry; issue 1065): `None` serves the list's own default.
     pub default_model: Option<String>,
+    /// The stage's own default engine (`HAMH_DEFAULT_ENGINE`, from the `defaultEngine` of the account-file entry; issue 1065): `None` names none, and the
+    /// list leaves `defaultEngine` out.
+    pub default_engine: Option<harness_protocol::common::Engine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -846,7 +849,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
             crate::direct::start_direct_run(&req, &caller, deps).await
         }
         (["v1", "direct", "models"], "GET") => {
-            crate::direct::list_models(deps.default_model.as_deref())
+            crate::direct::list_models(deps.default_model.as_deref(), deps.default_engine)
         }
         (["v1", "runs"], "GET") => crate::run_index::list(&req, &caller, deps).await,
         (["v1", "runs", "index"], "POST") => crate::run_index::backfill(&req, &caller, deps).await,
@@ -1080,6 +1083,8 @@ pub fn run_summary(run: RunItem) -> RunSummary {
         engine: run
             .engine
             .filter(|e| *e != harness_protocol::common::Engine::DEFAULT),
+        // Issue 1114: the branch the run started from, as its request named it.
+        base_ref: run.base_ref,
     }
 }
 

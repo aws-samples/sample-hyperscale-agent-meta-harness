@@ -1239,8 +1239,16 @@ pub struct DirectTiming {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectGit {
+    /// The commit the summary measures the run's work from: `filesChanged` counts the range `baseSha..headSha`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_sha: Option<String>,
+    /// Protocol 1.75.0 (issue 1111): the run's base, the commit the pull request and `EVIDENCE.md` call Base, when it is not `baseSha`.
+    /// `baseSha` is then the harness's own commit on the run's base, made before the first prompt (the DOX starter, or the commit that
+    /// takes a follow-up's earlier records out of the work tree), and `filesChanged` counts the range `baseSha..headSha`, which leaves
+    /// that commit out. Absent when `baseSha` is the run's base, and in the summary of a worker before 1.75.0, where its absence proves
+    /// nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_base_sha: Option<String>,
     /// Present only when the bundle upload succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_sha: Option<String>,
@@ -1565,7 +1573,7 @@ pub struct DirectGoalRounds {
 }
 
 /// Protocol 1.73.0 (issue 1110): one run of the engine in the goal loop, from the observer's start and end lines. The numbers, times and
-/// words are the engine's own, as the log gives them.
+/// words are the engine's own, as the log gives them; the count of changed files (protocol 1.75.0) is the worker's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectGoalRound {
@@ -1586,6 +1594,13 @@ pub struct DirectGoalRound {
     /// Model calls in the round, from its end line; absent when no end line was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iterations: Option<u32>,
+    /// Protocol 1.75.0 (issue 1110): how many files of the work differ between the tree when the worker read this round's end line and the
+    /// tree when it read the end line before it (the tree as the session began, for the session's first round): the files the round added,
+    /// changed or removed, counted as the goal loop's progress check counts them (the lifecycle records and the paths the worker moved aside
+    /// left out). 0 is a round that changed no file. Absent when it was not measured: a read that ended two rounds at once, a tree that could
+    /// not be read, an end line first read when the run ended, or an earlier tree the worker no longer held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_files: Option<u32>,
 }
 
 /// The first rule of [`DirectSummary::validate`] a summary breaks.

@@ -58,6 +58,7 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         max_nudges: 3,
     };
     let r = StartDirectRunRequest {
+        pr_into_base: None,
         // Leading and trailing whitespace and newlines are the user's: the prompt travels unchanged.
         prompt: "  Fix the bug.\n\nThen add tests.  \n".into(),
         target: RunTarget::Repo {
@@ -268,6 +269,7 @@ fn the_models_route_is_listed_and_documented() {
 #[test]
 fn a_model_row_leaves_out_an_absent_alias_and_note_and_the_list_round_trips() {
     let list = ModelList {
+        default_engine: None,
         default: "a.one".into(),
         models: vec![
             row("a.one", Some("one"), Some("Read this first.")),

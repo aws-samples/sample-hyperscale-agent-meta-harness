@@ -805,6 +805,7 @@ impl Mem {
             content: "Write the test first.\n".into(),
         }];
         let request = StartDirectRunRequest {
+            pr_into_base: None,
             input_wait_s: None,
             research: None,
             report_tests: None,
@@ -1569,6 +1570,7 @@ impl Store for Mem {
         run: &RunItem,
         outcome: Option<&str>,
         last_activity: &str,
+        provider_detail: Option<&str>,
     ) -> Res<()> {
         self.failing("touch_run_index")?;
         self.0.index_touches.lock().unwrap().push((
@@ -1601,6 +1603,15 @@ impl Store for Mem {
             item.insert("lastActivity".into(), last_activity.to_string());
             if let Some(o) = outcome {
                 item.insert("outcome".into(), o.to_string());
+                // Issue 1151: the provider's text goes with the outcome; an outcome without it takes an earlier one off.
+                match provider_detail {
+                    Some(d) => {
+                        item.insert("providerDetail".into(), d.to_string());
+                    }
+                    None => {
+                        item.remove("providerDetail");
+                    }
+                }
             }
         }
         Ok(())
@@ -1784,6 +1795,7 @@ impl Store for Mem {
         &self,
         run: &RunItem,
         tags: &[String],
+        carried: &[String],
         at: &str,
         answered: Option<Answered<'_>>,
     ) -> Res<bool> {
@@ -1793,7 +1805,7 @@ impl Store for Mem {
             .unwrap()
             .push("put_run_tags_auto".into());
         self.failing("put_run_tags_auto")?;
-        let spec = dynamo::auto_update(&run.run_id, &run.created_at, tags, at, answered);
+        let spec = dynamo::auto_update(&run.run_id, &run.created_at, tags, carried, at, answered);
         self.apply_tag_write("auto", run, &spec)
     }
 
@@ -2489,6 +2501,8 @@ pub struct TagItem {
     pub ver: Option<String>,
     pub rev: Option<u32>,
     pub inh: Option<String>,
+    /// Issue 1099: `runTagsParent`.
+    pub parent: Vec<String>,
 }
 
 fn decode_list(text: Option<&String>) -> Vec<String> {
@@ -2507,6 +2521,7 @@ impl TagItem {
             ver: attrs.get("runTagsVer").cloned(),
             rev: attrs.get("runTagsRev").and_then(|r| r.parse().ok()),
             inh: attrs.get("runTagsInh").cloned(),
+            parent: decode_list(attrs.get("runTagsParent")),
         }
     }
 
@@ -2529,6 +2544,7 @@ impl TagItem {
         put("runTagsVer", self.ver.clone());
         put("runTagsRev", self.rev.map(|r| r.to_string()));
         put("runTagsInh", self.inh.clone());
+        put("runTagsParent", list(&self.parent));
     }
 }
 

@@ -902,10 +902,20 @@ pf_zones() {
         "Give --default-model with one of: ${FULL_MODEL_CHOICES:-the models $HAMH_CLIENT_BIN models lists}, or --default-model off for the list's own default. Nothing was changed."
     fi
   fi
+  PF_ENGINE=$DEFAULT_ENGINE
+  if [ "$DEFAULT_ENGINE_SET" != 1 ] && [ "${FULL_ACTION:-}" = update ]; then
+    # an update keeps the default engine the stage has unless --default-engine names another (issue 1065)
+    pf_stage_default_engine
+    PF_ENGINE=$STAGE_DEFAULT_ENGINE
+    if [ -n "$PF_ENGINE" ] && ! pf_engine_known "$PF_ENGINE"; then
+      setup_exit 1 "the stage's default engine $PF_ENGINE is not an engine this release deploys" \
+        "Give --default-engine with one of: $SETUP_ENGINES, or --default-engine off for the built-in default. Nothing was changed."
+    fi
+  fi
   pf_record_identity "$zones"
   # the zone of a stage without a record is kept also when the Region does not list it as available now (pf_live_zone)
   [ -z "$PF_ZONE_EXTRA" ] || zones="$zones$NL$PF_ZONE_EXTRA"
-  acct_generate "$ACCOUNT" "$REGION" "$file_profile" "$zones" "$AZS" "$INV_LOGGING" "$CALLER_ARN" "$names" "$PF_WANT_ZONES" "$PF_MODEL" || exit 1
+  acct_generate "$ACCOUNT" "$REGION" "$file_profile" "$zones" "$AZS" "$INV_LOGGING" "$CALLER_ARN" "$names" "$PF_WANT_ZONES" "$PF_MODEL" "$PF_ENGINE" || exit 1
   ok "zone $(printf '%s' "$ACCT_DIRECT_AZ" | cut -d, -f1) (${ZONE_FROM:-the AgentCore zone id decides; the zone name differs between accounts})"
 }
 
@@ -1129,6 +1139,29 @@ pf_stage_default_model() {
   elif ! aws_missing; then
     setup_exit 1 "could not read the outputs of the stack hamh-$STAGE-control: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks. Nothing was changed."
   fi
+}
+
+# pf_stage_default_engine: STAGE_DEFAULT_ENGINE, the stage's own default engine (the output DefaultEngine of the control stack), empty when the stage, the output or
+# the setting is not there (issue 1065).
+STAGE_DEFAULT_ENGINE=""
+pf_stage_default_engine() {
+  STAGE_DEFAULT_ENGINE=""
+  if aws_run cloudformation describe-stacks --stack-name "hamh-$STAGE-control" --query "Stacks[0].Outputs[?OutputKey=='DefaultEngine'].OutputValue" --output text; then
+    case $AWS_OUT in
+      ''|None) ;;
+      *) STAGE_DEFAULT_ENGINE=$AWS_OUT ;;
+    esac
+  elif ! aws_missing; then
+    setup_exit 1 "could not read the outputs of the stack hamh-$STAGE-control: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks. Nothing was changed."
+  fi
+}
+
+# pf_engine_known <id>: status 0 when the id is one of SETUP_ENGINES, the engines this release deploys.
+pf_engine_known() {
+  case " $SETUP_ENGINES " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
 }
 
 # pf_control_endpoint: the V1ApiUrl output of the control stack of the stage in this account (CTRL_ENDPOINT), empty when the stack or the output is not there.

@@ -54,6 +54,31 @@ async fn the_same_tree_has_the_same_fingerprint_and_an_edit_changes_it_even_when
     assert_ne!(before, fp(&t).await);
 }
 
+// Protocol 1.75.0 (issue 1110): the files of the work that differ between an earlier fingerprint and this one, the records of the lifecycle
+// pack left out as for the fingerprint itself; none without an earlier one or for one the private repository does not hold.
+#[tokio::test]
+async fn i1110_a_fingerprint_counts_the_files_that_changed_since_an_earlier_one() {
+    let (repo, data) = repo("goal-tree-count");
+    let t = TreeFp::open(&data, &repo, &[]).await.unwrap();
+    let (first, none) = t.fingerprint_since(None).await.unwrap();
+    assert_eq!(none, None);
+    write(&repo, "a.txt", "two\n");
+    write(&repo, "b.txt", "new\n");
+    write(&repo, "src/c.txt", "new\n");
+    write(&repo, ".ham/lifecycle/LOG.md", "a line\n");
+    let (second, three) = t.fingerprint_since(Some(&first)).await.unwrap();
+    assert_eq!(three, Some(3));
+    assert_eq!(second, fp(&t).await);
+    let (_, zero) = t.fingerprint_since(Some(&second)).await.unwrap();
+    assert_eq!(zero, Some(0));
+    write(&repo, "b.txt", "changed again\n");
+    let (_, one) = t.fingerprint_since(Some(&second)).await.unwrap();
+    assert_eq!(one, Some(1));
+    let unknown = "0".repeat(40);
+    let (_, gone) = t.fingerprint_since(Some(&unknown)).await.unwrap();
+    assert_eq!(gone, None);
+}
+
 #[tokio::test]
 async fn the_records_of_the_lifecycle_pack_do_not_count() {
     let (repo, data) = repo("goal-tree-lifecycle");

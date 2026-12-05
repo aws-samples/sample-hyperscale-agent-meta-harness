@@ -471,6 +471,8 @@ pub struct RoundsSeen {
     /// The engine process of the newest round no longer kept; 0 while every round is kept.
     left_out_process: u32,
     process: u32,
+    /// Issue 1110 (protocol 1.75.0): the rounds (process, number) the last read ended, for [`Self::note_changed`].
+    ended: Vec<(u32, u64)>,
 }
 
 /// The newest rounds [`RoundsSeen`] keeps after the first ones: the summary lists as many ([`MAX_DIRECT_ATTEMPTS`], as for the tries).
@@ -480,6 +482,7 @@ pub const HEAD_ROUNDS: usize = MAX_DIRECT_ATTEMPTS - TAIL_ROUNDS;
 
 impl RoundsSeen {
     pub fn read(&mut self, polled: &Polled) {
+        self.ended.clear();
         let (mut starts, mut ends) = (polled.starts.iter(), polled.ends.iter());
         for line in &polled.lines {
             match line {
@@ -497,6 +500,7 @@ impl RoundsSeen {
                         ended_at: None,
                         status: None,
                         iterations: None,
+                        changed_files: None,
                     });
                 }
                 RoundLine::End(e) => {
@@ -520,17 +524,22 @@ impl RoundsSeen {
                             r.ended_at = ended_at;
                             r.status = Some(status);
                             r.iterations = Some(e.iterations);
+                            self.ended.push((process, e.n));
                         }
                         // The process has rounds that are no longer kept: the end may be one of theirs, so it is dropped.
                         None if self.left_out_process == process => {}
-                        None => self.keep(DirectGoalRound {
-                            process,
-                            n: e.n,
-                            started_at: None,
-                            ended_at,
-                            status: Some(status),
-                            iterations: Some(e.iterations),
-                        }),
+                        None => {
+                            self.keep(DirectGoalRound {
+                                process,
+                                n: e.n,
+                                started_at: None,
+                                ended_at,
+                                status: Some(status),
+                                iterations: Some(e.iterations),
+                                changed_files: None,
+                            });
+                            self.ended.push((process, e.n));
+                        }
                     }
                 }
             }
@@ -550,6 +559,25 @@ impl RoundsSeen {
         {
             self.left_out = self.left_out.saturating_add(1);
             self.left_out_process = old.process;
+        }
+    }
+
+    /// Issue 1110 (protocol 1.75.0): `files`, the count the worker made when it read the tree after the last read, goes to the round that
+    /// read ended, when it ended exactly one; a read that ended two or more measured the tree once for all of them, and gives none of them a
+    /// count. Each read's rounds take one count at most.
+    pub fn note_changed(&mut self, files: Option<u32>) {
+        let ended = std::mem::take(&mut self.ended);
+        let [(process, n)] = ended.as_slice() else {
+            return;
+        };
+        if let Some(r) = self
+            .last
+            .iter_mut()
+            .rev()
+            .chain(self.first.iter_mut().rev())
+            .find(|r| r.process == *process && r.n == *n && r.status.is_some())
+        {
+            r.changed_files = files;
         }
     }
 
