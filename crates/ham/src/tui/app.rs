@@ -6592,7 +6592,7 @@ fn initial_pick(d: &Direct, stage: Option<&str>) -> DirectPick {
 }
 
 /// What the Options box takes, for its error lines and its empty-box hint.
-const OPTIONS_TAKE: &str = "--rules <dir>, --no-rules, --continue <file>, --input-wait <minutes>, --goal on|off, --research, --no-research, --allow-third-party, --compute auto|microvm|instances, --max-run-hours <hours>, --stall-window-minutes <minutes>, --provider-sharing on|off, --attach <file> and --customer-content";
+const OPTIONS_TAKE: &str = "--rules <dir>, --no-rules, --continue <file>, --input-wait <minutes>, --goal on|off, --research, --no-research, --allow-third-party, --compute auto|microvm|instances, --max-run-hours <hours>, --stall-window-minutes <minutes>, --provider-sharing on|off, --attach <file>, --keep-uploads and --customer-content";
 
 /// The words of the Options box, split as a shell would split them for quotes (single and double quotes keep a word with a space whole;
 /// there are no escapes). An option the box does not take, a word that belongs to no option, and an option that is missing its value
@@ -6656,6 +6656,10 @@ fn option_text(args: &DirectArgs) -> String {
     for f in &args.attach {
         words.extend(["--attach".to_string(), quote(f)]);
     }
+    // Issue 1157: the switch that keeps the uploaded files after the run ends.
+    if args.keep_uploads {
+        words.push("--keep-uploads".to_string());
+    }
     words.join(" ")
 }
 
@@ -6707,6 +6711,7 @@ fn option_words(text: &str) -> Result<Vec<String>, String> {
             | "--research"
             | "--no-research"
             | "--allow-third-party"
+            | "--keep-uploads"
             | CUSTOMER_CONTENT_FLAG => {}
             "--rules" => wants_value = Some("--rules"),
             "--continue" => wants_value = Some("--continue"),

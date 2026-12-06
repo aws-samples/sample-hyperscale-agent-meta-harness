@@ -561,3 +561,52 @@ async fn i1115_a_dry_run_whose_events_cannot_be_read_says_so_and_posts_nothing()
     assert!(v["deliveryUnread"].is_string(), "{v}");
     assert!(v.get("prUrl").is_none() && v.get("zip").is_none(), "{v}");
 }
+
+// Issue 1157, point 3: a paused run started with files ham uploaded would be refused by the service, so the plan leaves it with the
+// sentence that says what to do, and nothing is sent for it.
+#[tokio::test]
+async fn i1157_a_dry_run_of_all_leaves_a_run_whose_files_were_uploaded() {
+    let mut up = run(R1, "paused", Some("follow_up"), None);
+    up["uploads"] = json!(2);
+    let runs = vec![up, run(R2, "paused", Some("follow_up"), None)];
+    let (p, plane) = ham(vec![list(runs)], &["resume", "--all", "--dry-run"]).await;
+    assert_eq!(p.code, 0, "{}", p.out);
+    assert!(posts(&plane).is_empty());
+    assert!(p.out.contains(&format!("run {R1}: skipped: ")), "{}", p.out);
+    assert!(p.out.contains(&format!("ham continue {R1}")), "{}", p.out);
+    assert!(
+        !p.out.contains(&format!("run {R1}: would start")),
+        "{}",
+        p.out
+    );
+    assert!(
+        p.out
+            .contains(&format!("run {R2}: would start a follow-up run")),
+        "{}",
+        p.out
+    );
+}
+
+#[tokio::test]
+async fn i1157_resume_all_sends_nothing_for_a_run_whose_files_were_uploaded() {
+    let mut up = run(R1, "paused", Some("follow_up"), None);
+    up["uploads"] = json!(1);
+    let runs = vec![up, run(R2, "stalled", Some("follow_up"), None)];
+    let (p, plane) = ham(vec![list(runs), started(N2)], &["resume", "--all"]).await;
+    assert_eq!(p.code, 0, "{}", p.out);
+    let sent: Vec<String> = posts(&plane).iter().map(|c| c.1.clone()).collect();
+    assert_eq!(sent, vec![format!("/v1/runs/{R2}/resume")], "{}", p.out);
+    assert!(p.out.contains(&format!("run {R1}: skipped: ")), "{}", p.out);
+}
+
+#[tokio::test]
+async fn i1157_a_dry_run_of_a_named_run_whose_files_were_uploaded_says_it_is_left() {
+    let mut up = run(R1, "paused", Some("follow_up"), None);
+    up["uploads"] = json!(1);
+    let (p, plane) = ham(vec![list(vec![up])], &["resume", R1, "--dry-run"]).await;
+    assert_eq!(p.code, 0, "{}", p.out);
+    assert!(posts(&plane).is_empty());
+    assert!(p.out.contains(&format!("run {R1}: skipped: ")), "{}", p.out);
+    assert!(p.out.contains(&format!("ham continue {R1}")), "{}", p.out);
+    assert!(!p.out.contains("would start"), "{}", p.out);
+}

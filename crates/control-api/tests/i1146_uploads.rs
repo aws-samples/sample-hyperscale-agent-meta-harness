@@ -534,3 +534,35 @@ async fn i1146_a_run_with_uploads_is_still_refused_for_its_status_first() {
     assert_eq!(status, 409, "{v}");
     assert_ne!(v["code"].as_str(), Some("uploads-not-carried"), "{v}");
 }
+
+// Issue 1157, point 3: the run's row and its detail name how many files it was started with that ham uploaded, so a client can tell
+// that a retry or a resume of it is refused before it asks.
+#[tokio::test]
+async fn i1157_a_run_started_with_uploads_says_so_in_its_row_and_its_detail() {
+    let w = World::default();
+    let run = started_with_upload(&w).await;
+    let (status, detail) = chat_support::get(&w, ME, &format!("/v1/runs/{run}"), &[]).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["summary"]["uploads"], json!(1), "{detail}");
+    let (status, list) = chat_support::get(&w, ME, "/v1/runs", &[]).await;
+    assert_eq!(status, 200, "{list}");
+    let row = list["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["runId"] == run.as_str())
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert_eq!(row["uploads"], json!(1), "{list}");
+}
+
+#[tokio::test]
+async fn i1157_a_run_started_without_uploads_has_no_such_member() {
+    let w = World::default();
+    let (status, v) = start(&w, "k1", &body(None)).await;
+    assert_eq!(status, 201, "{v}");
+    let run = v["runId"].as_str().unwrap().to_string();
+    let (status, detail) = chat_support::get(&w, ME, &format!("/v1/runs/{run}"), &[]).await;
+    assert_eq!(status, 200, "{detail}");
+    assert!(detail["summary"].get("uploads").is_none(), "{detail}");
+}

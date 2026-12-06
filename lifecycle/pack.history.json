@@ -40,7 +40,8 @@
     ".agents/skills/lifecycle-check/scripts/scanner_kit.py": {
       "0aa55373fe33f250e07d3387c71b38dc2eae6798ba267255911d804c1f373406": "1.20.0",
       "5735e65d41721f95c275a5fbe298cde2a3b7189fe4290b75b0a0e6d5d3ffef4a": "1.10.0",
-      "b355ee42e8c87caf04b0b710a4eea3de049205d9ff55e47cc0bb7aac4aad2f6d": "1.11.0"
+      "b355ee42e8c87caf04b0b710a4eea3de049205d9ff55e47cc0bb7aac4aad2f6d": "1.11.0",
+      "d9cfec13f2c752f66a92b836cb85957c903e830edf470a0e3547a86f64516565": "1.21.0"
     },
     ".agents/skills/lifecycle-context/SKILL.md": {
       "20862f84e9389e0aa1d4768ee1c18e0eaeb4a8696061eb1402b44ab6cfa184d7": "1.0.1",

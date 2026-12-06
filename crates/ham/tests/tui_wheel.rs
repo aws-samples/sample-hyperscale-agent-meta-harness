@@ -45,6 +45,7 @@ fn summary(id: &str) -> RunSummary {
         status_reason: None,
         resume_mode: None,
         session: None,
+        uploads: None,
     }
 }
 

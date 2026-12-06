@@ -107,6 +107,8 @@ const OLD_BUILD_TEST_SKILL_1_20_0: &str = include_str!(
 );
 const OLD_TDD_SKILL_1_20_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.20.0-lifecycle-tdd-SKILL.md.txt");
+const OLD_KIT_1_21_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.21.0-scanner_kit.py.txt");
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -922,8 +924,8 @@ fn b766_the_starter_tells_when_to_fill_the_project_part_and_still_holds_no_build
 }
 
 #[test]
-fn the_pack_is_version_1_21_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
-    assert_eq!(pack::version(), "1.21.0");
+fn the_pack_is_version_1_22_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
+    assert_eq!(pack::version(), "1.22.0");
     assert!(pack::CONTRACT.contains(".ham/lifecycle/GOAL.md"));
     assert!(!pack::CONTRACT.contains("docs/lifecycle"));
 }
@@ -1505,4 +1507,44 @@ fn i1127_the_history_names_the_1_20_0_texts_and_an_install_replaces_them() {
             "{pack_path}"
         );
     }
+}
+
+// Pack 1.22.0 (issue 1154) changed the scanner kit alone: a file whose clean filter git config defines counts whole. A machine that holds an
+// unedited 1.21.0 text of the kit gets the new one from `ham rules init`, and an edited copy is kept.
+#[test]
+fn b1055_the_history_names_the_1_21_0_kit_and_an_install_replaces_it() {
+    let pack_path = ".agents/skills/lifecycle-check/scripts/scanner_kit.py";
+    assert_eq!(
+        History::pack().earlier_version(pack_path, OLD_KIT_1_21_0.as_bytes()),
+        Some("1.21.0")
+    );
+    assert_ne!(OLD_KIT_1_21_0, pack_text(pack_path));
+    let skills = scratch("b1055-lifecycle-check-scanner-kit");
+    let file = skills
+        .join("lifecycle-check")
+        .join("scripts/scanner_kit.py");
+    write(&file, OLD_KIT_1_21_0);
+    assert_eq!(
+        pack::install_skill_file(
+            &skills,
+            "lifecycle-check",
+            "scripts/scanner_kit.py",
+            pack_text(pack_path)
+        )
+        .unwrap(),
+        Installed::Updated {
+            was: "1.21.0".to_string()
+        }
+    );
+    write(&file, &format!("{OLD_KIT_1_21_0}\n# my own line\n"));
+    assert_eq!(
+        pack::install_skill_file(
+            &skills,
+            "lifecycle-check",
+            "scripts/scanner_kit.py",
+            pack_text(pack_path)
+        )
+        .unwrap(),
+        Installed::KeptEdited
+    );
 }

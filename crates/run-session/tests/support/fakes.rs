@@ -840,6 +840,7 @@ impl Mem {
             content_filter_switch: None,
             uploads: Vec::new(),
             test_command: None,
+            keep_uploads: None,
         };
         let body = serde_json::to_vec(&request).unwrap();
         self.0
@@ -1071,6 +1072,16 @@ impl Mem {
             .get_mut(RUN)
             .unwrap()
             .backend_version = v.map(str::to_string);
+    }
+
+    /// Issue 1157: the number of files the Run item says the run was started with that `ham` uploaded (control-api writes it when it creates
+    /// the run). It is set through the item's wire form.
+    pub fn set_run_uploads(&self, n: u32) {
+        let mut runs = self.0.runs.lock().unwrap();
+        let item = runs.get_mut(RUN).unwrap();
+        let mut v = serde_json::to_value(&*item).unwrap();
+        v["uploads"] = json!(n);
+        *item = serde_json::from_value(v).unwrap();
     }
 
     /// The engine the Run item names (control-api writes it from the request).
@@ -2059,6 +2070,12 @@ impl Sessions for Mem {
 }
 
 impl Blobs for Mem {
+    async fn delete(&self, key: &str) -> Res<()> {
+        self.failing("delete")?;
+        self.0.blobs.lock().unwrap().remove(key);
+        Ok(())
+    }
+
     async fn get(&self, key: &str) -> Res<Option<Vec<u8>>> {
         if self.0.deny_read.lock().unwrap().contains(key) {
             return Err(RunSessionError::Unavailable(

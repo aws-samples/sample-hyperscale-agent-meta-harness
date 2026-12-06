@@ -25,7 +25,7 @@ Output (one line each): KIT-AT <path of this script> first, so a later reader se
 which files were chosen and why, then KIT-FINDING <path>:<line> <rule id> <severity> <message> (bandit/<test id> for bandit, no severity for secret-shape/<class>),
 then KIT-PASS files=N or KIT-FINDINGS n files=N, then KIT-LIMITS, and for each source with findings a line that says what to do. KIT-NOTE lines
 tell what the kit assumed. With a base commit only a finding on a line the work added or changed counts (a file that is new or untracked counts
-whole); a finding on a line unchanged since the base is the line KIT-NOTE unchanged since base: <path>:<line> <rule>, is not counted and sets no
+whole, as does a file with a clean filter such as Git LFS); a finding on a line unchanged since the base is the line KIT-NOTE unchanged since base: <path>:<line> <rule>, is not counted and sets no
 exit code: leave that line alone. A finding that a change elsewhere causes on an unchanged line is such a note too. A part that cannot install or run prints KIT-NOT-RUN <part>: <reason>, the summary then ends with missing=<parts>, and the
 other parts still run; the kit never stops a run: copy a KIT-NOT-RUN line into your last message as NOT RUN with its reason.
 Exit codes: 0 pass, not run or off; 1 findings; 2 a usage error.
@@ -50,7 +50,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 SEMGREP_VERSION = "1.78.0"
 RULES_PACKAGE = "hamh-semgrep-rules"
@@ -186,16 +186,28 @@ def changed_files(root: Path, base: str) -> List[str]:
 HUNK = re.compile(rb"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@")
 
 
+def clean_filtered(root: Path, files: Sequence[str]) -> Set[str]:
+    """Files whose `filter` names a driver with a `clean` or `process` command in git config (git diffs their cleaned text); all if check-attr fails."""
+    code, out = git(root, "check-attr", "-z", "filter", "--", *files) if files else (0, b"")
+    if code != 0:
+        return set(files)
+    p = out.decode("utf-8", "replace").split("\0")
+    named = {p[i]: p[i + 2] for i in range(0, len(p) - 2, 3) if p[i + 2] not in ("unspecified", "unset", "set", "")}
+    defined = {d for d in set(named.values()) if any(git(root, "config", "--get", "filter.%s.%s" % (d, k))[0] == 0 for k in ("clean", "process"))}
+    return {rel for rel, d in named.items() if d in defined}
+
+
 def added_lines(root: Path, base: str, files: Sequence[str]) -> Dict[str, Optional[List[Tuple[int, int]]]]:
     """For each file, the line ranges the work added or changed since `base` (git diff -U0; every line of a file that is new since the base is
-    added), or None when every line counts: a file that git does not track, or a file whose diff git could not give. The diff reads every file
-    as text (`--text`): a file that git takes for binary (an attribute such as `-diff`, or a NUL byte) would print no hunk, and every finding
-    in it would read as unchanged."""
+    added), or None when every line counts: a file that git does not track, a file with a clean filter (all files when check-attr fails), or
+    a file whose diff git could not give. The diff reads every file as text (`--text`): a file git takes for binary (`-diff`, a NUL byte)
+    would print no hunk, and its findings would read as unchanged."""
     _code, new = git(root, "ls-files", "--others", "--exclude-standard", "-z")
     untracked = set(_split(new))
+    filtered = clean_filtered(root, [rel for rel in files if rel not in untracked])
     out: Dict[str, Optional[List[Tuple[int, int]]]] = {}
     for rel in files:
-        code, diff = (1, b"") if rel in untracked else git(root, "--literal-pathspecs", "diff", "-U0", "--text", "--no-renames", "--no-ext-diff",
+        code, diff = (1, b"") if rel in untracked or rel in filtered else git(root, "--literal-pathspecs", "diff", "-U0", "--text", "--no-renames", "--no-ext-diff",
                                                            "--no-textconv", "--no-color", base, "--", rel)
         ranges: Optional[List[Tuple[int, int]]] = [] if code == 0 else None
         for line in diff.split(b"\n") if ranges is not None else []:

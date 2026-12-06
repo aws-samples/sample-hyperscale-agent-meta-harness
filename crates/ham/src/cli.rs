@@ -792,6 +792,12 @@ async fn cmd_start_direct(
         Ok(r) => r,
         Err(e) => return fail(e),
     };
+    // Issue 1157: a file that fits beside the files before it but not beside the prompt, the rules and the skills is uploaded, not refused.
+    let (request, files) =
+        match ham_core::attachments::fit_request(request, files, &resolved.args.attach) {
+            Ok(placed) => placed,
+            Err(e) => return fail(e),
+        };
     let nonce = match nonce() {
         Ok(n) => n,
         Err(e) => return fail(e),
@@ -1630,6 +1636,11 @@ async fn cmd_resume<P: ControlPlane>(
             }
             Err(e) => return fail_out(out, e),
         }
+    } else if let (true, Some(id)) = (dry_run, run_id) {
+        // Issue 1157: the dry run of a named run reads its row, so a run the service would refuse for its uploads is named as left. A row
+        // that cannot be read leaves the plan as it was: the run is sent, and the service decides.
+        let row = crate::sharing::run_summary(api, id).await;
+        ham_core::resume::named(id, row.as_ref())
     } else {
         ham_core::resume::ResumePlan {
             resume: run_id.map(str::to_string).into_iter().collect(),

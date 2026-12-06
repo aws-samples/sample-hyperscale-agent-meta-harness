@@ -1770,6 +1770,15 @@
         "target": {
           "$ref": "#/$defs/RunTarget"
         },
+        "uploads": {
+          "description": "Issue 1157 (protocol 1.76.0): how many files the start request listed in `uploads`. control-api writes it once, in the creation, and\nonly for a request that lists any; the run's summary carries it, and run-session reads it at the run's end. Absent for a run without\nuploads and for every item written before the member existed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "version": {
           "format": "uint64",
           "minimum": 0,

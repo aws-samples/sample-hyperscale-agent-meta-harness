@@ -108,6 +108,7 @@ fn summary(id: &str, status: GoalStatus, phase: GoalPhase, target: RunTarget) ->
         status_reason: None,
         resume_mode: None,
         session: None,
+        uploads: None,
     }
 }
 

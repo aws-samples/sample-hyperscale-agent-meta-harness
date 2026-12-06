@@ -223,6 +223,9 @@ pub struct DirectArgs {
     /// `--attach <file>`, repeatable: files of the user's own that Cline reads as context. The caller reads them
     /// (`crate::attachments::read_attachments`).
     pub attach: Vec<String>,
+    /// `--keep-uploads` (issue 1157): the files of `--attach` that `ham` uploads stay in the stage's bucket after the run ends; without it
+    /// the stage deletes them at the run's end. The request carries `keepUploads: true` only when it is given.
+    pub keep_uploads: bool,
     /// `--read cc:<name>[@<branch>]`, repeatable (issue 1082): repositories of the stage the run reads besides its own, in the order given and
     /// checked with `check_read_repos`. They become the request's `readRepos`; nothing of them is delivered.
     pub read: Vec<ReadRepo>,
@@ -636,6 +639,7 @@ fn parse_start_mode(
     let mut research_off = false;
     let mut allow_third_party = false;
     let mut attach: Vec<String> = Vec::new();
+    let mut keep_uploads = false;
     let mut read: Vec<ReadRepo> = Vec::new();
     let mut compute: Option<ComputeMode> = None;
     let mut max_run_hours: Option<u32> = None;
@@ -719,6 +723,7 @@ fn parse_start_mode(
             "--allow-third-party" => allow_third_party = true,
             "--no-follow" => no_follow = true,
             "--attach" => attach.push(a.value("--attach")?),
+            "--keep-uploads" => keep_uploads = true,
             "--read" => read.push(parse_read(&a.value("--read")?)?),
             "--compute" => {
                 let word = a.value("--compute")?;
@@ -818,6 +823,7 @@ fn parse_start_mode(
             (research_off, "--no-research"),
             (allow_third_party, "--allow-third-party"),
             (attached, "--attach"),
+            (keep_uploads, "--keep-uploads"),
             (!read.is_empty(), "--read"),
             (model.is_some(), "--model"),
             (no_rules, "--no-rules"),
@@ -878,6 +884,7 @@ fn parse_start_mode(
         },
         allow_third_party,
         attach,
+        keep_uploads,
         read,
         compute,
         max_run_hours,
@@ -1772,6 +1779,9 @@ fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs) {
     }
     for f in &d.attach {
         push(&["--attach", f]);
+    }
+    if d.keep_uploads {
+        push(&["--keep-uploads"]);
     }
     for r in &d.read {
         push(&["--read", &read_word(r)]);

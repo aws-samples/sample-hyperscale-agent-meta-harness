@@ -666,3 +666,70 @@ async fn i1146_a_retry_and_a_resume_that_start_still_return_the_new_run() {
     assert_eq!(api.retry_run(SOURCE).await.unwrap().run_id, RUN);
     assert_eq!(api.resume_run(SOURCE).await.unwrap().run_id, RUN);
 }
+
+// Issue 1157, point 6: a stage that predates `keepUploads` keeps every uploaded file until its teardown, which is what --keep-uploads
+// asks for, so a start it refuses for that member alone is sent again without it, and the files are uploaded as before.
+#[tokio::test]
+async fn i1157_a_stage_that_predates_keep_uploads_gets_the_start_again_without_the_member() {
+    let (_dir, up) = file("older-keep", b"launch data");
+    let stage = Stage::with(
+        vec![
+            (
+                400,
+                json!({"code": "bad-request", "message": "StartDirectRunRequest: unknown field `keepUploads`, expected one of ..."}),
+            ),
+            waiting("launch.tgz"),
+            started(),
+        ],
+        vec![(200, "")],
+    );
+    let api = Api::new(stage.clone()).with_retry(quick());
+    let mut v = serde_json::to_value(request(&up)).unwrap();
+    v["keepUploads"] = json!(true);
+    let req: StartDirectRunRequest = serde_json::from_value(v).unwrap();
+    let s = start_direct_with_files(&api, &req, "n1", None, std::slice::from_ref(&up))
+        .await
+        .unwrap();
+    assert_eq!(s.run_id, RUN);
+    let starts = stage.starts.lock().unwrap().clone();
+    assert_eq!(
+        starts.len(),
+        3,
+        "the refused start, then the start without the member until 201"
+    );
+    let first: Value = serde_json::from_slice(&starts[0].1).unwrap();
+    assert_eq!(first["keepUploads"], json!(true));
+    for later in &starts[1..] {
+        let body: Value = serde_json::from_slice(&later.1).unwrap();
+        assert!(body.get("keepUploads").is_none(), "{body}");
+        assert_eq!(body["uploads"], first["uploads"]);
+    }
+    assert_eq!(key_of(&starts[0].0), key_of(&starts[1].0), "the same key");
+    assert_eq!(
+        stage.put_calls.lock().unwrap().len(),
+        1,
+        "the file is uploaded once"
+    );
+}
+
+#[tokio::test]
+async fn i1157_a_start_without_keep_uploads_refused_for_another_member_is_not_sent_again() {
+    let (_dir, up) = file("older-other", b"launch data");
+    let stage = Stage::with(
+        vec![(
+            400,
+            json!({"code": "bad-request", "message": "StartDirectRunRequest: unknown field `keepUploads`, expected one of ..."}),
+        )],
+        vec![],
+    );
+    let api = Api::new(stage.clone()).with_retry(quick());
+    let e = start_direct_with_files(&api, &request(&up), "n1", None, std::slice::from_ref(&up))
+        .await
+        .unwrap_err();
+    assert!(matches!(&e, ApiError::Http { status: 400, .. }), "{e:?}");
+    assert_eq!(
+        stage.starts.lock().unwrap().len(),
+        1,
+        "a request without the member is never sent again"
+    );
+}

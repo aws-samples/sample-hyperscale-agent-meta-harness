@@ -429,6 +429,16 @@ pub trait Blobs: Send + Sync {
             ))
         }
     }
+    /// Deletes the object at `key` (issue 1157); a key that is not there is a success. The bucket keeps versions, so this leaves a delete
+    /// marker and the bucket's rule removes the earlier version. A client that cannot delete reports itself unavailable.
+    fn delete(&self, key: &str) -> impl Future<Output = Res<()>> + Send {
+        let _ = key;
+        async {
+            Err(RunSessionError::Unavailable(
+                "this client cannot delete".into(),
+            ))
+        }
+    }
     /// One object's bytes, refused above `max_bytes` (an object the engine may have written is never read unbounded: the function
     /// has 256 MB). `None`: no such key, or larger than `max_bytes`.
     fn get_bounded(

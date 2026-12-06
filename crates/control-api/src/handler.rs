@@ -1079,6 +1079,8 @@ pub fn run_summary(run: RunItem) -> RunSummary {
         status_reason: run.status_reason,
         resume_mode: run.resume_mode,
         session: run.slice,
+        // Issue 1157: the files the run was started with that ham uploaded, so a client can leave a retry or a resume the service refuses.
+        uploads: run.uploads,
         // The engine the run is on, left out for the default engine, so the answer about such a run is the one it always was.
         engine: run
             .engine

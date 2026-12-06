@@ -1081,6 +1081,9 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         backend_version: Some(backend_version),
         // Issue 1145: the condition of a held run; run-session removes it in the write that launches the run.
         start_when: request.start_when.clone().map(Box::new),
+        // Issue 1157: the number of files the request lists in `uploads`, for the run's summary and its end; none for a request without.
+        uploads: (!request.uploads.is_empty())
+            .then(|| u32::try_from(request.uploads.len()).unwrap_or(u32::MAX)),
     };
     let goal = GoalItem {
         run_id: run_id.to_string(),

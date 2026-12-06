@@ -452,7 +452,9 @@ describe("the bucket policy closes the research prefix to the worker session", (
   });
 
   test("the transport Deny stays, and nothing else was added", () => {
-    expect(stmts().map((x) => x.Sid).sort()).toEqual(["DenyInsecureTransport", "WorkerSessionsCannotWriteResearchMaterial"]);
+    // Issue 1157: the Deny of a write under a run's uploads by any principal but control-api (data.test.ts) is the one statement added since.
+    expect(stmts().map((x) => x.Sid).sort()).toEqual([
+      "DenyInsecureTransport", "OnlyControlApiWritesRunUploads", "WorkerSessionsCannotWriteResearchMaterial"]);
   });
 });
 

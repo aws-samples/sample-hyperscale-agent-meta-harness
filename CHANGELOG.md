@@ -6,6 +6,22 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.54] - 2026-12-05
+
+### Added
+
+- `--keep-uploads` keeps the files that `--attach` uploaded for a run in the stage's bucket after the run ends; `ham continue` and the Options box of the New run form take it too.
+
+### Changed
+
+- A file of `--attach` that fits in the request alone but not beside the prompt, the rules and the skills is uploaded instead of refusing the start.
+- The files that `--attach` uploads for a run are deleted when the run ends, unless the start used `--keep-uploads`.
+- On a stage at this release, `ham resume --all`, `ham resume --dry-run` and the resume count of `R` in the terminal app leave a run that the stage started with uploaded files and say why; the terminal app shows the refusal in place of the retry offer for such a blocked run.
+
+### Fixed
+
+- The no-progress stop of a long round no longer counts the engine's own CPU use as a running command when the engine runs as the user nobody in an `instances` session, or runs its session in a server of its own as OpenCode does.
+
 ## [5.53] - 2026-12-05
 
 ### Added

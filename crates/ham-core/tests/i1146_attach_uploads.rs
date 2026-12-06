@@ -211,7 +211,8 @@ fn i1146_the_words_for_uploads_a_retry_or_a_resume_cannot_carry_name_the_run_and
     }
 }
 
-// The check of issue 1146 (m1): `read_files` counts the files before a file, not the prompt or the rules, and the help of --attach says so.
+// The check of issue 1146 (m1): the help of --attach says what is counted. Issue 1157: the start counts the prompt, the rules and the
+// skills beside the files before a file (`fit_request`), and the help says so.
 #[test]
 fn i1146_the_help_of_attach_says_what_the_reader_counts() {
     let text = ham_core::help::top_text()
@@ -219,8 +220,10 @@ fn i1146_the_help_of_attach_says_what_the_reader_counts() {
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        text.contains("A file goes in the request while it fits there with the files before it;"),
-        "the help names what read_files counts"
+        text.contains(
+            "A file goes in the request while it fits there beside the prompt, the rules, the skills and the files before it;"
+        ),
+        "the help names what the start counts"
     );
     assert!(
         !text.contains("with the prompt, the rules and the files before it"),

@@ -238,6 +238,12 @@ pub struct StartDirectRunRequest {
     /// member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_into_base: Option<bool>,
+    /// Protocol 1.76.0 (issue 1157): `true` keeps the files of `uploads` in the stage's bucket after the run ends (`ham --keep-uploads`);
+    /// without it the stage deletes them at the run's end, because no session of the run starts again and a retry or a resume cannot bring
+    /// them to a new run. `true` is the only value that is sent; absent (the default) is left out, so a request without it is byte for byte
+    /// a request from before 1.76.0. A stage that predates the member refuses a request that holds it, and keeps every upload anyway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_uploads: Option<bool>,
 }
 
 /// Protocol 1.71.0 (issue 1145): when a held run starts. Exactly one member: `at`, a UTC time in the form of the Step Functions Wait
@@ -381,6 +387,12 @@ pub struct RunSummary {
     /// service that predates the member, so the summary of such a run is the one every earlier client read. `RunDetail` carries it in its `summary`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_ref: Option<String>,
+    /// Protocol 1.76.0 (issue 1157): how many files the run's start request listed in `uploads` (the files `ham` put into the run's own
+    /// input before it started), as the Run item stores it. A retry or a resume of such a run is refused (`uploads-not-carried`), so a
+    /// client can leave it before it asks. Absent for a run without uploads, for a run stored before the member existed and from a service
+    /// that predates it, so the summary of such a run is the one every earlier client read. `RunDetail` carries it in its `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploads: Option<u32>,
 }
 
 /// The one-line form of an open question in the run list.

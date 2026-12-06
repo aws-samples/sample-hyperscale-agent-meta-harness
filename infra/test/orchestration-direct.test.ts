@@ -217,9 +217,25 @@ describe("the run-session role is least privilege", () => {
   test("exactly these statements", () => {
     expect(sids(runSession).sort()).toEqual([
       "AgentOutputs", "DataKeyThroughServices", "Evidence", "HarnessTable", "InvokeUtilityModel", "InvokeWorkers", "ListForAbsentKeys", "MintWorkerSessions", "OwnLogs",
-      "PackageRead", "PackageToken", "PackageTokenBearer", "PinnedAgentOutputs", "RecoveryCopies", "ResearchPolicyRow", "RunCreatedEvent", "RunInputs", "RunMessages", "RuntimeArn",
+      "PackageRead", "PackageToken", "PackageTokenBearer", "PinnedAgentOutputs", "RecoveryCopies", "RemoveRunUploads", "ResearchPolicyRow", "RunCreatedEvent", "RunInputs", "RunMessages", "RuntimeArn",
       "SessionNonce", "SessionNonceKey", "SliceRecords", "TagVocabulary", "TestReportEvidence", "Tracing", "TurnTokens",
     ]);
+  });
+
+  // Issue 1157, point 6: at a run's end run-session deletes the files ham uploaded into the run's own input, and nothing else: DeleteObject
+  // under runs/<26-character run id>/input/upload/ only, no other action, no condition that widens it. Listing that prefix is the
+  // bucket-wide ListBucket the role already holds (ListForAbsentKeys).
+  test("issue 1157: the uploads of a run: DeleteObject under runs/<run>/input/upload/ only", () => {
+    const x = byId(runSession, "RemoveRunUploads");
+    expect(x.Effect).toBe("Allow");
+    expect(actions(x)).toEqual(["s3:DeleteObject"]);
+    const bucket = `arn:aws:s3:::hamh-direct-harness-${ACCOUNT}`;
+    expect(resources(x)).toEqual([`${bucket}/runs/${"?".repeat(26)}/input/upload/*`]);
+    expect(x.Condition).toBeUndefined();
+    const deletes = runSession
+      .filter((s) => s.Effect === "Allow" && actions(s).some((a) => /^s3:Delete/.test(a)))
+      .map((s) => s.Sid);
+    expect(deletes).toEqual(["RemoveRunUploads"]);
   });
 
   // run-session writes the run's research policy row when the run starts (a PutItem of run#<run>/cfg into the research
@@ -289,9 +305,11 @@ describe("the run-session role is least privilege", () => {
     expect(stmt.Condition).toBeUndefined();
     const withVersion = runSession.filter((x) => actions(x).includes("s3:GetObjectVersion"));
     expect(withVersion.map((x) => x.Sid)).toEqual(["PinnedAgentOutputs"]);
-    // No delete of an object or a version, and no listing of versions.
+    // No delete of an object or a version, and no listing of versions. Issue 1157: the one exception is RemoveRunUploads, a delete of the
+    // current object under a run's upload prefix (its own test pins the prefix), never of a version.
     for (const x of runSession) {
-      expect(actions(x).filter((a) => /^s3:(Delete|ListBucketVersions|PutBucketVersioning)/.test(a)), x.Sid).toEqual([]);
+      const forbidden = actions(x).filter((a) => /^s3:(Delete|ListBucketVersions|PutBucketVersioning)/.test(a));
+      expect(forbidden, x.Sid).toEqual(x.Sid === "RemoveRunUploads" ? ["s3:DeleteObject"] : []);
     }
   });
 
@@ -342,7 +360,8 @@ describe("the run-session role is least privilege", () => {
     expect(actions(byId(runSession, "ListForAbsentKeys"))).toEqual(["s3:ListBucket"]);
     expect(resources(byId(runSession, "ListForAbsentKeys"))).toEqual([bucket]);
     for (const x of runSession) {
-      expect(actions(x)).not.toContain("s3:DeleteObject");
+      // Issue 1157: RemoveRunUploads alone deletes, and only under a run's upload prefix (its own test pins it).
+      if (x.Sid !== "RemoveRunUploads") expect(actions(x), x.Sid).not.toContain("s3:DeleteObject");
       expect(actions(x)).not.toContain("s3:*");
     }
   });

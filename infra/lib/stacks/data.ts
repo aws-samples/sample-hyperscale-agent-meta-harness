@@ -70,6 +70,11 @@ export class DataStack extends Stack {
     // its credentials) can write elsewhere under agents/direct/, but a Deny here wins over its session policy, so Cline cannot forge a
     // manifest, an audit object or an index. The role is named by convention, as security.ts and control.ts name it.
     const workerSessionRoleArn = `arn:aws:iam::${ACCOUNT}:role/${names.role(cfg, "harness-worker-session")}`;
+    // Issue 1157: the files ham uploads into a run's own input are written only through the PUT control-api presigns (control.ts,
+    // UploadRunFiles), so the bucket refuses a write there by every other principal. A presigned PUT carries control-api's session, whose
+    // aws:PrincipalArn is the role. Reads, the listing and deletes are not named: the worker reads the files, run-session deletes them at the
+    // run's end, and teardown empties the bucket. The role is named by convention, as above.
+    const controlApiRoleArn = `arn:aws:iam::${ACCOUNT}:role/${names.role(cfg, "control-api")}`;
     new s3.CfnBucketPolicy(this, "HarnessBucketPolicy", {
       bucket: bucket.ref,
       policyDocument: {
@@ -82,6 +87,11 @@ export class DataStack extends Stack {
           Action: ["s3:PutObject", "s3:PutObjectTagging", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:DeleteObjectTagging", "s3:AbortMultipartUpload"],
           Resource: `${bucket.attrArn}/runs/*/agents/direct/research/*`,
           Condition: { ArnEquals: { "aws:PrincipalArn": workerSessionRoleArn } },
+        }, {
+          Sid: "OnlyControlApiWritesRunUploads", Effect: "Deny", Principal: "*",
+          Action: ["s3:PutObject", "s3:PutObjectTagging"],
+          Resource: `${bucket.attrArn}/runs/*/input/upload/*`,
+          Condition: { ArnNotEquals: { "aws:PrincipalArn": controlApiRoleArn } },
         }],
       },
     });

@@ -1347,6 +1347,18 @@ pub struct S3Blobs {
 }
 
 impl Blobs for S3Blobs {
+    /// Issue 1157: one DeleteObject of `key` (a delete marker in the versioned bucket; S3 answers a key that is not there with success).
+    async fn delete(&self, key: &str) -> Res<()> {
+        self.client
+            .delete_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(|e| unavailable(context(e)))
+    }
+
     async fn get(&self, key: &str) -> Res<Option<Vec<u8>>> {
         match self
             .client

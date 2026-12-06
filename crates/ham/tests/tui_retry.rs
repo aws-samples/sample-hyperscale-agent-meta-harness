@@ -740,3 +740,47 @@ fn a_match_that_straddles_the_cut_of_a_linked_run_never_underlines_the_ellipsis(
         "the `l` of `list` is the one character drawn, and the ellipsis is not underlined: {row}"
     );
 }
+
+// Issue 1157, point 3: the retry of a blocked run that was started with files ham uploaded would be refused by the service, so the app
+// shows the refusal in place of the offer, and no Enter starts anything.
+// Issue 1157, point 3: when only the run's row of the list names its uploads and no detail does, the app shows the refusal from the row.
+#[test]
+fn i1157_a_blocked_run_whose_row_alone_names_its_uploads_gets_the_refusal_and_no_offer() {
+    let mut app = blocked();
+    let mut clock = Clock::new();
+    let rows: Vec<RunSummary> = serde_json::from_value(json!([
+        {"runId": RUN, "status": "blocked", "phase": "delivering", "target": {"mode": "s3-only"}, "createdAt": "2026-10-16T08:15:00Z",
+         "ownerPrincipalArn": "arn:aws:sts::1:assumed-role/A/b", "uploads": 1}
+    ]))
+    .unwrap();
+    app.update(Msg::Runs(Ok(rows)));
+    let first = send(&mut app, &mut clock, "go");
+    let text = screen(&app, 160, 40);
+    assert!(!text.contains("Retry blocked run?"), "{text}");
+    assert!(text.contains("uploaded"), "{text}");
+    assert!(text.contains("--attach"), "{text}");
+    let second = enter(&mut app, &mut clock, 400);
+    assert!(retry_jobs(&first).is_empty(), "{first:?}");
+    assert!(retry_jobs(&second).is_empty(), "{second:?}");
+}
+
+#[test]
+fn i1157_a_blocked_run_whose_files_were_uploaded_gets_the_refusal_and_no_offer() {
+    let mut app = blocked();
+    let mut clock = Clock::new();
+    let detail: RunDetail = serde_json::from_value(json!({
+        "summary": {"runId": RUN, "status": "blocked", "phase": "delivering", "target": {"mode": "s3-only"},
+                    "createdAt": "2026-10-16T08:15:00Z", "ownerPrincipalArn": "arn:aws:sts::1:assumed-role/A/b", "uploads": 1},
+        "objective": "Build a todo API", "tokensUsed": 0, "costUsd": 0.0
+    }))
+    .unwrap();
+    app.update(Msg::Detail(Ok(detail)));
+    let first = send(&mut app, &mut clock, "go");
+    let text = screen(&app, 160, 40);
+    assert!(!text.contains("Retry blocked run?"), "{text}");
+    assert!(text.contains("uploaded"), "{text}");
+    assert!(text.contains("--attach"), "{text}");
+    let second = enter(&mut app, &mut clock, 400);
+    assert!(retry_jobs(&first).is_empty(), "{first:?}");
+    assert!(retry_jobs(&second).is_empty(), "{second:?}");
+}

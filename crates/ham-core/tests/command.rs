@@ -394,6 +394,7 @@ fn every_command_variant_round_trips_through_to_argv() {
             no_follow: false,
             test_command_file: None,
             read: Vec::new(),
+            keep_uploads: false,
         }),
         Command::Say {
             run_id: "R1".into(),
@@ -504,6 +505,7 @@ fn direct_args() -> impl Strategy<Value = DirectArgs> {
                 no_follow: false,
                 test_command_file: None,
                 read: Vec::new(),
+                keep_uploads: false,
             },
         )
 }

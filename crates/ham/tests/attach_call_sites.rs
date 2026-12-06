@@ -386,6 +386,104 @@ async fn the_composer_refuses_a_file_it_cannot_send_before_anything_is_sent() {
     }
 }
 
+// ---- a file that fits alone but not beside the rules ---------------------------------------------------------------------
+// Issue 1157, point 1: the request counts the prompt, the rules and the skills as well as the files before a file.
+
+/// Rules of 4 MiB and a text file of 3 MiB: each fits in one request alone, the two together do not.
+const BIG_RULES: usize = 4 * 1024 * 1024;
+const BIG_FILE: usize = 3 * 1024 * 1024;
+
+/// A rules folder with one rule file of `BIG_RULES` bytes and a text file of `BIG_FILE` bytes, under `root`.
+fn rules_and_file(root: &Path) -> (String, String, Vec<u8>) {
+    let rules = root.join("big-rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    let mut text = b"# Big\n".to_vec();
+    text.resize(BIG_RULES, b'a');
+    std::fs::write(rules.join("big.md"), &text).unwrap();
+    let data = vec![b'b'; BIG_FILE];
+    let file = write(root, "inputs/data.txt", &data);
+    (rules.display().to_string(), file, data)
+}
+
+/// The first start's body lists the file in `uploads` with its size and hash and carries no `attachments`: the file left the request
+/// because the rules took its room, and the start was not refused for its size.
+fn assert_uploaded_beside_rules(fake: &Fake, data: &[u8], said: &str) {
+    let posts = fake.mem.posts(ENDPOINT);
+    assert!(
+        !posts.is_empty(),
+        "the start was refused before anything was sent: {said}"
+    );
+    let sent = body_of(fake, 0);
+    assert!(
+        sent.get("attachments").is_none(),
+        "the file stayed in the request"
+    );
+    assert_eq!(
+        sent["uploads"],
+        serde_json::json!([{"name": "data.txt", "size": data.len(), "sha256": sha(data)}]),
+        "the file is listed as an upload"
+    );
+    assert!(!said.contains("the limit is"), "{said}");
+    println!(
+        "I1157-PLACE TRIGGER PRESENT: rules={BIG_RULES} file={BIG_FILE} uploads=1 attachments=0"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1157_the_command_line_uploads_a_file_that_fits_alone_but_not_beside_the_rules() {
+    let fake = Fake::start_with(true).await;
+    let h = home(&fake, "attach-cli-beside-rules");
+    let (rules, file, data) = rules_and_file(&h.root);
+    let args = words(&[
+        PROMPT,
+        "--s3-only",
+        "--direct",
+        "--model",
+        MODEL,
+        "--json",
+        "--rules",
+        &rules,
+        "--attach",
+        &file,
+    ]);
+    let o = ham(&h, &args).await;
+    assert_uploaded_beside_rules(&fake, &data, &format!("{}\n{}", out(&o), err(&o)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1157_the_composer_uploads_a_file_that_fits_alone_but_not_beside_the_rules() {
+    let fake = Fake::start_with(true).await;
+    let root = support::scratch("attach-tui-beside-rules");
+    let (rules, file, data) = rules_and_file(&root);
+    let line = words(&[
+        "--prompt",
+        PROMPT,
+        "--s3-only",
+        "--rules",
+        &rules,
+        "--direct",
+        "--model",
+        MODEL,
+        "--attach",
+        &file,
+    ]);
+    let Command::StartDirect(args) = parse(&line).unwrap().command else {
+        panic!("the words do not make a direct start");
+    };
+    let dir = support::scratch("attach-tui-beside-rules-dir");
+    let msg = perform(
+        &api(&fake),
+        &dir,
+        Effect::SubmitDirect {
+            args,
+            nonce: "attach-beside-rules".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_uploaded_beside_rules(&fake, &data, &format!("{msg:?}"));
+}
+
 // ---- both ------------------------------------------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

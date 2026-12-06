@@ -339,6 +339,11 @@ pub struct RunItem {
     // Boxed (wire-identical) so the item grows by a pointer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_when: Option<Box<crate::api::v1::StartWhen>>,
+    /// Issue 1157 (protocol 1.76.0): how many files the start request listed in `uploads`. control-api writes it once, in the creation, and
+    /// only for a request that lists any; the run's summary carries it, and run-session reads it at the run's end. Absent for a run without
+    /// uploads and for every item written before the member existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploads: Option<u32>,
     pub version: u64,
 }
 

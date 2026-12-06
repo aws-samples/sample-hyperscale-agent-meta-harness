@@ -881,6 +881,15 @@ const FROZEN: &[(&str, &str)] = &[
         "1.75.0",
         "59c3226196e046e1300a0678e892f28323267e814ec5ab9b40ee2d9b4fa6f4d3",
     ),
+    // 1.76.0, the files a run was started with that ham uploaded (issue 1157). `RunSummary` gains the optional `uploads` (how many
+    // files the start request listed in `uploads`), so a client can leave a retry or a resume the service refuses, and
+    // `StartDirectRunRequest` gains the optional `keepUploads` (`true` keeps those files after the run's end). A summary of a run without
+    // uploads and a request without `keepUploads` are byte for byte those of 1.75.0, and a reader of 1.75.0 ignores the summary's member.
+    // Both OpenAPI documents change their info.version. The wire format of every other member is unchanged.
+    (
+        "1.76.0",
+        "50b9ccfa1d05aa9e7847ebd6ec7fa5413b6dedab49aeaf1e2d590c64483c926e",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -1995,8 +2004,8 @@ fn i1146_frozen_1_74_0_is_a_new_line_and_the_1_73_0_line_did_not_move() {
     assert_eq!(next_line_after("1.74.0"), Some("1.75.0"));
 }
 
-/// 1.75.0 (the run's base in the session summary: `DirectGit.runBaseSha`, issue 1111) follows the 1.74.0 line: that line keeps its hash,
-/// the new line differs from it, and it is the newest.
+/// 1.75.0 (the run's base in the session summary: `DirectGit.runBaseSha`, issue 1111) follows the 1.74.0 line: that line keeps its hash, the
+/// new line differs from it, and it was the newest until 1.76.0 followed it.
 #[test]
 fn i1111_frozen_1_75_0_is_a_new_line_and_the_1_74_0_line_did_not_move() {
     let v174: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.74.0").collect();
@@ -2011,7 +2020,8 @@ fn i1111_frozen_1_75_0_is_a_new_line_and_the_1_74_0_line_did_not_move() {
         "fca4edf33ead354afe37b3d1e34acc3b476d545c425a035409eac9eeb1bad95f"
     );
     assert_ne!(v174[0].1, v175[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.75.0"));
+    // 1.76.0 followed it (issue 1157): the line after it is that one's.
+    assert_eq!(next_line_after("1.75.0"), Some("1.76.0"));
 }
 
 /// 1.75.0 (the files each round of the goal loop changed: `DirectGoalRound.changedFiles`, issue 1110) follows the 1.74.0 line: that line
@@ -2048,6 +2058,25 @@ fn i1065_frozen_1_75_0_is_a_new_line_and_the_1_74_0_line_did_not_move() {
         "fca4edf33ead354afe37b3d1e34acc3b476d545c425a035409eac9eeb1bad95f"
     );
     assert_ne!(v174[0].1, v175[0].1);
+}
+
+/// 1.76.0 (the number of uploaded files of a run in its summary: `RunSummary.uploads`, issue 1157) follows the 1.75.0 line: that line
+/// keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1157_frozen_1_76_0_is_a_new_line_and_the_1_75_0_line_did_not_move() {
+    let v175: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.75.0").collect();
+    let v176: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.76.0").collect();
+    assert_eq!(
+        (v175.len(), v176.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v175[0].1,
+        "59c3226196e046e1300a0678e892f28323267e814ec5ab9b40ee2d9b4fa6f4d3"
+    );
+    assert_ne!(v175[0].1, v176[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.76.0"));
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.

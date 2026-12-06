@@ -1888,6 +1888,26 @@ impl App {
     /// starts, the blocked run's target when its detail has arrived, and that the text in the box is kept and not sent. Nothing starts here.
     pub(crate) fn retry_offer(&mut self) -> Vec<Effect> {
         let run = self.focused_run().unwrap_or_default().to_string();
+        // Issue 1157: the service refuses the retry of a run started with files ham uploaded (`uploads-not-carried`), so the app says so in
+        // place of the offer and starts nothing. The run's detail says it, or else its row of the list.
+        let uploads = self
+            .detail
+            .as_ref()
+            .filter(|d| d.summary.run_id == run)
+            .and_then(|d| d.summary.uploads)
+            .or_else(|| {
+                self.runs
+                    .iter()
+                    .find(|r| r.run_id == run)
+                    .and_then(|r| r.uploads)
+            });
+        if uploads.is_some_and(|n| n > 0) {
+            self.panel = Some(Panel::not_run(
+                "Nothing was sent",
+                &ham_core::attachments::uploads_not_carried(&run, true, None),
+            ));
+            return vec![];
+        }
         let target = self
             .detail
             .as_ref()

@@ -17,11 +17,15 @@
 //! `harness_protocol::direct::MAX_UPLOAD_BYTES` (5 GiB, S3's single PUT), and a larger file is refused before it is read. [`read_attachments`]
 //! is the reader of a request without uploads: it refuses such a file, as before.
 //!
+//! [`read_files`] counts only the files before a file. Once the start has built its request, [`fit_request`] places the files again beside
+//! the prompt, the rules, the skills and every other member when that request is over (issue 1157), with the count of the start's refusal.
+//!
 //! A problem names the path as the user typed it and the rule, never the content of a file.
 
+use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{
-    Attachment, AttachmentProblem, MAX_REQUEST_BYTES, Upload, check_attachments, check_uploads,
-    exceeds_request,
+    Attachment, AttachmentProblem, MAX_REQUEST_BYTES, Upload, check_attachments, check_request,
+    check_uploads, exceeds_request,
 };
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -213,21 +217,129 @@ fn read(paths: &[String], uploads: bool) -> Result<Files, AttachmentsError> {
         total = total.saturating_add(carried);
         items.push(item);
     }
-    // The rules of the set (count, a name used twice, the total): the item the rule names is shown when there is one.
-    check_attachments(&items).map_err(|e| error(e.name.as_deref(), Why::Invalid(e.problem)))?;
+    check_set(&items, &sent)?;
+    Ok(Files {
+        attachments: items,
+        uploads: sent,
+    })
+}
+
+/// The rules of the set (count, a name used twice, the total) over the files in the request and the uploads: the item the rule names is
+/// shown when there is one, an upload by its path.
+fn check_set(items: &[Attachment], sent: &[LocalUpload]) -> Result<(), AttachmentsError> {
+    check_attachments(items).map_err(|e| error(e.name.as_deref(), Why::Invalid(e.problem)))?;
     let listed: Vec<Upload> = sent.iter().map(|u| u.item.clone()).collect();
-    check_uploads(&listed, &items).map_err(|e| {
+    check_uploads(&listed, items).map_err(|e| {
         let at = e
             .name
             .as_deref()
             .and_then(|n| sent.iter().find(|u| u.item.name.eq_ignore_ascii_case(n)))
             .map(|u| u.path.display().to_string());
         error(at.as_deref().or(e.name.as_deref()), Why::Invalid(e.problem))
-    })?;
-    Ok(Files {
-        attachments: items,
-        uploads: sent,
     })
+}
+
+/// Issue 1157: `request` as the start sends it, with the files of `--attach` (`paths`, in the order given) placed beside everything else
+/// the request carries, and the uploads `ham` PUTs before the run starts. `request` and `uploads` are what [`read_files`] gave for
+/// `paths`, laid into the request: [`read_files`] counts only the files before a file, so a file that fits there can still leave no room
+/// for the prompt, the rules and the skills.
+///
+/// A request within [`MAX_REQUEST_BYTES`] by [`check_request`] (the count of the start's own refusal) is returned as it is. Otherwise the
+/// files are placed again, in the order given: each one stays in `attachments` while the request with it (the prompt, the rules, the
+/// skills, every other member and the files placed before it) passes [`check_request`], and is an upload otherwise; then, while the items
+/// of `uploads` still push the request over, files leave the request from the end. A file keeps the bytes and the SHA-256 [`read_files`]
+/// read, so nothing is read twice. A request that is over without any file (its prompt, rules and skills alone) keeps its files and is
+/// left to the start's refusal, which names the largest part.
+pub fn fit_request(
+    mut request: StartDirectRunRequest,
+    uploads: Vec<LocalUpload>,
+    paths: &[String],
+) -> Result<(StartDirectRunRequest, Vec<LocalUpload>), AttachmentsError> {
+    if request.attachments.is_empty() || check_request(&request).is_ok() {
+        return Ok((request, uploads));
+    }
+    // The files in the request are the paths that are no upload, in the order given; anything else is not what `read_files` made.
+    let inline: Vec<&String> = paths
+        .iter()
+        .filter(|p| !uploads.iter().any(|u| u.path == Path::new(p.as_str())))
+        .collect();
+    let named = |p: &str| {
+        Path::new(p)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+    };
+    if inline.len() != request.attachments.len()
+        || inline
+            .iter()
+            .zip(&request.attachments)
+            .any(|(p, a)| named(p).as_deref() != Some(a.name.as_str()))
+    {
+        return Ok((request, uploads));
+    }
+    // Over without any file in it: no placing of the files helps, and the start's refusal names the part that weighs most.
+    let mut bare = request.clone();
+    bare.attachments.clear();
+    if check_request(&bare).is_err() {
+        return Ok((request, uploads));
+    }
+    drop(bare);
+    let mut items = std::mem::take(&mut request.attachments).into_iter();
+    let mut first = uploads;
+    request.uploads.clear();
+    let mut sent: Vec<LocalUpload> = Vec::new();
+    let mut placed: Vec<&str> = Vec::new();
+    for shown in paths {
+        if let Some(i) = first
+            .iter()
+            .position(|u| u.path == Path::new(shown.as_str()))
+        {
+            let u = first.remove(i);
+            request.uploads.push(u.item.clone());
+            sent.push(u);
+            continue;
+        }
+        let Some(item) = items.next() else { break };
+        request.attachments.push(item);
+        if check_request(&request).is_ok() {
+            placed.push(shown);
+            continue;
+        }
+        let Some(item) = request.attachments.pop() else {
+            break;
+        };
+        let u = as_upload(shown, item)?;
+        request.uploads.push(u.item.clone());
+        sent.push(u);
+    }
+    while check_request(&request).is_err() {
+        let (Some(item), Some(shown)) = (request.attachments.pop(), placed.pop()) else {
+            break;
+        };
+        let u = as_upload(shown, item)?;
+        request.uploads.push(u.item.clone());
+        sent.push(u);
+    }
+    check_set(&request.attachments, &sent)?;
+    Ok((request, sent))
+}
+
+/// The upload of a file that was read into `item` and leaves the request: its bytes were hashed already.
+fn as_upload(shown: &str, item: Attachment) -> Result<LocalUpload, AttachmentsError> {
+    upload(
+        shown,
+        Path::new(shown),
+        &item.name,
+        item.size,
+        Some(item.sha256),
+    )
+}
+
+/// Why the plan of a resume leaves `source` (issue 1157): it was started with files `ham` uploaded, which the service will not bring to a new
+/// run, and what to do instead. Printed after `run <source>: skipped: `.
+pub fn uploads_skip_reason(source: &str) -> String {
+    format!(
+        "it was started with files ham uploaded before it started, which a resume cannot bring to a new run; continue it with ham continue {source} and the same --attach"
+    )
 }
 
 /// The code of a retry or a resume that is refused because the run's request listed files `ham` uploaded before the run started (issue

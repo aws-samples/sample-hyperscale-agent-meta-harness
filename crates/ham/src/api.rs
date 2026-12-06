@@ -715,9 +715,32 @@ impl<P: ControlPlane> Api<P> {
         files: &[ham_core::attachments::LocalUpload],
     ) -> Result<StartRunResponse, ApiError> {
         let mut asked: BTreeMap<String, u32> = BTreeMap::new();
-        let mut resp = self
+        // Issue 1157: a stage that predates `keepUploads` keeps every upload until its teardown, which is what the member asks for, so a start
+        // it refuses for that member alone goes again without it, with the same key (the refusal comes before any claim).
+        let without_keep: StartDirectRunRequest;
+        let mut req = req;
+        let mut resp = match self
             .start_direct_run_once(req, idempotency_key, copy_key)
-            .await?;
+            .await
+        {
+            Err(ApiError::Http { status: 400, error })
+                if req.keep_uploads.is_some()
+                    && names_member(
+                        &error,
+                        &serde_json::to_vec(req).unwrap_or_default(),
+                        "keepUploads",
+                    ) =>
+            {
+                without_keep = StartDirectRunRequest {
+                    keep_uploads: None,
+                    ..req.clone()
+                };
+                req = &without_keep;
+                self.start_direct_run_once(req, idempotency_key, copy_key)
+                    .await?
+            }
+            other => other?,
+        };
         while let Some(target) = resp.upload.take() {
             let tries = asked.entry(target.name.clone()).or_insert(0);
             *tries += 1;

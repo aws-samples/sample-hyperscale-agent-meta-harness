@@ -128,6 +128,9 @@ export class DirectOrchestrationStack extends Stack {
         Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["RUN#*"] } } },
       // The run's stored request (the prompt and the rules live there only).
       { Sid: "RunInputs", Effect: "Allow", Action: ["s3:GetObject"], Resource: `${bucketArn}/runs/*/input/request.json` },
+      // Issue 1157: at a run's end the files ham uploaded into the run's own input are deleted, unless its start kept them. The prefix of one
+      // run id (26 characters), as control-api's grant to write them names it; the listing is ListForAbsentKeys.
+      { Sid: "RemoveRunUploads", Effect: "Allow", Action: ["s3:DeleteObject"], Resource: `${bucketArn}/runs/${"?".repeat(26)}/input/upload/*` },
       // A key that does not exist must read as absent, not as access denied: S3 answers a missing key with 404 only to a caller that
       // may list the bucket (the agent's optional summary, snapshot and bundle, and the evidence file before it is written).
       { Sid: "ListForAbsentKeys", Effect: "Allow", Action: ["s3:ListBucket"], Resource: bucketArn },

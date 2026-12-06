@@ -308,6 +308,23 @@ pub enum StoredModel<'a> {
     Unread,
 }
 
+/// The summary of `run_id`, from its row of the run list (`GET /v1/runs?q=<run id>`, the pages [`stored_model`] reads): `None` when those
+/// pages hold no row of the run or the list could not be read.
+pub async fn run_summary<P: ControlPlane>(
+    api: &Api<P>,
+    run_id: &str,
+) -> Option<harness_protocol::api::v1::RunSummary> {
+    let filter = ham_core::run_index::RunFilter {
+        q: Some(run_id.to_string()),
+        ..ham_core::run_index::RunFilter::default()
+    };
+    let walk = api.run_rows_walk(&filter, ROW_PAGES).await.ok()?;
+    walk.rows
+        .into_iter()
+        .find(|r| r.summary.run_id == run_id)
+        .map(|r| r.summary)
+}
+
 /// The model a run was started on, as its row of the run list names it (`GET /v1/runs?q=<run id>`): `None` when the first pages hold no row of
 /// the run, the row names no model (a stage without the run index), or the list could not be read.
 pub async fn stored_model<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Option<String> {

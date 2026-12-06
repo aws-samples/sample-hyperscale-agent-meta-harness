@@ -994,12 +994,19 @@ impl GoalHook {
             log("off: the engine has no user of its own");
             return None;
         }
-        log("on: the busy time of /proc/stat less agentd and the engine");
-        Some(Arc::new(ProcBusy::new(
+        // The engine's own processes are named from the launch, as the reap after a cancel names them (the run's sandbox and engine).
+        let probe = ProcBusy::for_run(
             root,
             std::process::id(),
             ctx.env.ctl.engine_pid_cell(),
-        )))
+            ctx.sandbox.as_ref(),
+            &ctx.env.engine,
+        );
+        log(&format!(
+            "on: the busy time of /proc/stat less agentd and the engine{}",
+            probe.launch().words()
+        ));
+        Some(Arc::new(probe))
     }
 
     /// A fresh session replaced the one that held the goal: the engine claims goals per session, so the goal is written again.

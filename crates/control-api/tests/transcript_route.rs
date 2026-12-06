@@ -56,6 +56,7 @@ fn run_item(id: &str, owner: &str, status: GoalStatus) -> RunItem {
         recovered_copy: None,
         backend_version: None,
         start_when: None,
+        uploads: None,
     }
 }
 

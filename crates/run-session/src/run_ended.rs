@@ -166,6 +166,7 @@ where
         let events = abort_events(run_id, phase, &why, ms);
         if deps.store.abort_run(&run, goal.as_ref(), &events).await? {
             crate::finalize::touch_index(deps, &run, None, None, ms).await;
+            crate::finalize::remove_uploads(deps, &run).await;
             out.cleared = true;
             settled = true;
             break;

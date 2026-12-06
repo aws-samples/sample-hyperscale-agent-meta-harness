@@ -176,7 +176,14 @@ node_pid=$$
   done
 ) &
 refresher=$!
-cleanup() { kill "$refresher" 2>/dev/null || true; rm -rf "$creds_dir"; }
+# A refresher inside write_creds runs its TERM trap only after the command in hand, so it can add its next temp file while rm empties the
+# directory ("Directory not empty"): the remove is tried again, a tenth of a second apart, and once more with its error shown.
+cleanup() {
+  local i
+  kill "$refresher" 2>/dev/null || true
+  for i in 1 2 3 4 5 6 7 8 9 10; do rm -rf "$creds_dir" 2>/dev/null && break; sleep 0.1; done
+  [ ! -e "$creds_dir" ] || rm -rf "$creds_dir"
+}
 trap cleanup EXIT
 
 # The checkout is mounted at its physical path, so every path that is compared with it or mounted next to it is resolved first (lib/path-canon.sh). A string test on

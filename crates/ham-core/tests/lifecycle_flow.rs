@@ -527,8 +527,8 @@ fn the_history_names_the_1_2_0_contract_and_an_install_of_any_flow_replaces_it()
 }
 
 #[test]
-fn the_pack_is_version_1_21_0_and_its_contract_is_the_auto_text() {
-    assert_eq!(pack::version(), "1.21.0");
+fn the_pack_is_version_1_22_0_and_its_contract_is_the_auto_text() {
+    assert_eq!(pack::version(), "1.22.0");
     let lock: serde_json::Value = serde_json::from_str(pack::LOCK).unwrap();
     assert_eq!(
         lock["files"]["AGENTS.md"].as_str(),

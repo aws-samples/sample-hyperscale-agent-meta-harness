@@ -196,7 +196,8 @@ const OPT_NO_RESEARCH: &str = "Turn off web research for this run.";
 const OPT_ALLOW_THIRD_PARTY: &str = "Allow identical downloaded third-party files, reported as findings; otherwise, matching files prevent zip delivery.";
 const OPT_READ: &str = "Give the coding agent a read-only copy of another CodeCommit repository of this stage, at its default branch or the \
      one after @; repeat --read for more. The copy sits beside the run's own repository and is never delivered; for a few files of your own use --attach.";
-const OPT_ATTACH: &str = "Send your own files for the coding agent: text, or any other file such as a data file a test needs; repeat --attach for more. A file goes in the request while it fits there with the files before it; the request carries about 6 MiB (a file that is not text counts about a third more), and a larger file is uploaded before the run starts, up to 5 GiB each.";
+const OPT_ATTACH: &str = "Send your own files for the coding agent: text, or any other file such as a data file a test needs; repeat --attach for more. A file goes in the request while it fits there beside the prompt, the rules, the skills and the files before it; the request carries about 6 MiB (a file that is not text counts about a third more), and a larger file is uploaded before the run starts, up to 5 GiB each.";
+const OPT_KEEP_UPLOADS: &str = "Keep the files --attach uploaded for this run in the stage's bucket after the run ends; without it they are deleted when the run ends. A retry or a resume still cannot bring them to a new run: ham continue with the same --attach uploads them again.";
 const OPT_COMPUTE: &str = "Choose auto for service selection, microvm for the standard 2 vCPU session, or instances for EC2. The instances option uses one larger machine where your AWS service offers it.";
 const OPT_ENGINE: &str = "Choose the coding engine for this run: one of {engines}. The default is default_engine when set, otherwise {engine_id}. A run on the default engine sends no engine member.";
 const OPT_MAX_RUN_HOURS: &str = "Set the most hours this run may take in all, from 1 to 720; the default is 24. A run that is not finished when its 8-hour session ends continues in a new session until this time is used up, then stops as paused and ham resume continues it.";
@@ -300,7 +301,7 @@ const TARGETS: [(&str, &str); 3] = [
 ];
 
 /// The options of a run, as option rows. `ham continue` takes them except `--new-repo`, `--base` and `--direct`.
-const RUN_OPTIONS: [(&str, &str); 25] = [
+const RUN_OPTIONS: [(&str, &str); 26] = [
     ("--direct", OPT_DIRECT),
     ("--prompt <text>", OPT_PROMPT),
     ("--base <ref>", OPT_BASE),
@@ -317,6 +318,7 @@ const RUN_OPTIONS: [(&str, &str); 25] = [
     ("--no-research", OPT_NO_RESEARCH),
     ("--allow-third-party", OPT_ALLOW_THIRD_PARTY),
     ("--attach <file>", OPT_ATTACH),
+    ("--keep-uploads", OPT_KEEP_UPLOADS),
     ("--read cc:<name>[@<branch>]", OPT_READ),
     ("--compute auto|microvm|instances", OPT_COMPUTE),
     ("--max-run-hours <hours>", OPT_MAX_RUN_HOURS),

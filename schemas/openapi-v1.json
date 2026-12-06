@@ -2144,6 +2144,15 @@
           },
           "target": {
             "$ref": "#/components/schemas/RunTarget"
+          },
+          "uploads": {
+            "description": "Protocol 1.76.0 (issue 1157): how many files the run's start request listed in `uploads` (the files `ham` put into the run's own\ninput before it started), as the Run item stores it. A retry or a resume of such a run is refused (`uploads-not-carried`), so a\nclient can leave it before it asks. Absent for a run without uploads, for a run stored before the member existed and from a service\nthat predates it, so the summary of such a run is the one every earlier client read. `RunDetail` carries it in its `summary`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2425,6 +2434,13 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "keepUploads": {
+            "description": "Protocol 1.76.0 (issue 1157): `true` keeps the files of `uploads` in the stage's bucket after the run ends (`ham --keep-uploads`);\nwithout it the stage deletes them at the run's end, because no session of the run starts again and a retry or a resume cannot bring\nthem to a new run. `true` is the only value that is sent; absent (the default) is left out, so a request without it is byte for byte\na request from before 1.76.0. A stage that predates the member refuses a request that holds it, and keeps every upload anyway.",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -2861,7 +2877,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.75.0"
+    "version": "1.76.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

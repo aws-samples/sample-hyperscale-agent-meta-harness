@@ -2126,3 +2126,19 @@ async fn i1145_the_launch_write_takes_the_condition_off_only_while_the_run_waits
     );
     assert_eq!(b["ExpressionAttributeValues"][":one"], json!({"N": "1"}));
 }
+
+// Issue 1157: at a run's end an uploaded file is deleted with one DELETE of its key; S3's 204 is a success, and a refusal is unavailable.
+#[tokio::test]
+async fn i1157_an_uploaded_file_is_deleted_with_one_delete_of_its_key() {
+    let r = replay(vec![event(204, XML, ""), s3_error(403, "AccessDenied")]);
+    let b = s3(&r);
+    let key = "runs/01K6A0000000000000000000S7/input/upload/data.bin";
+    b.delete(key).await.unwrap();
+    assert_eq!(
+        b.delete(key).await.unwrap_err().error_type(),
+        "RunSessionUnavailable"
+    );
+    let q = r.actual_requests().next().unwrap();
+    assert_eq!(q.method(), "DELETE");
+    assert!(q.uri().to_string().contains(key), "{}", q.uri());
+}

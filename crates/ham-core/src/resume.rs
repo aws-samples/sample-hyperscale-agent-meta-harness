@@ -63,11 +63,35 @@ pub fn plan(runs: &[RunSummary]) -> ResumePlan {
                 run_id: id,
                 why: format!("already continued by run {}", sanitize_line(child)),
             });
+        } else if r.uploads.is_some_and(|n| n > 0) {
+            // Issue 1157: the service refuses the resume of a run started with files ham uploaded (`uploads-not-carried`).
+            let why = crate::attachments::uploads_skip_reason(&id);
+            plan.skipped.push(Skipped { run_id: id, why });
         } else {
             plan.resume.push(id);
         }
     }
     plan
+}
+
+/// The plan of `ham resume <run_id>`: the named run is sent as it stands, because the service decides (any status), except a run whose row
+/// says it was started with files `ham` uploaded (issue 1157): the service refuses that resume, so the plan leaves it with the same words as
+/// [`plan`]. `row` is the run's row when it was read; without it the run is sent.
+pub fn named(run_id: &str, row: Option<&RunSummary>) -> ResumePlan {
+    let id = sanitize_line(run_id);
+    match row {
+        Some(r) if r.run_id == run_id && r.uploads.is_some_and(|n| n > 0) => ResumePlan {
+            resume: Vec::new(),
+            skipped: vec![Skipped {
+                why: crate::attachments::uploads_skip_reason(&id),
+                run_id: id,
+            }],
+        },
+        _ => ResumePlan {
+            resume: vec![run_id.to_string()],
+            skipped: Vec::new(),
+        },
+    }
 }
 
 /// The one line that asks before anything starts: the count, what each does and what is left out. `None` when the plan holds nothing at all.

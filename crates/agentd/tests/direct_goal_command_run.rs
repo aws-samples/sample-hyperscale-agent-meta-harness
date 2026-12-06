@@ -1101,3 +1101,28 @@ async fn the_run_s_events_say_when_the_brake_was_held_back_when_it_was_released_
         "the seconds of the job and the start-up before the first sample were held back, and fewer than the 10 s window: {brake}"
     );
 }
+
+/// A run with no identity helper and an engine with no server of its own names no launch in its busy look's line: the
+/// started process is the engine, as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn b1052_a_run_with_no_helper_takes_the_started_process_as_the_engine() {
+    let (d, resp, _) = production_run(
+        "goal_command_polling_late",
+        Some((ENGINE_UID, ENGINE_GID)),
+        false,
+    )
+    .await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let cpu: Vec<String> = d
+        .log
+        .lines()
+        .into_iter()
+        .filter(|l| l.starts_with("direct turn goal loop: cpu evidence"))
+        .collect();
+    assert_eq!(
+        cpu,
+        [
+            "direct turn goal loop: cpu evidence on: the busy time of /proc/stat less agentd and the engine"
+        ]
+    );
+}

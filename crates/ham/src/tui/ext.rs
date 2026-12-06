@@ -418,6 +418,7 @@ async fn start_follow_up<P: ControlPlane>(
         research: None,
         allow_third_party: false,
         attach: Vec::new(),
+        keep_uploads: false,
         compute: None,
         max_run_hours: None,
         stall_window_minutes: None,

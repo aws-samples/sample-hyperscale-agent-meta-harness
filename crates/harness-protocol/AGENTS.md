@@ -221,6 +221,11 @@ This crate defines wire types for every harness component. These include the eve
   when empty) names CodeCommit repositories the run reads besides its own. `check_read_repos` is the one check of `ham`, control-api, the
   repo-gateway and agentd: CodeCommit only, no name that starts with a dot, each repository once, a branch by the `baseRef` rule (`read_branch`);
   no count or size of its own. `store::s3::read_bundle_key` is `runs/<run>/input/read/<name>.bundle`. Tests: `tests/i1082_read_repos.rs`.
+- The number of files a run was started with that `ham` uploaded (issue 1157; tests `tests/i1157_uploads_member.rs`): `RunItem.uploads` and
+  `RunSummary.uploads` (`Option<u32>`, left out when absent), written once by control-api at the creation for a request that lists `uploads`;
+  a client leaves a retry or a resume of such a run before it asks. A summary without it is the summary of the version before.
+  `StartDirectRunRequest.keepUploads` (`Option<bool>`, only `true` is sent) keeps those files after the run's end; without it run-session
+  deletes them at the end.
 - Direct run uploads: `StartDirectRunRequest.uploads` (`direct_uploads.rs`: `Upload {name, size, sha256}`, left out when empty) lists the files of
   `--attach` that do not fit in one request; `StartRunResponse.upload` (`UploadTarget {name, url, headers, expiresAt}`, absent otherwise) names the one
   file the stage still waits for. `check_uploads` is the one check of `ham`, control-api and agentd, with the words of `AttachmentProblem`: an

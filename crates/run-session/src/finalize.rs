@@ -223,6 +223,89 @@ pub(crate) async fn touch_index<S, T, M, R, B, P>(
     }
 }
 
+/// Issue 1157: the files a run was started with that `ham` uploaded (`runs/<run>/input/upload/`) leave the bucket at the run's end, unless
+/// its start asked to keep them (`keepUploads`, the start switch `--keep-uploads`). No session of the run starts after an end, and neither
+/// a retry nor a resume can bring the files to a new run. Each one is a delete: the bucket keeps versions, so the bytes go when its rule
+/// removes the earlier version (30 days). Like the index, this never fails the end of a run: a failure is one log line, and a stored
+/// request that cannot be read keeps the files.
+pub(crate) async fn remove_uploads<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run: &harness_protocol::store::RunItem,
+) where
+    B: Blobs,
+{
+    if !run.uploads.is_some_and(|n| n > 0) {
+        return;
+    }
+    let warn = |reason: String| {
+        println!(
+            "{}",
+            serde_json::json!({ "warning": "run-uploads", "runId": run.run_id, "reason": reason })
+        );
+    };
+    let (keep, why) = uploads_stay(
+        deps.blobs
+            .get(&harness_protocol::store::s3::request_key(&run.run_id))
+            .await,
+    );
+    if let Some(w) = why {
+        warn(w);
+    }
+    if keep {
+        return;
+    }
+    let prefix = harness_protocol::store::s3::upload_prefix(&run.run_id);
+    let mut after: Option<String> = None;
+    loop {
+        let page = match deps.blobs.list(&prefix, after.as_deref(), 1000).await {
+            Ok(p) => p,
+            Err(e) => {
+                warn(format!("the uploads cannot be listed: {e}"));
+                return;
+            }
+        };
+        after = page.objects.last().map(|o| o.key.clone());
+        for o in &page.objects {
+            if let Err(e) = deps.blobs.delete(&o.key).await {
+                warn(format!("{} could not be deleted: {e}", o.key));
+            }
+        }
+        if !page.truncated || after.is_none() {
+            break;
+        }
+    }
+}
+
+/// Issue 1157: whether a run's uploads stay at its end, from the read of its stored request (`request.json`): `true` when the request
+/// asks to keep them (`keepUploads: true`), and also when the request is missing or cannot be read, with the words of the log line that
+/// says so.
+pub fn uploads_stay(stored: Res<Option<Vec<u8>>>) -> (bool, Option<String>) {
+    match stored {
+        Ok(Some(body)) => {
+            match serde_json::from_slice::<harness_protocol::api::v1::StartDirectRunRequest>(&body)
+            {
+                Ok(r) => (r.keep_uploads == Some(true), None),
+                Err(e) => (
+                    true,
+                    Some(format!(
+                        "the stored request cannot be read, so the uploads stay: {e}"
+                    )),
+                ),
+            }
+        }
+        Ok(None) => (
+            true,
+            Some("the stored request is missing, so the uploads stay".to_string()),
+        ),
+        Err(e) => (
+            true,
+            Some(format!(
+                "the stored request cannot be read, so the uploads stay: {e}"
+            )),
+        ),
+    }
+}
+
 /// What a delivered zip holds that a repository would have refused, in the words the user reads on the run card. The bundle
 /// validator reports a workflow file and a root build specification under `findings` when the run delivers a zip alone; one sentence for
 /// each kind says that the zip holds it and when it would run. One path is named and the rest are counted. `None` without such a finding
@@ -628,6 +711,7 @@ where
         ms,
     )
     .await;
+    remove_uploads(deps, &run).await;
     end_session(deps, run_id).await?;
     // The run has its final status and its session is stopped: index its chat for search. Never an error.
     crate::index::best_effort(deps, run_id).await;
@@ -1091,6 +1175,7 @@ where
         .put_event(&events::run_blocked(run_id, ms, engine, outcome, detail))
         .await?;
     touch_index(deps, &run, label.as_deref(), None, ms).await;
+    remove_uploads(deps, &run).await;
     end_session(deps, run_id).await?;
     // A blocked run's conversation is searchable too; never an error.
     crate::index::best_effort(deps, run_id).await;

@@ -414,3 +414,21 @@ fn i1146_a_resume_refused_for_uploads_shows_the_sentence_alone() {
     assert_eq!(resume::explain(409, "uploads-not-carried", &m), m);
     assert_eq!(resume::explain(202, "uploads-not-carried", &m), m);
 }
+
+// Issue 1157, point 3: a run started with files ham uploaded cannot be resumed (the service refuses it); the plan leaves it and says why,
+// so the dry run, `ham resume --all` and the terminal app's count of R agree with the service.
+#[test]
+fn i1157_a_run_whose_files_were_uploaded_is_left_and_says_why() {
+    let mut up = serde_json::to_value(run(A, "paused", Some("follow_up"), None)).unwrap();
+    up["uploads"] = json!(1);
+    let up: RunSummary = serde_json::from_value(up).unwrap();
+    let runs = vec![up, run(B, "stalled", Some("follow_up"), None)];
+    let plan = ham_core::resume::plan(&runs);
+    assert_eq!(plan.resume, vec![B.to_string()]);
+    assert_eq!(plan.skipped.len(), 1, "{:?}", plan.skipped);
+    assert_eq!(plan.skipped[0].run_id, A);
+    let why = &plan.skipped[0].why;
+    assert!(why.contains("uploaded"), "{why}");
+    assert!(why.contains(&format!("ham continue {A}")), "{why}");
+    assert!(why.contains("--attach"), "{why}");
+}

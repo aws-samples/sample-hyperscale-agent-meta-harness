@@ -473,6 +473,213 @@ fn the_engine_pid_is_shared_through_the_driver_control() {
     assert_eq!(ctl.engine_pid(), Some(4344));
 }
 
+// ---- the engine's own processes on every launch ------------------------------------------------------------
+//
+// On the nobody route the worker starts the identity helper, which makes the engine as its one child and stays its parent, so the pid
+// the driver control holds is the helper's. An engine that runs its session in a server of its own (OpenCode) has that server as its
+// one child, and its commands run below the server. The busy look takes off what those processes used themselves, from the same launch
+// facts the reap after a cancel and the memory guard read (`agentd::engine::sandbox_starts_behind_helper`, `session_in_server_child`).
+
+/// The identity helper the worker started, the engine behind it and an engine's server.
+const HELPER: u32 = 4400;
+const BEHIND: u32 = 4401;
+const SERVER: u32 = 4402;
+
+/// One line of `/proc/<pid>/stat` of a process whose parent is `ppid`.
+fn pstat_of(pid: u32, ppid: u32, utime: u64, start: u64) -> String {
+    format!(
+        "{pid} (proc) S {ppid} {pid} {pid} 0 -1 4194560 100 0 0 0 {utime} 0 0 0 20 0 5 0 {start} 1000 100 18446744073709551615\n"
+    )
+}
+
+impl FakeProc {
+    fn child(&self, pid: u32, ppid: u32, utime: u64, start: u64) {
+        let d = self.root.join(pid.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("stat"), pstat_of(pid, ppid, utime, start)).unwrap();
+    }
+}
+
+/// The sandbox of a Landlock run; `helper` puts the identity helper in front of the engine (the nobody route).
+fn sandbox(helper: bool) -> agentd::sandbox::Sandbox {
+    agentd::sandbox::Sandbox {
+        launcher: std::path::PathBuf::from("/opt/harness/bin/agentd"),
+        policy: Arc::new(agentd::sandbox::Policy::for_config(
+            &agentd::config::Config::from_vars(|_| None),
+            None,
+        )),
+        identity_helper: helper
+            .then(|| std::path::PathBuf::from("/opt/harness/bin/ham-nobody-exec")),
+    }
+}
+
+#[test]
+fn b1052_behind_the_identity_helper_its_one_child_is_the_engine_and_its_cpu_comes_off() {
+    let p = FakeProc::new("b1052-helper");
+    let started = Arc::new(AtomicU32::new(HELPER));
+    p.total(1000, 0, 0, 0);
+    p.process(AGENTD, 100, 0, 10);
+    p.child(HELPER, 1, 2, 30);
+    p.child(BEHIND, HELPER, 500, 31);
+    let probe = ProcBusy::for_run(
+        p.root.clone(),
+        AGENTD,
+        started.clone(),
+        Some(&sandbox(true)),
+        "cline",
+    );
+    assert_eq!(probe.read(), Some(0), "the first reading is the origin");
+    // 1,500 more ticks: agentd 120, the helper 1, the engine's own work (its model loop) 280; what is left, 1,099, is a build
+    p.total(2500, 0, 0, 0);
+    p.process(AGENTD, 220, 0, 10);
+    p.child(HELPER, 1, 3, 30);
+    p.child(BEHIND, HELPER, 780, 31);
+    assert_eq!(
+        probe.read(),
+        Some(1500 - 120 - 1 - 280),
+        "the helper's one child is the engine: its CPU is not a command's"
+    );
+    // A command of the engine (a child of the engine) used 300 of the next 400 ticks and the engine 100: the command stays in the count.
+    p.child(4410, BEHIND, 300, 40);
+    p.child(BEHIND, HELPER, 880, 31);
+    p.total(2900, 0, 0, 0);
+    assert_eq!(probe.read(), Some(1099 + 300));
+    // A fresh session: the worker starts a new helper, which makes a new engine; both are new since the reading before.
+    started.store(HELPER + 20, Ordering::SeqCst);
+    p.child(HELPER + 20, 1, 1, 900);
+    p.child(BEHIND + 20, HELPER + 20, 40, 901);
+    p.total(3100, 0, 0, 0);
+    assert_eq!(probe.read(), Some(1399 + 200 - 1 - 40));
+}
+
+#[test]
+fn b1052_the_direct_route_reads_as_before_and_its_engines_child_is_a_command() {
+    // The same table read by the probe of before (`ProcBusy::new`) and by the probes of runs with no helper (no sandbox, or a sandbox
+    // without the helper) on an engine with no server of its own.
+    let p = FakeProc::new("b1052-direct");
+    let cell = Arc::new(AtomicU32::new(ENGINE));
+    p.total(1000, 100, 500, 90_000);
+    p.process(AGENTD, 100, 50, 10);
+    p.process(ENGINE, 200, 100, 20);
+    p.child(4411, ENGINE, 50, 25);
+    let old = p.probe(&cell);
+    let plain = ProcBusy::for_run(p.root.clone(), AGENTD, cell.clone(), None, "cline");
+    let landlock = ProcBusy::for_run(
+        p.root.clone(),
+        AGENTD,
+        cell.clone(),
+        Some(&sandbox(false)),
+        "cline",
+    );
+    let read = || [old.read(), plain.read(), landlock.read()];
+    assert_eq!(read(), [Some(0); 3]);
+    // 1,500 more ticks: agentd 120, the engine 280, its one child (a command on this route) 300, other work 800
+    p.total(2000, 200, 900, 95_000);
+    p.process(AGENTD, 160, 110, 10);
+    p.process(ENGINE, 340, 240, 20);
+    p.child(4411, ENGINE, 350, 25);
+    assert_eq!(read(), [Some(1500 - 120 - 280); 3]);
+    // the engine is restarted: the new process used 40 ticks since it began; a build used 200
+    cell.store(ENGINE + 1, Ordering::SeqCst);
+    p.process(ENGINE + 1, 40, 0, 900);
+    p.total(2240, 200, 900, 95_000);
+    assert_eq!(read(), [Some(1100 + 200); 3]);
+}
+
+#[test]
+fn b1052_a_helper_with_no_child_or_two_names_no_engine_and_the_reading_is_unknown() {
+    let p = FakeProc::new("b1052-unknown");
+    let started = Arc::new(AtomicU32::new(HELPER));
+    p.total(1000, 0, 0, 0);
+    p.process(AGENTD, 100, 0, 10);
+    p.child(HELPER, 1, 2, 30);
+    let probe = ProcBusy::for_run(
+        p.root.clone(),
+        AGENTD,
+        started.clone(),
+        Some(&sandbox(true)),
+        "cline",
+    );
+    assert_eq!(
+        probe.read(),
+        None,
+        "the helper has made no engine yet: which process is the engine is never guessed"
+    );
+    // The engine is there; it used 500 ticks before this reading and the machine 1,000 in the gap: the gap is not judged.
+    p.child(BEHIND, HELPER, 500, 31);
+    p.total(2000, 0, 0, 0);
+    assert_eq!(
+        probe.read(),
+        Some(0),
+        "the first reading that names the engine is a new origin"
+    );
+    p.child(BEHIND, HELPER, 600, 31);
+    p.total(2400, 0, 0, 0);
+    assert_eq!(probe.read(), Some(300));
+    // A second child of the helper: two candidates, no engine named.
+    p.child(4412, HELPER, 0, 50);
+    p.total(2500, 0, 0, 0);
+    assert_eq!(probe.read(), None);
+    // It is left to init: one child again, and a new origin; then what a build uses counts again.
+    p.child(4412, 1, 0, 50);
+    p.total(2600, 0, 0, 0);
+    assert_eq!(
+        probe.read(),
+        Some(300),
+        "a new origin after the unknown reading"
+    );
+    p.total(2800, 0, 0, 0);
+    assert_eq!(probe.read(), Some(500));
+}
+
+#[test]
+fn b1052_the_server_an_engine_runs_its_session_in_is_the_engines_own_work() {
+    for helper in [false, true] {
+        let p = FakeProc::new(if helper {
+            "b1052-server-helper"
+        } else {
+            "b1052-server"
+        });
+        let (started_pid, engine_pid, parent) = if helper {
+            (HELPER, BEHIND, HELPER)
+        } else {
+            (ENGINE, ENGINE, 1)
+        };
+        let started = Arc::new(AtomicU32::new(started_pid));
+        p.total(1000, 0, 0, 0);
+        p.process(AGENTD, 100, 0, 10);
+        if helper {
+            p.child(HELPER, 1, 0, 30);
+        }
+        p.child(engine_pid, parent, 50, 31);
+        p.child(SERVER, engine_pid, 1000, 32);
+        let sb = sandbox(helper);
+        let probe = ProcBusy::for_run(
+            p.root.clone(),
+            AGENTD,
+            started.clone(),
+            helper.then_some(&sb),
+            "opencode",
+        );
+        assert_eq!(probe.read(), Some(0), "helper {helper}");
+        // 1,000 more ticks: agentd 100, the engine 50, its server 300, a command below the server 400, other work 150
+        p.total(2000, 0, 0, 0);
+        p.process(AGENTD, 200, 0, 10);
+        p.child(engine_pid, parent, 100, 31);
+        p.child(SERVER, engine_pid, 1300, 32);
+        p.child(4413, SERVER, 400, 40);
+        assert_eq!(
+            probe.read(),
+            Some(1000 - 100 - 50 - 300),
+            "the server is the engine's: helper {helper}"
+        );
+        // A second child of the engine: which one is the server is never guessed.
+        p.child(4414, engine_pid, 0, 50);
+        p.total(2100, 0, 0, 0);
+        assert_eq!(probe.read(), None, "helper {helper}");
+    }
+}
+
 // ---- the settings -----------------------------------------------------------------------------------------------------------
 
 fn settings_from(pairs: &[(&str, &str)]) -> GoalSettings {

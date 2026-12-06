@@ -659,6 +659,12 @@ async fn submit<P: ControlPlane>(
         Ok(r) => r,
         Err(e) => return Msg::Started(Err(e.to_string())),
     };
+    // Issue 1157: the files placed beside the prompt, the rules and the skills (`ham_core::attachments::fit_request`).
+    let (request, files) =
+        match ham_core::attachments::fit_request(request, files, &resolved.args.attach) {
+            Ok(placed) => placed,
+            Err(e) => return Msg::Started(Err(e.to_string())),
+        };
     let cleared = match shown {
         None => {
             match crate::sharing::preflight(api, &request, crate::sharing::agreement_of(&resolved))

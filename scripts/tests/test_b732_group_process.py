@@ -112,7 +112,7 @@ class GroupProcessCase(unittest.TestCase):
         self.assertEqual(alive(proc.group), [], "the hung program was left running")
 
     def test_b732_a_process_that_keeps_the_pipe_open_after_the_program_ends_fails_at_the_eof_stage(self) -> None:
-        proc = start(self, 'trap "exit 6" INT; echo ready; (trap "" INT; sleep 60) & while :; do sleep 0.2; done')
+        proc = start(self, 'trap "exit 6" INT; (trap "" INT; echo ready; sleep 60) & while :; do sleep 0.2; done')
         proc.wait_ready(lambda: "ready" in proc.text(), 10, "the stand-in to print ready")
         with self.assertRaises(AssertionError) as caught:
             proc.interrupt(signal.SIGINT, exit_seconds=5.0, eof_seconds=0.5)

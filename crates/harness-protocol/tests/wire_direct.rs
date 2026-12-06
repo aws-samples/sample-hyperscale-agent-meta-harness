@@ -96,6 +96,7 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         content_filter_switch: None,
         uploads: Vec::new(),
         test_command: None,
+        keep_uploads: None,
     };
     let v = serde_json::to_value(&r).unwrap();
     assert_eq!(v["baseRef"], "main");

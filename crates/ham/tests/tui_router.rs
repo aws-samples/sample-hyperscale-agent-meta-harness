@@ -2097,3 +2097,25 @@ fn i1079_a_typed_watch_with_once_or_no_download_goes_to_the_runner_and_opens_not
         );
     }
 }
+
+// Issue 1157, point 6: a start line with --keep-uploads fills the Options box with it, and the form sends it.
+#[test]
+fn i1157_a_start_line_with_keep_uploads_fills_the_options_box_and_the_form_sends_it() {
+    let mut app = ready(false);
+    let mut clock = Clock::new();
+    let effects = send(
+        &mut app,
+        &mut clock,
+        "ham \"build x\" --s3-only --direct --attach data.bin --keep-uploads",
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(app.screen(), Screen::Composer);
+    let text = screen(&app, 160, 40);
+    assert!(text.contains("--keep-uploads"), "{text}");
+    let effects = app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    let [Effect::SubmitDirect { args, .. }] = effects.as_slice() else {
+        panic!("expected a submit from the form, got {effects:?}");
+    };
+    assert!(args.keep_uploads, "the form sends the switch");
+    assert_eq!(args.attach, ["data.bin"]);
+}
