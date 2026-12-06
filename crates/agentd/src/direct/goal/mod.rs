@@ -55,7 +55,7 @@ use busy::{BusyProbe, ProcBusy};
 use command::{CommandProbe, ProcProbe};
 use files::place_plugins;
 use harness_protocol::common::Usage;
-use harness_protocol::direct::{DIRECT_TURN, check_goal};
+use harness_protocol::direct::{DIRECT_TURN, DirectGoalStop, check_goal};
 use harness_protocol::envelope::EventType;
 use machine::{Brake, Decision, Fp, Limits, Machine, Obs, Rule};
 use rounds::{RoundLine, RoundsReader};
@@ -341,14 +341,32 @@ struct Core {
     last_tree: Option<String>,
     /// The loop the harness drives: the follow-up the module voted and the driver has not yet reported as sent.
     followup: Option<String>,
+    /// Issue 1163: the note of that follow-up (its words and fields), until the driver begins the prompt; a prompt that a message of the
+    /// user took the place of is never begun and leaves no note.
+    followup_note: Option<(String, Value)>,
+    /// Issue 1163: the note of a prompt of this module that the driver began (`PromptSent` with this module as its origin), with the
+    /// prompt's number: written at `PromptWritten` of that number, so a prompt whose write failed (the engine was gone) has none.
+    note_on_write: Option<(u32, String, Value)>,
     /// Issue 1155: the messages of the user this module heard, counted from 1.
     messages: usize,
-    /// Issue 1155: the texts of those messages that are part of the goal, oldest first.
-    heard: Vec<String>,
+    /// Issue 1155: those messages that are part of the goal, oldest first (issue 1163: an earlier machine's in the server's order, each
+    /// with the mark of a delivery that is not confirmed).
+    heard: Vec<heard::Heard>,
     /// Issue 1155, the loop the harness drives: the round in flight began with this message of the user.
     after_message: Option<usize>,
     /// Issue 1155, the loop the harness drives: the round in flight began with this message, which ends the loop.
     stop_message: Option<usize>,
+    /// Issue 1163: the newest message of the user that went out is one that ended the loop. Once a message ended the loop, each later
+    /// message sets it anew.
+    last_was_stop: bool,
+    /// Issue 1163: the number of the prompt that carried that message (the newest `PromptSent` when the message module told of the
+    /// delivery), and whether its answer arrived without an error. Only then did the engine answer the Stop, and no prompt follows that
+    /// answer, the review round's included ([`DirectHook::answered_stop`]).
+    stop_prompt: Option<(u32, bool)>,
+    /// The number of the newest `PromptSent`.
+    prompt_no: u32,
+    /// Issue 1163: a message of the user ended the loop in this run.
+    stopped_by_message: bool,
 }
 
 #[derive(Debug, Default)]
@@ -606,6 +624,9 @@ pub struct GoalHook {
     outside: Mutex<OutsideUsage>,
     /// Which starts of the rounds log are noted as rounds of the engine's own.
     own_starts: Mutex<rounds::OwnStarts>,
+    /// Issue 1045: the length of the rounds log when the engine process that runs now was started (0 for the first process): the
+    /// lines of that process follow it.
+    process_from: AtomicU64,
     /// Which ends of the rounds log are noted.
     ends_noted: Mutex<rounds::EndsNoted>,
     /// Issue 1110: every round the rounds log held, for the summary's `goalRounds`.
@@ -613,6 +634,8 @@ pub struct GoalHook {
     /// Issue 1110 (protocol 1.75.0): the tree when the worker last read a round's end (the tree as the session began, before the first), the
     /// base of the next round's count of changed files; `None` when it is not known.
     last_end: Mutex<Option<String>>,
+    /// Issue 1174 (protocol 1.78.0): the rule of the brake whose stop this module voted, for the summary's `goalStop`.
+    stopped_by: Mutex<Option<Rule>>,
 }
 
 impl std::fmt::Debug for GoalHook {
@@ -632,15 +655,74 @@ impl GoalHook {
                 h.user_message(text);
             }
         }));
+        let me = Arc::downgrade(self);
+        feed.listen_before(Arc::new(
+            move |messages: &[crate::direct::hooks::EarlierMessage]| {
+                if let Some(h) = me.upgrade() {
+                    h.earlier_messages(messages);
+                }
+            },
+        ));
     }
 
-    /// A message of the user went out to the engine (issue 1155). While the loop runs, a message whose first word is "stop" ends it
+    /// Issue 1163: the messages of the user from the machines of the run before this one, in the server's order, oldest first, told once at
+    /// the start of a later machine (the message module reads them from the control plane, and this machine's first prompt carries them).
+    /// They join the goal as the messages of this machine do and count before them, so the loop's prompts of this machine quote them and
+    /// the plugin's state file gets them at once. A message the control plane holds as handed with no report of its delivery keeps that
+    /// label in the goal ([`heard::UNCONFIRMED_LABEL`]). A message among them that orders a stop is not quoted and ends nothing: the loop of the machine that
+    /// took it has answered it. Nothing happens with `AGENTD_GOAL_MESSAGES` off, with `run.prompt_as_goal = false`, or when the loop is not
+    /// running.
+    pub fn earlier_messages(&self, messages: &[crate::direct::hooks::EarlierMessage]) {
+        let cfg = self.cfg().clone();
+        if !cfg.follow_messages || !cfg.quote_messages {
+            return;
+        }
+        let (n, state, owner) = {
+            let mut c = lock(&self.core);
+            if !matches!(c.phase, Phase::Armed | Phase::Running) || c.stop_message.is_some() {
+                return;
+            }
+            let mut n = 0;
+            for m in messages {
+                c.messages += 1;
+                if !(cfg.stop_messages && heard::is_stop_message(&m.text)) {
+                    c.heard.push(heard::Heard {
+                        text: m.text.clone(),
+                        unconfirmed: m.unconfirmed,
+                    });
+                    n += 1;
+                }
+            }
+            (n, c.paths.as_ref().and_then(|p| p.state.clone()), c.owner)
+        };
+        if n == 0 {
+            return;
+        }
+        if !self.drives_itself()
+            && let Some(state) = &state
+        {
+            self.write_goal(state, owner);
+        }
+        let label = self.engine.label;
+        let words = if n == 1 {
+            format!(
+                "Goal loop: your message from the earlier sessions of this run is part of the goal; {label}'s goal prompts quote it."
+            )
+        } else {
+            format!(
+                "Goal loop: your {n} messages from the earlier sessions of this run are part of the goal; {label}'s goal prompts quote them."
+            )
+        };
+        self.note_with("message", &words, json!({"earlier": n}));
+    }
+
+    /// A message of the user went out to the engine (issue 1155). While the loop runs, a message that orders a stop ends it
     /// (the loop the harness drives sends nothing after the engine's answer; the plugin's state file is cleared and the module waits for the round under way),
     /// and every other message is part of the goal from now on: the loop the harness drives quotes it in its prompts, and the goal of the
     /// plugin's state file gets it at once, so the plugin's next question quotes it. Called at the delivery, on the message module's
     /// thread, before the engine's run that answers the message can end. Nothing happens with `AGENTD_GOAL_MESSAGES` off or when the loop
     /// is not running (off, braking, ended). With the request's `goal.promptAsGoal: false` (`run.prompt_as_goal = false`) no message ends
-    /// the loop and none is quoted: a message whose first word is "stop" is an ordinary message.
+    /// the loop and none is quoted: a message that orders a stop is an ordinary message.
     pub fn user_message(&self, text: &str) {
         let cfg = self.cfg().clone();
         if !cfg.follow_messages {
@@ -651,14 +733,25 @@ impl GoalHook {
         let harness = self.drives_itself();
         let (n, state, owner) = {
             let mut c = lock(&self.core);
+            // Issue 1163: the engine answers this message last, so whether it orders a stop decides the review round, also after the
+            // loop ended (an ordinary message after a stop gives the round back, a stop after that takes it away again).
+            // A message to a loop that never ran, or that ended another way, leaves the round as it is.
+            let running =
+                matches!(c.phase, Phase::Armed | Phase::Running) && c.stop_message.is_none();
+            if running || c.stopped_by_message {
+                c.last_was_stop = stop;
+                // The message module tells of a delivery inside the event of the prompt that carries it.
+                c.stop_prompt = stop.then_some((c.prompt_no, false));
+            }
             // A stop is final: in the loop the harness drives it waits for the end of its round, and a later message does not undo it.
-            if !matches!(c.phase, Phase::Armed | Phase::Running) || c.stop_message.is_some() {
+            if !running {
                 return;
             }
+            c.stopped_by_message |= stop;
             c.messages += 1;
             let n = c.messages;
             if !stop && cfg.quote_messages {
-                c.heard.push(text.to_string());
+                c.heard.push(heard::Heard::delivered(text));
             }
             if harness {
                 if stop {
@@ -683,11 +776,11 @@ impl GoalHook {
                     }
                     lock(&self.core).phase = Phase::Stopping { since: now() };
                     format!(
-                        "Goal loop: your message {n} begins with Stop, so the goal is cleared and {label} starts no more goal rounds; a round already under way finishes first."
+                        "Goal loop: your message {n} orders a stop, so the goal is cleared and {label} starts no more goal rounds; a round already under way finishes first."
                     )
                 }
                 _ => format!(
-                    "Goal loop: your message {n} begins with Stop, so no goal prompt follows {label}'s answer to it."
+                    "Goal loop: your message {n} orders a stop, so no goal prompt follows {label}'s answer to it."
                 ),
             };
             self.note_with("stop", &words, fields);
@@ -718,7 +811,7 @@ impl GoalHook {
     /// The goal text the loop quotes now: the run's goal text and the user's later messages under it (issue 1155).
     fn goal_now(&self) -> String {
         let heard = lock(&self.core).heard.clone();
-        heard::goal_with_messages(&self.cfg().goal_text, &heard)
+        heard::goal_with_heard(&self.cfg().goal_text, &heard)
     }
 
     /// Gives the open records of the plugin's state file the goal text of now ([`state::with_goal`]); writes nothing when they hold it
@@ -837,10 +930,16 @@ impl GoalHook {
                 seen: BTreeSet::new(),
                 last_tree: None,
                 followup: None,
+                followup_note: None,
+                note_on_write: None,
                 messages: 0,
                 heard: Vec::new(),
                 after_message: None,
                 stop_message: None,
+                last_was_stop: false,
+                stop_prompt: None,
+                prompt_no: 0,
+                stopped_by_message: false,
             }),
             wire: Mutex::new(WireState::default()),
             reader: Mutex::new(None),
@@ -857,9 +956,11 @@ impl GoalHook {
             nonce: OnceLock::new(),
             outside: Mutex::new(OutsideUsage::default()),
             own_starts: Mutex::new(rounds::OwnStarts::default()),
+            process_from: AtomicU64::new(0),
             ends_noted: Mutex::new(rounds::EndsNoted::default()),
             seen: Mutex::new(rounds::RoundsSeen::default()),
             last_end: Mutex::new(None),
+            stopped_by: Mutex::new(None),
         })
     }
 
@@ -1079,17 +1180,24 @@ impl GoalHook {
         let uid = match evidence_choice(engine_uid, ctx.sandbox.is_some()) {
             Evidence::User(uid) => uid,
             Evidence::Below => {
-                log(
-                    "on: the processes below the engine's (it runs in a sandbox, in agentd's own user)",
-                );
-                return Some(Arc::new(
-                    ProcProbe::for_engine_family_in(
-                        &root,
-                        ctx.env.ctl.engine_pid_cell(),
-                        cfg.command_cpu_pct,
-                    )
-                    .with_window(cfg.command_window()),
+                // Issue 1063: behind the identity helper (the nobody route) the process the worker started is the helper, and the engine is
+                // its one child; the fact comes from the run's sandbox, as the busy look and the reap after a cancel take it.
+                let probe = ProcProbe::for_engine_family_in(
+                    &root,
+                    ctx.env.ctl.engine_pid_cell(),
+                    cfg.command_cpu_pct,
+                )
+                .with_window(cfg.command_window())
+                .with_helper_in_front(crate::engine::sandbox_starts_behind_helper(
+                    ctx.sandbox.as_ref(),
                 ));
+                // The line is read back from the probe the run gets, so it says what that probe was built with.
+                log(if probe.helper_in_front() {
+                    "on: the processes below the engine's (it runs in a sandbox, in agentd's own user; the engine is the identity helper's one child)"
+                } else {
+                    "on: the processes below the engine's (it runs in a sandbox, in agentd's own user)"
+                });
+                return Some(Arc::new(probe));
             }
             Evidence::Off => {
                 log("off: the engine has no user of its own");
@@ -1215,6 +1323,14 @@ impl GoalHook {
         }
     }
 
+    /// The vote that ends the run with the brake's words; the brake's rule is kept for the summary's `goalStop` (issue 1174).
+    fn stop_for(&self, brake: &Brake) -> TurnVote {
+        *lock(&self.stopped_by) = Some(brake.rule);
+        TurnVote::Stop {
+            detail: scrub_detail(&brake.detail),
+        }
+    }
+
     /// The brake the monitor raised, if one is waiting: the engine's own loop is told to stop, the module goes to braking and the vote is
     /// the drain's (the round in flight, or the prompt that was cancelled, may finish; then the run ends). Nothing happens when the loop is
     /// over or another brake is already draining.
@@ -1245,9 +1361,7 @@ impl GoalHook {
             return None;
         }
         let Some(paths) = paths else {
-            return Some(TurnVote::Stop {
-                detail: scrub_detail(&brake.detail),
-            });
+            return Some(self.stop_for(&brake));
         };
         if let Some(state) = &paths.state
             && let Err(e) = write_state(state, &cleared_state(), owner)
@@ -1272,17 +1386,13 @@ impl GoalHook {
             }
             lock(&self.core).phase = Phase::Finished;
             self.watch_done();
-            return Some(TurnVote::Stop {
-                detail: scrub_detail(&brake.detail),
-            });
+            return Some(self.stop_for(&brake));
         }
         if self.drives_itself() {
             // No round of a plugin can be in flight: the turn has ended, so the run ends here with the brake's words.
             lock(&self.core).phase = Phase::Finished;
             self.watch_done();
-            return Some(TurnVote::Stop {
-                detail: scrub_detail(&brake.detail),
-            });
+            return Some(self.stop_for(&brake));
         }
         lock(&self.core).phase = Phase::Braking {
             since: at,
@@ -1326,9 +1436,10 @@ impl GoalHook {
         let Phase::Final { brake } = &c.phase else {
             return None;
         };
-        let detail = scrub_detail(&brake.detail);
+        let brake = brake.clone();
         c.phase = Phase::Finished;
-        Some(TurnVote::Stop { detail })
+        drop(c);
+        Some(self.stop_for(&brake))
     }
 
     /// The last turn was sent: its window starts. When the window passes with the prompt still open it is cancelled, once, through the
@@ -1705,7 +1816,8 @@ impl GoalHook {
                 TurnVote::Done
             }
             Decision::Kick => {
-                self.note("kick", "Goal loop: the loop stopped; one continue is sent.");
+                // Issue 1163: the note is written when the continue goes out (`on_event`, `PromptSent`); a message of the user that takes
+                // its place at this turn end leaves no note.
                 TurnVote::Prompt(self.cfg().kick_prompt())
             }
             Decision::Brake(brake) => {
@@ -1844,9 +1956,7 @@ impl GoalHook {
             Some(Drained::Over { brake, idle: true }) if self.final_wanted(&brake, time_left) => {
                 self.begin_final(brake, time_left)
             }
-            Some(Drained::Over { brake, .. }) => TurnVote::Stop {
-                detail: scrub_detail(&brake.detail),
-            },
+            Some(Drained::Over { brake, .. }) => self.stop_for(&brake),
             None => {
                 if matches!(goal, GoalState::Seen { pending, active } if pending || active > 0) {
                     let _ = write_state(&state, &cleared_state(), owner);
@@ -1921,6 +2031,7 @@ impl DirectHook for GoalHook {
         // When each prompt went out and whether its answer reported usage.
         match event {
             Event::PromptSent(p) => {
+                lock(&self.core).prompt_no = p.no;
                 lock(&self.outside).prompt_sent(p.no, now_ms());
                 // One more prompt begun in the engine process that runs now.
                 lock(&self.own_starts).prompt_begun();
@@ -1936,12 +2047,26 @@ impl DirectHook for GoalHook {
             // The engine process was started anew: its runs are numbered from 1 again.
             Event::EngineStopped(EngineStop::Restarted) => {
                 lock(&self.own_starts).engine_restarted();
+                // Issue 1045: the old process is gone and the new one is not started yet: what the log holds now was written
+                // by the processes before, and the question about an open round reads only what follows.
+                let path = lock(&self.reader).as_ref().map(|r| r.path().to_path_buf());
+                let len = path.map_or(0, |p| rounds::log_len(&p));
+                self.process_from.store(len, Ordering::Relaxed);
             }
-            Event::PromptReplied(r) => lock(&self.outside).prompt_replied(
-                r.no,
-                now_ms(),
-                r.usage.filter(|_| r.error.is_none()),
-            ),
+            Event::PromptReplied(r) => {
+                // Issue 1163: the engine answered the prompt that carried the Stop message.
+                if r.error.is_none()
+                    && let Some((no, answered)) = lock(&self.core).stop_prompt.as_mut()
+                    && *no == r.no
+                {
+                    *answered = true;
+                }
+                lock(&self.outside).prompt_replied(
+                    r.no,
+                    now_ms(),
+                    r.usage.filter(|_| r.error.is_none()),
+                );
+            }
             Event::Ladder(LadderEvent::AnswerDropped) => lock(&self.outside).try_dropped(),
             _ => {}
         }
@@ -1950,12 +2075,38 @@ impl DirectHook for GoalHook {
             // wrote for a stall or the deadline is not final (the ladder may resume once, the deadline ends the run by itself), so the loop
             // is left alone.
             Event::Cancel { .. } if self.user_cancelled() => self.stop_loop(),
-            Event::PromptSent(p) if p.text == self.cfg().kick_prompt() => {
-                lock(&self.core).machine.kicked(now());
+            // Issue 1163: the continue is this module's prompt by its origin; a message of the user with the same words is the user's.
+            // Its note waits for the write.
+            Event::PromptSent(p)
+                if p.origin == Some(self.name()) && p.text == self.cfg().kick_prompt() =>
+            {
+                let mut c = lock(&self.core);
+                c.machine.kicked(now());
+                c.note_on_write = Some((
+                    p.no,
+                    "Goal loop: the loop stopped; one continue is sent.".to_string(),
+                    json!({}),
+                ));
             }
             Event::PromptSent(p) if p.text == FINAL_PROMPT => self.final_turn_sent(p.no),
             // The loop the harness drives: its own follow-up went out, so a round that ends now may end in a claim.
-            Event::PromptSent(p) if self.drives_itself() => self.prompt_sent(p.text),
+            Event::PromptSent(p) if self.drives_itself() => self.prompt_sent(p),
+            // Issue 1163: the note of this module's prompt, now that the request was written to the engine.
+            Event::PromptWritten { no } => {
+                let note = {
+                    let mut c = lock(&self.core);
+                    match c.note_on_write.take() {
+                        Some((n, words, fields)) if n == *no => Some((words, fields)),
+                        other => {
+                            c.note_on_write = other;
+                            None
+                        }
+                    }
+                };
+                if let Some((words, fields)) = note {
+                    self.note_with("kick", &words, fields);
+                }
+            }
             Event::PromptReplied(r) if r.no == self.final_no.load(Ordering::Relaxed) => {
                 self.final_open.store(false, Ordering::Relaxed);
             }
@@ -1984,17 +2135,32 @@ impl DirectHook for GoalHook {
         Box::pin(std::future::ready(()))
     }
 
+    fn answered_stop(&self) -> bool {
+        // Issue 1163: the newest message of the user that went out ended the loop, and the engine's answer to its prompt arrived.
+        let c = lock(&self.core);
+        c.last_was_stop && c.stop_prompt.is_some_and(|(_, answered)| answered)
+    }
+
     fn round_open(&self, prompts_begun: u32) -> bool {
         // Answered from the observer's rounds log alone, with a reader of its own. Nothing of the loop's supervision is read
         // or changed and no vote is cast. The loop the harness drives has no such log: its rounds are prompts.
+        // Issue 1045: judged by the engine process that runs now, from the place in the log where its lines begin.
         let path = lock(&self.reader).as_ref().map(|r| r.path().to_path_buf());
-        path.is_some_and(|p| rounds::follow_up_open(&p, prompts_begun))
+        let from = self.process_from.load(Ordering::Relaxed);
+        path.is_some_and(|p| rounds::follow_up_open_from(&p, from, prompts_begun))
     }
 
     /// Issue 1110: the rounds of the goal loop, after the read at the run's end (`usage_outside_prompts` comes before this hook).
     fn on_summary<'a>(&'a self, ctx: SummaryCtx<'a>) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             ctx.summary.goal_rounds = lock(&self.seen).listed();
+            // Issue 1174: the brake whose stop this module voted, with the files of the work outside the records. A summary whose run another
+            // end replaced (a conflict, a summary that could not be written) still names the stop the module voted: run-session reads it only
+            // for a run that ended `stopped_other`.
+            ctx.summary.goal_stop = (*lock(&self.stopped_by)).map(|rule| DirectGoalStop {
+                rule: rule.word().to_string(),
+                work_files: ctx.work_files,
+            });
         })
     }
 

@@ -13,7 +13,7 @@ use harness_protocol::api::v1::{DownloadUrlResponse, StartDirectRunRequest, Star
 use harness_protocol::envelope::{Envelope, EventType, Payload};
 use harness_protocol::goal::{GoalPhase, GoalStatus};
 use harness_protocol::store::{
-    ArtifactItem, ControlItem, GoalItem, IdempotencyItem, Keyed, RunItem,
+    ArtifactItem, ControlItem, GoalItem, IdempotencyItem, Keyed, RepoAllowItem, RunItem,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -41,6 +41,8 @@ struct Fake {
     started: Mutex<BTreeMap<String, Value>>,
     fail_starts: Mutex<u32>,
     fail_reads: Mutex<bool>,
+    /// The repository allowlist by target: the stage allows the repository of [`body`] (issue 1164: a start reads its entry).
+    allow: Mutex<BTreeMap<String, RepoAllowItem>>,
 }
 
 impl Fake {
@@ -54,6 +56,14 @@ impl Fake {
             started: Mutex::default(),
             fail_starts: Mutex::new(0),
             fail_reads: Mutex::new(false),
+            allow: Mutex::new(BTreeMap::from([(
+                "cc:hamh-e2e-python-calc".to_string(),
+                RepoAllowItem {
+                    target: "cc:hamh-e2e-python-calc".parse().unwrap(),
+                    added_by: ME.into(),
+                    added_at: "2026-09-25T20:00:00Z".into(),
+                },
+            )])),
         }
     }
     fn untouched(&self) -> bool {
@@ -118,6 +128,9 @@ impl Store for &Fake {
     }
     async fn put_control(&self, _c: &ControlItem) -> Result<(), StoreError> {
         Ok(())
+    }
+    async fn repo_allow_list(&self) -> Result<Vec<RepoAllowItem>, StoreError> {
+        Ok(self.allow.lock().unwrap().values().cloned().collect())
     }
 }
 

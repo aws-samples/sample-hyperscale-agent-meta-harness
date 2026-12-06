@@ -5,14 +5,16 @@
 //! The text comes from an engine and is stored for as long as the bucket lives, so the function is a guard,
 //! not a promise: it hides the shapes below and the exact session secrets, and an arbitrary secret in an unknown encoding passes.
 //! Every rule is a regular expression of the linear-time `regex` crate (no look-around, no backtracking), run over the text once; the
-//! test `long_repetitive_text_is_scanned_in_linear_time` holds the cost to the length of the text.
+//! test `a_long_document_is_scanned_in_time_that_grows_with_its_length` holds the cost to the length of the text. The exact values are
+//! one Aho-Corasick automaton ([`ValueMatcher`]), also one pass over the text, whatever their number.
 //!
 //! Classes: GitHub, GitLab, Slack, npm, OpenAI, Stripe and Google tokens; AWS access key ids; JWTs; `Authorization` with any scheme and
 //! bearer credentials; `Cookie` and `Set-Cookie` lines; `_authToken`, `_auth` and `_password` lines; assignments of a secret-named key
 //! (`password`, `passwd`, `pwd`, `pass`, `secret`, `token`, `api_key`, `credentials`, `private_key`, `access_key` and their compounds);
 //! URL user information; `X-Amz-*`, `Signature=` and `AWSAccessKeyId=` query values; a long base64 or hex value after `=` or `:`
 //! (hex digests and mixed-case runs; a 40-hex git commit id after `commit`, `blob` or `HEAD` and a run that looks like a path stay); a
-//! PEM private key block (and a lone `BEGIN` marker, which hides everything to the end of the text); and the exact session secrets.
+//! PEM private key block (and a lone `BEGIN` marker, which hides everything to the end of the text); and the exact session secrets,
+//! also with line breaks inside them and with the hex digits of a `%XX` in either case ([`value_ranges`]).
 //!
 //! `refusal::redact` and the scrub of `engine_diagnostic` stay as they are: they work on one line of an engine's stderr, with the
 //! heuristics of that use (any run of 40 token characters mixing upper case, lower case and digits is hidden). A transcript is mostly
@@ -257,10 +259,11 @@ fn looks_secret(run: &str, before: &str) -> bool {
         && body.bytes().any(|b| b.is_ascii_digit())
 }
 
-/// The exact values to hide, besides the shapes.
+/// The exact values to hide, besides the shapes. The values are found in one pass ([`ValueMatcher`], built when they change).
 #[derive(Clone, Debug, Default)]
 pub struct Redactor {
     secrets: Vec<String>,
+    matcher: std::sync::Arc<ValueMatcher>,
 }
 
 impl Redactor {
@@ -272,17 +275,34 @@ impl Redactor {
                 kept.push(s);
             }
         }
-        Self { secrets: kept }
-    }
-
-    /// Adds one more exact value (the session credentials rotate).
-    pub fn add_secret(&mut self, s: &str) {
-        if s.len() >= SECRET_MIN_BYTES && !self.secrets.iter().any(|k| k == s) {
-            self.secrets.push(s.to_string());
+        let matcher = std::sync::Arc::new(ValueMatcher::new(&kept));
+        Self {
+            secrets: kept,
+            matcher,
         }
     }
 
-    /// The length of the longest exact value: a [`Stream`] holds back at least this much.
+    /// Adds one more exact value (the session credentials rotate). The matcher is built again: add many values with
+    /// [`Redactor::add_secrets`], which builds it once.
+    pub fn add_secret(&mut self, s: &str) {
+        self.add_secrets(std::iter::once(s));
+    }
+
+    /// Adds every value of `more` (as [`Redactor::add_secret`]) and builds the matcher once, when one of them is new.
+    pub fn add_secrets<'a>(&mut self, more: impl IntoIterator<Item = &'a str>) {
+        let before = self.secrets.len();
+        for s in more {
+            if s.len() >= SECRET_MIN_BYTES && !self.secrets.iter().any(|k| k == s) {
+                self.secrets.push(s.to_string());
+            }
+        }
+        if self.secrets.len() != before {
+            self.matcher = std::sync::Arc::new(ValueMatcher::new(&self.secrets));
+        }
+    }
+
+    /// The length of the longest exact value: a [`Stream`] holds back at least five times this much (a value with an escaped `\r\n`
+    /// after each character, [`value_ranges`]).
     pub fn longest_secret(&self) -> usize {
         self.secrets.iter().map(String::len).max().unwrap_or(0)
     }
@@ -352,16 +372,14 @@ impl Redactor {
                 });
             }
         }
-        // The exact values.
-        for s in &self.secrets {
-            for (i, _) in text.match_indices(s.as_str()) {
-                found.push(Span {
-                    lead: i,
-                    start: i,
-                    end: i + s.len(),
-                    cont: Cont::None,
-                });
-            }
+        // The exact values, also with line breaks inside them and with the hex digits of a `%XX` in either case.
+        for (start, end) in self.matcher.ranges(text) {
+            found.push(Span {
+                lead: start,
+                start,
+                end,
+                cont: Cont::None,
+            });
         }
         merge(found)
     }
@@ -413,6 +431,166 @@ pub fn redact_checked(r: &Redactor, text: &str) -> Result<String, RedactFailed> 
 /// One call for a list of exact values.
 pub fn redact_with_secrets(text: &str, secrets: &[String]) -> String {
     Redactor::new(secrets.to_vec()).redact(text)
+}
+
+/// Where each of `values` stands in `text`, as byte ranges of `text` (unordered; two can overlap). A value is found also when line
+/// breaks stand inside it at any position (`\n`, `\r\n` or a lone `\r`, raw or written as the JSON escapes `\n` and `\r`: base64 that
+/// a tool wraps at a fixed width, GNU `base64` at 76 columns, PEM at 64, also inside a JSON text) and when the two hex digits of a
+/// `%XX` escape are in either case, in the text or in the value (`%2f` and `%2F` in one value). A range runs from the first to the last
+/// byte of the value, so the line breaks inside it go with it and the ones around it stay. An empty value is skipped; the caller leaves
+/// out the values too short to hide.
+///
+/// The search runs over a view of the text without its line breaks and with the hex digits after each `%` in upper case, and each
+/// value is changed the same way. A text with no `\r`, `\n`, `\` or `%` byte is searched as it is.
+pub fn value_ranges(text: &str, values: &[String]) -> Vec<(usize, usize)> {
+    ValueMatcher::new(values).ranges(text)
+}
+
+/// [`value_ranges`] built once for a list of values: every value, in its loose form, goes into one Aho-Corasick automaton, so a search
+/// is one pass over the text whatever the number of values (issue 1167: one pass per value cost a redaction of 4 KiB with the 728
+/// forms of 100 values 60 times what one value cost). Every match is reported, overlapping ones too, so a value inside a longer one is
+/// found as well and the caller's merge replaces the longer one whole. Build it when the values change, not per search.
+#[derive(Clone, Default)]
+pub struct ValueMatcher {
+    /// The loose forms of 8 bytes or more, in one automaton; `None` when there is none.
+    loose: Option<aho_corasick::AhoCorasick>,
+    /// The values whose loose form is under 8 bytes (mostly line breaks): matched only as their exact text.
+    exact: Option<aho_corasick::AhoCorasick>,
+    /// The automaton could not be built (past its size limits): every text then counts whole as a value, so none passes unseen.
+    refuses: bool,
+}
+
+impl std::fmt::Debug for ValueMatcher {
+    /// The counts only; a value is never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValueMatcher")
+            .field(
+                "loose",
+                &self.loose.as_ref().map_or(0, |a| a.patterns_len()),
+            )
+            .field(
+                "exact",
+                &self.exact.as_ref().map_or(0, |a| a.patterns_len()),
+            )
+            .field("refuses", &self.refuses)
+            .finish()
+    }
+}
+
+impl ValueMatcher {
+    /// A matcher for `values` (an empty value is skipped).
+    pub fn new(values: &[String]) -> Self {
+        let mut loose: Vec<String> = Vec::new();
+        let mut exact: Vec<&str> = Vec::new();
+        for v in values {
+            let needle = loose_view(v).0;
+            if needle.is_empty() {
+                continue;
+            }
+            if needle.len() < SECRET_MIN_BYTES {
+                exact.push(v.as_str());
+            } else {
+                loose.push(needle);
+            }
+        }
+        let build = |patterns: &[&str]| -> Result<Option<aho_corasick::AhoCorasick>, ()> {
+            if patterns.is_empty() {
+                return Ok(None);
+            }
+            aho_corasick::AhoCorasick::new(patterns)
+                .map(Some)
+                .map_err(|_| ())
+        };
+        let loose_refs: Vec<&str> = loose.iter().map(String::as_str).collect();
+        match (build(&loose_refs), build(&exact)) {
+            (Ok(loose), Ok(exact)) => Self {
+                loose,
+                exact,
+                refuses: false,
+            },
+            _ => Self {
+                loose: None,
+                exact: None,
+                refuses: true,
+            },
+        }
+    }
+
+    /// True when the matcher holds no value.
+    pub fn is_empty(&self) -> bool {
+        self.loose.is_none() && self.exact.is_none() && !self.refuses
+    }
+
+    /// Where the values stand in `text`, as [`value_ranges`] says: byte ranges of `text`, unordered, two can overlap.
+    pub fn ranges(&self, text: &str) -> Vec<(usize, usize)> {
+        if self.refuses {
+            return if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![(0, text.len())]
+            };
+        }
+        let mut found = Vec::new();
+        if let Some(exact) = &self.exact {
+            found.extend(
+                exact
+                    .find_overlapping_iter(text)
+                    .map(|m| (m.start(), m.end())),
+            );
+        }
+        let Some(loose) = &self.loose else {
+            return found;
+        };
+        let plain = !text
+            .bytes()
+            .any(|b| matches!(b, b'\r' | b'\n' | b'\\' | b'%'));
+        if plain {
+            found.extend(
+                loose
+                    .find_overlapping_iter(text)
+                    .map(|m| (m.start(), m.end())),
+            );
+        } else {
+            let (view, at) = loose_view(text);
+            found.extend(
+                loose
+                    .find_overlapping_iter(view.as_str())
+                    .map(|m| (at[m.start()], at[m.end() - 1] + 1)),
+            );
+        }
+        found
+    }
+}
+
+/// `text` without its line breaks (the bytes `\r` and `\n`, and the two-character JSON escapes `\r` and `\n`) and with the two hex
+/// digits after each `%` in upper case, and for each byte of that view its offset in `text`. Only ASCII bytes are removed or changed, so
+/// the view is UTF-8 and a match in it starts and ends on character boundaries of `text`.
+fn loose_view(text: &str) -> (String, Vec<usize>) {
+    let raw = text.as_bytes();
+    let mut bytes: Vec<u8> = Vec::with_capacity(raw.len());
+    let mut at: Vec<usize> = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        match raw[i] {
+            b'\r' | b'\n' => i += 1,
+            b'\\' if matches!(raw.get(i + 1), Some(b'r' | b'n')) => i += 2,
+            b => {
+                bytes.push(b);
+                at.push(i);
+                i += 1;
+            }
+        }
+    }
+    for i in 0..bytes.len().saturating_sub(2) {
+        if bytes[i] == b'%' && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit()
+        {
+            bytes[i + 1] = bytes[i + 1].to_ascii_uppercase();
+            bytes[i + 2] = bytes[i + 2].to_ascii_uppercase();
+        }
+    }
+    // Only ASCII bytes were removed or changed in a UTF-8 text.
+    let view = String::from_utf8(bytes).unwrap_or_default();
+    (view, at)
 }
 
 fn floor_boundary(s: &str, mut i: usize) -> usize {
@@ -524,7 +702,10 @@ impl Stream {
             return String::new();
         }
         let len = self.held.len();
-        let window = self.window.max(r.longest_secret() + 16);
+        // A value with an escaped `\r\n` (four bytes) after each character is five times its length (`value_ranges`).
+        let window = self
+            .window
+            .max(r.longest_secret().saturating_mul(5).saturating_add(16));
         if !end && len <= window {
             return String::new();
         }

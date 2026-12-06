@@ -140,7 +140,13 @@ fn load_profile_checks_the_file_stem_and_reports_io_errors() {
     let dir = PathBuf::from(
         std::env::var("TMPDIR").unwrap_or_else(|_| env!("CARGO_TARGET_TMPDIR").to_string()),
     )
-    .join(format!("engine-profile-test-{}", std::process::id()));
+    .join(format!(
+        "engine-profile-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let wrong = dir.join("other.toml");
     std::fs::write(&wrong, MINIMAL).unwrap();

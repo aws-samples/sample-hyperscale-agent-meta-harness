@@ -1467,6 +1467,37 @@ EOF
   return 0
 }
 
+# pf_legacy_runner_left (issue 1048): LEGACY_RUNNER_WORDS, the line --status and --doctor say of the runner stack of the previous names when an interrupted deploy
+# left it: REVIEW_IN_PROGRESS and no tag at all. Such a stack shows no project tag, so pf_legacy does not count it, and a teardown removes it when it holds no
+# resource (td_runner_no_runner of teardown.sh, the same shape under each generation's names). Its state, its tags and the count of its resources are read
+# with the reads of the runner stack (rn_stack_status, rn_stack_in_review with `read`); nothing is said, ended or deleted here, and a read that fails leaves the
+# line out. Empty for every other stack of that name and for none.
+LEGACY_RUNNER_WORDS=""
+pf_legacy_runner_left() {
+  local saved=$GEN name why console
+  LEGACY_RUNNER_WORDS=""
+  setup_gen_use legacy || return 0
+  name=$SETUP_RUNNER_STACK
+  console="in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region ${REGION:-})"
+  if rn_stack_status "$name" && [ "$RN_STATUS" = REVIEW_IN_PROGRESS ] &&
+      aws_run cloudformation describe-stacks --stack-name "$name" --query 'Stacks[0].Tags[].[Key,Value]' --output text &&
+      [ -z "$(printf '%s\n' "$AWS_OUT" | awk 'NF && $0 != "None"')" ]; then
+    rn_stack_in_review "$name" read
+    LEGACY_RUNNER_WORDS="the runner stack $name of the previous names is REVIEW_IN_PROGRESS and shows no tag: a deploy that was interrupted left it."
+    case $RN_REVIEW in
+      empty) LEGACY_RUNNER_WORDS="$LEGACY_RUNNER_WORDS It holds no resource, and ./setup.sh --teardown removes it." ;;
+      resources) LEGACY_RUNNER_WORDS="$LEGACY_RUNNER_WORDS It holds resources (counted: $RN_REVIEW_COUNT), so ./setup.sh --teardown stops before it deletes anything while the stack stands so. Look at the stack $console." ;;
+      *)
+        why=${AWS_ERR:-the answer is not one number}
+        why=${why//"$NL"/ }
+        [ "$RN_REVIEW" != unclear ] || why="the count of its resources was asked for and the answer is not one number"
+        LEGACY_RUNNER_WORDS="$LEGACY_RUNNER_WORDS Setup could not read what it holds ($why). Look at the stack $console." ;;
+    esac
+  fi
+  setup_gen_use "$saved"
+  return 0
+}
+
 # pf_legacy_head: the sentence that says the account holds a stage under the previous names (status, doctor and the refusal share it).
 pf_legacy_head() {
   if [ "$LEGACY_STATE" = legacy-retained ]; then

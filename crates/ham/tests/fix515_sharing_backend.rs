@@ -227,8 +227,11 @@ fn env_for(
 ) -> impl Fn(&str) -> Option<String> + Sync + use<> {
     static N: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
-        "ham-test-fix515-{label}-{}-{}",
+        "ham-test-fix515-{label}-{}-{}-{}",
         std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
         N.fetch_add(1, Ordering::SeqCst)
     ));
     std::fs::create_dir_all(root.join("config/ham")).unwrap();

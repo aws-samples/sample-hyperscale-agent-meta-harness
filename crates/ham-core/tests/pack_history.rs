@@ -109,6 +109,10 @@ const OLD_TDD_SKILL_1_20_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.20.0-lifecycle-tdd-SKILL.md.txt");
 const OLD_KIT_1_21_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.21.0-scanner_kit.py.txt");
+const OLD_CHECK_1_22_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.22.0-lifecycle_check.py.txt");
+const OLD_CHECK_SKILL_1_22_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.22.0-lifecycle-check-SKILL.md.txt");
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -924,8 +928,8 @@ fn b766_the_starter_tells_when_to_fill_the_project_part_and_still_holds_no_build
 }
 
 #[test]
-fn the_pack_is_version_1_22_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
-    assert_eq!(pack::version(), "1.22.0");
+fn the_pack_is_version_1_23_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
+    assert_eq!(pack::version(), "1.23.0");
     assert!(pack::CONTRACT.contains(".ham/lifecycle/GOAL.md"));
     assert!(!pack::CONTRACT.contains("docs/lifecycle"));
 }
@@ -1547,4 +1551,40 @@ fn b1055_the_history_names_the_1_21_0_kit_and_an_install_replaces_it() {
         .unwrap(),
         Installed::KeptEdited
     );
+}
+
+// Pack 1.23.0 (issue 1171) changed the self-check and its skill: on the quick path LC-4 judges only the run's commits. A machine that holds an
+// unedited 1.22.0 text of either file gets the new one from `ham rules init`, and an edited copy is kept.
+#[test]
+fn i1171_the_history_names_the_1_22_0_check_texts_and_an_install_replaces_them() {
+    for (path, old) in [
+        ("scripts/lifecycle_check.py", OLD_CHECK_1_22_0),
+        ("SKILL.md", OLD_CHECK_SKILL_1_22_0),
+    ] {
+        let pack_path = format!(".agents/skills/lifecycle-check/{path}");
+        assert_eq!(
+            History::pack().earlier_version(&pack_path, old.as_bytes()),
+            Some("1.22.0"),
+            "{pack_path}"
+        );
+        assert_ne!(old, pack_text(&pack_path), "{pack_path}");
+        let skills = scratch(&format!("i1171-lifecycle-check-{}", path.replace('/', "-")));
+        let file = skills.join("lifecycle-check").join(path);
+        write(&file, old);
+        assert_eq!(
+            pack::install_skill_file(&skills, "lifecycle-check", path, pack_text(&pack_path))
+                .unwrap(),
+            Installed::Updated {
+                was: "1.22.0".to_string()
+            },
+            "{pack_path}"
+        );
+        write(&file, &format!("{old}\n# my own line\n"));
+        assert_eq!(
+            pack::install_skill_file(&skills, "lifecycle-check", path, pack_text(&pack_path))
+                .unwrap(),
+            Installed::KeptEdited,
+            "{pack_path}"
+        );
+    }
 }

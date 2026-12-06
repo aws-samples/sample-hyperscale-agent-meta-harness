@@ -1115,7 +1115,7 @@ Print every config key.
 ham config
 ```
 
-The keys are `api_endpoint`, `region`, `aws_profile`, `default_repo`, `download_dir`, `default_model`, `input_wait_minutes`, `mouse`, `report_tests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `default_backend`, `customer_content`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib` and `run.container_signals`, `default_engine`, `update_source`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.pr_into_base`, `run.wait_for_stage_update`.
+The keys are `api_endpoint`, `region`, `aws_profile`, `default_repo`, `download_dir`, `default_model`, `input_wait_minutes`, `mouse`, `report_tests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `default_backend`, `customer_content`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib` and `run.container_signals`, `default_engine`, `update_source`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.pr_into_base`, `run.wait_for_stage_update`, `run.keep_uploads`.
 
 Create your rules file and `continue.md`, the continuation file.
 
@@ -1214,10 +1214,10 @@ You need to change nothing to use the defaults.
 With no file, a run sends the same request as before.
 The file that `setup.sh` writes also leaves that request unchanged.
 
-The file has 61 keys: `apiEndpoint`, `region`, `awsProfile`, `defaultRepo`, `downloadDir`, `defaultModel`, `inputWaitMinutes`, `mouse`, `reportTests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib`, `run.container_signals`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.pr_into_base`, `run.wait_for_stage_update`, `defaultEngine`, `defaultBackend`, `customerContent` and `updateSource`.
+The file has 62 keys: `apiEndpoint`, `region`, `awsProfile`, `defaultRepo`, `downloadDir`, `defaultModel`, `inputWaitMinutes`, `mouse`, `reportTests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib`, `run.container_signals`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.pr_into_base`, `run.wait_for_stage_update`, `run.keep_uploads`, `defaultEngine`, `defaultBackend`, `customerContent` and `updateSource`.
 The first nine and the last four are top-level keys in camelCase.
-The forty-eight between them sit inside tables.
-The `[run]` table holds `goal`, `rules`, `skills`, `report_command_minutes`, `stall_calls`, `stall_window_minutes`, `stall_min_calls`, `command_grace_minutes`, `final_message`, `lifecycle_flow`, `review_round`, `compute`, `stall_new_calls`, `cargo_no_debug_info`, `cargo_no_incremental`, `exclude_target_dir`, `outside_checkout_note`, `max_run_hours`, `provider_sharing`, `max_interrupts`, `max_questions`, `max_fresh_sessions`, `container_signals`, `copy_every_minutes`, `copy_every_seconds`, `delivery_note`, `recover_after_stop`, `remove_earlier_records`, `prompt_as_goal`, `prompt_help`, `memory_guard`, `memory_guard_floor_mib`, `memory_guard_every_ms`, `idle_timeout_retries`, `content_filter_switch`, `pr_into_base` and `wait_for_stage_update`.
+The forty-nine between them sit inside tables.
+The `[run]` table holds `goal`, `rules`, `skills`, `report_command_minutes`, `stall_calls`, `stall_window_minutes`, `stall_min_calls`, `command_grace_minutes`, `final_message`, `lifecycle_flow`, `review_round`, `compute`, `stall_new_calls`, `cargo_no_debug_info`, `cargo_no_incremental`, `exclude_target_dir`, `outside_checkout_note`, `max_run_hours`, `provider_sharing`, `max_interrupts`, `max_questions`, `max_fresh_sessions`, `container_signals`, `copy_every_minutes`, `copy_every_seconds`, `delivery_note`, `recover_after_stop`, `remove_earlier_records`, `prompt_as_goal`, `prompt_help`, `memory_guard`, `memory_guard_floor_mib`, `memory_guard_every_ms`, `idle_timeout_retries`, `content_filter_switch`, `pr_into_base`, `wait_for_stage_update` and `keep_uploads`.
 The `[research]` table holds `enabled`, `max_file_mib`, `max_unpacked_mib` and `max_run_mib`.
 The `[ui]` table holds `notify`, `bell`, `mascot`, `deprecation_notices`, `mascot_motion`, `copy_limit_kib` and `update_notice`.
 Commands name a key of a table with the table name and a dot, as in the list above.
@@ -1319,7 +1319,7 @@ The Takes effect column says when a change applies.
 | `research.max_file_mib` | whole MiB, 1 to 64 | 1 MiB | none | none | next run |
 | `research.max_unpacked_mib` | whole MiB, 1 to 1024 | 200 MiB | none | none | next run |
 | `research.max_run_mib` | whole MiB, 1 to 2048 | 300 MiB | none | none | next run |
-| `run.container_signals` | signals separated by semicolons, default or none | default | none | none | next run |
+| `run.container_signals` | signals separated by semicolons, default or none | default | `--container-signals <signals>` | none | next run |
 | `defaultEngine` | an engine id | cline | `--engine <name>` | none | next run |
 | `updateSource` | text | https://github.com/aws-samples/sample-hyperscale-agent-meta-harness.git | none | none | now |
 | `run.copy_every_minutes` | whole minutes, 1 to 60 | not set | none | none | next run |
@@ -1337,6 +1337,7 @@ The Takes effect column says when a change applies.
 | `run.content_filter_switch` | true or false | on | none | none | next run |
 | `run.pr_into_base` | true or false | on | none | none | next run |
 | `run.wait_for_stage_update` | true or false | on | none | none | next run |
+| `run.keep_uploads` | true or false | off | `--keep-uploads` | none | next run |
 <!-- ham-settings:end -->
 
 The key `ui.deprecation_notices` controls every compatibility notice that `ham` prints and defaults to on.
@@ -1404,7 +1405,7 @@ The flag `--compute auto|microvm|instances` sets it for one run and wins over th
 A stage without the kind you ask for refuses the run at the start and says so.
 A repository whose checks start containers stays on the microVM.
 The Instances machine cannot run containers, so when the session could land there, the stage looks in the repository the run starts from for a container signal: a Testcontainers dependency in a build file, a docker compose file, or a line of `.ham/test-command` that runs `docker` or `docker-compose`.
-With a signal, `auto` runs on the microVM whatever the stage prefers. A request for `instances` ends the run before any machine starts, with a message that names the signal, the file and, for a signal that reads the file, the line that matched, and the two ways out: `--compute microvm` (or `auto`), or a list without that signal.
+With a signal, `auto` runs on the microVM whatever the stage prefers. A request for `instances` ends the run before any machine starts, with a message that names the signal, the file and, for a signal that reads the file, the line that matched, and the ways out, the shortest first: `--container-signals none` for this run, `--compute microvm` (or `auto`), or a `run.container_signals` without that signal.
 A repository with no signal keeps the choice described above.
 The check reads the files the run starts from, so a new repository, an empty start and anything the session adds later cannot trigger it.
 
@@ -1420,7 +1421,7 @@ An entry with neither `contains` nor `runs` matches by file name alone.
 A stage that predates `runs` refuses a run whose list has a `runs` entry and names the entry; take the entry out or update the stage.
 The word `default` as an entry stands for the built-in list, so `default; Gemfile contains testcontainers` adds one signal and keeps the later improvements of the list. The word `none`, alone, turns every signal off.
 `ham config set run.container_signals "<line>"` checks the line before it writes it.
-The list is sent in the request member `compute` as `containerSignals`, also when the mode is `auto`; with no setting nothing is sent, so the request is the one an older version of ham sends.
+The list is sent in the request member `compute` as `containerSignals`, also when the mode is `auto`; with neither the setting nor `--container-signals` nothing is sent, so the request is the one an older version of ham sends.
 The built-in list, one entry per line:
 
 ```
@@ -1438,7 +1439,22 @@ docker-compose.yml, docker-compose.yaml, docker-compose.*.yml, docker-compose.*.
 
 Lock files are not signals, because their entries are often transitive.
 The message of a refused `instances` run shows the first line that matched, with tokens hidden and cut to 120 characters; a signal found by its file name alone shows no line.
-A signal is a hint: a compose file kept for local development also keeps a repository on the microVM, and container use that no file shows is not found. A run that must use `instances` for such a repository sets the list to `none` (or to a list without that signal) first.
+A signal is a hint: a compose file kept for local development also keeps a repository on the microVM, and container use that no file shows is not found. A run that must use `instances` for such a repository sets the list to `none` (or to a list without that signal) first, for that run alone with `--container-signals` or for every run with the setting.
+The flag `--container-signals <signals>` takes the same text as the setting, sets the list for one run and wins over the file. It does not write `config.toml`, so the next run, for this project or another, sends the list of the file again (see "Options for one run").
+
+#### A project with sample build files on Instances
+
+Some repositories hold build files that their own checks never run: a sample `pom.xml` under `fixtures/` that a test reads as data, or a compose file kept for local development.
+Such a file matches a signal, so a run with `--compute instances` ends before any machine starts, and an `auto` run stays on the microVM.
+When the project's checks start no container, start its runs with the signals turned off for that run alone:
+
+```sh
+ham "Build and test the workspace" --repo cc:<name> --direct --compute instances --container-signals none
+```
+
+When the project's own checks do use containers through some files, name only those for the run, for example `--container-signals "go.mod contains testcontainers; compose.yml"`: the other signals of the built-in list are then off for that run.
+`ham continue <runId>` and the Options box of the New run screen take the same flag, and `ham resume` sends the run's own request again, so a resumed run keeps the list it was started with.
+The setting `run.container_signals` and every run you start without the flag stay as they were. Use the setting only when every repository you run from this client should have the same list.
 
 `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir` and `run.outside_checkout_note` turn off four defaults of the session.
 Each one is on unless you set it to `false`, and none has a flag or an environment variable.
@@ -1541,7 +1557,7 @@ Run `ham config check` afterwards.
 
 ### Older and newer versions of ham
 
-Setting any of the forty-eight table keys adds a table.
+Setting any of the forty-nine table keys adds a table.
 It also adds `configVersion`, and so do `defaultBackend`, `customerContent` and a `[[backend]]` table.
 Older ham builds refuse a file that holds a table.
 They report `unknown field`.
@@ -3094,7 +3110,8 @@ When the goal loop is on, its lines appear among the notices, in the order they 
   On OpenCode, where the harness drives the loop, the line reads "Goal loop on: your prompt is the goal, and the harness asks OpenCode whether it is met after each round." With `run.prompt_as_goal` off it reads "Goal loop on: the harness asks OpenCode whether the goal is met after each round."
 - One counter line, for example "Goal loop: 7 rounds ended, the last one completed." A later round changes this line and does not add another.
 - "Goal loop: continue sent." when the loop had stopped and one continue was sent.
-- "Goal loop: your message 1 is part of the goal now; Cline's goal prompts after it quote it." when a message you sent joins the goal, and "Goal loop: your message 1 begins with Stop, ..." when a message whose first word is Stop ends the loop (see "Messages to a working Cline").
+  On OpenCode, where the harness drives the loop, each goal prompt that goes out has its own line: "Goal loop: OpenCode is asked once whether the goal is met." for the first, "... is asked again ..." for the later ones, with ", after your message 1" when your message began the round before it. A goal prompt that your message took the place of has no line.
+- "Goal loop: your message 1 is part of the goal now; Cline's goal prompts after it quote it." when a message you sent joins the goal, and "Goal loop: your message 1 orders a stop, ..." when a message whose first word is Stop ends the loop (see "Messages to a working Cline").
 - "Goal loop: Cline called the goal-complete tool." with "Cline's summary: ..." after it when Cline wrote one. This says what Cline did.
   It does not say that the work was checked.
 - "The harness ended the run: ..." when a stopping rule ended the run. After two blocked rounds the engine's last line shows apart, in bold, as
@@ -3982,12 +3999,19 @@ Its row shows "not delivered: <reason>".
 While the goal loop runs, each message you send becomes part of the goal.
 The loop's later prompts quote your messages under your first prompt, oldest first, and where a later message differs from the goal or from an earlier message, the later one counts.
 Messages are quoted whole, newest first within 2,000 bytes; a message that does not fit is named and not quoted.
-A message whose first word is Stop ends the goal loop: Cline answers it, and the loop asks nothing after that answer.
-"Stop the sleep now and run no more commands" ends the loop. "Please stop the build" does not, because its first word is not Stop; it becomes part of the goal like any other message.
+A message whose first word is Stop, in any case, ends the goal loop: Cline answers it, and the loop asks nothing after that answer.
+The word Stop must stand alone: a letter or a digit right after it ("Stopping", "stopwatch", "Stop2") makes another word.
+One kind of message whose first word is Stop does not end the loop: one whose next word makes Stop the first half of a noun.
+Those words are words, word, sign, signs, loss, losses, list, lists, codon, codons, bit, bits, band, bands, gap, gaps and motion, as whole words in any case, also after a hyphen ("Stop-words").
+A space, a mark (such as `.`, `!`, `?`, `,`, `:`, a dash or an em dash) or a new line may follow Stop.
+"Stop.", "STOP!", "Stop?", "Stop - wrong branch", "Stop now", "Stop editing the README." and "Stop the sleep now and run no more commands" end the loop.
+"Stop words in the index are counted twice" does not, because Stop names a thing there, and neither does "Please stop the build", because its first word is not Stop; each becomes part of the goal like any other message.
 A round that is already under way when the message arrives finishes first.
-The run then ends as Cline stopped, with Cline's own label; when the review round is on, it still runs once before the end (see “review.md and the review round”).
-This holds for `/now` and for messages sent without it, and for OpenCode in the same way.
-The run screen shows one goal-loop line for each message, for example "Goal loop: your message 1 is part of the goal now; Cline's goal prompts after it quote it." or "Goal loop: your message 1 begins with Stop, so the goal is cleared and Cline starts no more goal rounds; a round already under way finishes first."
+The run then ends as Cline stopped, with Cline's own label, and the harness sends no review prompt after that answer either (see “review.md and the review round”).
+This holds for `/now` and for messages sent without it, for messages from the run screen and from `ham say`, and for OpenCode in the same way.
+When the run goes on in a new session on a new machine, the goal of that session holds the messages you sent before it, as its first prompt does.
+They are in the order you sent them, and a message the earlier session may not have received keeps the words "handed to an earlier session, not confirmed as delivered" in the goal too.
+The run screen shows one goal-loop line for each message, for example "Goal loop: your message 1 is part of the goal now; Cline's goal prompts after it quote it." or "Goal loop: your message 1 orders a stop, so the goal is cleared and Cline starts no more goal rounds; a round already under way finishes first."
 With `run.prompt_as_goal = false` the goal stays the fixed sentence and quotes no message, and a message that begins with Stop is an ordinary message: the loop goes on after Cline's answer.
 
 Esc cancels your preview.
@@ -4682,7 +4706,7 @@ The last JSON line adds `exitCode`, `download`, `evidence`, `tokens` and `usd`. 
 3. Tab to Target. Use Left/Right or Space to pick `--repo`, `--new-repo` or `--s3-only`.
 4. Fill Repository with `cc:<name>`. Repository is unused with `--s3-only`. Base ref is optional.
 5. Tab to Model. Use the arrow keys to pick a model.
-6. The Options box beside Base ref takes `--rules`, `--no-rules`, `--continue`, `--input-wait`, `--goal on|off`, `--research`, `--no-research`, `--allow-third-party`, `--compute <word>`, `--stall-window-minutes <minutes>`, `--attach <file>` and `--keep-uploads`, in the words of the command line.
+6. The Options box beside Base ref takes `--rules`, `--no-rules`, `--continue`, `--input-wait`, `--goal on|off`, `--research`, `--no-research`, `--allow-third-party`, `--compute <word>`, `--container-signals <signals>`, `--stall-window-minutes <minutes>`, `--attach <file>` and `--keep-uploads`, in the words of the command line.
 7. Press Ctrl-S to send the run.
 
 The title line shows the model the run will use.
@@ -4805,6 +4829,7 @@ This lets `code --wait` work.
 
 A missing default file, `continue.md` or `review.md` is created from init first.
 The command prints the lines of that init, `created`, `kept` or `updated` for each of the three files, so you also see when init brings an unedited earlier default up to date.
+The default file is the same file with or without its name: `ham rules edit 00-my-rules.md` starts from init as `ham rules edit` does.
 A new named rule starts empty.
 After the editor closes, `ham` checks the file.
 
@@ -4963,8 +4988,18 @@ Use this option only for intentional vendoring.
 `auto` lets the stage decide.
 A stage without an `instances` runtime refuses `--compute instances` at the start and says so.
 A stage whose setup for `instances` is not finished refuses it too, with a message that says the setup is incomplete and asks you to tell the person who runs the stage. Start the run with `--compute microvm` meanwhile; trying again does not help.
-A repository with a container signal (see `run.container_signals`) is not run on `instances`: `auto` takes the microVM, and `--compute instances` ends the run before any machine starts, with the signal named.
+A repository with a container signal (see `run.container_signals`) is not run on `instances`: `auto` takes the microVM, and `--compute instances` ends the run before any machine starts, with the signal named. `--container-signals` changes the list for one run.
 The machine is chosen when the session starts and does not change for the run.
+
+#### `--container-signals <signals>`: the container signals of one run
+
+`--container-signals <signals>` sets `run.container_signals` for one run and wins over the file.
+It takes the text of the setting: entries separated by semicolons, the word `default` for the built-in list, or the word `none` for no signals.
+`ham` checks the text before it starts the run and refuses a bad entry with the reason.
+A value that begins with `-` counts as the next option and not as a signal, so `--container-signals --no-follow` is refused as a usage error and starts nothing.
+The list goes in the request member `compute` as `containerSignals`, as the setting's list does, and `config.toml` is not written.
+So a run started with `--container-signals none` can use `--compute instances` for a repository whose sample build files name Testcontainers, and the next run from the same client, for any project, uses the list of the file again.
+`ham continue` and the Options box of the New run screen take the same flag.
 
 #### `--stall-window-minutes <minutes>`: give a long diagnosis more time
 
@@ -4997,8 +5032,17 @@ A file that does not fit is uploaded instead.
 `ham` reads it once to compute its SHA-256 and lists its name, size and SHA-256 in the request.
 Before the run starts, `ham` puts each such file into the run's own input in the stage's bucket, in turn; the command line prints one line for each.
 The run starts when every file is there.
-When the run ends, the stage deletes the files `ham` uploaded for it.
-Add `--keep-uploads` to keep them in the stage's bucket until its teardown; a stage from before this change keeps them that way in any case.
+When the run ends, the stage deletes the files `ham` uploaded for it, also on a stage from before the waiting tag below.
+A start that never gets every file starts no run: when `ham` stops before the last upload, or a file never arrives, the run waits for its files and never begins.
+The files it did upload carry a tag that makes them eligible for expiry 7 days after their upload.
+That is not a fixed time of deletion: the stage's storage counts from the upload, rounds up to the start of the next day and removes eligible files later, on its own schedule.
+The bucket keeps the removed version for 30 more days, as it does for every replaced object.
+Files kept with `--keep-uploads` or `run.keep_uploads` are never removed this way.
+Add `--keep-uploads` to keep them in the stage's bucket until its teardown.
+A stage from before the waiting tag sets none, so the files that such a stage took for a start that still waits have no tag.
+While `ham` still sends that start after the stage moved to a release with the tag, each answer gives such files the tag, up to 100 files per answer, and the 7 days count from their upload.
+A start that `ham` no longer sends keeps those files until the stage's teardown: starting again makes a new run.
+To keep them for every run, set `ham config set run.keep_uploads on`; then every start and every follow-up keeps its uploads, and `--keep-uploads` is not needed.
 A retry or a resume still cannot bring them to a new run: `ham continue` with the same `--attach` uploads them again.
 One uploaded file holds at most 5,368,709,120 bytes, the most S3 stores from one upload.
 A larger file is refused before it is read.
@@ -5112,6 +5156,9 @@ The file stays outside the work tree and never reaches the zip or a pull request
 A start prints its line and then follows the run until it ends and downloads the zip.
 With `--no-follow` it prints the line and returns at once: it follows nothing and downloads nothing.
 The exit code is the one of the state the line names: 10 for a run that is active.
+A start for a repository (`--repo cc:<name>`) that the stage has not allowed starts no run: the line is `blocked: refused: cc:<name> is not on the allowlist of this stage; an operator allows it with ham-admin repos allow cc:<name>` (or the sentence about the stage's repository names), and the exit code is 12, with or without `--no-follow`.
+With `--json` that line is `{"status":"blocked","code":"repo-not-allowed","blocked":{"reason":"<sentence>"}}`, with no `runId`.
+After the operator allows the repository, the same command starts the run.
 With `--json` the line is the start line as JSON, with `runId`.
 The run goes on in your AWS account.
 Follow it later with `ham watch <runId>`, wait for its end without the zip with `ham watch <runId> --no-download`, or read it once with `ham watch <runId> --once` (see "Watching a run").
@@ -5147,6 +5194,7 @@ You use the same words as on the command line:
 - `--attach <file>`
 - `--keep-uploads`
 - `--compute <word>`
+- `--container-signals <signals>`
 - `--stall-window-minutes <minutes>`
 
 ### File limits
@@ -5379,6 +5427,7 @@ Use them for a new project, for a feature across modules and for work with an op
 The quick path is for a bounded fix, a small change or a doc edit in an established repository.
 A repository is established when it had commits and an `AGENTS.md` or a README before the first change.
 The quick path writes no records: no card, no log, no red records, no notes and no index.
+When the self-check runs on the quick path, it judges the tests kept (`LC-4`) on the run's own commits only: the commits after `--base`, else after the commit the clone's reflog shows before its first commit. A test file that an earlier commit deleted is not counted, and with no base known the check reads `NA`.
 Cline reads the `AGENTS.md` files on the path to the files it will change and reproduces the problem first.
 For each behaviour it changes or adds, it writes a test and watches it fail for the problem's reason before it writes the fix.
 While it works it runs focused tests only.
@@ -5628,7 +5677,11 @@ The commit takes out every file under `.ham/lifecycle` and `.ham/research` that 
 Cline then finds no goal card of the earlier request at the path where it looks for the card of the new task.
 Nothing is lost.
 The records are in the commit before that one: `git show <that commit>^:.ham/lifecycle/GOAL.md` prints the earlier card.
-The commit's message, which Cline can read in the history, says the same: it names a script a run kept there among what went, and `git show --name-only <that commit>` lists every file it took out.
+The commit's message, which Cline can read in the history, lists the path of each file it took out, a script a run kept there among them.
+With more than 50 files it names the first 50 and gives the total, and `git show --name-only <that commit>` lists them all.
+`git show <that commit>^:<path>` prints one of them as the earlier run left it.
+A path that the message lists in double quotes holds a control character such as a line feed, a line or paragraph separator (U+2028, U+2029) or a direction mark (U+202A to U+202E, U+2066 to U+2069), written as an escape; it cannot be pasted as it stands.
+`git show --name-only -z <that commit>` lists it with the real character, and `git show <that commit>^:<path>` prints it when `<path>` holds that character in place of the escape, as the message's last line says.
 They are also in the earlier run's zip (`ham pull <earlier runId>`) and in its clone (`ham clone <earlier runId>`).
 You see the commit in the history of the new run's code and in its pull request, where the earlier records show as removed files.
 Its author and committer dates are those of its parent, the earlier run's last commit, so that every session of the run makes the same commit.
@@ -5698,7 +5751,7 @@ A pull request aimed at the earlier run's branch merges into that branch. When t
 
 Cline receives the prompt exactly as you typed it, after the harness's short block on how the run delivers.
 Nothing about the earlier run is added to that prompt.
-The history that Cline reads shows the one commit of the harness, and its message says where the earlier records are.
+The history that Cline reads shows the one commit of the harness, and its message lists the earlier records it took out and says where they are.
 The pull request of the follow-up names that commit and says that it holds those removals. The session summary counts its changed files from that commit, and the `Measured from` row of `EVIDENCE.md` names it. The summary names both commits: `git.baseSha` is the commit it counts from, and `git.runBaseSha` is the run's base, the Base of `EVIDENCE.md`.
 
 ### Long runs, paused runs and resume
@@ -5716,7 +5769,7 @@ Two ends deliver the work and still leave the task open:
 | Status | Exit code | What happened | Mark in the Runs list |
 | --- | --- | --- | --- |
 | `paused` | 11 | The run used its total time. | `=` in yellow |
-| `stalled` | 16 | The model provider stopped the run (the outcome "Cline stopped: the model provider failed"), or Cline sent no output for the silence limit, or the run's last session was lost or could not restore the work of the one before and no new session started (the third in a row, no time left, or its storage was read back nearly full), or three sessions in a row changed nothing. | `~` in magenta |
+| `stalled` | 16 | The model provider stopped the run (the outcome "Cline stopped: the model provider failed"), or the goal loop stopped the run for no progress and no file changed outside the run's own records, or Cline sent no output for the silence limit, or the run's last session was lost or could not restore the work of the one before and no new session started (the third in a row, no time left, or its storage was read back nearly full), or three sessions in a row changed nothing. | `~` in magenta |
 
 The total time is the time of the whole run, counted from the start of its first session, and not all of it is work time. Each session keeps its last 15 minutes (900 seconds) to save the work and deliver it. Cline works for the time the run has left less those 15 minutes, and for at most 7 hours 45 minutes (27,900 seconds) in one session. With `--max-run-hours 1`, Cline works 45 minutes, and the run is paused about 45 minutes after it started. With the default of 24 hours, Cline works up to 23 hours 15 minutes in 3 full sessions, and a short fourth session follows only when 30 minutes or more are still left after them. A new session starts only while the time left gives it at least 15 minutes of work besides its own 15 minutes: a run with less than 30 minutes left is paused.
 
@@ -6223,6 +6276,7 @@ It does not run in these cases, and the record says which:
 
 - you set `run.review_round` to `off`,
 - the harness ended the run (for example, the goal loop's stall brake),
+- the last turn answered a message of yours that ended the goal loop (see “Messages to a working Cline”); the record's reason is `stop_message`,
 - the last turn did not end with a message from Cline,
 - the message has a line that starts with `BLOCKED:`,
 - the last line of the message ends with a question mark,
@@ -6849,11 +6903,11 @@ Watch and start commands use these exit codes:
 | 0 | Complete; a zip exists. |
 | 10 | Still active; you left while it works. |
 | 11 | paused: the run used its total time; its work was delivered and `ham resume` continues it |
-| 12 | blocked |
+| 12 | blocked: the run ended without a delivery (`ham pull <runId> --snapshot` downloads its latest saved copy), or the stage refused the start because it has not allowed the repository, so no run exists |
 | 13 | usage_limited |
 | 14 | budget_limited |
 | 15 | cleared |
-| 16 | stalled: the run lost its progress or the model provider stopped it; its work was delivered and `ham resume` continues it |
+| 16 | stalled: the run lost its progress, the goal loop stopped it for no progress with no file changed outside its records, or the model provider stopped it; its work was delivered and `ham resume` continues it |
 | 1 | Error before the status was known. |
 | 2 | Usage error. |
 
@@ -7415,7 +7469,7 @@ A run that ends is over: you cannot type a new prompt into the same session. To 
 
 Your first prompt goes to Cline exactly as you typed it, after the harness's short block on how the run delivers. Cline's goal plugin then runs the goal loop by default. When Cline's first run ends, the plugin sends follow-up prompts by itself and asks Cline whether the goal is complete. The goal is your first prompt: the harness writes it as the goal, followed by a short rule of its own. If this task has a goal card (the lifecycle pack writes it as GOAL.md in `.ham/lifecycle`, or where `.ham/records` says), its numbered checks show when the goal is met. A prompt of more than about 1,450 bytes is not repeated in the goal: the goal then names the request that started the run. `ham resume` adds a paragraph about the earlier run to your prompt, and that paragraph is no part of the goal. A message you send to a working run goes to Cline as you typed it. `ham config set run.prompt_as_goal off` gives Cline the fixed goal of earlier versions, "Finish the task you were given.", with the same rule. In a follow-up of a run that reported done, the card of that run is not in the work tree, so the task has a card only when Cline writes one. Your run stays open while Cline works through the prompts, and `ham watch` keeps showing Cline's tool calls and messages.
 
-Each message you send while the loop runs becomes part of the goal, and a message whose first word is Stop ends the loop after Cline has answered it (see "Messages to a working Cline"). With `run.prompt_as_goal = false` neither happens: the goal stays the fixed sentence, and a message that begins with Stop is an ordinary message.
+Each message you send while the loop runs becomes part of the goal, and a message whose first word is Stop ends the loop after Cline has answered it, unless the next word makes Stop part of a noun such as "stop words" (see "Messages to a working Cline"). With `run.prompt_as_goal = false` neither happens: the goal stays the fixed sentence, and a message that begins with Stop is an ordinary message.
 
 The loop ends when Cline calls its goal-complete tool after one of those prompts and that round ends with a message. The card then says “Cline reported done”, which does not say the work is good.
 
@@ -7431,6 +7485,8 @@ The harness ends a run on its own only when the loop stalls. It never counts rou
 
 The detail of such a stop begins “The harness ended the run:”. When there is a `BLOCKED:` line, the detail ends with it after `Its words:`, whole when the detail holds it; a longer line is cut at a word and ends with `…`, and the sentence before `Its words:` says that Cline's last message in `EVIDENCE.md` holds the whole line. The label of this stop reads “Cline stopped: the harness ended the run (…)”, with the first sentence of the detail, the rule, in the brackets (see below). The 900-second silence limit and the run deadline still apply during the loop.
 
+What status such a run ends in depends on the rule and on the files it changed. A run that `round-no-progress`, `no-progress`, `text-only-stall` or `dead-loop` ended, and that changed no file outside its own records, ends `stalled`, not `complete`. The records are the goal card, the run log, the red records, the research notes and the context index in `.ham/lifecycle`, `.ham/research` and `.ham/context`, the same folders of a folder `.ham/records` names, and the `.ham/records` file itself (a file or folder named `records` in a folder it names is a file of your project and counts). The folders are those `.ham/records` named when the run started: a run that writes or changes the file does not move them. A file the run left uncommitted counts as changed. The reason reads `no_progress: the harness ended the run because Cline made no progress (rule <rule>), and no file changed outside the run's records`. `ham runs` shows `stalled (delivered)` and that sentence after `stalled:`, `ham runs --json` shows it as `statusReason`, `ham watch` and `ham pull` print `stalled (delivered)` on the `Run` line of the card, and `ham watch` exits with 16. The Runs screen shows the `~` mark and the sentence in its note. A run whose stop changed a file of the project, a run that the other rules ended, a run whose files could not be counted, a run whose final files could not be saved (its delivery is the newest saved copy, not the tree that was counted), and a run whose clean-checkout test report met an object another writer had stored first end `complete` with the same label, as before. A refusal of the run's final files and a cancel that no session answered keep their ends. The zip, the pull request and the saved copies stay, and `ham pull <runId> --snapshot` downloads the newest copy as for every run. `ham resume <runId>` continues such a run from the code it delivered.
+
 If Cline does not claim the goal, or the plugin files do not match their lock, you get a plain run: one prompt, as before. The operator can switch the loop off for a whole stage with `AGENTD_GOAL=off`. You can switch it off for one run with `--goal off` (see "Options for one run" under "Your rules").
 
 When the harness ends a run by one of the stalls above, the run screen shows a card titled "goal loop stopped by the harness" and `ham watch` prints the same lines once. The card names the rule, says how many rounds the loop ran and how the last one ended, shows Cline's own `BLOCKED:` line when there is one, and gives the command that starts a follow-up from the code the run delivered: `ham continue <runId> '<what Cline should do next>'`. The card is built from the goal loop's own events. It never says the work was checked; Cline decides when its work is done.
@@ -7443,7 +7499,7 @@ After a round without a claim, the harness sends "Are you sure you have complete
 That prompt and the continue prompt quote the goal, which is your first prompt and the harness's short rule, with the messages you sent after it; the first round is your prompt alone.
 It then sends a continue prompt.
 There is no cap on rounds.
-After a message whose first word is Stop, the harness sends no prompt after OpenCode's answer, unless `run.prompt_as_goal` is off.
+After a message whose first word is Stop (see “Messages to a working Cline”), the harness sends no prompt after OpenCode's answer, the review prompt included, unless `run.prompt_as_goal` is off.
 
 The claim line `GOAL COMPLETE <nonce>: <summary>` is the last line of the final message.
 The nonce is made for the run.
@@ -8154,7 +8210,7 @@ Find your symptom below, then follow the fix in that row.
 | `Run: aws sso login --profile <name>` | Your IAM Identity Center sign-in has ended. | Run that command, then repeat the command that failed. |
 | `the AWS CLI was not found` or `older than 2.9.0` | SSO and assume-role profiles are read through the AWS CLI. It must be version 2.9.0 or later. | [Install or upgrade the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html). You can also set `HAMH_AWS_CLI` to a newer program's path. |
 | `did not answer within 30 seconds` | The AWS CLI took longer than the 30 seconds `ham` allows. `ham` stopped it. | Run `aws sts get-caller-identity --profile <name>` in a terminal to see why. Sign in again if needed. Then retry. |
-| `ham: config.toml: ...` or `unknown config key "<key>"; the keys are api_endpoint, region, aws_profile, default_repo, download_dir, default_model, input_wait_minutes, mouse, report_tests, run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, default_backend, customer_content, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, default_engine, update_source, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal, run.prompt_help, run.memory_guard, run.memory_guard_floor_mib, run.memory_guard_every_ms, run.idle_timeout_retries, run.content_filter_switch, run.pr_into_base, run.wait_for_stage_update` | The file has an unknown key or bad TOML, or you typed the wrong key. `ham config set` never overwrites an unreadable file. | Fix ~/.config/ham/config.toml by hand. The thirteen top-level file keys use camelCase: apiEndpoint, region, awsProfile, defaultRepo, downloadDir, defaultModel, defaultEngine, inputWaitMinutes, mouse, reportTests, defaultBackend, customerContent and updateSource. The forty-eight table keys use the table name and a dot: run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal, run.prompt_help, run.memory_guard, run.memory_guard_floor_mib, run.memory_guard_every_ms, run.idle_timeout_retries, run.content_filter_switch, run.pr_into_base and run.wait_for_stage_update. |
+| `ham: config.toml: ...` or `unknown config key "<key>"; the keys are api_endpoint, region, aws_profile, default_repo, download_dir, default_model, input_wait_minutes, mouse, report_tests, run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, default_backend, customer_content, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, default_engine, update_source, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal, run.prompt_help, run.memory_guard, run.memory_guard_floor_mib, run.memory_guard_every_ms, run.idle_timeout_retries, run.content_filter_switch, run.pr_into_base, run.wait_for_stage_update, run.keep_uploads` | The file has an unknown key or bad TOML, or you typed the wrong key. `ham config set` never overwrites an unreadable file. | Fix ~/.config/ham/config.toml by hand. The thirteen top-level file keys use camelCase: apiEndpoint, region, awsProfile, defaultRepo, downloadDir, defaultModel, defaultEngine, inputWaitMinutes, mouse, reportTests, defaultBackend, customerContent and updateSource. The forty-nine table keys use the table name and a dot: run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal, run.prompt_help, run.memory_guard, run.memory_guard_floor_mib, run.memory_guard_every_ms, run.idle_timeout_retries, run.content_filter_switch, run.pr_into_base, run.wait_for_stage_update and run.keep_uploads. |
 | `config.toml was written by a newer ham (configVersion 2); update ham (run ham update) to change it. Nothing was written`, or `ham models` or `ham runs` refusing a file with "written by a newer ham" | The file's `configVersion` is higher than your ham knows. A command wants to change the file, or a run would use keys your ham does not know. | Update ham with `ham update`. If someone else runs your stage, update ham the way you installed it (see "Client only"). Or run `ham config check`, which still runs, and remove the keys your ham does not know. |
 | `config.toml changed on disk; reloaded; nothing written` | Another program or another ham changed the file after ham read it and before ham replaced it. | Run the command again. Nothing was lost. When two writers meet, the last write wins. |
 | ``line 5, column 1: unknown key `goall` in [run]; did you mean `goal`?`` or `line 6, column 2: unknown table [serch]; did you mean [research]?` from `ham config check`, `ham doctor`, `ham models` or a start | ham does not know a key or table in the file, often because of a typo. A top-level key typed below a `[table]` line belongs to that table. | Correct the line the message names, or run `ham config unset <key>` or `ham config edit`. `ham config get`, `show`, `check`, `edit`, `docs` and `ham doctor` still run on a file with a bad key. |
@@ -8203,6 +8259,7 @@ Find your symptom below, then follow the fix in that row.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| The start line is `blocked: refused: cc:<name> is not on the allowlist of this stage; an operator allows it with ham-admin repos allow cc:<name>` (or one of the two `outside the ...` sentences of the row below), exit 12, and no run id | The stage refused the start: the repository is outside its allowlist or its repository names. No run was made. | The operator allows the repository with `ham-admin repos allow cc:<name>` (or changes the repository names with `./setup.sh --update --repo-name`). Then run the same command again. |
 | The run ends `blocked`, `blocked: <reason>` with `refused: cc:<name> is not on the allowlist of this stage; an operator allows it with ham-admin repos allow cc:<name>`, `refused: cc:<name> is outside the hamh-e2e- prefix; the stage owner can allow it with ./setup.sh --update --repo-name '<name>,hamh-e2e-*'` or `refused: cc:<name> is outside the repository names this stage allows (<rule>); the stage owner can allow it with ./setup.sh --update --repo-name '<name>,<rule>'` | The repository is outside the stage's allowlist or its name is outside the stage's repository names. The exact wrapper around the reason may differ. | The operator allows the repository with `ham-admin repos allow cc:<name>`; the section [Allow a repository for pull requests](../README.md#allow-a-repository-for-pull-requests) of `README.md` shows how to get `ham-admin`. Then start a new run. |
 | The run ends `blocked`, `blocked: <reason>` with `refused for --read: cc:<name> ...` (the texts of the row above, for a repository given with `--read`), `--read cc:<name>@<branch>: <branch> does not exist in cc:<name>` or `refused: --read cc:<name> has no default branch (an empty repository); name a branch with @<branch>` | A repository the run reads is outside the stage's allowlist or its repository names, does not have the branch after `@`, or is empty and no branch was named. The engine did not start. | For `refused for --read:`, the operator allows the repository as for a target (the row above). Otherwise name a branch the repository has after `@`, or leave that repository out. Then start a new run. |
 | The run ends `blocked` with `EC2 had no free capacity for the machine this --compute instances run asked for.` | The run asked for the Instances machine and EC2 had no machine of that type free in the stage's zone when the session started. The service's own words follow the two sentences. | Start the run again later, or start it without `--compute instances` to run in the standard session. |

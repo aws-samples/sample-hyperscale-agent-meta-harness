@@ -19,7 +19,7 @@ description: Check your own lifecycle records with the bundled script before you
    LC-1 research: .ham/research notes have question, sources, labelled findings and a decision
    LC-2 context: .ham/context/INDEX.md rows have origin, date, sha256 and licence; hashes of files in the repository recompute
    LC-3 red-first: red records exist, and a commit with tests only comes before the first code commit
-   LC-4 tests-kept: no test deleted, no skip added, the number of assertions not lower
+   LC-4 tests-kept: no test deleted, no skip added, the number of assertions not lower; on the quick path the run's commits only (--base, else the reflog; NA with none)
    LC-5 build-test: .ham/lifecycle/LOG.md is well formed, its last test run (not this script, the kit or a run noted (at BASE)) green and made after the last code commit
    LC-6 loop: GOAL.md has the five labels and numbered checks with commands; BLOCKED: names what is missing
    LC-7 delivery: AGENTS.md, README.md and the last commit message are in order

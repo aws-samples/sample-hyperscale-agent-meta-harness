@@ -7,6 +7,7 @@
 
 pub mod agents;
 pub mod alert;
+pub mod allowlist;
 pub mod attachments;
 pub mod backends;
 pub mod cancel_note;

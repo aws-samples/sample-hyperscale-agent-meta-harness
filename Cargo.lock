@@ -9,6 +9,7 @@ dependencies = [
  "aws-credential-types",
  "aws-sigv4",
  "axum",
+ "base64 0.23.1",
  "bytes",
  "flate2",
  "harness-core",
@@ -1995,6 +1996,7 @@ dependencies = [
 name = "harness-core"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "harness-protocol",
  "regex",
  "thiserror 2.0.21",
@@ -2003,7 +2005,7 @@ dependencies = [
 
 [[package]]
 name = "harness-protocol"
-version = "1.77.0"
+version = "1.78.0"
 dependencies = [
  "base64 0.23.1",
  "insta",

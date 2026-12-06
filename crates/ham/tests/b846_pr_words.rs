@@ -130,6 +130,7 @@ async fn b846_pr_of_a_run_that_still_works_says_no_pr_yet() {
 
 /// A run on a CodeCommit repository, started through the service as `ham --repo cc:<name>` starts one.
 async fn new_repo_run(fake: &Fake, prompt: &str) -> String {
+    fake.mem.allow_repo("cc:hamh-e2e-python-calc");
     let api = ham::api::Api::new(std::sync::Arc::new(
         ham::https::HttpsPlane::new(
             &fake.endpoint,

@@ -146,7 +146,13 @@ fn quick_api(b: &Arc<Backends<Fake>>) -> Api<Backends<Fake>> {
 // ---- F1: a follow-up started in the terminal app
 
 fn env_with_rules(label: &str) -> (impl Fn(&str) -> Option<String>, std::path::PathBuf) {
-    let root = std::env::temp_dir().join(format!("ham-b584-fix-{label}-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "ham-b584-fix-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     let rules = root.join("config/ham/rules");
     std::fs::create_dir_all(&rules).unwrap();
     std::fs::write(rules.join("10-tdd.md"), "Write the test first.\n").unwrap();

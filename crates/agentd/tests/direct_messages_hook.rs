@@ -116,6 +116,7 @@ impl Rig {
             no,
             session_id: session,
             text,
+            origin: None,
         }));
         self.hook.on_wire(&agentd::direct::hooks::Wire {
             seq: u64::from(no),
@@ -629,6 +630,7 @@ async fn a_retry_of_the_same_prompt_by_the_ladder_is_one_delivery_in_one_turn() 
         no: 2,
         session_id: "s1",
         text: "retry me",
+        origin: None,
     }));
     let err = AcpError::Rpc {
         code: -32603,
@@ -646,6 +648,7 @@ async fn a_retry_of_the_same_prompt_by_the_ladder_is_one_delivery_in_one_turn() 
         no: 3,
         session_id: "s1",
         text: "retry me",
+        origin: None,
     }));
     r.hook.flush().await;
     assert_eq!(r.store.state("m1"), Some(State::Delivered { turn: 2 }));
@@ -681,6 +684,7 @@ async fn an_end_turn_reply_with_no_usage_and_no_update_is_a_tripwire_and_never_d
         no: 1,
         session_id: "s1",
         text: "the task",
+        origin: None,
     }));
     r.hook.on_event(&Event::PromptReplied(PromptReplied {
         no: 1,
@@ -714,6 +718,7 @@ async fn a_reply_with_updates_or_with_usage_is_not_a_tripwire() {
         no: 1,
         session_id: "s1",
         text: "t",
+        origin: None,
     }));
     r.hook.on_wire(&agentd::direct::hooks::Wire {
         seq: 1,
@@ -892,6 +897,7 @@ async fn the_allowance_decides_before_the_other_reasons_a_now_message_cannot_int
             no: 1,
             session_id: "s1",
             text: "the task",
+            origin: None,
         }));
         r.hook.on_event(&Event::PromptReplied(PromptReplied {
             no: 1,
@@ -975,6 +981,7 @@ fn queued_answer(r: &Rig, no: u32, text: &str) {
         no,
         session_id: "s1",
         text,
+        origin: None,
     }));
     r.hook.on_event(&Event::PromptReplied(PromptReplied {
         no,
@@ -1122,6 +1129,7 @@ fn queued_answer_in_a_round_that_streams(r: &Rig, no: u32, text: &str) {
         no,
         session_id: "s1",
         text,
+        origin: None,
     }));
     r.hook.on_wire(&agentd::direct::hooks::Wire {
         seq: u64::from(no),
@@ -1489,6 +1497,7 @@ async fn b857_a_delivered_message_joins_the_record_of_the_run_and_no_other_promp
             no,
             session_id: session,
             text,
+            origin: None,
         }));
     };
     let accept = |id: &str, text: &str, epoch: &str| {
@@ -1636,6 +1645,7 @@ async fn b857_the_record_holds_a_delivery_when_the_prompt_goes_out_not_when_the_
         no: 2,
         session_id: "s1",
         text: "keep the public names",
+        origin: None,
     }));
     // No await between the event and the reads: the module's worker has not run.
     assert_eq!(said.record().messages.len(), 1, "in the record at once");
@@ -1661,6 +1671,7 @@ async fn b857_a_resend_of_a_message_by_the_ladder_is_judged_as_a_prompt_to_an_id
         no: 2,
         session_id: "s1",
         text: "also this",
+        origin: None,
     }));
     let failed = AcpError::Protocol("503 Service unavailable".into());
     r.hook.on_event(&Event::PromptReplied(PromptReplied {

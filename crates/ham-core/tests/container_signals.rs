@@ -568,3 +568,31 @@ fn i1149_the_refusal_shows_the_line_after_the_signal_and_the_note_does_not() {
     .unwrap();
     assert!(!instances_refusal(&by_name).contains('`'));
 }
+
+// The refusal of an Instances run for a container signal is read on the start line: the shortest way out, --container-signals none for this
+// run, comes first, and the message of a typical find (a Testcontainers dependency in a pom.xml, with its line) stays under 400 characters.
+#[test]
+fn the_refusal_puts_the_shortest_way_out_first_and_stays_under_400_characters() {
+    let found = Found {
+        signal: "pom.xml contains testcontainers".into(),
+        path: "fixtures/containers/tcprobe/pom.xml".into(),
+        line: Some("<artifactId>testcontainers</artifactId>".into()),
+    };
+    let msg = instances_refusal(&found);
+    let chars = msg.chars().count();
+    assert!(chars < 400, "{chars} characters: {msg}");
+    let none = msg
+        .find("--container-signals none")
+        .unwrap_or_else(|| panic!("{msg}"));
+    for other in ["--compute microvm", "auto", "run.container_signals"] {
+        let at = msg.find(other).unwrap_or_else(|| panic!("{other}: {msg}"));
+        assert!(none < at, "--container-signals none before {other}: {msg}");
+    }
+    assert!(msg.contains("fixtures/containers/tcprobe/pom.xml"), "{msg}");
+    assert!(msg.contains("\"pom.xml contains testcontainers\""), "{msg}");
+    assert!(
+        msg.contains("`<artifactId>testcontainers</artifactId>`"),
+        "{msg}"
+    );
+    assert!(!msg.contains('\n'), "one line");
+}

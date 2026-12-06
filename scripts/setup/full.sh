@@ -490,7 +490,11 @@ full_plan() {
   # a stack of the stage that pf_stage_review read as not made yet: nothing is waited for and nothing is deleted. A run that attaches to a build of its own commit
   # that is running says that this build makes the stack: every new stack passes through this state between the two steps of its deploy.
   for left in ${STAGE_LEFT:-}; do
-    if [ "$RN_MODE" = attach ]; then
+    if ! td_stage_name "$left"; then
+      # issue 1048: a deploy of the stage makes the nine stacks of the stage and no other (td_stage_name of teardown.sh), so the note of a stack of another
+      # name promises no deploy, in the words of pf_left_words
+      say "  note:          the stack $left is REVIEW_IN_PROGRESS and holds no resource; its name is not the name of a stack of the stage, so no deploy of the stage makes it, and teardown does not remove it while it stands in this state"
+    elif [ "$RN_MODE" = attach ]; then
       say "  note:          the stack $left is REVIEW_IN_PROGRESS and holds no resource; the build that is running makes it"
     else
       say "  note:          the stack $left is REVIEW_IN_PROGRESS and holds no resource (a deploy that was interrupted left it); nothing is changing it, and the next deploy of the stage makes it"
@@ -645,6 +649,7 @@ full_confirm() {
 
 # full_state_begin: the local state of the run (the receipt and the log), made only after the confirmation.
 full_state_begin() {
+  local word
   st_init "$ACCOUNT" "$REGION" "$STAGE"
   st_load
   (
@@ -669,8 +674,13 @@ full_state_begin() {
   # the bucket can still stand (an update that installs the client it kept installs no runner and removes nothing). full_runner_word judges such a
   # word at the end of the run, and a run that ends before that leaves it as it was. A word of another kind (a teardown's, about the stage's network
   # resources) is cleared as before.
-  case $(st_get retained) in
-    "stack $SETUP_RUNNER_STACK"|"stack $SETUP_RUNNER_STACK and bucket "*) ;;
+  # Issue 1048: a word whose bucket text is no safe name (only a hand-edited receipt holds one) is put into no call, so full_runner_word never judges it;
+  # it is cleared here as every word was before, so it cannot keep status at exit 8 for good.
+  word=$(st_get retained)
+  case $word in
+    "stack $SETUP_RUNNER_STACK") ;;
+    "stack $SETUP_RUNNER_STACK and bucket "*)
+      setup_safe_word "${word#"stack $SETUP_RUNNER_STACK and bucket "}" || st_set retained "" || true ;;
     *) st_set retained "" || true ;;
   esac
   # what the last run left about its failure and its build is not true of this one

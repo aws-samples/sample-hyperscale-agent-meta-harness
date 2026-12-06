@@ -18,6 +18,7 @@ ham · Settings · config.toml (no file yet)
    Prompt as goal       on                                                                       default  next run
    Prompt help          on                                                                       default  next run
    Wait for update      on                                                                       default  next run
+   Keep uploads         off                                                                      default  next run
  Cline engine
    Reasoning effort     model default                                                            default  next run
    Command time limit   600 s                                                                    default  next run

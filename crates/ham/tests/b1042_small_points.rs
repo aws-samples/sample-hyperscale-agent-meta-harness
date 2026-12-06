@@ -378,6 +378,49 @@ fn b1042_edit_of_a_file_that_is_there_runs_no_init_and_prints_the_saved_line_alo
     );
 }
 
+// ---- issue 1062: the default rules file named in full is the default rules file ----------------------------------------------------------
+
+/// `ham rules edit 00-my-rules.md` of a missing file is the bare `ham rules edit`: it starts from init, prints its lines and opens the default
+/// text, as `continue.md` and `review.md` named in full already did. It made an empty file and ran no init.
+#[test]
+fn i1062_edit_of_the_default_rules_file_named_in_full_starts_from_init_like_the_bare_form() {
+    let h = Home::new("i1062-edit-full-name");
+    let o = h.edit(&["00-my-rules.md"]);
+    assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
+    assert_eq!(
+        std::fs::read_to_string(h.rules()).unwrap(),
+        DEFAULT_RULES,
+        "the default text, not an empty file"
+    );
+    let said = lines(&o);
+    let (last, before) = said.split_last().expect("the saved line at least");
+    let init = init_lines_of_a_twin(&h, "i1062-edit-full-name-twin", &|_| {});
+    assert_eq!(before, &init[..], "the lines of init, as init prints them");
+    assert!(
+        last.starts_with(&format!("saved {} (", h.rules().display())),
+        "the saved line is last: {said:?}"
+    );
+    assert!(h.continue_md().is_file() && h.review_md().is_file());
+}
+
+#[test]
+fn i1062_edit_of_an_earlier_default_named_in_full_brings_the_review_file_up_to_date_and_says_so() {
+    let h = Home::new("i1062-edit-full-name-review");
+    std::fs::create_dir_all(h.config_dir()).unwrap();
+    std::fs::write(h.review_md(), review_of_release_5_44()).unwrap();
+    let o = h.edit(&["00-my-rules.md"]);
+    assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
+    assert_eq!(
+        std::fs::read_to_string(h.review_md()).unwrap(),
+        default_review_file()
+    );
+    assert!(
+        lines(&o).contains(&updated(&h.review_md())),
+        "{:?}",
+        lines(&o)
+    );
+}
+
 #[test]
 fn b1042_edit_of_a_new_named_rule_runs_no_init_and_prints_the_saved_line_alone() {
     let h = Home::new("b1042-edit-named");

@@ -148,6 +148,7 @@ fn b981_a_start_refuses_a_rules_file_named_agents_md_in_the_words_of_the_engine_
             allow_third_party: false,
             attach: Vec::new(),
             compute: None,
+            container_signals: None,
             max_run_hours: None,
             stall_window_minutes: None,
             engine: engine.map(str::to_string),

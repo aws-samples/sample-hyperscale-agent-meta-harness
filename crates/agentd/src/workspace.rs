@@ -145,6 +145,11 @@ pub(crate) fn passes_to_git(name: &str) -> bool {
 /// A git call in `dir` with agentd's guards and a cleaned environment: no system or global configuration, no prompt, and only the variables of
 /// [`passes_to_git`]. The caller adds the author and, for a private repository, `GIT_DIR` and the like.
 fn git_command(dir: &Path, args: &[&str]) -> Command {
+    git_command_of(dir, args)
+}
+
+/// [`git_command`] for arguments of any kind, a path that is no UTF-8 text among them.
+fn git_command_of<S: AsRef<std::ffi::OsStr>>(dir: &Path, args: &[S]) -> Command {
     let mut cmd = Command::new("git");
     cmd.args(GIT_GUARDS).args(args);
     clean_git_env(&mut cmd);
@@ -521,7 +526,18 @@ pub(crate) async fn git_plumbing(
     vars: &[(&str, &str)],
     index: Option<&Path>,
 ) -> Result<std::process::Output, WsError> {
-    let mut cmd = git_command(dir, args);
+    git_plumbing_os(dir, args, vars, index).await
+}
+
+/// [`git_plumbing`] whose arguments may be paths that are no UTF-8 text (the message file of `commit-tree -F` in the run's private
+/// folder, whatever that folder's name is).
+pub(crate) async fn git_plumbing_os<S: AsRef<std::ffi::OsStr>>(
+    dir: &Path,
+    args: &[S],
+    vars: &[(&str, &str)],
+    index: Option<&Path>,
+) -> Result<std::process::Output, WsError> {
+    let mut cmd = git_command_of(dir, args);
     cmd.env("GIT_AUTHOR_NAME", HARNESS_AUTHOR.0)
         .env("GIT_AUTHOR_EMAIL", HARNESS_AUTHOR.1)
         .env("GIT_COMMITTER_NAME", HARNESS_AUTHOR.0)
@@ -533,9 +549,13 @@ pub(crate) async fn git_plumbing(
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
     }
-    cmd.output()
-        .await
-        .map_err(|e| WsError::Git(format!("git {}: {e}", args.first().unwrap_or(&""))))
+    cmd.output().await.map_err(|e| {
+        let what = args
+            .first()
+            .map(|a| a.as_ref().to_string_lossy().into_owned())
+            .unwrap_or_default();
+        WsError::Git(format!("git {what}: {e}"))
+    })
 }
 
 /// [`git_plumbing`] with the file `input` as the standard input of the call. The

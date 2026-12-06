@@ -603,6 +603,7 @@ fn a_server_whose_default_differs_from_this_build_is_noted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i1080_the_start_line_carries_the_base_ref_the_compute_and_the_time_limit_of_the_request() {
     let fake = direct_fake().await;
+    fake.mem.allow_repo("cc:hamh-e2e-python-calc");
     let h = home(&fake, "start-settings", "");
     let o = ham(
         &h,
@@ -939,6 +940,7 @@ async fn b1062_models_server_selects_the_stages_opencode_default_for_a_user_on_o
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i1114_runs_json_names_the_branch_a_run_started_from() {
     let fake = direct_fake().await;
+    fake.mem.allow_repo("cc:hamh-e2e-python-calc");
     let h = home(&fake, "i1114-runs", "");
     let o = ham(
         &h,
@@ -980,6 +982,8 @@ async fn i1114_runs_json_names_the_branch_a_run_started_from() {
 async fn i1161_runs_json_names_the_commit_a_run_started_from() {
     const COMMIT: &str = "2222222222222222222222222222222222222222";
     let fake = direct_fake().await;
+    // The stage starts runs only for a repository it allows (issue 1164).
+    fake.mem.allow_repo("cc:hamh-e2e-python-calc");
     let h = home(&fake, "i1161-runs", "");
     let o = ham(
         &h,

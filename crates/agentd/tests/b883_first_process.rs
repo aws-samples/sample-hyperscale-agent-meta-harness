@@ -49,8 +49,11 @@ fn wait_until(limit: Duration, mut seen: impl FnMut() -> bool) -> bool {
 }
 
 fn alive(pid: u32) -> bool {
-    // Number 0 names no process: to `kill` it is the caller's own process group, which always answers.
+    // Number 0 names no process: to `kill` it is the caller's own process group, which always answers. A process that has ended and that
+    // nobody has collected yet (state Z) is not alive: below a subreaper that collects its adopted children late (the export check runs
+    // its gates below one) the number stays taken until then, and `kill -0` still answers for it.
     pid != 0
+        && state_of(pid) != Some('Z')
         && std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
             .stderr(std::process::Stdio::null())

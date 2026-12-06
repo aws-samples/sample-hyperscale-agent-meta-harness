@@ -865,6 +865,35 @@ async fn the_listing_reads_the_index_then_each_entry() {
     assert_eq!(bodies(&empty).len(), 1);
 }
 
+/// Issue 1164: a start for a `cc:` repository reads the one entry of its target, consistently, under the key the gateway reads.
+#[tokio::test]
+async fn i1164_a_start_reads_the_one_allowlist_entry_of_its_target() {
+    let pk = format!(
+        "REPOALLOW#cc:{}:hamh-e2e-hamh",
+        harness_protocol::target::E2E_REGION
+    );
+    let found =
+        json!({"Item": {"PK": {"S": pk}, "SK": {"S": "META"}, "target": {"S": "cc:hamh-e2e-hamh"},
+        "addedBy": {"S": OWNER}, "addedAt": {"S": "2026-12-05T19:37:43Z"}}})
+        .to_string();
+    let r = replay(vec![(200, &found), (200, "{}")]);
+    let d = ddb(&r);
+    let target: harness_protocol::target::RepoTarget = "cc:hamh-e2e-hamh".parse().unwrap();
+    let item = d.repo_allow_get(&target).await.unwrap().unwrap();
+    assert_eq!(item.target, target);
+    assert_eq!(item.added_by, OWNER);
+    assert!(
+        d.repo_allow_get(&target).await.unwrap().is_none(),
+        "no item, no entry"
+    );
+    let b = bodies(&r);
+    assert_eq!(b.len(), 2);
+    assert_eq!(b[0]["TableName"], "hamh-live-harness");
+    assert_eq!(b[0]["Key"]["PK"]["S"], pk);
+    assert_eq!(b[0]["Key"]["SK"]["S"], "META");
+    assert_eq!(b[0]["ConsistentRead"], true);
+}
+
 #[tokio::test]
 async fn run_usage_is_a_consistent_query_of_the_runs_agent_and_turn_items_across_pages() {
     let agent = json!({"PK": {"S": format!("RUN#{RUN}")}, "SK": {"S": "AGENT#t1-a1"}, "runId": {"S": RUN},

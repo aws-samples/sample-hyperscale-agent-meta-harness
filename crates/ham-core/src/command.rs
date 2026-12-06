@@ -232,6 +232,10 @@ pub struct DirectArgs {
     /// `--compute auto|microvm|instances`: the kind of machine the session runs on, for this run. `None` leaves `run.compute` of the file,
     /// then the stage's own policy.
     pub compute: Option<ComputeMode>,
+    /// `--container-signals <signals>` (issue 1165): the container signals of this run, as entries in their normal form (an empty list for `none`),
+    /// checked with `container_signals::parse_setting` at the parse. `None` leaves `run.container_signals` of the file, then the stage's built-in
+    /// list. The option never writes the file, so it changes no other run.
+    pub container_signals: Option<Vec<String>>,
     /// `--max-run-hours <hours>`: the most hours this run may take in all, across the sessions it renews. `None` leaves `run.max_run_hours`
     /// of the file, then the stage's own 24 hours.
     pub max_run_hours: Option<u32>,
@@ -497,6 +501,17 @@ impl Args {
         self.next()
             .map_or_else(|| err(format!("{flag} needs a value")), Ok)
     }
+
+    /// The value of `flag`, where a word that begins with `-` is the next option and not the value: the word is not taken and the parse
+    /// stops with a usage error that names it, as the Options box of the terminal app refuses an option in place of a value.
+    fn value_not_option(&mut self, flag: &str) -> Result<String, ParseError> {
+        match self.tokens.get(self.pos) {
+            Some(next) if next.starts_with('-') => err(format!(
+                "{flag} needs a value before the next option, got {next}"
+            )),
+            _ => self.value(flag),
+        }
+    }
 }
 
 fn parse_target(flag: &str, v: &str) -> Result<RepoTarget, ParseError> {
@@ -536,6 +551,13 @@ fn parse_input_wait(v: &str) -> Result<u32, ParseError> {
             "--input-wait takes whole minutes from 0 to {MAX_INPUT_WAIT_MINUTES}, got {v:?}"
         )),
     }
+}
+
+/// `--container-signals <signals>` (issue 1165): the text of the setting `run.container_signals`, read by the same reader, so the option and the
+/// setting take the same lines and the error names the option.
+fn parse_container_signals(v: &str) -> Result<Vec<String>, ParseError> {
+    crate::container_signals::parse_setting(v)
+        .map_err(|e| ParseError(format!("--container-signals {e}, got {v:?}")))
 }
 
 /// `--max-run-hours <hours>`: a whole number of hours from 1 to the protocol's longest total time (720).
@@ -642,6 +664,7 @@ fn parse_start_mode(
     let mut keep_uploads = false;
     let mut read: Vec<ReadRepo> = Vec::new();
     let mut compute: Option<ComputeMode> = None;
+    let mut container_signals: Option<Vec<String>> = None;
     let mut max_run_hours: Option<u32> = None;
     let mut stall_window_minutes: Option<u32> = None;
     let mut engine: Option<String> = None;
@@ -734,6 +757,12 @@ fn parse_start_mode(
                 };
                 if compute.replace(mode).is_some() {
                     return err("--compute is given twice");
+                }
+            }
+            "--container-signals" => {
+                let list = parse_container_signals(&a.value_not_option("--container-signals")?)?;
+                if container_signals.replace(list).is_some() {
+                    return err("--container-signals is given twice");
                 }
             }
             "--max-run-hours" => {
@@ -833,6 +862,7 @@ fn parse_start_mode(
             (test_command_file.is_some(), "--test-command"),
             (input_wait.is_some(), "--input-wait"),
             (compute.is_some(), "--compute"),
+            (container_signals.is_some(), "--container-signals"),
             (max_run_hours.is_some(), "--max-run-hours"),
             (stall_window_minutes.is_some(), "--stall-window-minutes"),
             (engine.is_some(), "--engine"),
@@ -887,6 +917,7 @@ fn parse_start_mode(
         keep_uploads,
         read,
         compute,
+        container_signals,
         max_run_hours,
         stall_window_minutes,
         engine,
@@ -1581,7 +1612,7 @@ fn update_command(s: &Sub) -> Result<Command, ParseError> {
 }
 
 /// Options of a new run that take a value (the target flags and `--prompt` are told apart in [`mistyped_command`]).
-const START_VALUE_OPTIONS: [&str; 15] = [
+const START_VALUE_OPTIONS: [&str; 16] = [
     "--read",
     "--test-command",
     "--base",
@@ -1593,6 +1624,7 @@ const START_VALUE_OPTIONS: [&str; 15] = [
     "--goal",
     "--attach",
     "--compute",
+    "--container-signals",
     "--max-run-hours",
     "--stall-window-minutes",
     "--engine",
@@ -1665,7 +1697,7 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 23] = [
+pub const VALUE_OPTIONS: [&str; 24] = [
     "--read",
     "--test-command",
     "--prompt",
@@ -1685,6 +1717,7 @@ pub const VALUE_OPTIONS: [&str; 23] = [
     "--goal",
     "--attach",
     "--compute",
+    "--container-signals",
     "--max-run-hours",
     "--stall-window-minutes",
     "--engine",
@@ -1788,6 +1821,12 @@ fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs) {
     }
     if let Some(c) = d.compute {
         push(&["--compute", c.word()]);
+    }
+    if let Some(list) = &d.container_signals {
+        push(&[
+            "--container-signals",
+            &crate::container_signals::setting_text(list),
+        ]);
     }
     if let Some(h) = d.max_run_hours {
         push(&["--max-run-hours", &h.to_string()]);

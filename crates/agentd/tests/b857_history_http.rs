@@ -205,7 +205,7 @@ async fn b857_a_refusal_a_failure_and_a_malformed_answer_are_failures_and_never_
 }
 
 /// The answer's messages that were handed to an earlier session with no report of their delivery are read, and the record a session
-/// starts with holds every message once, by its id: an id the answer names twice is taken as delivered. Two messages with the same
+/// starts with holds every message once, by its id, in the server's order (issue 1163): an id the answer names twice is taken as delivered. Two messages with the same
 /// words and ids of their own are two messages, and each is shown in its part.
 #[tokio::test]
 async fn b857_the_answers_unconfirmed_messages_are_read_and_no_message_is_taken_twice() {
@@ -240,11 +240,11 @@ async fn b857_the_answers_unconfirmed_messages_are_read_and_no_message_is_taken_
             .collect::<Vec<_>>(),
         [
             (mid(1), false),
-            (mid(4), false),
             (mid(2), true),
-            (mid(3), true)
+            (mid(3), true),
+            (mid(4), false)
         ],
-        "the delivered messages in the answer's order, then the ones without a report"
+        "every message in the server's order (its seq), each with its mark (issue 1163)"
     );
     // An answer of a service from before the member is the answer it was.
     t.reply(200, json!({"messages": [], "cut": 0}));

@@ -797,9 +797,11 @@ pub async fn run_with(app: &App, req: DirectInvocationRequest, deps: &Deps) -> I
     let (controls, _) = TurnControls::new();
     // The modules of the run, made before anything runs; with none registered this is an empty set that every call below skips.
     let hook_env = HookEnv::new(app, &req, &rec, &controls).with_secrets(secrets.clone());
-    let hooks = match &deps.hooks {
-        Some(h) => h.clone().with_log(app.log.clone()),
-        None => Hooks::standard(&hook_env),
+    // Issue 1169: a test may give the goal settings (`App::goal_settings`), so that its run does not depend on the host's plugin folder.
+    let hooks = match (&deps.hooks, app.goal_settings.get()) {
+        (Some(h), _) => h.clone().with_log(app.log.clone()),
+        (None, Some(goal)) => Hooks::standard_with(&hook_env, goal.clone()),
+        (None, None) => Hooks::standard(&hook_env),
     };
     controls.install_hooks(&hooks);
     // A quiet beat interval leaves a beat in the run's events, and `turn.started` says how often. The interval is the heartbeat's,
@@ -2070,7 +2072,7 @@ async fn start_and_prompt(
                     &base,
                     &start.prompt,
                     r,
-                    st.secrets.snapshot(),
+                    st.secrets.hidden(),
                     &req.engine,
                 )
                 .await,
@@ -2434,7 +2436,7 @@ impl input::DigestSource for RunSources {
         Box::pin(async move {
             let mut src = input::DigestSources {
                 task: self.task.clone(),
-                secrets: self.secrets.snapshot(),
+                secrets: self.secrets.hidden(),
                 stderr_tail: engine_error_tail(&self.stderr_log, 3 * 1024),
                 ..input::DigestSources::default()
             };
@@ -5038,6 +5040,57 @@ async fn commit_left_out_back(
     }
 }
 
+/// Issue 1174: the records of the run as they were when it started: the locator of `folder` (the folder the run chose) read from the run's
+/// base commit, never from the work tree the engine may have changed. `None` when the commit cannot be read: the count is then left out.
+async fn records_at_start(wt: &Worktree, base: &str, folder: &str) -> Option<records::Records> {
+    let path = format!("{folder}/records");
+    let listing = dox::git_bytes(&wt.repo, &["ls-tree", "-z", base, "--", &path])
+        .await
+        .ok()?;
+    let entry = listing
+        .split(|b| *b == 0)
+        .filter(|e| !e.is_empty())
+        .filter_map(|e| std::str::from_utf8(e).ok())
+        .find_map(|e| {
+            let (meta, name) = e.split_once('\t')?;
+            (name == path).then(|| meta.to_string())
+        });
+    let Some(meta) = entry else {
+        return Some(records::Records::from_committed(folder, None));
+    };
+    let mut parts = meta.split(' ');
+    let (Some(mode), Some(kind), Some(blob)) = (parts.next(), parts.next(), parts.next()) else {
+        return None;
+    };
+    if kind != "blob" || !matches!(mode, "100644" | "100755") {
+        return Some(records::Records::from_committed(folder, None));
+    }
+    let size = dox::git_text(&wt.repo, &["cat-file", "-s", blob], &[], None)
+        .await
+        .ok()?;
+    if !size
+        .parse::<usize>()
+        .is_ok_and(|n| n <= records::Records::MAX_BYTES)
+    {
+        return Some(records::Records::too_long_locator());
+    }
+    let bytes = dox::git_bytes(&wt.repo, &["cat-file", "blob", blob])
+        .await
+        .ok()?;
+    Some(records::Records::from_committed(folder, Some(&bytes)))
+}
+
+/// Issue 1174: whether the run still ends with the stop a module voted (`hook_stop`): the outcome and the telemetry outcome are those of
+/// `classify::stopped_by_module`. Every end the sequence puts in its place (an upload conflict, a repository agentd runs no git in) is
+/// `failed`. `false` without such a stop.
+fn ends_as_hook_stop(hook_stop: Option<&str>, classified: &Classified) -> bool {
+    let Some(words) = hook_stop else {
+        return false;
+    };
+    let module = classify::stopped_by_module(words);
+    classified.outcome == module.outcome && classified.turn_outcome == module.turn_outcome
+}
+
 /// Issue 1148: the names the end commit left out, as the reading by content compares them.
 fn left_out_names(found: &leave_out::Scanned) -> BTreeSet<Vec<u8>> {
     match found {
@@ -5194,6 +5247,8 @@ async fn finish(
     };
     let mut upload_error: Option<String> = None;
     let mut tree_files: Option<u32> = None;
+    // Issue 1174: the delivered files outside the harness's own records, for the summary's `goalStop`.
+    let mut work_files: Option<u32> = None;
     // Whether the copy of the end was tried in the commit step below.
     let mut final_copy_tried = false;
     // Issue 1148: what the scan of the end commit found, and whether the copy of the end was saved after it (it then holds what was left out).
@@ -5324,6 +5379,20 @@ async fn finish(
             // zero would then name a stop by a fact that is not true.
             if head.is_some() {
                 tree_files = Some(git.files_changed);
+                // Issue 1174: the files of the work outside the harness's own records. The end commit staged the whole tree, so the set
+                // holds what the engine left uncommitted; the untracked files the commit left out (issue 1148) are delivered by the copy of
+                // the end and count too.
+                let mut delivered: Vec<String> = set.into_iter().collect();
+                if let leave_out::Scanned::LeftOut { files, .. } = &scanned {
+                    delivered.extend(files.iter().cloned());
+                }
+                // The records the run chose when it started: the folder of step 4a and its locator as the base commit holds it. A locator
+                // the engine wrote or changed during the run does not move them; a base that cannot be read leaves the count out.
+                let chosen = match st.records_folder {
+                    Some(f) => records_at_start(wt, base, f).await,
+                    None => None,
+                };
+                work_files = chosen.map(|c| records::work_files(&delivered, &c));
             }
         }
         // The paths outside `.ham/` that differ between the head when the review round began and the delivered head, which the pull request
@@ -5586,7 +5655,14 @@ async fn finish(
     // What the harness told the engine about the delivery: its own block, as it was written before the first prompt.
     summary.delivery_note = st.delivery_note.clone();
     // The modules add their members to the summary; it is checked and written after.
-    hooks.summary(hook_env, &classified, &mut summary).await;
+    hooks
+        .summary(hook_env, &classified, &mut summary, work_files)
+        .await;
+    // Issue 1174: the goal loop's stop holds only while the run still ends with the module's own stop. An end the sequence put in its
+    // place (an object of the end of the run that another writer had stored first) is the end the summary names, and no goal stop.
+    if !ends_as_hook_stop(st.hook_stop.as_deref(), &classified) {
+        summary.goal_stop = None;
+    }
     summary::fit_summary(&mut summary);
     if let Err(e) = summary.validate() {
         app.log.line(&format!("direct turn summary invalid: {e}"));

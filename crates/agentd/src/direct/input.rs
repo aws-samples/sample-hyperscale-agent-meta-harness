@@ -13,9 +13,10 @@
 //! Nothing here judges the work: a reason is a fact about how the stop looked, in words that never say "failed" or "done".
 
 use crate::BoxFuture;
-use crate::direct::classify::{Classified, clean_message, redact_known, scrub_detail};
+use crate::direct::classify::{Classified, clean_message, replace_ranges, scrub_detail};
 use crate::direct::engine_stop::AttemptFacts;
 use crate::engine::direct_words::{DEFAULT_ENGINE, last_message_title, new_session_opening};
+use harness_core::redact::ValueMatcher;
 use harness_protocol::direct::{
     DIRECT_TURN, DirectAttempt, DirectOutcome, INLINE_SUMMARY_BYTES, INPUT_MARGIN_S,
     INPUT_MIN_WINDOW_S, InstructAction, InstructOrigin, MAX_AUTO_SESSIONS, MAX_INPUT_REQUESTS,
@@ -137,8 +138,9 @@ pub struct RunInputState {
 ///   session (issue 1151, `FailoverRecord::blocks`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AssessFacts {
-    /// False after `Closed`, `Io` or `CancelIgnored`, after a stall and after the deadline: the prompt future was dropped and the
-    /// engine may still be busy or gone.
+    /// False after `Closed`, `Io` or `CancelIgnored` (and the driver's own ends of the user's cancel, `CancelWithNoPromptOpen` and
+    /// `CancelAnsweredAtWork`), after a stall and after the deadline: the prompt future was dropped and the engine may still be busy
+    /// or gone.
     pub client_alive: bool,
     /// The engine's response to the last `session/prompt` arrived (a stop reason or an error answer).
     pub prompt_answered: bool,
@@ -607,8 +609,21 @@ fn redact_key_ids(text: &str) -> String {
 }
 
 /// Text that may be written into the notes: control characters other than newline and tab removed, the run's secrets and key IDs gone.
-fn clean_text(text: &str, secrets: &[String]) -> String {
-    redact_key_ids(&redact_known(&clean_message(text), secrets))
+/// `secrets` is the matcher of the run's values ([`secret_matcher`]), built once for a whole digest: built per text, a digest of 500
+/// files and 100 tool calls with the forms of 100 values took minutes (issue 1167 review).
+fn clean_text(text: &str, secrets: &ValueMatcher) -> String {
+    let cleaned = clean_message(text);
+    redact_key_ids(&replace_ranges(&cleaned, secrets.ranges(&cleaned)))
+}
+
+/// The matcher of `secrets` as [`crate::direct::classify::redact_known`] uses them: a value under 8 characters is left out.
+fn secret_matcher(secrets: &[String]) -> ValueMatcher {
+    let kept: Vec<String> = secrets
+        .iter()
+        .filter(|s| s.chars().count() >= 8)
+        .cloned()
+        .collect();
+    ValueMatcher::new(&kept)
 }
 
 // ---- the notes of a stop -----------------------------------------------------------------------------------------------------------
@@ -716,7 +731,8 @@ impl Digest {
         earlier: &crate::direct::messages::earlier::Earlier,
         secrets: &[String],
     ) -> Self {
-        self.earlier = earlier.block(&|text| clean_text(text, secrets));
+        let secrets = secret_matcher(secrets);
+        self.earlier = earlier.block(&|text| clean_text(text, &secrets));
         self
     }
 
@@ -798,7 +814,7 @@ impl Digest {
     }
 }
 
-fn non_blank(s: &Option<String>, secrets: &[String]) -> Option<String> {
+fn non_blank(s: &Option<String>, secrets: &ValueMatcher) -> Option<String> {
     s.as_deref()
         .map(|t| clean_text(t, secrets))
         .filter(|t| !t.trim().is_empty())
@@ -864,7 +880,9 @@ pub fn digest(src: &DigestSources, budget: usize) -> Digest {
 /// [`digest`] for a run of `engine` (its profile name): the title of the section that holds the engine's last message names the engine
 /// that runs. [`digest`] is the form with the default engine's words; for the default engine both write the same text, byte for byte.
 pub fn digest_for(src: &DigestSources, budget: usize, engine: &str) -> Digest {
-    let secrets = &src.secrets;
+    // One matcher for every text of the digest.
+    let matcher = secret_matcher(&src.secrets);
+    let secrets = &matcher;
     let mut cands: Vec<DigestSection> = Vec::new();
     let mut push = |n: u8, title: &str, text: String| {
         if !text.trim().is_empty() {

@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aho-corasick = { workspace = true }
 harness-protocol = { workspace = true }
 regex = { workspace = true }
 thiserror = { workspace = true }

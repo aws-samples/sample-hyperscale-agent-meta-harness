@@ -91,16 +91,14 @@ pub fn codecommit_name_in<'a>(
 }
 
 /// The allowlist entry must exist under the target's key and name the same target. A missing entry is refused with the operator command that
-/// adds it, not with the key of the table.
+/// adds it, not with the key of the table: the sentence of `ham_core::allowlist`, which the API service also gives a start (issue 1164).
 pub fn check_allowlisted(
     target: &RepoTarget,
     item: Option<&RepoAllowItem>,
 ) -> Result<(), DeliveryError> {
     let key = target.allowlist_key();
     match item {
-        None => Err(refused(format!(
-            "refused: {target} is not on the allowlist of this stage; an operator allows it with `ham-admin repos allow {target}`"
-        ))),
+        None => Err(refused(ham_core::allowlist::not_on_allowlist(target))),
         Some(i) if i.target != *target => Err(refused(format!(
             "refused: the allowlist entry {key} names {}",
             i.target

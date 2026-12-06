@@ -64,6 +64,9 @@ pub struct DirectCollector {
     recorder: Recorder,
     /// `session/prompt`s begun (the attempts of the run so far).
     prompts_sent: u32,
+    /// Issue 1163: the module whose vote started the stage in progress, for the stage's first `session/prompt` only
+    /// ([`Self::set_prompt_origin`]).
+    prompt_origin: Option<&'static str>,
     /// The engine session of the run (1; 2 after a fresh session).
     session: u32,
     /// When the collector was made, which is when the run started its engine: the age of the run on a notice.
@@ -110,6 +113,7 @@ impl DirectCollector {
             secrets: SecretSet::default(),
             recorder: Recorder::default(),
             prompts_sent: 0,
+            prompt_origin: None,
             session: 1,
             started: Instant::now(),
             hooks: Hooks::none(),
@@ -210,6 +214,18 @@ impl DirectCollector {
     /// The modules of the run (cheap to clone; an empty set when none is registered).
     pub fn hooks(&self) -> &Hooks {
         &self.hooks
+    }
+
+    /// Issue 1163: the module whose `Prompt` vote starts the next stage (`None`: the driver's own prompt, an answer, the review round).
+    /// The stage's first `session/prompt` carries it as [`crate::direct::hooks::PromptSent::origin`]; a resume or a nudge of the same
+    /// stage does not.
+    pub fn set_prompt_origin(&mut self, origin: Option<&'static str>) {
+        self.prompt_origin = origin;
+    }
+
+    /// The origin of the prompt about to be written, taken once ([`Self::set_prompt_origin`]).
+    pub fn take_prompt_origin(&mut self) -> Option<&'static str> {
+        self.prompt_origin.take()
     }
 
     /// `session/prompt`s begun so far: the number of the prompt in flight, counted across sessions.

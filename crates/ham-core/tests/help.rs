@@ -602,3 +602,52 @@ fn i1072_the_help_of_the_stall_window_names_the_stages_own_value() {
         assert!(!t.contains("run.stall_window_minutes, then 20."), "{t}");
     }
 }
+
+// Issue 1174: the exit code of a stalled run has a row that names the status, as every other status row does.
+#[test]
+fn i1174_the_exit_code_of_a_stalled_run_names_the_status() {
+    let t = help::top_text();
+    let code = exit_code(Some(GoalStatus::Stalled));
+    assert!(
+        t.lines()
+            .any(|l| l.trim_start().starts_with(&format!("{code} ")) && l.contains("stalled")),
+        "no exit code row `{code} ... stalled` in:\n{t}"
+    );
+}
+
+/// The row of an exit code, with its wrapped lines joined: from the line that starts with the code to the line before the next row.
+fn exit_row(t: &str, code: i32) -> String {
+    let lines: Vec<&str> = t.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with(&format!("{code} ")))
+        .unwrap_or_else(|| panic!("no row for exit code {code}:\n{t}"));
+    let indent = lines[at].len() - lines[at].trim_start().len();
+    let mut row = vec![lines[at].trim_start().trim_start_matches(&code.to_string())];
+    for l in &lines[at + 1..] {
+        // A wrapped line is indented deeper than the code; the next row or the note after the rows is not.
+        if l.len() - l.trim_start().len() <= indent {
+            break;
+        }
+        row.push(l);
+    }
+    squash(&row.join(" "))
+}
+
+// Exit code 12 has two causes: a run that ended without a delivery, and a start the stage refused for a repository it has not
+// allowed, which made no run (issue 1164: the start line `blocked: <reason>`). The row says each in one sentence.
+#[test]
+fn the_row_of_exit_code_12_says_a_blocked_run_and_a_refused_start_in_one_sentence_each() {
+    let t = help::top_text();
+    let row = exit_row(&t, exit_code(Some(GoalStatus::Blocked)));
+    assert!(row.ends_with('.'), "{row}");
+    let sentences: Vec<&str> = row.trim_end_matches('.').split(". ").collect();
+    assert_eq!(sentences.len(), 2, "two sentences: {row}");
+    let (run, start) = (sentences[0], sentences[1]);
+    assert!(run.contains("blocked"), "{run}");
+    assert!(run.contains("ended without a delivery"), "{run}");
+    assert!(run.contains("ham pull <runId> --snapshot"), "{run}");
+    assert!(start.contains("blocked: <reason>"), "{start}");
+    assert!(start.contains("has not allowed"), "{start}");
+    assert!(start.contains("no run"), "{start}");
+}

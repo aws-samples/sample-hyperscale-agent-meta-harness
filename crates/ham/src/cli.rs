@@ -918,6 +918,22 @@ async fn cmd_start_direct(
         Ok(s) => s,
         // A stage that is being updated says so in one sentence, which is shown alone
         Err(e) if crate::api::stage_updating(&e) => return fail(crate::api::start_failure(&e)),
+        // Issue 1164: a repository the stage has not allowed. No run exists, and the start line says so: `blocked: <the stage's sentence>` (in
+        // `--json`, the line with `status`, `code` and `blocked.reason` and no `runId`), with the code of a blocked run, never the 10 of an active one.
+        Err(e) if crate::api::repo_not_allowed(&e).is_some() => {
+            let reason = crate::api::repo_not_allowed(&e).unwrap_or_default();
+            if json {
+                println!(
+                    "{}",
+                    json!({"status": harness_protocol::goal::GoalStatus::Blocked, "code": ham_core::allowlist::REPO_NOT_ALLOWED,
+                           "blocked": {"reason": reason}})
+                );
+            } else {
+                println!("blocked: {reason}");
+            }
+            let _ = std::io::stdout().flush();
+            return exit_code(Some(harness_protocol::goal::GoalStatus::Blocked));
+        }
         Err(e) => {
             let code = fail(format!("POST /v1/direct/runs: {e}"));
             // A stage whose model list lacks a model this client lists is named, with its version, under the service's message.

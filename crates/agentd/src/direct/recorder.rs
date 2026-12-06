@@ -664,7 +664,10 @@ impl Recorder {
             .get("title")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let title_line: String = raw_title
+        // The run's values first: one wrapped over lines is found before its line breaks become spaces (issue 1167).
+        let title_line: String = self
+            .secrets
+            .redact(raw_title)
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
@@ -1020,7 +1023,13 @@ impl Recorder {
     ) -> StopDigest {
         let ctx_text = |s: &Option<String>, max: usize| {
             s.as_deref()
-                .map(|t| head_chars(&self.redact(&scrub_detail_long(t)), max))
+                .map(|t| {
+                    // The run's values before the text is put on one line, so a value wrapped over lines is still found.
+                    head_chars(
+                        &self.redact(&scrub_detail_long(&self.secrets.redact(t))),
+                        max,
+                    )
+                })
                 .filter(|t| !t.is_empty())
         };
         let mut messages = self.last_messages();

@@ -1315,7 +1315,13 @@ async fn looped_every(
     })
     .unwrap();
     // Nothing is downloaded: the folder is never written.
-    let dir = std::env::temp_dir().join(format!("ham-test-b1039-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "ham-test-b1039-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     let ended = tokio::time::timeout(
         Duration::from_secs(20),
         ham::tui::event_loop_timed(&mut term, api, dir, app, first, rx, tick),

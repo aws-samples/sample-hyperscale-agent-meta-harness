@@ -42,6 +42,20 @@ pub enum AcpError {
     ModelMismatch { wanted: String, got: Option<String> },
     #[error("the engine did not answer session/cancel within the grace")]
     CancelIgnored,
+    /// The user's cancel ended the run where no prompt was open (a hold for an engine at work, or a stop at which the engine had
+    /// answered and was at work by itself): agentd wrote `session/cancel` and waited for no answer (issue 1026). The driver makes it,
+    /// never the client; it reads as the user's stop, as [`AcpError::CancelIgnored`] does.
+    #[error(
+        "the user's cancel ended the run while no prompt was open: session/cancel was written to the engine and no answer was waited for"
+    )]
+    CancelWithNoPromptOpen,
+    /// The user's cancel was written to the open prompt, and the engine answered that prompt with a stop of its own while it was at
+    /// work by itself: the driver ended the run at once, wrote no second cancel and waited for no other answer (issue 1026). The
+    /// driver makes it, never the client; it reads as the user's stop.
+    #[error(
+        "the user's cancel was written to the open prompt and the engine answered that prompt while it was at work by itself: the run ended at once and no other answer was waited for"
+    )]
+    CancelAnsweredAtWork,
     /// A tool call was running and the engine sent no line at all for the tool-idle limit ([`Activity::set_tool_idle`]); agentd wrote
     /// `session/cancel` and gave the prompt up. The engine may be alive but it does not answer, so this reads as an engine that must be started again.
     #[error(

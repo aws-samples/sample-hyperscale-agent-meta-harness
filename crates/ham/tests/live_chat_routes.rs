@@ -116,7 +116,13 @@ async fn the_chat_client_routes_work_on_the_stage() {
     }
 
     // The latest snapshot downloads and verifies, or the server says there is none yet.
-    let dir = std::env::temp_dir().join(format!("hamh-live-chat-routes-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "hamh-live-chat-routes-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     match fetch_snapshot(&me, &run, &dir).await {
         Ok(got) => pass(
             "N47-snapshot",

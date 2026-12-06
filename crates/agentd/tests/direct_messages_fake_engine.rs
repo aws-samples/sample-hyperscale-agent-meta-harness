@@ -26,22 +26,6 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-fn scratch() -> PathBuf {
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let micros = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_micros());
-    let d = std::env::temp_dir().join(format!(
-        "fc-{}-{n}-{:x}",
-        std::process::id(),
-        micros % 0xf_ffff
-    ));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
 struct Engine {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -60,7 +44,7 @@ impl Engine {
         std::fs::create_dir_all(ws).unwrap();
         let tag = format!(
             "fc-tag-{}",
-            scratch().file_name().unwrap().to_string_lossy()
+            common::scratch("fc").file_name().unwrap().to_string_lossy()
         );
         let mut cmd = Command::new(common::fake_engine_dir().join("fake-acp-engine"));
         cmd.args(["--transcripts", "/nonexistent", "--workspace"])
@@ -243,7 +227,7 @@ fn updates(v: &[Value]) -> usize {
 
 #[test]
 fn the_handshake_names_a_session_and_the_pinned_model() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let id = e.request("initialize", json!({"protocolVersion": 1}));
     let (r, _) = e.response(id, Duration::from_secs(5)).unwrap();
@@ -265,7 +249,7 @@ fn the_handshake_names_a_session_and_the_pinned_model() {
 
 #[test]
 fn a_plain_prompt_streams_a_message_and_ends_with_usage() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let sid = e.handshake();
     let id = e.prompt(&sid, "hello there");
@@ -282,7 +266,7 @@ fn a_plain_prompt_streams_a_message_and_ends_with_usage() {
 
 #[test]
 fn a_prompt_for_a_session_the_engine_does_not_know_is_refused() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     e.handshake();
     let id = e.prompt("nope", "hi");
@@ -292,7 +276,7 @@ fn a_prompt_for_a_session_the_engine_does_not_know_is_refused() {
 
 #[test]
 fn the_directive_write_edits_a_file_of_the_workspace_and_say_sets_the_final_message() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let sid = e.handshake();
     let id = e.prompt(&sid, r#"edit @fake{"write": {"path": "note.txt", "text": "from the turn"}, "say": "all written"}"#);
@@ -313,7 +297,7 @@ fn the_directive_write_edits_a_file_of_the_workspace_and_say_sets_the_final_mess
 
 #[test]
 fn a_second_prompt_while_one_is_open_is_queued_and_answered_at_once_with_no_usage() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let sid = e.handshake();
     let first = e.prompt(&sid, r#"long @fake{"work_ms": 1500}"#);
@@ -369,7 +353,7 @@ fn a_second_prompt_while_one_is_open_is_queued_and_answered_at_once_with_no_usag
 
 #[test]
 fn a_cancel_after_a_queued_prompt_does_nothing() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let sid = e.handshake();
     let first = e.prompt(&sid, r#"long @fake{"work_ms": 1500}"#);
@@ -391,7 +375,7 @@ fn a_cancel_after_a_queued_prompt_does_nothing() {
 #[test]
 fn a_prompt_marked_queued_reply_gets_the_queue_treatment_with_no_other_prompt_open() {
     // The tripwire's trigger for the module's test: an engine whose queue already held something.
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let sid = e.handshake();
     let id = e.prompt(&sid, r#"x @fake{"queued_reply": true, "say": "DRAINED"}"#);
@@ -408,7 +392,7 @@ fn a_prompt_marked_queued_reply_gets_the_queue_treatment_with_no_other_prompt_op
 
 #[test]
 fn a_cancel_of_a_single_open_prompt_answers_cancelled_quickly_and_kills_the_shell_tool() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let sid = e.handshake();
     let pids = ws.join("tool.pids");
@@ -445,7 +429,7 @@ fn a_cancel_of_a_single_open_prompt_answers_cancelled_quickly_and_kills_the_shel
 
 #[test]
 fn a_tool_that_leaves_an_orphan_leaves_it_after_a_cancel_and_after_a_kill_of_the_engine_group() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let sid = e.handshake();
     let pids = ws.join("orphan.pids");
@@ -478,7 +462,7 @@ fn a_tool_that_leaves_an_orphan_leaves_it_after_a_cancel_and_after_a_kill_of_the
 
 #[test]
 fn survive_cancel_keeps_the_tool_running_after_the_cancel() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let sid = e.handshake();
     let pids = ws.join("surv.pids");
@@ -501,7 +485,7 @@ fn survive_cancel_keeps_the_tool_running_after_the_cancel() {
 
 #[test]
 fn ignore_cancel_makes_an_engine_that_answers_no_cancel() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let sid = e.handshake();
     let id = e.prompt(
@@ -526,7 +510,7 @@ fn ignore_cancel_makes_an_engine_that_answers_no_cancel() {
 
 #[test]
 fn die_ms_ends_the_process_in_the_middle_of_a_turn_with_no_response() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let sid = e.handshake();
     let id = e.prompt(&sid, r#"x @fake{"work_ms": 3000, "die_ms": 200}"#);
@@ -544,7 +528,7 @@ fn die_ms_ends_the_process_in_the_middle_of_a_turn_with_no_response() {
 
 #[test]
 fn fail_times_answers_the_first_prompts_with_the_providers_503() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let sid = e.handshake();
     for _ in 0..2 {
@@ -561,7 +545,7 @@ fn fail_times_answers_the_first_prompts_with_the_providers_503() {
 
 #[test]
 fn a_restarted_engine_names_its_sessions_differently() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let a = {
         let mut e = Engine::start(&ws);
         e.handshake()
@@ -575,7 +559,7 @@ fn a_restarted_engine_names_its_sessions_differently() {
 
 #[test]
 fn the_log_lists_every_prompt_with_its_open_and_end_and_marks_the_overlap() {
-    let ws = scratch();
+    let ws = common::scratch("fc");
     let mut e = Engine::start(&ws);
     let sid = e.handshake();
     let id = e.prompt(&sid, "one");

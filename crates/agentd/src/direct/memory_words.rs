@@ -63,7 +63,9 @@ pub const OFF_UNREAD: &str = "The memory guard is off for this session because t
 /// The first words of a command as an event and a log line may show them: on one line, redacted like the title of a tool call,
 /// cut to [`COMMAND_CHARS`] characters. `None` when nothing is left to show.
 pub fn shown_command(raw: &str, secrets: &SecretSet) -> Option<String> {
-    let one_line: String = raw
+    // The run's values first: one wrapped over lines is found before its line breaks become spaces (issue 1167).
+    let one_line: String = secrets
+        .redact(raw)
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();

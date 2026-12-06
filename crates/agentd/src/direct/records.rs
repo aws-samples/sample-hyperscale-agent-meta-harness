@@ -143,6 +143,31 @@ impl Records {
         }
     }
 
+    /// Issue 1174: [`Records::read_in`] for the locator `<folder>/records` as a commit holds it (the run's base, the tree when the run started):
+    /// `bytes` is the file's content, `None` when the commit holds no regular file there (no entry, a link, a folder).
+    pub fn from_committed(folder: &str, bytes: Option<&[u8]>) -> Records {
+        let read = match bytes {
+            None => Records::Default,
+            Some(b) if b.len() > MAX_LOCATOR_BYTES => Records::Invalid(too_long()),
+            Some(b) => match std::str::from_utf8(b) {
+                Ok(text) => Records::parse(text),
+                Err(_) => Records::Invalid("the file is not UTF-8 text".into()),
+            },
+        };
+        match read {
+            Records::Default if folder == EARLIER_BASE => Records::Moved(EARLIER_BASE.to_string()),
+            other => other,
+        }
+    }
+
+    /// The most bytes a locator may hold, for a reader of a committed one.
+    pub const MAX_BYTES: usize = MAX_LOCATOR_BYTES;
+
+    /// The value of a committed locator longer than [`Self::MAX_BYTES`], read as [`Records::read_in`] reads such a file.
+    pub fn too_long_locator() -> Records {
+        Records::Invalid(too_long())
+    }
+
     /// The locator `<folder>/records` of the work tree `tree`.
     fn read_locator(tree: &Path, folder: &str) -> Records {
         match std::fs::symlink_metadata(tree.join(folder)) {
@@ -228,6 +253,34 @@ impl Records {
     pub fn progress_excludes(&self) -> Vec<String> {
         self.dir().into_iter().collect()
     }
+}
+
+/// Issue 1174: how many of `paths` (paths in the repository that differ from the run's base, committed or not) are work of the run and not
+/// the harness's own records. Left out are the `lifecycle/`, `research/` and `context/` folders of `.ham`, of the earlier `.cah`
+/// (COMPAT-CAH-DATA) and of the folder a locator names, and the locator file itself, which exists only in the hidden folders (`.ham/records`,
+/// `.cah/records`). A moved folder holds no locator: its `records` is a project path and counts. `records` is the value the run read when it
+/// started, never a locator the run wrote later. Every other path counts: the project's own `.ham/test-command`, and `docs/lifecycle` of a
+/// run whose locator does not name `docs`.
+pub fn work_files(paths: &[String], records: &Records) -> u32 {
+    let mut bases: Vec<&str> = vec![DEFAULT_BASE, EARLIER_BASE];
+    if let Records::Moved(dir) = records {
+        bases.push(dir);
+    }
+    let folders: Vec<String> = bases
+        .iter()
+        .flat_map(|b| STATE_DIRS.iter().map(move |d| format!("{b}/{d}")))
+        .collect();
+    let locators = [DEFAULT_BASE, EARLIER_BASE].map(|b| format!("{b}/records"));
+    let record = |p: &str| {
+        locators.iter().any(|l| p == l)
+            || folders.iter().any(|d| {
+                p == d
+                    || p.strip_prefix(d.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+    };
+    let n = paths.iter().filter(|p| !record(p)).count();
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// The folder that stands for `.ham` in the repository at `tree` (COMPAT-CAH-DATA): `.cah` when only it holds state, else `.ham`; the words of the

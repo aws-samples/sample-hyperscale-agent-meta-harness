@@ -445,15 +445,28 @@ pub fn stage_updating(e: &ApiError) -> bool {
     matches!(e, ApiError::Http { status: 409, error } if error.code == ham_core::update::STAGE_UPDATING)
 }
 
-/// The words for a start that failed (`POST /v1/direct/runs`, a follow-up included). The refusal of a stage that is being updated is the service's one sentence,
-/// shown alone and made safe for the terminal: the route and the status say nothing a person can act on. Every other failure reads as the client words every
-/// API failure.
+/// The stage's sentence when a start was refused because the stage has not allowed its repository (issue 1164): 422 with the code
+/// [`ham_core::allowlist::REPO_NOT_ALLOWED`], made safe for the terminal. No run exists for such a start.
+pub fn repo_not_allowed(e: &ApiError) -> Option<String> {
+    match e {
+        ApiError::Http { status: 422, error }
+            if error.code == ham_core::allowlist::REPO_NOT_ALLOWED =>
+        {
+            Some(ham_core::sanitize::sanitize_line(&error.message))
+        }
+        _ => None,
+    }
+}
+
+/// The words for a start that failed (`POST /v1/direct/runs`, a follow-up included). The refusal of a stage that is being updated, and the refusal of a
+/// repository the stage has not allowed, are the service's one sentence, shown alone and made safe for the terminal: the route and the status say nothing a
+/// person can act on. Every other failure reads as the client words every API failure.
 pub fn start_failure(e: &ApiError) -> String {
     match e {
         ApiError::Http { error, .. } if stage_updating(e) => {
             ham_core::sanitize::sanitize_line(&error.message)
         }
-        _ => e.to_string(),
+        _ => repo_not_allowed(e).unwrap_or_else(|| e.to_string()),
     }
 }
 

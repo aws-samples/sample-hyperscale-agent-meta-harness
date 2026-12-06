@@ -328,7 +328,7 @@ fn b823_the_help_says_what_a_blocked_run_is_and_what_the_snapshot_option_does() 
     let flat = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let help = flat(ham_core::help::top_text());
     assert!(
-        help.contains("The run is blocked: it ended without a delivery. ham pull <runId> --snapshot downloads the latest saved copy of its work."),
+        help.contains("The run is blocked: it ended without a delivery, and ham pull <runId> --snapshot downloads the latest saved copy of its work."),
         "{help}"
     );
     assert!(

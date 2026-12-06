@@ -235,8 +235,8 @@ pub struct StartDirectRunRequest {
     pub uploads: Vec<crate::direct::Upload>,
     /// Protocol 1.75.0 (issue 1114): where the pull request of a run that started from another branch than `main` points (`run.pr_into_base`). The
     /// harness aims it at the branch the run started from, so it lists only the run's own commits; `false`, the only value that is sent, keeps it
-    /// aimed at `main`. Absent (the default) is left out, so a request without it is byte for byte a request from before 1.75.0. A stage that predates the
-    /// member refuses a request that holds it.
+    /// aimed at `main`. Absent (the default) is left out. In protocol 1.75.0 a request without it is therefore byte for byte a request from before
+    /// 1.75.0; from 1.76.0 on such a request can still hold `keepUploads`. A stage that predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_into_base: Option<bool>,
     /// Protocol 1.76.0 (issue 1157): `true` keeps the files of `uploads` in the stage's bucket after the run ends (`ham --keep-uploads`);

@@ -48,6 +48,7 @@ fn request(argv: &[&str]) -> StartDirectRunRequest {
 #[tokio::test]
 async fn one_post_with_an_idempotency_key_prints_the_run_id() {
     let fake = fake().await;
+    fake.mem.allow_repo("cc:hamh-e2e-python-calc");
     let req = request(&[
         "Add a percent_change(a, b) function with tests",
         "--repo",

@@ -85,6 +85,8 @@ status_left() {
     say "$1$(pf_left_words "$name" "${2:-}")"
   done
   [ -z "$STAGE_REVIEW" ] || say "$1$STAGE_REVIEW_WORDS"
+  # issue 1048: the runner stack of the previous names that an interrupted deploy left (pf_legacy_runner_left)
+  [ -z "${LEGACY_RUNNER_WORDS:-}" ] || say "$1$LEGACY_RUNNER_WORDS"
 }
 
 run_status() {
@@ -139,6 +141,7 @@ run_status() {
   # while the deploy lock records a running build, the line of a left stack says that the running deploy makes it
   running=""
   [ "$build_status" != IN_PROGRESS ] || running=$build_id
+  pf_legacy_runner_left
   status_left "  left:     " "$running"
   [ -z "$STAGE_ENDPOINT" ] || say "  endpoint: $STAGE_ENDPOINT"
   if [ "$LEGACY_STATE" != none ]; then
@@ -226,6 +229,7 @@ run_doctor() {
     lease=$(status_lease_build)
     [ "$(printf '%s' "$lease" | cut -f2)" != IN_PROGRESS ] || running=${lease%%"$TAB"*}
   fi
+  pf_legacy_runner_left
   status_left "WARN left-stack " "$running"
   if [ "$LEGACY_STATE" != none ] && [ "$STAGE_STATE" != none ]; then
     say "FAIL previous-stage $(pf_legacy_head)"

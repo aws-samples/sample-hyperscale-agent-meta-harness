@@ -305,14 +305,18 @@ rn_retry_command() {
 # That run removes a runner that names its bucket. A stack that names no bucket it only names by its state, and it deletes just the one whose
 # first create rolled back and that carries setup's two tags (rn_runner_bare). So for such a stack the way out says what that run does for the state
 # (rn_bare_way), where it said that the run removes the runner, and what a teardown does with it (rn_bare_teardown), where it said that a teardown
-# removes the runner.
+# removes the runner. Issue 1048: the same holds on a stage that is not deployed: there the way out keeps `./setup.sh --full` to finish the setup and
+# says what a teardown does with such a stack.
 rn_standing_text() {
   local way
   case ${STAGE_STATE:-} in
     complete|deploying|broken)
       way="To remove only the runner, run ./setup.sh --full: the stage is deployed, so that run builds nothing and removes the runner. ./setup.sh --teardown removes the stage and the runner."
-      [ -n "$RN_BUCKET" ] || way="$(rn_bare_way) $(rn_bare_teardown)" ;;
-    *) way="Run ./setup.sh --full to finish the setup, or ./setup.sh --teardown to remove the stage and the runner." ;;
+      [ -n "$RN_BUCKET" ] || way="$(rn_bare_way) $(rn_bare_teardown "the stage")" ;;
+    *)
+      way="Run ./setup.sh --full to finish the setup, or ./setup.sh --teardown to remove the stage and the runner."
+      # issue 1048: a teardown removes no runner stack that names no bucket on a stage that is not deployed either, so the way out names what it does with it
+      [ -n "$RN_BUCKET" ] || way="Run ./setup.sh --full to finish the setup. $(rn_bare_teardown "what exists of the stage")" ;;
   esac
   printf 'the runner stack %s is still installed in account %s (bucket %s). While it exists, anyone who may start a build of its CodeBuild project (codebuild:StartBuild) runs commands with the authority of the CDK roles through it%s. %s' \
     "$SETUP_RUNNER_STACK" "${ACCOUNT:-this}" "${RN_BUCKET:-none}" "${RN_EXPIRES:+ until $RN_EXPIRES (UTC)}" "$way"
@@ -334,13 +338,17 @@ rn_bare_way() {
   esac
 }
 
-# rn_bare_teardown: what the standing sentence says of a teardown for a runner stack that names no bucket. A teardown removes a runner by its tag and its
-# SetupBucket output, so it leaves a stack without that output, in every state that a look of this run read, and names it in a "kept:" line. When no look
-# read the state, the sentence says only that the teardown says what it does with the stack.
+# rn_bare_teardown <what of the stage>: what the standing sentence says of a teardown for a runner stack that names no bucket. A teardown removes a runner by
+# its tag and its SetupBucket output, so it leaves a stack without that output and names it in a "kept:" line, with one exception (issue 1048): a stack in
+# ROLLBACK_COMPLETE that carries setup's two tags and holds no live resource is setup's own stack whose first create rolled back, and a teardown deletes it by
+# its exact name (td_runner_no_runner of teardown.sh). This run read no tags and no resources, so for that state the sentence names both outcomes. When no
+# look read the state, the sentence says only that the teardown says what it does with the stack.
 rn_bare_teardown() {
+  local what=${1:-the stage}
   case ${RN_RUNNER_STATE:-} in
-    '') printf './setup.sh --teardown removes the stage and says what it does with this stack.' ;;
-    *) printf './setup.sh --teardown removes the stage and leaves this stack.' ;;
+    '') printf './setup.sh --teardown removes %s and says what it does with this stack.' "$what" ;;
+    ROLLBACK_COMPLETE) printf './setup.sh --teardown removes %s, and it deletes this stack when the stack carries the two tags that setup writes (project=%s and managed-by=setup.sh) and holds no live resource; otherwise it leaves this stack.' "$what" "$SETUP_PROJECT_TAG" ;;
+    *) printf './setup.sh --teardown removes %s and leaves this stack.' "$what" ;;
   esac
 }
 

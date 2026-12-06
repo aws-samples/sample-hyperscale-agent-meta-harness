@@ -490,6 +490,7 @@ async fn a_nonce_from_the_environment_makes_the_idempotency_key_reproducible() {
     // The live E2E sets HAMH_IDEMPOTENCY_NONCE so it can resend the composer's request with the
     // composer's key and prove the API answers with the same run.
     let fake = direct_fake(true).await;
+    fake.mem.allow_repo("cc:hamh-e2e-python-calc");
     let h = home(&fake, "cli-nonce");
     let argv = [
         "nonce prompt",

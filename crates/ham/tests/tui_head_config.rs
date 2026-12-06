@@ -134,8 +134,11 @@ impl World {
     fn new(content: &str) -> World {
         static N: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "ham-mascot-settings-{}-{}",
+            "ham-mascot-settings-{}-{}-{}",
             std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         std::fs::create_dir_all(root.join("cfg/ham")).unwrap();

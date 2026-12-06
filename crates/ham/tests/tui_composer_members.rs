@@ -350,6 +350,54 @@ fn i1072_a_stray_word_lists_the_stall_window_among_the_words_the_box_takes() {
     assert!(text.contains("--stall-window-minutes <minutes>"), "{text}");
 }
 
+// Issue 1165: the Options box takes --container-signals as the command line does, asks for its value and names it in its list.
+#[test]
+fn i1165_the_container_signals_option_makes_the_command_lines_request() {
+    for options in [
+        vec!["--container-signals", "none"],
+        vec!["--compute", "instances", "--container-signals", "none"],
+        vec![
+            "--container-signals",
+            "default; Gemfile contains testcontainers",
+        ],
+    ] {
+        let mut app = at_options();
+        let typed: Vec<String> = options
+            .iter()
+            .map(|w| {
+                if w.contains(' ') {
+                    format!("\"{w}\"")
+                } else {
+                    w.to_string()
+                }
+            })
+            .collect();
+        type_text(&mut app, &typed.join(" "));
+        let args = submitted(&mut app);
+        assert_eq!(args, from_argv(&options), "{options:?}");
+    }
+}
+
+#[test]
+fn i1165_a_container_signals_option_with_no_value_names_the_value_and_starts_nothing() {
+    for typed in ["--container-signals", "--container-signals --goal on"] {
+        let mut app = at_options();
+        type_text(&mut app, typed);
+        let effects = ctrl_s(&mut app);
+        assert!(effects.is_empty(), "{typed:?} started a run: {effects:?}");
+        let text = draw(&app, 200, 40);
+        assert!(
+            text.contains("--container-signals needs a value"),
+            "{typed:?}:\n{text}"
+        );
+    }
+    let mut app = at_options();
+    type_text(&mut app, "stray");
+    assert!(ctrl_s(&mut app).is_empty());
+    let text = draw(&app, 400, 40);
+    assert!(text.contains("--container-signals <signals>"), "{text}");
+}
+
 // Issue 1157, point 6: the Options box takes --keep-uploads as the command line does, keeps it with the draft and names it in its list.
 #[test]
 fn i1157_the_options_box_takes_keep_uploads_as_the_command_line_does() {

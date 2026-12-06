@@ -350,6 +350,7 @@ async fn a_plain_run_tells_the_module_everything_in_order() {
             "startup",
             "event session-started 1",
             "event prompt-sent 1",
+            "event prompt-written",
             "event prompt-replied 1 end_turn",
             "turn-end 1 reported_done",
             "seal 1",

@@ -751,6 +751,41 @@ fn two_streams_are_independent() {
 }
 
 #[test]
+fn a_session_value_is_hidden_with_line_breaks_inside_it_whole_and_across_a_split() {
+    // Issue 1167 review: a tool that wraps base64 at a fixed width (GNU base64 at 76 columns, PEM at 64) splits the value over lines.
+    let value = format!("{}+/{}=", alnum(150, 3), alnum(150, 11));
+    let rd = Redactor::new(vec![value.clone()]);
+    let wrap = |width: usize, line_break: &str| -> String {
+        let lines: Vec<String> = value
+            .as_bytes()
+            .chunks(width)
+            .map(|c| String::from_utf8(c.to_vec()).unwrap())
+            .collect();
+        lines.join(line_break)
+    };
+    for (width, line_break) in [(76, "\n"), (64, "\r\n"), (1, "\n"), (7, "\r\n")] {
+        let text = format!(
+            "{}\nbegin\n{}\nend {}",
+            filler(700),
+            wrap(width, line_break),
+            filler(700)
+        );
+        let whole = rd.redact(&text);
+        assert!(
+            whole.contains(&format!("\nbegin\n{REDACTED}\nend ")),
+            "{width} {line_break:?}: the wrapped value is shown: {whole}"
+        );
+        for piece in [1, 9, 100] {
+            same(
+                &run_stream(&rd, &text, 512, 8192, piece).concat(),
+                &whole,
+                &format!("{width} {line_break:?} in pieces of {piece}"),
+            );
+        }
+    }
+}
+
+#[test]
 fn the_session_secrets_are_caught_across_a_split_too() {
     let secret = alnum(40, 9);
     let rd = Redactor::new(vec![secret.clone()]);
@@ -811,4 +846,47 @@ fn a_span_that_reaches_the_end_of_the_text_is_open_and_one_that_does_not_is_clos
     let closed = rd.spans(&format!("x {tok} y"));
     assert_eq!(closed[0].end, "x ".len() + tok.len());
     assert!(closed[0].end < "x  y".len() + tok.len());
+}
+
+// ---- the prebuilt matcher of exact values (issue 1167, second review) ------------------------------------------------------
+
+#[test]
+fn a_prebuilt_value_matcher_finds_what_value_ranges_finds_in_one_pass() {
+    use harness_core::redact::{ValueMatcher, value_ranges};
+    let long = alnum(40, 3);
+    let inner = long[5..25].to_string();
+    let values = vec![
+        long.clone(),
+        inner.clone(),
+        format!("{}%2F{}", alnum(10, 1), alnum(10, 2)),
+        "ab\ncd".to_string(),
+        "x".repeat(3),
+        String::new(),
+    ];
+    let m = ValueMatcher::new(&values);
+    let wrapped: String = long
+        .as_bytes()
+        .chunks(7)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let texts = [
+        format!("a {long} b {inner} c"),
+        format!("wrapped:\n{wrapped}\nend"),
+        format!("json \"{}\"", wrapped.replace("\r\n", "\\r\\n")),
+        format!("url {}%2f{} end", alnum(10, 1), alnum(10, 2)),
+        "ab\ncd and abcd and xxx".to_string(),
+        filler(5000),
+        String::new(),
+    ];
+    for t in &texts {
+        let mut want = value_ranges(t, &values);
+        let mut got = m.ranges(t);
+        want.sort_unstable();
+        want.dedup();
+        got.sort_unstable();
+        got.dedup();
+        assert_eq!(got, want, "{t:?}");
+    }
+    assert!(ValueMatcher::new(&[]).ranges("anything").is_empty());
 }

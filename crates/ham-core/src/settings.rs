@@ -29,7 +29,7 @@
 //!
 //! The row `run.prompt_as_goal` is the switch of the goal text: on, the worker makes the engine's goal from the run's own first prompt. It is on unless the
 //! file says `false`, which is the only value that reaches a request (`promptAsGoal` in the `goal` member); the engine then gets the fixed goal text, the goal
-//! quotes none of the user's later messages and a message whose first word is Stop does not end the goal loop (issue 1155).
+//! quotes none of the user's later messages and a message whose first word is Stop does not end the goal loop (issues 1155 and 1163).
 //!
 //! The row `run.prompt_help` is the switch of prompt help: on, the New run form of the terminal app asks the helper model for a clearer wording of the
 //! prompt when it is sent and shows it beside the typed text. It is on unless the file says `false`. It adds nothing to a request and the command line reads it
@@ -55,6 +55,10 @@
 //! The row `run.wait_for_stage_update` is the switch of the wait in the stage's queue: on, a start sent while a deploy holds the
 //! stage asks to wait (the query word `duringUpdate=wait`), and the stage starts the run after the update; off, the start is refused
 //! there, as before. It adds no member to a request.
+//!
+//! The row `run.keep_uploads` (issue 1176) keeps the files `--attach` uploaded for every run after the run ends. It is off unless the file says
+//! `true`, which reaches a request as `keepUploads: true`, the member `--keep-uploads` sends for one run; the switch still keeps them for one run
+//! while the key is off.
 //!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
@@ -154,11 +158,12 @@ pub enum Key {
     RunContentFilterSwitch,
     RunPrIntoBase,
     RunWaitForStageUpdate,
+    RunKeepUploads,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 61] = [
+    pub const ALL: [Key; 62] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -220,6 +225,7 @@ impl Key {
         Key::RunContentFilterSwitch,
         Key::RunPrIntoBase,
         Key::RunWaitForStageUpdate,
+        Key::RunKeepUploads,
     ];
 
     /// The row of this key.
@@ -451,6 +457,9 @@ impl Key {
                     .get_or_insert_with(RunTable::default)
                     .wait_for_stage_update,
             ),
+            Key::RunKeepUploads => {
+                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).keep_uploads)
+            }
             Key::RunProviderSharing => Slot::Bool(
                 &mut cfg
                     .run
@@ -779,7 +788,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 61] = [
+pub static ROWS: [Row; 62] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1494,6 +1503,8 @@ pub static ROWS: [Row; 61] = [
     },
     Row {
         default_text: "default",
+        flag: "--container-signals <signals>",
+        order: Order::FlagFile,
         wire: Some("compute"),
         since: 1,
         group: Group::Limits,
@@ -1503,7 +1514,7 @@ pub static ROWS: [Row; 61] = [
             "run.container_signals",
             Kind::Signals,
             "Container signals",
-            "The files that tell ham a repository starts containers in its checks (Testcontainers, docker compose). The Instances machine cannot run containers, so a repository with a signal keeps an auto run on the microVM, and a run that asks for Instances is refused with the signal named. One line of entries separated by semicolons. An entry is file names separated by commas, then optionally the word contains and a text, as in pom.xml, build.gradle contains testcontainers, or the word runs and one command word, as in ci/test.sh runs podman. A name with no slash matches at any depth; a name with a slash is read from the root of the repository. The word default stands for the built-in list, so default; Gemfile contains testcontainers adds one signal to it. The word none turns every signal off. The built-in list covers Testcontainers in Maven, Gradle, Go, Python, Node, .NET, Rust, Ruby, PHP and Elixir builds, compose files, and a line of .ham/test-command that runs docker or docker-compose.",
+            "The files that tell ham a repository starts containers in its checks (Testcontainers, docker compose). The Instances machine cannot run containers, so a repository with a signal keeps an auto run on the microVM, and a run that asks for Instances is refused with the signal named. One line of entries separated by semicolons. An entry is file names separated by commas, then optionally the word contains and a text, as in pom.xml, build.gradle contains testcontainers, or the word runs and one command word, as in ci/test.sh runs podman. A name with no slash matches at any depth; a name with a slash is read from the root of the repository. The word default stands for the built-in list, so default; Gemfile contains testcontainers adds one signal to it. The word none turns every signal off. The built-in list covers Testcontainers in Maven, Gradle, Go, Python, Node, .NET, Rust, Ruby, PHP and Elixir builds, compose files, and a line of .ham/test-command that runs docker or docker-compose. --container-signals sets the list for one run and leaves this setting and every other run as they are.",
         )
     },
     Row {
@@ -1654,7 +1665,7 @@ pub static ROWS: [Row; 61] = [
             "run.prompt_as_goal",
             Kind::Bool,
             "Prompt as goal",
-            "On, the engine's goal for the run is your first prompt, followed by the harness's short rule on the goal card and on BLOCKED:; a prompt over about 1,450 bytes is named and not repeated. Your later messages join the goal, and one whose first word is Stop ends the goal loop. Off, the goal is 'Finish the task you were given.', it quotes no message, and a message that begins with Stop is an ordinary message.",
+            "On, the engine's goal for the run is your first prompt, followed by the harness's short rule on the goal card and on BLOCKED:; a prompt over about 1,450 bytes is named and not repeated. Your later messages join the goal, and one whose first word is Stop ends the goal loop, unless the next word makes Stop part of a noun such as 'stop words' or 'stop signs'. Off, the goal is 'Finish the task you were given.', it quotes no message, and a message that begins with Stop is an ordinary message.",
         )
     },
     Row {
@@ -1785,6 +1796,23 @@ pub static ROWS: [Row; 61] = [
             Kind::Bool,
             "Wait for update",
             "On, a run you start while the stage is being updated waits in the stage's queue and starts after the update, in the order it arrived. Off, the stage refuses the start while it is being updated, as before.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(false),
+        default_text: "off",
+        flag: "--keep-uploads",
+        order: Order::FlagFile,
+        wire: Some("keepUploads"),
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunKeepUploads,
+            ("run", "keep_uploads"),
+            "run.keep_uploads",
+            Kind::Bool,
+            "Keep uploads",
+            "On, the files --attach uploaded to the stage's bucket for a run stay there after the run ends, for every run and every follow-up. Off, they are deleted when the run ends, and --keep-uploads keeps them for one run. A start that never gets all its files starts no run; while it is off, the files that start uploaded become eligible for expiry 7 days after their upload, and the stage's storage removes them some time after that. A retry or a resume cannot bring the files to a new run: ham continue with the same --attach uploads them again.",
         )
     },
 ];

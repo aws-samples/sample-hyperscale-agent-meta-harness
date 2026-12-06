@@ -199,6 +199,7 @@ const OPT_READ: &str = "Give the coding agent a read-only copy of another CodeCo
 const OPT_ATTACH: &str = "Send your own files for the coding agent: text, or any other file such as a data file a test needs; repeat --attach for more. A file goes in the request while it fits there beside the prompt, the rules, the skills and the files before it; the request carries about 6 MiB (a file that is not text counts about a third more), and a larger file is uploaded before the run starts, up to 5 GiB each.";
 const OPT_KEEP_UPLOADS: &str = "Keep the files --attach uploaded for this run in the stage's bucket after the run ends; without it they are deleted when the run ends. A retry or a resume still cannot bring them to a new run: ham continue with the same --attach uploads them again.";
 const OPT_COMPUTE: &str = "Choose auto for service selection, microvm for the standard 2 vCPU session, or instances for EC2. The instances option uses one larger machine where your AWS service offers it.";
+const OPT_CONTAINER_SIGNALS: &str = "Set the container signals of this run in the form of run.container_signals: entries separated by semicolons, default for the built-in list, or none for no signals. It wins over that setting for this run and changes no other run; none lets a repository whose build files only mention containers run on instances.";
 const OPT_ENGINE: &str = "Choose the coding engine for this run: one of {engines}. The default is default_engine when set, otherwise {engine_id}. A run on the default engine sends no engine member.";
 const OPT_MAX_RUN_HOURS: &str = "Set the most hours this run may take in all, from 1 to 720; the default is 24. A run that is not finished when its 8-hour session ends continues in a new session until this time is used up, then stops as paused and ham resume continues it.";
 const OPT_PROVIDER_SHARING: &str = "Agree with on, or refuse with off, that the prompts and answers of this run go to the provider of a model that needs provider data sharing; with on, ham also switches the account's Bedrock data retention mode for it when needed. The default is off.";
@@ -216,11 +217,11 @@ const EXIT_1: &str = "An error occurs before a run state is known.";
 const EXIT_2: &str = "The command line is invalid, and nothing starts.";
 const EXIT_ACTIVE: &str = "The run is still active.";
 const EXIT_PAUSED: &str = "The run is paused: it used the total time it was given and its work was delivered. ham resume continues it.";
-const EXIT_BLOCKED: &str = "The run is blocked: it ended without a delivery. ham pull <runId> --snapshot downloads the latest saved copy of its work.";
+const EXIT_BLOCKED: &str = "The run is blocked: it ended without a delivery, and ham pull <runId> --snapshot downloads the latest saved copy of its work. Or the stage refused the start because it has not allowed the repository, so no run exists and the start line reads blocked: <reason>.";
 const EXIT_USAGE_LIMITED: &str = "The run stops at a usage limit.";
 const EXIT_BUDGET_LIMITED: &str = "The run stops at a budget limit.";
 const EXIT_CLEARED: &str = "The run is cleared.";
-const EXIT_STALLED: &str = "The run is stalled: it lost its progress (the session stopped answering or several sessions changed nothing) and its work was delivered. ham resume continues it.";
+const EXIT_STALLED: &str = "The run is stalled: it lost its progress (the session stopped answering, several sessions changed nothing, the goal loop stopped it for no progress with no file changed outside its records, or the model provider stopped it) and its work was delivered. ham resume continues it.";
 const EXIT_NOTE: &str =
     "Exit codes 10 to 16 describe the run states returned by ham watch and a start line.";
 const MORE: &str = "Read command help with ham help <command> or ham <command> --help.\nPrint the ham version with ham --version.\nOpen the terminal app with ham and no arguments.";
@@ -301,7 +302,7 @@ const TARGETS: [(&str, &str); 3] = [
 ];
 
 /// The options of a run, as option rows. `ham continue` takes them except `--new-repo`, `--base` and `--direct`.
-const RUN_OPTIONS: [(&str, &str); 26] = [
+const RUN_OPTIONS: [(&str, &str); 27] = [
     ("--direct", OPT_DIRECT),
     ("--prompt <text>", OPT_PROMPT),
     ("--base <ref>", OPT_BASE),
@@ -321,6 +322,7 @@ const RUN_OPTIONS: [(&str, &str); 26] = [
     ("--keep-uploads", OPT_KEEP_UPLOADS),
     ("--read cc:<name>[@<branch>]", OPT_READ),
     ("--compute auto|microvm|instances", OPT_COMPUTE),
+    ("--container-signals <signals>", OPT_CONTAINER_SIGNALS),
     ("--max-run-hours <hours>", OPT_MAX_RUN_HOURS),
     ("--stall-window-minutes <minutes>", OPT_STALL_WINDOW),
     ("--engine <name>", OPT_ENGINE),

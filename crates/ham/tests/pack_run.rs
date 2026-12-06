@@ -738,6 +738,7 @@ fn repo_start_args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
 
 /// A finished run on the repository `cc:calc` plus the verified bundle a real delivery leaves.
 async fn finished_repo_run(fake: &Fake, h: &Home) -> String {
+    fake.mem.allow_repo("cc:calc");
     let o = ham(h, &repo_start_args(&[])).await;
     assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
     let run = b_run_id(&o).to_string();

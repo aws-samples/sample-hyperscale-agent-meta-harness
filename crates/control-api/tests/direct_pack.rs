@@ -549,6 +549,7 @@ fn repo_body(base_ref: Option<&str>) -> Value {
 /// A finished run of `ME` on `target` whose verified bundle names `HEAD`.
 fn world_with_source_on(target: Value) -> World {
     let w = World::new();
+    w.allow(REPO);
     w.add_run(run_item(
         SOURCE,
         ME,

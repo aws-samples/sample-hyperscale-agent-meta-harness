@@ -883,26 +883,46 @@ const FROZEN: &[(&str, &str)] = &[
         "59c3226196e046e1300a0678e892f28323267e814ec5ab9b40ee2d9b4fa6f4d3",
     ),
     // 1.76.0, the files a run was started with that ham uploaded (issue 1157). `RunSummary` gains the optional `uploads` (how many
-    // files the start request listed in `uploads`), so a client can leave a retry or a resume the service refuses, and
-    // `StartDirectRunRequest` gains the optional `keepUploads` (`true` keeps those files after the run's end). A summary of a run without
-    // uploads and a request without `keepUploads` are byte for byte those of 1.75.0, and a reader of 1.75.0 ignores the summary's member.
+    // files the start request listed in `uploads`), so a client can leave a retry or a resume the service refuses; `RunItem.uploads`
+    // (items.schema.json) is the optional member of the Run item that control-api writes once and the summary is read from; and
+    // `StartDirectRunRequest` gains the optional `keepUploads` (`true` keeps those files after the run's end). A summary and a Run
+    // item of a run without uploads and a request without `keepUploads` are byte for byte those of 1.75.0, and a reader of 1.75.0
+    // ignores the summary's and the item's member.
     // Both OpenAPI documents change their info.version. The wire format of every other member is unchanged.
     (
         "1.76.0",
         "50b9ccfa1d05aa9e7847ebd6ec7fa5413b6dedab49aeaf1e2d590c64483c926e",
     ),
-    // 1.77.0, wording only: the description of `StartDirectRunRequest.removeEarlierRecords` names every kind of record the
-    // worker's commit takes out (the goal card, the run log, the red records, the research notes and any script a run kept there;
-    // openapi-v1.json), and the description of `RunCompletedPayload.detail` states the limit of 1,000 characters where it said 300
-    // (orchestration.schema.json). Its wording changes no member, type or rule.
-    // With it, 1.77.0 carries a start during a stage's update. `startDirectRun` gains the optional query word `duringUpdate`
+    // 1.77.0 joins two changes. The first is a wording edit: the description of `StartDirectRunRequest.removeEarlierRecords` names every
+    // kind of record the worker's commit takes out (the goal card, the run log, the red records, the research notes and any script a run
+    // kept there; openapi-v1.json), and the description of `RunCompletedPayload.detail` states the limit of 1,000 characters where it said
+    // 300 (orchestration.schema.json). That edit changes no member, type or rule.
+    // The second adds members: a start during a stage's update. `startDirectRun` gains the optional query word `duringUpdate`
     // (`wait`): a start that arrives while a deploy holds the stage waits in the stage's queue. `StartRunResponse` gains the optional
     // `waitsForUpdate`, `RunSummary` the optional `updateWaitSince`, and the Run item the optional `updateWait` (`UpdateWait {since,
-    // behind}`). A request without the word, and every answer to it, is byte for byte the one of 1.76.0. Both OpenAPI documents change
-    // their info.version. The wire format of every other member is unchanged.
+    // behind}`). The start reply to a request without the word is byte for byte the one of 1.76.0. A run held by its own condition
+    // (`startWhen`) can still get `RunSummary.updateWaitSince` and the Run item's `updateWait`, without the word, when that condition
+    // comes true while a deploy holds the stage. Both OpenAPI documents change their info.version. The wire format of every other member
+    // is unchanged.
     (
         "1.77.0",
         "1643867779a0d0ca68d7ac61fc06d8d6f8aa649f8bb19d2a5571cf564282e4fb",
+    ),
+    // 1.78.0 joins three changes. The first is a wording edit (issue 1173): the description of `StartDirectRunRequest.prIntoBase`
+    // (openapi-v1.json) said that a request without it is byte for byte a request from before 1.75.0; it now says that this held in
+    // 1.75.0 and that from 1.76.0 on such a request can still hold `keepUploads`. That edit changes no member, type or rule.
+    // The second is the goal loop's stop in the session summary (issue 1174). `DirectSummary` gains the optional `goalStop`
+    // (`DirectGoalStop {rule, workFiles?}`, runtime.schema.json): the rule of the brake that ended the run and how many files of the
+    // delivered work differ from the run's base outside the harness's own records. run-session ends a run that such a stop for no
+    // progress left without a changed file `stalled`. A summary of a run the goal loop did not stop leaves it out and is byte for byte
+    // one of 1.77.0, and a reader of 1.77.0 ignores the member.
+    // The third is the reason of a review round skipped after the answer to a message that ended the goal loop (issue 1163): the
+    // description of `DirectReview.reason` (runtime.schema.json) lists the word `stop_message`; the member stays text, so a reader of
+    // 1.77.0 takes it as a reason of a later writer.
+    // Both OpenAPI documents change their info.version. The wire format of every other member is unchanged.
+    (
+        "1.78.0",
+        "e8a753e6dd5b0dd255f5da863eea4e00d8761d4e956dd92825d94db22fb9cd80",
     ),
 ];
 
@@ -2094,8 +2114,9 @@ fn i1157_frozen_1_76_0_is_a_new_line_and_the_1_75_0_line_did_not_move() {
     assert_eq!(next_line_after("1.76.0"), Some("1.77.0"));
 }
 
-/// 1.77.0 follows the
-/// 1.76.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+/// 1.77.0 (the wording edit: the kinds of record of `removeEarlierRecords` and the limit of `RunCompletedPayload.detail`; it also carries
+/// the members of a start during a stage's update, which the test below names) follows the 1.76.0 line: that line keeps its hash, the new
+/// line differs from it, and it was the newest until 1.78.0 followed it.
 #[test]
 fn b1062_frozen_1_77_0_is_a_new_line_and_the_1_76_0_line_did_not_move() {
     let v176: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.76.0").collect();
@@ -2110,7 +2131,9 @@ fn b1062_frozen_1_77_0_is_a_new_line_and_the_1_76_0_line_did_not_move() {
         "50b9ccfa1d05aa9e7847ebd6ec7fa5413b6dedab49aeaf1e2d590c64483c926e"
     );
     assert_ne!(v176[0].1, v177[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.77.0"));
+    // 1.78.0 followed it (issue 1173's wording of the prIntoBase note, issue 1174's goal loop's stop in the session summary and
+    // issue 1163's review skip reason after a Stop message): the line after it is that one's.
+    assert_eq!(next_line_after("1.77.0"), Some("1.78.0"));
 }
 
 /// 1.77.0 also carries a start during a stage's update:
@@ -2129,6 +2152,63 @@ fn b1053_frozen_1_77_0_is_a_new_line_and_the_1_76_0_line_did_not_move() {
         "50b9ccfa1d05aa9e7847ebd6ec7fa5413b6dedab49aeaf1e2d590c64483c926e"
     );
     assert_ne!(v176[0].1, v177[0].1);
+}
+
+/// 1.78.0 (issue 1173, wording only: the version the byte-for-byte claim of `StartDirectRunRequest.prIntoBase` holds for) follows the
+/// 1.77.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1173_frozen_1_78_0_is_a_new_line_and_the_1_77_0_line_did_not_move() {
+    let v177: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.77.0").collect();
+    let v178: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.78.0").collect();
+    assert_eq!(
+        (v177.len(), v178.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v177[0].1,
+        "1643867779a0d0ca68d7ac61fc06d8d6f8aa649f8bb19d2a5571cf564282e4fb"
+    );
+    assert_ne!(v177[0].1, v178[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.78.0"));
+}
+
+/// 1.78.0 (the goal loop's stop in the session summary: `DirectSummary.goalStop`, issue 1174) follows the 1.77.0 line: that line keeps
+/// its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1174_frozen_1_78_0_is_a_new_line_and_the_1_77_0_line_did_not_move() {
+    let v177: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.77.0").collect();
+    let v178: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.78.0").collect();
+    assert_eq!(
+        (v177.len(), v178.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v177[0].1,
+        "1643867779a0d0ca68d7ac61fc06d8d6f8aa649f8bb19d2a5571cf564282e4fb"
+    );
+    assert_ne!(v177[0].1, v178[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.78.0"));
+}
+
+/// 1.78.0 (issue 1163: the word `stop_message` of `DirectReview.reason`) follows the 1.77.0 line: that line keeps its hash, the new
+/// line differs from it, and it is the newest.
+#[test]
+fn i1163_frozen_1_78_0_is_a_new_line_and_the_1_77_0_line_did_not_move() {
+    let v177: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.77.0").collect();
+    let v178: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.78.0").collect();
+    assert_eq!(
+        (v177.len(), v178.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v177[0].1,
+        "1643867779a0d0ca68d7ac61fc06d8d6f8aa649f8bb19d2a5571cf564282e4fb"
+    );
+    assert_ne!(v177[0].1, v178[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.78.0"));
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.

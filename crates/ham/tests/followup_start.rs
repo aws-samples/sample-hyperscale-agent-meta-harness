@@ -63,7 +63,13 @@ impl ControlPlane for Scripted {
 
 /// A home with the user's rules, as `ham rules init` leaves it.
 fn env_with_rules(label: &str) -> (impl Fn(&str) -> Option<String>, std::path::PathBuf) {
-    let root = std::env::temp_dir().join(format!("ham-followup-{label}-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "ham-followup-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     let rules = root.join("config/ham/rules");
     std::fs::create_dir_all(&rules).unwrap();
     std::fs::write(rules.join("10-tdd.md"), "Write the test first.\n").unwrap();
@@ -205,7 +211,13 @@ async fn a_refusal_of_the_server_comes_back_in_its_own_words() {
 async fn missing_rules_stop_the_start_before_anything_is_sent() {
     let plane = Arc::new(Scripted::default());
     let api = Api::new(plane.clone());
-    let root = std::env::temp_dir().join(format!("ham-followup-norules-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "ham-followup-norules-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     std::fs::create_dir_all(&root).unwrap();
     let r = root.clone();
     let env = move |k: &str| match k {

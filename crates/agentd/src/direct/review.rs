@@ -16,7 +16,8 @@ use harness_protocol::direct::{
     REVIEW_RAN, REVIEW_RECORDS_DIR, REVIEW_SKIP_BLOCKED, REVIEW_SKIP_CANCELLED,
     REVIEW_SKIP_FILES_UNKNOWN, REVIEW_SKIP_FORCED_STOP, REVIEW_SKIP_NO_CHANGED_FILE,
     REVIEW_SKIP_NO_TIME, REVIEW_SKIP_NOT_DONE, REVIEW_SKIP_OFF, REVIEW_SKIP_QUESTION,
-    REVIEW_TOKEN_BASE, REVIEW_TOKEN_FACTS, ReviewMode, ReviewOptions, check_review, head_chars,
+    REVIEW_SKIP_STOP_MESSAGE, REVIEW_TOKEN_BASE, REVIEW_TOKEN_FACTS, ReviewMode, ReviewOptions,
+    check_review, head_chars,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -245,6 +246,9 @@ pub struct Gate<'a> {
     pub hook_stop: bool,
     /// The user's cancel is up: the run is ending as the user's stop, and no prompt goes out.
     pub cancelled: bool,
+    /// Issue 1163: the last turn answered a message of the user that ended the goal loop ([`crate::direct::hooks::DirectHook::answered_stop`]):
+    /// no prompt follows that answer.
+    pub stop_message: bool,
     /// How the last turn ended.
     pub raw: &'a RawEnd,
     /// The changed files the harness counted; `None` when it could not count.
@@ -255,7 +259,8 @@ pub struct Gate<'a> {
 }
 
 /// Why the round does not run, as the `DirectReview.reason` word; `None` when it runs. The first rule that applies wins, in this order: the
-/// round is off; the harness ended the run; the user cancelled; the last turn did not end with a message from the engine; a line of the message starts with `BLOCKED:`
+/// round is off; the harness ended the run; the user cancelled; the last turn answered a message that ended the goal loop (issue 1163); the
+/// last turn did not end with a message from the engine; a line of the message starts with `BLOCKED:`
 /// (any line, not only the last, so a quoted example also stops the round, which is the safe side); the last line of the message that holds a
 /// letter or a digit ends with a question mark; the harness could not count the changed files, or counted none; less than the guard is left.
 /// The label "reported done" and this rule share their condition (a message and at least one changed file), so a round never runs for a run that
@@ -269,6 +274,9 @@ pub fn skip_reason(g: &Gate<'_>) -> Option<&'static str> {
     }
     if g.cancelled {
         return Some(REVIEW_SKIP_CANCELLED);
+    }
+    if g.stop_message {
+        return Some(REVIEW_SKIP_STOP_MESSAGE);
     }
     if classify(g.raw).outcome != DirectOutcome::ReportedDone {
         return Some(REVIEW_SKIP_NOT_DONE);

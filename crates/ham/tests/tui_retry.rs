@@ -741,8 +741,6 @@ fn a_match_that_straddles_the_cut_of_a_linked_run_never_underlines_the_ellipsis(
     );
 }
 
-// Issue 1157, point 3: the retry of a blocked run that was started with files ham uploaded would be refused by the service, so the app
-// shows the refusal in place of the offer, and no Enter starts anything.
 // Issue 1157, point 3: when only the run's row of the list names its uploads and no detail does, the app shows the refusal from the row.
 #[test]
 fn i1157_a_blocked_run_whose_row_alone_names_its_uploads_gets_the_refusal_and_no_offer() {
@@ -764,6 +762,8 @@ fn i1157_a_blocked_run_whose_row_alone_names_its_uploads_gets_the_refusal_and_no
     assert!(retry_jobs(&second).is_empty(), "{second:?}");
 }
 
+// Issue 1157, point 3: the retry of a blocked run that was started with files ham uploaded would be refused by the service, so the app
+// shows the refusal in place of the offer, and no Enter starts anything.
 #[test]
 fn i1157_a_blocked_run_whose_files_were_uploaded_gets_the_refusal_and_no_offer() {
     let mut app = blocked();

@@ -994,3 +994,30 @@ async fn an_engine_that_dies_while_the_run_waits_closes_the_question_and_restart
     assert_eq!(s.fresh_sessions[0].trigger, "harness");
     assert!(s.fresh_sessions[0].restarted_process);
 }
+
+/// Issue 1167: the digest of a fresh session is redacted with every form of the run's secrets. The task quotes the session token in
+/// base64 (built here, from the stand-in token of the run), and the digest of the new session carries the task.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1167_the_digest_of_a_fresh_session_hides_the_base64_form_of_the_session_token() {
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(common::CANARY_TOKEN);
+    let mut o = opts("stuck_engine_stop_then_done", 30, &fresh_env());
+    o.prompt = format!("{PROMPT} The login header was {encoded}.");
+    let d = Direct::start(o).await;
+    d.aws.instruct_on(
+        "needs-input",
+        Answer::new(InstructAction::NewSessionWithPrompt).text("Poll the log file instead."),
+    );
+    run(&d).await;
+    let digest = String::from_utf8(
+        d.aws
+            .get(&keys::fresh_session_key(RUN, 2))
+            .expect("the trigger: a fresh session was started and its digest stored"),
+    )
+    .unwrap();
+    assert!(
+        digest.contains("The login header was <redacted>."),
+        "the task is in the digest, redacted: {digest}"
+    );
+    assert!(!digest.contains(&encoded), "{digest}");
+}

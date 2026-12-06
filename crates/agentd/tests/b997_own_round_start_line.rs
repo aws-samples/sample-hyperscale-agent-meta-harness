@@ -152,6 +152,7 @@ fn b997_the_module_counts_the_prompts_it_is_shown_and_starts_anew_when_the_engin
             no,
             session_id: "s-1",
             text: "Add percent_change with tests",
+            origin: None,
         }));
     };
     sent(1);

@@ -31,7 +31,8 @@ use harness_protocol::api::v1::DownloadUrlResponse;
 use harness_protocol::direct_input::{InstructAction, InstructOrigin};
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};
 use harness_protocol::store::{
-    AgentItem, ArtifactItem, ControlItem, GoalItem, IdempotencyItem, RunItem, event_shard,
+    AgentItem, ArtifactItem, ControlItem, GoalItem, IdempotencyItem, RepoAllowItem, RunItem,
+    event_shard,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -178,6 +179,15 @@ pub struct World {
     pub presigned: Mutex<Vec<(String, Duration)>>,
     /// Issue 1146: every presigned PUT, as (key, size, base64 SHA-256, lifetime).
     pub presigned_puts: Mutex<Vec<(String, u64, String, Duration)>>,
+    /// Issue 1176: the tag set of an object (`k=v`), by key: what a PUT with `x-amz-tagging` and a tagging call leave on it.
+    pub object_tags: Mutex<BTreeMap<String, String>>,
+    /// Issue 1176: a tagging call fails like a store that does not answer.
+    pub tag_down: AtomicBool,
+    /// Issue 1176: a tagging call of the one key named here fails like a store that does not answer, and leaves its tag set as it was;
+    /// every other key is tagged.
+    pub tag_fail_key: Mutex<Option<String>>,
+    /// Review of issue 1176: `Execution::start` and `start_hold` fail with this error and start nothing.
+    pub start_fails: Mutex<Option<StoreError>>,
     /// The version each presign was pinned to, in the order of `presigned`.
     pub presigned_versions: Mutex<Vec<Option<String>>>,
     /// Versions of objects that a newer object replaced at their key, by (key, version id), as a bucket that keeps versions
@@ -240,11 +250,24 @@ pub struct World {
     pub queue_refused: AtomicBool,
     /// The queue write fails like a throttled write.
     pub queue_unavailable: AtomicBool,
+    /// The repository allowlist by target (issue 1164: a start for a `cc:` repository reads its entry).
+    pub allow: Mutex<BTreeMap<String, RepoAllowItem>>,
+    /// Allowlist reads fail like a throttled table.
+    pub allow_down: AtomicBool,
 }
 
 impl World {
     pub fn new() -> World {
         World::default()
+    }
+    /// The entry `ham-admin repos allow <target>` writes.
+    pub fn allow(&self, target: &str) {
+        let item = RepoAllowItem {
+            target: target.parse().unwrap(),
+            added_by: ME.into(),
+            added_at: "2026-12-05T19:37:43Z".into(),
+        };
+        self.allow.lock().unwrap().insert(target.into(), item);
     }
     pub fn log(&self, line: impl Into<String>) {
         self.calls.lock().unwrap().push(line.into());
@@ -505,6 +528,24 @@ impl Store for &World {
             turns: Vec::new(),
             answered: Default::default(),
         })
+    }
+    async fn repo_allow_list(&self) -> Result<Vec<RepoAllowItem>, StoreError> {
+        self.log("repo_allow_list");
+        if self.allow_down.load(Ordering::SeqCst) {
+            return Err(unavailable("allowlist read"));
+        }
+        Ok(self.allow.lock().unwrap().values().cloned().collect())
+    }
+    /// The item under the target's key, as the DynamoDB store's `GetItem` reads it: whatever target the stored item names.
+    async fn repo_allow_get(
+        &self,
+        target: &harness_protocol::target::RepoTarget,
+    ) -> Result<Option<RepoAllowItem>, StoreError> {
+        self.log(format!("repo_allow_get {target}"));
+        if self.allow_down.load(Ordering::SeqCst) {
+            return Err(unavailable("allowlist read"));
+        }
+        Ok(self.allow.lock().unwrap().get(&target.to_string()).cloned())
     }
     async fn list_agents(&self, run_id: &str) -> Result<Vec<AgentItem>, StoreError> {
         self.log(format!("list_agents {run_id}"));
@@ -944,6 +985,7 @@ impl Blobs for &World {
         key: &str,
         size: u64,
         sha256_b64: &str,
+        tagging: Option<&str>,
         ttl: Duration,
     ) -> Result<control_api::handler::PresignedPut, StoreError> {
         self.log(format!("presign_put {key}"));
@@ -954,19 +996,63 @@ impl Blobs for &World {
             .lock()
             .unwrap()
             .push((key.into(), size, sha256_b64.into(), ttl));
+        let mut headers: BTreeMap<String, String> = [
+            ("content-length".to_string(), size.to_string()),
+            ("if-none-match".to_string(), "*".to_string()),
+            ("x-amz-checksum-sha256".to_string(), sha256_b64.to_string()),
+        ]
+        .into_iter()
+        .collect();
+        // Issue 1176: the tag set the PUT signs, as the S3 adapter signs it.
+        if let Some(t) = tagging {
+            headers.insert("x-amz-tagging".to_string(), t.to_string());
+        }
         Ok(control_api::handler::PresignedPut {
             url: format!(
                 "https://{BUCKET}.s3.us-east-1.amazonaws.com/{key}?X-Amz-Signature=0123456789abcdef&X-Amz-Security-Token=SESSIONTOKENVALUE"
             ),
-            headers: [
-                ("content-length".to_string(), size.to_string()),
-                ("if-none-match".to_string(), "*".to_string()),
-                ("x-amz-checksum-sha256".to_string(), sha256_b64.to_string()),
-            ]
-            .into_iter()
-            .collect(),
+            headers,
             expires_at: "2026-10-15T13:25:00Z".into(),
         })
+    }
+    async fn put_tagging(&self, key: &str, tagging: &str) -> Result<(), StoreError> {
+        self.log(format!("tag {key} {tagging}"));
+        if self.tag_down.load(Ordering::SeqCst)
+            || self.tag_fail_key.lock().unwrap().as_deref() == Some(key)
+        {
+            return Err(unavailable("object tagging"));
+        }
+        self.object_tags
+            .lock()
+            .unwrap()
+            .insert(key.into(), tagging.into());
+        Ok(())
+    }
+    /// The tag set of the object as a PUT with `x-amz-tagging` or a tagging call left it, as S3's GetObjectTagging gives it; a tagging
+    /// store that does not answer fails the read too, and an absent key is `NoSuchKey`.
+    async fn get_tagging(&self, key: &str) -> Result<Vec<(String, String)>, StoreError> {
+        self.log(format!("get_tagging {key}"));
+        if self.tag_down.load(Ordering::SeqCst) {
+            return Err(unavailable("object tagging"));
+        }
+        if !self.objects.lock().unwrap().contains_key(key) {
+            return Err(unavailable("NoSuchKey"));
+        }
+        Ok(self
+            .object_tags
+            .lock()
+            .unwrap()
+            .get(key)
+            .map(|set| {
+                set.split('&')
+                    .filter(|p| !p.is_empty())
+                    .map(|p| {
+                        let (k, v) = p.split_once('=').unwrap_or((p, ""));
+                        (k.to_string(), v.to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
     }
     async fn list_objects(
         &self,
@@ -1144,10 +1230,17 @@ pub fn etag_of(bytes: &[u8]) -> String {
 
 impl Execution for &World {
     async fn start(&self, name: &str, _: &Value) -> Result<(), StoreError> {
+        self.log(format!("start {name}"));
+        if let Some(e) = self.start_fails.lock().unwrap().clone() {
+            return Err(e);
+        }
         self.started.lock().unwrap().push(name.into());
         Ok(())
     }
     async fn start_hold(&self, name: &str, input: &Value) -> Result<(), StoreError> {
+        if let Some(e) = self.start_fails.lock().unwrap().clone() {
+            return Err(e);
+        }
         self.held.lock().unwrap().push((name.into(), input.clone()));
         Ok(())
     }

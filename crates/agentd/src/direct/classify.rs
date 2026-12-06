@@ -56,14 +56,50 @@ pub fn clean_message(text: &str) -> String {
 /// replaced by `<redacted>`. The engine is given session credentials, so a model can print them; none may leave in a
 /// message, an error or an event.
 ///
-/// The longest value is replaced first: a secret that contains another one would otherwise leave its tail behind once the shorter value
-/// had been replaced inside it.
+/// A value is found also with line breaks inside it at any position (`\n`, `\r\n`, raw or as JSON escapes: base64 that a tool wraps at
+/// a fixed width) and with the hex digits of a `%XX` in either case ([`harness_core::redact::value_ranges`]); the line breaks around it
+/// stay.
+///
+/// Overlapping matches are replaced as one: a secret that contains another one leaves no tail behind. This builds a matcher
+/// per call; a caller that redacts often with the same values keeps one ([`crate::secrets::SecretSet::redact`]).
 pub fn redact_known(text: &str, secrets: &[String]) -> String {
-    let mut ordered: Vec<&String> = secrets.iter().filter(|s| s.chars().count() >= 8).collect();
-    ordered.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    ordered.into_iter().fold(text.to_string(), |acc, s| {
-        acc.replace(s.as_str(), "<redacted>")
-    })
+    let kept: Vec<String> = secrets
+        .iter()
+        .filter(|s| s.chars().count() >= 8)
+        .cloned()
+        .collect();
+    replace_ranges(text, harness_core::redact::value_ranges(text, &kept))
+}
+
+/// `text` with each of `ranges` (byte ranges on character boundaries, in any order, two can overlap) replaced by `<redacted>`;
+/// overlapping ranges are replaced as one.
+pub fn replace_ranges(text: &str, mut ranges: Vec<(usize, usize)>) -> String {
+    if ranges.is_empty() {
+        return text.to_string();
+    }
+    ranges.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let (mut at, mut open): (usize, Option<(usize, usize)>) = (0, None);
+    for (start, end) in ranges {
+        match open {
+            Some((_, e)) if start < e => open = open.map(|(s, e)| (s, e.max(end))),
+            _ => {
+                if let Some((s, e)) = open {
+                    out.push_str(&text[at..s]);
+                    out.push_str("<redacted>");
+                    at = e;
+                }
+                open = Some((start, end));
+            }
+        }
+    }
+    if let Some((s, e)) = open {
+        out.push_str(&text[at..s]);
+        out.push_str("<redacted>");
+        at = e;
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// `text` with every AWS key ID (`ASIA` or `AKIA` followed by 12 or more capitals and digits) replaced by `<redacted>`. Newlines and
@@ -339,13 +375,13 @@ pub fn classify(raw: &RawEnd) -> Classified {
         Watched::Done(Err(e @ AcpError::ModelMismatch { .. })) => {
             classified(O::StoppedSetupFailed, T::Failed, Some(e.to_string()), None)
         }
-        // Row 9: the engine did not answer the cancel the harness wrote.
-        Watched::Done(Err(AcpError::CancelIgnored)) => classified(
-            O::StoppedByUser,
-            T::Cancelled,
-            Some("the engine did not answer session/cancel within the grace".into()),
-            None,
-        ),
+        // Row 9: the user's cancel the harness wrote, and the prompt it was written to never answered within the grace; or the driver
+        // ended the run for that cancel itself where nothing waited for an answer (issue 1026). The detail says which.
+        Watched::Done(Err(
+            e @ (AcpError::CancelIgnored
+            | AcpError::CancelWithNoPromptOpen
+            | AcpError::CancelAnsweredAtWork),
+        )) => classified(O::StoppedByUser, T::Cancelled, Some(e.to_string()), None),
         // Row 10: a JSON-RPC error answering the prompt, after the engine's own retries, or the stop with which an engine says that the
         // provider's content filter blocked the response (issue 1151, `AcpError::EngineBlocked`).
         Watched::Done(Err(e @ (AcpError::Rpc { .. } | AcpError::EngineBlocked { .. }))) => {

@@ -83,6 +83,8 @@ pub const NOT_TAKEN_WITHIN: Duration = Duration::from_secs(5);
 /// The prompt a module sent right after its interrupt, kept until its answer shows whether the engine took it.
 struct Resend {
     text: String,
+    /// Issue 1163: the module whose prompt it is.
+    origin: Option<&'static str>,
     tool_calls: u64,
     sent: Instant,
 }
@@ -660,6 +662,7 @@ where
                 detail: "the engine answered the prompt at once without a model call; it is sent once more",
             }));
             settle_after_cancel(client, collector).await;
+            collector.set_prompt_origin(sent.origin);
             stage = Stage::Prompt(sent.text);
             continue;
         }
@@ -812,11 +815,15 @@ where
                             }
                             raw.watched = match end.stop {
                                 OwnStop::User => {
-                                    // Marked as sent, as a hold marks the user's cancel it wrote.
+                                    // Marked as sent, as a hold marks the user's cancel it wrote. Issue 1026: no answer is waited
+                                    // for here, and the detail says what happened: the cancel written now with no prompt open, or
+                                    // the cancel written to the prompt that the working engine answered.
                                     if end.write_cancel {
                                         activity.cancel_written();
+                                        Watched::Done(Err(AcpError::CancelWithNoPromptOpen))
+                                    } else {
+                                        Watched::Done(Err(AcpError::CancelAnsweredAtWork))
                                     }
-                                    Watched::Done(Err(AcpError::CancelIgnored))
                                 }
                                 OwnStop::TimeLimit => Watched::TimedOut,
                             };
@@ -869,12 +876,16 @@ where
             }
             match vote {
                 Some(TurnVote::Prompt(text)) => {
+                    // Issue 1163: the stage's first prompt names the module whose vote it is.
+                    let origin = hooks.prompt_origin();
+                    collector.set_prompt_origin(origin);
                     // The prompt follows a module's interrupt: the engine may still be unwinding the cancelled run. The pipe is read
                     // until it is quiet before the prompt is written, and the prompt is kept to be sent again if the engine drops it.
                     if activity.interrupted() {
                         settle_after_cancel(client, collector).await;
                         resend = Some(Resend {
                             text: text.clone(),
+                            origin,
                             tool_calls: collector.tool_calls(),
                             sent: Instant::now(),
                         });
@@ -908,6 +919,7 @@ where
             {
                 After::Finish => true,
                 After::Run(next) => {
+                    collector.set_prompt_origin(None);
                     stage = next;
                     false
                 }
@@ -942,6 +954,7 @@ where
             .0
             {
                 Some(TurnVote::Prompt(text)) => {
+                    collector.set_prompt_origin(hooks.prompt_origin());
                     stage = Stage::Prompt(text);
                     continue;
                 }
@@ -958,6 +971,7 @@ where
                 mode: rp.mode,
                 hook_stop: hook_stop.is_some(),
                 cancelled: plan.cancel.as_ref().is_some_and(|c| *c.borrow()),
+                stop_message: hooks.answered_stop(),
                 raw: &raw,
                 files,
                 left: deadline.saturating_duration_since(Instant::now()),
@@ -985,6 +999,7 @@ where
                 );
                 round = Some(started_round);
                 round_ran = true;
+                collector.set_prompt_origin(None);
                 stage = Stage::Prompt(prompt);
                 continue;
             }
@@ -1029,6 +1044,7 @@ where
                     mode: rp.mode,
                     hook_stop: hook_stop.is_some(),
                     cancelled: plan.cancel.as_ref().is_some_and(|c| *c.borrow()),
+                    stop_message: hooks.answered_stop(),
                     raw: &raw,
                     files: last_files,
                     left: deadline.saturating_duration_since(Instant::now()),
@@ -1296,7 +1312,8 @@ where
             if cancel_up {
                 write_cancel(client, session).await;
                 activity.cancel_written();
-                return Hold::Ended(Watched::Done(Err(AcpError::CancelIgnored)));
+                // Issue 1026: no prompt is open, so no answer is waited for.
+                return Hold::Ended(Watched::Done(Err(AcpError::CancelWithNoPromptOpen)));
             }
             if now >= deadline {
                 write_cancel(client, session).await;
@@ -1472,11 +1489,13 @@ where
     collector.begin_prompt();
     let hooks = collector.hooks().clone();
     let no = collector.prompts_begun();
+    let origin = collector.take_prompt_origin();
     if !hooks.is_empty() {
         hooks.event(&Event::PromptSent(PromptSent {
             no,
             session_id,
             text,
+            origin,
         }));
     }
     // The modules and the recorder see the text as it was asked; the wire gets it through the engine's guard (none for most engines).

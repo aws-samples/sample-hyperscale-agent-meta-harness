@@ -383,6 +383,34 @@ fn row_9_a_cancel_the_engine_ignored_is_the_user_stopping_the_run() {
     assert!(c.detail.unwrap().contains("session/cancel"));
 }
 
+/// Issue 1026: the two ends of the user's stop that the driver makes itself, where nothing waited for an answer, read as the user's
+/// stop with a detail that says what happened; only the cancel that an open prompt never answered names the grace.
+#[test]
+fn row_9_the_users_stop_says_whether_an_answer_was_waited_for() {
+    for (e, detail) in [
+        (
+            AcpError::CancelIgnored,
+            "the engine did not answer session/cancel within the grace",
+        ),
+        (
+            AcpError::CancelWithNoPromptOpen,
+            "the user's cancel ended the run while no prompt was open: session/cancel was written to the engine and no answer was waited for",
+        ),
+        (
+            AcpError::CancelAnsweredAtWork,
+            "the user's cancel was written to the open prompt and the engine answered that prompt while it was at work by itself: the run ended at once and no other answer was waited for",
+        ),
+    ] {
+        let c = classify(&raw(Watched::Done(Err(e)), true, "so far"));
+        assert_eq!(c.outcome, DirectOutcome::StoppedByUser);
+        assert_eq!(c.turn_outcome, TurnOutcome::Cancelled);
+        assert_eq!(c.detail.as_deref(), Some(detail));
+        assert_eq!(c.fault_hint, None);
+        assert!(detail.chars().count() <= MAX_DIRECT_DETAIL_CHARS);
+        assert_eq!(banned_claim_word(detail), None, "{detail}");
+    }
+}
+
 // ---- rows 10 and 11: errors during the prompt --------------------------------------------------------------------------------
 
 #[test]

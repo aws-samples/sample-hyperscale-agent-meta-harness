@@ -43,7 +43,7 @@ fn summary_json() -> Value {
         "packages": {"enabled": true, "requests": 57, "bytes": 123_456_789,
                      "byPrefix": {"go": 0, "maven": 0, "npm": 10, "pypi": 40}, "statuses": {"200": 55, "404": 2}},
         "faultHint": null,
-        "versions": {"agentd": "0.1.0", "protocol": "1.77.0"}
+        "versions": {"agentd": "0.1.0", "protocol": "1.78.0"}
     })
 }
 
@@ -158,8 +158,8 @@ fn i1110_validate_refuses_more_rounds_than_the_limit_and_a_word_that_is_too_long
 }
 
 #[test]
-fn i1110_the_protocol_is_1_77_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.77.0");
+fn i1110_the_protocol_is_1_78_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.78.0");
 }
 
 #[test]

@@ -52,7 +52,7 @@ fn reason(e: &StoreError) -> &'static str {
     match e {
         StoreError::NotSetUp(_) => "not_set_up",
         StoreError::Unavailable(_) => "unavailable",
-        StoreError::Conflict | StoreError::BadCursor => "error",
+        StoreError::Conflict | StoreError::BadCursor | StoreError::Refused(_) => "error",
     }
 }
 

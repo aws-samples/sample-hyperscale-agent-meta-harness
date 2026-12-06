@@ -104,6 +104,7 @@ async fn b821_a_zip_run_in_the_middle_of_a_chain_does_not_lead_back_to_the_repos
     // follow-up is the run the request names, and that run is a zip run. A repository follow-up of REPO_RUN starts from REPO_RUN's own
     // head, which holds nothing of the zip run.
     let w = World::new();
+    w.allow(REPO);
     w.add_run(run_item(
         REPO_RUN,
         ME,

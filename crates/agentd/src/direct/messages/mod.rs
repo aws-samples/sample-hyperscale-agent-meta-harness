@@ -1679,6 +1679,26 @@ impl DirectHook for MessagesHook {
                 None => wiring,
             };
             self.bind(wiring);
+            // Issue 1163: a later machine of the run tells the goal module what the control plane holds as delivered before it, so the
+            // goal of this machine's loop has the messages its first prompt carries. Only those the harness vouches for: a record read
+            // from the run's storage is quoted as data in the first prompt and never joins the goal.
+            if ctx.env.turn > 1
+                && let Some(feed) = self.inner.heard.get()
+                && let Some(said) = self.inner.wiring.get().and_then(|w| w.said.as_ref())
+            {
+                // In the record's order, which is the server's (`Earlier::from_history`); an unconfirmed message keeps its mark.
+                let messages: Vec<crate::direct::hooks::EarlierMessage> = said
+                    .record()
+                    .messages
+                    .into_iter()
+                    .filter(|m| !m.inherited && !m.text.trim().is_empty())
+                    .map(|m| crate::direct::hooks::EarlierMessage {
+                        text: m.text,
+                        unconfirmed: m.unconfirmed,
+                    })
+                    .collect();
+                feed.delivered_before(&messages);
+            }
             Ok(())
         })
     }

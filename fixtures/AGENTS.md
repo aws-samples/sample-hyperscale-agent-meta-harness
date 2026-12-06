@@ -54,6 +54,8 @@ Owned by the root contract. `engines/<name>/` is owned with the matching `engine
 - `fanout-kata/oracle/`, `load-kata/oracle/` and `ts-lib/oracle/`: oracle tests with no repository beside them (pytest files in `fanout-kata`;
   pytest files, `cards.json` and a checker module in `load-kata`; vitest files in `ts-lib`). `infra/lib/stacks/delivery.ts` bundles each as a
   CDK asset: the PR-check build reads `oracle_fanout_kata`, `oracle_load_kata` and `oracle_ts_lib` as its secondary sources.
+- Fixture repositories (directories below `fixtures/` with their own package manifest, such as `python-calc/repo/` and `containers/tcprobe/`)
+  are data: they carry no `AGENTS.md`, and `scripts/dox_lint.py` exempts them.
 - Recorded data only: no secrets, session tokens, cookies, customer data or real credentials;
   transcripts carry placeholder IDs only. Synthetic entries carry `"synthetic": true` or say so in
   their child `AGENTS.md`.
@@ -82,6 +84,7 @@ uv run --no-project --python 3.12 python -m unittest
 | `direct-probe/AGENTS.md` | Isolation probe sources that the agentd sandbox tests read |
 | `direct-input/AGENTS.md` | The golden files of the user correction path: the `needs-input` question, its acknowledgements, the answer, the `instruct` control, the run-list member and the summary members |
 | `direct-messages/AGENTS.md` | The golden files of message control: the send request and answers, the messages page, the hand-out notice, the session report, the claim, seal and outcome calls and the stored message items |
+| `containers/AGENTS.md` | See that file. |
 | `lifecycle/AGENTS.md` | The live lifecycle validation: the baseline arm's rule files and the real output of the research judges that the driver's parser is tested on |
 | `research/AGENTS.md` | Row DIRECT-RESEARCH: the prompt of both arms (the pinned is-plain-obj repository and commit, the `ham-research` steps, one `curl` and `limits`) and the record-directory contract the judges read (`record.json`, the stored research objects, the placement listing, the delivered trees) |
 | `rules/AGENTS.md` | The earlier texts of the default rules file (`fixtures/rules/default-earlier/`, from git), whose hashes `crates/ham-core/assets/default-rules.history.json` lists, and every text the default review file has had (`fixtures/rules/review-defaults.json`, from git), whose earlier hashes `crates/ham-core/assets/default-review.history.json` lists; the tests of `ham rules init` read them |

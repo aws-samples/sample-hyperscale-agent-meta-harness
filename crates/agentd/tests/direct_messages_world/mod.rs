@@ -148,13 +148,22 @@ impl World {
         pids: &Path,
         goal: Option<Value>,
     ) -> Self {
-        let d = Direct::start(Opts {
-            scenario,
-            timeout_s: 120,
-            goal,
-            ..Opts::default()
-        })
-        .await;
+        Self::start_scenario_opts(
+            Opts {
+                scenario,
+                timeout_s: 120,
+                goal,
+                ..Opts::default()
+            },
+            settings,
+            pids,
+        )
+        .await
+    }
+
+    /// As [`World::start_scenario`], with the options of the session given whole (issue 1163: a stage with the review round on).
+    pub async fn start_scenario_opts(opts: Opts, settings: Settings, pids: &Path) -> Self {
+        let d = Direct::start(opts).await;
         let store = MemoryStore::new();
         let seen: Arc<dyn MessageStore> = store.clone();
         let hook = MessagesHook::new(seen, settings);

@@ -261,7 +261,13 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let d = std::env::temp_dir().join(format!("i1146-agentd-{tag}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!(
+        "i1146-agentd-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     std::fs::create_dir_all(&d).unwrap();
     Scratch(d)
 }

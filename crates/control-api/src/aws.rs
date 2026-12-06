@@ -1007,6 +1007,14 @@ impl Store for DynamoStore {
         Ok(out)
     }
 
+    async fn repo_allow_get(
+        &self,
+        target: &RepoTarget,
+    ) -> Result<Option<RepoAllowItem>, StoreError> {
+        self.get(keys::repo_allow_pk(target), keys::META.into())
+            .await
+    }
+
     async fn repo_allow_put(&self, item: &RepoAllowItem) -> Result<(), StoreError> {
         self.client
             .transact_write_items()
@@ -1759,6 +1767,7 @@ impl Blobs for S3Blobs {
         key: &str,
         size: u64,
         sha256_b64: &str,
+        tagging: Option<&str>,
         ttl: Duration,
     ) -> Result<PresignedPut, StoreError> {
         let length = i64::try_from(size)
@@ -1777,6 +1786,7 @@ impl Blobs for S3Blobs {
             .content_length(length)
             .checksum_sha256(sha256_b64)
             .if_none_match("*")
+            .set_tagging(tagging.map(str::to_string))
             .presigned(config)
             .await
             .map_err(unavailable)?;
@@ -1799,6 +1809,47 @@ impl Blobs for S3Blobs {
                 .collect(),
             expires_at: rfc3339(secs),
         })
+    }
+
+    /// Issue 1176: PutObjectTagging of the current version of `key`, one tag set as `k=v` (the form of `x-amz-tagging`).
+    async fn put_tagging(&self, key: &str, tagging: &str) -> Result<(), StoreError> {
+        let mut set = aws_sdk_s3::types::Tagging::builder();
+        for pair in tagging.split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            set = set.tag_set(
+                aws_sdk_s3::types::Tag::builder()
+                    .key(k)
+                    .value(v)
+                    .build()
+                    .map_err(unavailable)?,
+            );
+        }
+        self.client
+            .put_object_tagging()
+            .bucket(&self.bucket)
+            .key(key)
+            .tagging(set.build().map_err(unavailable)?)
+            .send()
+            .await
+            .map_err(unavailable)?;
+        Ok(())
+    }
+
+    /// Review of issue 1176: GetObjectTagging of the current version of `key`; the pairs of its tag set.
+    async fn get_tagging(&self, key: &str) -> Result<Vec<(String, String)>, StoreError> {
+        let out = self
+            .client
+            .get_object_tagging()
+            .bucket(&self.bucket)
+            .key(key)
+            .send()
+            .await
+            .map_err(unavailable)?;
+        Ok(out
+            .tag_set()
+            .iter()
+            .map(|t| (t.key().to_string(), t.value().to_string()))
+            .collect())
     }
 
     /// ListObjectsV2 with `StartAfter`; the keys, sizes and ETags of one page, in key order.
@@ -2001,6 +2052,33 @@ pub fn hold_machine_arn(run_arn: &str) -> Option<String> {
     run_arn.strip_suffix("-run").map(|p| format!("{p}-hold"))
 }
 
+/// Review of issue 1176: the error of a StartExecution that did not succeed. One of the refusals the operation lists (the execution quota,
+/// a name, input, ARN or machine it does not take, a KMS key it cannot use) means Step Functions started nothing: an earlier attempt of the
+/// SDK that had started the execution makes a repeat succeed or answer `ExecutionAlreadyExists`, never one of these. That is
+/// [`StoreError::Refused`], on which the route puts the waiting tag back on the run's uploads. Every other failure (no answer, a throttle,
+/// the KMS throttle, a fault of the service, an error the operation does not list) may follow an attempt that started it and stays
+/// [`StoreError::Unavailable`].
+fn start_error(
+    e: aws_sdk_sfn::error::SdkError<aws_sdk_sfn::operation::start_execution::StartExecutionError>,
+) -> StoreError {
+    let refused = e.as_service_error().is_some_and(|se| {
+        se.is_execution_limit_exceeded()
+            || se.is_invalid_arn()
+            || se.is_invalid_execution_input()
+            || se.is_invalid_name()
+            || se.is_kms_access_denied_exception()
+            || se.is_kms_invalid_state_exception()
+            || se.is_state_machine_deleting()
+            || se.is_state_machine_does_not_exist()
+            || se.is_validation_exception()
+    });
+    if refused {
+        StoreError::Refused(DisplayErrorContext(e).to_string())
+    } else {
+        unavailable(e)
+    }
+}
+
 impl Execution for SfnExecution {
     async fn start_hold(&self, name: &str, input: &Value) -> Result<(), StoreError> {
         let Some(hold) = hold_machine_arn(&self.state_machine_arn) else {
@@ -2026,7 +2104,7 @@ impl Execution for SfnExecution {
             {
                 Ok(())
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(start_error(e)),
         }
     }
 
@@ -2073,7 +2151,7 @@ impl Execution for SfnExecution {
             {
                 Ok(())
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(start_error(e)),
         }
     }
 

@@ -1511,6 +1511,7 @@ fn b824_without_the_goal_loop_or_with_opencode_nothing_is_counted_outside_the_pr
         no: 1,
         session_id: "s1",
         text: "build it",
+        origin: None,
     }));
     hook.on_event(&Event::PromptReplied(PromptReplied {
         no: 1,

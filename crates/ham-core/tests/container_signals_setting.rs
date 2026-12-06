@@ -39,8 +39,9 @@ fn request_json(cfg: &Config, extra: &[&str]) -> Value {
 fn b632_the_registry_has_the_row_as_its_last_key_with_the_default_list_and_the_compute_member() {
     // The default_engine row, the update_source row, the two copy interval rows and the row of the delivery
     // note follow it now, the row of reading a stopped session's storage back, the row of the update notice and the row of the earlier run's records,
-    // and the rows after those up to the switch of where a pull request of a run started from another branch points (issue 1114) and the wait in the stage's queue.
-    let last = Key::ALL.len() - 18;
+    // and the rows after those up to the switch of where a pull request of a run started from another branch points (issue 1114), the wait in the stage's queue
+    // and the row that keeps uploads (issue 1176).
+    let last = Key::ALL.len() - 19;
     assert_eq!(Key::ALL[last], Key::RunContainerSignals);
     assert_eq!(ROWS.len(), Key::ALL.len());
     assert_eq!(KEYS.len(), Key::ALL.len());
@@ -50,9 +51,10 @@ fn b632_the_registry_has_the_row_as_its_last_key_with_the_default_list_and_the_c
     assert_eq!(row.kind, Kind::Signals);
     assert_eq!(row.default_text, "default");
     assert_eq!(row.default, DefaultValue::Absent);
-    assert_eq!(row.flag, "");
+    // Issue 1165: the option `--container-signals <signals>` sets the list for one run and wins over the file.
+    assert_eq!(row.flag, "--container-signals <signals>");
     assert_eq!(row.env, "");
-    assert_eq!(row.order, Order::FileOnly);
+    assert_eq!(row.order, Order::FlagFile);
     assert_eq!(row.group, Group::Limits);
     assert_eq!(row.since, 1);
     assert_eq!(row.applies, Applies::NextRun);

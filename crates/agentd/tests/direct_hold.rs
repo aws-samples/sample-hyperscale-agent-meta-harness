@@ -3701,3 +3701,165 @@ async fn b995_a_late_wait_that_is_not_work_is_dropped_and_the_run_is_not_held_fo
         "the work tree was measured again at the second stop: the run was held for a vote that came back after the cancel"
     );
 }
+
+// ---- the detail of the user's stop: what was waited for (issue 1026) ----------------------------------------------------------------
+
+/// The detail of a user's stop in which `session/cancel` was written to an open prompt and the engine sent no answer for the grace.
+const NO_ANSWER_IN_THE_GRACE: &str = "the engine did not answer session/cancel within the grace";
+
+/// The detail of a user's stop that the driver made itself where no prompt was open: the cancel was written and nothing waited for
+/// an answer.
+const ENDED_WITH_NO_PROMPT_OPEN: &str = "the user's cancel ended the run while no prompt was open: session/cancel was written to the engine and no answer was waited for";
+
+/// Issue 1026: the user's cancel ends a hold for an engine at work at once. No prompt is open, so nothing waits for an answer, and
+/// the detail says so. Before, it read as a cancel the engine had not answered within the grace.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_that_ends_a_hold_at_once_says_that_no_answer_was_waited_for() {
+    let holder = Holder::new("goal", "NEVER");
+    let (controls, _) = TurnControls::new();
+    let c = controls.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        c.deliver(&[PendingControl::Cancel]);
+    });
+    let t0 = tokio::time::Instant::now();
+    let run = drive(
+        vec![vec![chunk("first"), Step::Finish, Step::Silent]],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![holder.clone()],
+        Some(controls),
+    )
+    .await;
+    // TRIGGER PRESENT: the run was held, and the cancel ended the hold before any grace could pass.
+    assert!(
+        !holder.asks.lock().unwrap().is_empty(),
+        "the run was never held: the test proves nothing"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(8),
+        "{:?}: a grace was waited for",
+        t0.elapsed()
+    );
+    was_the_users_stop(&run);
+    assert_eq!(
+        classify(&run.end.raw).detail.as_deref(),
+        Some(ENDED_WITH_NO_PROMPT_OPEN)
+    );
+}
+
+/// Issue 1026: the user's cancel is up at the first stop and a round of the engine's own is open. The driver writes the cancel and
+/// ends the run at once (`NoWait::end`); nothing waits for an answer, and the detail says so.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_at_the_first_stop_with_a_round_open_says_that_no_answer_was_waited_for() {
+    let rounds = Rounds::new(true);
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 1);
+    let t0 = tokio::time::Instant::now();
+    let run = drive(
+        vec![goes_on_by_itself()],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![at.clone(), rounds.clone()],
+        Some(controls),
+    )
+    .await;
+    // TRIGGER PRESENT: the cancel was delivered at the answer of the first prompt, and the question about an open round was put.
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer: the test proves nothing"
+    );
+    assert_eq!(rounds.questions(), 1);
+    assert!(
+        t0.elapsed() < Duration::from_secs(2),
+        "{:?}: a grace was waited for",
+        t0.elapsed()
+    );
+    was_the_users_stop(&run);
+    assert_eq!(
+        classify(&run.end.raw).detail.as_deref(),
+        Some(ENDED_WITH_NO_PROMPT_OPEN)
+    );
+}
+
+/// Issue 1026, the other side: the user's cancel is written to an open prompt and the engine sends nothing more. The client waits
+/// the grace for the prompt's answer, and the detail still names the unanswered cancel.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_the_open_prompt_never_answered_names_the_unanswered_cancel() {
+    let (controls, _) = TurnControls::new();
+    let c = controls.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        c.deliver(&[PendingControl::Cancel]);
+    });
+    let t0 = tokio::time::Instant::now();
+    let run = drive(
+        vec![vec![chunk("first"), Step::Silent]],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![Rounds::new(false)],
+        Some(controls),
+    )
+    .await;
+    // TRIGGER PRESENT: the grace of 10 s after the cancel passed.
+    assert!(
+        t0.elapsed() >= Duration::from_secs(15),
+        "{:?}: the grace was not waited for",
+        t0.elapsed()
+    );
+    was_the_users_stop(&run);
+    assert_eq!(
+        classify(&run.end.raw).detail.as_deref(),
+        Some(NO_ANSWER_IN_THE_GRACE)
+    );
+}
+
+/// The detail of a user's stop that the driver made itself after the engine answered the prompt the cancel was written to, while
+/// it was at work by itself: nothing more was waited for.
+const ANSWERED_AT_WORK: &str = "the user's cancel was written to the open prompt and the engine answered that prompt while it was at work by itself: the run ended at once and no other answer was waited for";
+
+/// Issue 1026: the driver held the run for an engine at work, a module's prompt went out, and the user's cancel was written to
+/// that open prompt. The engine answered the prompt with its own end of turn. The driver ends the run as the user's stop at
+/// once and writes no second cancel (`NoWait::end`); nothing waited for an answer the engine did not give, and the detail says so.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_written_to_a_prompt_the_working_engine_answered_says_what_was_answered() {
+    let holder = Holder::new("goal", "NEVER").with_votes(vec![
+        TurnVote::Wait {
+            until: Duration::from_secs(1),
+        },
+        TurnVote::Prompt("go on".into()),
+    ]);
+    let (controls, _) = TurnControls::new();
+    let c = controls.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        c.deliver(&[PendingControl::Cancel]);
+    });
+    let t0 = tokio::time::Instant::now();
+    let run = drive(
+        vec![
+            vec![chunk("first"), Step::Finish],
+            vec![chunk("second"), Step::AtCancel("end_turn")],
+        ],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![holder.clone()],
+        Some(controls),
+    )
+    .await;
+    // TRIGGER PRESENT: the first stop was held, the module's prompt went out, and the engine answered it with its own end of
+    // turn after the cancel was written to it.
+    assert_eq!(holder.asks.lock().unwrap().len(), 2, "{:?}", holder.asks);
+    assert_eq!(count(&run.received, "session/prompt"), 2);
+    assert!(
+        matches!(&run.end.raw.watched, agentd::acp::Watched::Done(Err(_))),
+        "the driver did not end the run itself: the test proves nothing ({:?})",
+        run.end.raw.watched
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(8),
+        "{:?}: a grace was waited for",
+        t0.elapsed()
+    );
+    was_the_users_stop(&run);
+    assert_eq!(
+        classify(&run.end.raw).detail.as_deref(),
+        Some(ANSWERED_AT_WORK)
+    );
+}

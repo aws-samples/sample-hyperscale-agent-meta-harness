@@ -116,6 +116,8 @@ pub struct Inner {
     pub update_tail: Option<String>,
     /// Issue 1145: the hold executions started, by name and input.
     pub held: Vec<(String, Value)>,
+    /// Repository names the stage's rule lists besides the default `hamh-e2e-*` ([`Mem::allow_repo`] adds a name the default does not cover).
+    pub repo_names: Vec<String>,
     pub idem: BTreeMap<String, IdempotencyItem>,
     pub runs: BTreeMap<String, RunItem>,
     pub goals: BTreeMap<String, GoalItem>,
@@ -1415,6 +1417,27 @@ impl Mem {
             .collect()
     }
 
+    /// The stage allows `target` (`cc:<name>`) for runs, as `ham-admin repos allow` and setup's `--repo-name` do (issue 1164: a start for a repository
+    /// reads its entry): the allowlist entry, and a name the default rule `hamh-e2e-*` does not cover is added to the stage's rule.
+    pub fn allow_repo(&self, target: &str) {
+        let parsed: harness_protocol::target::RepoTarget = target.parse().unwrap();
+        let mut g = self.inner.lock().unwrap();
+        if let harness_protocol::target::RepoTarget::CodeCommit { name } = &parsed
+            && !name.starts_with("hamh-e2e-")
+            && !g.repo_names.contains(name)
+        {
+            g.repo_names.push(name.clone());
+        }
+        g.allow.insert(
+            target.into(),
+            RepoAllowItem {
+                target: parsed,
+                added_by: ME.into(),
+                added_at: "2026-09-25T20:00:00Z".into(),
+            },
+        );
+    }
+
     /// Stores `bytes` as the S3 object `key` (no artifact item): a verified bundle, a snapshot record.
     pub fn put_object(&self, key: &str, bytes: Vec<u8>) {
         let etag = format!("\"{}\"", &sha256_hex(&bytes)[..32]);
@@ -1814,13 +1837,23 @@ impl Fake {
             let run = v1_path["/v1/runs/".len()..v1_path.len() - "/messages".len()].to_string();
             self.mem.needs_input(&run, "engine_stop");
         }
+        let repo_names = {
+            let extra = self.mem.inner.lock().unwrap().repo_names.clone();
+            if extra.is_empty() {
+                Default::default()
+            } else {
+                let mut entries = extra;
+                entries.push(control_api::repo_names::DEFAULT_ENTRY.to_string());
+                control_api::repo_names::RepoNames::from_entries(&entries).unwrap()
+            }
+        };
         let deps = Deps {
             store: self.mem.clone(),
             blobs: self.mem.clone(),
             execution: self.mem.clone(),
             account: "800000000022".into(),
             operators: vec!["arn:aws:sts::800000000022:assumed-role/Admin/*".into()],
-            repo_names: Default::default(),
+            repo_names,
             default_model: None,
             default_engine: None,
             opencode_default_model: None,

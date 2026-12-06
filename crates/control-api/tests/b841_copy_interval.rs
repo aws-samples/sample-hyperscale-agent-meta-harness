@@ -111,6 +111,7 @@ async fn b823_b847_a_copy_every_15_seconds_is_stored_with_the_target_of_a_zip_on
         json!({"mode": "repo", "repo": "cc:hamh-e2e-python-calc"}),
     ] {
         let w = World::new();
+        w.allow("cc:hamh-e2e-python-calc");
         let (status, v) = start(
             &w,
             "k-5",

@@ -238,9 +238,19 @@ fn check(name: &str, d: &Direct) {
 /// The options every golden scenario starts from. Agentd copies the work after a tool call and on a timer while the engine works, and
 /// whether such a copy is stored before a short scenario ends depends on timing; with the looks off (`snapshotEveryS` 0) each stream holds
 /// the one copy every run makes, the copy of the end, at the same place every time.
+///
+/// Issue 1169: the streams were recorded on a host without the worker image's goal plugin folder, so the goal module was not in the
+/// run. A ham session has that folder (`/opt/harness/engine/plugins`), the module joined its runs and 13 of the 19 tests failed at its
+/// first line. Every golden run is therefore on a host whose plugin folder is an empty folder of its own, whatever the machine has;
+/// the engine has no user of its own on either host (`Config::engine_user` of the rig is `None`). The streams hold no line of the
+/// secret scan of the end commit either, so a golden run names no scanner (`Opts::host_gitleaks`): the rig's default is the worker
+/// image's gitleaks, which a ham session and a clean-checkout report have and a host without that image's tools lacks. Where agentd binds its
+/// credential socket is the rig's own too, short enough for a unix socket under any `TMPDIR` (`direct_support::short_runtime_dir`).
 fn golden_opts() -> Opts {
     Opts {
         snapshot_every_s: Some(0),
+        host_plugin_dir: Some(common::scratch("no-plugins")),
+        host_gitleaks: Some(None),
         ..Opts::default()
     }
 }
@@ -819,6 +829,172 @@ async fn b993_a_run_that_ends_before_its_limit_with_the_prompt_held_is_not_taken
     assert!(
         why.starts_with("the stand-in engine had the run's cancel "),
         "{why}"
+    );
+}
+
+/// Issue 1169: the variable a golden run reads the goal plugin folder from on a host that has none of its own settings
+/// (`agentd::direct::goal::settings::DEFAULT_PLUGIN_DIR` when it is unset).
+const PLUGIN_DIR_VAR: &str = "AGENTD_GOAL_PLUGIN_DIR";
+
+/// Issue 1169: runs `golden_reported_done` in a copy of this test program whose environment names `plugins` as the goal plugin folder
+/// of the host, and asks that it passed. The golden streams are one record for every host, so a host's folder must not change them.
+/// The engine user needs no such run: the rig names none (`Config::engine_user` is `None`), and no golden run reads
+/// `AGENTD_ENGINE_USER`, which only `Config::from_env` reads.
+fn golden_on_a_host_with(plugins: &std::path::Path) {
+    if std::env::var_os("GOLDEN_UPDATE").is_some() {
+        // A run that records the files compares nothing.
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "golden_reported_done",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(PLUGIN_DIR_VAR, plugins)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success() && text.contains("test result: ok. 1 passed"),
+        "golden_reported_done with {PLUGIN_DIR_VAR}={}: {:?}\n{text}",
+        plugins.display(),
+        out.status
+    );
+}
+
+/// Issue 1169: a host that has the worker image's goal plugin folder (a ham session) reads the recorded stream. In such a
+/// session 13 of the 19 tests of this file failed, at the first line the goal module writes
+/// (`direct turn goal loop: command evidence off: the engine has no user of its own`).
+#[test]
+fn golden_host_with_the_image_plugin_folder_reads_the_recorded_stream() {
+    let plugins = common::plugin_folder();
+    // TRIGGER PRESENT: read from the environment, this folder turns the goal module on.
+    let settings = agentd::direct::goal::settings::GoalSettings::from_lookup(&|k| {
+        (k == PLUGIN_DIR_VAR).then(|| plugins.display().to_string())
+    });
+    assert!(
+        agentd::direct::goal::GoalHook::for_engine("cline", settings).is_some(),
+        "the folder {} does not turn the goal module on",
+        plugins.display()
+    );
+    golden_on_a_host_with(&plugins);
+}
+
+/// Issue 1169: a host without a goal plugin folder (a build host) reads the recorded stream.
+#[test]
+fn golden_host_without_a_plugin_folder_reads_the_recorded_stream() {
+    let empty = common::scratch("no-plugins");
+    golden_on_a_host_with(&empty);
+}
+
+/// Issue 1169: a folder like the one the report of a run gives its test steps as `TMPDIR` (`direct::report`: `<data>/report-<ULID>/tmp`
+/// below the run's data folder), made below this host's own `TMPDIR` and padded to the 91 bytes of the folder that reproduced the
+/// report's failure in a ham session, so it is as long on a host whose `TMPDIR` is short. The clean-checkout report of head
+/// 5c90c901dfce ran this file there and 18 of 22 tests failed: the first line of `golden_nudge` that differed was `direct turn commit secret scan not run:
+/// this session saves no copies, so the commit holds every file`, and the limit test ended `StoppedSetupFailed`.
+fn report_tmpdir() -> PathBuf {
+    const REPORT_TMPDIR_BYTES: usize = 91;
+    let tail = "report-01M95ABCDEFGHJKMNPQRSTVWXY/tmp";
+    let base = std::env::temp_dir();
+    let short = base.join(tail).as_os_str().len();
+    let tmp = if short >= REPORT_TMPDIR_BYTES {
+        base.join(tail)
+    } else {
+        // One folder name fills the difference (and the separator it adds).
+        let pad = "p".repeat((REPORT_TMPDIR_BYTES - short).max(2) - 1);
+        base.join(pad).join(tail)
+    };
+    std::fs::create_dir_all(&tmp).unwrap();
+    tmp
+}
+
+/// Issue 1169: a golden run on the host of a clean-checkout report (its `TMPDIR` is [`report_tmpdir`]) reads the recorded stream. The
+/// child test process gets the report's `TMPDIR` and nothing else changed, so what a golden run takes from that host is what the
+/// rig derives from `TMPDIR`.
+#[test]
+fn golden_host_with_the_report_tmpdir_reads_the_recorded_stream() {
+    if std::env::var_os("GOLDEN_UPDATE").is_some() {
+        return;
+    }
+    let tmp = report_tmpdir();
+    // TRIGGER PRESENT: below this folder the runtime folder of the rig before this change (`dd<pid>-<n>-<suffix>`) would put the
+    // credential socket at a path longer than the 107 bytes a unix socket path holds.
+    let old_socket = tmp.join("dd4194304-0-fffff").join("creds.sock");
+    assert!(
+        old_socket.as_os_str().len() > direct_support::SOCKET_PATH_MAX,
+        "{} fits a unix socket path",
+        old_socket.display()
+    );
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "golden_reported_done",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("TMPDIR", &tmp)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success() && text.contains("test result: ok. 1 passed"),
+        "golden_reported_done with TMPDIR={}: {:?}\n{text}",
+        tmp.display(),
+        out.status
+    );
+}
+
+/// Issue 1169: what a golden run is given of its host. Its goal settings name an empty plugin folder of its own, so the goal module
+/// is not in the run whatever the machine has, and it names no engine user.
+#[tokio::test(flavor = "multi_thread")]
+async fn golden_runs_name_an_empty_plugin_folder_and_no_engine_user() {
+    let d = Direct::start(golden_opts()).await;
+    let goal = d
+        .app
+        .goal_settings
+        .get()
+        .expect("a golden run takes the goal settings of its host from the test");
+    assert!(goal.plugin_dir.is_dir(), "{}", goal.plugin_dir.display());
+    assert_eq!(
+        std::fs::read_dir(&goal.plugin_dir).unwrap().count(),
+        0,
+        "{}",
+        goal.plugin_dir.display()
+    );
+    assert!(
+        agentd::direct::goal::GoalHook::for_engine("cline", goal.clone()).is_none(),
+        "the goal module is not in a golden run"
+    );
+    assert_eq!(d.app.cfg.engine_user, None);
+}
+
+/// Issue 1169: a golden run names no secret scanner of the end commit, whatever the machine has. The rig's default is the worker
+/// image's path (`agentd::leave_out::DEFAULT_GITLEAKS_BIN`), which a ham session and the host of a clean-checkout report have and a
+/// build host has not; none of the recorded streams holds a line of that scan. Its credential socket fits a unix socket path.
+#[tokio::test(flavor = "multi_thread")]
+async fn golden_runs_name_no_scanner_of_the_end_commit() {
+    let d = Direct::start(golden_opts()).await;
+    assert_eq!(
+        d.app.cfg.direct.gitleaks_bin, None,
+        "a golden run reads the host's scanner"
+    );
+    let socket = d.app.cfg.runtime_dir.join("creds.sock");
+    assert!(
+        socket.as_os_str().len() <= direct_support::SOCKET_PATH_MAX,
+        "{} is longer than a unix socket path may be",
+        socket.display()
     );
 }
 

@@ -325,7 +325,8 @@ pub const OPEN_READS: usize = 64;
 /// up to the count may be the run of a later prompt of the driver whose end line is not written yet, and says nothing. A count
 /// of 0 reads as 1: the first run of an engine process is never a round of its own. The caller's count is made against the
 /// process whose runs the log numbers: it starts anew when a fresh session starts the engine anew, and goes on in a fresh
-/// session that keeps the process.
+/// session that keeps the process. The goal module puts the look with [`follow_up_open_from`], which reads only the
+/// lines of the engine process that runs now (issue 1045).
 ///
 /// The log is read from its start with a reader of its own: no other reader's place moves and nothing is written. The answer is
 /// yes only from a log that was read to its end: the size read of a poll found the reader's place at the file's length. It is
@@ -346,9 +347,39 @@ pub type ReadAt<'a> = &'a mut dyn FnMut(&std::fs::File, &mut [u8], u64) -> std::
 
 /// [`follow_up_open`] with the read of the file handed in ([`ReadAt`]).
 pub fn follow_up_open_with(path: &std::path::Path, prompts_begun: u32, read: ReadAt<'_>) -> bool {
+    open_from(path, 0, prompts_begun, read)
+}
+
+/// Issue 1045: [`follow_up_open`] judged by the engine process that runs now. `from` is the length the log had when that
+/// process was started ([`log_len`] at the restart; 0 for the first process of a run). The log holds the lines of each
+/// process in the order the processes ran, so a line before `from` was written by a process that is gone. A process that died
+/// inside a round of its own leaves that round's start as the log's last line until the new process writes its first line,
+/// and that start is no round of the process that runs now. So the log is read from `from` on: no line there says nothing.
+/// A log shorter than `from` was cut and says nothing too.
+pub fn follow_up_open_from(path: &std::path::Path, from: u64, prompts_begun: u32) -> bool {
+    open_from(path, from, prompts_begun, &mut |file, buf, at| {
+        file.read_at(buf, at)
+    })
+}
+
+/// Issue 1045: the length of the log at `path` now, in bytes; 0 when there is no regular file reached without a link.
+pub fn log_len(path: &std::path::Path) -> u64 {
+    open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()
+    .and_then(|fd| fstat(&fd).ok())
+    .filter(|st| FileType::from_raw_mode(st.st_mode) == FileType::RegularFile)
+    .map_or(0, |st| u64::try_from(st.st_size).unwrap_or(0))
+}
+
+fn open_from(path: &std::path::Path, from: u64, prompts_begun: u32, read: ReadAt<'_>) -> bool {
     // The runs numbered up to this may be the runs of the driver's own prompts.
     let driver_runs = u64::from(prompts_begun.max(1));
     let mut reader = RoundsReader::new(path.to_path_buf());
+    reader.offset = from;
     let mut open = false;
     for _ in 0..OPEN_READS {
         let polled = reader.poll_with(&mut *read);

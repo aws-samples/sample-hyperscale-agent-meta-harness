@@ -137,12 +137,15 @@ const THE_ENGINES_OUTCOME: Today = Today {
     turn_ended: "turn ended: reported_done | Cline reported done | completed | end_turn",
 };
 
-/// The run ends as the user's stop, and the engine is told once.
+/// The run ends as the user's stop, and the engine is told once. The driver writes the cancel where no prompt is open and waits
+/// for no answer, and the detail says so (issue 1026; before, it named a cancel the engine had not answered within the grace).
 const THE_USERS_STOP: Today = Today {
     outcome: DirectOutcome::StoppedByUser,
     cline: "Cline stopped: you stopped the run",
     opencode: "OpenCode stopped: you stopped the run",
-    detail: Some("the engine did not answer session/cancel within the grace"),
+    detail: Some(
+        "the user's cancel ended the run while no prompt was open: session/cancel was written to the engine and no answer was waited for",
+    ),
     cancels_written: 1,
     turn_ended: "turn ended: stopped_by_user | Cline stopped: you stopped the run | cancelled | no stop reason",
 };

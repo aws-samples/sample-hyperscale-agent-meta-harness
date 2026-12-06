@@ -288,7 +288,8 @@ pub struct ResolvedRun {
     /// The machine kind of this run: `--compute` over `run.compute` of the file. `Microvm` and `Instances` reach the request as the `compute`
     /// member; `Auto` and unset send none, so the stage's own policy decides and the request is the one an older client sends.
     pub compute: Option<ComputeMode>,
-    /// `run.container_signals` of the file as the entries of the list: they reach the request inside `compute`, also when the mode is `auto`.
+    /// `--container-signals` over `run.container_signals` of the file (issue 1165) as the entries of the list: they reach the request inside
+    /// `compute`, also when the mode is `auto`.
     /// Unset sends none, so the stage's built-in list decides and the request is the one an older client sends.
     pub container_signals: Option<Vec<String>>,
     /// The most seconds this run may take in all: `--max-run-hours` over `run.max_run_hours` of the file, in seconds. Unset sends no member, so the
@@ -329,6 +330,9 @@ pub struct ResolvedRun {
     pub content_filter_switch: Option<bool>,
     /// Issue 1114: `run.pr_into_base` of the file: only `false` reaches the request, as `prIntoBase`; on, or nothing set, sends no member.
     pub pr_into_base: Option<bool>,
+    /// Issue 1176: `--keep-uploads` or `run.keep_uploads = true` of the file: the request carries `keepUploads: true`, so the stage keeps the
+    /// files `--attach` uploaded after the run ends. Off, or nothing set, sends no member, and the stage deletes them at the run's end.
+    pub keep_uploads: bool,
     /// The six keys that move limits of the worker:
     /// what is set reaches the request as the `limits` member, the
     /// research budgets in bytes. Nothing set sends no member.
@@ -391,6 +395,7 @@ impl ResolvedRun {
             .map(|r| with_idle_timeout_retries_setting(r, self.idle_timeout_retries))
             .map(|r| with_content_filter_switch_setting(r, self.content_filter_switch))
             .map(|r| with_pr_into_base_setting(r, self.pr_into_base))
+            .map(|r| with_keep_uploads_setting(r, self.keep_uploads))
             .map(|r| with_limits_setting(r, &self.limits))
             .map(|r| with_engine_choice(r, self.engine))
             .map(|mut r| {
@@ -731,16 +736,21 @@ fn resolve_run_settings_of(
         Key::RunCompute,
         layer(args.compute.is_some(), run.compute.is_some()),
     ));
-    let container_signals = match run.container_signals.as_deref() {
+    // Issue 1165: `--container-signals` sets the list of this run and wins over `run.container_signals` of the file; the file stays as it is.
+    let file_signals = match run.container_signals.as_deref() {
         Some(text) => Some(
             crate::container_signals::parse_setting(text)
                 .map_err(SettingsError::ContainerSignals)?,
         ),
         None => None,
     };
+    let container_signals = args.container_signals.clone().or(file_signals);
     origins.push((
         Key::RunContainerSignals,
-        layer(false, run.container_signals.is_some()),
+        layer(
+            args.container_signals.is_some(),
+            run.container_signals.is_some(),
+        ),
     ));
     let max_run_hours = args.max_run_hours.or(run.max_run_hours);
     origins.push((
@@ -810,6 +820,11 @@ fn resolve_run_settings_of(
         layer(false, run.content_filter_switch.is_some()),
     ));
     origins.push((Key::RunPrIntoBase, layer(false, run.pr_into_base.is_some())));
+    // Issue 1176: `--keep-uploads` keeps the uploads of this run whatever the file says; without it the file's `run.keep_uploads` decides.
+    origins.push((
+        Key::RunKeepUploads,
+        layer(args.keep_uploads, run.keep_uploads.is_some()),
+    ));
     origins.sort_by_key(|(k, _)| *k);
     Ok(ResolvedRun {
         args: out,
@@ -857,6 +872,7 @@ fn resolve_run_settings_of(
             .filter(|n| *n != harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES),
         content_filter_switch: run.content_filter_switch.filter(|on| !on),
         pr_into_base: run.pr_into_base.filter(|on| !on),
+        keep_uploads: args.keep_uploads || run.keep_uploads == Some(true),
         limits: RunLimits {
             interrupts: run.max_interrupts,
             questions: run.max_questions,
@@ -1108,6 +1124,19 @@ pub fn with_pr_into_base_setting(
 ) -> StartDirectRunRequest {
     let mut request = request;
     request.pr_into_base = (on == Some(false)).then_some(false);
+    request
+}
+
+/// `request` with the user's choice to keep the uploaded files (issue 1176: `--keep-uploads`, or `run.keep_uploads = true`): only `true` is
+/// sent (`keepUploads: true`); off leaves the member as the request built it, so the switch of one run is never taken back here.
+pub fn with_keep_uploads_setting(
+    request: StartDirectRunRequest,
+    keep: bool,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    if keep {
+        request.keep_uploads = Some(true);
+    }
     request
 }
 

@@ -86,7 +86,11 @@ fn good_server() -> (SocketAddr, Seen) {
 }
 
 fn settings_file(addr: SocketAddr) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fakemcp-{}-{}", std::process::id(), addr.port()));
+    let dir = std::env::temp_dir().join(format!(
+        "fakemcp-{}-{}",
+        ham_e2e::process_stamp::get(),
+        addr.port()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("cline_mcp_settings.json");
     std::fs::write(

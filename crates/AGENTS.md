@@ -57,12 +57,20 @@ Owned by the root contract. Each crate's `AGENTS.md` owns its local rules.
   end, and nextest ends no test by itself: it only says that a test is slow. With the row nextest stops the test's process after 180 s and counts the
   test as failed by name (`TIMEOUT`, which a run of the tests reports as a failed test). The 180 s are well above the 65 s, so the test's own failure,
   which names the outcome, comes first. The limit is the test's own: no profile sets one, because that would be a limit of every test of a run, and the
-  test's body and its assertions stay as they are. Add one only for a test that a run against a product broken that way showed never to end. The note
-  stands here for the reason the note on the rows of timed tests does.
+  test's body and its assertions stay as they are. Add one only for a test that a run against a product broken that way showed never to end.
+  `b902_holds_of_50_ms_up_to_the_time_limit_end_the_run_as_its_time_limit` of the same file has such a row too: it holds its run 50 ms at a time up to
+  the run's time limit of 5 s, and a run of the worker's tests against a worker whose driver and guard both stop nothing showed it never to end (issue
+  1014). The same run showed two more never to end, and they have rows too: `b766_a_run_that_ends_early_still_delivers_the_root_agents_md` of
+  `agentd/tests/direct_dox_seed.rs` and `a_run_that_missed_its_deadline_is_wound_up_without_the_report_step` of `agentd/tests/direct_report_seam.rs`
+  (the fake engine holds every prompt, so only the run's time limit ends them). The note stands here for the reason the note on the rows of timed tests
+  does.
 - A test makes its folder with `create_dir` and passes over a name that exists; it never takes an existing folder with `create_dir_all`. A name built
   from the process id is new among the processes that run now, not over time: the kernel hands an id out again, nextest starts one process for each
   test, and the tests leave their folders in the scratch directory, so a later run can be handed a folder that holds another test's files and fail on
-  them. `tmp()` of `ham-core/tests/skills_namespace.rs` is the pattern, beside the test that plants such folders.
+  them. `tmp()` of `ham-core/tests/skills_namespace.rs` is the pattern, beside the test that plants such folders. A scratch name under the temp folder
+  that holds the process id also holds what tells this process from an earlier one with the same id: the clock in the same `format!` call (the
+  nanoseconds since the epoch; `common::unique_suffix` in the worker's tests; `ham_e2e::process_stamp::get()` in the tests of `ham-e2e`, the id and the
+  time of the process's first call, the same for every call of one process), or a folder made with `create_dir` as above (issue 1022).
 - A test that runs its work as several processes side by side gets a row in `.config/nextest.toml` with one test thread of the run for each of them
   (`threads-required = <n>`, no priority): nextest counts a test as one thread otherwise and starts as many other tests beside the processes as beside
   one.

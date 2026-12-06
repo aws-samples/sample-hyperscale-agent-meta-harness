@@ -63,6 +63,15 @@ export class DataStack extends Stack {
       lifecycleConfiguration: { rules: [
         { id: "abort-incomplete-uploads", status: "Enabled", abortIncompleteMultipartUpload: { daysAfterInitiation: 7 } },
         { id: "expire-noncurrent-versions", status: "Enabled", noncurrentVersionExpiration: { noncurrentDays: 30 } },
+        // Issue 1176: a start that keeps waiting for its uploads (202 until every file is there) starts no run, so no end of a run deletes the
+        // files it got. control-api's presigned PUT of such a start signs the tag hamh-upload=waiting, and this rule expires those files 7 days
+        // after their upload (crates/control-api/src/direct.rs WAITING_UPLOADS_EXPIRE_DAYS; test/i1176-waiting-uploads.test.ts holds the two
+        // together). Before a run starts, control-api sets the tag of each file to hamh-upload=started.
+        { id: "expire-waiting-uploads", status: "Enabled", prefix: "runs/", tagFilters: [{ key: "hamh-upload", value: "waiting" }], expirationInDays: 7 },
+        // Review of issue 1176: a start that started no run puts the waiting tag back, best effort, and one whose answer was lost keeps
+        // hamh-upload=started because it may have started a run. This rule expires started files 450 days after their upload
+        // (STARTED_UPLOADS_EXPIRE_DAYS), past the longest wait, a year of hold and the longest run, so it never meets a run that still needs them.
+        { id: "expire-started-uploads", status: "Enabled", prefix: "runs/", tagFilters: [{ key: "hamh-upload", value: "started" }], expirationInDays: 450 },
       ] },
     });
     // The research route's results (item manifests, bodies, audit objects, search records) sit under

@@ -50,6 +50,8 @@ struct Made {
     wt: Worktree,
     seed: String,
     agent_data: PathBuf,
+    /// The repository the seed was made in: another session clones it again.
+    source: PathBuf,
 }
 
 fn made(label: &str, more: usize) -> Made {
@@ -94,6 +96,38 @@ fn made_with(label: &str, more: usize, extra: &[(&str, &str)]) -> Made {
         },
         seed,
         agent_data,
+        source,
+    }
+}
+
+/// A new checkout of the seed of `m`, as the clone of the original bundle leaves it in another machine: another session or a retry.
+fn checkout_again(m: &Made, label: &str) -> Made {
+    let dir = common::scratch(label);
+    let root = dir.join("workspace");
+    std::fs::create_dir_all(&root).unwrap();
+    let repo = root.join("repo");
+    git(
+        &dir,
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            m.source.to_str().unwrap(),
+            repo.to_str().unwrap(),
+        ],
+    );
+    git(&repo, &["checkout", "-q", "-B", BRANCH, &m.seed]);
+    let agent_data = dir.join("agent-data");
+    std::fs::create_dir_all(&agent_data).unwrap();
+    Made {
+        wt: Worktree {
+            root,
+            repo,
+            branch: BRANCH.to_string(),
+        },
+        seed: m.seed.clone(),
+        agent_data,
+        source: m.source.clone(),
     }
 }
 
@@ -497,6 +531,7 @@ fn made_with_a_link_and_a_mode(label: &str) -> Made {
         },
         seed,
         agent_data,
+        source,
     }
 }
 
@@ -605,6 +640,37 @@ async fn b866_step_a_branch_that_cannot_be_moved_puts_the_tree_back() {
     assert_eq!(git(&m.wt.repo, &["rev-parse", "HEAD"]), commit);
 }
 
+// Issue 1175 review: the private folder of the run is the worker's own, and its name need not be UTF-8 text. The release before took the
+// records out whatever that name was; the message file in that folder goes to git as a path, so a name with the byte 0xff gets the commit.
+#[tokio::test]
+async fn i1175_step_a_private_folder_whose_name_is_no_utf8_text_gets_the_commit() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut m = made("i1175-private-0xff", 0);
+    let odd = m
+        .agent_data
+        .with_file_name(std::ffi::OsStr::from_bytes(b"agent-data-\xff"));
+    std::fs::rename(&m.agent_data, &odd).unwrap();
+    assert!(odd.to_str().is_none(), "the folder's name is no UTF-8 text");
+    m.agent_data = odd;
+    let out = settle(&m, true).await;
+    let commit = out
+        .commit
+        .clone()
+        .unwrap_or_else(|| panic!("the step computes a commit: {out:?}"));
+    assert_eq!(out.settled.base, commit, "{out:?}");
+    assert_eq!(git(&m.wt.repo, &["rev-parse", "HEAD"]), commit);
+    assert_eq!(
+        git(&m.wt.repo, &["log", "-1", "--format=%s|%P"]),
+        format!("{SUBJECT}|{}", m.seed)
+    );
+    assert!(!m.wt.repo.join(".ham/lifecycle").exists());
+    let left: Vec<_> = std::fs::read_dir(&m.agent_data)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "the private files are removed: {left:?}");
+}
+
 #[tokio::test]
 async fn b866_step_the_private_index_is_gone_after_the_step() {
     let m = made("b866-index", 0);
@@ -707,4 +773,227 @@ async fn i1117_step_a_commit_of_the_earlier_message_with_another_committer_is_no
     commit_as_engine(repo, "the engine's work in the first session");
     let out = settle(&m, false).await;
     assert_eq!(out.settled.base, m.seed, "{out:?}");
+}
+
+// ---- issue 1175: the message lists the paths that went ----------------------------------------------------------------------------
+
+/// The most paths the message names.
+const LISTED: usize = earlier_records::MAX_LISTED;
+
+/// The line of the message that heads its list of paths, and the paths on the lines after it, one a line.
+fn listed(repo: &Path, commit: &str) -> (String, Vec<String>) {
+    let body = git(repo, &["log", "-1", "--format=%B", commit]);
+    let (_, list) = body
+        .split_once("\n\nThe ")
+        .unwrap_or_else(|| panic!("the message has no list of the files that went: {body}"));
+    let mut lines = list.lines();
+    let head = format!("The {}", lines.next().unwrap_or_default());
+    let paths = lines
+        .take_while(|l| !l.is_empty() && !l.starts_with("... and "))
+        .map(String::from)
+        .collect();
+    (head, paths)
+}
+
+/// The paths the commit took out, in git's order.
+fn went(repo: &Path, commit: &str) -> Vec<String> {
+    git(repo, &["show", "--name-only", "--format=", commit])
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+fn body_of(repo: &Path, commit: &str) -> String {
+    git(repo, &["log", "-1", "--format=%B", commit])
+}
+
+// Issue 1175: the engine of a follow-up reads the commit's message in the history. The message names each path that went, a script a run
+// kept under `.ham/lifecycle` among them, and says how to print one; a file that stays is not named.
+#[tokio::test]
+async fn i1175_step_the_message_names_every_removed_path_with_a_script_among_them() {
+    let m = made_with(
+        "i1175-paths",
+        0,
+        &[
+            (".ham/lifecycle/mutants.sh", "#!/bin/sh\necho mutants\n"),
+            (".ham/lifecycle/red/01-split.txt", "red\n"),
+        ],
+    );
+    let out = settle(&m, true).await;
+    let commit = out.commit.clone().expect("the step computes a commit");
+    assert_eq!(out.settled.base, commit, "{out:?}");
+    let repo = &m.wt.repo;
+    let gone = went(repo, &commit);
+    assert!(
+        gone.iter().any(|p| p == ".ham/lifecycle/mutants.sh"),
+        "TRIGGER PRESENT: the script went: {gone:?}"
+    );
+    let (head, paths) = listed(repo, &commit);
+    assert_eq!(head, format!("The {} files that went:", gone.len()));
+    assert_eq!(
+        paths, gone,
+        "the message names each removed path, in git's order"
+    );
+    let body = body_of(repo, &commit);
+    assert!(
+        !body.contains(".ham/context/INDEX.md"),
+        "a file that stays is not named: {body}"
+    );
+    assert!(
+        body.contains("`git show <this commit>^:<path>` prints one"),
+        "{body}"
+    );
+    // The command the message gives prints the script as the earlier run left it.
+    assert_eq!(
+        git(
+            repo,
+            &["show", &format!("{commit}^:.ham/lifecycle/mutants.sh")]
+        ),
+        "#!/bin/sh\necho mutants"
+    );
+}
+
+// Issue 1175: past the limit the message names the first paths, in git's order, gives the total and says how to list them all; at the
+// limit it names every path and gives no remainder.
+#[tokio::test]
+async fn i1175_step_past_the_limit_the_message_names_the_first_paths_and_the_total() {
+    // The card, the note and the script beside LISTED + 3 red records.
+    let m = made_with(
+        "i1175-limit",
+        LISTED + 3,
+        &[(".ham/lifecycle/mutants.sh", "#!/bin/sh\necho mutants\n")],
+    );
+    let out = settle(&m, true).await;
+    let commit = out.commit.clone().expect("the step computes a commit");
+    let repo = &m.wt.repo;
+    let gone = went(repo, &commit);
+    let total = LISTED + 3 + 3;
+    assert_eq!(
+        gone.len(),
+        total,
+        "TRIGGER PRESENT: more files went than the limit"
+    );
+    let (head, paths) = listed(repo, &commit);
+    assert_eq!(
+        head,
+        format!("The {total} files that went, the first {LISTED} of them:")
+    );
+    assert_eq!(paths, gone[..LISTED], "the first paths, in git's order");
+    let body = body_of(repo, &commit);
+    assert!(
+        body.contains(&format!(
+            "... and {} more. `git show --name-only <this commit>` lists all {total}.",
+            total - LISTED
+        )),
+        "{body}"
+    );
+    assert!(
+        !body.contains(&format!("\n{}\n", gone[LISTED])),
+        "a path past the limit is not named: {body}"
+    );
+    assert!(
+        body.contains("`git show <this commit>^:<path>` prints one"),
+        "{body}"
+    );
+    // At the limit: the card and the note beside LISTED - 2 red records.
+    let m = made("i1175-at-limit", LISTED - 2);
+    let out = settle(&m, true).await;
+    let commit = out.commit.clone().expect("the step computes a commit");
+    let (head, paths) = listed(&m.wt.repo, &commit);
+    assert_eq!(head, format!("The {LISTED} files that went:"));
+    assert_eq!(paths, went(&m.wt.repo, &commit));
+    let body = body_of(&m.wt.repo, &commit);
+    assert!(!body.contains("... and "), "{body}");
+}
+
+// Issue 1175: the list is part of the message and the message is a function of the seed alone, so the same seed gives the same commit in
+// another session (a new clone in another folder), in a repeat call on the same checkout, and in a retry (one more new clone).
+#[tokio::test]
+async fn i1175_step_the_same_seed_gives_the_same_commit_in_every_session_call_and_retry() {
+    let m = made_with(
+        "i1175-same",
+        LISTED + 1,
+        &[(".ham/lifecycle/mutants.sh", "#!/bin/sh\necho mutants\n")],
+    );
+    let first = settle(&m, true).await;
+    let commit = first.commit.clone().expect("the step computes a commit");
+    assert_eq!(first.settled.base, commit, "{first:?}");
+    let (head, _) = listed(&m.wt.repo, &commit);
+    assert!(
+        head.ends_with(&format!("the first {LISTED} of them:")),
+        "TRIGGER PRESENT: the message lists the paths: {head}"
+    );
+    // A repeat call on the same checkout makes nothing and takes the same commit as the base.
+    let again = settle(&m, false).await;
+    assert_eq!(again.settled.base, commit, "{again:?}");
+    assert_eq!(again.commit.as_deref(), Some(commit.as_str()));
+    assert_eq!(git(&m.wt.repo, &["rev-parse", "HEAD"]), commit);
+    // Another session and a retry clone the seed again, each in a folder of its own, and make the same commit.
+    for label in ["i1175-same-session-2", "i1175-same-retry"] {
+        let other = checkout_again(&m, label);
+        let out = settle(&other, true).await;
+        assert_eq!(out.settled.base, commit, "{label}: {out:?}");
+        assert_eq!(
+            git(&other.wt.repo, &["rev-parse", "HEAD"]),
+            commit,
+            "{label}"
+        );
+        assert_eq!(
+            body_of(&other.wt.repo, &commit),
+            body_of(&m.wt.repo, &commit),
+            "{label}"
+        );
+    }
+}
+
+/// The message that the workers of releases 5.53 to 5.55 gave the commit, as it was: it names no path. The message of release 5.52 is
+/// [`MESSAGE_BEFORE_1117`].
+const MESSAGE_BEFORE_1175: &str = "harness: earlier request's records removed from the work tree\n\n\
+This run is a follow-up of a run that reported done. Before its first prompt the harness took the lifecycle records of the earlier request \
+out of the work tree, so that this request starts with records of its own: every file that only runs wrote in the lifecycle and research \
+folders of the records folder, among them the goal card, the run log, the red records, the research notes and any script a run kept there. \
+A file a person committed there stays. Nothing is lost: they are in the parent of this commit and in the zip of the earlier run. \
+`git show --name-only <this commit>` lists every file that went, and `git show <this commit>^:<path>` prints one. \
+`run.remove_earlier_records = false` in ham's config.toml leaves them in place for your runs.\n";
+
+// Issue 1175: the message changed again, so a later session on a newer worker must find the commit that a worker of release 5.52, or of
+// releases 5.53 to 5.55, made for the seed with its own message (`made_before`), and take it as the base.
+#[tokio::test]
+async fn i1175_step_a_later_session_takes_the_commit_a_worker_of_release_5_52_or_5_53_to_5_55_made()
+{
+    for (label, message) in [
+        ("i1175-release-5-52", MESSAGE_BEFORE_1117),
+        ("i1175-release-5-53-to-5-55", MESSAGE_BEFORE_1175),
+    ] {
+        let m = made_with(
+            label,
+            0,
+            &[(".ham/lifecycle/mutants.sh", "#!/bin/sh\necho mutants\n")],
+        );
+        let first = settle(&m, true).await;
+        let computed = first.commit.clone().expect("the step computes a commit");
+        let repo = &m.wt.repo;
+        let tree = git(repo, &["rev-parse", &format!("{computed}^{{tree}}")]);
+        let when = git(repo, &["show", "-s", "--format=%ct", &m.seed]);
+        let date = format!("{when} +0000");
+        let earlier = git_as_harness(
+            repo,
+            &["commit-tree", &tree, "-p", &m.seed, "-m", message],
+            &date,
+        );
+        assert_ne!(
+            earlier, computed,
+            "TRIGGER PRESENT: {label}: the earlier message gives another commit"
+        );
+        git(repo, &["checkout", "-q", "-B", BRANCH, &earlier]);
+        write(repo, "calc.py", "# the engine's work\n");
+        commit_as_engine(repo, "the engine's work in the first session");
+        let out = settle(&m, false).await;
+        assert_eq!(out.settled.base, earlier, "{label}: {out:?}");
+        let note = out.settled.note.as_deref().unwrap_or_default();
+        assert!(
+            note.contains("that took the earlier records out"),
+            "{label}: {note}"
+        );
+    }
 }

@@ -420,6 +420,7 @@ async fn start_follow_up<P: ControlPlane>(
         attach: Vec::new(),
         keep_uploads: false,
         compute: None,
+        container_signals: None,
         max_run_hours: None,
         stall_window_minutes: None,
         engine: engine.map(str::to_string),

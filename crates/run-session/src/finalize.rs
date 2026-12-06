@@ -3,7 +3,8 @@
 //! "Complete" on a direct run means the harness delivered what the session left; what Cline said about itself is the
 //! `outcome` and `label` of `run.completed`. A run that Cline stopped itself halfway (the mistake limit, a refusal)
 //! still ends `complete` with a label that says so, because the zip and the pull request exist; a run that stopped at its
-//! time limit is `paused`, and one that lost its progress or that the model provider stopped is `stalled` ([`run_stop`]).
+//! time limit is `paused`, and one that lost its progress, that the model provider stopped, or that the goal loop stopped for no progress
+//! with no file changed outside the run's records is `stalled` ([`run_stop`]).
 //! A run is `blocked` only when nothing could be delivered.
 
 use crate::compute::Compute;
@@ -59,8 +60,9 @@ fn stop_reason(code: &str, sentence: &str) -> String {
 
 /// The status a delivered run ends in. The loop's own end reason decides first; without one the outcome does: a run that stopped at the
 /// time limit is paused, a run whose session was lost or whose Cline went silent is stalled, a run the model provider stopped (issue 1151:
-/// `stopped_provider_error`, after the worker's resumes and switches) is stalled with the reason `provider_error`, and every other end
-/// (Cline's own, a refusal, the mistake limit) stays `complete` with its label, as before.
+/// `stopped_provider_error`, after the worker's resumes and switches) is stalled with the reason `provider_error`, a run the goal loop's
+/// brake stopped for no progress with no file changed outside the run's records (issue 1174: the summary's typed `goalStop`) is stalled
+/// with the reason `no_progress`, and every other end (Cline's own, a refusal, the mistake limit) stays `complete` with its label, as before.
 pub fn run_stop(plan: &PlannedDelivery, engine_name: &str) -> Option<RunStop> {
     let paused = |code: &str, sentence: &str| RunStop {
         status: GoalStatus::Paused,
@@ -103,6 +105,22 @@ pub fn run_stop(plan: &PlannedDelivery, engine_name: &str) -> Option<RunStop> {
             "provider_error",
             &provider_stop_sentence(engine_name, plan.detail.as_deref()),
         )),
+        // Issue 1174: the goal loop's brake ended the run for no progress and no file outside the run's records changed. The typed stop
+        // of the summary decides, never the words of the detail: a refusal of the final files and a cancel no session answered read
+        // no summary and keep their end.
+        (None, DirectOutcome::StoppedOther) => plan
+            .goal_stop
+            .as_ref()
+            .filter(|g| g.left_no_work())
+            .map(|g| {
+                stalled(
+                    "no_progress",
+                    &format!(
+                        "the harness ended the run because {engine_name} made no progress (rule {}), and no file changed outside the run's records",
+                        g.rule
+                    ),
+                )
+            }),
         (Some(EndReason::RunEnded), _) | (None, _) => None,
     }
 }

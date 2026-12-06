@@ -1579,6 +1579,57 @@ pub struct DirectSummary {
     /// never a claim about the work: nothing reads it to decide an outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_rounds: Option<DirectGoalRounds>,
+    /// Protocol 1.78.0 (issue 1174): the goal loop's stop ([`DirectGoalStop`]), when its brake ended the run: the rule and how many
+    /// files of the delivered work differ from the run's base outside the harness's own records. run-session reads it for the run's
+    /// status: a stop for no progress that left no such file ends `stalled`, never by the words of the detail. Left out for a run the
+    /// goal loop did not stop, so the summary of such a run is byte for byte what it was, and a reader of 1.77.0 ignores the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_stop: Option<DirectGoalStop>,
+}
+
+/// The rules of the goal loop's brake that stop a run for no progress (issue 1174): the brake inside one round, rounds in a row that
+/// changed no file, rounds in a row with no tool call, and a loop that stopped again and again with no change. The other rules (the
+/// same `BLOCKED:` line, a claim of the goal whose round did not end with a message, a goal that left the state file) are no stop for
+/// no progress.
+pub const GOAL_NO_PROGRESS_RULES: [&str; 4] = [
+    "round-no-progress",
+    "no-progress",
+    "text-only-stall",
+    "dead-loop",
+];
+
+/// The longest rule word of a [`DirectGoalStop`].
+pub const MAX_GOAL_RULE_CHARS: usize = 32;
+
+/// Protocol 1.78.0 (issue 1174): the goal loop's brake ended the run. A fact the harness recorded, never a claim about the work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectGoalStop {
+    /// The brake's rule word (`round-no-progress`, `no-progress`, `text-only-stall`, `dead-loop`, `blocked-twice`, `unfinished-claim`,
+    /// `goal-cleared`, as the run's events name it): 1 to [`MAX_GOAL_RULE_CHARS`] of lower-case letters, digits and `-`. A plain string,
+    /// so a reader older than the writer does not fail on a rule added later.
+    pub rule: String,
+    /// How many files of the delivered work tree (committed or not) differ from the run's base, leaving out only the harness's own record
+    /// paths: the lifecycle records, research notes and context index under `.ham/`, under the earlier records folder and under the folder `.ham/records`
+    /// names. 0 is a run that changed no other file. Absent when the tree could not be counted: unknown is never "no change".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_files: Option<u32>,
+}
+
+impl DirectGoalStop {
+    /// Whether the rule is a plain word of the form above.
+    pub fn is_valid(&self) -> bool {
+        (1..=MAX_GOAL_RULE_CHARS).contains(&self.rule.len())
+            && self
+                .rule
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    }
+
+    /// Whether this is a stop for no progress ([`GOAL_NO_PROGRESS_RULES`]) whose run changed no file outside the records (`workFiles` 0).
+    pub fn left_no_work(&self) -> bool {
+        GOAL_NO_PROGRESS_RULES.contains(&self.rule.as_str()) && self.work_files == Some(0)
+    }
 }
 
 /// Protocol 1.73.0 (issue 1110): the rounds of the goal loop in the order the rounds log holds them, at most [`MAX_DIRECT_ATTEMPTS`]: past
@@ -1656,6 +1707,8 @@ pub enum DirectSummaryError {
     ReasoningInvalid,
     /// `engine.identity` is not a plain name (protocol 1.49.0).
     EngineIdentityInvalid,
+    /// `goalStop.rule` is not a plain word of 1 to [`MAX_GOAL_RULE_CHARS`] lower-case letters, digits and `-` (protocol 1.78.0).
+    GoalStopInvalid,
     TooLarge,
 }
 
@@ -1713,6 +1766,10 @@ impl fmt::Display for DirectSummaryError {
             Self::EngineIdentityInvalid => write!(
                 f,
                 "engine.identity is a name of 1 to {MAX_ENGINE_IDENTITY_CHARS} lower-case letters, digits, - and _"
+            ),
+            Self::GoalStopInvalid => write!(
+                f,
+                "goalStop.rule is a word of 1 to {MAX_GOAL_RULE_CHARS} lower-case letters, digits and -"
             ),
             Self::TooLarge => write!(
                 f,
@@ -1787,6 +1844,9 @@ impl DirectSummary {
         }
         if self.review.as_ref().is_some_and(|r| !r.is_valid()) {
             return Err(DirectSummaryError::ReviewInvalid);
+        }
+        if self.goal_stop.as_ref().is_some_and(|g| !g.is_valid()) {
+            return Err(DirectSummaryError::GoalStopInvalid);
         }
         let plain_word = |w: &Option<String>| {
             w.as_deref().is_none_or(|w| {

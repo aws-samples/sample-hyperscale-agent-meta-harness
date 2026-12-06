@@ -456,6 +456,30 @@ fn round_status(status: &str) -> String {
     }
 }
 
+/// The line of a goal prompt the loop sent (`phase: kick`). The plugin loop's one continue carries no `asked` and reads `Goal loop: continue
+/// sent.`. The loop the harness drives (issue 1163) carries `asked` (`once`: the verification question; `again`: a continue prompt) and,
+/// after a round a message of the user began, `afterMessage`; its line is built from those fields and the run's engine, never from the
+/// event's text. A word this client has no name for, or a member that is no message number, leaves that part out.
+fn kick_line(v: &Value, engine: &crate::engines::Engine) -> String {
+    let Some(asked) = string(v, "asked") else {
+        return "Goal loop: continue sent.".to_string();
+    };
+    let how = match asked {
+        "once" => " once",
+        "again" => " again",
+        _ => "",
+    };
+    let after = number(v, "afterMessage")
+        .filter(|n| *n > 0)
+        .map_or(String::new(), |n| format!(", after your message {n}"));
+    format!(
+        "{}{after}.",
+        engine.say(&format!(
+            "Goal loop: {{engine}} is asked{how} whether the goal is met"
+        ))
+    )
+}
+
 /// A line of the goal loop. Every sentence is built from fixed words and the
 /// event's own fields; none of them says that the work was checked, only what the loop did.
 fn goal_loop(v: &Value, engine: &crate::engines::Engine) -> (NoticeKind, String) {
@@ -482,10 +506,7 @@ fn goal_loop(v: &Value, engine: &crate::engines::Engine) -> (NoticeKind, String)
                 own_text(v, "Goal loop: a round ended."),
             ),
         },
-        "kick" => (
-            NoticeKind::GoalLoop,
-            "Goal loop: continue sent.".to_string(),
-        ),
+        "kick" => (NoticeKind::GoalLoop, kick_line(v, engine)),
         "done" => {
             let base = engine.say("Goal loop: {engine} called the goal-complete tool.");
             let text = match string(v, "summary")

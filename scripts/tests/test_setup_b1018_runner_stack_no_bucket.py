@@ -87,6 +87,20 @@ WAY_UNKNOWN = (f"The stack has no bucket: {FULL_ON_STAGE} and names such a stack
 TEARDOWN_WAY = " ./setup.sh --teardown removes the stage and leaves this stack."
 TEARDOWN_UNSEEN = " ./setup.sh --teardown removes the stage and says what it does with this stack."
 TEARDOWN_RUNNER = "removes the stage and the runner"
+# issue 1048: a teardown deletes setup's own stack whose first create rolled back (both tags, no live resource), so for that state the sentence names both outcomes
+TEARDOWN_ROLLED = (" ./setup.sh --teardown removes {what}, and it deletes this stack when the stack carries the two tags that setup writes "
+                   "(project=hyperscale-agent-meta-harness and managed-by=setup.sh) and holds no live resource; otherwise it leaves this stack.")
+# issue 1048: on a stage that is not deployed the way out for a stack without a bucket no longer says that a teardown removes the runner
+NOT_DEPLOYED_BARE = "Run ./setup.sh --full to finish the setup."
+
+
+def teardown_way(way: str, what: str = "the stage") -> str:
+    """What the standing sentence says of a teardown after `way`, for the state that `way` names."""
+    if way == WAY_UNKNOWN:
+        return TEARDOWN_UNSEEN
+    if way == WAY_ROLLED_BACK:
+        return TEARDOWN_ROLLED.format(what=what)
+    return TEARDOWN_WAY
 THROTTLED = "An error occurred (Throttling) when calling the DescribeStacks operation: Rate exceeded"
 
 
@@ -373,7 +387,7 @@ class StatusWayCase(NoBucketBase):
                     self.assertIn(b1012.AUTHORITY, line)
                     self.assertNotIn("that run builds nothing and removes the runner", line)
                     self.assertNotIn("To remove only the runner", line)
-                    self.assertTrue(line.endswith(way + TEARDOWN_WAY), line)
+                    self.assertTrue(line.endswith(way + teardown_way(way)), line)
                     self.assertNotIn(TEARDOWN_RUNNER, line, "a teardown leaves a stack that names no bucket")
                     self.assertEqual(self.later(*TAG_READ), [], "a read makes no tag read: the run that would delete reads the tags")
                     self.assertEqual([c for c in self.calls()[self.mark:] if is_mutating(c)], [], "status and doctor change nothing")
@@ -658,7 +672,7 @@ class StandingWayCase(HelperCase):
                     calls, words = self.way(state=state, stage=stage)
                     self.assertEqual(calls, [self.LOOK], "one look at the state and no read of the tags")
                     self.assertTrue(words.startswith(self.START), words)
-                    self.assertTrue(words.endswith(way + (TEARDOWN_UNSEEN if way == WAY_UNKNOWN else TEARDOWN_WAY)), words)
+                    self.assertTrue(words.endswith(way + teardown_way(way)), words)
                     self.assertNotIn(TEARDOWN_RUNNER, words, "a teardown leaves a stack that names no bucket")
                     self.assertNotIn("removes the runner. ", words)
                     self.assertNotIn("To remove only the runner", words)
@@ -678,7 +692,7 @@ class StandingWayCase(HelperCase):
                 calls, words = self.way(how="standing", known=state)
                 self.assertEqual(calls, [], "the state is the one the run's own look left")
                 self.assertTrue(words.startswith(self.START), words)
-                self.assertTrue(words.endswith(way + (TEARDOWN_UNSEEN if way == WAY_UNKNOWN else TEARDOWN_WAY)), words)
+                self.assertTrue(words.endswith(way + teardown_way(way)), words)
                 self.assertNotIn(TEARDOWN_RUNNER, words)
 
     def test_b1018_a_runner_that_names_its_bucket_keeps_its_way_out(self) -> None:
@@ -692,13 +706,15 @@ class StandingWayCase(HelperCase):
                     self.assertTrue(words.endswith(OLD_WAY), words)
 
     def test_b1018_a_stage_that_is_not_deployed_keeps_its_way_out_for_a_stack_without_a_bucket(self) -> None:
-        # regression: passes before the change. There ./setup.sh --full installs a runner: it deletes a stack that rolled back and makes it again
+        # There ./setup.sh --full installs a runner: it deletes a stack that rolled back and makes it again. Issue 1048: the way out keeps that run and
+        # no longer says that a teardown removes the runner: it says what a teardown does with a stack that names no bucket
         for stage in ("none", "partial", ""):
             for how in ("words", "standing"):
                 with self.subTest(stage=stage, how=how):
                     calls, words = self.way(how=how, state="CREATE_FAILED", known="CREATE_FAILED" if how == "standing" else "", stage=stage)
                     self.assertTrue(words.startswith(self.START), words)
-                    self.assertTrue(words.endswith(NOT_DEPLOYED_WAY), words)
+                    self.assertTrue(words.endswith(NOT_DEPLOYED_BARE + " ./setup.sh --teardown removes what exists of the stage and leaves this stack."), words)
+                    self.assertNotIn(TEARDOWN_RUNNER, words)
 
 
 class BareCase(HelperCase):

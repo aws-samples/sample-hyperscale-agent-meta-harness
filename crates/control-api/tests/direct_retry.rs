@@ -194,6 +194,7 @@ async fn the_new_run_has_its_own_search_item() {
 #[tokio::test]
 async fn a_repository_run_is_retried_on_its_repository_and_base() {
     let w = World::new();
+    w.allow(REPO);
     let mut b = rich_body();
     b["target"] = json!({"mode": "repo", "repo": REPO});
     b["baseRef"] = json!("main");

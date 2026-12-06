@@ -150,8 +150,11 @@ fn sha(bytes: &[u8]) -> String {
 fn scratch(label: &str) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "ham-lifecycle-flow-{label}-{}-{}",
+        "ham-lifecycle-flow-{label}-{}-{}-{}",
         std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
         N.fetch_add(1, Ordering::SeqCst)
     ));
     std::fs::create_dir_all(&dir).unwrap();
@@ -166,9 +169,9 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_final_message_row() {
-    assert_eq!(Key::ALL.len(), 61);
-    assert_eq!(ROWS.len(), 61);
-    assert_eq!(KEYS.len(), 61);
+    assert_eq!(Key::ALL.len(), 62);
+    assert_eq!(ROWS.len(), 62);
+    assert_eq!(KEYS.len(), 62);
     assert_eq!(Key::ALL[21], Key::RunFinalMessage);
     assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
     let row = Key::RunLifecycleFlow.row();
@@ -527,8 +530,8 @@ fn the_history_names_the_1_2_0_contract_and_an_install_of_any_flow_replaces_it()
 }
 
 #[test]
-fn the_pack_is_version_1_22_0_and_its_contract_is_the_auto_text() {
-    assert_eq!(pack::version(), "1.22.0");
+fn the_pack_is_version_1_23_0_and_its_contract_is_the_auto_text() {
+    assert_eq!(pack::version(), "1.23.0");
     let lock: serde_json::Value = serde_json::from_str(pack::LOCK).unwrap();
     assert_eq!(
         lock["files"]["AGENTS.md"].as_str(),

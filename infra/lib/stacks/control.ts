@@ -244,6 +244,11 @@ export class ControlStack extends Stack {
             // id is a ULID of 26 characters, so 26 `?` fix the shape of the path where `*` would also match a slash. The route checks that the
             // caller owns the run (IAM cannot name the caller's runs) and signs each PUT's length, SHA-256 and `If-None-Match: *`.
             { Sid: "UploadRunFiles", Effect: "Allow", Action: ["s3:PutObject"], Resource: `arn:aws:s3:::${bucket}/runs/${RUN_ID}/input/upload/*` },
+            // Issue 1176: the PUT of a start that still waits signs the tag hamh-upload=waiting, and the route sets hamh-upload=started on each file
+            // before the run starts; a PUT with x-amz-tagging and the tagging call both need PutObjectTagging. Review of issue 1176: a 202 reads the
+            // tag set of the files that are there (GetObjectTagging reads no byte of the file) and gives the waiting tag to the files a stage before
+            // issue 1176 took with none. The same keys as UploadRunFiles.
+            { Sid: "TagRunUploads", Effect: "Allow", Action: ["s3:GetObjectTagging", "s3:PutObjectTagging"], Resource: `arn:aws:s3:::${bucket}/runs/${RUN_ID}/input/upload/*` },
             // Whether each file is there, with its size, is asked by one listing of that prefix: the route never reads the user's file.
             { Sid: "ListRunUploads", Effect: "Allow", Action: ["s3:ListBucket"], Resource: `arn:aws:s3:::${bucket}`,
               Condition: { StringLike: { "s3:prefix": [`runs/${RUN_ID}/input/upload/`] } } },

@@ -723,7 +723,8 @@ def m_card_with_the_estimate_line(specs: list) -> None:
 
 
 def git_env(home: str) -> dict:
-    env = dict(os.environ)
+    # No git configuration from the caller's environment: a core.logAllRefUpdates=false there leaves a repository without the reflog that LC-4 of the quick path reads.
+    env = {k: v for k, v in os.environ.items() if not (k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")) or k in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"))}
     env.update({"HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
                 "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
                 "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"})

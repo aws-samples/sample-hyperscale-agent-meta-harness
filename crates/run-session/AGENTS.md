@@ -133,6 +133,14 @@ frozen labels, `DirectSummary`, `DirectEvidence`, the `direct::s3` keys); the de
   (`finalize::provider_detail`, `Store::touch_run_index`; tests `tests/deliver.rs`, `tests/aws_run_index.rs`).
   `tests/b862_catalog_launch.rs` also holds the check that the worker's vendor word of a route (`agentd::direct::failover::vendor_of`) is the
   row's `vendor` for every route of the shipped model list.
+- A run the goal loop stopped for no progress (issue 1174; `finalize::run_stop`, `plan_delivery::goal_stop_of`; tests `tests/i1174_goal_stop_stalled.rs`):
+  `PlannedDelivery.goalStop` copies the summary's typed `goalStop` when its rule is valid, the delivered head is the final bundle at the
+  head the summary counted (`git.headSha`; a delivery that falls back to a saved copy has none) and turn-complete did not end `failed` (an end agentd put
+  in place of the stop after the summary was stored: the clean-checkout report's create-only conflict, a hard failure). An end with the outcome `stopped_other`, no end
+  reason of the loop and a stop that `left_no_work` (a no-progress rule, `workFiles` 0) is `stalled` with the reason `no_progress: the harness ended the run
+  because <engine> made no progress (rule <rule>), and no file changed outside the run's records` and the resume mode `follow_up`. The words of the detail and
+  `git.filesChanged` decide nothing. A refusal of the final files reads no summary and keeps its end; a cancel no session answered keeps
+  `complete`; the zip, the pull request and the saved copies are delivered as before.
 - The title: `text::title` is `ham: ` and the first non-blank line of the prompt without the marks of a Markdown heading (an opening run of one to six `#` that a space follows, a closing run of `#` that a space precedes; a heading with no text counts as a blank line), cut at 120 characters. Leading lines that hold only the ban of the docs (`Write no AGENTS.md docs.`: `agentd::direct::dox::bans` matches the line and it holds no other word than the ban's own, `text::only_the_ban`) are left out, so the title names the work; a prompt that holds nothing else keeps its first such line. Tests: `tests/words.rs`, `tests/i1105_title_ban.rs`.
 - Words: only `DirectOutcome::label_for(detail)` (the frozen `label()` text, or the harness-stop label of a `stopped_other` whose detail begins "The harness ended the run:") and the texts of `text.rs` reach the pull request; none contains a word of `BANNED_CLAIM_WORDS`
   (`tests/deliver.rs`, `tests/machine.rs`).

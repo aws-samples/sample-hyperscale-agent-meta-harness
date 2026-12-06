@@ -1,5 +1,5 @@
 //! The goal loop after a user's message (issue 1155): a later message is part of the goal the loop's prompts quote, and a message whose
-//! first word is "stop" ends the loop, so no goal prompt follows the engine's answer to it. The pure pieces first; then whole runs of the
+//! first word is "stop" ends the loop (issue 1163 leaves a message whose next word makes Stop part of a noun in the goal: `i1163_goal_message_follow_ups.rs`), so no goal prompt follows the engine's answer to it. The pure pieces first; then whole runs of the
 //! REAL goal module and the REAL message module in the real driver against the fake engine: OpenCode's loop (the harness drives it) with
 //! the fake engine's scripted turns and its Cline-like shell tool, and Cline's loop with the engine simulator that plays the goal plugin
 //! (scenario `goal_message_after_cancel`: a first run that holds its command until it is cancelled, a run that answers the message, and a
@@ -373,10 +373,7 @@ async fn b1056_opencode_a_now_message_that_says_stop_ends_the_loop_and_the_comma
     assert_eq!(stops.len(), 1, "{stops:?}");
     assert_eq!(stops[0]["message"], 1);
     assert!(
-        stops[0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("begins with Stop"),
+        stops[0]["text"].as_str().unwrap().contains("orders a stop"),
         "{stops:?}"
     );
 }

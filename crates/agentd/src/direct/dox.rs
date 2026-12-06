@@ -822,6 +822,25 @@ pub(super) async fn git_text(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// [`git_text`] whose arguments may be paths that are no UTF-8 text: a file of the run's private folder handed to git by its path.
+pub(super) async fn git_text_os(
+    repo: &Path,
+    args: &[&std::ffi::OsStr],
+    vars: &[(&str, &str)],
+    index: Option<&Path>,
+) -> Result<String, WsError> {
+    let out = workspace::git_plumbing_os(repo, args, vars, index).await?;
+    if !out.status.success() {
+        return Err(WsError::Git(format!(
+            "git {}: {}",
+            args.first()
+                .map_or_else(Default::default, |a| a.to_string_lossy()),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 pub(super) async fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>, WsError> {
     let out = git_run(repo, args, &[], None).await?;
     if !out.status.success() {

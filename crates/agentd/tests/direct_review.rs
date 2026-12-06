@@ -1009,6 +1009,7 @@ fn gate<'a>(raw: &'a RawEnd, files: Option<u32>) -> Gate<'a> {
         mode: ReviewMode::Auto,
         hook_stop: false,
         cancelled: false,
+        stop_message: false,
         raw,
         files,
         left: Duration::from_secs(3600),

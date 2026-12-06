@@ -110,7 +110,13 @@ impl ControlPlane for Stage {
 }
 
 fn file(tag: &str, bytes: &[u8]) -> (PathBuf, LocalUpload) {
-    let dir = std::env::temp_dir().join(format!("i1146-start-{tag}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "i1146-start-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("launch.tgz");
     std::fs::write(&path, bytes).unwrap();
@@ -529,7 +535,13 @@ async fn i1146_the_live_transport_refuses_a_file_it_cannot_open() {
         ),
     )
     .unwrap();
-    let missing = std::env::temp_dir().join(format!("i1146-missing-{}", std::process::id()));
+    let missing = std::env::temp_dir().join(format!(
+        "i1146-missing-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     let e = plane
         .put_file("http://127.0.0.1:9/upload", &BTreeMap::new(), &missing)
         .await

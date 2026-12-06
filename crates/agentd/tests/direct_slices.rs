@@ -8,6 +8,7 @@ mod common;
 mod direct_support;
 
 use agentd::direct::slice::Restored;
+use common::CANARY_TOKEN;
 use direct_support::{BUCKET, Direct, Opts, PROMPT, RUN};
 use harness_protocol::direct::{
     DirectInvocationRequest, DirectOutcome, DirectSlice, s3 as keys, validate_direct_invocation,
@@ -306,4 +307,27 @@ async fn b842_the_first_prompt_of_a_later_session_does_not_say_that_the_tree_is_
         p.contains("Changes the earlier session made after that copy may be missing"),
         "{p}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1167_the_first_prompt_of_a_second_slice_hides_the_base64_form_of_the_session_token() {
+    use base64::Engine as _;
+    let (bundle, head, base) = first_slice().await;
+    let mut d2 = second_slice(bundle, &head, &base, &head, true).await;
+    // The earlier session's last message quotes the session token in base64 (built here, from the stand-in token of the run).
+    let encoded = base64::engine::general_purpose::STANDARD.encode(CANARY_TOKEN);
+    d2.req.slice.as_mut().unwrap().brief = Some(format!("{BRIEF} The login used {encoded}."));
+    d2.invoke().await;
+    let prompts = d2.prompts_received();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    let p = &prompts[0];
+    assert!(
+        p.contains(BRIEF),
+        "the trigger: the brief reached the prompt: {p}"
+    );
+    assert!(
+        !p.contains(&encoded),
+        "the token's base64 reached the prompt: {p}"
+    );
+    assert!(p.contains("The login used <redacted>."), "{p}");
 }

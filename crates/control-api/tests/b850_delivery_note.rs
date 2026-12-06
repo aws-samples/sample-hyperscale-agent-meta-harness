@@ -107,6 +107,7 @@ async fn b850_the_stored_request_and_the_run_item_name_one_target() {
         ),
     ] {
         let w = World::new();
+        w.allow("cc:hamh-e2e-python-calc");
         let (status, v) = start(&w, "k-5", &body(json!({"target": target}))).await;
         assert_eq!(status, 201, "{target}: {v}");
         let run_id = v["runId"].as_str().unwrap().to_string();

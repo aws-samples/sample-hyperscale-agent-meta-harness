@@ -1,4 +1,4 @@
-//! Two descriptions of the contract files said an old fact.
+//! Protocol 1.77.0 joins two changes. This file covers the first, a wording edit: two descriptions of the contract files said an old fact.
 //!
 //! * `StartDirectRunRequest.removeEarlierRecords` (`openapi-v1.json`) named four kinds of record. The worker's commit takes every file that
 //!   only runs wrote in the lifecycle and research folders of `.ham`, and its message names five: the goal card, the run log, the red
@@ -6,8 +6,9 @@
 //! * `RunCompletedPayload.detail` (`orchestration.schema.json`) said at most 300 characters. The harness cuts a detail at
 //!   [`MAX_DIRECT_DETAIL_CHARS`], 1,000 characters, and the description says so.
 //!
-//! No member, type or rule of the wire changed, so a reader and a writer of 1.76.0 work unchanged; both OpenAPI documents change their
-//! `info.version`.
+//! The wording edit changes no member, type or rule. The second change of 1.77.0 adds members (a start during a stage's update:
+//! the query word `duringUpdate`, `StartRunResponse.waitsForUpdate`, `RunSummary.updateWaitSince` and the Run item's `updateWait`), so
+//! 1.77.0 as a whole is no wording-only version. The version test reads the current protocol version, 1.78.0.
 
 #![allow(clippy::unwrap_used)]
 
@@ -34,11 +35,11 @@ fn folded(v: &Value) -> String {
 }
 
 #[test]
-fn b1062_the_protocol_is_1_77_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.77.0");
+fn b1062_the_protocol_is_1_78_0_in_both_openapi_documents() {
+    assert_eq!(PROTOCOL_VERSION, "1.78.0");
     let d = docs();
-    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.77.0");
-    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.77.0");
+    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.78.0");
+    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.78.0");
 }
 
 #[test]

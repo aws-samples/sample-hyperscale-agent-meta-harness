@@ -8,7 +8,8 @@
 //! starter commit is the base of a first request ([`crate::direct::dox`]). Nothing is moved into a folder and nothing is lost: the records are
 //! in the parent of the commit, which is in the history the follow-up delivers, and in the earlier run's zip. The harness adds no check, no
 //! gate and no revert on what the engine does afterwards, and it tells the engine nothing new: the subject and body of the commit are the one
-//! text about the earlier run that the engine can read in the history.
+//! text about the earlier run that the engine can read in the history. Since issue 1175 the body lists the path of each file that went, the
+//! first [`MAX_LISTED`] of them and the total when more went.
 //!
 //! When the step runs. The stored request carries `continueFrom` with a head, and its `removeEarlierRecords` member is `true`
 //! (`harness_protocol::direct::removes_earlier_records`). control-api is the only writer of `true`: it stores it for the start of a
@@ -33,8 +34,10 @@
 //!
 //! Part one reads the seed commit only, never the work tree: the folder, the locator, the entries and their history come from the object
 //! store. The commit is built with git plumbing (a private index, the entries taken out, a tree, a commit with the seed as its only parent,
-//! the harness as author and committer, both dates the committer time of the seed), so the same seed gives the same commit in every session,
-//! in a second invocation and in a retry.
+//! the harness as author and committer, both dates the committer time of the seed, and a message whose list of paths comes from the seed's
+//! tree), so the same seed gives the same commit for the same worker in every session, in a second invocation and in a retry. The
+//! message is part of the commit id, so a worker whose message is another one makes another commit; a later session on a newer worker
+//! finds it by [`made_before`].
 //!
 //! Part two looks at the checkout:
 //!
@@ -61,16 +64,76 @@ use std::path::{Path, PathBuf};
 /// The subject of the commit that takes the earlier request's records out of the work tree.
 pub const SUBJECT: &str = "harness: earlier request's records removed from the work tree";
 
-/// The message of the commit. It is a constant and names no folder: the commit is a function of the seed alone. Since issue 1117 it says
-/// that every file only runs wrote in the two folders goes, a script a run kept there too, and how to list them. A worker before issue 1117
-/// wrote another message, so its commit for a seed is another commit; a later session finds it by [`made_before`].
-const MESSAGE: &str = "harness: earlier request's records removed from the work tree\n\n\
-This run is a follow-up of a run that reported done. Before its first prompt the harness took the lifecycle records of the earlier request \
+/// The first paragraph of the message. It names no folder. Since issue 1117 it says that every file only runs wrote in the two folders
+/// goes, a script a run kept there too, and how to list them. A worker before issue 1117 wrote another paragraph, so its commit for a seed
+/// is another commit; a later session finds it by [`made_before`].
+const INTRO: &str = "This run is a follow-up of a run that reported done. Before its first prompt the harness took the lifecycle records of the earlier request \
 out of the work tree, so that this request starts with records of its own: every file that only runs wrote in the lifecycle and research \
 folders of the records folder, among them the goal card, the run log, the red records, the research notes and any script a run kept there. \
 A file a person committed there stays. Nothing is lost: they are in the parent of this commit and in the zip of the earlier run. \
 `git show --name-only <this commit>` lists every file that went, and `git show <this commit>^:<path>` prints one. \
-`run.remove_earlier_records = false` in ham's config.toml leaves them in place for your runs.\n";
+`run.remove_earlier_records = false` in ham's config.toml leaves them in place for your runs.";
+
+/// The most paths the message lists (issue 1175); past it the message names the first ones and the total.
+pub const MAX_LISTED: usize = 50;
+
+/// The message of the commit (issue 1175): the subject, [`INTRO`] and the paths that go, one a line, in the order of the seed's tree,
+/// which is git's order. Past [`MAX_LISTED`] paths it names the first ones, then how many more went and how to list them all. It is a
+/// function of the paths alone, which are a function of the seed, so the same seed gives the same commit for the same worker. A worker
+/// before issue 1175 (releases 5.53 to 5.55) listed no path, so its commit for a seed is another commit; a later session finds it by [`made_before`].
+fn message(paths: &[&str]) -> String {
+    let total = paths.len();
+    let mut text = format!("{SUBJECT}\n\n{INTRO}\n\n");
+    text.push_str(&match total {
+        1 => "The 1 file that went:\n".to_string(),
+        n if n <= MAX_LISTED => format!("The {n} files that went:\n"),
+        n => format!("The {n} files that went, the first {MAX_LISTED} of them:\n"),
+    });
+    for path in paths.iter().take(MAX_LISTED) {
+        text.push_str(&listed(path));
+        text.push('\n');
+    }
+    if total > MAX_LISTED {
+        text.push_str(&format!(
+            "... and {} more. `git show --name-only <this commit>` lists all {total}.\n",
+            total - MAX_LISTED
+        ));
+    }
+    if paths.iter().take(MAX_LISTED).any(|p| quoted(p)) {
+        text.push_str(QUOTED_NOTE);
+        text.push('\n');
+    }
+    text
+}
+
+/// The line a message gets when it lists a path in quotes (issue 1175 review): such a path cannot be pasted into `git show`. A message
+/// without one has no such line, so its commit for a seed is the one it was before.
+const QUOTED_NOTE: &str = "A path in double quotes holds a control character, a line or paragraph separator or a direction mark, written as an \
+escape such as \\n or \\u{202e}: `git show --name-only -z <this commit>` lists it with the real character, and \
+`git show <this commit>^:<path>` prints it when <path> holds the real character in place of the escape.";
+
+/// The characters besides the control characters that a listed path may not show as they are (issue 1175, second review): the line and
+/// paragraph separators, which start a line in many readers, and the bidirectional overrides and isolates, which show a name in another
+/// order than its bytes. `{:?}` escapes each of them.
+fn unsafe_to_show(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Whether the message lists `path` in quotes: it holds a control character or another character of [`unsafe_to_show`].
+fn quoted(path: &str) -> bool {
+    path.chars().any(unsafe_to_show)
+}
+
+/// A path as the message lists it: as it is, or in double quotes with the character escaped when it holds a character of
+/// [`unsafe_to_show`], so that a line feed in a name cannot start a line of its own in the list and a direction mark cannot reorder it.
+fn listed(path: &str) -> String {
+    if quoted(path) {
+        format!("{path:?}")
+    } else {
+        path.to_string()
+    }
+}
 
 /// The folders of the records folder whose entries go: the card, the log and the red records, and the research notes.
 pub const FOLDERS: [&str; 2] = ["lifecycle", "research"];
@@ -810,8 +873,9 @@ async fn plan(wt: &Worktree, seed: &str, agent_data: &Path) -> Result<Plan, Stri
 
 /// Issue 1117: the commit an earlier worker made for this seed, found in the history from the seed to `head`: a commit whose only parent is
 /// the seed, whose tree is `tree` (the seed without the entries that go), whose subject is [`SUBJECT`] and whose author and committer
-/// addresses are the harness's. The message of a worker before issue 1117 was another, so a newer worker computes another commit for the
-/// same seed and must find the earlier one here; nothing of the work tree is read and nothing is written. `None` when there is none or a
+/// addresses are the harness's. The message changed twice: a worker before issue 1117 (release 5.52) wrote another first paragraph, and a
+/// worker before issue 1175 (releases 5.53 to 5.55) listed no path. So a newer worker computes another commit for the same seed and must
+/// find the earlier one here, whatever its body says; nothing of the work tree is read and nothing is written. `None` when there is none or a
 /// git call fails.
 async fn made_before(repo: &Path, seed: &str, tree: &str, head: &str) -> Option<String> {
     let range = format!("{seed}..{head}");
@@ -857,14 +921,19 @@ async fn build_commit(
     remove: &[Entry],
 ) -> Result<(String, String), WsError> {
     let index = dox::index_path(agent_data);
-    let result = build_commit_in(repo, &index, seed, remove).await;
+    let text = agent_data.join("earlier-records.message");
+    let result = build_commit_in(repo, &index, &text, seed, remove).await;
     let _ = std::fs::remove_file(&index);
+    let _ = std::fs::remove_file(&text);
     result
 }
 
+/// `text` is the private file the message is written to: `commit-tree -F` reads it, so a long list is no argument of a size the system
+/// may refuse.
 async fn build_commit_in(
     repo: &Path,
     index: &Path,
+    text: &Path,
     seed: &str,
     remove: &[Entry],
 ) -> Result<(String, String), WsError> {
@@ -881,18 +950,26 @@ async fn build_commit_in(
     let when = dox::committer_time(&raw)
         .ok_or_else(|| WsError::Git("cat-file: the seed has no committer time".to_string()))?;
     let date = format!("{when} +0000");
-    let commit = dox::git_text(
+    let paths: Vec<&str> = remove.iter().map(|e| e.path.as_str()).collect();
+    std::fs::write(text, message(&paths))
+        .map_err(|e| WsError::Git(format!("the message cannot be written: {e}")))?;
+    // The file goes to git as a path, whatever the name of the run's private folder is: it need not be UTF-8 text.
+    let args: Vec<&std::ffi::OsStr> = [
+        "-c",
+        "i18n.commitEncoding=UTF-8",
+        "commit-tree",
+        tree.as_str(),
+        "-p",
+        seed,
+        "-F",
+    ]
+    .into_iter()
+    .map(std::ffi::OsStr::new)
+    .chain([text.as_os_str()])
+    .collect();
+    let commit = dox::git_text_os(
         repo,
-        &[
-            "-c",
-            "i18n.commitEncoding=UTF-8",
-            "commit-tree",
-            &tree,
-            "-p",
-            seed,
-            "-m",
-            MESSAGE,
-        ],
+        &args,
         &[("GIT_AUTHOR_DATE", &date), ("GIT_COMMITTER_DATE", &date)],
         None,
     )
@@ -1161,26 +1238,129 @@ mod tests {
 
     #[test]
     fn b866_the_subject_is_the_first_line_of_the_message_and_the_body_names_no_folder() {
-        assert_eq!(MESSAGE.lines().next(), Some(SUBJECT));
-        assert!(MESSAGE.ends_with('\n'));
+        let text = message(&[".ham/lifecycle/GOAL.md"]);
+        assert_eq!(text.lines().next(), Some(SUBJECT));
+        assert!(text.ends_with('\n'));
+        // Issue 1175: the folder is named only by the paths of the list; the prose names none.
         for word in [".ham", ".cah", "lifecycle/", "research/"] {
-            assert!(!MESSAGE.contains(word), "{word}");
+            assert!(!INTRO.contains(word), "{word}");
         }
-        assert!(MESSAGE.contains("run.remove_earlier_records = false"));
-        assert!(MESSAGE.contains("git show <this commit>^:<path>"));
+        let (prose, list) = text.split_once("\n\nThe 1 file that went:\n").unwrap();
+        for word in [".ham", ".cah", "lifecycle/", "research/"] {
+            assert!(!prose.contains(word), "{word}");
+        }
+        assert_eq!(list, ".ham/lifecycle/GOAL.md\n");
+        assert!(INTRO.contains("run.remove_earlier_records = false"));
+        assert!(INTRO.contains("git show <this commit>^:<path>"));
+    }
+
+    // Issue 1175: one path a line in the order given, the count, and past the limit the first ones, the rest and how to list them all.
+    #[test]
+    fn i1175_the_message_lists_the_paths_up_to_the_limit() {
+        let few = [".ham/lifecycle/GOAL.md", ".ham/lifecycle/mutants.sh"];
+        assert_eq!(
+            message(&few),
+            format!(
+                "{SUBJECT}\n\n{INTRO}\n\nThe 2 files that went:\n.ham/lifecycle/GOAL.md\n.ham/lifecycle/mutants.sh\n"
+            )
+        );
+        let many: Vec<String> = (0..MAX_LISTED + 2)
+            .map(|i| format!(".ham/lifecycle/red/{i:04}.txt"))
+            .collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let text = message(&refs);
+        let (_, list) = text.split_once(&format!("{INTRO}\n\n")).unwrap();
+        let lines: Vec<&str> = list.lines().collect();
+        assert_eq!(
+            lines[0],
+            format!(
+                "The {} files that went, the first {MAX_LISTED} of them:",
+                MAX_LISTED + 2
+            )
+        );
+        assert_eq!(lines[1..=MAX_LISTED], refs[..MAX_LISTED]);
+        assert_eq!(
+            lines[MAX_LISTED + 1],
+            format!(
+                "... and 2 more. `git show --name-only <this commit>` lists all {}.",
+                MAX_LISTED + 2
+            )
+        );
+        assert_eq!(lines.len(), MAX_LISTED + 2);
+        // The same paths give the same text.
+        assert_eq!(message(&refs), text);
+    }
+
+    // Issue 1175: a path that holds a line feed or another control character is listed quoted with the character escaped, so it stays on
+    // its one line and every other line of the list is still a path.
+    #[test]
+    fn i1175_a_path_with_a_control_character_stays_on_its_line() {
+        let text = message(&[".ham/lifecycle/two\nlines.md", ".ham/lifecycle/GOAL.md"]);
+        let (_, list) = text.split_once("The 2 files that went:\n").unwrap();
+        assert_eq!(
+            list.lines().take(2).collect::<Vec<_>>(),
+            [
+                "\".ham/lifecycle/two\\nlines.md\"",
+                ".ham/lifecycle/GOAL.md"
+            ]
+        );
+    }
+
+    // Issue 1175 review: a quoted path cannot be pasted into `git show <this commit>^:<path>`, so a message that lists one says how to
+    // read such a file; a message without one is as before, so its commit for a seed does not change.
+    #[test]
+    fn i1175_a_message_with_a_quoted_path_says_how_to_read_that_file() {
+        let text = message(&[".ham/lifecycle/two\nlines.md", ".ham/lifecycle/GOAL.md"]);
+        let last = text.lines().last().unwrap();
+        assert!(
+            last.contains("`git show --name-only -z <this commit>`")
+                && last.contains("the real character"),
+            "the last line says how to read a quoted path: {text}"
+        );
+        let plain = message(&[".ham/lifecycle/GOAL.md"]);
+        assert!(!plain.contains("--name-only -z"), "{plain}");
+        assert!(plain.ends_with(".ham/lifecycle/GOAL.md\n"), "{plain}");
+    }
+
+    // Issue 1175, second review: a line or paragraph separator starts a line in many readers, and a bidirectional override or isolate
+    // shows a name in another order than its bytes. A path with one of them is listed in quotes with the character escaped, as a path
+    // with a control character is, and the message says how to read it.
+    #[test]
+    fn i1175_a_path_with_a_line_separator_or_a_direction_mark_is_quoted() {
+        let marks = ('\u{202a}'..='\u{202e}')
+            .chain('\u{2066}'..='\u{2069}')
+            .chain(['\u{2028}', '\u{2029}']);
+        for mark in marks {
+            let path = format!(".ham/lifecycle/a{mark}b.md");
+            let text = message(&[path.as_str()]);
+            let (_, list) = text.split_once("The 1 file that went:\n").unwrap();
+            let first = list.lines().next().unwrap();
+            assert_eq!(
+                first,
+                format!("\".ham/lifecycle/a\\u{{{:x}}}b.md\"", u32::from(mark)),
+                "U+{:04X}: {text}",
+                u32::from(mark)
+            );
+            assert!(!text.contains(mark), "U+{:04X}: {text}", u32::from(mark));
+            assert!(
+                text.contains(QUOTED_NOTE),
+                "U+{:04X}: {text}",
+                u32::from(mark)
+            );
+        }
+        // A letter outside ASCII is no such character: the path is listed as it is.
+        let plain = message(&[".ham/lifecycle/caf\u{e9}.md"]);
+        assert!(plain.ends_with(".ham/lifecycle/caf\u{e9}.md\n"), "{plain}");
     }
 
     // Issue 1117: the message says that scripts a run kept there go too, and how to list every file that went.
     #[test]
     fn i1117_the_message_names_the_scripts_and_how_to_list_what_went() {
+        assert!(INTRO.contains("every file that only runs wrote"), "{INTRO}");
+        assert!(INTRO.contains("any script a run kept there"), "{INTRO}");
         assert!(
-            MESSAGE.contains("every file that only runs wrote"),
-            "{MESSAGE}"
-        );
-        assert!(MESSAGE.contains("any script a run kept there"), "{MESSAGE}");
-        assert!(
-            MESSAGE.contains("`git show --name-only <this commit>` lists every file that went"),
-            "{MESSAGE}"
+            INTRO.contains("`git show --name-only <this commit>` lists every file that went"),
+            "{INTRO}"
         );
     }
 
@@ -1189,8 +1369,8 @@ mod tests {
     #[test]
     fn i1117_the_message_names_its_kinds_of_record_as_examples() {
         assert!(
-            MESSAGE.contains("folders of the records folder, among them the goal card"),
-            "{MESSAGE}"
+            INTRO.contains("folders of the records folder, among them the goal card"),
+            "{INTRO}"
         );
     }
 

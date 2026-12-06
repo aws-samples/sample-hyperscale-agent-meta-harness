@@ -21,7 +21,10 @@ fn repo() -> PathBuf {
 fn scratch(label: &str) -> PathBuf {
     let base = std::env::var_os("TMPDIR")
         .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);
-    let d = base.join(format!("goal-engine-{label}-{}", std::process::id()));
+    let d = base.join(format!(
+        "goal-engine-{label}-{}",
+        ham_e2e::process_stamp::get()
+    ));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(d.join("ws/src")).unwrap();
     std::fs::write(

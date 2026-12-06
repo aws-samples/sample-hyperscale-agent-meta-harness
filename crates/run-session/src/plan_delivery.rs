@@ -29,8 +29,8 @@ use harness_protocol::api::internal::TurnCompleteRequest;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::common::{Engine, parse_utc_unix};
 use harness_protocol::direct::{
-    DIRECT_AGENT_ID, DirectEvidence, DirectObservation, DirectOutcome, DirectRuleRef,
-    DirectSummary, HARNESS_STOP_PREFIX, HeadSource, MAX_DIRECT_DETAIL_CHARS,
+    DIRECT_AGENT_ID, DirectEvidence, DirectGoalStop, DirectObservation, DirectOutcome,
+    DirectRuleRef, DirectSummary, HARNESS_STOP_PREFIX, HeadSource, MAX_DIRECT_DETAIL_CHARS,
     MAX_DIRECT_OBSERVATIONS, MAX_DIRECT_SUMMARY_BYTES, MAX_REPORT_BYTES, MAX_STATE_MESSAGE_BYTES,
     REPORT_SKIPPED_NO_TIME, TestReport, TestReportStatus, TestReportSummary, head_chars,
     message_preview, s3,
@@ -38,6 +38,7 @@ use harness_protocol::direct::{
 use harness_protocol::goal::GoalPhase;
 use harness_protocol::output_pins::OutputPins;
 use harness_protocol::research::ThirdPartyMode;
+use harness_protocol::runtime::TurnOutcome;
 use harness_protocol::target::RunTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -111,6 +112,11 @@ pub struct PlannedDelivery {
     /// the member existed: `slice` then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<u32>,
+    /// Issue 1174: the goal loop's stop the summary recorded (`summary.json` `goalStop`), when its brake ended the run. `finalize` reads it
+    /// for the status: a stop for no progress that left no file outside the run's records ends `stalled`. Absent in a plan made before the
+    /// member existed and for every run the goal loop did not stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_stop: Option<DirectGoalStop>,
 }
 
 fn first_slice() -> u32 {
@@ -341,6 +347,25 @@ fn observations_of(summary: Option<&DirectSummary>, run_id: &str) -> Vec<DirectO
     list.extend(s.observations.iter().cloned());
     list.truncate(MAX_DIRECT_OBSERVATIONS);
     list
+}
+
+/// Issue 1174: the goal loop's stop of the summary, when it is a valid record and still describes what the run delivers and how it ended:
+/// the delivered head is the final bundle at the head the summary counted (`git.headSha`), never a saved copy of another tree, and the turn
+/// did not end `failed`. A stop of the goal loop completes its turn (`classify::stopped_by_module`); an end agentd put in its place after the
+/// summary was stored (the clean-checkout report's create-only conflict, a hard failure) reaches run-session as a `failed` turn-complete.
+fn goal_stop_of(
+    summary: Option<&DirectSummary>,
+    delivered: Option<(&str, HeadSource)>,
+    turn: Option<&TurnCompleteRequest>,
+) -> Option<DirectGoalStop> {
+    let s = summary?;
+    let counted = s.git.head_sha.as_deref()?;
+    let same_tree = matches!(delivered, Some((head, HeadSource::Final)) if head == counted);
+    let kept = turn.is_none_or(|t| t.outcome != Some(TurnOutcome::Failed));
+    s.goal_stop
+        .clone()
+        .filter(DirectGoalStop::is_valid)
+        .filter(|_| same_tree && kept)
 }
 
 fn cut(s: &str) -> String {
@@ -1119,6 +1144,8 @@ where
             planned_at_ms,
             slice,
             end_reason,
+            // No head is delivered, so no count describes what the user receives.
+            goal_stop: None,
         });
     };
 
@@ -1379,6 +1406,12 @@ where
         }
     };
 
+    // Issue 1174: read before the head moves into the plan.
+    let goal_stop = goal_stop_of(
+        summary.as_ref(),
+        Some((head_sha.as_str(), head_source)),
+        turn.as_ref(),
+    );
     Ok(PlannedDelivery {
         sessions: Some(sessions),
         deliver: true,
@@ -1397,6 +1430,7 @@ where
         planned_at_ms,
         slice,
         end_reason,
+        goal_stop,
     })
 }
 

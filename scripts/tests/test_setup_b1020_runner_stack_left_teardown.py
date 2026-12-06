@@ -369,6 +369,10 @@ class KeptRunnerCase(RunnerBase):
     def test_b1020_a_stack_in_another_state_without_the_bucket_s_output_is_kept_and_named_with_its_state(self) -> None:
         for status in ("ROLLBACK_COMPLETE", "CREATE_FAILED", "DELETE_FAILED", "CREATE_COMPLETE"):
             for tags in ({}, dict(RUNNER_TAGS)):
+                # issue 1048: setup's own stack in ROLLBACK_COMPLETE with both of its tags and no live resource is deleted
+                # (test_setup_issue1048_followups.py); with one of the two tags it is kept as before
+                if status == "ROLLBACK_COMPLETE" and tags:
+                    tags = {"project": PROJECT}
                 with self.subTest(status=status, tags=tags):
                     self.left(status=status, tags=tags)
                     self.assert_kept(self.run_full(*self.TEAR), status)
@@ -409,7 +413,8 @@ class KeptRunnerCase(RunnerBase):
         # beside a deployed stage the delete pass runs. The stack of the runner's name was kept from the first read on, so the plan never named it for
         # deletion: it gets its kept: line, and no line says that a stack of the plan was not deleted or that a delete of it was started
         self.set_scenario(stage_deployed=True, bootstrap_present=True)
-        self.left(status="ROLLBACK_COMPLETE", tags=RUNNER_TAGS)
+        # issue 1048: with both of setup's tags such a stack is deleted, so the stack that no plan names carries one of the two
+        self.left(status="ROLLBACK_COMPLETE", tags={"project": PROJECT})
         p = self.run_full(*self.TEAR)
         said = self.flat_all(p)
         self.assertEqual(p.returncode, 0, self.out(p))

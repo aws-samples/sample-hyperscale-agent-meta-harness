@@ -397,8 +397,9 @@ describe("control stack", () => {
     const s3 = stmts.filter((x: any) => JSON.stringify(x.Action ?? "").includes("s3:"));
     const actions = s3.flatMap((x: any) => [x.Action].flat()).sort();
     // The presign statement, this one, the snapshot download, the read of a stored request, the request upload and
-    // the uploaded files of a run (issue 1146); four ListBucket, the transcript's, the follow-up run's, the snapshot's and the uploads'.
-    expect(actions).toEqual(["s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucket", "s3:ListBucket", "s3:ListBucket", "s3:PutObject", "s3:PutObject"]);
+    // the uploaded files of a run (issue 1146) and their tag, read and written (issue 1176); four ListBucket, the transcript's, the follow-up
+    // run's, the snapshot's and the uploads'.
+    expect(actions).toEqual(["s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObjectTagging", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucket", "s3:ListBucket", "s3:ListBucket", "s3:PutObject", "s3:PutObject", "s3:PutObjectTagging"]);
     expect(stmts.find((x: any) => [x.Action].flat().includes("s3:PutObject")).Resource).toBe(`${bucket}/runs/*/input/request.json`);
     // Version reads belong to the snapshot download alone; nothing else in S3 may delete, read versions, list versions or touch the bucket.
     for (const x of s3.filter((y: any) => y.Sid !== "SnapshotDownload")) {
@@ -423,13 +424,20 @@ describe("control stack", () => {
       Sid: "ListRunUploads", Effect: "Allow", Action: ["s3:ListBucket"], Resource: bucket,
       Condition: { StringLike: { "s3:prefix": [`runs/${id}/input/upload/`] } },
     });
-    // No read of an uploaded file: the route lists the prefix and never opens the user's file.
-    const reads = stmts.filter((x: any) => [x.Action].flat().some((a: string) => a.startsWith("s3:Get")));
+    // No read of an uploaded file: the route lists the prefix and never opens the user's file. Review of issue 1176: GetObjectTagging reads
+    // the tag set alone, never the bytes, and only TagRunUploads holds it (below).
+    const reads = stmts.filter((x: any) => [x.Action].flat().some((a: string) => a.startsWith("s3:Get") && a !== "s3:GetObjectTagging"));
     expect(JSON.stringify(reads)).not.toMatch(/upload/);
-    // Nothing that names the uploads deletes, tags or reads versions.
+    expect(stmts.filter((x: any) => [x.Action].flat().includes("s3:GetObjectTagging")).map((x: any) => x.Sid)).toEqual(["TagRunUploads"]);
+    // Nothing that names the uploads deletes or reads versions. Issue 1176: one statement of its own may set their tag (TagRunUploads, the
+    // same keys as the PUT), so the bucket's rule removes the files of a start that keeps waiting and keeps those of a run that started.
     const named = stmts.filter((x: any) => JSON.stringify(x).includes("input/upload"));
-    expect(named.map((x: any) => x.Sid).sort()).toEqual(["ListRunUploads", "UploadRunFiles"]);
-    expect(JSON.stringify(named)).not.toMatch(/Delete|Tagging|Version|\*\/input/);
+    expect(named.map((x: any) => x.Sid).sort()).toEqual(["ListRunUploads", "TagRunUploads", "UploadRunFiles"]);
+    expect(JSON.stringify(named)).not.toMatch(/Delete|Version|\*\/input/);
+    expect(JSON.stringify(named.filter((x: any) => x.Sid !== "TagRunUploads"))).not.toMatch(/Tagging/);
+    expect(stmts.find((x: any) => x.Sid === "TagRunUploads")).toEqual({
+      Sid: "TagRunUploads", Effect: "Allow", Action: ["s3:GetObjectTagging", "s3:PutObjectTagging"], Resource: `${bucket}/runs/${id}/input/upload/*`,
+    });
   });
 
   // `ham continue` reads the first bytes of the source run's verified bundle. A GET of an absent key is 403 (not 404) for a role that may
@@ -515,7 +523,9 @@ describe("control stack", () => {
     const role = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any)
       .find((r) => r.RoleName === "hamh-direct-control-api");
     const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
-    const reads = stmts.filter((x: any) => [x.Action].flat().some((a: string) => a.startsWith("s3:Get")));
+    // Review of issue 1176: s3:GetObjectTagging reads a tag set and no byte of an object; its one statement, TagRunUploads, is pinned in the
+    // i1146 test above and in test/i1176-waiting-uploads.test.ts.
+    const reads = stmts.filter((x: any) => [x.Action].flat().some((a: string) => a.startsWith("s3:Get") && a !== "s3:GetObjectTagging"));
     expect(reads.map((x: any) => x.Sid).sort()).toEqual(["PresignArtifacts", "ReadRunRequests", "ReadTranscriptChunks", "SnapshotDownload"]);
     const snap = reads.find((x: any) => x.Sid === "SnapshotDownload");
     expect(snap.Effect).toBe("Allow");
@@ -591,7 +601,7 @@ describe("control stack", () => {
     expect(stmts.map((x: any) => x.Sid).sort()).toEqual([
       "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "HelpPromptThroughRunSession", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OwnLogs",
       "PresignArtifacts", "ReadRunRequests", "ReadTranscriptChunks", "RepositoryAllowlist", "RouteHealthRead", "RouteHealthReset", "RunControl", "RunIndex", "RunRequests",
-      "RunsByOwner", "SnapshotDownload", "StartRun", "Tracing", "UpdateQueue", "UploadRunFiles", "VerifyRouteLadder",
+      "RunsByOwner", "SnapshotDownload", "StartRun", "TagRunUploads", "Tracing", "UpdateQueue", "UploadRunFiles", "VerifyRouteLadder",
     ]);
     const index = stmts.find((x: any) => x.Sid === "RunIndex");
     expect(index.Effect).toBe("Allow");

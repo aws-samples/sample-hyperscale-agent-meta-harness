@@ -181,14 +181,15 @@ impl Shared {
         if let Some(set) = followed
             && set.len() != self.followed_len.load(Ordering::SeqCst)
         {
-            let values = set.snapshot();
+            // The count first: a value added between the two reads is taken now or at the next look, never missed.
+            let count = set.len();
+            let values = set.hidden();
             let mut g = self.redactor.lock().unwrap_or_else(|p| p.into_inner());
             let mut next = (**g).clone();
-            for v in &values {
-                next.add_secret(v);
-            }
+            // One build of the matcher for every value the set gained.
+            next.add_secrets(values.iter().map(String::as_str));
             *g = Arc::new(next);
-            self.followed_len.store(values.len(), Ordering::SeqCst);
+            self.followed_len.store(count, Ordering::SeqCst);
         }
         self.redactor
             .lock()
@@ -397,9 +398,7 @@ impl Writer {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let mut next = (**g).clone();
-        for s in secrets {
-            next.add_secret(s);
-        }
+        next.add_secrets(secrets.iter().map(String::as_str));
         *g = Arc::new(next);
     }
 

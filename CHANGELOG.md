@@ -6,6 +6,39 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.56] - 2026-12-06
+
+### Added
+
+- New start option `--container-signals <signals>` for a direct start or `ham continue`. It wins over `run.container_signals` for that run only, and the terminal app's Options box takes it too. A value that begins with `-` is refused as the next option.
+- New setting `run.keep_uploads` sets the default of `--keep-uploads`, which keeps the files `--attach` uploads for a run after the run ends. Such kept files become eligible for expiry 450 days after their upload.
+
+### Changed
+
+- A message whose first word is Stop still ends the goal loop unless the next word makes Stop part of a noun phrase. "Stop words in the index are counted twice" and "Stop signs ..." join the goal. The help for `run.prompt_as_goal` and the user guide list the words. A mark after Stop still ends the loop, as in "Stop?" or "Stop - wrong branch".
+- When your message ends the goal loop, the run screen now says `Goal loop: your message N orders a stop, ...` in place of `... begins with Stop, ...`.
+- When a run goes on in a new session on a new machine, the goal lists your earlier messages in the order you sent them. A message the earlier session may not have received is marked `handed to an earlier session, not confirmed as delivered`.
+- When an Instances run is refused for its container signals, the message now leads with `--container-signals none` and is under 400 characters.
+- The exit code 12 row in `ham help` and the user guide now names both cases: a run ended without a delivery, so you can use `ham pull <runId> --snapshot`, or the stage refused the start and no run was made.
+- The commit that removes an earlier run's records from a follow-up now lists up to 50 removed paths and gives the total. If there are more, it shows how to list them all with `git show --name-only`.
+- A run you stop still shows `you stopped the run`. Its end detail now says whether the engine answered, the harness waited but got no answer, or the harness did not wait for one.
+- The repository's name, docs and compatibility checks and the public export now leave out a run's own records under `.ham/` and under the earlier records folder. Other files in those folders still follow the usual rules.
+- The publish and export tools now name the extra, missing and changed files when trees do not match. They list up to 50 paths and give the totals. The export now refuses files such as `.DS_Store`, `Thumbs.db` and editor swap files.
+- The export check now trims its own Cargo cache after running its gates, with a default limit of 300 GiB. `--target-limit-gib` sets the limit; `0` turns trimming off. The check also ends the programs its gates started, other than containers, before it exits.
+- The files `ham` uploads for a start that never gets every file, and so starts no run, now become eligible for expiry 7 days after their upload. If `ham` sends that start again after the stage moved to this release, the stage tags the files an earlier release took for it the same way.
+
+### Fixed
+
+- The run screen shows the goal-loop line for a goal prompt or a continue only after the prompt is written to Cline or OpenCode. A failed write leaves no line, and a message you send with the same words as the continue prompt no longer shows as the loop's continue.
+- The review round is skipped after a Stop message only once Cline or OpenCode has answered that message.
+- A run the goal loop stops for no progress now ends `stalled`, not `complete`, if it changed no file outside its records; its reason begins `no_progress:`.
+- The lifecycle check's quick path now judges only the run's own commits for `LC-4`. Test files deleted before the run no longer fail the check.
+- The stall watch now reads the identity helper's one child as the engine when it checks whether the engine is busy.
+- After an engine restart, the goal loop reads only the current process's part of the rounds log to tell if a round is open.
+- `ham rules edit 00-my-rules.md` now starts from the defaults when the file is missing and prints what it initialized, just as `ham rules edit` does.
+- When `ham config migrate` cannot write a file, its message now names the destination file and its folder.
+- `./setup.sh --teardown` now deletes a runner stack whose first create rolled back (`ROLLBACK_COMPLETE`) if it has both setup tags and no live resources, as full setup does. Setup's status and doctor name a runner stack left in `REVIEW_IN_PROGRESS` under an older name. For a stage that is not deployed, setup no longer says teardown removes a runner stack that has no bucket.
+
 ## [5.55] - 2026-12-05
 
 ### Added

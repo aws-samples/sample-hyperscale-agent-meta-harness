@@ -429,6 +429,8 @@ fn publish(part: &Path, dst: &Path, rel: &str, bytes: &[u8]) -> Result<(), Refus
 
 /// Copies one file: written beside its place under a private mode and a name of its own, synced, read back and compared with the source, given
 /// the source's mode, then published without replacing anything. The temporary file is removed when this call made it, whatever happened.
+/// Every sentence of a failure to write the copy starts with `dst`: a copy that the folder does not take is said with the file and the
+/// folder, never with the hidden name of the copy, which no person knows (the shape of `ham rules init`, issue 1060).
 fn copy_file(src: &Path, dst: &Path, rel: &str, mode: u32) -> Result<(), Refusal> {
     let bytes = read_regular(src)?;
     let dir = dst
@@ -439,6 +441,13 @@ fn copy_file(src: &Path, dst: &Path, rel: &str, mode: u32) -> Result<(), Refusal
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let part = dir.join(format!(".{name}.ham-migrate-{}", unique()));
+    let failed = |what: &str, e: &std::io::Error| {
+        Refusal::Io(format!(
+            "{}: the copy could not be {what} in {}: {e}",
+            dst.display(),
+            dir.display()
+        ))
+    };
     let mut made = false;
     let done = (|| -> Result<(), Refusal> {
         let mut file = fs::OpenOptions::new()
@@ -446,18 +455,19 @@ fn copy_file(src: &Path, dst: &Path, rel: &str, mode: u32) -> Result<(), Refusal
             .create_new(true)
             .mode(0o600)
             .open(&part)
-            .map_err(|e| io(&part, &e))?;
+            .map_err(|e| failed("written", &e))?;
         made = true;
-        file.write_all(&bytes).map_err(|e| io(&part, &e))?;
-        file.sync_all().map_err(|e| io(&part, &e))?;
+        file.write_all(&bytes).map_err(|e| failed("written", &e))?;
+        file.sync_all().map_err(|e| failed("written", &e))?;
         drop(file);
-        if fs::read(&part).map_err(|e| io(&part, &e))? != bytes {
+        if fs::read(&part).map_err(|e| failed("read back", &e))? != bytes {
             return Err(Refusal::Io(format!(
                 "{}: the copy differs from the original",
                 dst.display()
             )));
         }
-        fs::set_permissions(&part, fs::Permissions::from_mode(mode)).map_err(|e| io(&part, &e))?;
+        fs::set_permissions(&part, fs::Permissions::from_mode(mode))
+            .map_err(|e| failed("given its mode", &e))?;
         publish(&part, dst, rel, &bytes)
     })();
     if made {

@@ -19,7 +19,8 @@
 //! absolute path counts by its last part (`/usr/bin/docker`). A word of a file name (`tests/test_dockerfile.py`) is no command. A signal with
 //! neither is a file name alone. A signal that reads files reports the first line that matched, redacted and cut ([`MAX_LINE_CHARS`]).
 //!
-//! The list is the user's setting `run.container_signals`, which rides in the request as `compute.containerSignals`. Absent means
+//! The list is the start option `--container-signals` of one run, else the user's setting `run.container_signals`; it rides in the request as
+//! `compute.containerSignals`. Absent means
 //! [`DEFAULT_SIGNALS`]. The entry `default` stands for the default list inside a longer one, so a list that adds one line keeps the later
 //! improvements of the defaults; an empty list turns every signal off. The setting is one line of entries separated by `;` ([`parse_setting`]).
 //!
@@ -372,15 +373,16 @@ pub fn holds(body: &[u8], needle: &str) -> bool {
 }
 
 /// The one-line reason an explicit `instances` request is refused for a repository with a signal. It names the signal, the path and, when the
-/// signal read the file, the line that matched, then the two ways to change the choice: another machine for this run, or a list without the
-/// signal.
+/// signal read the file, the line that matched, then the ways to change the choice, the shortest first: a list without signals for this run
+/// alone (`--container-signals none`, issue 1165), another machine for this run, or the setting. The fixed words are about 250 characters, so
+/// the message of a typical find stays under 400.
 pub fn instances_refusal(found: &Found) -> String {
     let line = match &found.line {
         Some(line) => format!(" on the line `{}`", shown_line(line)),
         None => String::new(),
     };
     format!(
-        "this run asked for the Instances machine, but the repository uses containers: {} matches the container signal \"{}\"{line}, and the Instances machine cannot run containers. Start the run with --compute microvm, or with --compute auto, which keeps this repository on the microVM. If the repository does not need containers for its checks, take the signal out of your list with ham config set run.container_signals <signals> (the word {DEFAULT_WORD} stands for the default list, and the word {NONE_WORD} turns every signal off)",
+        "this run asked for the Instances machine, but {} matches the container signal \"{}\"{line}, and that machine cannot run containers. If the checks need none, start it with --container-signals {NONE_WORD}; else use --compute microvm or auto, or change run.container_signals",
         found.path, found.signal
     )
 }

@@ -184,6 +184,7 @@ pub fn prompt_sent(hook: &ToolsHook, id: &str, no: u32) {
             no,
             session_id: id,
             text: "go",
+            origin: None,
         }),
     );
 }

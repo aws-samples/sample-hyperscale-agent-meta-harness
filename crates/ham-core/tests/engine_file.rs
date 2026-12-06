@@ -17,7 +17,13 @@ fn read(text: &str) -> Reading {
 }
 
 fn scratch(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ham-engine-file-{label}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "ham-engine-file-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

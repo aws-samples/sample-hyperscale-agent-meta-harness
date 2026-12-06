@@ -639,6 +639,83 @@ pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
     .await
 }
 
+/// Issue 1176: the key of the tag that marks a file of `uploads` by the state of its start (`x-amz-tagging` of the presigned PUT, then a
+/// tagging call). The bucket's lifecycle rule `expire-waiting-uploads` (`infra/lib/stacks/data.ts`, which a test holds to these constants)
+/// expires the current version of an object under `runs/` tagged [`UPLOAD_TAG_WAITING`] after [`WAITING_UPLOADS_EXPIRE_DAYS`].
+pub const UPLOAD_TAG_KEY: &str = "hamh-upload";
+/// The tag value of a file whose start still waits for files: a start that never gets them all starts no run, so no end of a run deletes
+/// what it got, and the bucket's rule does.
+pub const UPLOAD_TAG_WAITING: &str = "waiting";
+/// The tag value of a file whose run started: run-session deletes it at the run's end (issue 1157), and the bucket's rule
+/// `expire-started-uploads` expires it only after [`STARTED_UPLOADS_EXPIRE_DAYS`], when no run can still need it.
+pub const UPLOAD_TAG_STARTED: &str = "started";
+/// The days after its upload at which the bucket makes a file tagged [`UPLOAD_TAG_WAITING`] eligible for expiry. S3 counts from the upload,
+/// rounds up to the start of the next day and removes eligible objects asynchronously, so this is no fixed time of deletion; the bucket keeps the
+/// expired version 30 more days (`expire-noncurrent-versions`). A client that comes back later uploads the file
+/// again: the PUT's `if-none-match: *` holds, because the current version is a delete marker.
+pub const WAITING_UPLOADS_EXPIRE_DAYS: u32 = 7;
+/// Review of issue 1176: the days after its upload at which the bucket expires a file tagged [`UPLOAD_TAG_STARTED`] (rule
+/// `expire-started-uploads`). A start that started no run puts the waiting tag back (`put_waiting_back`), but best effort, and a start whose
+/// answer was lost keeps `started` because it may have started a run. So the rule waits until no run can still need the file: the days a file
+/// may wait for its start ([`WAITING_UPLOADS_EXPIRE_DAYS`] and the day S3 rounds up to), a hold of at most one year (the longest Standard
+/// execution) and the longest run (the run machine's `TimeoutSeconds`, about 30.4 days), with about 46 days left for S3 to apply the rule.
+/// `infra/test/i1176-waiting-uploads.test.ts` holds the rule to this constant and the sum to `statemachines/direct.asl.json`. A run that ends deletes
+/// its files long before (issue 1157), and `keepUploads: true` tags none.
+pub const STARTED_UPLOADS_EXPIRE_DAYS: u32 = 450;
+
+/// `k=v` of the tag [`UPLOAD_TAG_KEY`] with `value`, as `x-amz-tagging` and the tagging call take it.
+fn upload_tagging(value: &str) -> String {
+    format!("{UPLOAD_TAG_KEY}={value}")
+}
+
+/// Issue 1176: once every file of `uploads` is there, the tag of each one is set to [`UPLOAD_TAG_STARTED`] before the run starts, so the
+/// bucket's rule for a waiting start never removes a file of a run that started. A start that keeps its uploads signed no tag and is left
+/// alone. `tagged` receives each key before its write, so a write that fails (whose answer may be lost after S3 applied it) is listed
+/// too, and [`put_waiting_back`] can undo every write of the call. A file that is already `started` was tagged by an earlier call of the
+/// same start whose StartExecution answer may have been lost, so a run may hold it now: it is neither written nor listed, and no put-back
+/// of this call touches it. The first read or write that fails stops the start.
+async fn mark_uploads_started<B: Blobs>(
+    run_id: &str,
+    request: &StartDirectRunRequest,
+    blobs: &B,
+    tagged: &mut Vec<String>,
+) -> Result<(), StoreError> {
+    if request.keep_uploads == Some(true) {
+        return Ok(());
+    }
+    let started = upload_tagging(UPLOAD_TAG_STARTED);
+    for u in &request.uploads {
+        let key = s3::upload_key(run_id, &u.name);
+        let tags = blobs.get_tagging(&key).await?;
+        if tags
+            .iter()
+            .any(|(k, v)| k == UPLOAD_TAG_KEY && v == UPLOAD_TAG_STARTED)
+        {
+            continue;
+        }
+        tagged.push(key.clone());
+        blobs.put_tagging(&key, &started).await?;
+    }
+    Ok(())
+}
+
+/// Review of issue 1176: a start that started no run puts the waiting tag back on every key this call tagged `started`, so the bucket's
+/// rule `expire-waiting-uploads` still expires them when the caller never sends the start again. Best effort: each write that fails is
+/// one log line and the next key is tried; a key it cannot reset keeps `started`, which the bucket expires after
+/// [`STARTED_UPLOADS_EXPIRE_DAYS`].
+async fn put_waiting_back<B: Blobs>(run_id: &str, tagged: &[String], blobs: &B) -> Vec<String> {
+    let waiting = upload_tagging(UPLOAD_TAG_WAITING);
+    let mut logs = Vec::new();
+    for key in tagged {
+        if let Err(e) = blobs.put_tagging(key, &waiting).await {
+            logs.push(format!(
+                "run {run_id}: the waiting tag could not be put back on {key}: {e}"
+            ));
+        }
+    }
+    logs
+}
+
 /// The first file of `uploads`, in the order of the request, that is not under `runs/<run>/input/upload/` with its size (issue 1146): one
 /// listing of that prefix, page after page. `None` when every file is there. An object of another size counts as missing (the presigned PUT
 /// fixes the length, so only a hand can have put it there; the PUT that follows is refused while it stands, and the answer names it again).
@@ -665,19 +742,63 @@ async fn first_missing_upload<'a, B: Blobs>(
         .find(|u| sizes.get(&s3::upload_key(run_id, &u.name)) != Some(&u.size)))
 }
 
+/// Review of issue 1176: the most tag reads one 202 makes for [`tag_older_uploads`], so the walk keeps well inside the 28 s of the function
+/// (one read and one write per file).
+pub const UPLOAD_TAG_READS_PER_ANSWER: usize = 100;
+
+/// Review of issue 1176: a stage before issue 1176 took the files of a waiting start with no tag, so `expire-waiting-uploads` never selects
+/// them. On a 202 of a start that does not keep its uploads, the files that are there before `missing` (the first file not there; `ham`
+/// uploads in the order of the request) get the waiting tag when they have no [`UPLOAD_TAG_KEY`] tag. The walk stops at the first file
+/// that has one (the files after it were taken with the tag), after [`UPLOAD_TAG_READS_PER_ANSWER`] reads, or at the first call that fails,
+/// which is a log line: the 202 is answered either way, and the next one walks again.
+async fn tag_older_uploads<B: Blobs>(
+    run_id: &str,
+    uploads: &[harness_protocol::direct::Upload],
+    missing: &harness_protocol::direct::Upload,
+    blobs: &B,
+) -> Vec<String> {
+    let waiting = upload_tagging(UPLOAD_TAG_WAITING);
+    let there = uploads
+        .iter()
+        .take_while(|u| u.name != missing.name)
+        .take(UPLOAD_TAG_READS_PER_ANSWER);
+    for u in there {
+        let key = s3::upload_key(run_id, &u.name);
+        match blobs.get_tagging(&key).await {
+            Ok(tags) if tags.iter().any(|(k, _)| k == UPLOAD_TAG_KEY) => break,
+            Ok(_) => {
+                if let Err(e) = blobs.put_tagging(&key, &waiting).await {
+                    return vec![format!(
+                        "run {run_id}: the waiting tag could not be set on {key}: {e}"
+                    )];
+                }
+            }
+            Err(e) => {
+                return vec![format!(
+                    "run {run_id}: the tags of {key} could not be read: {e}"
+                )];
+            }
+        }
+    }
+    Vec::new()
+}
+
 /// The answer of a start that waits for `item` (issue 1146): 202, the run and its status, and a presigned PUT of the file's key for
-/// [`DOWNLOAD_URL_TTL`] (the URL is used at once: the client asks again for the next file).
+/// [`DOWNLOAD_URL_TTL`] (the URL is used at once: the client asks again for the next file). Issue 1176: the PUT signs the tag
+/// [`UPLOAD_TAG_WAITING`] unless the start keeps its uploads (`keep`), so a start that never gets every file leaves nothing for good.
 async fn upload_wanted<B: Blobs>(
     run_id: &str,
     status: GoalStatus,
     item: &harness_protocol::direct::Upload,
+    keep: bool,
     blobs: &B,
 ) -> Reply {
     // The one check of the request passed, so the hash is 64 lowercase hex digits and has a base64 form.
     let hash = item.sha256_base64().unwrap_or_default();
     let key = s3::upload_key(run_id, &item.name);
+    let tagging = (!keep).then(|| upload_tagging(UPLOAD_TAG_WAITING));
     match blobs
-        .presign_put(&key, item.size, &hash, DOWNLOAD_URL_TTL)
+        .presign_put(&key, item.size, &hash, tagging.as_deref(), DOWNLOAD_URL_TTL)
         .await
     {
         Ok(put) => json(
@@ -935,6 +1056,16 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
         // whatever the stage is doing (a name that has one is a success), and the hold looks at the deploy lock itself before it starts the run.
         Ok(Some(run)) if run.start_when.is_some() => run,
         Ok(found) => {
+            // Issue 1164: a run whose repository the stage has not allowed would be blocked when the repo-gateway stages it, seconds after an
+            // answer that said the run is active. The gateway's checks of the target are asked now, before the deploy lock and the write that
+            // creates the run; only the claim above is written by then, and the same key after `ham-admin repos allow` creates the run. Only a start
+            // that would create the run is asked: a repeat whose Run item exists (its execution started, or it answered 202 for an upload) returns
+            // that run as before, also when an operator removed the entry in between.
+            if found.is_none()
+                && let Err(reply) = repo_admitted(&request.target, deps).await
+            {
+                return reply;
+            }
             // This request would launch work: a new run, or a run that nothing shows to have started. The stage's deploy lock is read now,
             // right before the write that creates the run, and a deploy that holds the stage refuses the start (`crate::admission`). Only
             // the claim above is written by then, and a repeat of the key after the update creates the run.
@@ -1006,11 +1137,31 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
     // started; the same start again (the same key and body) looks again. A run whose first session pinned a runtime has started and is not
     // looked at again. The caller owns the run: the claim of its key says so. A retry and a resume never come here with uploads: they refuse
     // such a stored request first (409 `uploads-not-carried`), because the files sit under the earlier run's id.
+    // Issue 1176: the keys this call tagged `started`, which get the waiting tag back when the call starts no run.
+    let mut tagged: Vec<String> = Vec::new();
     if !request.uploads.is_empty() && run.runtime_endpoint.is_none() {
         match first_missing_upload(&run_id, &request.uploads, &deps.blobs).await {
-            Ok(None) => {}
+            // Issue 1176: every file is there; they are marked as the files of a run that starts before anything starts.
+            Ok(None) => {
+                if let Err(e) =
+                    mark_uploads_started(&run_id, request, &deps.blobs, &mut tagged).await
+                {
+                    let (resp, mut logs) = unavailable(&e, RETRY);
+                    logs.extend(put_waiting_back(&run_id, &tagged, &deps.blobs).await);
+                    logs.extend(notes);
+                    return (resp, logs);
+                }
+            }
             Ok(Some(item)) => {
-                let (resp, mut logs) = upload_wanted(&run_id, run.status, item, &deps.blobs).await;
+                let keep = request.keep_uploads == Some(true);
+                let older = if keep {
+                    Vec::new()
+                } else {
+                    tag_older_uploads(&run_id, &request.uploads, item, &deps.blobs).await
+                };
+                let (resp, mut logs) =
+                    upload_wanted(&run_id, run.status, item, keep, &deps.blobs).await;
+                logs.extend(older);
                 logs.extend(notes);
                 return (resp, logs);
             }
@@ -1044,6 +1195,12 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
             &e,
             &format!("run {run_id} is recorded but did not start; {RETRY}"),
         );
+        // Review of issue 1176: a start the service refused (or that the stage could not ask for) started nothing, so the files this call
+        // tagged get the waiting tag back. A start whose answer was lost (`Unavailable`) may have started the run, which may hold for most
+        // of a year: its files keep `started`, which the bucket expires after STARTED_UPLOADS_EXPIRE_DAYS, past the longest hold and run.
+        if !matches!(e, StoreError::Unavailable(_)) {
+            logs.extend(put_waiting_back(&run_id, &tagged, &deps.blobs).await);
+        }
         logs.extend(notes);
         return (resp, logs);
     }
@@ -1071,6 +1228,43 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
         },
     );
     (resp, notes)
+}
+
+/// Issue 1164: the repo-gateway's checks of a run's own `cc:` repository, asked at the start, in the gateway's order (`delivery::checks`): the stage's
+/// repository-name rule (a name the harness gives its own repositories is covered whatever the rule says), then the allowlist entry of the target.
+/// A refusal is 422 [`REPO_NOT_ALLOWED`](ham_core::allowlist::REPO_NOT_ALLOWED) with the gateway's own sentence and one log line; an allowlist that
+/// cannot be read is the 503 of any other read. `--new-repo` (the gateway writes the entry when it makes the repository), `--s3-only` and the other
+/// schemes are not asked here: the gateway decides them as before.
+async fn repo_admitted<S: Store, B: Blobs, E: Execution>(
+    target: &RunTarget,
+    deps: &Deps<S, B, E>,
+) -> Result<(), Reply> {
+    let RunTarget::Repo {
+        repo: repo @ RepoTarget::CodeCommit { name },
+    } = target
+    else {
+        return Ok(());
+    };
+    let names = &deps.repo_names;
+    let covered = names.allows(name)
+        || names.allows_earlier_name(name) // COMPAT-CAH-DATA
+        || harness_protocol::target::new_repo_refusal(name).is_none();
+    let why = if !covered {
+        names.refusal(name)
+    } else {
+        match deps.store.repo_allow_get(repo).await {
+            Ok(Some(i)) if i.target == *repo => return Ok(()),
+            Ok(Some(i)) => format!(
+                "refused: the allowlist entry {} names {}",
+                repo.allowlist_key(),
+                i.target
+            ),
+            Ok(None) => ham_core::allowlist::not_on_allowlist(repo),
+            Err(e) => return Err(unavailable(&e, RETRY)),
+        }
+    };
+    let (resp, _) = error(422, ham_core::allowlist::REPO_NOT_ALLOWED, &why);
+    Err((resp, vec![format!("start refused for {repo}: {why}")]))
 }
 
 /// The clock of the shape check of a start condition (issue 1145), in Unix seconds.

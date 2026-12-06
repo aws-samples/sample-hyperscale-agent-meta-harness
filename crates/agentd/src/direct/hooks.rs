@@ -130,12 +130,27 @@ pub struct HookEnv {
 #[derive(Default)]
 pub struct UserMessages {
     listeners: std::sync::Mutex<Vec<MessageListener>>,
+    /// Issue 1163: the modules told of the messages delivered in the machines of the run before this one ([`UserMessages::delivered_before`]).
+    before: std::sync::Mutex<Vec<EarlierListener>>,
     /// The modules that call [`UserMessages::delivered`] ([`UserMessages::add_teller`]).
     tellers: std::sync::atomic::AtomicU32,
 }
 
 /// A listener of [`UserMessages`]: called with the text of each delivered message.
 pub type MessageListener = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// A listener of the messages delivered in the machines of the run before this one (issue 1163): called once, at the start of a later
+/// machine, with the messages in the server's order, oldest first.
+pub type EarlierListener = Arc<dyn Fn(&[EarlierMessage]) + Send + Sync>;
+
+/// One message of the user from the machines of the run before this one, as the control plane answered it (issue 1163).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EarlierMessage {
+    pub text: String,
+    /// The control plane holds it as handed to an earlier session with no report of its delivery: that session's engine may or may not
+    /// have read it.
+    pub unconfirmed: bool,
+}
 
 impl std::fmt::Debug for UserMessages {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -178,6 +193,31 @@ impl UserMessages {
             .clone();
         for f in listeners {
             f(text);
+        }
+    }
+
+    /// Adds a listener of the messages delivered in the machines of the run before this one (issue 1163).
+    pub fn listen_before(&self, f: EarlierListener) {
+        self.before
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(f);
+    }
+
+    /// The messages of the user that the control plane holds as delivered, or as handed with no report of their delivery, in the machines
+    /// of the run before this one, in the server's order, oldest first: told once, at the start of a later machine, before its first prompt
+    /// goes out (issue 1163). Nothing is told when there are none.
+    pub fn delivered_before(&self, messages: &[EarlierMessage]) {
+        if messages.is_empty() {
+            return;
+        }
+        let listeners = self
+            .before
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        for f in listeners {
+            f(messages);
         }
     }
 }
@@ -544,6 +584,10 @@ pub struct PromptSent<'a> {
     pub session_id: &'a str,
     /// The text, byte for byte.
     pub text: &'a str,
+    /// Issue 1163: the module whose `Prompt` vote this prompt is ([`DirectHook::name`]): the first `session/prompt` of the stage that vote
+    /// started. `None` for every other prompt (the user's first prompt, an answer, a fresh session's, the review round's, a resume of the
+    /// retry ladder, a nudge). A module tells its own prompts by this, never by their text alone.
+    pub origin: Option<&'a str>,
 }
 
 /// A `session/prompt` was answered or failed.
@@ -615,6 +659,11 @@ pub enum Event<'a> {
     SessionStarted(SessionStarted<'a>),
     SessionEnded(SessionEnded<'a>),
     PromptSent(PromptSent<'a>),
+    /// Issue 1163: the `session/prompt` of [`PromptSent`] number `no` was written to the engine and flushed (raised from the wire tap,
+    /// after the write succeeded). A prompt whose write failed (the engine was gone) has a `PromptSent` and no `PromptWritten`.
+    PromptWritten {
+        no: u32,
+    },
     PromptReplied(PromptReplied<'a>),
     Ladder(LadderEvent<'a>),
     /// agentd wrote `session/cancel` (the user's, a deadline's, a stall's): raised after the message was seen on the wire.
@@ -634,6 +683,7 @@ impl Event<'_> {
             Self::SessionStarted(_) => "session-started",
             Self::SessionEnded(_) => "session-ended",
             Self::PromptSent(_) => "prompt-sent",
+            Self::PromptWritten { .. } => "prompt-written",
             Self::PromptReplied(_) => "prompt-replied",
             Self::Ladder(_) => "ladder",
             Self::Cancel { .. } => "cancel",
@@ -712,6 +762,9 @@ pub struct SummaryCtx<'a> {
     pub env: &'a HookEnv,
     pub classified: &'a Classified,
     pub summary: &'a mut DirectSummary,
+    /// Issue 1174: how many files of the delivered work tree (committed or not) differ from the run's base outside the harness's own
+    /// records (`records::work_files`); `None` when the end sequence could not count them.
+    pub work_files: Option<u32>,
 }
 
 /// `on_report`: the work is delivered. The tree is committed, its bundle is in the bucket and `summary.json` is written, so the label and the head
@@ -819,6 +872,14 @@ pub trait DirectHook: Send + Sync {
     /// the driver has begun in the engine process that runs now: each of them may have started one run of the engine, so a module that numbers the engine's runs takes only a run numbered above that count for a round of the engine's own. Read-only and synchronous: no vote is cast, nothing is
     /// claimed and nothing of the module changes. A module that cannot tell says `false`, also one that would keep the run open for another reason. A panic switches the module off and counts as `false`.
     fn round_open(&self, _prompts_begun: u32) -> bool {
+        false
+    }
+
+    /// Issue 1163: whether the last prompt the engine answered was a message of the user that ended the goal loop (a message that orders
+    /// a stop), so no prompt may follow that answer, the review round's included. The driver asks once nothing else is pending, before the
+    /// review round. Read-only and synchronous: no vote is cast and nothing changes. A module that cannot tell says `false`; a panic
+    /// switches the module off and counts as `false`.
+    fn answered_stop(&self) -> bool {
         false
     }
 
@@ -934,6 +995,10 @@ struct Inner {
     wire_seq: AtomicU64,
     /// The feed of the user's messages the standard set wires between the message module and the goal module (issue 1155).
     feed: std::sync::OnceLock<Arc<UserMessages>>,
+    /// Issue 1163: the module whose `Prompt` won the last vote ([`Hooks::prompt_origin`]).
+    prompt_by: std::sync::Mutex<Option<&'static str>>,
+    /// Issue 1163: the number of the last [`Event::PromptSent`], for the [`Event::PromptWritten`] the wire tap raises after its write.
+    sent_no: std::sync::atomic::AtomicU32,
 }
 
 impl Inner {
@@ -1022,6 +1087,8 @@ impl Hooks {
                 feed: std::sync::OnceLock::new(),
                 limits: Limits::default(),
                 wire_seq: AtomicU64::new(0),
+                prompt_by: std::sync::Mutex::new(None),
+                sent_no: std::sync::atomic::AtomicU32::new(0),
             }),
         }
     }
@@ -1107,7 +1174,20 @@ impl Hooks {
 
     /// Raises an event. A module that panics is switched off.
     pub fn event(&self, event: &Event<'_>) {
+        if let Event::PromptSent(p) = event {
+            self.inner.sent_no.store(p.no, Ordering::SeqCst);
+        }
         self.inner.each("on_event", |h| h.on_event(event));
+    }
+
+    /// Issue 1163: the module whose `Prompt` won the last vote ([`Hooks::turn_end`], [`Hooks::seal`]); `None` when that vote was no
+    /// prompt. The driver reads it when it starts the stage of that prompt ([`PromptSent::origin`]).
+    pub fn prompt_origin(&self) -> Option<&'static str> {
+        *self
+            .inner
+            .prompt_by
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
     }
 
     /// What the modules saw the engine spend outside the prompts that reported usage, added up; `None` when no module saw any.
@@ -1134,6 +1214,18 @@ impl Hooks {
             }
         });
         open.get()
+    }
+
+    /// Whether a module says the last prompt the engine answered was a message that ended the goal loop ([`DirectHook::answered_stop`],
+    /// issue 1163).
+    pub fn answered_stop(&self) -> bool {
+        let stop = std::cell::Cell::new(false);
+        self.inner.each("answered_stop", |h| {
+            if h.answered_stop() {
+                stop.set(true);
+            }
+        });
+        stop.get()
     }
 
     /// Shows a batch of controls to the modules.
@@ -1208,6 +1300,8 @@ impl Hooks {
         let i = &self.inner;
         let what = if seal { "on_seal" } else { "on_turn_end" };
         let mut best = TurnVote::Done;
+        // Issue 1163: the module whose prompt is `best`.
+        let mut by: Option<&'static str> = None;
         // A module that votes `Wait` says the engine is still working by itself. Every module asked after it in this poll is told
         // (`TurnEnd.engine_working`), so a prompt it votes is known to go to a busy engine. At the seal a `Wait` is no opinion.
         let mut working = !seal && end.engine_working;
@@ -1227,8 +1321,14 @@ impl Hooks {
                 .await;
             match asked {
                 Ok(TurnVote::Done) => {}
-                Ok(stop @ TurnVote::Stop { .. }) => return (stop, working),
-                Ok(prompt @ TurnVote::Prompt(_)) => best = prompt,
+                Ok(stop @ TurnVote::Stop { .. }) => {
+                    *i.prompt_by.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                    return (stop, working);
+                }
+                Ok(prompt @ TurnVote::Prompt(_)) => {
+                    best = prompt;
+                    by = Some(slot.hook.name());
+                }
                 // A wait gives way to a prompt, whichever module voted first; of two waits the shorter holds. At the seal it is no opinion.
                 Ok(TurnVote::Wait { until }) if !seal => {
                     working = true;
@@ -1262,6 +1362,8 @@ impl Hooks {
                 Err(why) => i.disable(slot, &why),
             }
         }
+        *i.prompt_by.lock().unwrap_or_else(|p| p.into_inner()) =
+            by.filter(|_| matches!(best, TurnVote::Prompt(_)));
         let best = match best {
             TurnVote::Wait { until } => TurnVote::Wait {
                 until: until.max(MIN_WAIT),
@@ -1297,6 +1399,7 @@ impl Hooks {
         env: &HookEnv,
         classified: &Classified,
         summary: &mut DirectSummary,
+        work_files: Option<u32>,
     ) {
         let i = &self.inner;
         for slot in i.live() {
@@ -1306,6 +1409,7 @@ impl Hooks {
                         env,
                         classified,
                         summary: &mut *summary,
+                        work_files,
                     })
                 })
                 .await
@@ -1393,6 +1497,13 @@ impl WireTap for Hooks {
             stale,
         };
         i.each("on_wire", |h| h.on_wire(&wire));
+        // Issue 1163: the prompt of the last `PromptSent` was written and flushed.
+        if dir == Dir::ToEngine
+            && msg.get("method").and_then(Value::as_str) == Some("session/prompt")
+        {
+            let no = i.sent_no.load(Ordering::SeqCst);
+            self.event(&Event::PromptWritten { no });
+        }
         // agentd's own `session/cancel` is also an event, raised after the message was seen.
         if dir == Dir::ToEngine
             && msg.get("method").and_then(Value::as_str) == Some("session/cancel")

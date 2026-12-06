@@ -22,8 +22,8 @@ with `off` it prints `LAYOUT records off (from .ham/records)`, marks the checks 
 `LIFECYCLE-CHECK ERROR records: both .ham and <folder> hold records ...` and the exit code is 2.
 
 A first line `FLOW <quick|full> (<why>)` names the flow checked: the `Flow:` last line of your last commit, or `--flow`; else the eight steps.
-The quick path writes no records: LC-1, 2, 3, 5 and 6 are NA, LC-4 runs, LC-7 wants AGENTS.md or README.md and a commit body with evidence, LC-8 scans
-AGENTS.md, README.md and docs/ for secrets.
+The quick path writes no records: LC-1, 2, 3, 5 and 6 are NA, LC-4 judges the run's commits (after the base below, else the reflog's; NA with none),
+LC-7 wants AGENTS.md or README.md and a commit body with evidence, LC-8 scans AGENTS.md, README.md and docs/ for secrets.
 
 Each line reads `LC-n <name> PASS|FAIL|NA: <measured value>`. The last line reads `LIFECYCLE-CHECK PASS|FAIL ... pass=N na=N fail=N`.
 The exit code is 0 when no check failed, 1 when one did, 2 when the directory is not a git repository. The script writes nothing.
@@ -51,7 +51,7 @@ import subprocess  # nosec B404: runs git with an argument list, starts nothing 
 import sys
 from pathlib import Path
 
-# Without `.ham/records` the records sit below the hidden folder .ham (pack 1.2.0; docs before). The value `docs` or any other folder takes its place.
+# Without `.ham/records` the records sit below the hidden folder .ham; the value `docs` or another folder takes its place.
 DEFAULT_BASE = ".ham"
 # The records folder of the runs made before the rename. It is the base of a run only when it alone holds records (choose_base); support ends with release 6.00.
 EARLIER_BASE = ".cah"  # COMPAT-CAH-DATA
@@ -85,18 +85,14 @@ SECRETS = [
 # That names a place and holds no password. Any other text in that place is a finding.
 PLACEHOLDER = re.compile(r"^(?:<[^<>\s]+>|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{\{[^{}\s]*\}\}|\{[A-Za-z_][A-Za-z0-9_]*\}|%\([A-Za-z_][A-Za-z0-9_]*\)s|%s|\*+)$")
 COUNT = r"(?:\d+|unknown)"  # a tool that prints no count is logged as unknown, never as an invented number
-# The command, the exit code and the two counts are the record; the note is the runner's last line as it came, so it may be indented, empty (a command that printed
-# nothing) or written straight after the bar.
+# The note is the runner's last line as it came: indented, empty, or straight after the bar.
 RUN = re.compile(r"^RUN \| (?P<cmd>\S.*?) \| exit (?P<code>-?\d+) \| pass (?P<passed>%s) fail (?P<failed>%s) \|(?P<note>.*)$" % (COUNT, COUNT))
 NOT_RUN = re.compile(r"^NOT RUN \| (?P<what>\S.*?) \| (?P<why>\S.*)$")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 EVIDENCE = re.compile(r"(?i)\b(?:tests?|pass(?:ed|es|ing)?|exit|checks?)\b")
-# A goal card that says to write no AGENTS.md ("Do not write AGENTS.md docs.", "No AGENTS.md.", "Build it without an AGENTS.md.", "The user asked for no AGENTS.md."). The list is short on
-# purpose: "DOX off", "no DOX", "no framework" and "no docs" are no prohibition of the file, and a sentence that only says there is none ("The repository has no AGENTS.md yet.") is not one.
-# Five forms: a refusal and a verb ("do not write", "never create"), a verb or a report of the request and "no" ("write no", "requested no", "asked for no"), "without", and "no" that
-# begins a sentence, a clause, a quotation or a list item. Between the word and the file name only "a", "an", "any", "the" and "root" may stand: one whitespace character, then any
-# number of whitespace characters and of those words, each with a word boundary on each side. The words are not matched as a repeated group that holds a run of whitespace, because the
-# pinned semgrep rule regex_dos flags that shape; this form has the same verdicts as the first form (tests in the harness repository hold the two equal).
+# A goal card that says to write no AGENTS.md: a refusal and a verb ("do not write"), a verb or a report of the request and "no" ("asked for no"), "without", or a
+# "no" that begins a sentence, clause, quotation or list item; only "a", "an", "any", "the" and "root" may stand before the file name. "DOX off", "no docs" and "has no
+# AGENTS.md yet" are none. The words are no repeated group holding a run of whitespace: the pinned semgrep rule regex_dos flags that shape.
 NO_AGENTS_MD = re.compile(r"(?mi)(?:\b(?:do not|don't|never)\s+(?:write|create|add|make|generate|include)"
                           r"|\b(?:write|create|add|make|generate|include|requested|asked for|wants?)\s+no"
                           r"|\bwithout"
@@ -110,8 +106,8 @@ SKILL_LINES_MAX, DESCRIPTION_MAX = 60, 1024
 
 
 def locator_folder(value: str) -> tuple:
-    """(folder, "") for a locator value that names a plain folder of the repository, else ("", why not). The grammar of the harness's own reader of a locator (kept equal by tests in the harness repository): letters, digits, `.`, `_`, `-`
-    and `/` only, no part empty, `.` or `..`, none starting with `-`, none `.git`, at most 100 bytes; trailing slashes are not part of the folder."""
+    """(folder, "") for a locator value that names a plain folder of the repository, else ("", why not). The harness reader's grammar: letters, digits, `.`, `_`, `-`, `/`; no part
+    empty, `.`, `..`, `.git` or starting with `-`; at most 100 bytes; trailing slashes dropped."""
     folder = value.rstrip("/")
     if not folder:
         return "", "the folder is empty"
@@ -152,8 +148,7 @@ class RecordsFolderError(Exception):
 
 
 def holds_state(folder: Path) -> bool:
-    """True when `folder` is a real directory (no link) with a regular file named in STATE_FILES, or a regular file at any depth below a folder named in STATE_DIRS.
-    A link is nothing and an empty directory is nothing, so an empty `.ham` never hides records of the earlier folder. The harness's own reader applies the same rule."""
+    """Whether `folder`, a real directory, holds a regular file of STATE_FILES or one at any depth below a folder of STATE_DIRS; links count as nothing."""
     if folder.is_symlink() or not folder.is_dir():
         return False
     for name in STATE_FILES:
@@ -171,7 +166,7 @@ def holds_state(folder: Path) -> bool:
 
 
 def choose_base(root: Path) -> str:
-    """The folder that holds the records of this run, chosen once: exactly one of `.ham` and the earlier folder holds state: that one; neither: `.ham`; both: RecordsFolderError."""
+    """The records folder, chosen once: the one of `.ham` and the earlier folder that holds state; `.ham` if neither; both: RecordsFolderError."""
     current, earlier = holds_state(root / DEFAULT_BASE), holds_state(root / EARLIER_BASE)
     if current and earlier:
         raise RecordsFolderError("records: both %s and %s hold records; keep the records of this run in one of them" % (DEFAULT_BASE, EARLIER_BASE))
@@ -179,7 +174,7 @@ def choose_base(root: Path) -> str:
 
 
 def read_locator(root: Path, base: str = DEFAULT_BASE) -> tuple:
-    """(kind, value) of the repository's `<base>/records` (`.ham/records`), read without following a link; a missing file, a link or a folder where the file belongs is the default."""
+    """(kind, value) of `<base>/records`, read without following a link; a missing file or a link is the default."""
     folder, path = root / base, root / base / LOCATOR_NAME
     if folder.is_symlink() or not folder.is_dir() or path.is_symlink() or not path.is_file():
         return "default", ""
@@ -258,8 +253,7 @@ def is_test(path: str) -> bool:
     # A file named AGENTS.md is a document about its folder, also in tests/ (a DOX project has one there): its words xfail and assert are prose, never a test.
     if low == "agents.md":
         return False
-    # A script that checks the contract of the work (`scripts/check-contract.sh`, `verify-contract.py`, `test-unit.sh`) is the test of that contract, and so is the script that
-    # runs the tests (`scripts/test.sh`, `run_tests.py`): a prompt asks for one and a model commits it with its first test.
+    # A script that checks the work's contract (`check-contract.sh`, `test-unit.sh`) is a test, as is one that runs the tests (`scripts/test.sh`).
     script_test = low.endswith(SCRIPT_EXT) and (low.startswith(SCRIPT_TEST_PREFIX) or low.rsplit(".", 1)[0] in SCRIPT_TEST_STEMS)
     return (any(p.lower() in TEST_DIRS for p in parts[:-1]) or low.startswith("test_") or low.endswith(TEST_SUFFIX) or ".test." in low
             or ".spec." in low or low == "conftest.py" or script_test or re.search(r"(?:Tests?|IT)\.(?:java|kt|scala)$", name) is not None)
@@ -309,6 +303,15 @@ def named_base(root: Path, option: str) -> tuple:
     if base and git(root, "rev-parse", "--verify", "--quiet", base + "^{commit}")[0] != 0:
         return "", "%s names %s, which is not a commit of %s" % (where, base, root)
     return base, ""
+
+
+def reflog_base(root: Path) -> str:
+    """The parent of the oldest commit entry in the reflog of HEAD (the entries the scanner kit reads); "-" for the root commit; "" for none."""
+    made = [ln.split()[0] for ln in git(root, "log", "-g", "--format=%H %gs", "HEAD", "--")[1].split("\n") if re.match(r"\w+ (commit|merge |cherry-pick|revert)", ln)]
+    code, out = git(root, "rev-parse", "-q", "--verify", made[-1] + "^") if made else (1, "")
+    if code:
+        return "-" if made else ""
+    return out.strip() if git(root, "merge-base", "--is-ancestor", out.strip(), "HEAD")[0] == 0 else ""
 
 
 def read(root: Path, rel: str) -> str:
@@ -590,8 +593,8 @@ def at_base(command: str) -> bool:
 
 def is_test_run(command: str) -> bool:
     """Whether a RUN row with this command is a test run of this checkout: not when its note places it at the base commit (at_base), and not
-    when every step (the command split at ;, && and ||, a cd, export or source step not counted) runs this script or the scanner kit. The twin
-    implementations of this rule in the harness are kept equal by tests in the harness repository."""
+    when every step (the command split at ;, && and ||, a cd, export or source step not counted) runs this script or the scanner kit. The harness has
+    twins of this rule."""
     steps = [s.strip(" \t") for s in command.replace("&&", ";").replace("||", ";").split(";")]
     steps = [s for s in steps if s and not s.startswith(("cd ", "export ", "source "))]
     return not at_base(command) and (not steps or not all(runs_a_check_script(s) for s in steps))
@@ -614,7 +617,7 @@ def dirty_code(root: Path) -> list:
 def note_says_pass(note: str) -> bool:
     """Whether the note of a RUN row says PASS for itself: the upper-case word PASS (a word is a run of ASCII letters and digits), not right after not, no, never or the t of n't (any
     case), and none of the upper-case words FAIL, FAILS, FAILED, FAILING. A wrapper that compares a failing suite with the failures the base commit already has writes `NEW-FAILURES PASS`;
-    such a row is not a red run. The twin implementations of this rule in the harness are kept equal by tests in the harness repository."""
+    such a row is not a red run. The harness has twins of this rule."""
     words = [w for w in re.split(r"[^A-Za-z0-9]+", note) if w]
     if any(w in ("FAIL", "FAILS", "FAILED", "FAILING") for w in words):
         return False
@@ -696,8 +699,7 @@ def bans_agents_md(card: str) -> bool:
 
 
 def agents_md_written(root: Path, commits: list) -> list:
-    """The files named AGENTS.md (any case, any folder) that the run's commits touched and that are still there, and those nobody committed yet. The user's own AGENTS.md is not the
-    run's unless a commit of the run touches it."""
+    """The AGENTS.md files (any case, any folder) still there that the run's commits touched or that are uncommitted."""
     code, out = git(root, "status", "--porcelain", "-z", "-uall")
     entries = out.split("\0") if code == 0 else []
     uncommitted, skip = [], False
@@ -753,7 +755,7 @@ def holds_secret(name: str, rx, text: str) -> bool:
 
 
 def secret_hits(root: Path) -> list:
-    """The files the secret scan reads: the root AGENTS.md and README.md and every file under docs/ and under the three record folders (below .ham, or where `.ham/records` put them)."""
+    """The secret scan's hits in the root AGENTS.md and README.md and the files under docs/ and the three record folders."""
     paths = ["AGENTS.md", "README.md"]
     moved = () if LAYOUT.off else (LAYOUT.records, LAYOUT.research_dir, LAYOUT.context_dir)
     for folder in ("docs",) + moved:
@@ -789,7 +791,7 @@ def check_order(root: Path, commits: list, start: int = 0) -> tuple:
 
 # ---------------------------------------------------------------- the structure mode (the pack as installed, no records)
 def inside(root: Path, path: Path) -> bool:
-    """Whether the file, with every link followed, is below root: a pack made of links to files elsewhere is not installed in this folder."""
+    """Whether the file, with every link followed, is below root."""
     try:
         path.resolve().relative_to(root.resolve())
         return True
@@ -798,7 +800,7 @@ def inside(root: Path, path: Path) -> bool:
 
 
 def structure_contract(root: Path) -> tuple:
-    """ST-1: AGENTS.md holds the contract: its title line, then the eight numbered steps in order. A project part may follow, so the size is not judged."""
+    """ST-1: AGENTS.md holds the contract title, then the eight numbered steps in order (a project part may follow)."""
     if (root / "AGENTS.md").exists() and not inside(root, root / "AGENTS.md"):
         return "FAIL", "AGENTS.md is a link to a file outside the folder"
     text = read(root, "AGENTS.md")
@@ -918,6 +920,23 @@ def check_quick_na(root: Path, commits: list, start: int = 0) -> tuple:
     return ("NA", QUICK_NA)
 
 
+NAMED = ("", "")  # the base main() read (--base or the goal card) and where from
+
+
+def check_tests_kept_quick(root: Path, commits: list, start: int = 0) -> tuple:
+    """LC-4 on the quick path, which has no card: after the named base, else the reflog's; NA with neither."""
+    base, src = NAMED
+    if not base:
+        base, src = reflog_base(root), "the reflog"
+        if base == "-":
+            return check_tests_kept(root, commits, start)
+        if not base:
+            return "NA", "no base known (no --base, no commit in the reflog): pass --base <the commit your work started from>"
+        start = start_index(root, commits, base)
+    status, value = check_tests_kept(root, commits, start)
+    return status, "%s (since %s, from %s)" % (value, base[:7], src)
+
+
 def check_delivery_quick(root: Path, commits: list, start: int = 0) -> tuple:
     """LC-7 on the quick path (Q4, Q5)."""
     problems = []
@@ -942,7 +961,7 @@ def check_order_quick(root: Path, commits: list, start: int = 0) -> tuple:
     return ("FAIL", short("; ".join(problems))) if problems else ("NA", QUICK_NA + "; no secret-shaped string in AGENTS.md, README.md or docs/")
 
 
-QUICK = {"LC-1": check_quick_na, "LC-2": check_quick_na, "LC-3": check_quick_na, "LC-5": check_quick_na, "LC-6": check_quick_na,
+QUICK = {"LC-1": check_quick_na, "LC-2": check_quick_na, "LC-3": check_quick_na, "LC-4": check_tests_kept_quick, "LC-5": check_quick_na, "LC-6": check_quick_na,
          "LC-7": check_delivery_quick, "LC-8": check_order_quick}
 
 
@@ -974,7 +993,7 @@ def main(argv: list) -> int:
         print("LIFECYCLE-CHECK ERROR %s is not a git repository" % start)
         return 2
     root = Path(top.strip())
-    global LAYOUT
+    global LAYOUT, NAMED
     try:
         folder = choose_base(root)
     except RecordsFolderError as exc:
@@ -989,6 +1008,7 @@ def main(argv: list) -> int:
     if problem:
         print("LIFECYCLE-CHECK ERROR %s" % problem)
         return 2
+    NAMED = (base, "--base" if args.base else LAYOUT.goal)
     commits = history(root)
     start = start_index(root, commits, base)
     if kind != "default" or folder != DEFAULT_BASE:

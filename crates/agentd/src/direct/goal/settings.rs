@@ -198,12 +198,12 @@ pub struct GoalSettings {
     pub prompt_goal: bool,
     /// `AGENTD_GOAL_MESSAGES` (on; `off` and the other off words switch it off): the goal loop follows the user's messages (issue 1155).
     /// A later message is part of the goal the loop's prompts quote (`heard::goal_with_messages`), and, while `stop_messages` is on, a
-    /// message whose first word is "stop" ends the loop (`heard::is_stop_message`). Off, a message changes nothing of the loop, as before.
+    /// message that orders a stop ends the loop (`heard::is_stop_message`). Off, a message changes nothing of the loop, as before.
     pub follow_messages: bool,
     /// Whether the goal text quotes the user's later messages (on; a start request's `goal.promptAsGoal: false`, the user's
     /// `run.prompt_as_goal = false`, keeps the fixed goal text and quotes no message either).
     pub quote_messages: bool,
-    /// Whether a message whose first word is "stop" ends the loop (`heard::is_stop_message`; on). The user's switch is the same as for
+    /// Whether a message that orders a stop ends the loop (`heard::is_stop_message`; on). The user's switch is the same as for
     /// [`Self::quote_messages`]: a start request's `goal.promptAsGoal: false` (`run.prompt_as_goal = false`) turns it off, and such a
     /// message is then an ordinary message.
     pub stop_messages: bool,

@@ -547,6 +547,7 @@ fn api(fake: &Fake) -> Api<HttpsPlane> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn submit_posts_the_picked_model_to_the_direct_route_and_opens_the_dashboard() {
     let fake = Fake::start_with(true).await;
+    fake.mem.allow_repo("cc:hamh-e2e-python-calc");
     let a = api(&fake);
     let dir = support::scratch("tui-model-flow");
     let rules = dir.join("rules");

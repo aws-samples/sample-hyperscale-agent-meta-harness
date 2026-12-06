@@ -168,7 +168,13 @@ fn b1062_the_form_on_cline_keeps_the_stages_cline_default() {
 }
 
 fn env_with_rules(label: &str) -> impl Fn(&str) -> Option<String> {
-    let root = std::env::temp_dir().join(format!("ham-b1062-{label}-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "ham-b1062-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     let rules = root.join("config/ham/rules");
     std::fs::create_dir_all(&rules).unwrap();
     std::fs::write(rules.join("10-tdd.md"), "Write the test first.\n").unwrap();

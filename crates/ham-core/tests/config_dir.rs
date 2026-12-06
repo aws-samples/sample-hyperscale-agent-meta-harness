@@ -618,6 +618,49 @@ fn the_plan_of_a_whole_copy_refuses_a_file_it_cannot_read_like_the_copy_would() 
     assert!(matches!(planned, Err(Refusal::Io(_))), "{planned:?}");
 }
 
+/// A file whose copy the new folder does not take is said with the file itself and the folder, never with the hidden name of the copy
+/// (`.<name>.ham-migrate-<n>`), which no person knows: the same shape as the sentence of `ham rules init` for a replacement (issue 1060).
+#[test]
+fn a_copy_that_the_new_folder_does_not_take_is_said_with_the_file_and_not_the_hidden_name() {
+    let (h, env) = filled_earlier("closed-target");
+    // `setup/` makes the new folder exist without user content, so the copy goes in place; `rules/` is there, empty, and closed for writing.
+    write(&h.join(".config/ham/setup/receipt.json"), "{}\n");
+    let rules = h.join(".config/ham/rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    let plan = plan_migrate(&env).unwrap();
+    std::fs::set_permissions(&rules, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = rules.join(".probe");
+    if std::fs::write(&probe, b"x").is_ok() {
+        // Root writes into a closed folder and cannot show the failure.
+        std::fs::remove_file(&probe).unwrap();
+        std::fs::set_permissions(&rules, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let result = apply_migrate(&plan);
+    std::fs::set_permissions(&rules, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let Err(Refusal::Io(said)) = result else {
+        panic!("a folder that takes no file is an error of the copy: {result:?}");
+    };
+    let file = rules.join("00-my-rules.md");
+    assert!(
+        said.starts_with(&format!("{}: ", file.display())),
+        "the sentence starts with the file itself: {said}"
+    );
+    assert!(
+        said.contains(&rules.display().to_string()),
+        "the sentence names the folder that took no file: {said}"
+    );
+    assert!(
+        !said.contains("ham-migrate"),
+        "the hidden copy is not named: {said}"
+    );
+    assert!(
+        said.contains("os error"),
+        "the system's reason is in the sentence: {said}"
+    );
+    assert!(!file.exists(), "nothing was placed");
+}
+
 #[test]
 fn folders_made_in_an_existing_new_folder_get_the_mode_of_their_source() {
     // A source folder of mode 0700 never shows up in the new place with the default mode, whatever the umask.

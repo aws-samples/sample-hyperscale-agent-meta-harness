@@ -45,6 +45,9 @@
 //! - **or the processes below the engine's**: in a Landlock sandbox the engine shares agentd's user, so the user cannot tell them apart, and the probe
 //!   reads the process tree instead ([`ProcProbe::for_engine_family`]): the engine's process (its id from the driver control) and every process whose chain of parents reaches
 //!   it. A process left to init by a parent that ended is not below the engine's any more and is not seen, the same blind spot as a program that changes session.
+//!   On the nobody route the process the worker started is the identity helper, which makes the engine as its one child and stays its parent
+//!   ([`ProcProbe::with_helper_in_front`], from the run's sandbox): the helper's one child is the engine, and a helper with no child or with more
+//!   than one names no engine (the sample is `Unknown`).
 //!
 //! What it cannot see, on purpose:
 //!
@@ -241,7 +244,19 @@ pub struct ProcProbe {
     cpu_pct: u64,
     /// How far back the window reaches; zero is no window (every interval alone).
     window: Duration,
+    /// The identity helper stands in front of the engine ([`with_helper_in_front`](Self::with_helper_in_front)): the process whose id the
+    /// selection holds is the helper, and the engine is its one child.
+    helper_in_front: bool,
     inner: Mutex<Inner>,
+}
+
+/// Why a scan has no processes to judge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gap {
+    /// The uptime or the table could not be read.
+    Unreadable,
+    /// The identity helper stands in front of the engine and has no child or more than one: which process is the engine is never guessed.
+    Unnamed,
 }
 
 impl ProcProbe {
@@ -281,6 +296,7 @@ impl ProcProbe {
             select,
             cpu_pct: u64::from(cpu_pct.clamp(1, 100)),
             window: Duration::ZERO,
+            helper_in_front: false,
             inner: Mutex::new(Inner::default()),
         }
     }
@@ -290,6 +306,23 @@ impl ProcProbe {
     pub fn with_window(mut self, window: Duration) -> Self {
         self.window = window;
         self
+    }
+
+    /// The probe of a launch where the identity helper stands in front of the engine (the nobody route; `helper` is
+    /// `crate::engine::sandbox_starts_behind_helper` of the run's sandbox, the fact the busy look, the reap after a cancel and the memory guard
+    /// read). The process the worker started, whose id the driver control holds, is then the helper: it makes the engine as its one child and
+    /// stays its parent. The probe reads the processes below that one child and leaves the helper out. A helper with no child or with more than
+    /// one names no engine: the sample is [`Command::Unknown`], a baseline asked for then is taken by the first sample that names one, and the
+    /// first sample after such a gap is a new origin. Only a probe over the processes below the engine's
+    /// ([`for_engine_family`](Self::for_engine_family)) reads it; `false` reads the started process as the engine, as before.
+    pub fn with_helper_in_front(mut self, helper: bool) -> Self {
+        self.helper_in_front = helper;
+        self
+    }
+
+    /// Whether the probe takes the identity helper's one child as the engine ([`with_helper_in_front`](Self::with_helper_in_front)).
+    pub fn helper_in_front(&self) -> bool {
+        self.helper_in_front
     }
 
     /// The ticks that `cpu_pct` percent of one CPU is over `span`, rounded up, at least one.
@@ -306,27 +339,31 @@ impl ProcProbe {
     }
 
     /// The uptime, then every process of the engine's user that is not a zombie, with its session and CPU ticks. The uptime is read first: a
-    /// process born after it is in the listing. `None` when the uptime or the table cannot be read; a process that leaves between the listing
-    /// and the read is skipped.
-    fn scan(&self) -> Option<Scan> {
-        let up = uptime_ticks(&std::fs::read_to_string(self.root.join("uptime")).ok()?)?;
-        let entries = std::fs::read_dir(&self.root).ok()?;
+    /// process born after it is in the listing. [`Gap::Unreadable`] when the uptime or the table cannot be read, [`Gap::Unnamed`] when the
+    /// identity helper names no engine; a process that leaves between the listing and the read is skipped.
+    fn scan(&self) -> Result<Scan, Gap> {
+        let up = std::fs::read_to_string(self.root.join("uptime"))
+            .ok()
+            .and_then(|t| uptime_ticks(&t))
+            .ok_or(Gap::Unreadable)?;
+        let entries = std::fs::read_dir(&self.root).map_err(|_| Gap::Unreadable)?;
         let pids: Vec<u32> = entries
             .filter_map(Result::ok)
             .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
             .collect();
         let procs = match &self.select {
             Select::Uid(_) => pids.iter().filter_map(|pid| self.read(*pid)).collect(),
-            Select::Below(engine) => self.below(engine.load(Ordering::SeqCst), &pids),
+            Select::Below(engine) => self.below(engine.load(Ordering::SeqCst), &pids)?,
         };
-        Some(Scan { up, procs })
+        Ok(Scan { up, procs })
     }
 
-    /// The engine's process and every non-zombie process whose chain of parents reaches it. The chain is followed at most a few hundred
-    /// steps, so a table that changed while it was read cannot loop.
-    fn below(&self, engine: u32, pids: &[u32]) -> Vec<Proc> {
-        if engine == 0 {
-            return Vec::new();
+    /// The engine's process and every non-zombie process whose chain of parents reaches it. `started` is the process the worker started: the
+    /// engine, or the identity helper in front of it, whose one live child is then the engine ([`Gap::Unnamed`] when it has none or more than
+    /// one). The chain is followed at most a few hundred steps, so a table that changed while it was read cannot loop.
+    fn below(&self, started: u32, pids: &[u32]) -> Result<Vec<Proc>, Gap> {
+        if started == 0 {
+            return Ok(Vec::new());
         }
         let table: BTreeMap<u32, Stat> = pids
             .iter()
@@ -336,6 +373,18 @@ impl ProcProbe {
                 Some((*pid, stat))
             })
             .collect();
+        let live = |stat: &Stat| stat.state != 'Z' && stat.state != 'X';
+        let engine = if self.helper_in_front {
+            let mut children = table
+                .iter()
+                .filter(|(pid, stat)| stat.ppid == started && **pid != started && live(stat));
+            match (children.next(), children.next()) {
+                (Some((only, _)), None) => *only,
+                _ => return Err(Gap::Unnamed),
+            }
+        } else {
+            started
+        };
         let belongs = |mut pid: u32| {
             for _ in 0..512 {
                 if pid == engine {
@@ -348,16 +397,16 @@ impl ProcProbe {
             }
             false
         };
-        table
+        Ok(table
             .iter()
-            .filter(|(pid, stat)| stat.state != 'Z' && stat.state != 'X' && belongs(**pid))
+            .filter(|(pid, stat)| live(stat) && belongs(**pid))
             .map(|(pid, stat)| Proc {
                 key: (*pid, stat.start),
                 session: stat.session,
                 ticks: stat.ticks,
                 waited: stat.waited,
             })
-            .collect()
+            .collect())
     }
 
     fn read(&self, pid: u32) -> Option<Proc> {
@@ -381,7 +430,15 @@ impl ProcProbe {
 
 impl CommandProbe for ProcProbe {
     fn rebaseline(&self) {
-        let Some(scan) = self.scan() else { return };
+        let scan = match self.scan() {
+            Ok(scan) => scan,
+            Err(Gap::Unreadable) => return,
+            // The helper names no engine yet: the first sample that names one takes the baseline (nothing of the session before is kept).
+            Err(Gap::Unnamed) => {
+                *self.inner() = Inner::default();
+                return;
+            }
+        };
         let mut g = self.inner();
         g.baseline = Some(Baseline::of(&scan.procs));
         g.prev.clear();
@@ -391,8 +448,14 @@ impl CommandProbe for ProcProbe {
     }
 
     fn sample(&self, now: Instant) -> Command {
-        let Some(scan) = self.scan() else {
-            return Command::Unknown;
+        let scan = match self.scan() {
+            Ok(scan) => scan,
+            Err(Gap::Unreadable) => return Command::Unknown,
+            // The helper names no engine: no evidence, and the next sample that names one is a new origin.
+            Err(Gap::Unnamed) => {
+                self.inner().at = None;
+                return Command::Unknown;
+            }
         };
         let mut guard = self.inner();
         let g = &mut *guard;

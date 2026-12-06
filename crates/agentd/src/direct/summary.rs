@@ -215,6 +215,8 @@ pub fn reclassify(summary: &mut DirectSummary, classified: &Classified, error: O
         .label_for_engine(engine, summary.detail.as_deref());
     summary.fault_hint = classified.fault_hint.clone();
     summary.error = cut(error);
+    // Issue 1174: a summary reclassified by the end sequence ends as that end, never as the goal loop's stop.
+    summary.goal_stop = None;
 }
 
 /// Issue 1130: the detail of a run whose last try failed on the engine's own idle limit is that try's detail, which names the limit and
@@ -278,6 +280,8 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
         message_before_review: None,
         // Issue 1110: the goal hook writes the rounds of the loop in `on_summary`.
         goal_rounds: None,
+        // Issue 1174: the goal hook writes the loop's stop in `on_summary` when its brake ended the run.
+        goal_stop: None,
         schema_version: SUMMARY_SCHEMA_VERSION,
         run_id: i.run_id,
         agent_id: DIRECT_AGENT_ID.to_string(),

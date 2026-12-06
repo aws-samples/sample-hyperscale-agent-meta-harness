@@ -936,9 +936,11 @@ fn edit(
         p.dir.join(name)
     };
     // A missing file starts from init (the defaults), a new named rule from an empty file. The lines of that init are printed: it
-    // also brings an unedited earlier default of the rules file or of the review file up to date, and that is said.
+    // also brings an unedited earlier default of the rules file or of the review file up to date, and that is said. The
+    // default rules file named in full is the default rules file (issue 1062), as `continue.md` and `review.md` named in full are.
+    let editing_default = which.is_none_or(|w| w == DEFAULT_RULES_NAME);
     if !file.exists() {
-        if editing_continue || editing_review || which.is_none() {
+        if editing_continue || editing_review || editing_default {
             init(p, &engine, out)?;
         } else {
             ensure_dir(&p.dir, "the rules")?;

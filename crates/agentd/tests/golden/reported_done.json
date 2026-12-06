@@ -266,7 +266,7 @@
     },
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.77.0"
+      "protocol": "1.78.0"
     }
   },
   "wire": [

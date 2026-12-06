@@ -156,6 +156,9 @@ pub struct App {
     /// The parts of the memory guard (`crate::direct::memory_guard::PartsMaker`: the source of the available memory, the
     /// process table and the signals), when a test gave its own. The product never sets it: the parts are then the machine's.
     pub memory_parts: std::sync::OnceLock<Arc<dyn crate::direct::memory_guard::PartsMaker>>,
+    /// Issue 1169: the settings of the goal module of a run (`Hooks::standard_with`), when a test gave its own. The product never
+    /// sets it: they are then read from the environment (`GoalSettings::from_env`), and the goal plugin folder is the host's.
+    pub goal_settings: std::sync::OnceLock<crate::direct::goal::settings::GoalSettings>,
     /// One turn at a time: an AgentCore session belongs to one agent.
     pub(crate) turn_lock: Arc<tokio::sync::Mutex<()>>,
     /// What this machine is for: nothing yet ([`MODE_NONE`]), the turns of a session ([`MODE_TURNS`]) or one read of a stopped
@@ -198,6 +201,7 @@ impl App {
             settings_write: std::sync::OnceLock::new(),
             storage_writes: std::sync::OnceLock::new(),
             memory_parts: std::sync::OnceLock::new(),
+            goal_settings: std::sync::OnceLock::new(),
             turn_lock: Arc::new(tokio::sync::Mutex::new(())),
             mode: AtomicU8::new(MODE_NONE),
             recover_attempt: std::sync::OnceLock::new(),

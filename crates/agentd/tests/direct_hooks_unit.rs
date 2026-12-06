@@ -608,7 +608,9 @@ fn every_event_has_its_word() {
             no: 1,
             session_id: "s",
             text: "go",
+            origin: None,
         }),
+        Event::PromptWritten { no: 1 },
         Event::PromptReplied(PromptReplied {
             no: 1,
             session_id: "s",
@@ -630,6 +632,7 @@ fn every_event_has_its_word() {
             "session-started",
             "session-ended",
             "prompt-sent",
+            "prompt-written",
             "prompt-replied",
             "ladder",
             "cancel",

@@ -815,6 +815,28 @@
       ],
       "type": "object"
     },
+    "DirectGoalStop": {
+      "description": "Protocol 1.78.0 (issue 1174): the goal loop's brake ended the run. A fact the harness recorded, never a claim about the work.",
+      "properties": {
+        "rule": {
+          "description": "The brake's rule word (`round-no-progress`, `no-progress`, `text-only-stall`, `dead-loop`, `blocked-twice`, `unfinished-claim`,\n`goal-cleared`, as the run's events name it): 1 to [`MAX_GOAL_RULE_CHARS`] of lower-case letters, digits and `-`. A plain string,\nso a reader older than the writer does not fail on a rule added later.",
+          "type": "string"
+        },
+        "workFiles": {
+          "description": "How many files of the delivered work tree (committed or not) differ from the run's base, leaving out only the harness's own record\npaths: the lifecycle records, research notes and context index under `.ham/`, under the earlier records folder and under the folder `.ham/records`\nnames. 0 is a run that changed no other file. Absent when the tree could not be counted: unknown is never \"no change\".",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "rule"
+      ],
+      "type": "object"
+    },
     "DirectIntervention": {
       "description": "One question and what became of it (`DirectSummary.interventions`). Never carries the user's text.",
       "properties": {
@@ -1484,7 +1506,7 @@
           ]
         },
         "reason": {
-          "description": "A skipped round: why (`REVIEW_SKIP_*`).",
+          "description": "A skipped round: why (`REVIEW_SKIP_*`). Since protocol 1.78.0 the words include `stop_message`: the last turn answered a message of\nthe user that ended the goal loop. A reader takes a word it has no name for as a reason of a later writer.",
           "type": [
             "string",
             "null"
@@ -1798,6 +1820,17 @@
             }
           ],
           "description": "Protocol 1.73.0 (issue 1110): the rounds of the goal loop the worker read in the loop's rounds log ([`DirectGoalRounds`]): the rounds\na prompt of the harness started and the rounds the goal plugin started by itself, which have no prompt and no try in `attempts`. Left\nout for a run whose loop wrote no round, so the summary of such a run is byte for byte what it was. A fact the harness recorded,\nnever a claim about the work: nothing reads it to decide an outcome."
+        },
+        "goalStop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectGoalStop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.78.0 (issue 1174): the goal loop's stop ([`DirectGoalStop`]), when its brake ended the run: the rule and how many\nfiles of the delivered work differ from the run's base outside the harness's own records. run-session reads it for the run's\nstatus: a stop for no progress that left no such file ends `stalled`, never by the words of the detail. Left out for a run the\ngoal loop did not stop, so the summary of such a run is byte for byte what it was, and a reader of 1.77.0 ignores the member."
         },
         "interventions": {
           "description": "Every question the run raised and what became of it (protocol 1.37.0); at most [`MAX_DIRECT_INTERVENTIONS`], the last ones; left\nout when there was none. Never carries the user's text.",

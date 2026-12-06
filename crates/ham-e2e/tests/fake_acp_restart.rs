@@ -24,7 +24,7 @@ fn scratch(label: &str) -> PathBuf {
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let d = base.join(format!(
         "fake-acp-restart-{label}-{}-{n}",
-        std::process::id()
+        ham_e2e::process_stamp::get()
     ));
     std::fs::create_dir_all(d.join("ws/src")).unwrap();
     std::fs::create_dir_all(d.join("ws/tests")).unwrap();

@@ -1983,6 +1983,55 @@ fn i1072_a_start_form_typed_with_a_stall_window_keeps_it_in_the_form_and_the_req
     );
 }
 
+// issue 1165: a start line with the container signals of one run keeps them in the form and in the request; the setting is not touched.
+#[test]
+fn i1165_a_start_form_typed_with_container_signals_keeps_them_in_the_form_and_the_request() {
+    let mut app = ready(false);
+    let mut clock = Clock::new();
+    let effects = send(
+        &mut app,
+        &mut clock,
+        "ham \"build the workspace\" --s3-only --direct --compute instances --container-signals none",
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(app.screen(), Screen::Composer);
+    let text = screen(&app, 120, 40);
+    assert!(text.contains("--container-signals none"), "{text}");
+    let effects = app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    let [Effect::SubmitDirect { args, .. }] = effects.as_slice() else {
+        panic!("expected a submit from the form, got {effects:?}");
+    };
+    assert_eq!(args.container_signals, Some(Vec::new()), "{args:?}");
+}
+
+// Review of issue 1165: a signal that holds both quote kinds passes the command parser, so the form writes it into the Options box in a form
+// its tokenizer reads back to the same value, and Ctrl-S sends it unchanged.
+#[test]
+fn i1165_a_signal_with_both_quote_kinds_round_trips_through_the_form() {
+    let signal = "notes.txt contains \"today's release\"";
+    let mut app = ready(false);
+    let mut clock = Clock::new();
+    let effects = send(
+        &mut app,
+        &mut clock,
+        "ham \"check the workspace\" --s3-only --direct --container-signals \"notes.txt contains \\\"today's release\\\"\"",
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(app.screen(), Screen::Composer);
+    let effects = app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    let [Effect::SubmitDirect { args, .. }] = effects.as_slice() else {
+        panic!(
+            "expected a submit from the form, got {effects:?}\n{}",
+            screen(&app, 200, 40)
+        );
+    };
+    assert_eq!(
+        args.container_signals,
+        Some(vec![signal.to_string()]),
+        "{args:?}"
+    );
+}
+
 // ---- ham update runs from a shell ----------------------------------------------------------------------------------------
 
 #[test]

@@ -419,25 +419,34 @@ impl Earlier {
         self.fit();
     }
 
-    /// The record a session starts with when the control plane answered: its delivered messages in its order, then the ones it holds
-    /// as handed to an earlier session with no report of their delivery ([`Said::unconfirmed`]), each with its id, none marked as
-    /// inherited. `clean` removes the run's secrets from a text, as a delivery of this agentd does. The messages the control plane
-    /// cut and the ones cut here to fit the bound are counted together. An id that comes twice is taken once, as delivered when
-    /// both parts name it. Nothing else is left out: two messages with the same text and ids of their own are two messages. The
-    /// turn and the session of a message are not known here (0).
+    /// The record a session starts with when the control plane answered: its delivered messages and the ones it holds as handed to an
+    /// earlier session with no report of their delivery ([`Said::unconfirmed`]), together in the server's order (their `seq`, oldest
+    /// first; issue 1163), each with its id, none marked as inherited. When a message of the answer has no `seq` (0), the order of the
+    /// answer stands: the delivered messages, then the unconfirmed ones. `clean` removes the run's secrets from a text, as a delivery of
+    /// this agentd does. The messages the control plane cut and the ones cut here to fit the bound are counted together. An id that
+    /// comes twice is taken once, as delivered when both parts name it. Nothing else is left out: two messages with the same text and ids
+    /// of their own are two messages. The turn and the session of a message are not known here (0).
     pub fn from_history(history: History, clean: &dyn Fn(&str) -> String) -> Earlier {
         let mut out = Earlier {
             cut: history.cut,
             ..Earlier::default()
         };
+        let mut taken: Vec<(bool, crate::direct::messages::Delivered)> = Vec::new();
         for (unconfirmed, part) in [(false, history.messages), (true, history.unconfirmed)] {
             for m in part {
-                if !m.id.is_empty() && out.messages.iter().any(|s| s.id.as_deref() == Some(&m.id)) {
+                if !m.id.is_empty() && taken.iter().any(|(_, s)| s.id == m.id) {
                     continue;
                 }
-                let id = (!m.id.is_empty()).then_some(m.id);
-                out.push_said(0, 0, id, &clean(&m.text), unconfirmed);
+                taken.push((unconfirmed, m));
             }
+        }
+        if taken.iter().all(|(_, m)| m.seq > 0) {
+            // A stable sort: two messages with the same number keep the order of the answer.
+            taken.sort_by_key(|(_, m)| m.seq);
+        }
+        for (unconfirmed, m) in taken {
+            let id = (!m.id.is_empty()).then_some(m.id);
+            out.push_said(0, 0, id, &clean(&m.text), unconfirmed);
         }
         if out.cut > 0 {
             out.schema_version = SCHEMA_VERSION;

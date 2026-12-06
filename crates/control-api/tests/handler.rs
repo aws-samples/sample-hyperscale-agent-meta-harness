@@ -345,8 +345,17 @@ fn start_body() -> String {
     start_body_with(PROMPT)
 }
 
-/// Starts a run through `POST /v1/direct/runs`, the one route that makes one.
+/// Starts a run through `POST /v1/direct/runs`, the one route that makes one. The stage allows the repository of [`start_body`] first, as a
+/// stage must for a start to make a run (issue 1164).
 async fn start(f: &Fake, key: &str) -> (u16, Value) {
+    f.allow.lock().unwrap().insert(
+        "cc:hamh-e2e-python-calc".into(),
+        RepoAllowItem {
+            target: "cc:hamh-e2e-python-calc".parse().unwrap(),
+            added_by: ME.into(),
+            added_at: "2026-09-25T20:00:00Z".into(),
+        },
+    );
     let out = handle(
         req(
             "POST",

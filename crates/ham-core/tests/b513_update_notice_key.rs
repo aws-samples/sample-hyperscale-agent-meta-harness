@@ -22,9 +22,9 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> +
 
 #[test]
 fn b513_the_switch_is_a_row_of_the_registry() {
-    assert_eq!(Key::ALL.len(), 61);
-    assert_eq!(ROWS.len(), 61);
-    assert_eq!(KEYS.len(), 61);
+    assert_eq!(Key::ALL.len(), 62);
+    assert_eq!(ROWS.len(), 62);
+    assert_eq!(KEYS.len(), 62);
     assert_eq!(Key::ALL[50], Key::UiUpdateNotice);
     assert_eq!(KEYS[50], ("ui.update_notice", "ui.update_notice"));
     assert_eq!(Key::lookup("ui.update_notice"), Some(Key::UiUpdateNotice));
@@ -69,13 +69,14 @@ fn b513_the_switch_is_a_row_of_the_registry() {
     );
 
     // The line `ham config docs` prints for it, which the user guide holds between its two markers.
-    // It is the tenth row from the end: added the row of the earlier run's records after it the row of the prompt as
+    // It is the twelfth row from the end: added the row of the earlier run's records after it the row of the prompt as
     // the goal after that the row of prompt help the three rows of the memory guard, the row of the retries after
-    // the engine's idle timeout (issues 1130 and 1138), the row of the content filter switch (issue 1151), and the row of where the
-    // pull request of a run started from another branch points (issue 1114), and the row of the wait in the stage's queue last.
+    // the engine's idle timeout (issues 1130 and 1138), the row of the content filter switch (issue 1151), the row of where the
+    // pull request of a run started from another branch points (issue 1114), the row of the wait in the stage's queue, and the row
+    // that keeps uploads (issue 1176) last.
     let table = reference_markdown();
     assert_eq!(
-        table.lines().rev().nth(10).unwrap(),
+        table.lines().rev().nth(11).unwrap(),
         "| `ui.update_notice` | true or false | on | none | `HAMH_NO_UPDATE_NOTICE` (forces off) | now |"
     );
 }

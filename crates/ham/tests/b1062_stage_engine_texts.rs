@@ -452,6 +452,101 @@ async fn b1062_the_message_box_asks_the_stage_only_for_config_get_default_engine
     assert_eq!(model_reads(&fake), 1);
 }
 
+/// The environment the message box reads for the home `h`: its config folder and its HOME.
+fn box_env(h: &Home) -> impl Fn(&str) -> Option<String> + Send + Sync + 'static {
+    let (config, root) = (h.config.display().to_string(), h.root.display().to_string());
+    move |k: &str| match k {
+        "XDG_CONFIG_HOME" => Some(config.clone()),
+        "HOME" => Some(root.clone()),
+        _ => None,
+    }
+}
+
+/// Issue 1179: `cli::wait_here` asks nothing on a runtime that is not the multi-thread one. On a current-thread runtime `block_in_place` would panic,
+/// so the message box on such a runtime makes no stage request, takes no engine from the stage and prints the texts of before: the note of
+/// `config get default_engine` without the stage's engine and the nudge line of `rules init` with the default engine.
+#[tokio::test(flavor = "current_thread")]
+async fn i1179_on_a_current_thread_runtime_the_message_box_asks_no_stage_and_the_texts_stay() {
+    let fake = opencode_stage().await;
+    let h = home(&fake, "i1179-current-thread");
+    let cfg =
+        parse_config(&std::fs::read_to_string(h.config.join("ham/config.toml")).unwrap()).unwrap();
+    let api = Api::new(Arc::new(
+        HttpsPlane::new(&fake.endpoint, Signer::new(REGION, creds())).unwrap(),
+    ));
+    let env = box_env(&h);
+    let ctx = ExecContext {
+        api: &api,
+        cfg: &cfg,
+        downloads: &h.downloads,
+        chunk: 16 << 20,
+        env: &env,
+        stdin: None,
+    };
+    let get = ham_core::command::parse(&words(&["config", "get", "default_engine"])).unwrap();
+    let out = run_captured(&get, &ctx).await;
+    assert_eq!(out.code, 1, "{}", out.stderr_text());
+    assert_eq!(out.stderr_text(), PLAIN_NOTE, "the note of before");
+    let init = ham_core::command::parse(&words(&["rules", "init", "--pack", "none"])).unwrap();
+    let out = run_captured(&init, &ctx).await;
+    assert_eq!(out.code, 0, "{}", out.stderr_text());
+    let said = out.stdout_text();
+    assert!(said.lines().any(|l| l.ends_with(NUDGE_CLINE)), "{said}");
+    assert_eq!(model_reads(&fake), 0, "no stage request");
+}
+
+/// Issue 1179: `rules_cmd::next_run_engine` itself asks the stage only while the config file names no engine, whatever closure its caller hands it.
+#[test]
+fn i1179_next_run_engine_asks_the_stage_only_while_the_file_names_no_engine() {
+    let h = home_with("", "i1179-next", "ham-test");
+    std::fs::write(h.config.join("ham/config.toml"), "").unwrap();
+    let env = box_env(&h);
+    let asked = std::cell::Cell::new(0);
+    let stage = || {
+        asked.set(asked.get() + 1);
+        Some("opencode".to_string())
+    };
+    // No `default_engine`: the stage decides, asked once.
+    let e = ham::rules_cmd::next_run_engine(&env, &stage);
+    assert_eq!((e.id, asked.get()), ("opencode", 1));
+    // The file names an engine: it decides and the stage is not asked.
+    add_config(&h, "default_engine = \"cline\"\n");
+    let e = ham::rules_cmd::next_run_engine(&env, &stage);
+    assert_eq!(e.id, "cline");
+    assert_eq!(asked.get(), 1, "the file names an engine: no stage call");
+}
+
+/// Issue 1179: in the message box `config get default_engine` with the key set prints the key's value and asks the box's connection nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1179_the_message_box_config_get_default_engine_with_the_key_set_asks_no_stage() {
+    let fake = opencode_stage().await;
+    let h = home(&fake, "i1179-box-get-set");
+    add_config(&h, "default_engine = \"cline\"\n");
+    let cfg =
+        parse_config(&std::fs::read_to_string(h.config.join("ham/config.toml")).unwrap()).unwrap();
+    let api = Api::new(Arc::new(
+        HttpsPlane::new(&fake.endpoint, Signer::new(REGION, creds())).unwrap(),
+    ));
+    let env = box_env(&h);
+    let ctx = ExecContext {
+        api: &api,
+        cfg: &cfg,
+        downloads: &h.downloads,
+        chunk: 16 << 20,
+        env: &env,
+        stdin: None,
+    };
+    let get = ham_core::command::parse(&words(&["config", "get", "default_engine"])).unwrap();
+    let out = run_captured(&get, &ctx).await;
+    assert_eq!(out.code, 0, "{}", out.stderr_text());
+    assert_eq!(out.stdout_text(), "cline\n");
+    assert_eq!(
+        model_reads(&fake),
+        0,
+        "the config decides, so the box asks no stage"
+    );
+}
+
 /// A stage on a port that takes each connection: `hold` keeps it open without an answer, else it is closed at once.
 async fn silent_stage(hold: bool) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -113,6 +113,11 @@ TD_RUNNER_OTHER=0
 # TD_RUNNER_BARE is 1 when it is setup's own stack that an interrupted deploy left: it stands in REVIEW_IN_PROGRESS and shows no tag at all
 TD_RUNNER_STATE=""
 TD_RUNNER_BARE=0
+# issue 1048: TD_RUNNER_ROLLED is 1 when the stack of the runner's exact name is setup's own stack whose first create rolled back: ROLLBACK_COMPLETE, setup's two
+# tags and no live resource (td_runner_no_runner). TD_RUNNER_ROLLED_WHY says why such a stack with setup's two tags is kept instead: what the count of its live
+# resources found, for its kept: line.
+TD_RUNNER_ROLLED=0
+TD_RUNNER_ROLLED_WHY=""
 # what the delete pass found when it did not delete that stack (td_delete_left_runner): TD_RUNNER_LOOK is 1 when the read right before its delete found that it holds a
 # resource, or could not be made (td_left_still_empty); the result then points to the console and promises no plan. TD_RUNNER_STARTED is 1 when the delete call for
 # that stack was taken: a stack of the name that is still there at the last read was touched, so the result names it as left and gives it no kept: line
@@ -565,6 +570,8 @@ td_read_resources() {
 # A stack of that name in any other state, and one that shows a tag of any key, is left alone as before: TD_RUNNER_OTHER is 1 and a kept: line names its state. A stack
 # that is gone at this read is nothing. A state that cannot be read keeps the stack, and td_unread names the read.
 td_runner_no_runner() {
+  TD_RUNNER_ROLLED=0
+  TD_RUNNER_ROLLED_WHY=""
   td_read runner "the state of the runner stack" cloudformation describe-stacks --stack-name "$SETUP_RUNNER_STACK" --query 'Stacks[0].StackStatus' --output text
   case $? in
     1) return 0 ;;
@@ -573,9 +580,69 @@ td_runner_no_runner() {
   TD_RUNNER_STATE=$AWS_OUT
   if [ "$TD_RUNNER_STATE" = REVIEW_IN_PROGRESS ] && td_no_tag "$1"; then
     TD_RUNNER_BARE=1
+  elif [ "$TD_RUNNER_STATE" = ROLLBACK_COMPLETE ] && td_setup_pair "$1"; then
+    td_runner_rolled_read
   else
     TD_RUNNER_OTHER=1
   fi
+}
+
+# td_setup_pair <tag rows>: 0 when the rows carry the two tags that setup writes on its runner stack (rn_install): project=<project tag> and managed-by=setup.sh.
+td_setup_pair() {
+  [ "$(td_tag_of project "$1")" = "$SETUP_PROJECT_TAG" ] && [ "$(td_tag_of managed-by "$1")" = setup.sh ]
+}
+
+# td_live_count <stack>: the one read of the count of a stack's live resources: the rows of list-stack-resources that are not DELETE_COMPLETE. A stack whose first
+# create rolled back lists what that create made, each DELETE_COMPLETE, so the whole answer 0 says that it holds nothing (TD_LIVE=empty). A count above 0 is
+# TD_LIVE=resources with TD_LIVE_COUNT; an answer that is not one count is TD_LIVE=unclear; a read that failed is TD_LIVE=failed (td_read named it) and one
+# that found no stack is TD_LIVE=gone.
+TD_LIVE=""
+TD_LIVE_COUNT=""
+td_live_count() {
+  TD_LIVE=failed
+  TD_LIVE_COUNT=""
+  td_read runner "what the runner stack $1 holds" cloudformation list-stack-resources --stack-name "$1" \
+    --query "length(StackResourceSummaries[?ResourceStatus!='DELETE_COMPLETE'])" --output text
+  case $? in
+    1) TD_LIVE=gone; return 0 ;;
+    2) return 0 ;;
+  esac
+  TD_LIVE_COUNT=$AWS_OUT
+  case $AWS_OUT in
+    0) TD_LIVE=empty ;;
+    ''|*[!0-9]*|0*) TD_LIVE=unclear ;;
+    *) TD_LIVE=resources ;;
+  esac
+}
+
+# td_runner_rolled_read: the stack of the runner's exact name is in ROLLBACK_COMPLETE and carries setup's two tags (issue 1048). CloudFormation documents that a
+# stack in this state holds no resource of its failed create, and a full setup on a deployed stage deletes such a stack (rn_remove of runner.sh). Teardown takes it
+# when the count of its live resources reads 0 (td_live_count): TD_RUNNER_ROLLED is 1, the plan names it, and the delete pass deletes it by its exact name after
+# one more read of the count right before its delete call (td_delete_rolled_runner). In the delete pass (TD_PLAN_CUT) the count is not read here: the plan
+# read it, and the read that decides is the one right before the delete. A count above 0, an answer that is not one count or a read that failed keeps the stack:
+# TD_RUNNER_OTHER is 1 and its kept: line says what the count found (TD_RUNNER_ROLLED_WHY). A stack that is gone at the read is nothing.
+# In the delete pass a stack that the plan kept so (the slot plan-runner-rolled-kept holds its reason, which the plan sets only for a stack it did not name) stays
+# kept with that reason: it did not appear after the plan. Every other such stack is TD_RUNNER_ROLLED here: run_teardown deletes the one the plan named
+# (plan-runner-rolled) and warns that any other appeared after the plan and does not touch it.
+td_runner_rolled_read() {
+  local kept
+  if [ "$TD_PLAN_CUT" = 1 ]; then
+    kept=$(td_slot_get plan-runner-rolled-kept)
+    if [ -n "$kept" ]; then
+      TD_RUNNER_OTHER=1
+      TD_RUNNER_ROLLED_WHY=$kept
+    else
+      TD_RUNNER_ROLLED=1
+    fi
+    return 0
+  fi
+  td_live_count "$SETUP_RUNNER_STACK"
+  case $TD_LIVE in
+    empty) TD_RUNNER_ROLLED=1 ;;
+    gone) TD_RUNNER_STATE="" ;;
+    resources) TD_RUNNER_OTHER=1; TD_RUNNER_ROLLED_WHY="it lists $TD_LIVE_COUNT resource(s) that are not deleted" ;;
+    *) TD_RUNNER_OTHER=1; TD_RUNNER_ROLLED_WHY="what it holds could not be read" ;;
+  esac
 }
 
 # td_runner_row: the row (name, status) of the stack of the runner's exact name that td_read_runner took without a tag, for the read of td_busy; nothing when there is none.
@@ -604,6 +671,8 @@ td_read_runner() {
   TD_RUNNER_OTHER=0
   TD_RUNNER_STATE=""
   TD_RUNNER_BARE=0
+  TD_RUNNER_ROLLED=0
+  TD_RUNNER_ROLLED_WHY=""
   td_read runner "the runner stack $SETUP_RUNNER_STACK" cloudformation describe-stacks --stack-name "$SETUP_RUNNER_STACK" --query 'Stacks[0].Outputs[].[OutputKey,OutputValue]' --output text
   rc=$?
   [ "$rc" = 0 ] || return 0
@@ -907,7 +976,7 @@ td_no_stacks() {
 
 # td_found: 0 when the inventory holds something of the stage.
 td_found() {
-  [ -n "$TD_STACKS$TD_VPCS$TD_RUNTIMES$TD_RUNTIMES_ORPHAN$TD_BUCKETS_ORPHAN$TD_LOGS$TD_PARAMS" ] || [ "$RN_EXISTS" = 1 ] || [ "$TD_RUNNER_BARE" = 1 ]
+  [ -n "$TD_STACKS$TD_VPCS$TD_RUNTIMES$TD_RUNTIMES_ORPHAN$TD_BUCKETS_ORPHAN$TD_LOGS$TD_PARAMS" ] || [ "$RN_EXISTS" = 1 ] || [ "$TD_RUNNER_BARE" = 1 ] || [ "$TD_RUNNER_ROLLED" = 1 ]
 }
 
 # td_list_unread: says each read that failed.
@@ -1267,6 +1336,10 @@ td_plan() {
     # the stack of the runner's exact name that an interrupted deploy left: td_busy read it as empty, and it goes where a runner goes
     say "  stack $SETUP_RUNNER_STACK (REVIEW_IN_PROGRESS: it holds no resource and shows no tag; a deploy that was interrupted left it, and nothing is changing it; it is no runner and has no bucket, and it is deleted first)"
   fi
+  if [ "$TD_RUNNER_ROLLED" = 1 ]; then
+    # issue 1048: setup's own runner stack whose first create rolled back (td_runner_rolled_read read no live resource), deleted where a runner goes
+    say "  stack $SETUP_RUNNER_STACK (ROLLBACK_COMPLETE: its first create failed and CloudFormation removed what that create had made; it carries setup's two tags and holds no live resource; it is no runner and has no bucket, and it is deleted first)"
+  fi
   if [ -n "$TD_VPCS" ]; then
     for r in $TD_VPCS; do
       say "  VPC $r, left by an earlier teardown because AgentCore held network interfaces in it. Teardown deletes its subnets, security groups, route tables, internet gateways and endpoints that carry the stage tags, then the VPC."
@@ -1333,6 +1406,7 @@ td_plan_mark() {
 # td_would_gen: the dry-run lines of the generation in use.
 td_would_gen() {
   ! td_runner_left || would "delete the stack $SETUP_RUNNER_STACK, which holds no resource (a deploy that was interrupted left it; it has no bucket)"
+  [ "$TD_RUNNER_ROLLED" != 1 ] || would "delete the stack $SETUP_RUNNER_STACK, which holds no live resource (its first create rolled back; it has no bucket)"
   if [ "$RN_EXISTS" = 1 ]; then
     if [ "$RN_BUCKET_GONE" = 1 ]; then would "delete the runner stack $SETUP_RUNNER_STACK"; else would "empty the bucket ${RN_BUCKET:-of the runner} and delete the runner stack $SETUP_RUNNER_STACK"; fi
   fi
@@ -2176,6 +2250,54 @@ td_delete_left_runner() {
   return 1
 }
 
+# td_delete_rolled_runner (issue 1048): deletes setup's own runner stack whose first create rolled back, at the place of the runner in teardown's order, as a full
+# setup on a deployed stage deletes it (rn_remove of runner.sh). The confirmed plan named it (plan-runner-rolled), and the read of this pass found it in
+# ROLLBACK_COMPLETE with setup's two tags (TD_RUNNER_ROLLED). It has no bucket to empty, so rn_remove is not called. The count of its live resources is read once
+# more right before the delete call (td_live_count): one that lists a live resource by then, or whose count cannot be read by then, is not deleted
+# (TD_RUNNER_LOOK, RN_LEFT_WHY). Then one delete call by the exact name and the wait. Returns 0 when the stack is gone.
+td_delete_rolled_runner() {
+  local name=$SETUP_RUNNER_STACK
+  step "Removing the stack $name whose first create rolled back"
+  td_live_count "$name"
+  case $TD_LIVE in
+    empty) ;;
+    gone) return 0 ;;
+    resources)
+      RN_LEFT_WHY="it lists $TD_LIVE_COUNT resource(s) that are not deleted now, so it was not deleted"
+      td_warn_once "left-held:$name" "The stack $name is not deleted: it lists $TD_LIVE_COUNT resource(s) that are not deleted now, and it listed none when the plan was made."
+      TD_RUNNER_LOOK=1
+      return 1 ;;
+    *)
+      RN_LEFT_WHY="what it holds could not be read right before its delete, so it was not deleted"
+      td_warn_once "left-held:$name" "The stack $name is not deleted: what it holds could not be read right before its delete. It held nothing when the plan was made."
+      TD_RUNNER_LOOK=1
+      return 1 ;;
+  esac
+  say_log "Deleting stack $name (ROLLBACK_COMPLETE: it carries setup's two tags and holds no live resource) ..."
+  if ! td_try cloudformation delete-stack --stack-name "$name"; then
+    RN_LEFT_WHY="the delete was refused: $(printf '%s' "${AWS_ERR:-no answer}" | tail -n 1 | cut -c1-200)"
+    td_fail_once "delete:$name" "could not delete the stack $name: ${AWS_ERR:-no answer}."
+    return 1
+  fi
+  TD_RUNNER_STARTED=1
+  if td_wait_deleted "$name"; then
+    ok "stack $name deleted"
+    return 0
+  fi
+  if ! rn_stack_status "$name"; then
+    td_warn_once "status:$name" "the stack $name did not finish deleting in the time the AWS CLI waits, and its status could not be read (${AWS_ERR:-no answer}); the result below reads the account again"
+    RN_LEFT_WHY="its status could not be read"
+    return 1
+  fi
+  if [ -z "$RN_STATUS" ]; then
+    ok "stack $name deleted"
+    return 0
+  fi
+  td_warn_once "delete:$name" "the stack $name is $RN_STATUS and did not finish deleting in the time the AWS CLI waits"
+  RN_LEFT_WHY="it did not finish deleting in the time the AWS CLI waits"
+  return 1
+}
+
 td_delete_stacks() {
   local name round=0 progress attempted extra=0 remain
   remain=$(td_order)
@@ -2778,7 +2900,12 @@ td_say_not_touched() {
     if [ "$(td_slot_get runner-look)" != 1 ]; then
       state="its state could not be read"
       [ -z "$TD_RUNNER_STATE" ] || state="it is $TD_RUNNER_STATE"
-      say "kept: stack $SETUP_RUNNER_STACK was not touched ($state; it does not carry the tag project=$SETUP_PROJECT_TAG, or its SetupBucket output is not $GEN_SETUP-$ACCOUNT-$REGION)"
+      if [ -n "$TD_RUNNER_ROLLED_WHY" ]; then
+        # issue 1048: setup's own stack whose first create rolled back, kept because the count of its live resources did not read 0
+        say "kept: stack $SETUP_RUNNER_STACK was not touched ($state and carries setup's two tags, and $TD_RUNNER_ROLLED_WHY; look at the stack in the CloudFormation console (account $ACCOUNT, Region $REGION))"
+      else
+        say "kept: stack $SETUP_RUNNER_STACK was not touched ($state; it does not carry the tag project=$SETUP_PROJECT_TAG, or its SetupBucket output is not $GEN_SETUP-$ACCOUNT-$REGION)"
+      fi
     fi
   fi
   while IFS= read -r line; do
@@ -2801,6 +2928,9 @@ td_plan_freeze() {
   td_slot_set plan-buckets "$TD_PLAN_BUCKETS"
   td_slot_set plan-runner "$RN_EXISTS"
   if td_runner_left; then td_slot_set plan-runner-left 1; else td_slot_set plan-runner-left 0; fi
+  td_slot_set plan-runner-rolled "$TD_RUNNER_ROLLED"
+  # issue 1048: why the plan kept setup's own stack in ROLLBACK_COMPLETE with both tags (its count was above 0 or could not be read); empty when it kept none
+  td_slot_set plan-runner-rolled-kept "$TD_RUNNER_ROLLED_WHY"
   # the stacks of the stage that the plan took without a tag (td_plan_changed says of such a stack what the plan saw)
   td_slot_set plan-left "$TD_LEFT_BARE"
 }
@@ -2860,6 +2990,14 @@ td_verdict_gen() {
     else
       say "$why. Run ./setup.sh --teardown again to see it in a plan, or look at the stack in the CloudFormation console (account $ACCOUNT, Region $REGION)."
     fi
+  fi
+  if [ "$TD_RUNNER_ROLLED" = 1 ]; then
+    # issue 1048: setup's own stack whose first create rolled back is still there: its delete was refused or did not finish, or it appeared after the plan was confirmed
+    left=1
+    runner_why=$(td_slot_get runner-why)
+    why="LEFT: stack $SETUP_RUNNER_STACK is still there (ROLLBACK_COMPLETE)"
+    if [ -n "$runner_why" ]; then why="$why: $runner_why"; fi
+    say "$why. Run ./setup.sh --teardown again to see it in a plan, or look at the stack in the CloudFormation console (account $ACCOUNT, Region $REGION)."
   fi
   if [ "$TD_RUNNER_OTHER" = 1 ] && [ "$(td_slot_get runner-look)" = 1 ]; then
     # the read right before its delete held the stack that the plan named (it holds a resource, or what it holds could not be read), and a stack of that name still
@@ -3057,6 +3195,11 @@ run_teardown() {
       td_warn_once "late-runner:$SETUP_RUNNER_STACK" "The stack $SETUP_RUNNER_STACK appears after plan confirmation and is not touched. Run ./setup.sh --teardown again to see it in a plan."
       TD_RUNNER_BARE=0
     fi
+    # issue 1048: setup's own stack whose first create rolled back is held to the confirmed plan in the same way
+    if [ "$TD_RUNNER_ROLLED" = 1 ] && [ "$(td_slot_get plan-runner-rolled)" != 1 ]; then
+      td_warn_once "late-runner:$SETUP_RUNNER_STACK" "The stack $SETUP_RUNNER_STACK appears after plan confirmation and is not touched. Run ./setup.sh --teardown again to see it in a plan."
+      TD_RUNNER_ROLLED=0
+    fi
     # the twin of the late warning: the confirmed plan named the stack that was left for deletion, and the read of this pass finds a stack of that name that is no runner
     # and is not the stack the plan saw (another state, a tag, or a state that cannot be read). It is not deleted, and one warning says so before the result prints its
     # kept: line. A runner that stands under the name has the warning above, and a stack that is gone was not left: neither gets this one.
@@ -3066,6 +3209,9 @@ run_teardown() {
       else
         td_warn_once "changed-runner:$SETUP_RUNNER_STACK" "The stack $SETUP_RUNNER_STACK is not deleted, though the plan named it for deletion: its state could not be read after the plan was confirmed. Its kept: line below says so."
       fi
+    fi
+    if [ "$(td_slot_get plan-runner-rolled)" = 1 ] && [ "$TD_RUNNER_OTHER" = 1 ]; then
+      td_warn_once "changed-runner:$SETUP_RUNNER_STACK" "The stack $SETUP_RUNNER_STACK is not deleted, though the plan named it for deletion: it is no longer in ROLLBACK_COMPLETE with setup's two tags, as the plan saw it. Its kept: line below says what it is now."
     fi
     if [ "$TD_FOUND_GENS" != " $g" ]; then step "The delete pass starts for the generation using $GEN_LABEL."; fi
     # the runner goes first: its authority to assume the CDK roles ends with the stack, and nothing it holds is needed to delete the stage
@@ -3084,6 +3230,9 @@ run_teardown() {
     elif [ "$TD_RUNNER_BARE" = 1 ]; then
       # no runner, but setup's own stack that was left: it goes at the runner's place, under the same look at the deploy lock (td_busy, before the plan)
       td_delete_left_runner || true
+    elif [ "$TD_RUNNER_ROLLED" = 1 ]; then
+      # issue 1048: setup's own stack whose first create rolled back goes at the runner's place, under the same look at the deploy lock
+      td_delete_rolled_runner || true
     fi
     td_slot_set runner-why "$RN_LEFT_WHY"
     td_slot_set runner-command "$RN_LEFT_COMMAND"

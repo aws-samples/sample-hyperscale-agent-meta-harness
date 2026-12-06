@@ -54,6 +54,9 @@ tower-service.workspace = true
 # Issue 1082: the scratch folders of `tests/i1082_read_repos.rs` are removed when a test ends. It adds no package: the delivery crate's
 # tests bring it.
 tempfile.workspace = true
+# Issue 1167: the tests of the encoded forms of the run's secrets (`tests/i1167_encoded_secrets.rs`) encode with a base64 that is not
+# agentd's own. It adds no package: the workspace already pins it for other crates.
+base64.workspace = true
 
 [[bin]]
 name = "agentd"

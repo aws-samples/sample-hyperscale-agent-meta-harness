@@ -116,6 +116,9 @@ LEFT_RUNNING = ("the stack {name} is REVIEW_IN_PROGRESS and holds no resource: "
 # the note of the plan of a full setup and of an update
 PLAN_NOTE = ("note: the stack {name} is REVIEW_IN_PROGRESS and holds no resource (a deploy that was interrupted left it); nothing is changing it, "
              "and the next deploy of the stage makes it")
+# the note of the plan for a stack whose name is none of the nine names of the stage's stacks (issue 1048)
+PLAN_NOTE_OTHER = ("note: the stack {name} is REVIEW_IN_PROGRESS and holds no resource; its name is not the name of a stack of the stage, so no "
+                   "deploy of the stage makes it, and teardown does not remove it while it stands in this state")
 # the note of the plan of a run that attaches to a build of its own commit that is running
 PLAN_NOTE_RUNNING = "note: the stack {name} is REVIEW_IN_PROGRESS and holds no resource; the build that is running makes it"
 # the line of teardown's plan for a stack that shows the stage's tags, and for one that shows no tag (the shape the service shows)
@@ -1087,7 +1090,9 @@ class LeftEmptyRunCase(StageBase):
         said = self.flat_all(p)
         self.assertEqual(p.returncode, 0, self.out(p))
         self.assert_not_called_a_change(said)
-        self.assertIn(PLAN_NOTE.format(name=REPORTS), said)
+        # issue 1048: a deploy makes the nine stacks of the stage and no other, so the note of a stack of another name promises no deploy
+        self.assertIn(PLAN_NOTE_OTHER.format(name=REPORTS), said)
+        self.assertNotIn(PLAN_NOTE.format(name=REPORTS), said)
         self.assertEqual(self.later("cloudformation", "delete-stack", "--stack-name", REPORTS), [])
 
 

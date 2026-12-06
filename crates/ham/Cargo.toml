@@ -56,3 +56,6 @@ worker-api.workspace = true
 delivery.workspace = true
 insta.workspace = true
 proptest.workspace = true
+# `test-util`: paused-clock tests whose order of answers and deadlines must not depend on the host's speed (issue 1042,
+# `tests/b584_backends.rs`). It adds no package to the lock.
+tokio = { workspace = true, features = ["test-util"] }

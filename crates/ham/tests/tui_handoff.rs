@@ -9,7 +9,13 @@ use std::path::{Path, PathBuf};
 
 fn scratch(label: &str) -> PathBuf {
     let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    let dir = base.join(format!("ham-handoff-{label}-{}", std::process::id()));
+    let dir = base.join(format!(
+        "ham-handoff-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

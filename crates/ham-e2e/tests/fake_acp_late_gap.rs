@@ -24,7 +24,10 @@ fn scratch(label: &str) -> PathBuf {
     let base = std::env::var_os("TMPDIR")
         .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let d = base.join(format!("fake-acp-late-{label}-{}-{n}", std::process::id()));
+    let d = base.join(format!(
+        "fake-acp-late-{label}-{}-{n}",
+        ham_e2e::process_stamp::get()
+    ));
     std::fs::create_dir_all(d.join("ws")).unwrap();
     d.join("ws")
 }

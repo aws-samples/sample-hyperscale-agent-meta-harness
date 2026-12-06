@@ -6621,7 +6621,7 @@ fn initial_pick(d: &Direct, stage: Option<&str>) -> DirectPick {
 }
 
 /// What the Options box takes, for its error lines and its empty-box hint.
-const OPTIONS_TAKE: &str = "--rules <dir>, --no-rules, --continue <file>, --input-wait <minutes>, --goal on|off, --research, --no-research, --allow-third-party, --compute auto|microvm|instances, --max-run-hours <hours>, --stall-window-minutes <minutes>, --provider-sharing on|off, --attach <file>, --keep-uploads and --customer-content";
+const OPTIONS_TAKE: &str = "--rules <dir>, --no-rules, --continue <file>, --input-wait <minutes>, --goal on|off, --research, --no-research, --allow-third-party, --compute auto|microvm|instances, --container-signals <signals>, --max-run-hours <hours>, --stall-window-minutes <minutes>, --provider-sharing on|off, --attach <file>, --keep-uploads and --customer-content";
 
 /// The words of the Options box, split as a shell would split them for quotes (single and double quotes keep a word with a space whole;
 /// there are no escapes). An option the box does not take, a word that belongs to no option, and an option that is missing its value
@@ -6636,7 +6636,25 @@ fn option_text(args: &DirectArgs) -> String {
         } else if !w.contains('\'') {
             format!("'{w}'")
         } else {
-            w.to_string()
+            // Both quote kinds: pieces that `option_words` joins back into one word, a double quote inside single quotes and every other
+            // character inside double quotes (`"a "'"'"b's"'"'`).
+            let mut out = String::new();
+            let mut open: Option<char> = None;
+            for ch in w.chars() {
+                let q = if ch == '"' { '\'' } else { '"' };
+                if open != Some(q) {
+                    if let Some(o) = open {
+                        out.push(o);
+                    }
+                    out.push(q);
+                    open = Some(q);
+                }
+                out.push(ch);
+            }
+            if let Some(o) = open {
+                out.push(o);
+            }
+            out
         }
     };
     let mut words: Vec<String> = Vec::new();
@@ -6669,6 +6687,13 @@ fn option_text(args: &DirectArgs) -> String {
     // Every word, `auto` too: an explicit `--compute auto` wins over `run.compute` of the file, so the form keeps it.
     if let Some(c) = args.compute {
         words.extend(["--compute".to_string(), c.word().to_string()]);
+    }
+    // Issue 1165: the container signals of this run, in the text of the setting (`none` for an empty list).
+    if let Some(list) = &args.container_signals {
+        words.extend([
+            "--container-signals".to_string(),
+            quote(&ham_core::container_signals::setting_text(list)),
+        ]);
     }
     if let Some(h) = args.max_run_hours {
         words.extend(["--max-run-hours".to_string(), h.to_string()]);
@@ -6747,6 +6772,7 @@ fn option_words(text: &str) -> Result<Vec<String>, String> {
             "--input-wait" => wants_value = Some("--input-wait"),
             "--goal" => wants_value = Some("--goal"),
             "--compute" => wants_value = Some("--compute"),
+            "--container-signals" => wants_value = Some("--container-signals"),
             "--max-run-hours" => wants_value = Some("--max-run-hours"),
             "--stall-window-minutes" => wants_value = Some("--stall-window-minutes"),
             "--provider-sharing" => wants_value = Some("--provider-sharing"),
@@ -6771,6 +6797,9 @@ fn value_hint(flag: &str) -> &'static str {
         "--continue" | "--attach" => "a file",
         "--goal" | "--provider-sharing" => "on or off",
         "--compute" => "auto, microvm or instances",
+        "--container-signals" => {
+            "signals separated by semicolons, default for the built-in list, or none"
+        }
         "--max-run-hours" => "whole hours from 1 to 720",
         "--stall-window-minutes" => "whole minutes from 1 to 240",
         _ => "whole minutes from 0 to 43200",

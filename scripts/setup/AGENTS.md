@@ -129,6 +129,16 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
   a read that fails with exit 1, before the plan and with nothing deleted. One that holds nothing is in the plan (`td_runner_left`) and is deleted after the
   question at the place of the runner, before the stacks of the stage, with one delete call by the exact name (`td_delete_left_runner`); it has no bucket, so
   `rn_remove` is not called. A delete that CloudFormation refuses is reported in its words, the result names the stack on a `LEFT:` line and the exit code is 8.
+  Issue 1048: setup's own runner stack whose first create rolled back is taken too: the state `ROLLBACK_COMPLETE`, both tags of the install
+  (`td_setup_pair`: `project=<project tag>` and `managed-by=setup.sh`) and the count of its live resources (`td_live_count`: `list-stack-resources` with
+  the query `length(StackResourceSummaries[?ResourceStatus!='DELETE_COMPLETE'])`, where the whole answer 0 is the one answer read as empty) read 0 before
+  the plan (`td_runner_rolled_read`; `TD_RUNNER_ROLLED` is 1, the slot `plan-runner-rolled` keeps it for the delete pass). It is deleted at the place of
+  the runner by its exact name (`td_delete_rolled_runner`), after one more read of that count that is the call right before the delete call; a count
+  above 0 or a read that fails there leaves it, with a warning and a `LEFT:` line (exit 8). A count above 0 before the plan keeps it with a `kept:` line
+  that says what the count found (`TD_RUNNER_ROLLED_WHY`); a count that cannot be read keeps it and is named as a failed read (exit 8). The slot
+  `plan-runner-rolled-kept` keeps that reason for the delete pass, so a stack the plan kept so stays kept there and gets no "appears after plan
+  confirmation" warning; only a stack the plan neither named nor kept gets it. Without both
+  tags it is kept as before. (`scripts/tests/test_setup_issue1048_followups.py`.)
   A delete that CloudFormation took and that has not finished when the AWS CLI stops waiting is named as left too (`TD_RUNNER_STARTED`): the result says that
   its delete was started and had not finished, the stack gets no `kept:` line, because teardown touched it, and the exit code is 8. A stack that stands in
   `DELETE_FAILED` by the last read is said to have failed to delete, and so is one on which the waiter ended.
@@ -330,7 +340,8 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
   `--status` and `--doctor` says that the running deploy makes the stack (`pf_left_words` with the build's id; `run_doctor` reads the lock only when it names
   such a stack), and the plan of a run that attaches to that build says the same (`full_plan`). A deploy of the stage makes its nine stacks and no
   other, and `pf_stage_review` reads every name with the stage's prefix: for a name that is none of the nine (`td_stage_name` of `teardown.sh`) the line of
-  `--status` and `--doctor` promises no deploy and says that teardown does not remove the stack while it stands in this state (the line is said only of a stack in this state, which shows no tag, and teardown takes a stack without the stage's tags only by one of the nine names). One that holds a resource, or whose resources cannot be read, is never treated as empty: the
+  `--status` and `--doctor` promises no deploy and says that teardown does not remove the stack while it stands in this state, and so does the note of
+  the plan of `--full` and `--update` (`full_plan`, issue 1048) (the line is said only of a stack in this state, which shows no tag, and teardown takes a stack without the stage's tags only by one of the nine names). One that holds a resource, or whose resources cannot be read, is never treated as empty: the
   stage reads `broken`, `STAGE_REVIEW` names the stack and `STAGE_REVIEW_WORDS` says what was read. `--status` and `--doctor` print those words, and `--full` and
   `--update` end at once where the state of the stage decides (`pf_stage_review_end`, `pf_review_exit`: exit 7 for a resource, exit 1 for a read that failed). No
   reader of the stage waits for such a stack or makes a delete call. (`scripts/tests/test_setup_b1010_stage_stack_in_review.py`.)
@@ -380,6 +391,9 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
     way out (`rn_bare_way`, from `rn_standing_text`) says what `./setup.sh --full` does there for the state that the one look read, and no tag is read.
     The line then says what a teardown does with such a stack (`rn_bare_teardown`): it removes the stage and leaves the stack, because a teardown
     removes a runner by its tag and its `SetupBucket` output; when no look read the state, the line says that the teardown says what it does with it.
+    For `ROLLBACK_COMPLETE` it names both outcomes: a teardown deletes the stack when it carries setup's two tags and holds no live resource, and leaves it
+    otherwise (issue 1048). On a stage that is not deployed the way out of such a stack keeps `Run ./setup.sh --full to finish the setup.` and says the
+    same of a teardown with `what exists of the stage` (the first argument of `rn_bare_teardown`); it never says that a teardown removes the runner.
     A run that installs a runner stops at such a stack in `DELETE_FAILED` with exit 7 (`rn_runner_check`); it does not offer the full setup on a deployed
     stage as the way out for it and names no bucket to empty.
   - A dry run makes no changing call. `full_existing` runs in a dry run too (`setup.sh` calls `full_configured` in every run), so it marks nothing
@@ -404,6 +418,15 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
     `full_runner_flow`) is installed: a word about its stack and its own bucket is cleared with no look, and a word that names another bucket gets
     its one look. A word that a teardown wrote about network resources is not the runner's: `full_runner_word` leaves it, `full_state_begin` and a
     teardown that left nothing clear it. `status.sh` reads the word and is not changed.
+    Issue 1048: a word whose bucket text is no safe name (`setup_safe_word`; only a hand-edited receipt holds one) is put into no call, so
+    `full_runner_word` never judges it: `full_state_begin` clears it as it clears a word of another kind. A run that builds on this machine reads the
+    runner stack's outputs and not its state (`RN_NO_RUNNER` stays 0), so beside a stack of the runner's name it leaves the word, the safe side; the
+    full setup on the deployed stage reads the stack and clears it. A runner that stays because another setup uses it (its build runs, or another
+    setup holds the deploy lock) leaves the word (`StaysForAnotherSetupCase` of `scripts/tests/test_setup_issue1048_followups.py`).
+  - `--status` and `--doctor` name the runner stack of the previous names when an interrupted deploy left it in `REVIEW_IN_PROGRESS` without a tag
+    (`pf_legacy_runner_left` of `preflight.sh`, `LEGACY_RUNNER_WORDS`, said by `status_left` on the line of a left stack): such a stack shows no
+    project tag, so `pf_legacy` does not count it, and a teardown removes it when it holds no resource. The exit code and the other lines stay as they
+    are, and no other command reads it (issue 1048).
   - A full setup on a deployed stage, and its preflight, install no runner and would remove one that an earlier setup left. `full_existing` and `full_existing_preview`
     read the stack first (`rn_runner_left_empty`). A stack that holds no resource is no runner: the run names it once by its state (`rn_left_empty_text`;
     `rn_note_installed` says nothing of it on this run), removes nothing, empties no bucket, deletes no stack, takes no deploy lock and ends with 0 when all else is
@@ -463,7 +486,8 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
   the stage's only with the tags (`describe-parameters` with `Path` and `tag:` filters); a log group under `/aws/bedrock-agentcore/runtimes/hamh_<stage>_`, `/aws/lambda/hamh-<stage>-` or
   `/aws/codebuild/hamh-<stage>-` (prefixes that end in the delimiter) is deleted only when the runtime, function or project that writes to it no longer exists or goes with a stack of the stage. The runner
   stack needs the project tag and the output that names its bucket. The one stack of the runner's exact name that teardown takes without them is the one
-  `td_runner_no_runner` describes: the state `REVIEW_IN_PROGRESS`, no tag at all and, by the read of `td_busy`, no resource.
+  `td_runner_no_runner` describes: the state `REVIEW_IN_PROGRESS`, no tag at all and, by the read of `td_busy`, no resource; or the state `ROLLBACK_COMPLETE`,
+  setup's two tags and, by the read of `td_live_count`, no live resource.
 - `td_inventory` is the one function that reads the account, and it runs before the plan, after the stacks and after the leftovers; the result is made from the last run. Every read goes through
   `td_read <category> <what> <aws arguments>`: a throttled or transient read is repeated up to 5 times with a growing pause (`HAMH_SETUP_RETRY_SECONDS`, 2 by default; the tests set 0), a missing thing
   is "not there" (`aws_missing` in `lib.sh` reads the error code, `An error occurred (<Code>)`: a code with `NotFound` or `NoSuch` in it, `404`, or a `ValidationError` that ends in "does not exist";

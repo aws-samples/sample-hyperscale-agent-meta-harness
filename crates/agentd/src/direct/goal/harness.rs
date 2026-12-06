@@ -146,6 +146,7 @@ impl GoalHook {
             c.verifying = false;
             c.asked = false;
             c.followup = None;
+            c.followup_note = None;
         }
         *lock(&self.wire) = WireState::default();
         if let Some(rw) = self.round.get() {
@@ -171,6 +172,7 @@ impl GoalHook {
             c.rounds += 1;
             // The follow-up of this round, if there was one, has done its work.
             c.followup = None;
+            c.followup_note = None;
             // Issue 1155: the user's message that began this round, if one did.
             (
                 c.rounds,
@@ -284,9 +286,7 @@ impl GoalHook {
                 lock(&self.core).phase = Phase::Finished;
                 self.watch_done();
                 self.note_with("brake", &brake.detail, json!({"rule": brake.rule.word()}));
-                TurnVote::Stop {
-                    detail: scrub_detail(&brake.detail),
-                }
+                self.stop_for(&brake)
             }
             Decision::Wait | Decision::Kick => {
                 let cfg = self.cfg();
@@ -296,17 +296,22 @@ impl GoalHook {
                 } else {
                     (verification_prompt(&goal, &nonce, cfg.outside_note), false)
                 };
-                lock(&self.core).followup = Some(text.clone());
-                self.note(
-                    "kick",
-                    &format!(
-                        "Goal loop: {} is asked {} whether the goal is met{}.",
-                        self.engine.label,
-                        if again { "again" } else { "once" },
-                        after_message
-                            .map_or(String::new(), |m| format!(", after your message {m}"))
-                    ),
+                // Issue 1163: the note is written when the prompt goes out (`prompt_sent`). A message of the user that the message
+                // module hands out at this turn end takes the place of the prompt, which is then never sent and leaves no note.
+                let words = format!(
+                    "Goal loop: {} is asked {} whether the goal is met{}.",
+                    self.engine.label,
+                    if again { "again" } else { "once" },
+                    after_message.map_or(String::new(), |m| format!(", after your message {m}"))
                 );
+                let mut fields = json!({"asked": if again { "again" } else { "once" }});
+                if let (Some(m), Some(o)) = (after_message, fields.as_object_mut()) {
+                    o.insert("afterMessage".into(), json!(m));
+                }
+                let mut c = lock(&self.core);
+                c.followup = Some(text.clone());
+                c.followup_note = Some((words, fields));
+                drop(c);
                 TurnVote::Prompt(text)
             }
         }
@@ -314,13 +319,19 @@ impl GoalHook {
 
     /// A prompt is about to go to the engine. A round started by the follow-up this module voted may end in a claim; a round started by any other prompt
     /// (the user's, a notice, another module's) may not, even when the nonce is in the conversation. The calls of the turn are counted from here.
-    pub(super) fn prompt_sent(&self, text: &str) {
+    /// Issue 1163: the follow-up is this module's by the prompt's origin (and its text is the one voted); its note waits for the write
+    /// (`PromptWritten`), and any other prompt drops it.
+    pub(super) fn prompt_sent(&self, p: &crate::direct::hooks::PromptSent<'_>) {
         {
             let mut c = lock(&self.core);
-            let ours = c.followup.as_deref() == Some(text);
+            let ours = p.origin == Some(self.name()) && c.followup.as_deref() == Some(p.text);
             c.verifying = ours;
             // The verification question is asked once per session: the prompts after it are continues.
             c.asked |= ours;
+            let note = c.followup_note.take().filter(|_| ours);
+            if let Some((words, fields)) = note {
+                c.note_on_write = Some((p.no, words, fields));
+            }
         }
         lock(&self.wire).turn_calls = 0;
     }

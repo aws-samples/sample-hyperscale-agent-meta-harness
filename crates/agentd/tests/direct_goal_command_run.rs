@@ -1126,3 +1126,68 @@ async fn b1052_a_run_with_no_helper_takes_the_started_process_as_the_engine() {
         ]
     );
 }
+
+/// Issue 1172: a whole run on the `opencode` profile. The busy look names the engine's processes from the run's own profile, so it takes
+/// the server OpenCode runs its session in off the count. A busy look that always names `cline` would count that server's CPU as a
+/// command's, and its line would name no server. The goal module is the one the harness drives for OpenCode (it claims in round 2).
+#[tokio::test(flavor = "multi_thread")]
+async fn i1172_an_opencode_run_names_the_server_of_its_engine_in_its_busy_look() {
+    let d = Direct::start(Opts {
+        engine: "opencode",
+        scenario: "oc_goal_claim_round2",
+        timeout_s: 90,
+        ..Opts::default()
+    })
+    .await;
+    let root = scratch("fake-proc").join("proc");
+    let table = FakeProc::start(&root, d.agent_data().join("data/fake-acp.log"), false);
+    let goal = GoalHook::for_engine_over_proc(
+        &d.req.engine,
+        settings(&[]),
+        Some((ENGINE_UID, ENGINE_GID)),
+        root,
+    )
+    .expect("the harness drives the goal loop of OpenCode");
+    goal.use_nonce("TESTNONCE0000000");
+    let resp = run_hook(&d, goal).await;
+    drop(table);
+    assert_eq!(
+        resp.outcome,
+        TurnOutcome::Completed,
+        "{resp:?}\n{}\n{:#?}",
+        d.engine_trace(),
+        d.log.lines()
+    );
+    let s = d.summary();
+    assert_eq!(
+        s.engine.name, "opencode",
+        "the run is on the opencode profile"
+    );
+    assert_eq!(
+        s.outcome,
+        DirectOutcome::ReportedDone,
+        "{}\n{}",
+        s.label,
+        d.engine_trace()
+    );
+    let cpu: Vec<String> = d
+        .log
+        .lines()
+        .into_iter()
+        .filter(|l| l.starts_with("direct turn goal loop: cpu evidence"))
+        .collect();
+    assert_eq!(
+        cpu,
+        [
+            "direct turn goal loop: cpu evidence on: the busy time of /proc/stat less agentd and the engine (and the server the engine runs its session in)"
+        ]
+    );
+    // The rig's OpenCode launch is the real one: the session document names the harness's shell-limit plugin and the engine confirms it.
+    assert!(
+        d.log
+            .lines()
+            .contains(&"direct turn command limit confirmed by the engine: 600000 ms".to_string()),
+        "{:#?}",
+        d.log.lines()
+    );
+}

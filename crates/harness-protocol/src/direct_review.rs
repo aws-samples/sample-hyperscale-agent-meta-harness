@@ -232,6 +232,9 @@ pub const REVIEW_SKIP_QUESTION: &str = "question";
 pub const REVIEW_SKIP_NO_CHANGED_FILE: &str = "no_changed_file";
 pub const REVIEW_SKIP_FILES_UNKNOWN: &str = "files_unknown";
 pub const REVIEW_SKIP_NO_TIME: &str = "no_time";
+/// Protocol 1.78.0 (issue 1163): the engine's last turn answered a message of the user that ended the goal loop (a message that orders a
+/// stop), so no prompt follows that answer, the review prompt included.
+pub const REVIEW_SKIP_STOP_MESSAGE: &str = "stop_message";
 
 /// `DirectReview.result` of a round whose turn ended with a message from Cline.
 pub const REVIEW_COMPLETED: &str = "completed";
@@ -247,7 +250,8 @@ pub const REVIEW_CANCELLED: &str = "cancelled";
 pub struct DirectReview {
     /// [`REVIEW_RAN`] or [`REVIEW_SKIPPED`].
     pub status: String,
-    /// A skipped round: why (`REVIEW_SKIP_*`).
+    /// A skipped round: why (`REVIEW_SKIP_*`). Since protocol 1.78.0 the words include `stop_message`: the last turn answered a message of
+    /// the user that ended the goal loop. A reader takes a word it has no name for as a reason of a later writer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The commit `HEAD` pointed to when the round began (40 or 64 lowercase hex digits); left out when it could not be read.
@@ -431,6 +435,7 @@ impl DirectReview {
                     "the harness could not count the changed files".to_string()
                 }
                 Some(REVIEW_SKIP_NO_TIME) => "the run had too little time left".to_string(),
+                Some(REVIEW_SKIP_STOP_MESSAGE) => "your message ended the goal loop".to_string(),
                 _ => "the round did not apply".to_string(),
             };
             return format!("The harness did not ask {name} to review its delivery: {why}.");

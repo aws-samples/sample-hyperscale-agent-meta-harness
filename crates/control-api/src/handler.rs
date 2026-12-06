@@ -87,6 +87,12 @@ pub enum StoreError {
     /// fails the same way until an operator finishes the setup, so no caller may tell the user to retry. Only the calls that name it produce it.
     #[error("the stage is not set up for this request: {0}")]
     NotSetUp(String),
+    /// Review of issue 1176: the service answered the call with a refusal of its own (a quota, a name or a resource it does not take), so
+    /// it did nothing. A later call may pass (a quota) or not. Only the starts of an execution produce it (`aws::SfnExecution`); a call
+    /// that got no answer, a throttle and a fault of the service stay [`StoreError::Unavailable`], because an earlier attempt may have
+    /// done the work.
+    #[error("refused: {0}")]
+    Refused(String),
 }
 
 pub trait Store: Send + Sync {
@@ -295,6 +301,21 @@ pub trait Store: Send + Sync {
             Err(StoreError::Unavailable(
                 "this store holds no allowlist".into(),
             ))
+        }
+    }
+    /// The allowlist entry of one target, under the key the repo-gateway reads (issue 1164: a start for a `cc:` repository). The default finds it
+    /// in [`Store::repo_allow_list`]; the DynamoDB store reads the one item.
+    fn repo_allow_get(
+        &self,
+        target: &RepoTarget,
+    ) -> impl Future<Output = Result<Option<RepoAllowItem>, StoreError>> + Send {
+        async move {
+            let key = target.allowlist_key();
+            Ok(self
+                .repo_allow_list()
+                .await?
+                .into_iter()
+                .find(|i| i.target.allowlist_key() == key))
         }
     }
     /// Writes the entry and adds its target to the listing, together.
@@ -512,19 +533,48 @@ pub trait Blobs: Send + Sync {
     /// Issue 1146 (protocol 1.74.0): a presigned single PUT of `key`, signed now for `ttl`, whose signed headers are `content-length`
     /// (`size`), `x-amz-checksum-sha256` (`sha256_b64`, the base64 of the file's SHA-256) and `if-none-match: *`: S3 refuses a body of another
     /// length or SHA-256 and a key that holds an object already. The headers the client must send come back with the URL (lowercase names);
-    /// the expiry is the sooner of `ttl` and the signing credentials' own, as for [`Blobs::presign_get`]. A client that cannot presign a PUT
+    /// the expiry is the sooner of `ttl` and the signing credentials' own, as for [`Blobs::presign_get`]. Issue 1176: `tagging` (a URL-encoded
+    /// tag set, `k=v`) is signed as `x-amz-tagging` too, so the object is written with that tag set. A client that cannot presign a PUT
     /// reports itself unavailable.
     fn presign_put(
         &self,
         key: &str,
         size: u64,
         sha256_b64: &str,
+        tagging: Option<&str>,
         ttl: Duration,
     ) -> impl Future<Output = Result<PresignedPut, StoreError>> + Send {
-        let _ = (key, size, sha256_b64, ttl);
+        let _ = (key, size, sha256_b64, tagging, ttl);
         async {
             Err(StoreError::Unavailable(
                 "this blob store cannot presign a PUT".into(),
+            ))
+        }
+    }
+    /// Issue 1176: replaces the tag set of the current version of `key` with `tagging` (`k=v`, S3 PutObjectTagging). A client that cannot
+    /// tag reports itself unavailable.
+    fn put_tagging(
+        &self,
+        key: &str,
+        tagging: &str,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let _ = (key, tagging);
+        async {
+            Err(StoreError::Unavailable(
+                "this blob store cannot tag an object".into(),
+            ))
+        }
+    }
+    /// Review of issue 1176: the tag set of the current version of `key` as (key, value) pairs, in the store's order (S3 GetObjectTagging,
+    /// which reads no byte of the object). A client that cannot read tags reports itself unavailable.
+    fn get_tagging(
+        &self,
+        key: &str,
+    ) -> impl Future<Output = Result<Vec<(String, String)>, StoreError>> + Send {
+        let _ = key;
+        async {
+            Err(StoreError::Unavailable(
+                "this blob store cannot read the tags of an object".into(),
             ))
         }
     }

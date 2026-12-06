@@ -93,6 +93,7 @@ impl Rig {
             no,
             session_id: session,
             text,
+            origin: None,
         }));
     }
 

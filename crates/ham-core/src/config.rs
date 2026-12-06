@@ -300,6 +300,10 @@ pub struct RunTable {
     /// query word `duringUpdate=wait`. Unset and `true` leave it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_for_stage_update: Option<bool>,
+    /// Issue 1176: keep the files `--attach` uploaded for every run after the run ends; the request carries only `true`, as `keepUploads`,
+    /// the member `--keep-uploads` sends for one run. Unset and `false` leave the stage to delete them when the run ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_uploads: Option<bool>,
 }
 
 /// The keys of `[research]`.
@@ -462,7 +466,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 61] = [
+pub const KEYS: [(&str, &str); 62] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -524,6 +528,7 @@ pub const KEYS: [(&str, &str); 61] = [
     ("run.content_filter_switch", "run.content_filter_switch"),
     ("run.pr_into_base", "run.pr_into_base"),
     ("run.wait_for_stage_update", "run.wait_for_stage_update"),
+    ("run.keep_uploads", "run.keep_uploads"),
 ];
 
 /// Whether a start asks the stage to queue it while the stage is being updated: `run.wait_for_stage_update`, on unless the file says

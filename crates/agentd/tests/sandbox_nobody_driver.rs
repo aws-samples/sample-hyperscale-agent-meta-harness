@@ -336,3 +336,75 @@ async fn b1052_a_nobody_run_tells_the_busy_look_that_the_helper_stands_in_front_
         "{log:?}"
     );
 }
+
+/// Issue 1063: on the nobody route the evidence of a running command takes the identity helper's one child as the engine, from the run's
+/// sandbox as the busy look and the reaper do; its line in the worker's log names the launch the probe holds. The engine has no user of
+/// its own there, so the probe reads the processes below the engine's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nobody_run_tells_the_command_evidence_that_the_helper_stands_in_front_of_the_engine() {
+    let dir = scratch("nobody-driver-command");
+    let launcher = stand_in_launcher(&dir);
+    let helper = stand_in_helper(&dir);
+    let d = Direct::start(Opts {
+        edit_cfg: edit(move |cfg| {
+            cfg.engine_sandbox = Setting::Mode(Mode::Landlock);
+            cfg.engine_identity = IdentitySetting::default();
+            cfg.agentd_exe = launcher;
+            cfg.identity_helper = helper;
+            cfg.engine_path.push(common::fake_engine_dir());
+        }),
+        ..Opts::default()
+    })
+    .await;
+    let plugin = common::plugin_folder().display().to_string();
+    let pairs = [
+        ("AGENTD_GOAL_PLUGIN_DIR", plugin.as_str()),
+        ("AGENTD_GOAL_POLL_MS", "20"),
+        ("AGENTD_GOAL_SETTLE_MS", "150"),
+        ("AGENTD_GOAL_DEAD_GRACE_MS", "150"),
+        ("AGENTD_GOAL_KICK_AFTER_S", "1"),
+        ("AGENTD_GOAL_DRAIN_S", "3"),
+        ("AGENTD_GOAL_CLEARED_CONFIRM_MS", "200"),
+        ("AGENTD_GOAL_FALLBACK_QUIET_S", "1"),
+        ("AGENTD_GOAL_CLAIM_WAIT_MS", "300"),
+        ("AGENTD_GOAL_EVENTS_EVERY_S", "0"),
+        ("AGENTD_GOAL_LOOK_EVERY_MS", "50"),
+    ];
+    let settings = agentd::direct::goal::settings::GoalSettings::from_lookup(&|k| {
+        pairs
+            .iter()
+            .find(|(key, _)| *key == k)
+            .map(|(_, v)| (*v).to_string())
+    });
+    let goal = agentd::direct::goal::GoalHook::for_engine_over_proc(
+        "cline",
+        settings,
+        None,
+        dir.join("proc"),
+    )
+    .expect("the plugin folder is in the repository");
+    let deps = Deps {
+        preflight: Arc::new(AllowLandlock),
+        identity: Arc::new(FakeIdentityCheck(Ok(()))),
+        hooks: Some(Hooks::new(vec![goal as Arc<dyn DirectHook>])),
+        ..Deps::default()
+    };
+    agentd::direct::run_with(&d.app, d.req.clone(), &deps).await;
+    d.wait_healthy().await;
+    let log = d.log.lines();
+    assert!(
+        log.iter().any(|l| l.contains("identity nobody")),
+        "the run is on the nobody route: {log:?}"
+    );
+    let command: Vec<&String> = log
+        .iter()
+        .filter(|l| l.starts_with("direct turn goal loop: command evidence"))
+        .collect();
+    assert_eq!(
+        command,
+        [
+            "direct turn goal loop: command evidence on: the processes below the engine's (it runs in a sandbox, in agentd's own user; the engine is the identity helper's one child)"
+        ],
+        "{log:?}"
+    );
+}

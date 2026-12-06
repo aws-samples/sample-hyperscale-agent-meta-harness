@@ -465,3 +465,38 @@ fn b869_the_on_line_is_the_workers_own_sentence() {
         "Goal loop on: the engine checks the goal after each round."
     );
 }
+
+// ---- issue 1163: the question of the loop the harness drives is not a continue ------------------------------------------------------
+
+/// The loop the harness drives notes each goal prompt it sends with `asked` (`once` for the verification question, `again` for a continue
+/// prompt) and, after a round a message of the user began, `afterMessage`. The run screen says which prompt went out, in words built from
+/// those fields and the engine of the run, not as the plugin loop's one continue.
+#[test]
+fn i1163_the_harness_loops_question_reads_as_the_question_it_is() {
+    let opencode = ham_core::engines::find("opencode").unwrap();
+    let line =
+        |extra: Value| ham_core::notice::notice_of_for(&goal(1, "kick", extra), opencode).unwrap();
+    let once = line(json!({"asked": "once",
+        "text": "Goal loop: OpenCode is asked once whether the goal is met."}));
+    assert_eq!(once.kind, NoticeKind::GoalLoop);
+    assert_eq!(
+        once.text,
+        "Goal loop: OpenCode is asked once whether the goal is met."
+    );
+    let again = line(json!({"asked": "again", "afterMessage": 2}));
+    assert_eq!(
+        again.text,
+        "Goal loop: OpenCode is asked again whether the goal is met, after your message 2."
+    );
+    // A word this client does not know, and a number that is no message number, fall back to the words without them.
+    let odd = line(json!({"asked": "later\u{1b}[31m", "afterMessage": "x"}));
+    assert_eq!(
+        odd.text,
+        "Goal loop: OpenCode is asked whether the goal is met."
+    );
+    // The plugin loop's continue has no such field and keeps its line.
+    assert_eq!(
+        line(json!({"text": "Goal loop: the loop stopped; one continue is sent."})).text,
+        "Goal loop: continue sent."
+    );
+}

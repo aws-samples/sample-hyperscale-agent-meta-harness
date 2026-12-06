@@ -2498,7 +2498,7 @@
             "description": "The user's nudge file; absent, agentd uses its built-in text and count."
           },
           "prIntoBase": {
-            "description": "Protocol 1.75.0 (issue 1114): where the pull request of a run that started from another branch than `main` points (`run.pr_into_base`). The\nharness aims it at the branch the run started from, so it lists only the run's own commits; `false`, the only value that is sent, keeps it\naimed at `main`. Absent (the default) is left out, so a request without it is byte for byte a request from before 1.75.0. A stage that predates the\nmember refuses a request that holds it.",
+            "description": "Protocol 1.75.0 (issue 1114): where the pull request of a run that started from another branch than `main` points (`run.pr_into_base`). The\nharness aims it at the branch the run started from, so it lists only the run's own commits; `false`, the only value that is sent, keeps it\naimed at `main`. Absent (the default) is left out. In protocol 1.75.0 a request without it is therefore byte for byte a request from before\n1.75.0; from 1.76.0 on such a request can still hold `keepUploads`. A stage that predates the member refuses a request that holds it.",
             "type": [
               "boolean",
               "null"
@@ -2888,7 +2888,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.77.0"
+    "version": "1.78.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

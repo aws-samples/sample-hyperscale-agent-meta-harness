@@ -414,7 +414,13 @@ fn the_result_of_an_export_shows_in_the_notice_row() {
 
 #[test]
 fn run_export_writes_the_content_unchanged_in_the_download_directory_and_never_replaces() {
-    let dir = std::env::temp_dir().join(format!("ham-export-screen-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "ham-export-screen-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let content = "# chat\n\n> hello\n";
     let first = ham::tui::run_export(&dir, None, RUN, "20261016T213000Z", content, 1).unwrap();
@@ -439,8 +445,13 @@ fn run_export_writes_the_content_unchanged_in_the_download_directory_and_never_r
 
 #[test]
 fn run_export_creates_the_default_directory_when_it_is_missing() {
-    let base =
-        std::env::temp_dir().join(format!("ham-export-screen-missing-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!(
+        "ham-export-screen-missing-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     let dir = base.join("downloads");
     let msg = ham::tui::run_export(&dir, None, RUN, "20261016T213000Z", "# x\n", 1).unwrap();
     assert!(msg.contains("Exported"), "{msg}");

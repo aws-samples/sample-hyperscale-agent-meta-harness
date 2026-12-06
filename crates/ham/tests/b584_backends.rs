@@ -280,7 +280,10 @@ async fn b584_the_list_merges_every_backend_newest_first_and_learns_where_each_r
     assert_eq!(b.backend_of("W2").as_deref(), Some("work"));
 }
 
-#[tokio::test]
+/// Issue 1042: the moment the slow backend is called slow is a moment of the client's clock, not of the host. The clock is paused
+/// (`start_paused`), so it moves only when every task waits; the deadline of a timer read is 5 s and lab's one retry comes 200 ms after its
+/// refusal, so a host that stalls between lab's refusal and its retry can no longer push the retry past the deadline.
+#[tokio::test(start_paused = true)]
 async fn b584_a_backend_that_is_down_or_slow_leaves_the_others_on_screen_and_gets_a_banner() {
     let l = log();
     let mut planes = Planes::new();
@@ -292,9 +295,12 @@ async fn b584_a_backend_that_is_down_or_slow_leaves_the_others_on_screen_and_get
             ok_list(vec![row("W1", "2026-11-04T10:00:01Z")]),
         )),
     );
+    // A crowded host (issue 1042): the thread that runs lab is held 20 ms before lab's refusal comes back. The 20 ms are host time, not
+    // time of the client's clock, so they must not change what the screen says about lab.
     planes.insert(
         "lab".into(),
         Ok(Fake::new(&l, "lab", |_m, _p| {
+            std::thread::sleep(Duration::from_millis(20));
             Err(TransportError::Network("connection refused".into()))
         })),
     );
@@ -310,15 +316,16 @@ async fn b584_a_backend_that_is_down_or_slow_leaves_the_others_on_screen_and_get
         .await
         .unwrap(),
     );
-    let api = Api::new(Arc::clone(&b))
-        .with_list_deadlines(Duration::from_millis(200), Duration::from_millis(200));
-    let started = std::time::Instant::now();
+    let deadline = Duration::from_secs(5);
+    let api = Api::new(Arc::clone(&b)).with_list_deadlines(deadline, Duration::from_secs(15));
+    let started = tokio::time::Instant::now();
     let RunsRead::First { runs, has_more } = api.read_runs(Refresh::Timer).await.unwrap() else {
         panic!()
     };
+    let took = started.elapsed();
     assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "the slow backend must not hold the merge"
+        took >= deadline && took < Duration::from_secs(30),
+        "the slow backend must not hold the merge past its deadline: {took:?}"
     );
     assert_eq!(
         runs.iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(),

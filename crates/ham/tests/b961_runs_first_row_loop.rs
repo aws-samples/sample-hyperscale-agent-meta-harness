@@ -203,7 +203,13 @@ async fn b961_the_first_row_is_drawn_while_the_second_list_call_is_still_unanswe
     let mut app = App::new_direct("n".into(), None, DirectSettings::default());
     let first = app.start();
     // The download folder is never written by this test: nothing is downloaded.
-    let dir = std::env::temp_dir().join(format!("ham-test-b961-first-row-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "ham-test-b961-first-row-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     // The timer is far away: the only list calls are those of the whole read.
     let the_loop = ham::tui::event_loop(
         &mut term,

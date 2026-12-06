@@ -264,7 +264,7 @@ async fn i1146_the_presigned_put_signs_the_length_the_hash_and_that_the_object_i
     let key = "runs/01K6A0000000000000000000S7/input/upload/launch.tgz";
     let hash = "ME7pygW4hl8VKJNSnHbHJNj8BuPluPs0A62F4oVmPv0=";
     let out = b
-        .presign_put(key, 496_020_572, hash, Duration::from_secs(900))
+        .presign_put(key, 496_020_572, hash, None, Duration::from_secs(900))
         .await
         .unwrap();
     assert!(out.url.contains(key), "{}", out.url);
@@ -362,6 +362,7 @@ async fn i1146_a_store_that_cannot_presign_a_put_says_so() {
             "runs/x/input/upload/a.tgz",
             7,
             "c2hh",
+            None,
             Duration::from_secs(900),
         )
         .await
@@ -391,6 +392,7 @@ async fn i1146_a_presigned_put_never_claims_to_outlive_its_session_credentials()
             "runs/01K6A0000000000000000000S7/input/upload/a.tgz",
             7,
             "ME7pygW4hl8VKJNSnHbHJNj8BuPluPs0A62F4oVmPv0=",
+            None,
             Duration::from_secs(900),
         )
         .await

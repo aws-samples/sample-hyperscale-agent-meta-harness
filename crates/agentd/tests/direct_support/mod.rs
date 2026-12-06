@@ -1928,7 +1928,8 @@ pub struct StartTest {
 
 pub struct Opts {
     /// The engine profile name in the request: `cline` (a test profile that runs the fake engine under the real profile's
-    /// environment and hidden paths) or `fake-acp`.
+    /// environment and hidden paths), `opencode` (the same for the real OpenCode profile, [`test_opencode_profile`]; issue 1172) or
+    /// `fake-acp`.
     pub engine: &'static str,
     pub scenario: &'static str,
     /// Environment the engine wrapper exports before it runs the fake engine.
@@ -2021,6 +2022,15 @@ pub struct Opts {
     /// Issue 1151: `StartDirectRunRequest.contentFilterSwitch`. `None` leaves the member out of `request.json`, so the request of every
     /// other test is byte for byte what it was.
     pub content_filter_switch: Option<bool>,
+    /// Issue 1169: the goal plugin folder of the host a run in process is on. `None` leaves it to the machine (`AGENTD_GOAL_PLUGIN_DIR`,
+    /// default `/opt/harness/engine/plugins`, which a ham session has and a build host has not). A folder makes the run take goal
+    /// settings that read nothing else (`App::goal_settings`). A real `agentd serve` process ([`Direct::start_process`]) does not read
+    /// it and keeps the machine's folder.
+    pub host_plugin_dir: Option<PathBuf>,
+    /// Issue 1169: the secret scanner of the end commit on the host a run is on (`DirectConfig::gitleaks_bin`), set before
+    /// [`Opts::edit_cfg`]. `None` keeps the default, the worker image's path `/opt/harness/gate-tools/bin/gitleaks`, which a ham
+    /// session and a clean-checkout report have and a host without that image's tools lacks; `Some(None)` names no scanner.
+    pub host_gitleaks: Option<Option<PathBuf>>,
     /// The parameters of the tests of the rig's own start ([`StartTest`]); the default changes nothing.
     pub start_test: StartTest,
 }
@@ -2109,6 +2119,8 @@ impl Default for Opts {
             memory_guard: None,
             idle_timeout_retries: None,
             content_filter_switch: None,
+            host_plugin_dir: None,
+            host_gitleaks: None,
             start_test: StartTest::default(),
         }
     }
@@ -2649,11 +2661,34 @@ pub struct Direct {
     pub request_json: Vec<u8>,
 }
 
+/// The longest path a unix socket may have on Linux (`sun_path` holds 108 bytes with its closing NUL).
+pub const SOCKET_PATH_MAX: usize = 107;
+
+/// The name of the credential socket agentd binds in its runtime folder (`direct::run`, step 10).
+const CREDS_SOCKET: &str = "creds.sock";
+
+/// Issue 1169: the runtime folder of a run of the rig, where agentd binds its credential socket. Under `TMPDIR` while the socket's
+/// path fits [`SOCKET_PATH_MAX`]; else in `/tmp`, the machine's scratch folder, which the test steps of agentd's report may write in
+/// every mode (`sandbox::SHARED_TMP`). The report gives its steps `TMPDIR=<data>/report-<ULID>/tmp`: there a folder of this name
+/// under `TMPDIR` put the socket past that limit, the bind failed (`credential socket: path must be shorter than SUN_LEN`) and every
+/// run of the rig ended before its engine started.
 fn short_runtime_dir() -> PathBuf {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let d = std::env::temp_dir().join(format!("dd{}-{n}-{}", std::process::id(), unique_suffix()));
-    std::fs::create_dir_all(&d).unwrap();
+    let name = format!("dd{}-{n}-{}", std::process::id(), unique_suffix());
+    let tmp = std::env::temp_dir();
+    let base = [tmp.as_path(), Path::new("/tmp")]
+        .into_iter()
+        .find(|base| base.join(&name).join(CREDS_SOCKET).as_os_str().len() <= SOCKET_PATH_MAX)
+        .unwrap_or_else(|| {
+            panic!(
+                "no folder for the rig's credential socket: {}/{name}/{CREDS_SOCKET} is longer than {SOCKET_PATH_MAX} bytes",
+                tmp.display()
+            )
+        });
+    let d = base.join(&name);
+    std::fs::create_dir_all(&d)
+        .unwrap_or_else(|e| panic!("the rig's runtime folder {}: {e}", d.display()));
     d
 }
 
@@ -2693,6 +2728,49 @@ pub fn test_cline_profile(mcp: bool) -> String {
     }
     out
 }
+
+/// Issue 1172: the real `opencode` profile with its launch swapped for the fake engine: same environment, kill switches, hidden paths and rows.
+/// The binary's hash goes (the fake engine is not that binary), `FAKE_ACP_LOG` joins the environment and the model is pinned through
+/// `FAKE_ACP_MODEL`, which the fake engine reports at `session/new` (the real engine reads the pin from its session document, which the fake
+/// engine does not read). The `[mcp]` table is dropped unless `mcp` is set, as for [`test_cline_profile`].
+pub fn test_opencode_profile(mcp: bool) -> String {
+    let real = std::fs::read_to_string(repo_root().join("engine/profiles/opencode.toml")).unwrap();
+    let transcripts = repo_root().join("fixtures/engines/fake-acp/transcripts");
+    let mut out = String::new();
+    let mut in_mcp = false;
+    for line in real.lines() {
+        if line.starts_with('[') {
+            in_mcp = line == "[mcp]";
+        }
+        if in_mcp && !mcp {
+            continue;
+        }
+        if line.starts_with("argv = [\"/opt/harness/bin/opencode\"") {
+            out.push_str(&format!(
+                "argv = [\"fake-acp-engine\", \"--transcripts\", \"{}\", \"--workspace\", \"{{workspace}}\"]\nmodelEnv = \"FAKE_ACP_MODEL\"\n",
+                transcripts.display()
+            ));
+        } else if line.starts_with("path = \"/opt/harness/bin/opencode\"") {
+            out.push_str("path = \"fake-acp-engine\"\n");
+        } else if line.starts_with("sha256 = ") {
+            continue;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if line == "[env]" {
+            out.push_str("FAKE_ACP_LOG = \"{dataDir}/fake-acp.log\"\n");
+        }
+    }
+    out
+}
+
+/// Issue 1172: on an `opencode` launch, the line the harness's shell-limit plugin writes to the engine's error log when its hook is in place
+/// (`agentd::engine::opencode::READY_PREFIX` and the `timeoutMs` the inline session document gives the plugin), as the real engine does once it
+/// has loaded the plugin. A launch whose document names no such plugin, and every launch of another engine, writes nothing.
+const OPENCODE_READY: &str = "case \"$OPENCODE_CONFIG_CONTENT\" in *hamh-shell-limit*) \
+     ms=$(printf '%s' \"$OPENCODE_CONFIG_CONTENT\" | sed -n 's/.*\"timeoutMs\":\\([0-9][0-9]*\\).*/\\1/p'); \
+     if [ -n \"$ms\" ] && [ \"$OPENCODE_PRINT_LOGS\" = 1 ]; then echo \"hamh.shell-limit: ready $ms\" >&2; fi ;; esac\n";
 
 /// What the engine wrapper does before the fake engine runs, switched on by an `engine_env` variable of the test. Each step leaves a mark
 /// in HOME so a test can assert that its trigger was present.
@@ -2752,9 +2830,11 @@ fn wrapper(dir: &Path, opts: &Opts) -> PathBuf {
          echo '--- settings'; cat \"$CLINE_GLOBAL_SETTINGS_PATH\" 2>&1; echo '--- cline dir'; ls -a .cline 2>&1; }} > \"$HOME/engine-probe.txt\"\n\
          {preludes}\
          if [ -n \"$CLINE_MODEL\" ] && [ -z \"$FAKE_ACP_MODEL\" ]; then export FAKE_ACP_MODEL=\"$CLINE_MODEL\"; fi\n\
+         {opencode_ready}\
          exec {real}/fake-acp-engine \"$@\"\n",
         real = real.display(),
-        preludes = PRELUDES
+        preludes = PRELUDES,
+        opencode_ready = OPENCODE_READY
     );
     let p = bin.join("fake-acp-engine");
     std::fs::write(&p, body).unwrap();
@@ -2844,6 +2924,14 @@ impl Direct {
         let profiles = dir.join("profiles");
         std::fs::create_dir_all(&profiles).unwrap();
         std::fs::write(profiles.join("cline.toml"), test_cline_profile(opts.mcp)).unwrap();
+        // Issue 1172: a run on the `opencode` profile gets its test profile; every other run's profile folder is what it was.
+        if opts.engine == "opencode" {
+            std::fs::write(
+                profiles.join("opencode.toml"),
+                test_opencode_profile(opts.mcp),
+            )
+            .unwrap();
+        }
         std::fs::copy(
             repo_root().join("engine/profiles/fake-acp.toml"),
             profiles.join("fake-acp.toml"),
@@ -2977,6 +3065,9 @@ impl Direct {
             goproxy: None,
             direct,
         };
+        if let Some(scanner) = &opts.host_gitleaks {
+            cfg.direct.gitleaks_bin.clone_from(scanner);
+        }
         if let Some(edit) = opts.edit_cfg {
             edit(&mut cfg);
         }
@@ -2988,6 +3079,14 @@ impl Direct {
                 .map(|(k, v)| ((*k).to_string(), v.clone())),
         );
         let app = App::new(cfg, log.clone());
+        // Issue 1169: a run in process on the host the test names reads that host's plugin folder and no other goal setting.
+        if let Some(dir) = &opts.host_plugin_dir {
+            let dir = dir.display().to_string();
+            let goal = agentd::direct::goal::settings::GoalSettings::from_lookup(&|k| {
+                (k == "AGENTD_GOAL_PLUGIN_DIR").then(|| dir.clone())
+            });
+            assert!(app.goal_settings.set(goal).is_ok());
+        }
         // A run in process gets the test's parts of the memory guard, or parts that read plenty of memory.
         if !as_process {
             let own = opts
