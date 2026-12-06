@@ -1096,6 +1096,7 @@ fn started_from(d: &Delivered) -> AimBase {
     AimBase {
         branch_ref: format!("refs/heads/harness/{OLD}"),
         sha: d.old_head.clone(),
+        pull_request_url: None,
     }
 }
 
@@ -1241,6 +1242,7 @@ async fn i1114_an_aim_that_is_no_branch_other_than_main_or_comes_with_a_follow_u
         let aim = AimBase {
             branch_ref: branch_ref.into(),
             sha: sha.map_or_else(|| d.old_head.clone(), str::to_string),
+            pull_request_url: None,
         };
         let m = invalid(w.gw.push_pr(&based(&d.new_head, Some(aim))).await);
         assert!(m.contains("aimBase"), "{branch_ref}: {m}");
@@ -1280,6 +1282,7 @@ async fn i1114_an_aim_whose_commit_is_a_short_id_is_refused_before_anything_is_p
     let aim = AimBase {
         branch_ref: format!("refs/heads/harness/{OLD}"),
         sha: d.old_head[..12].to_string(),
+        pull_request_url: None,
     };
     let m = invalid(w.gw.push_pr(&based(&d.new_head, Some(aim))).await);
     assert!(m.contains("aimBase sha"), "{m}");
@@ -1296,9 +1299,138 @@ async fn i1114_an_aim_whose_commit_the_repository_does_not_hold_sends_the_pull_r
     let aim = AimBase {
         branch_ref: format!("refs/heads/harness/{OLD}"),
         sha: "e".repeat(40),
+        pull_request_url: None,
     };
     let out = w.gw.push_pr(&based(&d.new_head, Some(aim))).await.unwrap();
     assert_eq!(pr_of_new_run(&w).0.destination_ref, "refs/heads/main");
     let notes = notes_of(&w, &out.pull_request_id);
     assert!(notes.contains("no longer holds"), "{notes}");
+}
+
+// ---- issue 1161 point 11: a run started from an earlier run's branch whose pull request is merged ---------------------------------------------
+
+/// The aim of a run started from `harness/OLD`, with the link of the earlier run's pull request (PR 1) as the delivery plan reads it.
+fn started_from_with_pr(d: &Delivered) -> AimBase {
+    AimBase {
+        pull_request_url: Some(d.old_url.clone()),
+        ..started_from(d)
+    }
+}
+
+// A squash merge leaves `harness/OLD` where it was, so the branch still holds the start commit; a pull request into it would merge into a
+// branch whose work is already in main. The pull request targets main and a comment says why, and that the earlier changes are listed again.
+#[tokio::test]
+async fn i1161_after_a_squash_merge_of_the_earlier_pull_request_the_pull_request_targets_main_and_says_why()
+ {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    w.gw.codecommit.merge_pull_request("1", true);
+    let out =
+        w.gw.push_pr(&based(&d.new_head, Some(started_from_with_pr(&d))))
+            .await
+            .unwrap();
+    assert_eq!(pr_of_new_run(&w).0.destination_ref, "refs/heads/main");
+    let notes = notes_of(&w, &out.pull_request_id);
+    for want in [
+        &format!("harness/{OLD}") as &str,
+        &d.old_url,
+        "is merged",
+        "squash",
+        "targets `main`",
+        "listed again",
+    ] {
+        assert!(notes.contains(want), "{want} in {notes}");
+    }
+    assert_eq!(
+        out.comments,
+        comments_on(&w, &out.pull_request_id).len(),
+        "the count names every comment posted, the note on the base among them"
+    );
+}
+
+// Any merge sends the pull request to main: after a fast-forward merge the earlier commits are in main's history, so the note says the pull
+// request was merged and does not say that its changes are listed again.
+#[tokio::test]
+async fn i1161_after_a_plain_merge_of_the_earlier_pull_request_the_pull_request_targets_main() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    w.gw.codecommit.merge_pull_request("1", false);
+    let out =
+        w.gw.push_pr(&based(&d.new_head, Some(started_from_with_pr(&d))))
+            .await
+            .unwrap();
+    assert_eq!(pr_of_new_run(&w).0.destination_ref, "refs/heads/main");
+    let notes = notes_of(&w, &out.pull_request_id);
+    assert!(
+        notes.contains("is merged") && notes.contains("targets `main`"),
+        "{notes}"
+    );
+    assert!(!notes.contains("listed again"), "{notes}");
+}
+
+// The earlier pull request still open: the pull request stays on the branch, with no note, as before.
+#[tokio::test]
+async fn i1161_an_open_earlier_pull_request_keeps_the_aim_at_the_branch() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let out =
+        w.gw.push_pr(&based(&d.new_head, Some(started_from_with_pr(&d))))
+            .await
+            .unwrap();
+    assert_eq!(
+        pr_of_new_run(&w).0.destination_ref,
+        format!("refs/heads/harness/{OLD}")
+    );
+    assert!(!notes_of(&w, &out.pull_request_id).contains("targets `main`"));
+}
+
+// The link is read only as the link of the earlier run's own pull request: one of another repository, or a pull request whose source is not
+// the branch the run started from, is refused before anything is pushed; the link is accepted only with an aim at `harness/<runId>`.
+#[tokio::test]
+async fn i1161_a_link_that_is_not_the_pull_request_of_the_branch_is_refused_before_anything_is_pushed()
+ {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let mut aim = started_from_with_pr(&d);
+    aim.pull_request_url = Some(pr_console_url("hamh-e2e-other", "1"));
+    let m = invalid(w.gw.push_pr(&based(&d.new_head, Some(aim))).await);
+    assert!(m.contains("aimBase.pullRequestUrl"), "{m}");
+    nothing_delivered(&w);
+
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    w.gw.codecommit.edit_pull_request("1", |i| {
+        i.source_ref = format!("refs/heads/harness/{THIRD}");
+    });
+    let m = invalid(
+        w.gw.push_pr(&based(&d.new_head, Some(started_from_with_pr(&d))))
+            .await,
+    );
+    assert!(m.contains(&format!("harness/{OLD}")), "{m}");
+    nothing_delivered(&w);
+
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let aim = AimBase {
+        branch_ref: "refs/heads/release/2.0".into(),
+        sha: d.old_head.clone(),
+        pull_request_url: Some(d.old_url.clone()),
+    };
+    let m = invalid(w.gw.push_pr(&based(&d.new_head, Some(aim))).await);
+    assert!(m.contains("aimBase.pullRequestUrl"), "{m}");
+    nothing_delivered(&w);
+}
+
+#[test]
+fn i1161_the_request_reads_the_link_of_the_earlier_pull_request_in_aim_base() {
+    let v = json!({"operation": "push-pr", "runId": RUN, "target": format!("cc:{FIXTURE}"), "headSha": "a".repeat(40),
+        "title": "t", "description": "d", "aimBase": {"ref": format!("refs/heads/harness/{OLD}"), "sha": "b".repeat(40),
+        "pullRequestUrl": pr_console_url(FIXTURE, "1")}});
+    let GatewayRequest::PushPr(p) = serde_json::from_value(v).unwrap() else {
+        panic!("push-pr")
+    };
+    assert_eq!(
+        p.aim_base.unwrap().pull_request_url,
+        Some(pr_console_url(FIXTURE, "1"))
+    );
 }

@@ -678,9 +678,16 @@ pub enum DrainEnd {
     Interrupted,
 }
 
+/// The caller's runs that work. A run that waits to start
+/// has no execution an update could change under it, and the stage starts it itself after
+/// the update, so the wait does not wait for it.
 fn active(runs: &[RunSummary]) -> Vec<&RunSummary> {
     runs.iter()
-        .filter(|r| r.status == GoalStatus::Active)
+        .filter(|r| {
+            r.status == GoalStatus::Active
+                && r.start_when.is_none()
+                && r.update_wait_since.is_none()
+        })
         .collect()
 }
 

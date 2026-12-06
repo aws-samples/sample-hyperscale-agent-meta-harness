@@ -28,7 +28,8 @@
 //! follow-up. The key can only keep the records: whether they go is the service's decision, from how the earlier run ended.
 //!
 //! The row `run.prompt_as_goal` is the switch of the goal text: on, the worker makes the engine's goal from the run's own first prompt. It is on unless the
-//! file says `false`, which is the only value that reaches a request (`promptAsGoal` in the `goal` member); the engine then gets the fixed goal text.
+//! file says `false`, which is the only value that reaches a request (`promptAsGoal` in the `goal` member); the engine then gets the fixed goal text, the goal
+//! quotes none of the user's later messages and a message whose first word is Stop does not end the goal loop (issue 1155).
 //!
 //! The row `run.prompt_help` is the switch of prompt help: on, the New run form of the terminal app asks the helper model for a clearer wording of the
 //! prompt when it is sent and shows it beside the typed text. It is on unless the file says `false`. It adds nothing to a request and the command line reads it
@@ -50,6 +51,10 @@
 //! The row `run.pr_into_base` (issue 1114) is the switch of where the pull request of a run that started from another branch than `main`
 //! points. It is on (the pull request targets that branch) unless the file says `false`, which is the only value that reaches a request (the
 //! `prIntoBase` member).
+//!
+//! The row `run.wait_for_stage_update` is the switch of the wait in the stage's queue: on, a start sent while a deploy holds the
+//! stage asks to wait (the query word `duringUpdate=wait`), and the stage starts the run after the update; off, the start is refused
+//! there, as before. It adds no member to a request.
 //!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
@@ -148,11 +153,12 @@ pub enum Key {
     RunIdleTimeoutRetries,
     RunContentFilterSwitch,
     RunPrIntoBase,
+    RunWaitForStageUpdate,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 60] = [
+    pub const ALL: [Key; 61] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -213,6 +219,7 @@ impl Key {
         Key::RunIdleTimeoutRetries,
         Key::RunContentFilterSwitch,
         Key::RunPrIntoBase,
+        Key::RunWaitForStageUpdate,
     ];
 
     /// The row of this key.
@@ -438,6 +445,12 @@ impl Key {
             Key::RunPrIntoBase => {
                 Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).pr_into_base)
             }
+            Key::RunWaitForStageUpdate => Slot::Bool(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .wait_for_stage_update,
+            ),
             Key::RunProviderSharing => Slot::Bool(
                 &mut cfg
                     .run
@@ -766,7 +779,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 60] = [
+pub static ROWS: [Row; 61] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1641,7 +1654,7 @@ pub static ROWS: [Row; 60] = [
             "run.prompt_as_goal",
             Kind::Bool,
             "Prompt as goal",
-            "On, the engine's goal for the run is your first prompt, followed by the harness's short rule on the goal card and on BLOCKED:; a prompt over about 1,450 bytes is named and not repeated. Off, the goal is 'Finish the task you were given.'",
+            "On, the engine's goal for the run is your first prompt, followed by the harness's short rule on the goal card and on BLOCKED:; a prompt over about 1,450 bytes is named and not repeated. Your later messages join the goal, and one whose first word is Stop ends the goal loop. Off, the goal is 'Finish the task you were given.', it quotes no message, and a message that begins with Stop is an ordinary message.",
         )
     },
     Row {
@@ -1758,6 +1771,20 @@ pub static ROWS: [Row; 60] = [
             Kind::Bool,
             "PR into base",
             "On, the pull request of a run that started from another branch than main (--base <branch>, or a repository whose default branch is another) targets that branch, so it lists only the run's own commits; when that branch is gone or no longer holds the commit the run started from, the pull request targets main and a comment says why. Off, the pull request targets main and also lists that branch's commits that main does not have. A follow-up's pull request points where its earlier run says either way.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(true),
+        default_text: "on",
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunWaitForStageUpdate,
+            ("run", "wait_for_stage_update"),
+            "run.wait_for_stage_update",
+            Kind::Bool,
+            "Wait for update",
+            "On, a run you start while the stage is being updated waits in the stage's queue and starts after the update, in the order it arrived. Off, the stage refuses the start while it is being updated, as before.",
         )
     },
 ];

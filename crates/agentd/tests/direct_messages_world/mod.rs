@@ -137,9 +137,21 @@ impl World {
     /// A world on a named scenario of the fake engine, with the engine environment and the configuration every other test of that
     /// scenario has.
     pub async fn start_scenario(scenario: &'static str, settings: Settings, pids: &Path) -> Self {
+        Self::start_scenario_with(scenario, settings, pids, None).await
+    }
+
+    /// As [`World::start_scenario`], with the request's `goal` member (`None` leaves it out; issue 1155: a run whose user switched the
+    /// prompt off as the goal).
+    pub async fn start_scenario_with(
+        scenario: &'static str,
+        settings: Settings,
+        pids: &Path,
+        goal: Option<Value>,
+    ) -> Self {
         let d = Direct::start(Opts {
             scenario,
             timeout_s: 120,
+            goal,
             ..Opts::default()
         })
         .await;

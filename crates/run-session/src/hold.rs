@@ -5,12 +5,17 @@
 //! (the machine then starts the run machine itself, named after the run), or `done`: the run no longer waits, or the run it waits for has
 //! ended without delivering and the held run is blocked with the reason, never started. A chain needs nothing more: a held run that never
 //! started is a run that ended without delivering for the run that waits for it.
+//!
+//! Once the run's own condition holds, the look reads the stage's deploy lock ([`gate`]): while a deploy holds the stage the run
+//! looks again at the next shared moment ([`next_update_look`]) and is not started, and a run the stage queued during the update (a
+//! condition that is the time of its request, a time already reached, and `updateWait`; [`queued_for_update`]) starts only after the run
+//! queued before it has left the queue.
 
 use crate::error::RunSessionError;
 use crate::ops::Deps;
-use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
+use crate::ports::{Blobs, PackageTokens, Res, Sessions, StageLock, Store, Tokens};
 use harness_protocol::common::{parse_utc_unix, rfc3339_of_unix};
-use harness_protocol::direct::HOLD_LOOK_AGAIN_S;
+use harness_protocol::direct::{HOLD_LOOK_AGAIN_S, QUEUE_LOOK_AGAIN_S, next_update_look};
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::store::RunItem;
 use serde::Serialize;
@@ -101,6 +106,10 @@ pub fn decide(held: &RunItem, chain: &[RunItem], now_s: i64, look: u32) -> Look 
         };
     }
     let Some(a) = cond.after_run.as_deref() else {
+        // A run the stage queued during an update waits for nothing but the update, which [`gate`] judges.
+        if held.update_wait.is_some() {
+            return Look::Start;
+        }
         return Look::Never(
             "did not start: its start condition names neither a time nor a run".into(),
         );
@@ -134,6 +143,92 @@ pub fn decide(held: &RunItem, chain: &[RunItem], now_s: i64, look: u32) -> Look 
     Look::Never(format!(
         "did not start: run {a} ended {word} without delivering"
     ))
+}
+
+/// What a look found of the stage's deploy lock: control-api's judgement ([`control_api::admission::closes_the_stage`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// No deploy holds the stage: no lock, a lock that deploys nothing or lets runs start, a lock nobody renews, or a lock the role may not read.
+    Open,
+    /// A deploy holds the stage.
+    Closed,
+}
+
+/// Whether a run the stage queued before a queued run still waits for the update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ahead {
+    None,
+    Waiting,
+}
+
+/// The run waits for the stage's update alone: the stage queued it during an update. control-api writes its condition as the time of
+/// the request, the time its wait began (`startWhen.at` equal to `updateWait.since`), so a hold that predates the queue starts it at once;
+/// an empty condition is the form an earlier build of this change wrote. A held run whose own time came during the update gets its
+/// `updateWait` at a later look, with no run before it, so a coincidence of the two times only means that no run is ahead of it.
+pub fn queued_for_update(r: &RunItem) -> bool {
+    let (Some(wait), Some(cond)) = (r.update_wait.as_ref(), r.start_when.as_ref()) else {
+        return false;
+    };
+    cond.after_run.is_none() && cond.at.as_ref().is_none_or(|at| *at == wait.since)
+}
+
+/// The decision of the `look`th look once [`decide`] answered `own`; pure. A look that starts the run starts it only while no deploy
+/// holds the stage: while one does, the run looks again at the next shared moment ([`next_update_look`], or after
+/// [`LATER_PAUSE_S`] once the looks at the stage's pause are spent). A queued run whose run before it still waits looks again
+/// [`QUEUE_LOOK_AGAIN_S`] later, up to the next shared moment: at the last second before it, it starts whatever that run does, so a run
+/// whose hold has gone never keeps the queue behind it.
+pub fn gate(own: Look, now_s: i64, look: u32, stage: Stage, ahead: Ahead) -> Look {
+    if own != Look::Start {
+        return own;
+    }
+    match stage {
+        Stage::Closed if i64::from(look) <= LOOKS_AT_THE_STAGES_PAUSE => {
+            Look::Wait(next_update_look(now_s))
+        }
+        Stage::Closed => Look::Wait(now_s.saturating_add(LATER_PAUSE_S)),
+        Stage::Open => {
+            let soon = now_s.saturating_add(QUEUE_LOOK_AGAIN_S);
+            if ahead == Ahead::Waiting && soon < next_update_look(now_s) {
+                Look::Wait(soon)
+            } else {
+                Look::Start
+            }
+        }
+    }
+}
+
+/// The stage as the deploy lock shows it at `now_s`.
+async fn stage_at<R: Sessions>(sessions: &R, now_s: i64) -> Res<Stage> {
+    Ok(match sessions.deploy_lock().await? {
+        StageLock::Held(lock) if control_api::admission::closes_the_stage(&lock, now_s) => {
+            Stage::Closed
+        }
+        _ => Stage::Open,
+    })
+}
+
+/// Whether a run queued before `held` still waits. The walk follows `updateWait.behind`: a run that is not found, or that has no
+/// condition (it started), ends it; a run that is `active` with a condition still waits; a run that ended with its condition never started,
+/// and the run queued before it takes its place.
+async fn ahead_of<S: Store>(store: &S, held: &RunItem) -> Res<Ahead> {
+    let mut seen = std::collections::HashSet::from([held.run_id.clone()]);
+    let mut next = held.update_wait.as_ref().and_then(|w| w.behind.clone());
+    while let Some(id) = next.take() {
+        if !seen.insert(id.clone()) {
+            break;
+        }
+        let Some(r) = store.get_run(&id).await? else {
+            break;
+        };
+        if r.start_when.is_none() {
+            break;
+        }
+        if r.status == GoalStatus::Active {
+            return Ok(Ahead::Waiting);
+        }
+        next = r.update_wait.as_ref().and_then(|w| w.behind.clone());
+    }
+    Ok(Ahead::None)
 }
 
 fn answer(state: &'static str, next: String, checks: u32, reason: Option<String>) -> HoldAnswer {
@@ -182,7 +277,26 @@ where
         chain.push(link);
     }
     let now_s = i64::try_from(deps.cfg.now_ms() / 1_000).unwrap_or(i64::MAX);
-    match decide(&held, &chain, now_s, checks) {
+    let own = decide(&held, &chain, now_s, checks);
+    // The lock is read only when the run would start now.
+    let decision = if own == Look::Start {
+        let stage = stage_at(&deps.sessions, now_s).await?;
+        if stage == Stage::Closed && held.start_when.is_some() && held.update_wait.is_none() {
+            // The run's own condition came true while a deploy holds the stage: the listing says why it waits (one write, once).
+            deps.store
+                .mark_update_wait(&held, &rfc3339_of_unix(now_s))
+                .await?;
+        }
+        let ahead = if stage == Stage::Open && queued_for_update(&held) {
+            ahead_of(&deps.store, &held).await?
+        } else {
+            Ahead::None
+        };
+        gate(own, now_s, checks, stage, ahead)
+    } else {
+        own
+    };
+    match decision {
         Look::Nothing => Ok(answer("done", rfc3339_of_unix(now_s), checks, None)),
         Look::Wait(t) => Ok(answer("wait", rfc3339_of_unix(t), checks, None)),
         Look::Start => {

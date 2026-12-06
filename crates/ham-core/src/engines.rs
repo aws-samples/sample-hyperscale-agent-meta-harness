@@ -105,6 +105,15 @@ impl Engine {
 /// The id of the engine a run uses when the request names none.
 pub const DEFAULT_ENGINE_ID: &str = "cline";
 
+/// The engine other than the default one whose default model a stage may set: OpenCode. control-api reads that model from
+/// `HAMH_OPENCODE_DEFAULT_MODEL` and marks its row of this engine `default` in `GET /v1/direct/models`; `ham` takes it for a run on this engine.
+pub const OPENCODE_WIRE: harness_protocol::common::Engine =
+    harness_protocol::common::Engine::OPENCODE;
+
+/// The environment variable of control-api that holds the stage's default model for [`OPENCODE_WIRE`], from the account-file
+/// entry's `opencodeDefaultModel`.
+pub const OPENCODE_DEFAULT_MODEL_ENV: &str = "HAMH_OPENCODE_DEFAULT_MODEL";
+
 /// The table, in the order the panel and the chooser list it: the engines a person can choose first, then the rest of the roadmap.
 const ROADMAP: [Engine; 5] = [
     Engine {

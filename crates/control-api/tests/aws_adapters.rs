@@ -108,6 +108,7 @@ fn run_item() -> RunItem {
         backend_version: None,
         start_when: None,
         uploads: None,
+        update_wait: None,
     }
 }
 
@@ -1814,4 +1815,45 @@ async fn i1099_the_carried_tags_decode_and_a_wrong_type_is_counted() {
     assert_eq!(got[0].run_tags_parent, None);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(counts(&lines[0]), (0, 1, 0), "{lines:?}");
+}
+
+// The stage's queue of starts that wait for an update is one UpdateItem of the item QUEUE#stage-update that names the run queued
+// before it in its answer (UPDATED_OLD). The first start finds no end; a role without the grant is the stage's own setup (NotSetUp, the 409
+// of before); any other failure may pass on a retry.
+#[tokio::test]
+async fn b1053_a_queued_start_is_one_update_of_the_queue_item_that_answers_the_run_before_it() {
+    let denied = r#"{"__type":"com.amazonaws.dynamodb.v20120810#AccessDeniedException","message":"not allowed"}"#;
+    let fault =
+        r#"{"__type":"com.amazonaws.dynamodb.v20120810#InternalServerError","message":"boom"}"#;
+    let r = replay(vec![
+        (200, "{}"),
+        (
+            200,
+            r#"{"Attributes": {"tail": {"S": "01K6A0000000000000000000S7"}}}"#,
+        ),
+        (400, denied),
+        (500, fault),
+    ]);
+    let s = ddb(&r);
+    assert_eq!(s.queue_for_update(RUN).await.unwrap(), None);
+    assert_eq!(
+        s.queue_for_update(RUN).await.unwrap().as_deref(),
+        Some("01K6A0000000000000000000S7")
+    );
+    assert!(matches!(
+        s.queue_for_update(RUN).await,
+        Err(StoreError::NotSetUp(_))
+    ));
+    assert!(matches!(
+        s.queue_for_update(RUN).await,
+        Err(StoreError::Unavailable(_))
+    ));
+    let b = &bodies(&r)[0];
+    assert_eq!(b["TableName"], "hamh-live-harness");
+    assert_eq!(b["Key"]["PK"]["S"], "QUEUE#stage-update");
+    assert_eq!(b["Key"]["SK"]["S"], "META");
+    assert_eq!(b["UpdateExpression"], "SET tail = :me");
+    assert_eq!(b["ExpressionAttributeValues"][":me"]["S"], RUN);
+    assert_eq!(b["ReturnValues"], "UPDATED_OLD");
+    assert!(b.get("ConditionExpression").is_none(), "{b}");
 }

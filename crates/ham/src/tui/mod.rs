@@ -697,10 +697,12 @@ async fn submit<P: ControlPlane>(
     .await
     {
         Ok(started) => {
+            // The stage's answer whole, so the screen can say that the run waits for the stage's update.
             let response = harness_protocol::api::v1::StartRunResponse {
                 run_id: started.run_id,
                 status: started.status,
                 upload: None,
+                waits_for_update: started.waits_for_update,
             };
             match cleared.note {
                 Some(note) => Msg::StartedWith { response, note },

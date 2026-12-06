@@ -13,7 +13,8 @@ const WORDS: [&str; 5] = ["cline", "opencode", "pi", "kiro", "codex"];
 
 /// The words found in each source file at the commit that added this test (paths relative to `crates/`). Files that main added after it
 /// (`pack.rs`, `lifecycle_cmd.rs`, the `continue` and `lifecycle` commands of `command.rs`, `registry.rs` and `cli.rs`, then `goal_card.rs` and
-/// `goal_brake.rs`) were recorded at the merges of main of 2026-10-16 and 2026-10-17; their counts go down like the others. The help of the command line (`help.rs`) names the engine only through `engines::say`; its two words are the `--kiro` flag of `ham lifecycle init` and the `.kiro/skills` folder that flag links. The copy and export notices of the client wiring (TC1: `tui/keys.rs`, and two more words in `tui/app.rs` and one in `tui/chat.rs`) were recorded when that branch met this one. The sentences about a run in `input.rs`, `messages.rs`, `notice.rs`, `goal_card.rs`, `alert.rs`, `commands.rs`, `tui/app.rs` and `tui/ui.rs` take `{engine}` (`engines::say_for`), so the recorded words fell from 255 in all to 196 (the counts of the other files are the ones they had). `registry.rs`, `cli.rs` and `command.rs` say "the coding agent", so the words fell to 186. A change that adds an engine
+/// `goal_brake.rs`) were recorded at the merges of main of 2026-10-16 and 2026-10-17; their counts go down like the others. The help of the command line (`help.rs`) names the engine only through `engines::say`; its two words are the `--kiro` flag of `ham lifecycle init` and the `.kiro/skills` folder that flag links. The copy and export notices of the client wiring (TC1: `tui/keys.rs`, and two more words in `tui/app.rs` and one in `tui/chat.rs`) were recorded when that branch met this one. The sentences about a run in `input.rs`, `messages.rs`, `notice.rs`, `goal_card.rs`, `alert.rs`, `commands.rs`, `tui/app.rs` and `tui/ui.rs` take `{engine}` (`engines::say_for`), so the recorded words fell from 255 in all to 196 (the counts of the other files are the ones they had). `registry.rs`, `cli.rs` and `command.rs` say "the coding agent", so the words fell to 186. The tests of the stage's default engine in `tui/app.rs` (issue 1161) raised its line to 31. A change that
+/// adds an engine
 /// word to a file raises its line here in the same commit, or puts the word in `engines.rs` (`engines::say`).
 const RECORDED: &[(&str, usize)] = &[
     ("ham-core/src/agents.rs", 1),
@@ -46,7 +47,7 @@ const RECORDED: &[(&str, usize)] = &[
     ("ham/src/message_routes.rs", 2),
     ("ham/src/rules_cmd.rs", 2),
     ("ham/src/start.rs", 2),
-    ("ham/src/tui/app.rs", 20),
+    ("ham/src/tui/app.rs", 31),
     ("ham/src/tui/chat.rs", 2),
     ("ham/src/tui/goal_brake.rs", 1),
     ("ham/src/tui/keys.rs", 1),

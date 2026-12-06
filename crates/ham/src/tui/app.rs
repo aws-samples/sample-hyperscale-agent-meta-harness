@@ -709,8 +709,9 @@ pub struct DirectSettings {
 struct Direct {
     models: &'static Models,
     settings: DirectSettings,
-    /// The stage's own default model (`GET /v1/direct/models`, issue 1065), read when the TUI started; the layer after `default_model`.
-    stage_model: Option<String>,
+    /// The stage's own default model of each engine, read when the TUI started; the layer after
+    /// `default_model` for a run on that engine.
+    stage_models: ham_core::models::StageModels,
     /// Runs this session started: the Idempotency-Key nonce moves on after each, so the same prompt sent twice is two runs.
     started: u32,
 }
@@ -1113,7 +1114,7 @@ impl App {
         let direct = Direct {
             models,
             settings,
-            stage_model: None,
+            stage_models: Default::default(),
             started: 0,
         };
         Self {
@@ -2614,19 +2615,26 @@ impl App {
         vec![]
     }
 
-    /// The stage's own default model (issue 1065), which the caller read from `GET /v1/direct/models` when nothing the user set chooses the model.
-    /// A composer whose model is still the default one moves to it.
+    /// The stage's own default model of the default engine (issue 1065), which the caller read from `GET /v1/direct/models` when nothing the user
+    /// set chooses the model. A composer whose model is still the default one moves to it.
     pub fn set_stage_model(&mut self, id: Option<String>) {
-        self.direct.stage_model = id;
+        self.set_stage_models(ham_core::models::StageModels::of_default_engine(
+            id.as_deref(),
+        ));
+    }
+
+    /// The stage's own default model of each engine, which the caller read from `GET /v1/direct/models` when nothing
+    /// the user set chooses the model. A composer whose model is still the default one moves to the one of its Engine box.
+    pub fn set_stage_models(&mut self, models: ham_core::models::StageModels) {
+        self.direct.stage_models = models;
         self.repick_default_model();
     }
 
-    /// The stage's default model for the composer (issue 1065): only while its Engine box is on the default engine, the one control-api serves
-    /// it for. On another engine the box's model is that engine's own default.
+    /// The stage's default model for the composer: the one of the engine its Engine box is on. An engine the stage
+    /// chose no model for keeps its own default.
     fn composer_stage_model(&self) -> Option<&str> {
-        self.direct.stage_model.as_deref().filter(|_| {
-            ham_core::engines::find(self.composer.engine.id).is_some_and(|e| e.is_default())
-        })
+        let engine = harness_protocol::common::Engine::new(self.composer.engine.id).ok()?;
+        self.direct.stage_models.for_engine(engine)
     }
 
     /// After the stage's model arrives or the Engine box moves: a Model field that still shows the user's default moves to the default for that
@@ -2751,11 +2759,24 @@ impl App {
             self.session_engine = Some(e.id);
         }
         let now = self.new_run_engine();
+        // Where the engine of new runs comes from: the session's choice, else the stage's own default engine when the file names none and the
+        // stage's engine is not the built-in one, else the default as before (`default_engine` of the file, or the built-in engine).
+        let from_stage = self.session_engine.is_none()
+            && matches!(
+                ham_core::engines::resolve_with_stage(
+                    None,
+                    self.file_engine.as_deref(),
+                    self.stage_engine.as_deref(),
+                ),
+                Ok((_, ham_core::engines::Layer::Stage))
+            );
         let mut text = format!(
             "New runs start on {} ({}).\n/engine <name> chooses another for this session: {}.\ndefault_engine in the config file sets it for good.",
             now.name,
             if self.session_engine.is_some() {
                 "your choice for this session"
+            } else if from_stage {
+                "the stage's default engine"
             } else {
                 "the default"
             },
@@ -5414,6 +5435,10 @@ impl App {
                 if let Some(line) = self.help_line.take() {
                     self.say(&line);
                 }
+                // The stage holds the run in its queue until its update has ended.
+                if r.waits_for_update {
+                    self.say(crate::cli::UPDATE_WAIT_WORDS);
+                }
                 effects
             }
             Msg::PromptHelp { id, answer } => self.help_answered(id, answer),
@@ -6532,8 +6557,12 @@ impl Composer {
             error: None,
             notice: None,
             submitting: false,
-            // A fresh composer is on the default engine, so the stage's default model applies.
-            direct: initial_pick(d, d.stage_model.as_deref()),
+            // A fresh composer is on the default engine, so the stage's default model of that engine applies.
+            direct: initial_pick(
+                d,
+                d.stage_models
+                    .for_engine(harness_protocol::common::Engine::DEFAULT),
+            ),
             engine: EnginePick::default_pick(),
             sharing: None,
             help: None,
@@ -6810,5 +6839,67 @@ mod refused_tests {
             assert!(row.contains(ID) && row.contains(what.word()), "{row}");
             assert!(!what.title().is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod engine_word_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// The text of the panel `engine_word` leaves.
+    fn panel_text(app: &App) -> String {
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+        t.draw(|f| app.panel.as_ref().unwrap().draw(f, f.area(), false))
+            .unwrap();
+        let buf = t.backend().buffer().clone();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Point 9: the panel of `/engine` with no name says where the engine of new runs comes from. With `default_engine` unset and no
+    /// choice in the session the stage's own default engine (issue 1065) decides, and the panel names it as the stage's default; the file's
+    /// `default_engine` and the built-in engine read "the default" as before, and a choice of the session reads as before.
+    #[test]
+    fn b1062_the_panel_names_the_stages_default_engine_as_where_new_runs_start() {
+        let cases: [(Option<&str>, Option<&str>, &str, &str); 5] = [
+            (
+                None,
+                Some("opencode"),
+                "OpenCode",
+                "the stage's default engine",
+            ),
+            (None, Some("cline"), "Cline", "the default"),
+            (Some("cline"), Some("opencode"), "Cline", "the default"),
+            (Some("opencode"), None, "OpenCode", "the default"),
+            (None, None, "Cline", "the default"),
+        ];
+        for (file, stage, name, source) in cases {
+            let mut app = App::new_direct("n".into(), None, DirectSettings::default());
+            app.set_default_engine(file);
+            app.set_stage_engine(stage.map(str::to_string));
+            let effects = app.engine_word(&[]);
+            assert!(effects.is_empty(), "{effects:?}");
+            let text = panel_text(&app);
+            assert!(
+                text.contains(&format!("New runs start on {name} ({source}).")),
+                "{file:?} {stage:?}: {text}"
+            );
+        }
+        // A choice of the session is said as one, whatever the stage names.
+        let mut app = App::new_direct("n".into(), None, DirectSettings::default());
+        app.set_stage_engine(Some("opencode".into()));
+        app.engine_word(&["cline".to_string()]);
+        let text = panel_text(&app);
+        assert!(
+            text.contains("New runs start on Cline (your choice for this session)."),
+            "{text}"
+        );
     }
 }

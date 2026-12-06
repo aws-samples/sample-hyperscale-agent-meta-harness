@@ -196,6 +196,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
+        opencode_default_model: None,
     }
 }
 
@@ -760,6 +761,36 @@ async fn i1065_a_stage_with_a_default_engine_serves_it_through_the_route() {
     assert_eq!(v["default"], MODEL);
     let (_, plain) = get_models(&f, Some(ME)).await;
     assert!(plain.get("defaultEngine").is_none(), "{plain}");
+    assert!(f.untouched());
+}
+
+// Point 10: the stage's own default model for OpenCode (`HAMH_OPENCODE_DEFAULT_MODEL`) is the row of OpenCode the list marks; `default` stays.
+#[tokio::test]
+async fn b1062_a_stage_with_an_opencode_default_model_serves_it_through_the_route() {
+    let f = Fake::direct();
+    let oc = ham_core::models::builtin_catalog()
+        .for_engine(harness_protocol::common::Engine::OPENCODE)
+        .unwrap();
+    let other = oc
+        .models()
+        .iter()
+        .find(|m| m.selectable() && !m.default)
+        .unwrap()
+        .id
+        .clone();
+    let mut d = deps(&f);
+    d.opencode_default_model = Some(other.clone());
+    let out = handle(req("GET", "/v1/direct/models", Some(ME), None, ""), &d).await;
+    assert_eq!(out.status, 200, "{}", out.body);
+    let list: ham_core::models::ModelList = serde_json::from_str(&out.body).unwrap();
+    assert_eq!(list.default, MODEL);
+    let marked: Vec<&str> = list
+        .models
+        .iter()
+        .filter(|m| m.default && m.engine == Some(harness_protocol::common::Engine::OPENCODE))
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(marked, [other.as_str()]);
     assert!(f.untouched());
 }
 

@@ -84,6 +84,13 @@ pub async fn wire(
                 client: aws_sdk_ssm::Client::new(config),
                 name,
             }),
+            // The stage's deploy lock, which the hold reads before it starts a held run.
+            deploy_lock_parameter: get("DEPLOY_LOCK_PARAMETER").filter(|v| !v.is_empty()).map(
+                |name| RuntimeParameter {
+                    client: aws_sdk_ssm::Client::new(config),
+                    name,
+                },
+            ),
         },
         blobs: S3Blobs {
             client: aws_sdk_s3::Client::new(config),

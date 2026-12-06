@@ -146,7 +146,7 @@ async fn follow_up(config: &str, label: &str) -> Value {
             text: "now add the docs".into(),
             head: None,
             engine: None,
-            stage_model: None,
+            stage_models: Default::default(),
         },
         &env,
     )
@@ -159,7 +159,7 @@ async fn follow_up(config: &str, label: &str) -> Value {
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert_eq!(
         (calls[0].0.as_str(), calls[0].1.as_str()),
-        ("POST", ENDPOINT)
+        ("POST", "/v1/direct/runs?duringUpdate=wait")
     );
     calls[0].2.clone()
 }

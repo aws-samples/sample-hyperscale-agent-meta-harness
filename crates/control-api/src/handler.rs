@@ -106,6 +106,21 @@ pub trait Store: Send + Sync {
         &self,
         run_id: &str,
     ) -> impl Future<Output = Result<Option<RunItem>, StoreError>> + Send;
+    /// Puts `run_id` at the end of the stage's queue of starts that wait for an update (the item
+    /// [`harness_protocol::store::keys::UPDATE_QUEUE_PK`]) and returns the run that was at its end before, `None` for the first. One write
+    /// of one item that names the old value in its answer, so two starts at the same moment are put one behind the other. Defaults to
+    /// `NotSetUp`: a store without the queue answers such a start with the 409 of a stage that is being updated.
+    fn queue_for_update(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send {
+        let _ = run_id;
+        async {
+            Err(StoreError::NotSetUp(
+                "this store keeps no queue of starts that wait for an update".into(),
+            ))
+        }
+    }
     fn get_root_goal(
         &self,
         run_id: &str,
@@ -742,6 +757,9 @@ pub struct Deps<S, B, E> {
     /// The stage's own default engine (`HAMH_DEFAULT_ENGINE`, from the `defaultEngine` of the account-file entry; issue 1065): `None` names none, and the
     /// list leaves `defaultEngine` out.
     pub default_engine: Option<harness_protocol::common::Engine>,
+    /// The stage's own default model for the second engine:
+    /// `None` leaves that engine's rows as the list marks them.
+    pub opencode_default_model: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -848,9 +866,11 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         (["v1", "direct", "runs"], "POST") => {
             crate::direct::start_direct_run(&req, &caller, deps).await
         }
-        (["v1", "direct", "models"], "GET") => {
-            crate::direct::list_models(deps.default_model.as_deref(), deps.default_engine)
-        }
+        (["v1", "direct", "models"], "GET") => crate::direct::list_models(
+            deps.default_model.as_deref(),
+            deps.default_engine,
+            deps.opencode_default_model.as_deref(),
+        ),
         (["v1", "runs"], "GET") => crate::run_index::list(&req, &caller, deps).await,
         (["v1", "runs", "index"], "POST") => crate::run_index::backfill(&req, &caller, deps).await,
         (["v1", "runs", id], "GET") => get_run(id, &caller, deps).await,
@@ -1058,12 +1078,19 @@ pub fn run_summary(run: RunItem) -> RunSummary {
         .cancel_requested_at
         .filter(|_| run.status == harness_protocol::goal::GoalStatus::Active);
     // Issue 1145: the condition of a held run, while the item holds it. Only the write that launches the run takes it off, so on a run
-    // that has ended it says that the run never started.
-    let start_when = run.start_when;
+    // that has ended it says that the run never started. A run the stage queued for its update holds the time of its request,
+    // which is shown like any condition; an empty condition (the form of an earlier build of that change) is left out, because an older
+    // client reads `startWhen` strictly. `updateWaitSince` says that the run waits for the update.
+    let held = run.start_when.is_some();
+    let start_when = run
+        .start_when
+        .filter(|w| w.at.is_some() || w.after_run.is_some());
     RunSummary {
         // Set by the routes that read the run's Agent item.
         session_silent_since: None,
         start_when,
+        // Like the condition, only while the run is held; the Run item keeps the record after the launch.
+        update_wait_since: run.update_wait.filter(|_| held).map(|w| w.since),
         cancel_requested_at,
         run_id: run.run_id,
         status: run.status,

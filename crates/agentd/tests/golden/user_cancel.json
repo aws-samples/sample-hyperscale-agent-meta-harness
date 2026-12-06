@@ -210,7 +210,7 @@
     "usage": null,
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.76.0"
+      "protocol": "1.77.0"
     }
   },
   "wire": [

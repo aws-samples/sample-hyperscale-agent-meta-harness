@@ -13,6 +13,9 @@
 
 - **Parent contract.** crates/agentd/src/direct/AGENTS.md owns this module's boundary.
 - **Hook order.** Hooks::standard registers this module last in hooks.rs. Pending messages beat another module's continuation. An earlier module's Stop is final before any claim.
+- **The goal loop hears each delivery (issue 1155).** `MessagesHook::tell` gives the module a `hooks::UserMessages` feed; in the `PromptSent` event of a
+  claimed message, after the record of the run, the module calls `UserMessages::delivered` with the text, once per message (a message sent again to an
+  idle engine is the same delivery). `hook_telling` is the module of the standard set wired to the goal module (`crates/agentd/src/direct/AGENTS.md`, goal module).
 - **Edit boundary.** Edit only this directory and crates/agentd/tests/direct_messages_*.rs. The fake engine in crates/ham-e2e, src/fake_cline.rs, is also allowed.
 - **Control plane.** IM2c, the control-plane helper, owns routes and DynamoDB items. It owns protocol types in crates/harness-protocol/src/messages.rs.
 - **mod.rs.** Contains hook settings, state, and DirectHook implementation.

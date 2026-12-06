@@ -145,11 +145,67 @@ pub fn stage_default_engine_from_lookup(
 /// [`stage_list`] with the stage's own default engine (issue 1065), which rides as `defaultEngine` when the stage has one. The rows and `default`
 /// do not move with it: the stage's default model stays the default engine's.
 pub fn stage_list_with(default: Option<&str>, engine: Option<Engine>) -> ModelList {
+    stage_list_of(default, engine, None)
+}
+
+/// The environment variable of the stage's own default model for the second engine of [`ham_core::engines::OPENCODE_WIRE`].
+/// The CDK app sets it from the account-file entry; unset or blank, the stage names none, and a run on that engine whose user sets no model uses
+/// the engine's own default.
+pub const OPENCODE_DEFAULT_MODEL_ENV: &str = ham_core::engines::OPENCODE_DEFAULT_MODEL_ENV;
+
+/// The stage's default model for [`ham_core::engines::OPENCODE_WIRE`], read once when control-api starts: `None` when
+/// [`OPENCODE_DEFAULT_MODEL_ENV`] is unset or blank, the `id` when it names a selectable model of that engine's list, and an error that names the
+/// variable, the engine and the choices otherwise, so a stage with a wrong value does not start. A short name is not taken, and neither is a model
+/// the default engine alone lists.
+pub fn stage_opencode_default_from_lookup(
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Option<String>, String> {
+    let Some(value) = get(OPENCODE_DEFAULT_MODEL_ENV).filter(|v| !v.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let engine = ham_core::engines::OPENCODE_WIRE;
+    let rows = builtin_catalog()
+        .for_engine(engine)
+        .map(|l| l.models())
+        .unwrap_or_default();
+    if let Some(m) = rows.iter().find(|m| m.id == value && m.selectable()) {
+        return Ok(Some(m.id.clone()));
+    }
+    let choices: Vec<&str> = rows
+        .iter()
+        .filter(|m| m.selectable())
+        .map(|m| m.id.as_str())
+        .collect();
+    Err(format!(
+        "{OPENCODE_DEFAULT_MODEL_ENV}: {value:?} is not the id of a selectable model of {} in this release; choose one of: {}",
+        engine.display_name(),
+        choices.join(", ")
+    ))
+}
+
+/// [`stage_list_with`] with the stage's own default model for [`ham_core::engines::OPENCODE_WIRE`]: that row of the
+/// engine is the one its rows mark `default`, which is how the list has always named the default model of an engine other than the default one.
+/// `default`, the rows of the default engine and the rows of any other engine keep what they were, so the list keeps its schema and an older `ham`
+/// reads it as before.
+pub fn stage_list_of(
+    default: Option<&str>,
+    engine: Option<Engine>,
+    second: Option<&str>,
+) -> ModelList {
     let mut list = builtin_catalog().list();
     list.default_engine = engine;
     if let Some(id) = default {
         list.default = id.to_string();
         for row in list.models.iter_mut().filter(|r| r.engine.is_none()) {
+            row.default = row.id == id;
+        }
+    }
+    if let Some(id) = second {
+        for row in list
+            .models
+            .iter_mut()
+            .filter(|r| r.engine == Some(ham_core::engines::OPENCODE_WIRE))
+        {
             row.default = row.id == id;
         }
     }

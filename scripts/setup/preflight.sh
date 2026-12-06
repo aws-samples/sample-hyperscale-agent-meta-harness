@@ -912,10 +912,20 @@ pf_zones() {
         "Give --default-engine with one of: $SETUP_ENGINES, or --default-engine off for the built-in default. Nothing was changed."
     fi
   fi
+  PF_OPENCODE_MODEL=$OPENCODE_DEFAULT_MODEL
+  if [ "$OPENCODE_DEFAULT_MODEL_SET" != 1 ] && [ "${FULL_ACTION:-}" = update ]; then
+    # an update keeps the OpenCode default model the stage has unless --opencode-default-model names another
+    pf_stage_opencode_default_model
+    PF_OPENCODE_MODEL=$STAGE_OPENCODE_DEFAULT_MODEL
+    if [ -n "$PF_OPENCODE_MODEL" ] && ! full_default_model_id "$PF_OPENCODE_MODEL" opencode; then
+      setup_exit 1 "the stage's OpenCode default model $PF_OPENCODE_MODEL is not a model of OpenCode in this release" \
+        "Give --opencode-default-model with one of: ${FULL_MODEL_CHOICES:-the OpenCode models $HAMH_CLIENT_BIN models lists}, or --opencode-default-model off for OpenCode's own default. Nothing was changed."
+    fi
+  fi
   pf_record_identity "$zones"
   # the zone of a stage without a record is kept also when the Region does not list it as available now (pf_live_zone)
   [ -z "$PF_ZONE_EXTRA" ] || zones="$zones$NL$PF_ZONE_EXTRA"
-  acct_generate "$ACCOUNT" "$REGION" "$file_profile" "$zones" "$AZS" "$INV_LOGGING" "$CALLER_ARN" "$names" "$PF_WANT_ZONES" "$PF_MODEL" "$PF_ENGINE" || exit 1
+  acct_generate "$ACCOUNT" "$REGION" "$file_profile" "$zones" "$AZS" "$INV_LOGGING" "$CALLER_ARN" "$names" "$PF_WANT_ZONES" "$PF_MODEL" "$PF_ENGINE" "$PF_OPENCODE_MODEL" || exit 1
   ok "zone $(printf '%s' "$ACCT_DIRECT_AZ" | cut -d, -f1) (${ZONE_FROM:-the AgentCore zone id decides; the zone name differs between accounts})"
 }
 
@@ -1156,11 +1166,28 @@ pf_stage_default_engine() {
   fi
 }
 
-# pf_engine_known <id>: status 0 when the id is one of SETUP_ENGINES, the engines this release deploys.
+# pf_stage_opencode_default_model: STAGE_OPENCODE_DEFAULT_MODEL, the stage's own default model for OpenCode (the output OpenCodeDefaultModel of the control stack),
+# empty when the stage, the output or the setting is not there.
+STAGE_OPENCODE_DEFAULT_MODEL=""
+pf_stage_opencode_default_model() {
+  STAGE_OPENCODE_DEFAULT_MODEL=""
+  if aws_run cloudformation describe-stacks --stack-name "hamh-$STAGE-control" --query "Stacks[0].Outputs[?OutputKey=='OpenCodeDefaultModel'].OutputValue" --output text; then
+    case $AWS_OUT in
+      ''|None) ;;
+      *) STAGE_OPENCODE_DEFAULT_MODEL=$AWS_OUT ;;
+    esac
+  elif ! aws_missing; then
+    setup_exit 1 "could not read the outputs of the stack hamh-$STAGE-control: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks. Nothing was changed."
+  fi
+}
+
+# pf_engine_known <id>: status 0 when the id is one of SETUP_ENGINES, the engines this release deploys, compared as one whole word as it is written: a value of
+# two engine ids, a part of one and another case are no engine, as the app and control-api read the stage's value.
 pf_engine_known() {
-  case " $SETUP_ENGINES " in
-    *" $1 "*) return 0 ;;
-  esac
+  local e
+  for e in $SETUP_ENGINES; do
+    [ "$1" != "$e" ] || return 0
+  done
   return 1
 }
 

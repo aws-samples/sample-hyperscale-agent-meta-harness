@@ -3,7 +3,8 @@
 //! (`/hamh/<stage>`) and `OPERATOR_PRINCIPALS` (comma-separated ARN patterns allowed on `/v1/admin/*`). `HAMH_REPO_NAMES` (optional, comma-separated) is the stage's rule for the
 //! CodeCommit repository names an operator may allow; without it the rule is the default `hamh-e2e-*`. `HAMH_DEFAULT_MODEL` (optional) is the stage's
 //! own default model (a selectable `id`; a wrong value stops the start). `HAMH_DEFAULT_ENGINE` (optional) is the stage's own default engine (an
-//! engine id; a wrong value stops the start). `RUN_SESSION_FUNCTION` (optional) names the function that prompt help
+//! engine id; a wrong value stops the start). `HAMH_OPENCODE_DEFAULT_MODEL` (optional) is the stage's own default model for the second engine
+//! (`ham_core::engines::OPENCODE_WIRE`; the `id` of a selectable row of it; a wrong value stops the start). `RUN_SESSION_FUNCTION` (optional) names the function that prompt help
 //! invokes; without it the route `POST /v1/prompt-help` answers `off`.
 //! The version every answer reports is the release label of the stage when it holds one for the source tree it runs, else the
 //! version compiled in; `lambda::serve` is the whole path of a request, and this file only builds what it needs.
@@ -50,6 +51,10 @@ async fn main() -> Result<(), Error> {
         default_engine: control_api::direct_models::stage_default_engine_from_lookup(|k| {
             std::env::var(k).ok()
         })
+        .map_err(Error::from)?,
+        opencode_default_model: control_api::direct_models::stage_opencode_default_from_lookup(
+            |k| std::env::var(k).ok(),
+        )
         .map_err(Error::from)?,
     };
     let deps = &deps;

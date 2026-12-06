@@ -247,6 +247,11 @@ pub struct AimBase {
     pub branch_ref: String,
     /// 40 lowercase hex characters.
     pub sha: String,
+    /// Issue 1161: the console link of the pull request of the earlier run whose branch `harness/<runId>` the run started from, as that run's
+    /// `delivery.pr` event kept it; absent when the branch is no run's or that run opened none. A merged pull request sends this pull request
+    /// to main: a pull request into a branch whose work is merged would merge into that branch, never into main.
+    #[serde(default)]
+    pub pull_request_url: Option<String>,
 }
 
 /// Where the pull request of a run started from another branch points, and why (issue 1114).
@@ -258,9 +263,13 @@ enum BaseAim {
     Gone,
     /// The branch exists and no longer holds the commit the run started from.
     Rewritten,
+    /// Issue 1161: the pull request of the earlier run whose branch the run started from is merged (its link); `squash` when the commit the
+    /// run started from is not in the history of main, so this pull request lists the earlier run's changes again.
+    Merged { url: String, squash: bool },
 }
 
-/// The comment of a pull request that targets main because the branch the run started from is gone or was rewritten (issue 1114).
+/// The comment of a pull request that targets main because the branch the run started from is gone or was rewritten (issue 1114), or because
+/// the earlier run's pull request is merged (issue 1161).
 fn base_note(branch: &str, sha: &str, aim: &BaseAim) -> Option<String> {
     let short = sha.get(..12).unwrap_or(sha);
     match aim {
@@ -271,11 +280,24 @@ fn base_note(branch: &str, sha: &str, aim: &BaseAim) -> Option<String> {
         BaseAim::Rewritten => Some(format!(
             "This run started from the branch `{branch}` at `{short}`, which that branch no longer holds, so this pull request targets `main`. It also lists the commits under `{short}` that `main` does not have."
         )),
+        BaseAim::Merged { url, squash: true } => Some(format!(
+            "This run started from the branch `{branch}` at `{short}`. The pull request of that branch, {url}, is merged by a squash, so this pull request targets `main`: a pull request into `{branch}` would merge into a branch whose work is already in `main`. The commits of `{branch}` are not in the history of `main`, so their changes are listed again in this pull request; their content is already in `main`."
+        )),
+        BaseAim::Merged { url, squash: false } => Some(format!(
+            "This run started from the branch `{branch}` at `{short}`. The pull request of that branch, {url}, is merged, so this pull request targets `main`: a pull request into `{branch}` would merge into a branch whose work is already in `main`."
+        )),
     }
 }
 
-/// The checks of an `aimBase` before anything is read or pushed: a branch other than main, a commit id, and no follow-up beside it.
-fn check_aim_base(a: &AimBase, follow_up: bool) -> Result<(), DeliveryError> {
+/// The checks of an `aimBase` before anything is read or pushed: a branch other than main, a commit id, no follow-up beside it, and (issue
+/// 1161) a pull request link only beside a branch `harness/<runId>` and only as the console link of a pull request of the target repository.
+/// Returns the id of that pull request.
+fn check_aim_base(
+    a: &AimBase,
+    follow_up: bool,
+    target: &RepoTarget,
+    names: &RepoNames,
+) -> Result<Option<String>, DeliveryError> {
     if follow_up {
         return Err(DeliveryError::invalid(
             "aimBase and followUp together: a follow-up's pull request points where its earlier run says",
@@ -302,7 +324,25 @@ fn check_aim_base(a: &AimBase, follow_up: bool) -> Result<(), DeliveryError> {
             a.sha
         )));
     }
-    Ok(())
+    let Some(url) = &a.pull_request_url else {
+        return Ok(None);
+    };
+    let earlier_run = a
+        .branch_ref
+        .strip_prefix("refs/heads/harness/")
+        .is_some_and(|id| harness_ref(id).is_ok());
+    if !earlier_run {
+        return Err(DeliveryError::invalid(format!(
+            "aimBase.pullRequestUrl beside {:?}: only the branch of an earlier run, harness/<runId>, has a pull request of a run",
+            a.branch_ref
+        )));
+    }
+    let name = codecommit_name_in(target, names)?;
+    pull_request_id_in(url, name).map(Some).ok_or_else(|| {
+        DeliveryError::invalid(format!(
+            "aimBase.pullRequestUrl is not the link of a pull request in cc:{name}"
+        ))
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -945,9 +985,10 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
         for c in &r.comments {
             check_comment(c)?;
         }
-        if let Some(a) = &r.aim_base {
-            check_aim_base(a, r.follow_up.is_some())?;
-        }
+        let earlier_pr = match &r.aim_base {
+            Some(a) => check_aim_base(a, r.follow_up.is_some(), &r.target, &self.repo_names)?,
+            None => None,
+        };
         let follow = r
             .follow_up
             .as_ref()
@@ -980,11 +1021,13 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             None => None,
         };
         // Issue 1114: a run that is no follow-up and started from another branch than main aims at that branch while it holds the commit the run
-        // started from.
+        // started from. Issue 1161: and while the pull request of the earlier run whose branch it is is not merged.
         let base = match &r.aim_base {
-            Some(a) if follow.is_none() => {
-                Some((a, self.aim_base(a, &remote, &loaded.repo).await?))
-            }
+            Some(a) if follow.is_none() => Some((
+                a,
+                self.aim_base(a, earlier_pr.as_deref(), &name, &remote, &loaded.repo)
+                    .await?,
+            )),
             _ => None,
         };
         let destination_ref = match (&aim, &base) {
@@ -1251,10 +1294,15 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
     }
 
     /// Issue 1114: where the pull request of a run started from `a` points. The branch's tip is read from the repository; when it exists it is
-    /// fetched, and the branch is aimed at only when it still holds the commit the run started from.
+    /// fetched, and the branch is aimed at only when it still holds the commit the run started from. Issue 1161: and only while the pull
+    /// request of the earlier run whose branch it is (`earlier_pr`, the id from `aimBase.pullRequestUrl`) is not merged: once it is, a pull
+    /// request into the branch would merge into a branch whose work is in main, so it targets main. A squash merge leaves the branch where it
+    /// was and reports the merge only on the pull request, which `GetPullRequest` reads; it is checked to be that branch's in this repository.
     async fn aim_base(
         &self,
         a: &AimBase,
+        earlier_pr: Option<&str>,
+        name: &str,
         remote: &Remote,
         repo: &Path,
     ) -> Result<BaseAim, DeliveryError> {
@@ -1265,11 +1313,34 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
         self.git.fetch(repo, remote, &[refspec.as_str()]).await?;
         let holds = self.git.rev_parse(repo, &a.sha).await?.is_some()
             && self.git.is_ancestor(repo, &a.sha, &tip).await?;
-        Ok(if holds {
-            BaseAim::Branch
-        } else {
-            BaseAim::Rewritten
-        })
+        if !holds {
+            return Ok(BaseAim::Rewritten);
+        }
+        if let (Some(id), Some(url)) = (earlier_pr, &a.pull_request_url) {
+            let info = self.codecommit.get_pull_request(id).await?;
+            // `GetPullRequest` takes only an id, and ids are shared by every repository of the account.
+            if info.repository != name || info.source_ref != a.branch_ref {
+                return Err(DeliveryError::invalid(format!(
+                    "pull request {id} is not the pull request of {} in cc:{name} (it is {} of {})",
+                    a.branch_ref, info.source_ref, info.repository
+                )));
+            }
+            if info.merged {
+                let in_main = match self.git.ls_remote(repo, remote, DESTINATION_REF).await? {
+                    Some(main_tip) => {
+                        let refspec = format!("+{DESTINATION_REF}:refs/hamh/main");
+                        self.git.fetch(repo, remote, &[refspec.as_str()]).await?;
+                        self.git.is_ancestor(repo, &a.sha, &main_tip).await?
+                    }
+                    None => false,
+                };
+                return Ok(BaseAim::Merged {
+                    url: url.clone(),
+                    squash: !in_main,
+                });
+            }
+        }
+        Ok(BaseAim::Branch)
     }
 
     /// A comment on the old pull request that links to the new one. CodeCommit takes a comment only between two different commits, so the

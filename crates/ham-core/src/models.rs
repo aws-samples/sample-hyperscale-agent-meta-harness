@@ -10,8 +10,9 @@
 //! 1. the `--model <id|alias>` flag,
 //! 2. the `HAMH_MODEL` environment variable,
 //! 3. `default_model` in `config.toml` (`ham config set default_model <id|alias>`, or the TUI's "save as default"),
-//! 4. the stage's own default model, when its operator chose one (`GET /v1/direct/models` serves it as `default`; issue 1065): `ham` asks the
-//!    stage only when none of the layers above is set ([`wants_stage_default`], [`resolve_with_stage`]),
+//! 4. the stage's own default model, when its operator chose one:
+//!    `ham` asks the stage only when none of the layers above is set
+//!    ([`wants_stage_default`], [`resolve_with_stage`], [`StageModels`], [`resolve_on_engine`]),
 //! 5. the built-in default, Claude Sonnet 5.5 ([`DEFAULT_MODEL_ID`]).
 //!
 //! An empty or blank environment or config value is unset. A value that is set and wrong is an error that names its source: it
@@ -963,6 +964,77 @@ pub fn resolve_with_stage<'a>(
 /// `value` as typed to `ham config set default_model`: the same lookup, with no layer to blame.
 pub fn resolve_given<'a>(models: &'a Models, value: &str) -> Result<Resolved<'a>, ModelError> {
     lookup(models, value.to_string(), ModelSource::Given)
+}
+
+/// The stage's own default model of each engine, as `GET /v1/direct/models`
+/// serves them: the default engine's is the list's `default`; another engine's is the row of that engine the list marks `default`. A stage
+/// that chose nothing for an engine marks that engine's own default, which [`resolve_with_stage`] counts as the built-in default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StageModels {
+    models: Vec<(Engine, String)>,
+}
+
+impl StageModels {
+    /// The default model of each engine in a list a stage served.
+    pub fn of_list(list: &ModelList) -> Self {
+        let mut out = Self::of_default_engine(Some(&list.default));
+        for row in list.models.iter().filter(|r| r.default) {
+            if let Some(engine) = row.engine.filter(|e| *e != Engine::DEFAULT)
+                && out.for_engine(engine).is_none()
+            {
+                out.models.push((engine, row.id.clone()));
+            }
+        }
+        out
+    }
+
+    /// The stage's default model of the default engine alone (`None` or blank: none), as a caller that read only `default` holds it.
+    pub fn of_default_engine(id: Option<&str>) -> Self {
+        let mut out = Self::default();
+        out.set(Engine::DEFAULT, id);
+        out
+    }
+
+    /// The stage's default model of `engine`, when the stage served one.
+    pub fn for_engine(&self, engine: Engine) -> Option<&str> {
+        self.models
+            .iter()
+            .find(|(e, _)| *e == engine)
+            .map(|(_, id)| id.as_str())
+    }
+
+    /// Sets (a blank or `None` id removes) the stage's default model of `engine`.
+    pub fn set(&mut self, engine: Engine, id: Option<&str>) {
+        self.models.retain(|(e, _)| *e != engine);
+        if let Some(id) = id.map(str::trim).filter(|s| !s.is_empty()) {
+            self.models.push((engine, id.to_string()));
+        }
+    }
+}
+
+/// [`resolve_with_stage`] for a run on `engine`: the stage's default model of that engine (`stage`) is the layer after
+/// `default_model`. For the default engine the lookup is in `models`, as ever; for another engine it is in that engine's list of this build, so a
+/// stage default this ham does not list for the engine is an error that names the stage and `ham update`. With no stage default for the engine,
+/// or a layer above it set, the choice is [`resolve`] over `models`, as it was before the setting existed.
+pub fn resolve_on_engine<'a>(
+    models: &'a Models,
+    engine: Engine,
+    flag: Option<&str>,
+    prefs: &ModelPrefs,
+    stage: &StageModels,
+) -> Result<Resolved<'a>, ModelError> {
+    if engine == Engine::DEFAULT {
+        return resolve_with_stage(models, flag, prefs, stage.for_engine(engine));
+    }
+    match (
+        stage.for_engine(engine),
+        builtin_catalog().for_engine(engine),
+    ) {
+        (Some(id), Some(list)) if wants_stage_default(flag, prefs) => {
+            resolve_with_stage(list, flag, prefs, Some(id))
+        }
+        _ => resolve(models, flag, prefs),
+    }
 }
 
 fn lookup<'a>(

@@ -54,7 +54,8 @@ impl ControlPlane for Plane {
         headers: &[(String, String)],
         body: Vec<u8>,
     ) -> Result<Response, TransportError> {
-        if let (Some(why), "POST", STARTS) = (&*self.refuse_start.lock().unwrap(), method, path) {
+        let route = path.split('?').next().unwrap_or(path);
+        if let (Some(why), "POST", STARTS) = (&*self.refuse_start.lock().unwrap(), method, route) {
             return Ok(Response {
                 status: 422,
                 body: serde_json::json!({"code": "refused", "message": why})
@@ -486,7 +487,7 @@ async fn b814_the_follow_up_stops_on_a_denied_switch_as_well() {
             text: "now the docs".into(),
             head: None,
             engine: None,
-            stage_model: None,
+            stage_models: Default::default(),
         },
         &s.env(),
     )
@@ -672,6 +673,7 @@ fn b814_the_switch_line_is_shown_on_the_run_screen() {
             run_id: "01M4ZHFBV5SDX7J92E6YRH4QTW".into(),
             status: harness_protocol::goal::GoalStatus::Active,
             upload: None,
+            waits_for_update: false,
         },
         note: "ham switched the Bedrock data retention mode of AWS account 111122223333".into(),
     });
@@ -703,6 +705,7 @@ fn b814_the_whole_switch_line_stays_on_the_run_screen_as_a_card() {
                 run_id: "01M4ZHFBV5SDX7J92E6YRH4QTW".into(),
                 status: harness_protocol::goal::GoalStatus::Active,
                 upload: None,
+                waits_for_update: false,
             },
             note: note.clone(),
         });
@@ -730,6 +733,7 @@ fn b814_a_follow_up_that_started_keeps_its_line_as_a_card_of_the_new_run() {
         run_id: "01M4ZHFBV5SDX7J92E6YRH4QTW".into(),
         status: harness_protocol::goal::GoalStatus::Active,
         upload: None,
+        waits_for_update: false,
     })));
     assert_eq!(app.screen(), Screen::Dashboard);
     let before = flat(&screen_text(&app, 160, 40));
@@ -1149,6 +1153,7 @@ fn fix515_a_follow_up_that_failed_after_the_switch_shows_the_switch_first() {
         run_id: "01M4ZHFBV5SDX7J92E6YRH4QTW".into(),
         status: harness_protocol::goal::GoalStatus::Active,
         upload: None,
+        waits_for_update: false,
     })));
     app.update(Msg::Ext(Done::FollowUpNoted {
         run_id: "01M4ZHFBV5SDX7J92E6YRH4QTW".into(),
@@ -1186,6 +1191,7 @@ fn fix515_a_retry_and_a_resume_that_switched_keep_the_line_as_a_card_of_the_new_
         run_id: BLOCKED.into(),
         status: harness_protocol::goal::GoalStatus::Active,
         upload: None,
+        waits_for_update: false,
     })));
     app.update(Msg::Ext(Done::RetryNoted {
         run_id: BLOCKED.into(),

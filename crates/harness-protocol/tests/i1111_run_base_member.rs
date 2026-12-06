@@ -3,7 +3,8 @@
 //! `DirectGit.baseSha` is the commit the summary measures from. When the harness made its own commit on the run's base before the first
 //! prompt (the DOX starter, or the commit that takes a follow-up's earlier records out of the work tree), that commit is `baseSha`, and
 //! `DirectGit.runBaseSha` names the run's base: the commit the pull request and `EVIDENCE.md` call Base. `filesChanged` counts the range
-//! `baseSha..headSha`. A summary of a run whose base is its measured commit has no such member and is byte for byte one of 1.74.0.
+//! `baseSha..headSha`. In a summary of a run whose base is its measured commit, the git block has no such member and is byte for byte the
+//! git block of 1.74.0. The whole summary is not always so: 1.75.0 also gives a round of `goalRounds` its `changedFiles` (issue 1110).
 
 #![allow(clippy::unwrap_used)]
 
@@ -35,11 +36,11 @@ fn block(extra: Value) -> Value {
 }
 
 #[test]
-fn i1111_the_protocol_is_1_76_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.76.0");
+fn i1111_the_protocol_is_1_77_0_in_both_openapi_documents() {
+    assert_eq!(PROTOCOL_VERSION, "1.77.0");
     let d = docs();
-    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.76.0");
-    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.76.0");
+    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.77.0");
+    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.77.0");
 }
 
 #[test]

@@ -344,6 +344,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
+        opencode_default_model: None,
     }
 }
 

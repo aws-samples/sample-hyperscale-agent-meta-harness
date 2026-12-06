@@ -699,6 +699,40 @@ impl Store for DynamoStore {
         self.move_run_status(run, to, event, None).await
     }
 
+    async fn mark_update_wait(&self, run: &RunItem, since: &str) -> Res<bool> {
+        // Written once, only while the run is `active` and waits; the version moves, so a control-api write from an older read
+        // (a cancel) conflicts.
+        let wait = serde_dynamo::to_attribute_value::<_, AttributeValue>(
+            harness_protocol::store::UpdateWait {
+                since: since.to_string(),
+                behind: None,
+            },
+        )
+        .map_err(|e| unavailable(e.to_string()))?;
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(&run.run_id)))
+            .key("SK", s(keys::META))
+            .update_expression("SET updateWait = :w, #v = #v + :one")
+            .condition_expression(
+                "#status = :active AND attribute_exists(startWhen) AND attribute_not_exists(updateWait)",
+            )
+            .expression_attribute_names("#status", "status")
+            .expression_attribute_names("#v", "version")
+            .expression_attribute_values(":active", status_word(GoalStatus::Active))
+            .expression_attribute_values(":one", AttributeValue::N("1".into()))
+            .expression_attribute_values(":w", wait)
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(true),
+            Err(e) if conditional_failed(&e) => Ok(false),
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
     async fn launch_held(&self, run: &RunItem) -> Res<bool> {
         // Issue 1145: the condition comes off only while the run is `active` and holds it; the version moves, so a control-api write
         // from an older read (a cancel) conflicts.
@@ -801,6 +835,25 @@ impl Store for DynamoStore {
             Err(e) if conditional_failed(&e) => Ok(()),
             Err(e) => Err(unavailable(context(e))),
         }
+    }
+
+    async fn put_run_base_sha(&self, run: &RunItem, base_sha: &str) -> Res<()> {
+        // Issue 1161: the commit the run started from, set once; the key fields only where the item is new, as the other writers of the item.
+        self.client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(owner_pk(&run.owner_principal_arn)))
+            .key("SK", s(search_sk(&run.created_at, &run.run_id)))
+            .update_expression(
+                "SET runId = if_not_exists(runId, :r), createdAt = if_not_exists(createdAt, :c), baseSha = if_not_exists(baseSha, :b)",
+            )
+            .expression_attribute_values(":r", s(&run.run_id))
+            .expression_attribute_values(":c", s(&run.created_at))
+            .expression_attribute_values(":b", s(base_sha))
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(|e| unavailable(context(e)))
     }
 
     async fn run_name(&self, run: &RunItem) -> Res<Option<String>> {
@@ -1585,6 +1638,8 @@ pub struct AgentCoreSessions {
     pub instances_parameter: Option<RuntimeParameter>,
     /// Where `Sessions::capacity_provider_id` reads the id of the capacity provider the Instances runtime runs on; `None` has no lookup.
     pub capacity_provider_parameter: Option<RuntimeParameter>,
+    /// Where `Sessions::deploy_lock` reads the stage's deploy lock (`DEPLOY_LOCK_PARAMETER`); `None` reads no lock.
+    pub deploy_lock_parameter: Option<RuntimeParameter>,
 }
 
 /// The runtime ID of a runtime ARN (`...:runtime/<id>`).
@@ -1623,6 +1678,34 @@ fn session_error(
 }
 
 impl Sessions for AgentCoreSessions {
+    async fn deploy_lock(&self) -> Res<crate::ports::StageLock> {
+        use aws_sdk_ssm::error::ProvideErrorMetadata as _;
+        let Some(p) = &self.deploy_lock_parameter else {
+            return Ok(crate::ports::StageLock::Absent);
+        };
+        match p.client.get_parameter().name(&p.name).send().await {
+            Ok(out) => Ok(out
+                .parameter()
+                .map_or(crate::ports::StageLock::Absent, |q| {
+                    crate::ports::StageLock::Held(control_api::handler::DeployLock {
+                        value: q.value().unwrap_or_default().to_string(),
+                        written_epoch_s: q.last_modified_date().map(|at| at.secs()),
+                    })
+                })),
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|s| s.is_parameter_not_found()) =>
+            {
+                Ok(crate::ports::StageLock::Absent)
+            }
+            // A role without the grant is the stage's own setup, and a retry cannot help: the stage counts as open, as for control-api.
+            Err(e) if e.code() == Some("AccessDeniedException") => {
+                Ok(crate::ports::StageLock::Unreadable(context(e)))
+            }
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
     async fn runtime_arn(&self) -> Res<Option<String>> {
         match &self.runtime_parameter {
             None => Ok(None),

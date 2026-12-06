@@ -526,6 +526,11 @@ impl GoalSim {
         }
         let mut s = self.read_state();
         if let Some(g) = s["activeGoals"].get_mut(sid) {
+            // The plugin's verification prompt quotes the goal of the file at this moment (issue 1155).
+            io.log(&format!(
+                "verification queued for the goal {:?}",
+                g["goal"].as_str().unwrap_or("")
+            ));
             g["awaitingVerification"] = json!(true);
             self.write_state(&s);
         }

@@ -108,7 +108,9 @@ impl ControlPlane for Stand {
             )
         } else if method == "GET" && is_list(path) {
             (200, serde_json::json!({"runs": []}))
-        } else if method == "POST" && (path == "/v1/direct/runs" || self.continues_here(path)) {
+        } else if method == "POST"
+            && (path.split('?').next() == Some("/v1/direct/runs") || self.continues_here(path))
+        {
             // A new run starts on any backend; a resume and a retry start only where the source run is.
             (201, started)
         } else {
@@ -257,7 +259,7 @@ fn follow_up() -> Job {
         text: "now the docs".into(),
         head: None,
         engine: None,
-        stage_model: None,
+        stage_models: Default::default(),
     }
 }
 
@@ -354,7 +356,7 @@ async fn fix515_a_follow_up_reads_and_switches_the_account_of_the_backend_that_h
         panic!("the follow-up did not start with a line: {done:?}")
     };
     assert_eq!(new_run, NEW_RUN);
-    only_this_account(&calls, LAB, "work", "/v1/direct/runs");
+    only_this_account(&calls, LAB, "work", "/v1/direct/runs?duringUpdate=wait");
     names_only(&note, LAB, WORK);
 }
 
@@ -373,7 +375,7 @@ async fn fix515_a_follow_up_names_the_account_it_changed_when_the_second_backend
     else {
         panic!("the follow-up did not start with a line: {done:?}")
     };
-    only_this_account(&calls, LAB, "work", "/v1/direct/runs");
+    only_this_account(&calls, LAB, "work", "/v1/direct/runs?duringUpdate=wait");
     names_only(&note, LAB, WORK);
 }
 
@@ -392,7 +394,7 @@ async fn fix515_a_follow_up_of_a_run_on_the_first_backend_leaves_the_default_bac
     else {
         panic!("the follow-up did not start with a line: {done:?}")
     };
-    only_this_account(&calls, WORK, "lab", "/v1/direct/runs");
+    only_this_account(&calls, WORK, "lab", "/v1/direct/runs?duringUpdate=wait");
     names_only(&note, WORK, LAB);
 }
 
@@ -430,7 +432,7 @@ async fn fix515_a_follow_up_aimed_at_the_backend_that_holds_its_run_switches_tha
     else {
         panic!("the follow-up did not start with a line: {done:?}")
     };
-    only_this_account(&calls, LAB, "work", "/v1/direct/runs");
+    only_this_account(&calls, LAB, "work", "/v1/direct/runs?duringUpdate=wait");
     names_only(&note, LAB, WORK);
 }
 
@@ -449,7 +451,7 @@ async fn fix515_a_new_run_that_names_no_backend_reads_and_switches_the_account_o
     let Msg::StartedWith { note, .. } = msg else {
         panic!("the start did not answer with a line: {msg:?}")
     };
-    only_this_account(&calls, LAB, "work", "/v1/direct/runs");
+    only_this_account(&calls, LAB, "work", "/v1/direct/runs?duringUpdate=wait");
     names_only(&note, LAB, WORK);
 }
 
@@ -464,7 +466,7 @@ async fn fix515_a_new_run_aimed_at_a_backend_reads_and_switches_the_account_of_t
     let Msg::StartedWith { note, .. } = msg else {
         panic!("the start did not answer with a line: {msg:?}")
     };
-    only_this_account(&calls, LAB, "work", "/v1/direct/runs");
+    only_this_account(&calls, LAB, "work", "/v1/direct/runs?duringUpdate=wait");
     names_only(&note, LAB, WORK);
 }
 
@@ -584,7 +586,7 @@ async fn fix515_with_one_backend_the_read_and_the_switch_go_to_it() {
         "{calls:#?}"
     );
     assert!(
-        calls.contains(&"lab POST /v1/direct/runs".to_string()),
+        calls.contains(&"lab POST /v1/direct/runs?duringUpdate=wait".to_string()),
         "{calls:#?}"
     );
 }
@@ -978,7 +980,7 @@ async fn fix515_an_aimed_follow_up_on_a_model_that_needs_nothing_looks_at_no_acc
     assert_eq!(new_run, NEW_RUN);
     assert!(!calls.iter().any(|c| c.contains(" bedrock ")), "{calls:#?}");
     assert!(
-        calls.contains(&"lab POST /v1/direct/runs".to_string()),
+        calls.contains(&"lab POST /v1/direct/runs?duringUpdate=wait".to_string()),
         "{calls:#?}"
     );
     assert!(

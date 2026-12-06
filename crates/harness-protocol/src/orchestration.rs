@@ -59,7 +59,7 @@ pub struct RunCompletedPayload {
     /// `outcome.label()`: the sentence the product shows instead of a bare "complete" (1.30.0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// The specifics behind the outcome, at most 300 characters (1.30.0).
+    /// The specifics behind the outcome (1.30.0), at most 1,000 characters (`MAX_DIRECT_DETAIL_CHARS`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// Facts the harness read at the end of the run and records as it found them (1.38.0): the last entry of the run log when it is red.

@@ -238,3 +238,39 @@ fn the_run_screen_takes_the_tags_of_the_held_row_and_a_later_read_changes_them()
         "{text}"
     );
 }
+
+// Point 1: the tags a follow-up carries from its parent (issue 1099) follow the run's own on the name row as ` · from parent ...`,
+// the words of the note under the Runs table, so the row does not mix them with the run's own.
+#[test]
+fn b1062_the_name_row_marks_the_tags_carried_from_the_parent() {
+    let mut app = ready(base_events());
+    let mut e = named(RUN, NAME, Some(&["tech:go", "topic:older"]));
+    e.tags_from_parent = vec!["topic:older".into()];
+    read_first(
+        &mut app,
+        vec![s3_only(RUN, "2026-10-20T12:00:00Z")],
+        false,
+        vec![e],
+    );
+    let text = chatfx::screen(&app, 120, 30);
+    assert_eq!(
+        text.lines().nth(1).unwrap(),
+        format!("{NAME}  tech:go \u{b7} from parent topic:older"),
+        "{text}"
+    );
+    // A follow-up with no tag of its own: the words alone, with no dot in front of them.
+    let mut e = named(RUN, NAME, Some(&["topic:older"]));
+    e.tags_from_parent = vec!["topic:older".into()];
+    read_first(
+        &mut app,
+        vec![s3_only(RUN, "2026-10-20T12:00:00Z")],
+        false,
+        vec![e],
+    );
+    let text = chatfx::screen(&app, 120, 30);
+    assert_eq!(
+        text.lines().nth(1).unwrap(),
+        format!("{NAME}  from parent topic:older"),
+        "{text}"
+    );
+}

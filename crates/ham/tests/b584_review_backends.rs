@@ -168,7 +168,9 @@ fn two_stages(l: &Log, spare_run_probe: u16) -> Planes {
     planes.insert(
         "work".into(),
         Ok(Fake::new(l, "work", |m, p, _| match (m, p) {
-            ("POST", "/v1/direct/runs") => svc(202, json!({"runId": "WNEW", "status": "active"})),
+            ("POST", "/v1/direct/runs" | "/v1/direct/runs?duringUpdate=wait") => {
+                svc(202, json!({"runId": "WNEW", "status": "active"}))
+            }
             ("GET", p) if is_list(p) => {
                 svc(200, json!({"runs": [row("W1", "2026-11-04T10:00:01Z")]}))
             }
@@ -178,7 +180,9 @@ fn two_stages(l: &Log, spare_run_probe: u16) -> Planes {
     planes.insert(
         "spare".into(),
         Ok(Fake::new(l, "spare", move |m, p, _| match (m, p) {
-            ("POST", "/v1/direct/runs") => svc(202, json!({"runId": "SNEW", "status": "active"})),
+            ("POST", "/v1/direct/runs" | "/v1/direct/runs?duringUpdate=wait") => {
+                svc(202, json!({"runId": "SNEW", "status": "active"}))
+            }
             ("GET", "/v1/runs/R1") if spare_run_probe == 200 => {
                 svc(200, json!({"runId": "R1", "status": "succeeded"}))
             }
@@ -209,7 +213,7 @@ async fn follow_up(api: &Api<Backends<Fake>>, label: &str) -> Result<String, Str
             text: "now add the docs".into(),
             head: None,
             engine: None,
-            stage_model: None,
+            stage_models: Default::default(),
         },
         &env,
     )
@@ -246,7 +250,7 @@ async fn b584_a_follow_up_in_the_terminal_app_starts_on_the_backend_that_holds_t
             head: None,
             repo: "cc:my-service".parse().unwrap(),
             engine: None,
-            stage_model: None,
+            stage_models: Default::default(),
         },
         &env,
     )

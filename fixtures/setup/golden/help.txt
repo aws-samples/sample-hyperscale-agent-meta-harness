@@ -46,6 +46,9 @@ Full-setup options:
                        setting unless you give this option.
   --default-engine NAME  the engine a run of the stage uses when the user names none (no --engine or default_engine): cline or opencode, or off
                        for the built-in default (Cline). An update keeps the stage's setting unless you give this option.
+  --opencode-default-model ID|ALIAS  the model a run of the stage on OpenCode uses when the user picks none (no --model, HAMH_MODEL or
+                       default_model). Use an id or short name of an OpenCode row that ham models lists, or off for OpenCode's own default
+                       (Claude Sonnet 5.5). An update keeps the stage's setting unless you give this option.
 
 Later life of the system (they read or change this deployment only; --profile, --region and --account-id select it):
   --status        what is deployed, which build runs, what the last setup did, whether the client fits the stage

@@ -421,6 +421,12 @@ full_plan() {
   if [ -n "${ACCT_DEFAULT_ENGINE:-}" ]; then
     say "  default engine: $ACCT_DEFAULT_ENGINE. A run uses it when the user names no engine (--engine or default_engine)."
   fi
+  if [ -n "${ACCT_OPENCODE_DEFAULT_MODEL:-}" ]; then
+    say "  OpenCode default model: $ACCT_OPENCODE_DEFAULT_MODEL. A run on OpenCode uses it when the user picks no model (--model, HAMH_MODEL or default_model)."
+    if full_model_needs_sharing "$ACCT_OPENCODE_DEFAULT_MODEL" opencode; then
+      say "                 It needs provider data sharing, so a start on it with sharing off is refused until the user turns sharing on."
+    fi
+  fi
   if [ -n "${ACCT_REPO_NAMES:-}" ]; then
     say "  repository names: ${ACCT_REPO_NAMES//,/, }. A run may open a pull request only in a CodeCommit repository with a matching name. The stage operator must also allow that repository."
   fi
@@ -558,7 +564,7 @@ full_plan() {
       say "  guard:         the update takes the stage's deploy lock, so the stage starts no new runs, and waits up to $(full_minutes "$WAIT_FOR_RUNS") for the active runs to end (--wait-for-runs). No run is cancelled."
       say "                 The build also refuses worker runtime changes while runs are active."
       if [ "${ACTIVE_RUN_COUNT:-0}" -gt 0 ]; then
-        say "  active runs:   $ACTIVE_RUN_COUNT running run(s): $(full_first_runs). The update waits up to $(full_minutes "$WAIT_FOR_RUNS") for them to end; new runs are refused meanwhile. No run is cancelled."
+        say "  active runs:   $ACTIVE_RUN_COUNT running run(s): $(full_first_runs). The update waits up to $(full_minutes "$WAIT_FOR_RUNS") for them to end; new runs wait in the stage's queue meanwhile (an older $HAMH_CLIENT_BIN's start is refused). No run is cancelled."
       fi
     else
       say "  guard:         Active runs stop ./setup.sh --update with exit 7 before anything is installed or built."
@@ -982,7 +988,7 @@ full_runs_gate() {
           "Run $(rn_retry_command) again when they have ended, or give a longer --wait-for-runs."
       fi
       if [ "$failed" -eq 0 ]; then
-        say "Waiting for $ACTIVE_RUN_COUNT active run(s) to end: $(((left + minute - 1) / minute)) min left. New runs are refused meanwhile. No run is cancelled."
+        say "Waiting for $ACTIVE_RUN_COUNT active run(s) to end: $(((left + minute - 1) / minute)) min left. New runs wait in the stage's queue meanwhile (an older $HAMH_CLIENT_BIN's start is refused). No run is cancelled."
         log_line "waiting for $ACTIVE_RUN_COUNT active run(s): $ACTIVE_RUNS"
         waited=1
       fi
@@ -1835,12 +1841,13 @@ full_summary() {
   say "  First command: $HAMH_CLIENT_BIN \"Build a small command-line todo app in Python with tests\" --s3-only --direct"
 }
 
-# full_default_model_id <id or short name>: the id of the selectable model of the default engine in engine/catalog/models.json that the value names (an exact id, or a
-# short name in any case), in FULL_MODEL_ID; status 1 when the list names none. FULL_MODEL_CHOICES is the list of choices for a message.
+# full_default_model_id <id or short name> [<engine>]: the id of the selectable model of the engine
+# in engine/catalog/models.json that the value names (an exact id, or a short name in any case), in FULL_MODEL_ID; status 1
+# when the list names none. FULL_MODEL_CHOICES is the list of choices for a message.
 FULL_MODEL_ID=""
 FULL_MODEL_CHOICES=""
 full_default_model_id() {
-  local want=$1 file=$SELF_DIR/engine/catalog/models.json flat n=0 id alias engine smoke lower
+  local want=$1 of=${2-} file=$SELF_DIR/engine/catalog/models.json flat n=0 id alias engine smoke lower
   FULL_MODEL_ID=""
   FULL_MODEL_CHOICES=""
   [ -f "$file" ] || return 1
@@ -1853,7 +1860,7 @@ full_default_model_id() {
     engine=$(cl_flat_get "$flat" "models.$n.engine")
     smoke=$(cl_flat_get "$flat" "models.$n.smokeRecordId")
     n=$((n + 1))
-    { [ -z "$engine" ] && [ -n "$smoke" ]; } || continue
+    { [ "$engine" = "$of" ] && [ -n "$smoke" ]; } || continue
     FULL_MODEL_CHOICES="${FULL_MODEL_CHOICES:+$FULL_MODEL_CHOICES, }${alias:+$alias }($id)"
     if [ "$want" = "$id" ] || { [ -n "$alias" ] && [ "$lower" = "$(printf '%s' "$alias" | tr '[:upper:]' '[:lower:]')" ]; }; then
       FULL_MODEL_ID=$id
@@ -1862,16 +1869,16 @@ full_default_model_id() {
   [ -n "$FULL_MODEL_ID" ]
 }
 
-# full_model_needs_sharing <id>: status 0 when the row of the default engine with that id in engine/catalog/models.json needs provider data sharing
-# (`requiresProviderSharing`); a model the list does not name needs none here.
+# full_model_needs_sharing <id> [<engine>]: status 0 when the row of the engine (the default engine, the rows with no `engine`, when none is given)
+# with that id in engine/catalog/models.json needs provider data sharing (`requiresProviderSharing`); a model the list does not name needs none here.
 full_model_needs_sharing() {
-  local want=$1 file=$SELF_DIR/engine/catalog/models.json flat n=0 id
+  local want=$1 of=${2-} file=$SELF_DIR/engine/catalog/models.json flat n=0 id
   [ -f "$file" ] || return 1
   flat=$(json_flat <"$file" 2>/dev/null) || return 1
   while [ "$n" -lt 200 ]; do
     id=$(cl_flat_get "$flat" "models.$n.id")
     [ -n "$id" ] || return 1
-    if [ "$id" = "$want" ] && [ -z "$(cl_flat_get "$flat" "models.$n.engine")" ]; then
+    if [ "$id" = "$want" ] && [ "$(cl_flat_get "$flat" "models.$n.engine")" = "$of" ]; then
       [ "$(cl_flat_get "$flat" "models.$n.requiresProviderSharing")" = true ]
       return
     fi
@@ -1891,4 +1898,18 @@ full_default_model_check() {
     return 0
   fi
   usage_die "--default-model '$DEFAULT_MODEL' is not a model this release lists. Choose one of: ${FULL_MODEL_CHOICES:-the models $HAMH_CLIENT_BIN models lists}, or off."
+}
+
+# full_opencode_default_model_check: --opencode-default-model as given becomes the id of a selectable OpenCode row (OPENCODE_DEFAULT_MODEL), or
+# nothing for off; a value OpenCode's rows do not name, a model of the default engine alone included, is a usage error.
+full_opencode_default_model_check() {
+  if [ "$OPENCODE_DEFAULT_MODEL" = off ]; then
+    OPENCODE_DEFAULT_MODEL=""
+    return 0
+  fi
+  if full_default_model_id "$OPENCODE_DEFAULT_MODEL" opencode; then
+    OPENCODE_DEFAULT_MODEL=$FULL_MODEL_ID
+    return 0
+  fi
+  usage_die "--opencode-default-model '$OPENCODE_DEFAULT_MODEL' is not a model of OpenCode in this release. Choose one of: ${FULL_MODEL_CHOICES:-the OpenCode models $HAMH_CLIENT_BIN models lists}, or off."
 }

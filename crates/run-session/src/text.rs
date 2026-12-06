@@ -366,18 +366,27 @@ pub struct StartedFrom<'a> {
     pub commit: &'a str,
     /// The pull request targets `branch` (the default); `false` when `run.pr_into_base` is off and it targets [`PR_DESTINATION_BRANCH`].
     pub aimed: bool,
+    /// Issue 1161: `branch` is an earlier run's (`harness/<runId>`) and that run opened a pull request, which the gateway reads: once it is
+    /// merged, this pull request targets [`PR_DESTINATION_BRANCH`].
+    pub earlier_pr: bool,
 }
 
 /// Issue 1114: the sentence on the branch the run started from. A run started with `--base <branch>` is no follow-up: its pull request
 /// targets that branch, which the gateway checks still holds the commit (else it targets [`PR_DESTINATION_BRANCH`] and comments why), or
-/// [`PR_DESTINATION_BRANCH`] when `run.pr_into_base` is off.
+/// [`PR_DESTINATION_BRANCH`] when `run.pr_into_base` is off. Issue 1161: for an earlier run's branch with a pull request, also when that
+/// pull request is merged.
 fn started_from_sentence(s: &StartedFrom<'_>) -> String {
     let commit = s.commit.chars().take(12).collect::<String>();
     let (branch, main) = (s.branch, PR_DESTINATION_BRANCH);
     if s.aimed {
+        let merged = if s.earlier_pr {
+            format!(" When the pull request of that run is merged, it targets `{main}` too.")
+        } else {
+            String::new()
+        };
         format!(
             "This run started from the branch `{branch}` at `{commit}`. This pull request targets `{branch}`, so it lists only the commits \
-             this run made. When that branch no longer exists or no longer holds `{commit}`, it targets `{main}` and a comment says why."
+             this run made. When that branch no longer exists or no longer holds `{commit}`, it targets `{main}` and a comment says why.{merged}"
         )
     } else {
         format!(

@@ -225,7 +225,7 @@ async fn follow_up(config: &str, label: &str) -> Value {
             text: "now add the docs".into(),
             head: None,
             engine: None,
-            stage_model: None,
+            stage_models: Default::default(),
         },
         &env,
     )
@@ -237,7 +237,7 @@ async fn follow_up(config: &str, label: &str) -> Value {
     let calls = plane.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert_eq!(calls[0].0, "POST");
-    assert_eq!(calls[0].1, ENDPOINT);
+    assert_eq!(calls[0].1, format!("{ENDPOINT}?duringUpdate=wait"));
     assert_eq!(calls[0].2["continueFrom"], json!({"runId": RUN}));
     calls[0].2.clone()
 }

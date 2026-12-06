@@ -44,6 +44,10 @@ delivery) and (the run machine and `run-session`). `statemachines/` holds the tw
 - The stage's own default engine (`lib/config.ts` `parseDefaultEngine`, `STAGE_DEFAULT_ENGINES`, `DEFAULT_ENGINE`; `lib/stacks/control.ts`; test `test/default-engine.test.ts`): the
   optional `defaultEngine` of the account-file entry is the lowercase id of an engine this release deploys (`STAGE_DEFAULT_ENGINES`, held equal to `RUN_ENGINE_SET` by the test);
   the control-api function gets it as `HAMH_DEFAULT_ENGINE` and the control stack prints the output `DefaultEngine`, both only when it is set.
+- The stage's own default model for OpenCode:
+  the optional `opencodeDefaultModel` of the account-file entry is the `id` of a row of OpenCode in
+  `engine/catalog/models.json` with a smoke record; the control-api function gets it as `HAMH_OPENCODE_DEFAULT_MODEL` and the control stack prints the output
+  `OpenCodeDefaultModel`, both only when it is set. `defaultModel` stays the default model of the default engine.
 - Stacks, in deploy order (`scripts/lib/deploy.py` DEPLOY_PRIORITY, then the manifest's dependencies): `network` (the VPC, one NAT gateway and
   Network Firewall allowlist of the Bedrock names of the other inference Regions, the Mantle names and `api.osv.dev`; interface endpoints; the S3
   gateway endpoint policy that binds each bucket pattern to its owner or, for AgentCore session storage, to the AgentCore service principal; Route 53 Resolver query logging), `security` (the data key, the engine-policy signing key, the
@@ -54,9 +58,8 @@ delivery) and (the run machine and `run-session`). `statemachines/` holds the tw
   `runtimes` (the worker ECR repository, the image-build CodeBuild project, and with an image the runtime, the requireMMDSV2 custom
   resource, the `live` endpoint and the runtime ARN parameter; the runtime resources carry no `description`, because AgentCore makes a runtime version for every change of a runtime's
   configuration, the description included, and a version made that way lacks the requireMMDSV2 flag that the custom resource applies only when the image changes; `test/runtimes.test.ts` and
-  `test/instances.test.ts` pin it), `orchestration` (`lib/stacks/orchestration-direct.ts`: `run-session`, the Standard
-  machines `hamh-direct-run` and `hamh-direct-run-ended`, the EventBridge rule between them, and `hamh-direct-hold`, which holds a run the stage
-  starts itself: its role invokes run-session and starts the run machine only; control-api may start and stop its executions) and `observability` (the run-tokens saved query; no trail, alarm or dashboard of its own: the only alarms of the stage are the four on the Tavily key, in the control stack).
+  `test/instances.test.ts` pin it), `orchestration`
+  and `observability` (the run-tokens saved query; no trail, alarm or dashboard of its own: the only alarms of the stage are the four on the Tavily key, in the control stack).
 - Two phases: without `HAMH_WORKER_IMAGE` and `HAMH_DELIVERY_IMAGE` only the repositories, roles and the stage's non-image resources deploy
   (phase 1); with digest-pinned images (`<repo>@sha256:<64 hex>`, else the app throws) the runtime, its custom resource and endpoint, and the delivery
   functions deploy (phase 2). `lib/entry.ts` reads the settings of one deploy, and every variable the app reads (these twelve, the account selector, the accounts file, the owner, the repository-name rule and the AgentCore storage accounts) goes through `lib/env.ts`: `HAMH_LAMBDA_DIR` (required; it must hold

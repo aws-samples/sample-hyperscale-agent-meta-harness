@@ -32,6 +32,7 @@ pub mod busy;
 pub mod command;
 pub mod files;
 pub mod harness;
+pub mod heard;
 pub mod machine;
 pub mod rounds;
 pub mod settings;
@@ -205,6 +206,18 @@ pub fn hook_with(env: &HookEnv, settings: GoalSettings) -> Option<Arc<dyn Direct
     GoalHook::for_engine(&env.engine, settings).map(|h| h as Arc<dyn DirectHook>)
 }
 
+/// As [`hook_with`], listening to the user's messages `feed` reports (issue 1155): the standard set wires it to the message module.
+pub fn hook_hearing(
+    env: &HookEnv,
+    settings: GoalSettings,
+    feed: &crate::direct::hooks::UserMessages,
+) -> Option<Arc<dyn DirectHook>> {
+    GoalHook::for_engine(&env.engine, settings).map(|h| {
+        h.hear(feed);
+        h as Arc<dyn DirectHook>
+    })
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -285,6 +298,12 @@ enum Phase {
     Final {
         brake: Brake,
     },
+    /// A message of the user that begins with "stop" ended the loop (issue 1155): the plugin's state file is cleared, so the engine
+    /// starts no more goal rounds; a round already under way finishes, then the module has no opinion and the run ends as the engine
+    /// stopped. Not a brake: the run gets no words of the harness.
+    Stopping {
+        since: Instant,
+    },
     Finished,
 }
 
@@ -322,6 +341,14 @@ struct Core {
     last_tree: Option<String>,
     /// The loop the harness drives: the follow-up the module voted and the driver has not yet reported as sent.
     followup: Option<String>,
+    /// Issue 1155: the messages of the user this module heard, counted from 1.
+    messages: usize,
+    /// Issue 1155: the texts of those messages that are part of the goal, oldest first.
+    heard: Vec<String>,
+    /// Issue 1155, the loop the harness drives: the round in flight began with this message of the user.
+    after_message: Option<usize>,
+    /// Issue 1155, the loop the harness drives: the round in flight began with this message, which ends the loop.
+    stop_message: Option<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -597,6 +624,120 @@ impl std::fmt::Debug for GoalHook {
 }
 
 impl GoalHook {
+    /// Listens to the user's messages the message module delivers (issue 1155); see [`GoalHook::user_message`].
+    pub fn hear(self: &Arc<Self>, feed: &crate::direct::hooks::UserMessages) {
+        let me = Arc::downgrade(self);
+        feed.listen(Arc::new(move |text: &str| {
+            if let Some(h) = me.upgrade() {
+                h.user_message(text);
+            }
+        }));
+    }
+
+    /// A message of the user went out to the engine (issue 1155). While the loop runs, a message whose first word is "stop" ends it
+    /// (the loop the harness drives sends nothing after the engine's answer; the plugin's state file is cleared and the module waits for the round under way),
+    /// and every other message is part of the goal from now on: the loop the harness drives quotes it in its prompts, and the goal of the
+    /// plugin's state file gets it at once, so the plugin's next question quotes it. Called at the delivery, on the message module's
+    /// thread, before the engine's run that answers the message can end. Nothing happens with `AGENTD_GOAL_MESSAGES` off or when the loop
+    /// is not running (off, braking, ended). With the request's `goal.promptAsGoal: false` (`run.prompt_as_goal = false`) no message ends
+    /// the loop and none is quoted: a message whose first word is "stop" is an ordinary message.
+    pub fn user_message(&self, text: &str) {
+        let cfg = self.cfg().clone();
+        if !cfg.follow_messages {
+            return;
+        }
+        // The user's switch of the prompt as the goal (`run.prompt_as_goal = false`) turns the Stop rule off too.
+        let stop = cfg.stop_messages && heard::is_stop_message(text);
+        let harness = self.drives_itself();
+        let (n, state, owner) = {
+            let mut c = lock(&self.core);
+            // A stop is final: in the loop the harness drives it waits for the end of its round, and a later message does not undo it.
+            if !matches!(c.phase, Phase::Armed | Phase::Running) || c.stop_message.is_some() {
+                return;
+            }
+            c.messages += 1;
+            let n = c.messages;
+            if !stop && cfg.quote_messages {
+                c.heard.push(text.to_string());
+            }
+            if harness {
+                if stop {
+                    c.stop_message = Some(n);
+                } else {
+                    c.after_message = Some(n);
+                }
+            }
+            (n, c.paths.as_ref().and_then(|p| p.state.clone()), c.owner)
+        };
+        let label = self.engine.label;
+        let fields = json!({"message": n});
+        if stop {
+            let words = match &state {
+                Some(state) if !harness => {
+                    if let Err(e) = write_state(state, &cleared_state(), owner)
+                        && let Some(env) = self.env()
+                    {
+                        env.log.line(&format!(
+                            "direct turn goal loop: the state file could not be cleared: {e}"
+                        ));
+                    }
+                    lock(&self.core).phase = Phase::Stopping { since: now() };
+                    format!(
+                        "Goal loop: your message {n} begins with Stop, so the goal is cleared and {label} starts no more goal rounds; a round already under way finishes first."
+                    )
+                }
+                _ => format!(
+                    "Goal loop: your message {n} begins with Stop, so no goal prompt follows {label}'s answer to it."
+                ),
+            };
+            self.note_with("stop", &words, fields);
+            return;
+        }
+        let words = if !cfg.quote_messages {
+            format!(
+                "Goal loop: your message {n} is taken; the goal stays the fixed goal text, so the goal prompts do not quote it."
+            )
+        } else if heard::fits(text) {
+            format!(
+                "Goal loop: your message {n} is part of the goal now; {label}'s goal prompts after it quote it."
+            )
+        } else {
+            format!(
+                "Goal loop: your message {n} is part of the goal now; it is too long to quote, so {label}'s goal prompts name it."
+            )
+        };
+        if cfg.quote_messages
+            && !harness
+            && let Some(state) = &state
+        {
+            self.write_goal(state, owner);
+        }
+        self.note_with("message", &words, fields);
+    }
+
+    /// The goal text the loop quotes now: the run's goal text and the user's later messages under it (issue 1155).
+    fn goal_now(&self) -> String {
+        let heard = lock(&self.core).heard.clone();
+        heard::goal_with_messages(&self.cfg().goal_text, &heard)
+    }
+
+    /// Gives the open records of the plugin's state file the goal text of now ([`state::with_goal`]); writes nothing when they hold it
+    /// already. The plugin writes the file without a lock, so a write of the plugin that began before this one can put the old text
+    /// back: every look of a running loop calls this again ([`GoalHook::advance`]).
+    fn write_goal(&self, state: &std::path::Path, owner: Option<(u32, u32)>) {
+        let Some(bytes) = crate::direct::snapshot::read_regular_nofollow(state) else {
+            return;
+        };
+        if let Some(text) = state::with_goal(&bytes, &self.goal_now())
+            && let Err(e) = write_state(state, &text, owner)
+            && let Some(env) = self.env()
+        {
+            env.log.line(&format!(
+                "direct turn goal loop: the goal could not be written: {e}"
+            ));
+        }
+    }
+
     /// The module for the engine profile `engine`, or `None` when it is off: switched off, an engine with no goal plugin, or no plugin
     /// folder (`lock.json`) in `settings.plugin_dir`.
     pub fn for_engine(engine: &str, settings: GoalSettings) -> Option<Arc<Self>> {
@@ -696,6 +837,10 @@ impl GoalHook {
                 seen: BTreeSet::new(),
                 last_tree: None,
                 followup: None,
+                messages: 0,
+                heard: Vec::new(),
+                after_message: None,
+                stop_message: None,
             }),
             wire: Mutex::new(WireState::default()),
             reader: Mutex::new(None),
@@ -1013,7 +1158,10 @@ impl GoalHook {
     fn rearm(&self) {
         let (paths, owner) = {
             let c = lock(&self.core);
-            if matches!(c.phase, Phase::Off | Phase::Finished | Phase::Final { .. }) {
+            if matches!(
+                c.phase,
+                Phase::Off | Phase::Finished | Phase::Final { .. } | Phase::Stopping { .. }
+            ) {
                 return;
             }
             (c.paths.clone(), c.owner)
@@ -1024,13 +1172,7 @@ impl GoalHook {
             return;
         };
         let created = format_rfc3339(now_unix());
-        if write_state(
-            state,
-            &pending_state(&self.cfg().goal_text, &created),
-            owner,
-        )
-        .is_err()
-        {
+        if write_state(state, &pending_state(&self.goal_now(), &created), owner).is_err() {
             self.go_off("the goal could not be written for the new session");
             return;
         }
@@ -1233,7 +1375,7 @@ impl GoalHook {
         let stall = lock(&rw.helper).take()?;
         let over = matches!(
             lock(&self.core).phase,
-            Phase::Finished | Phase::Braking { .. } | Phase::Final { .. }
+            Phase::Finished | Phase::Braking { .. } | Phase::Final { .. } | Phase::Stopping { .. }
         );
         if !end.interrupted || over {
             lock(&rw.watch).helper_reset(at);
@@ -1331,6 +1473,7 @@ impl GoalHook {
             Armed,
             Running,
             Braking,
+            Stopping,
         }
         let (kind, paths) = {
             let c = lock(&self.core);
@@ -1339,6 +1482,7 @@ impl GoalHook {
                 Phase::Armed => Kind::Armed,
                 Phase::Running => Kind::Running,
                 Phase::Braking { .. } => Kind::Braking,
+                Phase::Stopping { .. } => Kind::Stopping,
             };
             (kind, c.paths.clone())
         };
@@ -1348,6 +1492,7 @@ impl GoalHook {
         match kind {
             Kind::Idle => TurnVote::Done,
             Kind::Braking => self.drain(at, &paths, end.time_left),
+            Kind::Stopping => self.stopping(at, &paths),
             Kind::Armed => self.advance(at, &paths, true).await,
             Kind::Running => self.advance(at, &paths, false).await,
         }
@@ -1407,6 +1552,14 @@ impl GoalHook {
         };
         let polled = self.poll_rounds();
         let polled_present = polled.present;
+        // Issue 1155: the plugin's own write may have put the goal of before the user's message back.
+        let (has_heard, owner) = {
+            let c = lock(&self.core);
+            (!c.heard.is_empty(), c.owner)
+        };
+        if has_heard {
+            self.write_goal(&state, owner);
+        }
         if !polled.lines.is_empty()
             && let Some(rw) = self.round.get()
         {
@@ -1600,6 +1753,48 @@ impl GoalHook {
             ends,
             status,
         ))
+    }
+
+    /// A look while the user's stop ends the loop ([`Phase::Stopping`]): the engine's rounds are read as the drain reads them; while one is
+    /// under way, or the settle time after the last one has not passed, the run is held and the state file is cleared again if the plugin
+    /// wrote a goal back; then the loop is over and the module has no opinion. No time limit of its own: the run's deadline, the silence
+    /// limit and the brake inside a round bound a round that does not end.
+    fn stopping(&self, at: Instant, paths: &Paths) -> TurnVote {
+        let Some(state) = paths.state.clone() else {
+            return TurnVote::Done;
+        };
+        let polled = self.poll_rounds();
+        let goal = read_state(&state);
+        let (over, owner) = {
+            let mut c = lock(&self.core);
+            for line in polled.lines {
+                match line {
+                    RoundLine::Start { n } => c.machine.observe(at, Obs::Start { n }),
+                    RoundLine::End(end) => c.machine.observe(at, Obs::End { end, fp: Fp::Same }),
+                }
+            }
+            let since = match c.phase {
+                Phase::Stopping { since } => since,
+                _ => at,
+            };
+            let quiet_since = c.machine.last_end_at().map_or(since, |e| e.max(since));
+            let over = !c.machine.open_round()
+                && at.saturating_duration_since(quiet_since) >= c.machine.limits().settle;
+            if over {
+                c.phase = Phase::Finished;
+            }
+            (over, c.owner)
+        };
+        if over {
+            self.watch_done();
+            return TurnVote::Done;
+        }
+        if matches!(goal, GoalState::Seen { pending, active } if pending || active > 0) {
+            let _ = write_state(&state, &cleared_state(), owner);
+        }
+        TurnVote::Wait {
+            until: self.settings.poll,
+        }
     }
 
     /// After a brake: the round in flight may finish, then the run ends. The state file is cleared again if the goal came back.

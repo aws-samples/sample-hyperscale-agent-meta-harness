@@ -137,18 +137,18 @@ fn b869_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
     assert!(!row.security);
     assert_eq!(
         row.help,
-        "On, the engine's goal for the run is your first prompt, followed by the harness's short rule on the goal card and on BLOCKED:; a prompt over about 1,450 bytes is named and not repeated. Off, the goal is 'Finish the task you were given.'"
+        "On, the engine's goal for the run is your first prompt, followed by the harness's short rule on the goal card and on BLOCKED:; a prompt over about 1,450 bytes is named and not repeated. Your later messages join the goal, and one whose first word is Stop ends the goal loop. Off, the goal is 'Finish the task you were given.', it quotes no message, and a message that begins with Stop is an ordinary message."
     );
     // The row is the fifth from the end,
     // after the row of the earlier run's records.
-    assert_eq!(Key::ALL.len(), 60);
-    assert_eq!(ROWS.len(), 60);
-    assert_eq!(KEYS.len(), 60);
-    assert_eq!(Key::ALL[Key::ALL.len() - 8], Key::RunPromptAsGoal);
-    assert_eq!(Key::ALL[Key::ALL.len() - 9], Key::RunRemoveEarlierRecords);
-    assert_eq!(ROWS[ROWS.len() - 8].key, Key::RunPromptAsGoal);
+    assert_eq!(Key::ALL.len(), 61);
+    assert_eq!(ROWS.len(), 61);
+    assert_eq!(KEYS.len(), 61);
+    assert_eq!(Key::ALL[Key::ALL.len() - 9], Key::RunPromptAsGoal);
+    assert_eq!(Key::ALL[Key::ALL.len() - 10], Key::RunRemoveEarlierRecords);
+    assert_eq!(ROWS[ROWS.len() - 9].key, Key::RunPromptAsGoal);
     assert_eq!(
-        KEYS[KEYS.len() - 8],
+        KEYS[KEYS.len() - 9],
         ("run.prompt_as_goal", "run.prompt_as_goal")
     );
 }

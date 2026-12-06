@@ -660,6 +660,34 @@ impl Store for DynamoStore {
         self.get(keys::run_pk(run_id), keys::META.into()).await
     }
 
+    async fn queue_for_update(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+        use aws_sdk_dynamodb::error::ProvideErrorMetadata as _;
+        // One UpdateItem that sets the end of the queue and answers with what it was; DynamoDB applies two of them one after the
+        // other, so two starts at the same moment get two different answers. A role without the grant is the stage's own setup.
+        let out = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::UPDATE_QUEUE_PK))
+            .key("SK", s(keys::META))
+            .update_expression("SET tail = :me")
+            .expression_attribute_values(":me", s(run_id))
+            .return_values(ReturnValue::UpdatedOld)
+            .send()
+            .await;
+        match out {
+            Ok(out) => Ok(out
+                .attributes()
+                .and_then(|a| a.get("tail"))
+                .and_then(|v| v.as_s().ok())
+                .cloned()),
+            Err(e) if e.code() == Some("AccessDeniedException") => {
+                Err(StoreError::NotSetUp(DisplayErrorContext(e).to_string()))
+            }
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+
     async fn get_root_goal(&self, run_id: &str) -> Result<Option<GoalItem>, StoreError> {
         self.get(keys::run_pk(run_id), keys::goal_sk(None)).await
     }

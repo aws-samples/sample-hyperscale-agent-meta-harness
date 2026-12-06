@@ -29,6 +29,8 @@ export interface Target {
   defaultModel?: string;
   /** The stage's own default engine (issue 1065): one of [`STAGE_DEFAULT_ENGINES`]. Absent: the stage names none, and a run uses the built-in default engine. */
   defaultEngine?: string;
+  /** The stage's own default model for OpenCode: the `id` of a selectable model of OpenCode ([`selectableOpencodeDefaultModels`]). Absent: OpenCode's own default. */
+  opencodeDefaultModel?: string;
 }
 
 /** The engines a stage may name as its own default (issue 1065): the engines this release deploys (`RUN_ENGINE_SET` below; a test holds the two equal). It is
@@ -52,6 +54,23 @@ export function selectableDefaultModels(): string[] {
   return (doc.models as any[])
     .filter((m) => m.engine === undefined && typeof m.smokeRecordId === "string" && m.smokeRecordId.trim() !== "")
     .map((m) => m.id as string);
+}
+
+/** The models a stage may name as its own default for OpenCode: the `id` of each row of OpenCode with a smoke record, the rows control-api calls selectable. */
+export function selectableOpencodeDefaultModels(): string[] {
+  const doc = JSON.parse(readFileSync(MODELS_URL, "utf8"));
+  return (doc.models as any[])
+    .filter((m) => m.engine === "opencode" && typeof m.smokeRecordId === "string" && m.smokeRecordId.trim() !== "")
+    .map((m) => m.id as string);
+}
+
+/** The optional `opencodeDefaultModel` of an account-file entry: one of [`selectableOpencodeDefaultModels`]; a short name is the client's and is not taken here. */
+export function parseOpencodeDefaultModel(v: unknown, where: string): string {
+  const ids = selectableOpencodeDefaultModels();
+  if (typeof v !== "string" || !ids.includes(v)) {
+    throw new Error(`${where}: opencodeDefaultModel must be the id of a selectable model of OpenCode (${ids.join(", ")}), not ${JSON.stringify(v)}`);
+  }
+  return v;
 }
 
 /** The optional `defaultModel` of an account-file entry: one of [`selectableDefaultModels`]; a short name is the client's and is not taken here. */
@@ -104,9 +123,12 @@ export function selectTarget(doc: any, env: Record<string, string | undefined>):
     const repoNames = Object.prototype.hasOwnProperty.call(e, "repoNames") ? parseRepoNames(e.repoNames, where) : undefined;
     const defaultModel = Object.prototype.hasOwnProperty.call(e, "defaultModel") ? parseDefaultModel(e.defaultModel, where) : undefined;
     const defaultEngine = Object.prototype.hasOwnProperty.call(e, "defaultEngine") ? parseDefaultEngine(e.defaultEngine, where) : undefined;
+    const opencodeDefaultModel = Object.prototype.hasOwnProperty.call(e, "opencodeDefaultModel")
+      ? parseOpencodeDefaultModel(e.opencodeDefaultModel, where)
+      : undefined;
     return { account: e.account, region: e.region, profile: e.profile, role: e.role, azs: e.azs, azIds: e.azIds,
       invocationLogging: e.invocationLogging, ...(operator ? { operator } : {}), ...(owner ? { owner } : {}), ...(repoNames ? { repoNames } : {}),
-      ...(defaultModel ? { defaultModel } : {}), ...(defaultEngine ? { defaultEngine } : {}) };
+      ...(defaultModel ? { defaultModel } : {}), ...(defaultEngine ? { defaultEngine } : {}), ...(opencodeDefaultModel ? { opencodeDefaultModel } : {}) };
   });
   const seen = new Set<string>();
   for (const t of entries) {
@@ -171,6 +193,10 @@ export const DEFAULT_MODEL: string | undefined = TARGET.defaultModel;
 /** The stage's own default engine (issue 1065): the entry's `defaultEngine`, else none. The control-api function reads it as `HAMH_DEFAULT_ENGINE`, and the control stack
  * prints it as the output `DefaultEngine`, which setup.sh reads to keep it during an update. */
 export const DEFAULT_ENGINE: string | undefined = TARGET.defaultEngine;
+
+/** The stage's own default model for OpenCode: the entry's `opencodeDefaultModel`, else none. The control-api function reads it as
+ * `HAMH_OPENCODE_DEFAULT_MODEL`, and the control stack prints it as the output `OpenCodeDefaultModel`, which setup.sh reads to keep it during an update. */
+export const OPENCODE_DEFAULT_MODEL: string | undefined = TARGET.opencodeDefaultModel;
 
 /**
  * The characters a stage setting is trimmed of (`HAMH_TOOLS_MODE`, `HAMH_KEEP_TAG` and the others): space, tab, line feed, carriage return, form feed and vertical tab. Python's

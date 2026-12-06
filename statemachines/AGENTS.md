@@ -44,6 +44,7 @@ them; `crates/run-session` answers every Task they route.
   in half of the 25,000 events an execution may hold, and a test reads `Check`, `Decide`, `Sleep`, `Launch` and `Done` from this file.
   Placeholders: `RunSessionArn`,
   `RunMachineArn`. `infra/test/statemachines-direct-hold.test.ts` checks the structure; `crates/run-session/tests/i1145_hold.rs` tests the op.
+  The op reads the deploy lock before it answers `start`; the definition did not change for it.
 
 ## Work Guidance
 

@@ -171,6 +171,10 @@ export class DirectOrchestrationStack extends Stack {
       ...runtimeStatements,
       ...instancesStatements,
       { Sid: "RuntimeArn", Effect: "Allow", Action: ["ssm:GetParameter"], Resource: parameterArn },
+      // The hold's look reads the stage's deploy lock before it starts a held run (crates/run-session/src/hold.rs), as control-api reads it
+      // before a start: GetParameter on that one parameter.
+      { Sid: "DeployLockParameter", Effect: "Allow", Action: ["ssm:GetParameter"],
+        Resource: `arn:aws:ssm:${region}:${ACCOUNT}:parameter/hamh/${cfg.stage}/deploy-lock` },
       // `prepare` writes the run's research policy row (research on or off, the limits, the expiry) into the research table,
       // which the control stack creates (named by convention, no reference). One PutItem into the run# partition: no read, update or delete.
       // The table is under the data key, which DataKeyThroughServices already covers.
@@ -242,6 +246,8 @@ export class DirectOrchestrationStack extends Stack {
       environment: { variables: {
         TABLE_NAME: names.table(cfg), BUCKET_NAME: bucket, DATA_KEY_ARN: security.dataKeyArn,
         WORKER_SESSION_ROLE_ARN: workerSessionRoleArn, RUNTIME_ARN_PARAMETER: workerRuntimeParameter,
+        // The stage's deploy lock, which the hold reads before it starts a held run.
+        DEPLOY_LOCK_PARAMETER: `/hamh/${cfg.stage}/deploy-lock`,
         // Absent unless the stage has the Instances part; run-session reads these names to find the Instances runtime and the provider to end a session on.
         ...(!withInstances ? {} : {
           INSTANCES_RUNTIME_ARN_PARAMETER: instancesParameter, CAPACITY_PROVIDER_ID_PARAMETER: providerIdParameter,

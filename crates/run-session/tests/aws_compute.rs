@@ -73,6 +73,7 @@ fn sessions(agentcore: &StaticReplayClient, ssm: Option<&StaticReplayClient>) ->
             name: "/hamh/direct/worker-python-instances-runtime-arn".into(),
         }),
         capacity_provider_parameter: None,
+        deploy_lock_parameter: None,
     }
 }
 

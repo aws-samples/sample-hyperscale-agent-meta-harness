@@ -113,6 +113,26 @@ pub const MAX_START_AHEAD_S: i64 = 364 * 86_400;
 /// the stage): the pause control-api's refusal of a start under a deploy asks for before the next try (its `Retry-After`).
 pub const HOLD_LOOK_AGAIN_S: i64 = 120;
 
+/// The query word of `POST /v1/direct/runs` with which a client asks the stage to queue a start that arrives
+/// while a deploy holds the stage, in place of the 409 `stage-updating`: `duringUpdate=wait` ([`DURING_UPDATE_WAIT`]). A request without
+/// it gets the 409, as every client before the word did; a stage that predates the word ignores it.
+pub const DURING_UPDATE_QUERY: &str = "duringUpdate";
+/// The one value of [`DURING_UPDATE_QUERY`].
+pub const DURING_UPDATE_WAIT: &str = "wait";
+
+/// The pause of a queued run that waits behind the run queued before it once the update has ended: the shortest pause the
+/// hold's Wait state can name (its time has whole seconds).
+pub const QUEUE_LOOK_AGAIN_S: i64 = 1;
+
+/// The time of the next look of a hold while a deploy holds the stage: the next whole multiple of [`HOLD_LOOK_AGAIN_S`] of Unix
+/// time after `now_s`, so the holds of every queued run look at the same moments and the first look after the update finds them together.
+pub fn next_update_look(now_s: i64) -> i64 {
+    now_s
+        .div_euclid(HOLD_LOOK_AGAIN_S)
+        .saturating_add(1)
+        .saturating_mul(HOLD_LOOK_AGAIN_S)
+}
+
 /// Issue 1145: the one shape check of a start condition, for `ham` and control-api; `Some` is the sentence that refuses it. It judges
 /// no state: a time that has passed starts the run at the stage's first look, and the stage reads the run named in `afterRun`.
 pub fn start_when_refusal(w: &crate::api::v1::StartWhen, now_epoch_s: i64) -> Option<String> {

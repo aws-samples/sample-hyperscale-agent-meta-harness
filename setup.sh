@@ -79,6 +79,8 @@ DEFAULT_MODEL=""
 DEFAULT_MODEL_SET=0
 DEFAULT_ENGINE=""
 DEFAULT_ENGINE_SET=0
+OPENCODE_DEFAULT_MODEL=""
+OPENCODE_DEFAULT_MODEL_SET=0
 # The engines --default-engine may name: the engines this release deploys (infra/lib/config.ts RUN_ENGINE_SET; a test holds the two equal).
 SETUP_ENGINES="cline opencode"
 VERBOSE=0
@@ -312,6 +314,9 @@ Full-setup options:
                        setting unless you give this option.
   --default-engine NAME  the engine a run of the stage uses when the user names none (no --engine or default_engine): cline or opencode, or off
                        for the built-in default (Cline). An update keeps the stage's setting unless you give this option.
+  --opencode-default-model ID|ALIAS  the model a run of the stage on OpenCode uses when the user picks none (no --model, HAMH_MODEL or
+                       default_model). Use an id or short name of an OpenCode row that @CLIENT@ models lists, or off for OpenCode's own default
+                       (Claude Sonnet 5.5). An update keeps the stage's setting unless you give this option.
 
 Later life of the system (they read or change this deployment only; --profile, --region and --account-id select it):
   --status        what is deployed, which build runs, what the last setup did, whether the client fits the stage
@@ -420,6 +425,7 @@ set_opt() { # option value
     --repo-name) REPO_NAMES=${REPO_NAMES:+$REPO_NAMES,}$2; REPO_NAMES_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
     --default-model) DEFAULT_MODEL=$2; DEFAULT_MODEL_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
     --default-engine) DEFAULT_ENGINE=$2; DEFAULT_ENGINE_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
+    --opencode-default-model) OPENCODE_DEFAULT_MODEL=$2; OPENCODE_DEFAULT_MODEL_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
   esac
 }
 
@@ -455,13 +461,13 @@ while [ $# -gt 0 ]; do
     --force-deploy) FORCE_DEPLOY=1 ;;
     --change-operator) CHANGE_OPERATOR=1 ;;
     --preflight-only) PREFLIGHT_ONLY=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
-    --prefix|--endpoint|--profile|--region|--default-repo|--from|--sha256|--build-on|--stage|--azs|--account-id|--revision|--only|--invocation-logging|--repo-name|--default-model|--default-engine|--network-wait-minutes|--wait-for-runs)
+    --prefix|--endpoint|--profile|--region|--default-repo|--from|--sha256|--build-on|--stage|--azs|--account-id|--revision|--only|--invocation-logging|--repo-name|--default-model|--default-engine|--opencode-default-model|--network-wait-minutes|--wait-for-runs)
       [ $# -ge 2 ] || usage_die "$1 needs a value"
       case $2 in --*) usage_die "$1 needs a value, not the option $2" ;; esac
       set_opt "$1" "$2"
       shift
       ;;
-    --prefix=*|--endpoint=*|--profile=*|--region=*|--default-repo=*|--from=*|--sha256=*|--build-on=*|--stage=*|--azs=*|--account-id=*|--revision=*|--only=*|--invocation-logging=*|--repo-name=*|--default-model=*|--default-engine=*|--network-wait-minutes=*|--wait-for-runs=*)
+    --prefix=*|--endpoint=*|--profile=*|--region=*|--default-repo=*|--from=*|--sha256=*|--build-on=*|--stage=*|--azs=*|--account-id=*|--revision=*|--only=*|--invocation-logging=*|--repo-name=*|--default-model=*|--default-engine=*|--opencode-default-model=*|--network-wait-minutes=*|--wait-for-runs=*)
       set_opt "${1%%=*}" "${1#*=}" ;;
     *) usage_die "unknown option: $1" ;;
   esac
@@ -487,6 +493,12 @@ if [ "$DEFAULT_MODEL_SET" = 1 ]; then # the shape here; the model list is read o
   [ -n "$DEFAULT_MODEL" ] || usage_die "--default-model has an empty value. Use a model id or short name that $HAMH_CLIENT_BIN models lists, or off."
   case $DEFAULT_MODEL in
     *[!A-Za-z0-9._:-]*) usage_die "--default-model '$DEFAULT_MODEL' is not a model id or short name. Use one that $HAMH_CLIENT_BIN models lists, or off." ;;
+  esac
+fi
+if [ "$OPENCODE_DEFAULT_MODEL_SET" = 1 ]; then # issue 1161: the shape here; the list of OpenCode is read with the helper files (full_opencode_default_model_check)
+  [ -n "$OPENCODE_DEFAULT_MODEL" ] || usage_die "--opencode-default-model has an empty value. Use the id or short name of an OpenCode model that $HAMH_CLIENT_BIN models lists, or off."
+  case $OPENCODE_DEFAULT_MODEL in
+    *[!A-Za-z0-9._:-]*) usage_die "--opencode-default-model '$OPENCODE_DEFAULT_MODEL' is not a model id or short name. Use one of OpenCode that $HAMH_CLIENT_BIN models lists, or off." ;;
   esac
 fi
 if [ "$DEFAULT_ENGINE_SET" = 1 ]; then # issue 1065: an engine this release deploys, in any case, or off
@@ -601,10 +613,16 @@ if [ -n "$CMD" ]; then
   if [ "$CMD" != update ] && [ "$DEFAULT_ENGINE_SET" = 1 ]; then
     usage_die "--$CMD does not take --default-engine. --default-engine sets the default engine of the stage deployed by --full or --update."
   fi
+  if [ "$CMD" != update ] && [ "$OPENCODE_DEFAULT_MODEL_SET" = 1 ]; then
+    usage_die "--$CMD does not take --opencode-default-model. --opencode-default-model sets the OpenCode default model of the stage deployed by --full or --update."
+  fi
 else
   if [ "$FULL_ONLY" = 1 ]; then
     if [ "$DEFAULT_MODEL_SET" = 1 ] && [ "$MODE" = client ]; then
       usage_die "--client-only does not take --default-model. --default-model sets the default model of the stage deployed by the full setup. Set your own with $HAMH_CLIENT_BIN config set default_model <alias>."
+    fi
+    if [ "$OPENCODE_DEFAULT_MODEL_SET" = 1 ] && [ "$MODE" = client ]; then
+      usage_die "--client-only does not take --opencode-default-model. --opencode-default-model sets the OpenCode default model of the stage deployed by the full setup. Set your own with $HAMH_CLIENT_BIN config set default_model <alias>."
     fi
     if [ "$DEFAULT_ENGINE_SET" = 1 ] && [ "$MODE" = client ]; then
       usage_die "--client-only does not take --default-engine. --default-engine sets the default engine of the stage deployed by the full setup. Set your own with $HAMH_CLIENT_BIN config set default_engine <name>."
@@ -1477,6 +1495,10 @@ fi
 # --default-model names a model of the list this release ships, as an id or a short name; the account file gets its id (issue 1065).
 if [ "$DEFAULT_MODEL_SET" = 1 ] && [ "$HELPERS_OK" = 1 ]; then
   full_default_model_check
+fi
+# --opencode-default-model names a model of OpenCode in that list; the account file gets its id.
+if [ "$OPENCODE_DEFAULT_MODEL_SET" = 1 ] && [ "$HELPERS_OK" = 1 ]; then
+  full_opencode_default_model_check
 fi
 need_helpers() { # what needs them
   [ "$HELPERS_OK" = 1 ] || die "$1 needs the helper files in scripts/setup/ of the repository, and they are missing next to this setup.sh. Get the whole repository (git clone) and run its setup.sh. A client-only setup needs setup.sh alone."

@@ -18,7 +18,9 @@
 //! an edited one is kept and the output says so. The review file is brought up to date the same way from its own list,
 //! with the same `updated` line; any other `review.md` is kept as it is. `edit` opens a file in
 //! `$VISUAL`, `$EDITOR`, else `vi`, then validates it; `show` prints what the next run would send, the skills included. None of them needs the
-//! network, a config file or AWS credentials.
+//! network, a config file or AWS credentials; while `default_engine` is unset, the two texts that name the next run's engine
+//! ask the caller's read of the stage's default engine at the point where one is printed (issue 1161), so a command that prints neither
+//! makes no call, and a stage that does not answer changes nothing else.
 
 use ham_core::command::{Pack, RulesCommand};
 use ham_core::config::{LifecycleFlow, lifecycle_flow};
@@ -428,22 +430,46 @@ fn ensure_dir(dir: &Path, what: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// The engine the person's settings select for the next run: `default_engine` of `config.toml`, else the default engine. It is
-/// the name in a text about rules files that has no run at hand. A config file that cannot be read, and a value that names no engine a
-/// person can choose, read as the default engine here: these texts only name an engine, and a start refuses such a file in its own words.
-pub fn next_run_engine(env: Env<'_>) -> &'static ham_core::engines::Engine {
-    crate::config_cmd::load_file(env)
+/// The stage's own default engine (issue 1065) for the texts that name the next run's engine: the caller's one bounded read of the stage, or
+/// nothing to ask. [`run`] calls it only when such a text is printed and at most once (issue 1161), so a rules command that prints none makes no call.
+pub type StageEngine<'a> = &'a dyn Fn() -> Option<String>;
+
+/// The engine the text names, worked out only when the text is printed.
+type EngineFn<'a> = &'a dyn Fn() -> &'static ham_core::engines::Engine;
+
+/// The engine the person's settings select for the next run: `default_engine` of `config.toml`, else the stage's own default engine,
+/// else the default engine, the order a start resolves it
+/// in (`ham_core::engines::resolve_with_stage`). It is the name in a text about rules files that has no run at hand. A config file that cannot be
+/// read, a value that names no engine a person can choose and a stage engine this ham does not offer read as the default engine here: these texts
+/// only name an engine, and a start refuses such a value in its own words.
+pub fn next_run_engine(env: Env<'_>, stage: StageEngine<'_>) -> &'static ham_core::engines::Engine {
+    let file = crate::config_cmd::load_file(env)
         .ok()
-        .and_then(|loaded| {
-            ham_core::engines::resolve(None, loaded.read.config.default_engine.as_deref()).ok()
-        })
-        .map_or_else(ham_core::engines::default_engine, |(engine, _)| engine)
+        .and_then(|loaded| loaded.read.config.default_engine);
+    let stage = if ham_core::engines::wants_stage_engine(None, file.as_deref()) {
+        stage()
+    } else {
+        None
+    };
+    ham_core::engines::resolve_with_stage(None, file.as_deref(), stage.as_deref()).map_or_else(
+        |_| ham_core::engines::default_engine(),
+        |(engine, _)| engine,
+    )
+}
+
+/// A rule file's problem in words: only the refusal of a file named `AGENTS.md` names an engine, so only that one asks for it ([`next_run_engine`]).
+fn rule_words(e: &RuleError, engine: EngineFn<'_>) -> String {
+    if e.problem == Problem::ReservedName {
+        e.words_for(Some(engine().id))
+    } else {
+        e.to_string()
+    }
 }
 
 /// `ham rules init`: the default rules file where the directory holds none, and `continue.md` and `review.md` where there is none. A default
 /// rules file or a review file that is already there is brought up to date when it holds exactly an earlier default (nobody edited it); an
-/// edited one is kept. `engine` is the engine the line about the nudge file names ([`next_run_engine`]).
-fn init(p: &Paths, engine: &ham_core::engines::Engine, out: &mut dyn Write) -> Result<(), String> {
+/// edited one is kept. `engine` gives the engine the line about a new nudge file names ([`next_run_engine`]); a nudge file that is kept names none.
+fn init(p: &Paths, engine: EngineFn<'_>, out: &mut dyn Write) -> Result<(), String> {
     ensure_dir(&p.dir, "the rules")?;
     let default = p.dir.join(DEFAULT_RULES_NAME);
     let has_rules = std::fs::read_dir(&p.dir)
@@ -504,7 +530,7 @@ fn init(p: &Paths, engine: &ham_core::engines::Engine, out: &mut dyn Write) -> R
             format!(
                 "created {}: what {} is told when it stops without saying it is done. Change it with: ham rules edit continue",
                 p.continue_md.display(),
-                engine.name
+                engine().name
             ),
         );
     } else {
@@ -667,7 +693,7 @@ fn chosen_flow(env: Env<'_>) -> Result<LifecycleFlow, String> {
 /// limits (the rule file count), or a skills folder asked for with `--skills` that is a link or has no room, writes nothing.
 fn init_pack(
     p: &Paths,
-    engine: &ham_core::engines::Engine,
+    engine: EngineFn<'_>,
     skills: Option<(&Path, SkillsMode)>,
     opts: PackOpts,
     out: &mut dyn Write,
@@ -701,7 +727,7 @@ fn init_pack(
         ));
     }
     if p.dir.exists() {
-        let mut all = read_rules_path(&p.dir).map_err(|e| e.words_for(Some(engine.id)))?;
+        let mut all = read_rules_path(&p.dir).map_err(|e| rule_words(&e, engine))?;
         if default_new {
             all.push(ham_core::rules::rule_file(
                 DEFAULT_RULES_NAME,
@@ -714,7 +740,7 @@ fn init_pack(
                 .filter(|r| creates.contains(&r.path.as_str()))
                 .cloned(),
         );
-        validate_rule_files(&all).map_err(|e| e.words_for(Some(engine.id)))?;
+        validate_rule_files(&all).map_err(|e| rule_words(&e, engine))?;
     }
     // The skills: written when there is room; otherwise `--skills` stops here and a bare install says what it left out and what to do.
     let mut left_out: Option<String> = None;
@@ -890,7 +916,14 @@ pub(crate) fn run_editor(editor: &str, file: &Path) -> Result<(), String> {
 }
 
 /// `ham rules edit [<file.md>|continue|review]`.
-fn edit(p: &Paths, which: Option<&str>, env: Env<'_>, out: &mut dyn Write) -> Result<(), String> {
+fn edit(
+    p: &Paths,
+    which: Option<&str>,
+    env: Env<'_>,
+    stage_engine: StageEngine<'_>,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let engine = || next_run_engine(env, stage_engine);
     let editing_continue = which == Some("continue") || which == Some(CONTINUE_NAME);
     let editing_review = which == Some("review") || which == Some(REVIEW_NAME);
     let file = if editing_continue {
@@ -899,15 +932,14 @@ fn edit(p: &Paths, which: Option<&str>, env: Env<'_>, out: &mut dyn Write) -> Re
         p.review_md.clone()
     } else {
         let name = which.unwrap_or(DEFAULT_RULES_NAME);
-        validate_rule_name(name)
-            .map_err(|pr| RuleError::new(name, pr).words_for(Some(next_run_engine(env).id)))?;
+        validate_rule_name(name).map_err(|pr| rule_words(&RuleError::new(name, pr), &engine))?;
         p.dir.join(name)
     };
     // A missing file starts from init (the defaults), a new named rule from an empty file. The lines of that init are printed: it
     // also brings an unedited earlier default of the rules file or of the review file up to date, and that is said.
     if !file.exists() {
         if editing_continue || editing_review || which.is_none() {
-            init(p, next_run_engine(env), out)?;
+            init(p, &engine, out)?;
         } else {
             ensure_dir(&p.dir, "the rules")?;
             create_once(&file, "")?;
@@ -932,7 +964,7 @@ fn edit(p: &Paths, which: Option<&str>, env: Env<'_>, out: &mut dyn Write) -> Re
     if let Err(e) = check {
         return Err(format!(
             "{}\nham: fix it with: ham rules edit{}",
-            e.words_for(Some(next_run_engine(env).id)),
+            rule_words(&e, &engine),
             if editing_continue {
                 " continue".to_string()
             } else if editing_review {
@@ -997,6 +1029,7 @@ const NO_SKILLS_SENT: &str = "--no-skills: no skills are sent";
 fn show(
     p: &Paths,
     env: Env<'_>,
+    stage_engine: StageEngine<'_>,
     from: &ShowFrom<'_>,
     json_out: bool,
     out: &mut dyn Write,
@@ -1010,8 +1043,8 @@ fn show(
             if rules.is_none() && !dir.exists() {
                 return Err(no_rules_message(dir));
             }
-            let files =
-                read_rules_path(dir).map_err(|e| e.words_for(Some(next_run_engine(env).id)))?;
+            let files = read_rules_path(dir)
+                .map_err(|e| rule_words(&e, &|| next_run_engine(env, stage_engine)))?;
             if files.is_empty() {
                 return Err(no_rules_message(dir));
             }
@@ -1147,10 +1180,13 @@ fn show(
 }
 
 /// Runs a `ham rules` command; returns the exit code. Output goes to `out`, errors to `err` (the shell passes standard error; the chat
-/// box passes a captured one, so nothing is drawn over the screen). `edit` hands the terminal to the editor.
+/// box passes a captured one, so nothing is drawn over the screen). `edit` hands the terminal to the editor. `stage_engine` reads the stage's
+/// own default engine for the texts that name the next run's engine ([`next_run_engine`]); it is called only when one of them is printed, at
+/// most once for the command, and a command that prints none makes no call (issue 1161).
 pub fn run(
     cmd: &RulesCommand,
     env: Env<'_>,
+    stage_engine: StageEngine<'_>,
     json_out: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -1159,6 +1195,10 @@ pub fn run(
         Ok(p) => p,
         Err(e) => return fail(err, e),
     };
+    let asked: std::cell::OnceCell<Option<String>> = std::cell::OnceCell::new();
+    let once = || asked.get_or_init(stage_engine).clone();
+    let stage_engine: StageEngine<'_> = &once;
+    let engine = || next_run_engine(env, stage_engine);
     // The pack's install: the contract always, and the skills as `mode` says (their folder is resolved only when they are wanted).
     let install =
         |mode: SkillsMode, skills_as_rules: bool, out: &mut dyn Write| -> Result<(), String> {
@@ -1173,7 +1213,7 @@ pub fn run(
             let flow = chosen_flow(env)?;
             init_pack(
                 &p,
-                next_run_engine(env),
+                &engine,
                 dir.as_deref().map(|d| (d, mode)),
                 PackOpts {
                     contract: true,
@@ -1190,7 +1230,7 @@ pub fn run(
         RulesCommand::InitNoSkills => install(SkillsMode::No, false, out),
         RulesCommand::InitPack {
             pack: Pack::None, ..
-        } => init(&p, next_run_engine(env), out),
+        } => init(&p, &engine, out),
         // `--skills-as-rules` renders the skill bodies as rules: it writes no skills folder unless `--skills` is also given. A bare
         // `--pack lifecycle` is the pack's default install, the same as a bare `ham rules init`.
         RulesCommand::InitPack {
@@ -1207,7 +1247,7 @@ pub fn run(
             };
             install(mode, *skills_as_rules, out)
         }
-        RulesCommand::Edit { which } => edit(&p, which.as_deref(), env, out),
+        RulesCommand::Edit { which } => edit(&p, which.as_deref(), env, stage_engine, out),
         RulesCommand::Show {
             rules,
             no_rules,
@@ -1217,6 +1257,7 @@ pub fn run(
         } => show(
             &p,
             env,
+            stage_engine,
             &ShowFrom {
                 rules: rules.as_deref(),
                 no_rules: *no_rules,

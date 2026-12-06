@@ -209,11 +209,19 @@ fn parameters(route: &Route) -> Vec<Value> {
         .map(|name| json!({"name": name, "in": "path", "required": true, "schema": {"type": "string"}}))
         .collect();
     match route.operation_id {
-        "startDirectRun" => params.push(json!({
-            "name": "Idempotency-Key", "in": "header", "required": true,
-            "description": "Client-generated key; a repeat with the same key returns the original run.",
-            "schema": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]{1,128}$"}
-        })),
+        "startDirectRun" => {
+            params.push(json!({
+                "name": "Idempotency-Key", "in": "header", "required": true,
+                "description": "Client-generated key; a repeat with the same key returns the original run.",
+                "schema": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]{1,128}$"}
+            }));
+            // A start that arrives while a deploy holds the stage waits in the stage's queue.
+            params.push(json!({
+                "name": crate::direct::DURING_UPDATE_QUERY, "in": "query", "required": false,
+                "description": "wait: a start that arrives while the stage is being updated waits in the stage's queue and starts after the update, in the order it arrived, in place of the 409 stage-updating.",
+                "schema": {"type": "string", "enum": [crate::direct::DURING_UPDATE_WAIT]}
+            }));
+        }
         "listRuns" => params.push(json!({"name": "nextToken", "in": "query", "required": false, "schema": {"type": "string"}})),
         "getEvents" => {
             params.push(json!({"name": "shard", "in": "query", "required": true, "schema": {"type": "integer", "minimum": 0, "maximum": 31}}));

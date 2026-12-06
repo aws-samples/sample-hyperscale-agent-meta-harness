@@ -8,7 +8,7 @@ fail-fast = false
 seccomp-children = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary(~sandbox_) | binary(=direct_messages_reap_sandboxed) | binary(=b790_loopback) | binary(=b1034_memory_launch_run)'
+filter = 'binary(~sandbox_) | binary(=direct_messages_reap_sandboxed) | binary(=b790_loopback) | binary(=b1034_memory_launch_run) | binary(=b1062_report_launch_paths)'
 test-group = 'seccomp-children'
 
 # Every row with `threads-required = 'num-test-threads'` also has `priority = 100`: nextest starts the tests of the highest priority first, so

@@ -47,11 +47,11 @@ fn docs() -> std::collections::BTreeMap<&'static str, Value> {
 }
 
 #[test]
-fn i1146_the_protocol_is_1_76_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.76.0");
+fn i1146_the_protocol_is_1_77_0_in_both_openapi_documents() {
+    assert_eq!(PROTOCOL_VERSION, "1.77.0");
     let docs = docs();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.76.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.76.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.77.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.77.0");
 }
 
 #[test]
@@ -90,6 +90,7 @@ fn i1146_the_answer_without_a_waiting_file_is_the_answer_of_1_71_0() {
         run_id: RUN.into(),
         status: GoalStatus::Active,
         upload: None,
+        waits_for_update: false,
     };
     assert_eq!(
         serde_json::to_string(&r).unwrap(),

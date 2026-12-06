@@ -865,8 +865,9 @@ const FROZEN: &[(&str, &str)] = &[
     ),
     // 1.75.0, the run's base in the session summary (issue 1111). `DirectGit` gains the optional `runBaseSha` (`runtime.schema.json`): the
     // commit the pull request and EVIDENCE.md call Base, when the summary measures from the harness's own commit on it (the DOX starter,
-    // or the commit that takes a follow-up's earlier records out of the work tree); `filesChanged` counts `baseSha..headSha`. A summary
-    // whose base is its measured commit leaves it out and is byte for byte one of 1.74.0, and a reader of 1.74.0 ignores the member.
+    // or the commit that takes a follow-up's earlier records out of the work tree); `filesChanged` counts `baseSha..headSha`. In a summary
+    // whose base is its measured commit the git block leaves it out and is byte for byte the git block of 1.74.0 (the rest of the summary
+    // can still hold the `changedFiles` below), and a reader of 1.74.0 ignores the member.
     // With it, 1.75.0 carries the files each round of the goal loop changed (issue 1110). `DirectGoalRound` gains the optional
     // `changedFiles`: how many files of the work differ between the tree when the worker read the round's end line and the tree when it
     // read the end line before it, the lifecycle records left out. A round the worker did not measure leaves it out, so its record is byte
@@ -889,6 +890,19 @@ const FROZEN: &[(&str, &str)] = &[
     (
         "1.76.0",
         "50b9ccfa1d05aa9e7847ebd6ec7fa5413b6dedab49aeaf1e2d590c64483c926e",
+    ),
+    // 1.77.0, wording only: the description of `StartDirectRunRequest.removeEarlierRecords` names every kind of record the
+    // worker's commit takes out (the goal card, the run log, the red records, the research notes and any script a run kept there;
+    // openapi-v1.json), and the description of `RunCompletedPayload.detail` states the limit of 1,000 characters where it said 300
+    // (orchestration.schema.json). Its wording changes no member, type or rule.
+    // With it, 1.77.0 carries a start during a stage's update. `startDirectRun` gains the optional query word `duringUpdate`
+    // (`wait`): a start that arrives while a deploy holds the stage waits in the stage's queue. `StartRunResponse` gains the optional
+    // `waitsForUpdate`, `RunSummary` the optional `updateWaitSince`, and the Run item the optional `updateWait` (`UpdateWait {since,
+    // behind}`). A request without the word, and every answer to it, is byte for byte the one of 1.76.0. Both OpenAPI documents change
+    // their info.version. The wire format of every other member is unchanged.
+    (
+        "1.77.0",
+        "1643867779a0d0ca68d7ac61fc06d8d6f8aa649f8bb19d2a5571cf564282e4fb",
     ),
 ];
 
@@ -2000,7 +2014,7 @@ fn i1146_frozen_1_74_0_is_a_new_line_and_the_1_73_0_line_did_not_move() {
         "8dc7950f7b4c58a9a3fd7323c8168090aefc38d2dcc9614f69aa3158c1238573"
     );
     assert_ne!(v173[0].1, v174[0].1);
-    // 1.75.0 followed it (issue 1111): the line after it is that one's.
+    // 1.75.0 followed it (issues 1111, 1110, 1065 and 1114): the line after it is that one's.
     assert_eq!(next_line_after("1.74.0"), Some("1.75.0"));
 }
 
@@ -2061,7 +2075,7 @@ fn i1065_frozen_1_75_0_is_a_new_line_and_the_1_74_0_line_did_not_move() {
 }
 
 /// 1.76.0 (the number of uploaded files of a run in its summary: `RunSummary.uploads`, issue 1157) follows the 1.75.0 line: that line
-/// keeps its hash, the new line differs from it, and it is the newest.
+/// keeps its hash, the new line differs from it, and it was the newest until 1.77.0 followed it.
 #[test]
 fn i1157_frozen_1_76_0_is_a_new_line_and_the_1_75_0_line_did_not_move() {
     let v175: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.75.0").collect();
@@ -2076,7 +2090,45 @@ fn i1157_frozen_1_76_0_is_a_new_line_and_the_1_75_0_line_did_not_move() {
         "59c3226196e046e1300a0678e892f28323267e814ec5ab9b40ee2d9b4fa6f4d3"
     );
     assert_ne!(v175[0].1, v176[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.76.0"));
+    // 1.77.0 followed it: the line after it is that one's.
+    assert_eq!(next_line_after("1.76.0"), Some("1.77.0"));
+}
+
+/// 1.77.0 follows the
+/// 1.76.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn b1062_frozen_1_77_0_is_a_new_line_and_the_1_76_0_line_did_not_move() {
+    let v176: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.76.0").collect();
+    let v177: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.77.0").collect();
+    assert_eq!(
+        (v176.len(), v177.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v176[0].1,
+        "50b9ccfa1d05aa9e7847ebd6ec7fa5413b6dedab49aeaf1e2d590c64483c926e"
+    );
+    assert_ne!(v176[0].1, v177[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.77.0"));
+}
+
+/// 1.77.0 also carries a start during a stage's update:
+/// the 1.76.0 line keeps its hash and the 1.77.0 line differs from it.
+#[test]
+fn b1053_frozen_1_77_0_is_a_new_line_and_the_1_76_0_line_did_not_move() {
+    let v176: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.76.0").collect();
+    let v177: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.77.0").collect();
+    assert_eq!(
+        (v176.len(), v177.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v176[0].1,
+        "50b9ccfa1d05aa9e7847ebd6ec7fa5413b6dedab49aeaf1e2d590c64483c926e"
+    );
+    assert_ne!(v176[0].1, v177[0].1);
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.

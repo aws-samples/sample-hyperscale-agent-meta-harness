@@ -1,0 +1,41 @@
+{
+  "transcripts": "writes_files",
+  "gap_ms": 20,
+  "first": {
+    "text": "Running the command.",
+    "tools": [
+      {
+        "title": "run_commands: sleep 600; echo done",
+        "kind": "execute"
+      }
+    ],
+    "edit": {
+      "path": "notes/started.txt",
+      "text": "the command started\n"
+    },
+    "hold_ms": 30000,
+    "iterations": 2
+  },
+  "rounds": [
+    {
+      "text": "Answered your message.",
+      "iterations": 1
+    },
+    {
+      "text": "Checked the goal; one more check to run.",
+      "delay_ms": 1500,
+      "iterations": 1
+    },
+    {
+      "text": "Ran the command again to completion.",
+      "tools": [
+        {
+          "title": "run_commands: sleep 600; echo done",
+          "kind": "execute"
+        }
+      ],
+      "complete": "ran the command",
+      "iterations": 2
+    }
+  ]
+}

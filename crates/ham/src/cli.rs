@@ -29,7 +29,7 @@ use ham_core::config::{Config, download_dir};
 use ham_core::exit::{ERROR, USAGE, exit_code};
 use ham_core::render::{FinalCard, final_card};
 use ham_core::request::{
-    resolve_run_settings_with_stage_defaults, wants_stage_engine_of, wants_stage_model,
+    resolve_run_settings_with_stage_list, wants_stage_engine_of, wants_stage_model,
 };
 use ham_core::sanitize::sanitize_line;
 use ham_core::state::RunState;
@@ -116,7 +116,8 @@ async fn connect(cfg: &Config, shown: &str) -> Result<CliApi, String> {
     )
     .await?;
     backends.install_title_version();
-    Ok(Api::new(Arc::new(backends)))
+    Ok(Api::new(Arc::new(backends))
+        .waiting_during_update(ham_core::config::wait_for_stage_update(cfg)))
 }
 
 /// The one-stage client of the top-level keys, for `ham-admin`, which administers a single stage.
@@ -224,8 +225,11 @@ pub async fn main_with(args: &[String]) -> i32 {
         }
     };
     // The rules commands, `ham config` and `ham models` read and write local files and the compiled-in model list only: no config
-    // file, network or credentials.
-    if let Some(code) = execute_local(&inv, &env, &Output::live()) {
+    // file, network or credentials. The one exception is the stage's default engine for the texts that name the next run's engine,
+    // read only where such a text is printed (issue 1161).
+    if let Some(code) = execute_local(&inv, &env, &Output::live(), &|| {
+        stage_engine_for_texts(&inv)
+    }) {
         return code;
     }
     // `ham doctor` runs on a file with a bad key and lists what is wrong with it; every other command that needs the stage refuses the file.
@@ -366,7 +370,15 @@ fn read_stdin() -> Result<String, String> {
 }
 
 /// `ham rules`, `ham config` and `ham models`: they need no network, no config file and no credentials. `None` for any other command.
-fn execute_local(inv: &Invocation, env: EnvFn<'_>, out: &Output) -> Option<i32> {
+/// `stage_engine` reads the stage's own default engine for the texts that name the engine of the next run ([`stage_engine_for_texts`] in a
+/// shell, [`execute`] in the message box), which asks only for `ham config get default_engine` ([`names_next_run_engine`]); a rules command
+/// calls it only where it prints such a text (issue 1161, `rules_cmd::run`), so every other command makes no call.
+fn execute_local(
+    inv: &Invocation,
+    env: EnvFn<'_>,
+    out: &Output,
+    stage_engine: crate::rules_cmd::StageEngine<'_>,
+) -> Option<i32> {
     // COMPAT-CAH: a command that writes the user's files is refused, before an editor opens, while only the folder of the earlier command name
     // holds them; `ham config migrate` is the way out.
     if inv.command.writes_config_folder()
@@ -378,13 +390,83 @@ fn execute_local(inv: &Invocation, env: EnvFn<'_>, out: &Output) -> Option<i32> 
     let json = inv.json;
     let (mut o, mut e) = (out.writer(Stream::Out), out.writer(Stream::Err));
     Some(match &inv.command {
-        Command::Rules(r) => crate::rules_cmd::run(r, env, json, &mut o, &mut e),
+        Command::Rules(r) => crate::rules_cmd::run(r, env, stage_engine, json, &mut o, &mut e),
         Command::Lifecycle(l) => crate::lifecycle_cmd::run(l, json, &mut o, &mut e),
-        Command::Config(c) => config_cmd::run_config(c, env, json, &mut o, &mut e),
+        Command::Config(c) => {
+            // `names_next_run_engine` inside the closure picks `config get default_engine`; every other config command gets `None` without a call.
+            let stage = stage_engine();
+            config_cmd::run_config(c, env, stage.as_deref(), json, &mut o, &mut e)
+        }
         Command::Engine(c) => crate::engine_cmd::run(c, env, json, &mut o, &mut e),
         Command::Models => config_cmd::run_models(env, json, &mut o, &mut e),
         _ => return None,
     })
+}
+
+/// How long a text that names the engine of the next run with no run at hand waits for the stage's default engine before it names
+/// the engine it named before: the connection and one `GET /v1/direct/models`, sent once.
+pub const STAGE_ENGINE_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether `inv` may print a text that names the engine of the next run with no run at hand: `ham config get default_engine` (either
+/// spelling of the key) and the `ham rules` commands (the line of `init` for a new nudge file and the refusal of a rule file named `AGENTS.md`;
+/// they ask only where they print one). A command that the earlier name's folder refuses ([`execute_local`]) asks nothing.
+fn names_next_run_engine(inv: &Invocation, env: EnvFn<'_>) -> bool {
+    let named = match &inv.command {
+        Command::Config(ham_core::command::ConfigCommand::Get { key }) => {
+            config_cmd::is_default_engine_key(key)
+        }
+        Command::Rules(_) => true,
+        _ => false,
+    };
+    named
+        && !(inv.command.writes_config_folder()
+            && ham_core::config_dir::write_refusal(env).is_some())
+}
+
+/// The stage's own default engine (issue 1065) as `api` serves it, asked once with no retry and given up after [`STAGE_ENGINE_WAIT`]: `None`
+/// when the stage names none, does not answer in time or answers with an error.
+async fn stage_engine_of<P: ControlPlane>(api: &Api<P>) -> Option<String> {
+    let once = api.clone().with_retry(crate::api::Retry {
+        attempts: 1,
+        base: Duration::ZERO,
+    });
+    tokio::time::timeout(STAGE_ENGINE_WAIT, once.direct_models())
+        .await
+        .ok()?
+        .ok()?
+        .default_engine
+        .map(|e| e.as_str().to_string())
+}
+
+/// `fut` run to its end from the synchronous code of [`execute_local`] at the point where a text needs it (issue 1161). The shell and the terminal
+/// app run on the multi-thread runtime, where the worker hands its other tasks on while this one waits; on any other runtime (a current-thread
+/// test runtime) or none, nothing is asked and `None` comes back, so the texts name what they named before.
+fn wait_here<F: std::future::Future>(fut: F) -> Option<F::Output> {
+    let handle = tokio::runtime::Handle::try_current().ok()?;
+    if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
+        return None;
+    }
+    Some(tokio::task::block_in_place(|| handle.block_on(fut)))
+}
+
+/// The stage's default engine for the texts of [`names_next_run_engine`] in a shell, so that they name the engine a start would run on:
+/// read only when such a text is printed (issue 1161), while `default_engine` of a config file without errors is unset and the file names a stage.
+/// Anything else, and a stage that does not answer within [`STAGE_ENGINE_WAIT`] (the connection included), is `None`, and the texts name what they
+/// named before.
+fn stage_engine_for_texts(inv: &Invocation) -> Option<String> {
+    if !names_next_run_engine(inv, &env) {
+        return None;
+    }
+    let (cfg, shown) = load_config().ok()?;
+    if !ham_core::engines::wants_stage_engine(None, cfg.default_engine.as_deref()) {
+        return None;
+    }
+    wait_here(tokio::time::timeout(STAGE_ENGINE_WAIT, async {
+        let api = connect(&cfg, &shown).await.ok()?;
+        stage_engine_of(&api).await
+    }))?
+    .ok()
+    .flatten()
 }
 
 /// Runs one command and writes what it prints to `out`; returns the exit code. The same code runs for the shell (`out` is
@@ -396,7 +478,18 @@ pub async fn execute<P: ControlPlane>(
     ctx: &ExecContext<'_, P>,
     out: &Output,
 ) -> i32 {
-    if let Some(code) = execute_local(inv, ctx.env, out) {
+    // The texts that name the next run's engine read the stage's default engine through the box's own connection, only where one is
+    // printed (issue 1161) and only while the config the command reads leaves the engine to the stage.
+    let stage_engine = || {
+        if names_next_run_engine(inv, ctx.env)
+            && ham_core::engines::wants_stage_engine(None, ctx.cfg.default_engine.as_deref())
+        {
+            wait_here(stage_engine_of(ctx.api)).flatten()
+        } else {
+            None
+        }
+    };
+    if let Some(code) = execute_local(inv, ctx.env, out, &stage_engine) {
         return code;
     }
     let (api, json) = (ctx.api, inv.json);
@@ -747,29 +840,19 @@ async fn cmd_start_direct(
     // there and to none for any other client (design decision B). A start with `--no-follow` shows nothing after its line (issue 1068).
     let follow = crate::watch::follow_of_start(args.no_follow, json, interactive());
     let dashboard = follow == crate::watch::Follow::Dashboard;
-    // When nothing the user set chooses the model or the engine, the stage's own defaults do (issue 1065): one GET /v1/direct/models asks for
-    // them. A list that cannot be read leaves the built-in defaults, as before the settings existed; the model line names the source.
+    // When nothing the user set chooses the model or the engine, the stage's own defaults do:
+    // one GET /v1/direct/models asks for them. A list that cannot be read leaves the built-in defaults, as before the settings existed;
+    // the model line names the source.
     let served = if wants_stage_model(cfg, &env, args) || wants_stage_engine_of(cfg, args) {
         api.direct_models().await.ok()
     } else {
         None
     };
-    let stage = served.as_ref().map(|s| s.default.clone());
-    let stage_engine = served
-        .as_ref()
-        .and_then(|s| s.default_engine)
-        .map(|e| e.as_str().to_string());
-    let resolved = match resolve_run_settings_with_stage_defaults(
-        cfg,
-        &env,
-        args,
-        dashboard,
-        stage.as_deref(),
-        stage_engine.as_deref(),
-    ) {
-        Ok(r) => r,
-        Err(e) => return fail(e),
-    };
+    let resolved =
+        match resolve_run_settings_with_stage_list(cfg, &env, args, dashboard, served.as_ref()) {
+            Ok(r) => r,
+            Err(e) => return fail(e),
+        };
     let chosen = (
         resolved.model.id.clone(),
         resolved.model.name.clone(),
@@ -847,6 +930,10 @@ async fn cmd_start_direct(
     if json {
         let mut start = json!({"runId": started.run_id, "status": started.status, "idempotencyKey": started.idempotency_key,
                    "model": chosen.0, "modelSource": chosen.2.label()});
+        // Named only when the stage holds the run until its update has ended.
+        if started.waits_for_update {
+            start["waitsForUpdate"] = json!(true);
+        }
         // The engine is named only when the user chose a second one: the line of a run on the default engine is the line it always was.
         if let Some(engine) = resolved.engine_member() {
             start["engine"] = json!(engine);
@@ -870,6 +957,9 @@ async fn cmd_start_direct(
         println!("{start}");
     } else {
         println!("started run {}", started.run_id);
+        if started.waits_for_update {
+            eprintln!("ham: {UPDATE_WAIT_WORDS}");
+        }
         eprintln!(
             "model: {} ({}), from {}",
             chosen.1,
@@ -1041,9 +1131,9 @@ async fn tui_dashboard(api: &CliApi, run_id: &str, dir: PathBuf, cfg: &Config) -
         Err(e) => return fail(e),
     };
     let mut app = tui_app(nonce, cfg);
-    let (stage_model, stage_engine) = stage_defaults_for_tui(api, cfg, &env).await;
+    let (stage_models, stage_engine) = stage_choices_for_tui(api, cfg, &env).await;
     app.set_stage_engine(stage_engine);
-    app.set_stage_model(stage_model);
+    app.set_stage_models(stage_models);
     let mut first = app.open_run(run_id);
     // The chat opens without the Runs screen: the list is read once, so that the history has the prompts of earlier runs.
     first.extend(app.load_earlier_runs());
@@ -1102,20 +1192,51 @@ pub async fn stage_defaults_for_tui<P: ControlPlane>(
     cfg: &Config,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> (Option<String>, Option<String>) {
+    let (models, engine) = stage_choices_for_tui(api, cfg, env).await;
+    (
+        models
+            .for_engine(harness_protocol::common::Engine::DEFAULT)
+            .map(str::to_string),
+        engine,
+    )
+}
+
+/// [`stage_defaults_for_tui`] with the stage's default model of every engine: the same one `GET /v1/direct/models`, read only
+/// when the user set nothing that chooses the model or the engine. The models are none when the user chose the model or the list cannot be read.
+pub async fn stage_choices_for_tui<P: ControlPlane>(
+    api: &Api<P>,
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (ham_core::models::StageModels, Option<String>) {
     let model = ham_core::models::wants_stage_default(None, &config_cmd::model_prefs(env, cfg));
     let engine = ham_core::engines::wants_stage_engine(None, cfg.default_engine.as_deref());
     if !model && !engine {
-        return (None, None);
+        return Default::default();
     }
     match api.direct_models().await {
         Ok(list) => (
-            model.then_some(list.default),
+            if model {
+                ham_core::models::StageModels::of_list(&list)
+            } else {
+                Default::default()
+            },
             list.default_engine
                 .filter(|_| engine)
                 .map(|e| e.as_str().to_string()),
         ),
-        Err(_) => (None, None),
+        Err(_) => Default::default(),
     }
+}
+
+/// [`stage_choices_for_tui`] through the backend the New run form starts on, as [`stage_model_for_tui_on`] reads it.
+pub async fn stage_choices_for_tui_on<P: ControlPlane>(
+    api: &Api<P>,
+    backend: Option<&str>,
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (ham_core::models::StageModels, Option<String>) {
+    let aimed = backend.map_or_else(|| api.clone(), |alias| api.on(alias));
+    stage_choices_for_tui(&aimed, cfg, env).await
 }
 
 /// [`stage_defaults_for_tui`] through the backend the New run form starts on, as [`stage_model_for_tui_on`] reads it.
@@ -1210,10 +1331,10 @@ async fn tui_session(backend: Option<String>) -> i32 {
     };
     let start_on = chosen.or_else(|| cfg.default_backend.clone());
     let mut app = tui_app(nonce, &cfg);
-    let (stage_model, stage_engine) =
-        stage_defaults_for_tui_on(&api, start_on.as_deref(), &cfg, &env).await;
+    let (stage_models, stage_engine) =
+        stage_choices_for_tui_on(&api, start_on.as_deref(), &cfg, &env).await;
     app.set_stage_engine(stage_engine);
-    app.set_stage_model(stage_model);
+    app.set_stage_models(stage_models);
     // The Runs list names the backend of a run from the plane's run map; the composer starts on the backend `--backend` or `default_backend` names.
     crate::tui::attach_backends(&mut app, api.plane(), start_on);
     let mut first = app.start();
@@ -1809,7 +1930,8 @@ fn line_with_backend(line: &str, alias: Option<String>) -> String {
 /// `delivered` for a run that delivered (`complete`, `paused` or `stalled`) whose stored phase
 /// is `delivering`, every other pair as stored. `ham runs`, `ham watch --json` and this JSON agree, except that a run the model provider stopped
 /// reads `provider stopped it; work so far saved` on the line and keeps `delivered` here, where `statusReason` says why (issue 1151).
-/// `providerDetail` is that run's provider's text (issue 1151), as the line shows it.
+/// `providerDetail` is that run's provider's text (issue 1151), as the line shows it. `baseSha` is the commit the run started from (issue
+/// 1161), when the row carries it.
 pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     let mut v = serde_json::to_value(&r.summary).unwrap_or_default();
     if let Some(obj) = v.as_object_mut() {
@@ -1845,6 +1967,11 @@ pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     if let (Some(carried), Some(obj)) = (&r.tags_from_parent, v.as_object_mut()) {
         obj.insert("tagsFromParent".into(), json!(clean_tags(carried)));
     }
+    // Issue 1161: the commit the run started from, beside `baseRef`, for every run whose first session recorded it (a commit id; the row
+    // carries no other value).
+    if let (Some(base), Some(obj)) = (&r.base_sha, v.as_object_mut()) {
+        obj.insert("baseSha".into(), json!(base));
+    }
     v
 }
 
@@ -1872,11 +1999,26 @@ fn stop_words(r: &RunSummary) -> Option<String> {
     (!sentence.is_empty()).then(|| format!("{word}: {sentence}"))
 }
 
+/// The words of a start the stage holds in its queue until its update has ended, for the start line and the TUI.
+pub const UPDATE_WAIT_WORDS: &str =
+    "the stage is being updated; the run waits in the stage's queue and starts after the update";
+
 /// Issue 1145: what a run the stage holds waits for, from the service's member alone. A run that is `active` and has a start condition
 /// waits; a run that has ended and still has one never started, because only the stage's launch of the run takes the condition off.
+/// A run that waits for the stage's update (`updateWaitSince`, which the service sends only while the run is held) says so first.
 fn held_words(r: &RunSummary) -> Option<String> {
-    let w = r.start_when.as_ref()?;
     let waits = r.status == harness_protocol::goal::GoalStatus::Active;
+    if let Some(since) = r.update_wait_since.as_deref() {
+        return Some(if waits {
+            format!(
+                "waits for the stage's update (since {})",
+                sanitize_line(since)
+            )
+        } else {
+            "did not start (waited for the stage's update)".to_string()
+        });
+    }
+    let w = r.start_when.as_ref()?;
     match (&w.at, &w.after_run, waits) {
         (Some(at), _, true) => Some(format!("waits to start at {}", sanitize_line(at))),
         (None, Some(run), true) => Some(format!(

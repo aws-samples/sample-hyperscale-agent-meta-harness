@@ -30,6 +30,7 @@ fn summary(id: &str) -> RunSummary {
         base_ref: None,
         session_silent_since: None,
         start_when: None,
+        update_wait_since: None,
         engine: None,
         cancel_requested_at: None,
         needs_input: None,

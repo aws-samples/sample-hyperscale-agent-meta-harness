@@ -706,13 +706,16 @@ async fn continue_needs_a_prompt_and_a_valid_run_id_before_any_request() {
     let fake = Fake::start_with(true).await;
     let h = home(&fake, "continue-usage");
     assert_eq!(ham(&h, &["rules", "init"]).await.status.code(), Some(0));
+    // `rules init` may ask the stage for its default engine; the usage errors below are what must send nothing.
+    let before = fake.mem.seen().len();
     let o = ham(&h, &["continue", "01ARZ3NDEKTSV4RRFFQ69G5FAV"]).await;
     assert_eq!(o.status.code(), Some(2), "{}\n{}", out(&o), err(&o));
     assert!(err(&o).contains("prompt"), "{}", err(&o));
     let o = ham(&h, &["continue"]).await;
     assert_eq!(o.status.code(), Some(2));
-    assert!(
-        fake.mem.seen().is_empty(),
+    assert_eq!(
+        fake.mem.seen().len(),
+        before,
         "no request was made for a usage error"
     );
 }

@@ -7,7 +7,9 @@ uses the built-in default. The cases run the real `setup.sh` and `scripts/setup/
 
 - the account file carries `defaultEngine` only when the flag names an engine, so the golden file of a default setup is what it was;
 - a value that is no engine, an empty value and the flag with `--client-only`, `--status`, `--doctor` or `--teardown` are usage errors before any AWS call;
-- an update keeps the default engine the stage has (the output `DefaultEngine` of the control stack) unless the flag names another, and `off` removes it.
+- an update keeps the default engine the stage has (the output `DefaultEngine` of the control stack) unless the flag names another, and `off` removes it;
+- the check of that kept value (`pf_engine_known` of preflight.sh) takes one whole engine id of this release as it is written, and refuses every other value,
+  two ids in one value among them.
 """
 
 from __future__ import annotations
@@ -15,12 +17,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess  # nosec B404: the helper case starts bash with an argument list, never a shell string built from input
 import unittest
 
 from setup_full_support import FullBase, golden_accounts
+from setup_waits import limit
 from test_setup_default_model import ModelListCheckout
 from test_setup_full_state import StateBase
-from test_setup_script import REPO
+from test_setup_script import BASH, REPO
 
 OPUS = "us.anthropic.claude-opus-5-5"
 MARK = '      "invocationLogging": "read-only"\n'
@@ -189,6 +193,38 @@ class UpdateCase(ModelListCheckout, StateBase):
         self.assertNotEqual(p.returncode, 0, self.out(p))
         self.assertIn("retired-engine", p.stderr + p.stdout)
         self.assertIn("--default-engine", p.stderr + p.stdout)
+
+    def test_b1062_an_update_whose_kept_engine_is_two_engine_words_stops_before_the_deploy(self) -> None:
+        # Point 8: the stage's value is one whole engine id. Two ids of this release in one value are no engine, so the update stops before the
+        # deploy as it does for a retired engine, and no account file names the value.
+        self.deployed_with("cline opencode")
+        p = self.run_full(*self.UPDATE)
+        self.assertEqual(p.returncode, 1, self.out(p))
+        self.assertIn("the stage's default engine cline opencode is not an engine this release deploys", p.stderr + p.stdout)
+        self.assertNotIn(b"cline opencode", b"".join(account_files(self).values()))
+
+
+class EngineKnownCase(ModelListCheckout, FullBase):
+    """`pf_engine_known` of preflight.sh alone: one whole engine id of SETUP_ENGINES, exactly as it is written, and nothing else."""
+
+    def known(self, value: str) -> int:
+        # The value is an argument of the driver, never part of its text.
+        driver = '. scripts/setup/names.sh; . scripts/setup/lib.sh; . scripts/setup/preflight.sh; SETUP_ENGINES="cline opencode"; pf_engine_known "$1"'
+        p = subprocess.run([BASH, "-c", driver, "driver", value], capture_output=True, text=True, env=self.env(), cwd=str(self.repo),  # nosec B603: bash with an argument list, the value is an argument and never part of the script; B607: bash as the scripts under test use it  # nosemgrep: dangerous-subprocess-use-audit -- argv is a list built here, never a shell string
+                           timeout=limit(60), stdin=subprocess.DEVNULL)
+        self.assertEqual(p.stderr, "", value)
+        return p.returncode
+
+    def test_b1062_each_engine_this_release_deploys_is_known(self) -> None:
+        for value in ("cline", "opencode"):
+            with self.subTest(value=value):
+                self.assertEqual(self.known(value), 0)
+
+    def test_b1062_a_value_that_is_not_one_whole_engine_id_is_refused(self) -> None:
+        for value in ("cline opencode", "opencode cline", "cline cline", " cline", "cline ", "Cline", "OPENCODE", "open", "code", "clin", "",
+                      "*", "cline*", "off", "retired-engine"):
+            with self.subTest(value=value):
+                self.assertEqual(self.known(value), 1)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 # shellcheck disable=SC2034  # the variables are set here and read by setup.sh and the other helper files
 # Sourced by setup.sh (never run on its own): the generator of the account file.
 #
-# acct_generate <account> <region> <profile> <zones> <azs> <logging> [<caller arn> [<repo names> [<direct zone ids> [<default model> [<default engine>]]]]]
+# acct_generate <account> <region> <profile> <zones> <azs> <logging> [<caller arn> [<repo names> [<direct zone ids> [<default model> [<default engine> [<opencode default model>]]]]]]
 #   <zones> is what `aws ec2 describe-availability-zones` gave for the Region: one line per zone, the zone name, a tab, the zone id.
 #   <caller arn> is the Arn of `aws sts get-caller-identity`: the identity behind the credentials, who runs setup and later operates the stage. The file
 #   names it in the entry's `operator` (see acct_operator), so the stage trusts that identity and not an IAM role called Admin that a new account does not have.
@@ -14,6 +14,8 @@
 #   in place of the lowest available ones; each must be a supported zone of the list, else nothing is made. Empty: the lowest zones, as for a new stage.
 #   Sets ACCT_JSON (the file, ending in a newline), ACCT_DIGEST (its SHA-256), ACCT_KEY (config/accounts-<first 12 digits of the digest>.json),
 #   ACCT_DIRECT_AZ ("<name> <id>" of each zone the stage uses, separated by ", ") and ACCT_REPO_NAMES (the <repo names> the file carries, empty for the default rule).
+#   <default model>, <default engine> and <opencode default model> are written as the entry's `defaultModel`, `defaultEngine` and
+#   `opencodeDefaultModel` when they are not empty, and set ACCT_DEFAULT_MODEL, ACCT_DEFAULT_ENGINE and ACCT_OPENCODE_DEFAULT_MODEL; setup.sh has checked each.
 #   Returns 0, or 1 after one line on stderr that says why nothing was made. It makes no AWS call and writes no file.
 #
 # The file has the schema of the committed accounts.json (schemaVersion 1, one entry with the role `active`). Placeholders are refused, a Region the
@@ -138,9 +140,10 @@ ACCT_DIRECT_AZ=""
 ACCT_REPO_NAMES=""
 ACCT_DEFAULT_MODEL=""
 ACCT_DEFAULT_ENGINE=""
+ACCT_OPENCODE_DEFAULT_MODEL=""
 
 acct_generate() {
-  local account=$1 region=$2 profile=$3 zones=$4 want=$5 logging=$6 caller=${7-} names=${8-} _direct_want=${9-} model=${10-} engine=${11-} named=0 tail
+  local account=$1 region=$2 profile=$3 zones=$4 want=$5 logging=$6 caller=${7-} names=${8-} _direct_want=${9-} model=${10-} engine=${11-} opencode=${12-} named=0 tail
   if [ "$#" -ge 7 ]; then named=1; fi
   local ids name zid line n ok_ids="" sorted live_names="" live_ids="" direct_names="" direct_ids="" count=0 direct_pairs=""
   ACCT_JSON=""
@@ -150,6 +153,7 @@ acct_generate() {
   ACCT_REPO_NAMES=""
   ACCT_DEFAULT_MODEL=""
   ACCT_DEFAULT_ENGINE=""
+  ACCT_OPENCODE_DEFAULT_MODEL=""
   if acct_placeholder "$account"; then
     err "the account id '$account' is a placeholder or is not 12 digits. Setup reads the account id from your AWS credentials and never takes one from a template."
     return 1
@@ -277,6 +281,10 @@ EOF
   if [ -n "$engine" ]; then
     tail="$tail,${n}      \"defaultEngine\": \"$engine\""
     ACCT_DEFAULT_ENGINE=$engine
+  fi
+  if [ -n "$opencode" ]; then
+    tail="$tail,${n}      \"opencodeDefaultModel\": \"$opencode\""
+    ACCT_OPENCODE_DEFAULT_MODEL=$opencode
   fi
   ACCT_JSON="$ACCT_JSON$tail${n}"
   ACCT_JSON="$ACCT_JSON    }${n}"

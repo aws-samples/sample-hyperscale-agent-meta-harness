@@ -10,7 +10,7 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as assets from "aws-cdk-lib/aws-s3-assets";
 import type { Construct } from "constructs";
 import {
-  ACCOUNT, DEFAULT_ENGINE, DEFAULT_MODEL, ENGINE_POLICY_VERSION, INFERENCE_REGIONS, names, OPERATOR_PRINCIPALS, REPO_NAMES, type ResearchAlarmSettings, type ResearchProvider, RUN_ENGINE, RUN_ENGINE_SET, type StageConfig,
+  ACCOUNT, DEFAULT_ENGINE, DEFAULT_MODEL, ENGINE_POLICY_VERSION, OPENCODE_DEFAULT_MODEL, INFERENCE_REGIONS, names, OPERATOR_PRINCIPALS, REPO_NAMES, type ResearchAlarmSettings, type ResearchProvider, RUN_ENGINE, RUN_ENGINE_SET, type StageConfig,
 } from "../config.ts";
 import type { DataStack } from "./data.ts";
 import type { NetworkStack } from "./network.ts";
@@ -186,6 +186,12 @@ export class ControlStack extends Stack {
     if (DEFAULT_ENGINE) {
       new CfnOutput(this, "DefaultEngine", { value: DEFAULT_ENGINE, description: "the stage's own default engine (setup.sh reads it to keep it during an update)" });
     }
+    if (OPENCODE_DEFAULT_MODEL) {
+      new CfnOutput(this, "OpenCodeDefaultModel", {
+        value: OPENCODE_DEFAULT_MODEL,
+        description: "the stage's own default model for OpenCode (setup.sh reads it to keep it during an update)",
+      });
+    }
   }
 
   /** The /v1 API and control-api; returns the stage base URL. */
@@ -319,6 +325,10 @@ export class ControlStack extends Stack {
             // never a whole-item Put.
             { Sid: "RunControl", Effect: "Allow", Action: ["dynamodb:UpdateItem"],
               Resource: table, Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["RUN#*"] } } },
+            // A start that arrives while a deploy holds the stage and asks to wait goes to the end of the stage's queue: one UpdateItem of the
+            // queue's one item, which answers with the run queued before it (crates/control-api/src/aws.rs `queue_for_update`).
+            { Sid: "UpdateQueue", Effect: "Allow", Action: ["dynamodb:UpdateItem"],
+              Resource: table, Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["QUEUE#stage-update"] } } },
             // StartRun pins the newest ladder that verifies, and GET /v1/routes shows what it
             // would pin. The ROUTELADDER items are read with the table-wide GetItem and Query above; the
             // signature is checked with the engine-policy key.
@@ -377,6 +387,8 @@ export class ControlStack extends Stack {
         ...(DEFAULT_MODEL ? { HAMH_DEFAULT_MODEL: DEFAULT_MODEL } : {}),
         // Issue 1065: the stage's own default engine from the account file, which GET /v1/direct/models serves as defaultEngine; absent, none.
         ...(DEFAULT_ENGINE ? { HAMH_DEFAULT_ENGINE: DEFAULT_ENGINE } : {}),
+        // Point 10: the stage's own default model for OpenCode from the account file, the OpenCode row GET /v1/direct/models marks default; absent, OpenCode's own.
+        ...(OPENCODE_DEFAULT_MODEL ? { HAMH_OPENCODE_DEFAULT_MODEL: OPENCODE_DEFAULT_MODEL } : {}),
         // The key that verifies a route ladder (set: the stage reads and verifies ladders, so
         // GET /v1/routes works), the switch that makes StartRun pin one (off until an operator has published
         // and activated a ladder), and the namespace that counts the versions a walk skipped.

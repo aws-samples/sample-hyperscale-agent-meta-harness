@@ -3,7 +3,7 @@
 //! Setup and deploy create the SSM parameter `<deployment prefix>/deploy-lock` before they change the stage, write it again at least every ten
 //! minutes while they work and delete it at the end (the deploy lock of `scripts/setup/runner.sh` and `scripts/lib/deploy.py`). The lock is the one
 //! mark of an update: there is no second flag. A request that would launch a run reads it right before the write that creates the run
-//! ([`admit`], called by `direct::start_prepared`, where `POST /v1/direct/runs`, the retry and the resume all end), and the stage is closed to it
+//! ([`look`], called by `direct::start_prepared`, where `POST /v1/direct/runs`, the retry and the resume all end), and the stage is closed to it
 //! while the lock
 //!
 //! 1. exists,
@@ -18,7 +18,9 @@
 //!    (`scripts/lib/deploy.py`, the deploy guard), so the runtime such a run pins stays.
 //!
 //! The answer is then 409 [`STAGE_UPDATING`] with [`MESSAGE`] and `Retry-After: `[`RETRY_AFTER_S`], and one line in the log. Every other route
-//! stays open, so running work can end by itself.
+//! stays open, so running work can end by itself. A start of `POST /v1/direct/runs` that carries the query word `duringUpdate=wait`
+//! is not refused: the stage writes the run as a held run that waits for the update, puts it at the end of its queue and starts its hold,
+//! which starts the run when the lock no longer closes the stage ([`closes_the_stage`], the same judgement in run-session).
 //!
 //! What never closes the stage: no parameter (the normal case, no log line); a lock nobody renews (one log line with its age); and a read the
 //! stage's own setup refuses, for example a role without the grant on a stage whose function is newer than its role (one log line with the
@@ -118,7 +120,7 @@ fn now_epoch_s() -> i64 {
 }
 
 /// 409 [`STAGE_UPDATING`] with the `Retry-After` header; the line for the log names the age of the lock and nothing of its text.
-fn refusal(age_s: u64) -> Reply {
+pub(crate) fn refusal(age_s: u64) -> Reply {
     let body = serde_json::to_string(&ApiError {
         code: STAGE_UPDATING.into(),
         message: MESSAGE.into(),
@@ -137,10 +139,34 @@ fn refusal(age_s: u64) -> Reply {
     )
 }
 
-/// Asks the stage's deploy lock about a request that would launch a run. `Ok` lets it go on, with the lines for the log (none in the
-/// normal case); `Err` is the answer to send in its place: the 409 of a stage that is being updated, or the 503 of a read that may pass on a
-/// retry (`retry` are its retry words).
-pub(crate) async fn admit<E: Execution>(execution: &E, retry: &str) -> Result<Vec<String>, Reply> {
+/// What [`look`] found for a request that would launch a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    /// The stage starts the run: the lines for the log (none in the normal case).
+    Open(Vec<String>),
+    /// A deploy holds the stage: its lock was written `age_s` seconds ago. The caller answers with [`refusal`], or queues the run when the
+    /// start asked to wait (`duringUpdate=wait`).
+    Closed { age_s: u64 },
+}
+
+/// Asks the stage's deploy lock about a request that would launch a run. `Ok` says whether the stage is open, with the lines for the log
+/// (none in the normal case), or closed by a deploy; `Err` is the answer to send in its place: the 503 of a read that may pass on a retry
+/// (`retry` are its retry words).
+pub(crate) async fn look<E: Execution>(execution: &E, retry: &str) -> Result<Look, Reply> {
+    Ok(match admit(execution, retry).await {
+        Ok(lines) => Look::Open(lines),
+        Err(Refused::Closed(age_s)) => Look::Closed { age_s },
+        Err(Refused::Answer(reply)) => return Err(reply),
+    })
+}
+
+/// Why [`admit`] did not let a run go on.
+enum Refused {
+    Closed(u64),
+    Answer(Reply),
+}
+
+async fn admit<E: Execution>(execution: &E, retry: &str) -> Result<Vec<String>, Refused> {
     match execution.deploy_lock().await {
         Ok(None) => Ok(Vec::new()),
         Ok(Some(lock)) => match judge(&lock, now_epoch_s()) {
@@ -157,13 +183,19 @@ pub(crate) async fn admit<E: Execution>(execution: &E, retry: &str) -> Result<Ve
             Verdict::StartsAllowed { age_s } => Ok(vec![format!(
                 "the deploy lock of the stage was written {age_s} s ago and says {STARTS_ALLOWED}: its update lets new runs start, so the run starts while a deploy holds the stage"
             )]),
-            Verdict::Closed { age_s } => Err(refusal(age_s)),
+            Verdict::Closed { age_s } => Err(Refused::Closed(age_s)),
         },
         Err(e @ StoreError::NotSetUp(_)) => Ok(vec![format!(
             "the deploy lock of the stage could not be read, so the run starts: {e}"
         )]),
-        Err(e) => Err(unavailable(&e, retry)),
+        Err(e) => Err(Refused::Answer(unavailable(&e, retry))),
     }
+}
+
+/// Whether a lock closes the stage for a run that would start now (`now_epoch_s`): the judgement of [`judge`]. run-session's look
+/// at a held run asks the same question before it starts the run.
+pub fn closes_the_stage(lock: &DeployLock, now_epoch_s: i64) -> bool {
+    matches!(judge(lock, now_epoch_s), Verdict::Closed { .. })
 }
 
 #[cfg(test)]

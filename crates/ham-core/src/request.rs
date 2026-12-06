@@ -3,7 +3,9 @@
 use crate::command::{DirectArgs, TargetArg};
 use crate::config::{Config, RunTable};
 use crate::engines::{self, Engine};
-use crate::models::{self, ModelError, ModelPrefs, ModelSource, Models, resolve};
+use crate::models::{
+    self, ModelError, ModelList, ModelPrefs, ModelSource, Models, StageModels, resolve,
+};
 use crate::settings::Key;
 use harness_protocol::api::v1::{ContinueSettings, RuleFile, RunTarget, StartDirectRunRequest};
 use harness_protocol::common::Engine as WireEngine;
@@ -417,27 +419,26 @@ pub fn resolve_run_settings(
     resolve_run_settings_in(models::builtin(), cfg, env, args, interactive)
 }
 
-/// Whether the model of this start is the stage's to decide (issue 1065): no `--model`, `HAMH_MODEL` and `default_model` unset, and the run on
-/// the default engine ([`stage_default_applies`]). The caller then reads the stage's default model (`GET /v1/direct/models`) and passes it to
-/// [`resolve_run_settings_with_stage`].
+/// Whether the model of this start is the stage's to decide: no `--model`, and `HAMH_MODEL` and `default_model`
+/// unset. The stage serves a default model for each engine (`default` for the default engine, the marked row of another engine), so a start on any
+/// engine asks; the caller then reads `GET /v1/direct/models` and passes it to [`resolve_run_settings_with_stage_list`].
 pub fn wants_stage_model(
     cfg: &Config,
     env: &dyn Fn(&str) -> Option<String>,
     args: &DirectArgs,
 ) -> bool {
-    stage_default_applies(args.engine.as_deref(), cfg.default_engine.as_deref())
-        && models::wants_stage_default(
-            args.model.as_deref(),
-            &ModelPrefs {
-                env: env("HAMH_MODEL"),
-                config: cfg.default_model.clone(),
-            },
-        )
+    models::wants_stage_default(
+        args.model.as_deref(),
+        &ModelPrefs {
+            env: env("HAMH_MODEL"),
+            config: cfg.default_model.clone(),
+        },
+    )
 }
 
-/// Whether the stage's default model can decide a run on the engine that `--engine` (`flag`) or `default_engine` (`file`) names (issue 1065).
-/// control-api serves `ModelList.default` for the rows of the default engine alone, so only a run on that engine takes it; a run on another
-/// engine keeps that engine's own default. A word that names no engine is no such run: the start refuses it with its layer named.
+/// Whether the stage's default model of the default engine can decide a run on the engine that `--engine` (`flag`) or `default_engine` (`file`) names
+/// (issue 1065). `ModelList.default` is the default engine's, so only a run on that engine takes it; a run on another engine takes the stage's
+/// default of that engine instead. A word that names no engine is no such run: the start refuses it with its layer named.
 pub fn stage_default_applies(flag: Option<&str>, file: Option<&str>) -> bool {
     stage_default_applies_with(flag, file, None)
 }
@@ -467,7 +468,15 @@ pub fn resolve_run_settings_with_stage(
     interactive: bool,
     stage: Option<&str>,
 ) -> Result<ResolvedRun, SettingsError> {
-    resolve_run_settings_of(models::builtin(), cfg, env, args, interactive, stage, None)
+    resolve_run_settings_of(
+        models::builtin(),
+        cfg,
+        env,
+        args,
+        interactive,
+        &StageModels::of_default_engine(stage),
+        None,
+    )
 }
 
 /// [`resolve_run_settings_with_stage`] with the stage's own default engine as well (`engine`, the `defaultEngine` of `GET /v1/direct/models`; issue
@@ -487,9 +496,47 @@ pub fn resolve_run_settings_with_stage_defaults(
         env,
         args,
         interactive,
-        model,
+        &StageModels::of_default_engine(model),
         engine,
     )
+}
+
+/// [`resolve_run_settings`] with every default the stage serves in `list` (`GET /v1/direct/models`; `None` when it was not read or could not be):
+/// its default engine (`defaultEngine`), its default model of the default engine (`default`) and its default model of each other engine.
+/// Each model decides only a run on its engine, after `--model`, `HAMH_MODEL` and
+/// `default_model`.
+pub fn resolve_run_settings_with_stage_list(
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+    args: &DirectArgs,
+    interactive: bool,
+    list: Option<&ModelList>,
+) -> Result<ResolvedRun, SettingsError> {
+    let stage = list.map(StageModels::of_list).unwrap_or_default();
+    let engine = list
+        .and_then(|l| l.default_engine)
+        .map(|e| e.as_str().to_string());
+    resolve_run_settings_of(
+        models::builtin(),
+        cfg,
+        env,
+        args,
+        interactive,
+        &stage,
+        engine.as_deref(),
+    )
+}
+
+/// [`resolve_run_settings_with_stage_list`] with the stage's default models as the caller already holds them (`stage`, read once when the terminal
+/// app started) and no stage engine: the follow-up names its engine, the one of the run it continues.
+pub fn resolve_run_settings_with_stage_models(
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+    args: &DirectArgs,
+    interactive: bool,
+    stage: &StageModels,
+) -> Result<ResolvedRun, SettingsError> {
+    resolve_run_settings_of(models::builtin(), cfg, env, args, interactive, stage, None)
 }
 
 /// [`resolve_run_settings`] over another model list (tests): the chosen model is refused here, before any request exists, when its row needs provider data
@@ -501,7 +548,15 @@ pub fn resolve_run_settings_in(
     args: &DirectArgs,
     interactive: bool,
 ) -> Result<ResolvedRun, SettingsError> {
-    resolve_run_settings_of(models, cfg, env, args, interactive, None, None)
+    resolve_run_settings_of(
+        models,
+        cfg,
+        env,
+        args,
+        interactive,
+        &StageModels::default(),
+        None,
+    )
 }
 
 fn resolve_run_settings_of(
@@ -510,22 +565,28 @@ fn resolve_run_settings_of(
     env: &dyn Fn(&str) -> Option<String>,
     args: &DirectArgs,
     interactive: bool,
-    stage: Option<&str>,
+    stage: &StageModels,
     stage_engine: Option<&str>,
 ) -> Result<ResolvedRun, SettingsError> {
     let prefs = ModelPrefs {
         env: env("HAMH_MODEL"),
         config: cfg.default_model.clone(),
     };
-    // The stage's default is the default engine's (issue 1065): a run on another engine keeps that engine's own default.
-    let stage = stage.filter(|_| {
-        stage_default_applies_with(
-            args.engine.as_deref(),
-            cfg.default_engine.as_deref(),
-            stage_engine,
-        )
-    });
-    let chosen = models::resolve_with_stage(models, args.model.as_deref(), &prefs, stage)?;
+    // Each engine's stage default decides only a run on that engine. A word that names no engine is refused below,
+    // with its layer named; the model is then chosen as it was before the stage had defaults.
+    let run_engine = engines::resolve_with_stage(
+        args.engine.as_deref(),
+        cfg.default_engine.as_deref(),
+        stage_engine,
+    )
+    .ok()
+    .and_then(|(e, _)| WireEngine::new(e.id).ok());
+    let chosen = match run_engine {
+        Some(engine) => {
+            models::resolve_on_engine(models, engine, args.model.as_deref(), &prefs, stage)?
+        }
+        None => resolve(models, args.model.as_deref(), &prefs)?,
+    };
     let run = cfg.run.clone().unwrap_or_default();
     let provider_sharing = args
         .provider_sharing

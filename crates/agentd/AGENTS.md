@@ -150,7 +150,8 @@ The supervisor runs inside a microVM for one AgentCore session. It serves the ru
   variable and no `GIT_CONFIG_GLOBAL`, so a repository's own identity (a test fixture's) and a fixture home that a test names in `HOME` keep precedence.
   The clean-checkout report's commands get the same file in a home of their own: agentd writes its text
   there and never reads the engine's file, so a test that makes a repository and commits in it commits as the agent there too; a refused
-  write leaves the commands without it.
+  write leaves the commands without it: no half file stays, and the commands still run with the home's other files (the Maven settings
+  copy and the cargo configuration; `b1062_a_refused_write_of_the_identity_leaves_the_commands_without_it`).
   Calling either again changes nothing. agentd's own commits
   keep their authors through environment variables, which outrank repository configuration (`ham agent` for the engine's work, `ham harness` for the harness's
   own commits, such as the snapshot's), so the two stay distinguishable. Tests: `tests/workspace.rs`, `tests/direct_invocation.rs`,

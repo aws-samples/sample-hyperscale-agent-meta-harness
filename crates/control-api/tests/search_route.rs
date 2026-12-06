@@ -82,6 +82,7 @@ fn deps<'a>(t: &'a Tables, b: &'a Bucket) -> Deps<&'a Tables, &'a Bucket, NoExec
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
+        opencode_default_model: None,
     }
 }
 

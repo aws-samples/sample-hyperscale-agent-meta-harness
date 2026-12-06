@@ -109,6 +109,13 @@ pub struct Inner {
     pub help_asked: Vec<String>,
     /// The stage's deploy lock: what `Execution::deploy_lock` answers. `None` is a stage no deploy holds.
     pub deploy_lock: Option<control_api::handler::DeployLock>,
+    /// The stage keeps a queue of starts that wait for an update and a hold machine (`Store::queue_for_update`,
+    /// `Execution::start_hold`). Off by default: the stand-in is the stage of before, which refuses such a start.
+    pub update_queue: bool,
+    /// The end of that queue.
+    pub update_tail: Option<String>,
+    /// Issue 1145: the hold executions started, by name and input.
+    pub held: Vec<(String, Value)>,
     pub idem: BTreeMap<String, IdempotencyItem>,
     pub runs: BTreeMap<String, RunItem>,
     pub goals: BTreeMap<String, GoalItem>,
@@ -354,6 +361,15 @@ impl Store for Mem {
     }
     async fn get_run(&self, run_id: &str) -> Result<Option<RunItem>, StoreError> {
         Ok(self.inner.lock().unwrap().runs.get(run_id).cloned())
+    }
+    async fn queue_for_update(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+        let mut g = self.inner.lock().unwrap();
+        if !g.update_queue {
+            return Err(StoreError::NotSetUp(
+                "this store keeps no queue of starts that wait for an update".into(),
+            ));
+        }
+        Ok(g.update_tail.replace(run_id.to_string()))
     }
     async fn get_root_goal(&self, run_id: &str) -> Result<Option<GoalItem>, StoreError> {
         Ok(self.inner.lock().unwrap().goals.get(run_id).cloned())
@@ -896,6 +912,16 @@ impl Execution for Mem {
     }
     async fn deploy_lock(&self) -> Result<Option<control_api::handler::DeployLock>, StoreError> {
         Ok(self.inner.lock().unwrap().deploy_lock.clone())
+    }
+    async fn start_hold(&self, name: &str, input: &Value) -> Result<(), StoreError> {
+        let mut g = self.inner.lock().unwrap();
+        if !g.update_queue {
+            return Err(StoreError::Unavailable(
+                "this execution client cannot hold a run".into(),
+            ));
+        }
+        g.held.push((name.to_string(), input.clone()));
+        Ok(())
     }
     async fn stop(&self, name: &str, cause: &str) -> Result<(), StoreError> {
         self.inner
@@ -1492,6 +1518,9 @@ pub struct Faults {
     pub events_503: AtomicU32,
     /// The read of one run (`GET /v1/runs/{id}`, not its events): answer 500 this many times.
     pub run_get_500: AtomicU32,
+    /// The read of one run: answer this many reads as the stage does before `run_get_500` applies (an owner check that passes, then reads
+    /// that fail).
+    pub run_get_pass: AtomicU32,
     /// Events reads: wait this many milliseconds before the answer (0 = answer at once).
     pub events_delay_ms: AtomicU64,
     /// The list of runs (`GET /v1/runs`, every page): wait this many milliseconds before the answer (0 = answer at once). A slow list
@@ -1741,6 +1770,7 @@ impl Fake {
         if method == Method::GET
             && v1_path.starts_with("/v1/runs/")
             && v1_path.matches('/').count() == 3
+            && !take(&self.faults.run_get_pass)
             && take(&self.faults.run_get_500)
         {
             return api_error(500, "internal", "the run could not be read");
@@ -1793,6 +1823,7 @@ impl Fake {
             repo_names: Default::default(),
             default_model: None,
             default_engine: None,
+            opencode_default_model: None,
         };
         let out = handle(
             V1Request {

@@ -71,6 +71,10 @@ pub struct Inner {
     /// Issue 1145: another look of the same hold takes the start condition off just before the next `launch_held` (two looks of one
     /// hold that both launch the run).
     pub race_launched: Mutex<bool>,
+    /// What `Sessions::deploy_lock` answers; `None` is a stage without the parameter.
+    pub deploy_lock: Mutex<Option<Res<run_session::ports::StageLock>>>,
+    /// How often the deploy lock was read.
+    pub deploy_lock_reads: Mutex<u32>,
     /// `stop` answers `false`: AgentCore no longer has the session.
     pub stop_gone: Mutex<bool>,
     /// Another writer creates this object just before the next `put_if_absent` of its key (a lost create-only write).
@@ -1495,6 +1499,23 @@ impl Store for Mem {
         self.0.runs.lock().unwrap().get_mut(run_id).unwrap().phase = phase;
         Ok(())
     }
+    async fn mark_update_wait(&self, run: &RunItem, since: &str) -> Res<bool> {
+        self.failing("mark_update_wait")?;
+        let mut runs = self.0.runs.lock().unwrap();
+        let stored = runs.get_mut(&run.run_id).unwrap();
+        if stored.status != GoalStatus::Active
+            || stored.start_when.is_none()
+            || stored.update_wait.is_some()
+        {
+            return Ok(false);
+        }
+        stored.update_wait = Some(harness_protocol::store::UpdateWait {
+            since: since.to_string(),
+            behind: None,
+        });
+        stored.version += 1;
+        Ok(true)
+    }
     async fn launch_held(&self, run: &RunItem) -> Res<bool> {
         self.failing("launch_held")?;
         let mut runs = self.0.runs.lock().unwrap();
@@ -1625,6 +1646,20 @@ impl Store for Mem {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Issue 1161: the adapter's `UpdateItem`: `runId` and `createdAt` where the item is new, `baseSha` only where it is not set, nothing else.
+    async fn put_run_base_sha(&self, run: &RunItem, base_sha: &str) -> Res<()> {
+        self.failing("put_run_base_sha")?;
+        let mut items = self.0.search_items.lock().unwrap();
+        let item = items.entry(search_key(run)).or_default();
+        item.entry("runId".into())
+            .or_insert_with(|| run.run_id.clone());
+        item.entry("createdAt".into())
+            .or_insert_with(|| run.created_at.clone());
+        item.entry("baseSha".into())
+            .or_insert_with(|| base_sha.to_string());
         Ok(())
     }
 
@@ -1938,6 +1973,15 @@ impl Minter for Mem {
 }
 
 impl Sessions for Mem {
+    async fn deploy_lock(&self) -> Res<run_session::ports::StageLock> {
+        *self.0.deploy_lock_reads.lock().unwrap() += 1;
+        self.0
+            .deploy_lock
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(Ok(run_session::ports::StageLock::Absent))
+    }
     async fn runtime_arn(&self) -> Res<Option<String>> {
         *self.0.runtime_lookups.lock().unwrap() += 1;
         match self.0.runtime_lookup.lock().unwrap().clone() {

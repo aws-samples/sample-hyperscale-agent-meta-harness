@@ -357,7 +357,7 @@
       "description": "`run.completed`.",
       "properties": {
         "detail": {
-          "description": "The specifics behind the outcome, at most 300 characters (1.30.0).",
+          "description": "The specifics behind the outcome (1.30.0), at most 1,000 characters (`MAX_DIRECT_DETAIL_CHARS`).",
           "type": [
             "string",
             "null"

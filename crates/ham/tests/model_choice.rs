@@ -6,7 +6,7 @@
 
 mod support;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Output;
@@ -745,8 +745,8 @@ async fn i1065_a_stage_whose_list_cannot_be_read_leaves_the_built_in_default() {
     assert_eq!(first["modelSource"], "built-in default");
 }
 
-// M2 of the check of issue 1065: the stage serves its default for the rows of the default engine alone. GLM 5.3 is a model of the default engine
-// that OpenCode's list does not carry, so a start on OpenCode with nothing set keeps OpenCode's own default and does not ask the stage.
+// M2 of the check of issue 1065: the stage's `default` is the default engine's. GLM 5.3 is a model of the default engine that OpenCode's list does
+// not carry, so a start on OpenCode with nothing set keeps OpenCode's own default (the stage here set none for OpenCode).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i1065_m2_a_stage_default_does_not_decide_a_start_or_the_selection_on_another_engine() {
     const GLM: &str = "us.zai.glm-5.3";
@@ -763,9 +763,10 @@ async fn i1065_m2_a_stage_default_does_not_decide_a_start_or_the_selection_on_an
         .iter()
         .filter(|s| s.method == "GET" && s.path == "/v1/direct/models")
         .count();
+    // Point 10: a start on OpenCode with nothing set asks the stage for OpenCode's stage default (none here), once.
     assert_eq!(
-        asks, 0,
-        "a start on OpenCode does not read the stage's list"
+        asks, 1,
+        "a start on OpenCode reads the stage's list once, for its OpenCode default"
     );
     let o = ham(&h, &["models", "--server", "--json"], &[]).await;
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
@@ -879,6 +880,61 @@ async fn i1065_a_start_that_sets_its_model_and_no_engine_asks_once_for_the_stage
     assert_eq!(posted_model(&fake, 0), SONNET);
 }
 
+// ---- the stage's own default model for OpenCode ----------------------------------------------------------
+
+/// A direct stage that serves GLM 5.3 as its default model of Cline and `opencode` as its default model of OpenCode, as control-api does with
+/// `HAMH_DEFAULT_MODEL` and `HAMH_OPENCODE_DEFAULT_MODEL`.
+async fn stage_with_opencode_default(opencode: &str) -> std::sync::Arc<Fake> {
+    let fake = direct_fake().await;
+    let list = control_api::direct_models::stage_list_of(Some(GLM), None, Some(opencode));
+    *fake.faults.models_answer.lock().unwrap() = Some(serde_json::to_string(&list).unwrap());
+    fake
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b1062_a_start_on_opencode_with_nothing_set_runs_the_stages_opencode_default() {
+    let fake = stage_with_opencode_default(SOL).await;
+    let by_file = home(&fake, "b1062-start-file", "default_engine = \"opencode\"\n");
+    let o = ham(&by_file, &start(&[]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    let by_flag = home(&fake, "b1062-start-flag", "");
+    let o = ham(&by_flag, &start(&["--engine", "opencode"]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
+    assert_eq!(first["modelSource"], "stage default", "{first}");
+    // A start on Cline on the same stage runs the stage's Cline default.
+    let o = ham(&by_flag, &start(&[]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    for n in 0..2 {
+        assert_eq!(posted_model(&fake, n), SOL, "start {n}");
+        assert_eq!(posted_engine(&fake, n).as_deref(), Some("opencode"));
+    }
+    assert_eq!(posted_model(&fake, 2), GLM);
+    assert_eq!(posted_engine(&fake, 2), None);
+    // A model the user set beats the stage's OpenCode default.
+    let o = ham(&by_file, &start(&["--model", "opus"]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(posted_model(&fake, 3), OPUS);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b1062_models_server_selects_the_stages_opencode_default_for_a_user_on_opencode() {
+    let fake = stage_with_opencode_default(SOL).await;
+    let h = home(&fake, "b1062-models", "default_engine = \"opencode\"\n");
+    let o = ham(&h, &["models", "--server", "--json"], &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
+    assert_eq!(v["default"], GLM, "{v}");
+    assert_eq!(v["selected"]["id"], SOL, "{v}");
+    assert_eq!(v["selected"]["source"], "stage default", "{v}");
+    // A user on Cline is selected the stage's Cline default.
+    let h = home(&fake, "b1062-models-cline", "");
+    let o = ham(&h, &["models", "--server", "--json"], &[]).await;
+    let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
+    assert_eq!(v["selected"]["id"], GLM, "{v}");
+    assert_eq!(v["selected"]["source"], "stage default", "{v}");
+}
+
 // Issue 1114: `ham runs --json` names the branch a run started from, as its start request named it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i1114_runs_json_names_the_branch_a_run_started_from() {
@@ -916,4 +972,49 @@ async fn i1114_runs_json_names_the_branch_a_run_started_from() {
         row["baseRef"], "harness/01K6A0000000000000000000T8",
         "{row}"
     );
+}
+
+// Issue 1161 point 12: `ham runs --json` names the commit a run started from (`baseSha`, from the run's search item, where the run's first
+// session records the commit the stage staged), also for a run started from main, whose pull request targets main and which has no `baseRef`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1161_runs_json_names_the_commit_a_run_started_from() {
+    const COMMIT: &str = "2222222222222222222222222222222222222222";
+    let fake = direct_fake().await;
+    let h = home(&fake, "i1161-runs", "");
+    let o = ham(
+        &h,
+        &[
+            "Add a function",
+            "--repo",
+            "cc:hamh-e2e-python-calc",
+            "--direct",
+            "--no-rules",
+            "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
+    let run = first["runId"].as_str().unwrap().to_string();
+    // What start-session writes on the search item.
+    for item in fake.mem.inner.lock().unwrap().index.values_mut() {
+        if item.run_id == run {
+            let mut v = serde_json::to_value(&*item).unwrap();
+            v["baseSha"] = json!(COMMIT);
+            *item = serde_json::from_value(v).unwrap();
+        }
+    }
+    let o = ham(&h, &["runs", "--json"], &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
+    let row = v["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["runId"] == run.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(row["baseSha"], COMMIT, "{row}");
+    assert!(row.get("baseRef").is_none(), "{row}");
 }

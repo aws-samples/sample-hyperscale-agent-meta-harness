@@ -633,6 +633,18 @@ where
     }
     // The Run item names the slice the run is in; the number only goes up.
     deps.store.set_run_slice(run_id, n).await?;
+    // Issue 1161: the run list names the commit the run started from. The search item is derived data: a failed write is one log line and
+    // never stops the start, and the item keeps the first commit written (a later session restores from its own head).
+    if let Some(b) = base_sha
+        .as_deref()
+        .filter(|b| crate::plan_delivery::sha_ok(b))
+        && let Err(e) = deps.store.put_run_base_sha(&run, b).await
+    {
+        println!(
+            "{}",
+            serde_json::json!({ "warning": "run-index", "runId": run_id, "reason": e.to_string() })
+        );
+    }
     // A discard may have landed since step 1: the Agent item exists now, so the reaper of a discard that comes from here on finds it.
     end_if_discarded(deps, run_id).await?;
     // A cancel may have been recorded since the check before the Turn item: nothing is invoked for it. There is no such check

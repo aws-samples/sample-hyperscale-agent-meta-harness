@@ -233,7 +233,7 @@ async fn the_start_posts_the_repository_as_the_target_with_the_commit_the_person
             head: Some(HEAD.into()),
             repo: calc(),
             engine: None,
-            stage_model: None,
+            stage_models: Default::default(),
         },
         &env,
     )
@@ -250,7 +250,7 @@ async fn the_start_posts_the_repository_as_the_target_with_the_commit_the_person
     let (method, path, headers, body) = &calls[0];
     assert_eq!(
         (method.as_str(), path.as_str()),
-        ("POST", "/v1/direct/runs")
+        ("POST", "/v1/direct/runs?duringUpdate=wait")
     );
     assert_eq!(
         headers
@@ -285,7 +285,7 @@ async fn without_a_head_the_start_leaves_it_to_control_api() {
             head: None,
             repo: calc(),
             engine: None,
-            stage_model: None,
+            stage_models: Default::default(),
         },
         &env,
     )
@@ -309,12 +309,45 @@ fn i1065_m1_the_follow_up_job_carries_the_stage_default_the_session_read() {
         let carried: Vec<Option<String>> = jobs(&start)
             .into_iter()
             .filter_map(|j| match j {
-                Job::StartFollowUp { stage_model, .. }
-                | Job::StartRepoFollowUp { stage_model, .. } => Some(stage_model.clone()),
+                Job::StartFollowUp { stage_models, .. }
+                | Job::StartRepoFollowUp { stage_models, .. } => stage_models
+                    .for_engine(harness_protocol::common::Engine::DEFAULT)
+                    .map(|id| Some(id.to_string())),
                 _ => None,
             })
             .collect();
         assert_eq!(carried, vec![Some(STAGE_MODEL.to_string())], "{start:?}");
+    }
+}
+
+// Point 10: the job carries the stage's default model of every engine the session read, so a follow-up on OpenCode can take OpenCode's.
+#[test]
+fn b1062_the_follow_up_job_carries_the_stage_defaults_of_every_engine() {
+    let opencode = ham_core::models::builtin_catalog()
+        .for_engine(harness_protocol::common::Engine::OPENCODE)
+        .unwrap()
+        .models()
+        .iter()
+        .find(|m| m.selectable() && !m.default)
+        .unwrap()
+        .id
+        .clone();
+    let mut models = ham_core::models::StageModels::of_default_engine(Some(STAGE_MODEL));
+    models.set(harness_protocol::common::Engine::OPENCODE, Some(&opencode));
+    for target in [repo_target(), json!({"mode": "s3-only"})] {
+        let mut app = finished_on(target);
+        app.set_stage_models(models.clone());
+        let mut clock = Clock::new();
+        let (_, start) = second_enter(&mut app, &mut clock);
+        let carried: Vec<ham_core::models::StageModels> = jobs(&start)
+            .into_iter()
+            .filter_map(|j| match j {
+                Job::StartFollowUp { stage_models, .. }
+                | Job::StartRepoFollowUp { stage_models, .. } => Some(stage_models.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(carried, vec![models.clone()], "{start:?}");
     }
 }
 
@@ -340,7 +373,7 @@ async fn i1065_m1_a_follow_up_runs_the_stage_default_it_carries_in_one_request()
                 head: Some(HEAD.into()),
                 repo: calc(),
                 engine: engine.clone(),
-                stage_model: Some(STAGE_MODEL.into()),
+                stage_models: ham_core::models::StageModels::of_default_engine(Some(STAGE_MODEL)),
             }
         } else {
             Job::StartFollowUp {
@@ -348,7 +381,7 @@ async fn i1065_m1_a_follow_up_runs_the_stage_default_it_carries_in_one_request()
                 text: "now add the docs".into(),
                 head: Some(HEAD.into()),
                 engine: engine.clone(),
-                stage_model: Some(STAGE_MODEL.into()),
+                stage_models: ham_core::models::StageModels::of_default_engine(Some(STAGE_MODEL)),
             }
         };
         match perform_with_env(&api, job, &env).await {
@@ -362,7 +395,7 @@ async fn i1065_m1_a_follow_up_runs_the_stage_default_it_carries_in_one_request()
             "one request and no read of the list: {calls:?}"
         );
         let (_, path, _, body) = &calls[0];
-        assert_eq!(path, "/v1/direct/runs");
+        assert_eq!(path, "/v1/direct/runs?duringUpdate=wait");
         assert_eq!(
             body["model"],
             want.as_str(),

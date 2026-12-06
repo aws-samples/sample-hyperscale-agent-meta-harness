@@ -1,7 +1,7 @@
 //! The branch a run started from, in the run's summary, and the switch of where its pull request points (issue 1114, protocol 1.75.0).
 //!
 //! `RunSummary.baseRef` is the branch the start request named (`baseRef`), as the service stores it; it is left out when the request named
-//! none, so the summary of such a run is byte for byte one of 1.74.0, in the run list and in the answer about one run.
+//! none, so the summary of such a run carries no `baseRef`, as before 1.75.0, in the run list and in the answer about one run.
 //! `StartDirectRunRequest.prIntoBase` is sent only as `false`: the pull request of a run that started from another branch than `main` then
 //! targets `main`, as before 1.75.0; absent, it targets the branch the run started from.
 

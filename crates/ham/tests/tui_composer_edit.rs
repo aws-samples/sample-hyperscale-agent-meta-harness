@@ -204,6 +204,7 @@ fn a_started_run_empties_the_composer_for_the_next_prompt() {
             run_id: RUN.into(),
             status: harness_protocol::goal::GoalStatus::Active,
             upload: None,
+            waits_for_update: false,
         },
     )));
     press(&mut app, KeyCode::Esc); // the dashboard goes back to the Runs screen

@@ -209,6 +209,7 @@ fn the_options_stay_with_the_draft_and_a_started_run_empties_them() {
             run_id: "01K6A0000000000000000000R1".into(),
             status: harness_protocol::goal::GoalStatus::Active,
             upload: None,
+            waits_for_update: false,
         },
     )));
     press(&mut app, KeyCode::Esc);

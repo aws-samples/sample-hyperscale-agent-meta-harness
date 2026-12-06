@@ -1088,6 +1088,7 @@ impl App {
             ),
             name: name.as_ref().map(|(text, ai)| (text.as_str(), *ai)),
             tags: &shown_tags,
+            carried: self.tags_from_parent_of(&v.run_id),
         };
         let empty = ChatBox::new(Kind::Multi);
         let input = MarkedBox {

@@ -190,8 +190,8 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
 // Added one row, the delivery note one, reading a stopped session's storage back one, the update notice.
 // Added one row, the earlier records.
 // Added one row, the prompt as the goal, and one more, prompt help.
-// Added three, the settings of the memory guard.
-const WHOLE_LIST_ROWS: u16 = 75;
+// Added three, the settings of the memory guard one, the wait in the stage's queue.
+const WHOLE_LIST_ROWS: u16 = 76;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -505,7 +505,7 @@ fn the_locked_line_text_equals_the_harness_protocol_table() {
         assert_eq!((client.label, client.reason), (table.label, table.reason));
     }
     // The screen's registry rows are untouched by the new group.
-    assert_eq!(ROWS.len(), 60);
+    assert_eq!(ROWS.len(), 61);
 }
 
 // ---- the OpenCode group -------------------------------------------------------------------------------------------------------

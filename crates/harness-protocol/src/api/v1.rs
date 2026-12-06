@@ -175,9 +175,10 @@ pub struct StartDirectRunRequest {
     pub recover_after_stop: Option<bool>,
     /// Protocol 1.64.0: whether the worker takes the lifecycle records of the run a follow-up continues out of the work tree
     /// before the first prompt. Absent (the default), the worker keeps them, as the releases before did, so a request without the member
-    /// is byte for byte the request of protocol 1.63.0. `true`, in a request that holds `continueFrom`, takes the records that runs of
-    /// the product wrote under `.ham` (the goal card, the run log, the red records and the research notes) out of the work tree in a
-    /// commit of its own; they stay in the history of the code and in the earlier run's zip. `false` keeps them: a client sends it for
+    /// is byte for byte the request of protocol 1.63.0. `true`, in a request that holds `continueFrom`, takes every file that only runs of
+    /// the product wrote in the lifecycle and research folders of `.ham` (the goal card, the run log, the red records, the research notes
+    /// and any script a run kept there) out of the work tree in a commit of its own; they stay in the history of the code and in the
+    /// earlier run's zip. `false` keeps them: a client sends it for
     /// the user's `run.remove_earlier_records = false`. Without `continueFrom` the member means nothing
     /// ([`crate::direct::removes_earlier_records`] is the one rule the worker reads). Two values are ever stored. control-api is the
     /// only writer of `true`: it stores it for the start of a follow-up of a run that reported done, by its own rule, and never copies a
@@ -315,6 +316,12 @@ pub struct StartRunResponse {
     /// every file is there (the answer is `201` and the run started), and in every answer to a request without `uploads`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload: Option<crate::direct::UploadTarget>,
+    /// Protocol 1.77.0: `true` when a deploy held the stage and the stage put the run in its queue in place of the 409 of a stage
+    /// that is being updated: the run waits and the stage starts it itself after the update, in the order the stage queued it. Only a start
+    /// that asked for it with the query word [`crate::direct::DURING_UPDATE_QUERY`] gets it; left out otherwise, so every other answer is
+    /// byte for byte an answer from before 1.77.0.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits_for_update: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -393,6 +400,12 @@ pub struct RunSummary {
     /// that predates it, so the summary of such a run is the one every earlier client read. `RunDetail` carries it in its `summary`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uploads: Option<u32>,
+    /// Protocol 1.77.0: when the run began to wait for the stage's update (the Run item's `updateWait.since`): a start the stage
+    /// queued while a deploy held it, or a held run whose own condition came true then. Like `startWhen`, it is set while the run is held
+    /// and after it ended without starting; the Run item keeps the record when the run has started. Absent for every other run and from a
+    /// service that predates the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_wait_since: Option<String>,
 }
 
 /// The one-line form of an open question in the run list.

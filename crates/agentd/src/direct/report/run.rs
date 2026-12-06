@@ -13,6 +13,7 @@
 //! Nothing a step prints is trusted: the counts come only from the scanned stream, never from a file the step wrote, and the command and
 //! the tail are redacted before they are kept.
 
+use crate::checked_write::{FileCalls, Host};
 use crate::direct::report::command::{self, Parsed, UNREADABLE};
 use crate::direct::report::parse::{OutputScan, last_bytes};
 use crate::direct::report::plan::{PlannedStep, first_words, pytest_words, uses_container_tools};
@@ -643,8 +644,9 @@ fn copy_home_file(env: &RunEnv, home: &Path, dir: &str, file: &str) {
 }
 
 /// The steps' `HOME` and `TMPDIR`, made once per report and given to the test user. The `HOME` holds the run's agent as its global git
-/// identity, the Maven settings of the engine's home and the package proxy's cargo configuration.
-async fn prepare_dirs(env: &RunEnv, home: &Path, tmp: &Path) {
+/// identity, the Maven settings of the engine's home and the package proxy's cargo configuration. `calls` writes the identity file: the host's
+/// calls ([`crate::checked_write::Host`]) in every report; a test answers one of them as the storage was seen to.
+async fn prepare_dirs(calls: &dyn FileCalls, env: &RunEnv, home: &Path, tmp: &Path) {
     if home.exists() {
         return;
     }
@@ -653,8 +655,9 @@ async fn prepare_dirs(env: &RunEnv, home: &Path, tmp: &Path) {
     // git: the identity the engine's home has ([`crate::workspace::write_global_identity`]), so a test that makes a repository and
     // commits in it commits as the agent here as in the engine's session. The text is the harness's: the engine's `.gitconfig` is never
     // read, since a file the engine wrote could name hooks or an include. A repository's own identity outranks it, a command that names
-    // its own `GIT_CONFIG_GLOBAL` or `HOME` goes without it, and a refused write leaves the steps without it, as for the other files here.
-    let _ = crate::workspace::write_global_identity(&crate::checked_write::Host, home);
+    // its own `GIT_CONFIG_GLOBAL` or `HOME` goes without it, and a refused write leaves the steps without it, as for the other files here
+    // (`tests/b1060_report_git_identity.rs`).
+    let _ = crate::workspace::write_global_identity(calls, home);
     copy_home_file(env, home, ".m2", "settings.xml");
     // Cargo: the proxy's text, written by agentd into a directory it made; nothing of the engine's is read.
     if let Some(text) = &env.cargo_config {
@@ -844,7 +847,7 @@ pub async fn capture(env: &RunEnv, command: &str, cwd: &Path, limit: Duration) -
     let launch = read_command(env, command, cwd).await.ok()?;
     let home = env.work.join("home");
     let tmp = env.work.join("tmp");
-    prepare_dirs(env, &home, &tmp).await;
+    prepare_dirs(&Host, env, &home, &tmp).await;
     let mut vars = step_env(env, &home, &tmp);
     vars.extend(launch.env);
     let spec = LaunchSpec {
@@ -890,6 +893,33 @@ pub async fn run_step_scanned(
     limit: Duration,
     tail_bytes: usize,
 ) -> (TestStep, Vec<u16>) {
+    run_step_files(&Host, env, step, cwd, limit, tail_bytes).await
+}
+
+/// [`run_step`] with `calls` writing the files of the steps' home (test hook: a test answers one of the calls as the storage was seen to; every
+/// report uses the host's calls).
+#[doc(hidden)]
+pub async fn run_step_with_files(
+    calls: &dyn FileCalls,
+    env: &RunEnv,
+    step: &PlannedStep,
+    cwd: &Path,
+    limit: Duration,
+    tail_bytes: usize,
+) -> TestStep {
+    run_step_files(calls, env, step, cwd, limit, tail_bytes)
+        .await
+        .0
+}
+
+async fn run_step_files(
+    calls: &dyn FileCalls,
+    env: &RunEnv,
+    step: &PlannedStep,
+    cwd: &Path,
+    limit: Duration,
+    tail_bytes: usize,
+) -> (TestStep, Vec<u16>) {
     let started = Instant::now();
     let mut result = blank(step);
     // A command that starts a container tool in a session without a runtime is not started: it could only fail, and a failure the session
@@ -907,7 +937,7 @@ pub async fn run_step_scanned(
     };
     let home = env.work.join("home");
     let tmp = env.work.join("tmp");
-    prepare_dirs(env, &home, &tmp).await;
+    prepare_dirs(calls, env, &home, &tmp).await;
     let mut vars = step_env(env, &home, &tmp);
     vars.extend(launch.env);
     let spec = LaunchSpec {

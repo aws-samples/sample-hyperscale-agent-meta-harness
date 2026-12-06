@@ -234,6 +234,12 @@ pub struct World {
     pub instances_down: AtomicBool,
     /// The stage's deploy lock: what `Execution::deploy_lock` answers. `None` is a stage without the parameter.
     pub deploy_lock: Mutex<Option<Result<control_api::handler::DeployLock, StoreError>>>,
+    /// The end of the stage's queue of starts that wait for an update (`Store::queue_for_update`).
+    pub update_tail: Mutex<Option<String>>,
+    /// The queue write is refused like a role without the grant.
+    pub queue_refused: AtomicBool,
+    /// The queue write fails like a throttled write.
+    pub queue_unavailable: AtomicBool,
 }
 
 impl World {
@@ -301,6 +307,7 @@ pub fn deps(w: &World) -> Deps<&World, &World, &World> {
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
+        opencode_default_model: None,
     }
 }
 
@@ -403,6 +410,19 @@ impl Store for &World {
     }
     async fn get_run(&self, run_id: &str) -> Result<Option<RunItem>, StoreError> {
         Ok(self.runs.lock().unwrap().get(run_id).cloned())
+    }
+    async fn queue_for_update(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+        self.log(format!("queue_for_update {run_id}"));
+        if self.queue_refused.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(StoreError::NotSetUp("AccessDeniedException".into()));
+        }
+        if self
+            .queue_unavailable
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StoreError::Unavailable("ThrottlingException".into()));
+        }
+        Ok(self.update_tail.lock().unwrap().replace(run_id.to_string()))
     }
     async fn get_root_goal(&self, run_id: &str) -> Result<Option<GoalItem>, StoreError> {
         self.log(format!("get_root_goal {run_id}"));

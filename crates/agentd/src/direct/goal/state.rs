@@ -70,6 +70,35 @@ pub fn read_state(path: &Path) -> GoalState {
     }
 }
 
+/// The state file `bytes` with `goal` as the goal of its open records (issue 1155): the pending goal and every active goal not
+/// completed get it without the white space at its ends, as the plugin reads it; every other member is kept. `None` when nothing would
+/// change: no open record, a file that is not a state, or open records that hold this goal already, so a look that finds the file as
+/// agentd left it writes nothing. The plugin's prompts quote the goal of the file when they are made, so a later prompt quotes this one.
+pub fn with_goal(bytes: &[u8], goal: &str) -> Option<String> {
+    let goal = goal.trim();
+    let mut v: Value = serde_json::from_slice(bytes).ok()?;
+    let obj = v.as_object_mut()?;
+    let mut changed = false;
+    let mut set = |rec: &mut Value| {
+        if open_goal(rec) && rec.get("goal").and_then(Value::as_str) != Some(goal) {
+            rec["goal"] = Value::String(goal.to_string());
+            changed = true;
+        }
+    };
+    if let Some(p) = obj.get_mut("pendingGoal") {
+        set(p);
+    }
+    if let Some(Value::Object(m)) = obj.get_mut("activeGoals") {
+        m.values_mut().for_each(&mut set);
+    }
+    if !changed {
+        return None;
+    }
+    let mut text = v.to_string();
+    text.push('\n');
+    Some(text)
+}
+
 /// Replaces the file whole: a temporary file in the same directory, then a rename (a link at `path` is replaced, never followed). The
 /// file is 0644 and, when `owner` is given, belongs to the engine user so the plugin can rewrite it.
 pub fn write_state(path: &Path, text: &str, owner: Option<(u32, u32)>) -> std::io::Result<()> {

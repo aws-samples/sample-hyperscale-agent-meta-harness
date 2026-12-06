@@ -24,6 +24,8 @@ dispatcher.workspace = true
 worker-api.workspace = true
 # `models::builtin()`: the one list of the supported models (`engine/catalog/models.json`).
 ham-core.workspace = true
+# The one judgement of the stage's deploy lock (`admission::closes_the_stage`) and its 1,800-second rule, shared with the API service.
+control-api.workspace = true
 # The CodeArtifact token call (`packages::mint_token`), its index settings and its signed HTTP client.
 agentd.workspace = true
 aws-config.workspace = true

@@ -75,11 +75,26 @@ fn cut_cols(text: &str, width: usize) -> String {
 /// The tags that follow the name on a name row `width` columns wide, as one text: the largest number of whole tags that fits after the
 /// name and the two spaces that separate them, then ` +N` for the tags left out (`+N` alone when no whole tag fits). Empty when the name
 /// takes the row, when there is no room for even `+N`, or when there is no tag. Each tag is cleaned like every string the view is given.
-fn name_row_tags(name: &str, tags: &[String], width: usize) -> String {
-    let tags: Vec<String> = tags
+/// The tags whose key is among `carried` (a follow-up's tags from its parent, issue 1099) come after the run's own, and the first of them is
+/// written `· from parent <tag>` (`from parent <tag>` when the run has no tag of its own), the words of the note under the Runs table.
+fn name_row_tags(name: &str, tags: &[String], carried: &[String], width: usize) -> String {
+    let carried: std::collections::HashSet<String> = carried
+        .iter()
+        .map(|t| ham_core::runtag::grammar::key_of(&safe(t)))
+        .collect();
+    let (from_parent, own): (Vec<String>, Vec<String>) = tags
         .iter()
         .map(|t| safe(t))
         .filter(|t| !t.is_empty())
+        .partition(|t| carried.contains(&ham_core::runtag::grammar::key_of(t)));
+    let first_carried = own.len();
+    let tags: Vec<String> = own
+        .into_iter()
+        .chain(from_parent.into_iter().enumerate().map(|(i, t)| match i {
+            0 if first_carried > 0 => format!("\u{b7} from parent {t}"),
+            0 => format!("from parent {t}"),
+            _ => t,
+        }))
         .collect();
     let used = ratatui::text::Span::raw(name.to_string()).width() + 2;
     let Some(room) = width.checked_sub(used).filter(|r| *r > 0) else {
@@ -446,6 +461,9 @@ pub struct ChatFacts<'a> {
     /// The run's effective tags, drawn dim after the name on the name row: whole tags first, then `+N` for the rest. The name has
     /// priority, so a name that fills the row leaves no tag; a screen with no name row, or a run with no name, draws none.
     pub tags: &'a [String],
+    /// The tags of `tags` that the run carries from its parent (issue 1099): the name row draws them after the run's own as
+    /// `· from parent ...`, as the note under the Runs table does. Empty for every other run.
+    pub carried: &'a [String],
 }
 
 impl<'a> ChatFacts<'a> {
@@ -461,6 +479,7 @@ impl<'a> ChatFacts<'a> {
             header_reserve: 0,
             name: None,
             tags: &[],
+            carried: &[],
         }
     }
 }
@@ -776,7 +795,7 @@ impl ChatView {
             } else {
                 Style::default().add_modifier(Modifier::DIM)
             };
-            let tags = name_row_tags(n, facts.tags, width);
+            let tags = name_row_tags(n, facts.tags, facts.carried, width);
             let line = if tags.is_empty() {
                 Line::from(cut_cols(n, width))
             } else {

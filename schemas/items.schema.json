@@ -1770,6 +1770,17 @@
         "target": {
           "$ref": "#/$defs/RunTarget"
         },
+        "updateWait": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateWait"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.77.0: why the run waited for the stage's update. control-api writes it with the run when a deploy holds the\nstage and the start asked to wait (the run then holds a `startWhen` whose `at` is the time of the request, equal to `since`: it waits\nfor nothing but the update, and a run-session that predates the queue starts it at once); run-session writes it once when a held\nrun's own condition came true while a deploy held the stage. It stays on the item when the run has started."
+        },
         "uploads": {
           "description": "Issue 1157 (protocol 1.76.0): how many files the start request listed in `uploads`. control-api writes it once, in the creation, and\nonly for a request that lists any; the run's summary carries it, and run-session reads it at the run's end. Absent for a run without\nuploads and for every item written before the member existed.",
           "format": "uint32",
@@ -2210,6 +2221,26 @@
         "startedAt",
         "rulesDigest",
         "version"
+      ],
+      "type": "object"
+    },
+    "UpdateWait": {
+      "description": "The record of a run's wait for the stage's update ([`RunItem::update_wait`]).",
+      "properties": {
+        "behind": {
+          "description": "The run the stage queued before this one, for a start queued during the update: after the update this run starts only once that\nrun has left the queue (started, or ended without starting; then the run before that one counts). Absent for the first run of the\nqueue and for a held run whose own condition came true during the update. Never shown to the caller: it may be another caller's run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "When the run began to wait (RFC 3339, UTC).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "since"
       ],
       "type": "object"
     },

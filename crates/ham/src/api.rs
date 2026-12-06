@@ -550,6 +550,9 @@ pub struct Api<P> {
     pub(crate) list_deadlines: (Duration, Duration),
     /// The rows of each backend's last good list read, in memory only: what stays on screen when a backend fails.
     pub(crate) seen: Arc<Mutex<BTreeMap<String, Vec<ham_core::run_index::RunRow>>>>,
+    /// A start asks the stage to queue it while the stage is being updated (the query word `duringUpdate=wait`); the user's
+    /// `run.wait_for_stage_update`, on by default.
+    pub(crate) wait_during_update: bool,
 }
 
 /// The lock of [`Api::seen`]; a poisoned lock still holds rows that are fine to read.
@@ -567,6 +570,7 @@ impl<P> Clone for Api<P> {
             target: self.target.clone(),
             list_deadlines: self.list_deadlines,
             seen: Arc::clone(&self.seen),
+            wait_during_update: self.wait_during_update,
         }
     }
 }
@@ -601,7 +605,14 @@ impl<P: ControlPlane> Api<P> {
                 crate::api_multi::MANUAL_DEADLINE,
             ),
             seen: Arc::default(),
+            wait_during_update: true,
         }
+    }
+
+    /// Whether a start asks the stage to queue it while the stage is being updated (`run.wait_for_stage_update`).
+    pub fn waiting_during_update(mut self, on: bool) -> Self {
+        self.wait_during_update = on;
+        self
     }
 
     pub fn with_retry(mut self, retry: Retry) -> Self {
@@ -829,11 +840,21 @@ impl<P: ControlPlane> Api<P> {
                 },
             });
         }
+        // A start that the stage may queue while it is being updated says so; an older stage ignores the word.
+        let path = if self.wait_during_update {
+            format!(
+                "/v1/direct/runs?{}={}",
+                harness_protocol::direct::DURING_UPDATE_QUERY,
+                harness_protocol::direct::DURING_UPDATE_WAIT
+            )
+        } else {
+            "/v1/direct/runs".to_string()
+        };
         let result = self
             .retried(
                 "StartRunResponse",
                 "POST",
-                "/v1/direct/runs",
+                &path,
                 &json_headers(Some(idempotency_key)),
                 &body,
             )

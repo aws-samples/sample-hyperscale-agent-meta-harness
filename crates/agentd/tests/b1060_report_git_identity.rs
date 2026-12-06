@@ -151,6 +151,88 @@ async fn b1060_a_helper_of_the_report_reads_the_same_identity() {
     );
 }
 
+/// The host's file calls, but the write of a new file puts down the first half of its bytes and is then refused with errno 28, or its close is
+/// refused: the two refusals the session's storage was seen to give.
+#[derive(Debug)]
+struct Refused {
+    at_close: bool,
+}
+
+impl agentd::checked_write::FileCalls for Refused {
+    fn write(&self, file: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
+        if self.at_close {
+            return file.write_all(bytes);
+        }
+        file.write_all(&bytes[..bytes.len() / 2])?;
+        Err(std::io::Error::from_raw_os_error(28))
+    }
+
+    fn close(&self, file: std::fs::File) -> std::io::Result<()> {
+        drop(file);
+        if self.at_close {
+            return Err(std::io::Error::from_raw_os_error(28));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn b1062_a_refused_write_of_the_identity_leaves_the_commands_without_it() {
+    // Point 13 (crates/agentd/AGENTS.md, the identity bullet): a refused write of the steps' `.gitconfig` leaves the commands without
+    // the identity. The step still runs, no half file is left that would break every git command, and the other files of the home are placed.
+    use agentd::direct::report::run::run_step_with_files;
+    for at_close in [false, true] {
+        let (mut env, cwd) = report(&format!("b1062-refused-{at_close}"));
+        env.cargo_config = Some("[net]\nretry = 1\n".to_string());
+        // The engine's Maven settings, which the steps' home gets a copy of.
+        let engine_home = env.work.join("engine-home");
+        std::fs::create_dir_all(engine_home.join(".m2")).unwrap();
+        std::fs::write(engine_home.join(".m2/settings.xml"), "<settings/>\n").unwrap();
+        env.engine_home = Some(engine_home);
+        let s = run_step_with_files(
+            &Refused { at_close },
+            &env,
+            &step(
+                "git config --global user.name; echo name-exit=$?; git init -q fixture && cd fixture && git status --short && echo status-ok; git -c user.useConfigOnly=true commit --allow-empty -q -m first; echo commit-exit=$?; test -f \"$HOME/.cargo/config.toml\" && echo cargo-ok; test -f \"$HOME/.m2/settings.xml\" && echo maven-ok",
+            ),
+            &cwd,
+            Duration::from_secs(60),
+            8192,
+        )
+        .await;
+        let tail = &s.output_tail;
+        assert!(!s.is_not_run(), "at close {at_close}: the step runs: {s:?}");
+        assert_eq!(s.exit_code, Some(0), "at close {at_close}: {tail}");
+        assert!(
+            std::fs::symlink_metadata(env.work.join("home/.gitconfig")).is_err(),
+            "at close {at_close}: no half file is left in the steps' home"
+        );
+        assert!(
+            tail.lines().any(|l| l == "name-exit=1"),
+            "at close {at_close}: no global identity: {tail}"
+        );
+        assert!(
+            !tail.contains(AGENT_AUTHOR.0),
+            "at close {at_close}: {tail}"
+        );
+        assert!(
+            tail.lines().any(|l| l == "status-ok"),
+            "at close {at_close}: git works in the step: {tail}"
+        );
+        assert!(
+            !tail.lines().any(|l| l == "commit-exit=0"),
+            "at close {at_close}: a commit that needs an identity finds none: {tail}"
+        );
+        for placed in ["cargo-ok", "maven-ok"] {
+            assert!(
+                tail.lines().any(|l| l == placed),
+                "at close {at_close}: {placed}: the other files of the home are placed: {tail}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn b1060_a_command_that_names_no_global_file_runs_without_the_identity() {
     // The way to run a command of the report without the identity: `.ham/test-command` names the variable on its line.

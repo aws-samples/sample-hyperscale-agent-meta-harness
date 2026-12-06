@@ -2003,7 +2003,7 @@ dependencies = [
 
 [[package]]
 name = "harness-protocol"
-version = "1.76.0"
+version = "1.77.0"
 dependencies = [
  "base64 0.23.1",
  "insta",
@@ -3505,6 +3505,7 @@ dependencies = [
  "aws-smithy-http-client",
  "aws-smithy-types",
  "base64 0.23.1",
+ "control-api",
  "delivery",
  "dispatcher",
  "ham-core",

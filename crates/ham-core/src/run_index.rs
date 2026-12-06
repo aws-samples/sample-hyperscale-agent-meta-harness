@@ -252,6 +252,15 @@ pub struct RunIndexItem {
         deserialize_with = "lenient"
     )]
     pub run_tags_parent: Option<Vec<String>>,
+    /// Issue 1161: the commit the run started from, the base the repo-gateway staged, written once by run-session's `start-session`
+    /// (`if_not_exists`). Absent on an item written before the attribute and for a run that started no session. The list row names it when
+    /// it is a commit id (`baseSha`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub base_sha: Option<String>,
 }
 
 impl RunIndexItem {
@@ -286,6 +295,7 @@ impl RunIndexItem {
             run_tags_inh: None,
             run_tags_rev: None,
             run_tags_parent: None,
+            base_sha: None,
         }
     }
 
@@ -346,6 +356,10 @@ pub struct RunRow {
     /// predates the member. Display and search text only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags_from_parent: Option<Vec<String>>,
+    /// Issue 1161: the commit the run started from (the item's `baseSha`), 40 lowercase hex characters; absent when the item holds none or a
+    /// value of another form, and from a backend that predates the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
     /// The prompt head the server matched `q` against. Never sent.
     #[serde(skip)]
     search_text: String,
@@ -364,7 +378,15 @@ impl PartialEq for RunRow {
             && self.name_source == other.name_source
             && self.tags == other.tags
             && self.tags_from_parent == other.tags_from_parent
+            && self.base_sha == other.base_sha
     }
+}
+
+/// Issue 1161: a commit id as git writes it in full, 40 lowercase hex characters.
+fn is_commit_id(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// A stored `runNameSource` the row may carry: one to sixteen characters, a lowercase letter first, then lowercase letters, digits and
@@ -412,9 +434,11 @@ impl RunRow {
             name_source: None,
             tags: None,
             tags_from_parent: None,
+            base_sha: None,
             search_text: String::new(),
         };
         if let Some(i) = item {
+            row.base_sha = i.base_sha.clone().filter(|b| is_commit_id(b));
             row.title = Some(title_of(&i.prompt_head)).filter(|t| !t.is_empty());
             row.model.clone_from(&i.model);
             row.last_activity = Some(i.last_activity.clone()).filter(|t| !t.is_empty());

@@ -351,6 +351,7 @@ fn started(app: &mut App, run_id: &str) {
         run_id: run_id.into(),
         status: harness_protocol::goal::GoalStatus::Active,
         upload: None,
+        waits_for_update: false,
     })));
     assert_eq!(app.screen(), Screen::Dashboard);
 }

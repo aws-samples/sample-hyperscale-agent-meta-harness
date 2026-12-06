@@ -109,6 +109,7 @@ fn agentcore(r: &StaticReplayClient) -> AgentCoreSessions {
         runtime_parameter: None,
         instances_parameter: None,
         capacity_provider_parameter: None,
+        deploy_lock_parameter: None,
     }
 }
 
@@ -2141,4 +2142,125 @@ async fn i1157_an_uploaded_file_is_deleted_with_one_delete_of_its_key() {
     let q = r.actual_requests().next().unwrap();
     assert_eq!(q.method(), "DELETE");
     assert!(q.uri().to_string().contains(key), "{}", q.uri());
+}
+
+// The hold's look reads the stage's deploy lock: the parameter's text and the time SSM wrote it; no parameter is no lock; a role
+// without the grant is the stage's own setup (the stage counts as open); any other failure may pass on a retry. No parameter named, no call.
+#[tokio::test]
+async fn b1053_the_sessions_adapter_reads_the_deploy_lock_and_types_what_went_wrong() {
+    let lock = json!({"Parameter": {"Name": "/hamh/direct/deploy-lock", "Type": "String", "Value": "token=t\nroute=runner",
+        "LastModifiedDate": 1764806340.0}})
+    .to_string();
+    let r = json10(vec![
+        (200, &lock),
+        (
+            400,
+            r#"{"__type": "ParameterNotFound", "message": "no such parameter"}"#,
+        ),
+        (
+            400,
+            r#"{"__type": "AccessDeniedException", "message": "not allowed"}"#,
+        ),
+        (
+            400,
+            r#"{"__type": "ThrottlingException", "message": "slow down"}"#,
+        ),
+    ]);
+    let s = AgentCoreSessions {
+        deploy_lock_parameter: Some(RuntimeParameter {
+            client: client!(aws_sdk_ssm, r),
+            name: "/hamh/direct/deploy-lock".into(),
+        }),
+        ..agentcore(&r)
+    };
+    match s.deploy_lock().await.unwrap() {
+        run_session::ports::StageLock::Held(l) => {
+            assert_eq!(l.value, "token=t\nroute=runner");
+            assert_eq!(l.written_epoch_s, Some(1_764_806_340));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        s.deploy_lock().await.unwrap(),
+        run_session::ports::StageLock::Absent
+    );
+    assert!(matches!(
+        s.deploy_lock().await.unwrap(),
+        run_session::ports::StageLock::Unreadable(_)
+    ));
+    assert_eq!(
+        s.deploy_lock().await.unwrap_err().error_type(),
+        "RunSessionUnavailable"
+    );
+    assert_eq!(bodies(&r)[0]["Name"], "/hamh/direct/deploy-lock");
+    let none = json10(vec![]);
+    assert_eq!(
+        agentcore(&none).deploy_lock().await.unwrap(),
+        run_session::ports::StageLock::Absent
+    );
+    assert_eq!(none.actual_requests().count(), 0);
+}
+
+// The record of a held run's wait for the update is written once, only while the run is active, holds its condition and has
+// none yet; the version moves. A failed condition is false; any other failure may pass on a retry.
+#[tokio::test]
+async fn b1053_the_wait_for_the_update_is_written_once_while_the_run_waits() {
+    let r = json10(vec![(200, "{}"), (400, CCF), (500, DDB_500)]);
+    let s = ddb(&r);
+    let run = run_item();
+    assert!(
+        s.mark_update_wait(&run, "2026-12-04T00:00:00Z")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !s.mark_update_wait(&run, "2026-12-04T00:00:00Z")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        s.mark_update_wait(&run, "2026-12-04T00:00:00Z")
+            .await
+            .unwrap_err()
+            .error_type(),
+        "RunSessionUnavailable"
+    );
+    let b = &bodies(&r)[0];
+    assert_eq!(target(&r, 0), "DynamoDB_20120810.UpdateItem");
+    assert_eq!(
+        b["Key"],
+        json!({"PK": {"S": run_pk()}, "SK": {"S": "META"}})
+    );
+    assert_eq!(b["UpdateExpression"], "SET updateWait = :w, #v = #v + :one");
+    assert_eq!(
+        b["ConditionExpression"],
+        "#status = :active AND attribute_exists(startWhen) AND attribute_not_exists(updateWait)"
+    );
+    assert_eq!(
+        b["ExpressionAttributeValues"][":w"],
+        json!({"M": {"since": {"S": "2026-12-04T00:00:00Z"}}})
+    );
+}
+
+// The variable the infra stack sets names the deploy lock the hold reads; without it the function reads no lock. Wiring makes no call.
+#[tokio::test]
+async fn b1053_the_deploy_lock_parameter_is_wired_from_its_variable_and_calls_nothing() {
+    let r = json10(vec![]);
+    let mut env = full_env();
+    env.insert("DEPLOY_LOCK_PARAMETER", "/hamh/direct/deploy-lock");
+    let deps = wire(&sdk_config(Some(test_creds()), Some(&r)), env_lookup(env))
+        .await
+        .unwrap();
+    assert_eq!(
+        deps.sessions.deploy_lock_parameter.as_ref().unwrap().name,
+        "/hamh/direct/deploy-lock"
+    );
+    let deps = wire(
+        &sdk_config(Some(test_creds()), Some(&r)),
+        env_lookup(full_env()),
+    )
+    .await
+    .unwrap();
+    assert!(deps.sessions.deploy_lock_parameter.is_none());
+    assert_eq!(r.actual_requests().count(), 0, "wiring makes no AWS call");
 }

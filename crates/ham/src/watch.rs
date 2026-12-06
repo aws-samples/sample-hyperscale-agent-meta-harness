@@ -204,6 +204,10 @@ pub fn view_json(v: &RunView) -> Value {
         "untrusted": v.untrusted,
         "completed": v.completed,
     });
+    // Only a run whose summary stores a reason carries it (issue 1151): the service's `code: sentence`, as `ham runs --json` writes it.
+    if let (Some(r), Some(o)) = (&v.status_reason, out.as_object_mut()) {
+        o.insert("statusReason".into(), json!(r));
+    }
     // Only a run the harness has finished carries its label: the harness's own words, as delivered.
     if let Some(o) = out.as_object_mut() {
         insert_result(o, v);
@@ -677,6 +681,20 @@ fn note_label_missing<E: Write>(err: &mut E, settle: Duration) -> Result<(), Wat
     .map_err(out_err)
 }
 
+/// The end of the wait for `run.completed` at its bound: a view that still waits for the label says so on `err` and gives the bound for
+/// the card's Outcome line; a view whose label came and that waited only for the run's reason says nothing.
+fn label_missing_at_bound<E: Write>(
+    view: &RunView,
+    err: &mut E,
+    settle: Duration,
+) -> Result<Option<Duration>, WatchError> {
+    if !awaiting_completed(view) {
+        return Ok(None);
+    }
+    note_label_missing(err, settle)?;
+    Ok(Some(settle))
+}
+
 /// Watches `run_id` until it is [`finished`] and has its label (or [`COMPLETED_SETTLE`] has passed without it), printing to `out`,
 /// reporting retries on `err`.
 pub async fn watch<P: ControlPlane, O: Write, E: Write>(
@@ -690,7 +708,8 @@ pub async fn watch<P: ControlPlane, O: Write, E: Write>(
 }
 
 /// [`watch`] with the bound of the wait for `run.completed` given: the time from the first read that shows the run complete with its zip
-/// announced. When it passes without the record, the watch ends, `err` says so and the card has an Outcome line that says so.
+/// announced. When it passes without the record, the watch ends, `err` says so and the card has an Outcome line that says so. The same bound
+/// holds the reads again of a stalled run's reason that failed in the cycle in which the run finished.
 pub async fn watch_settled<P: ControlPlane, O: Write, E: Write>(
     api: &Api<P>,
     run_id: &str,
@@ -717,6 +736,10 @@ pub async fn watch_settled<P: ControlPlane, O: Write, E: Write>(
     let mut label_missing_after: Option<Duration> = None;
     // Issue 1151: the run's reason, read once the view is due for it ([`reason_due`]); `None` until a read has answered.
     let mut status_reason: Option<Option<String>> = None;
+    // The reads of the run's reason that failed in a row; the waits between them grow as the waits of the event reads do.
+    let mut reason_failures: u32 = 0;
+    // The status line held while the reason is read again; printed after the loop when the bound ends the follow first.
+    let mut held: Option<String> = None;
     let view = loop {
         // After a failed read during the wait for `run.completed` the loop goes on with the view it has, so the bound still counts.
         let mut pause = None;
@@ -729,9 +752,9 @@ pub async fn watch_settled<P: ControlPlane, O: Write, E: Write>(
                 match tokio::time::timeout(left, read).await {
                     Ok(r) => r,
                     Err(_) => {
-                        label_missing_after = Some(settle);
-                        note_label_missing(err, settle)?;
-                        break state.view();
+                        let view = state.view();
+                        label_missing_after = label_missing_at_bound(&view, err, settle)?;
+                        break view;
                     }
                 }
             }
@@ -759,24 +782,47 @@ pub async fn watch_settled<P: ControlPlane, O: Write, E: Write>(
             Err(e) => return Err(WatchError::Api(e)),
         }
         let view = state.view_at(Some(now_unix()));
-        // A read that fails is made again on the next cycle. When the run finishes in this cycle the follow ends without that second read,
-        // and the card at the end reads the run's detail once more.
+        // A read that fails is made again on the next cycle. When the run finishes in the cycle whose read failed (the stalled status and
+        // `run.completed` in one poll), the follow holds the line and reads again, with growing waits, until a read answers or the bound
+        // of the wait for the end (`settle`) has passed; then it prints the line it has and the card reads the run once more.
         if status_reason.is_none() && reason_due(&view) {
-            status_reason = api
-                .get_run(run_id)
-                .await
-                .ok()
-                .map(|d| d.summary.status_reason);
+            let read = api.get_run(run_id);
+            // During the wait for the end the read is held to the bound too.
+            let answer = match settling {
+                None => Some(read.await),
+                Some(since) => tokio::time::timeout(settle.saturating_sub(since.elapsed()), read)
+                    .await
+                    .ok(),
+            };
+            match answer {
+                Some(Ok(d)) => {
+                    status_reason = Some(d.summary.status_reason);
+                    reason_failures = 0;
+                }
+                Some(Err(e)) => {
+                    reason_failures += 1;
+                    writeln!(err, "ham: reading the run: {e}").map_err(out_err)?;
+                }
+                None => {}
+            }
         }
+        let reason_open = status_reason.is_none() && reason_due(&view);
+        let hold_line = reason_open && finished(&view) && {
+            let since = *settling.get_or_insert_with(std::time::Instant::now);
+            !settle.saturating_sub(since.elapsed()).is_zero()
+        };
         let view = view.with_status_reason(status_reason.as_ref().and_then(|r| r.as_deref()));
         let line = if opts.json {
             json!({ "run": view_json(&view) }).to_string()
         } else {
             status_line(&view)
         };
-        if last.as_deref() != Some(line.as_str()) {
+        if hold_line {
+            held = Some(line);
+        } else if last.as_deref() != Some(line.as_str()) {
             writeln!(out, "{line}").map_err(out_err)?;
             last = Some(line);
+            held = None;
         }
         if !opts.json
             && let Some(b) = &view.blocked
@@ -800,22 +846,32 @@ pub async fn watch_settled<P: ControlPlane, O: Write, E: Write>(
             aborted_shown = true;
         }
         if finished(&view) {
-            if !awaiting_completed(&view) {
+            if !awaiting_completed(&view) && !reason_open {
                 break view;
             }
             let since = *settling.get_or_insert_with(std::time::Instant::now);
             let left = settle.saturating_sub(since.elapsed());
             if left.is_zero() {
-                label_missing_after = Some(settle);
-                note_label_missing(err, settle)?;
+                label_missing_after = label_missing_at_bound(&view, err, settle)?;
                 break view;
             }
-            // The harness is about to write the label: read at the base interval, not the grown one, and never past the bound.
-            tokio::time::sleep(pause.unwrap_or(opts.interval).min(left)).await;
+            // The harness is about to write the label: read at the base interval, not the grown one, and never past the bound. A read of
+            // the reason that failed waits as a failed read of the events does.
+            let wait = if reason_open {
+                opts.interval
+                    .saturating_mul(2u32.saturating_pow(reason_failures.min(8)))
+                    .min(MAX_BACKOFF)
+            } else {
+                pause.unwrap_or(opts.interval)
+            };
+            tokio::time::sleep(wait.min(left)).await;
             continue;
         }
         tokio::time::sleep(plan.interval()).await;
     };
+    if let Some(line) = held.filter(|l| last.as_deref() != Some(l.as_str())) {
+        writeln!(out, "{line}").map_err(out_err)?;
+    }
     let pulled = match &opts.download_dir {
         Some(dir) => download_delivery(api, &view, dir)
             .await

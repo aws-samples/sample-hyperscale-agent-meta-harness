@@ -196,6 +196,17 @@ pub struct GoalSettings {
     /// Whether the run's own first prompt is the goal.
     /// [`GoalSettings::with_prompt`] makes the text, and sets this false when the run keeps the fixed text after all.
     pub prompt_goal: bool,
+    /// `AGENTD_GOAL_MESSAGES` (on; `off` and the other off words switch it off): the goal loop follows the user's messages (issue 1155).
+    /// A later message is part of the goal the loop's prompts quote (`heard::goal_with_messages`), and, while `stop_messages` is on, a
+    /// message whose first word is "stop" ends the loop (`heard::is_stop_message`). Off, a message changes nothing of the loop, as before.
+    pub follow_messages: bool,
+    /// Whether the goal text quotes the user's later messages (on; a start request's `goal.promptAsGoal: false`, the user's
+    /// `run.prompt_as_goal = false`, keeps the fixed goal text and quotes no message either).
+    pub quote_messages: bool,
+    /// Whether a message whose first word is "stop" ends the loop (`heard::is_stop_message`; on). The user's switch is the same as for
+    /// [`Self::quote_messages`]: a start request's `goal.promptAsGoal: false` (`run.prompt_as_goal = false`) turns it off, and such a
+    /// message is then an ordinary message.
+    pub stop_messages: bool,
     /// `AGENTD_GOAL_ESTIMATE_ASK` (off; `on`, `1`, `true`, `yes` or `enabled` switches it on): the tail of a goal that is the run's own
     /// prompt ends with [`GOAL_ESTIMATE_ASK`].
     pub estimate_ask: bool,
@@ -346,6 +357,9 @@ impl GoalSettings {
             final_window: secs("AGENTD_GOAL_FINAL_S", 120, 5, 600),
             outside_note: true,
             prompt_goal: true,
+            follow_messages: on("AGENTD_GOAL_MESSAGES"),
+            quote_messages: true,
+            stop_messages: true,
             estimate_ask: get("AGENTD_GOAL_ESTIMATE_ASK").is_some_and(|v| {
                 matches!(
                     v.trim().to_ascii_lowercase().as_str(),
@@ -391,6 +405,8 @@ impl GoalSettings {
         }
         if g.prompt_as_goal == Some(false) {
             s.prompt_goal = false;
+            s.quote_messages = false;
+            s.stop_messages = false;
         }
         s
     }

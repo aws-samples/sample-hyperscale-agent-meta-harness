@@ -168,5 +168,5 @@ pub(crate) async fn retry<S: Store, B: Blobs, E: Execution>(
         Err(reply) => return reply,
     };
     let claim = claim_hash(run_id, &prepared.claim);
-    direct::start_prepared(&prepared, key, claim, Some(run_id), caller, deps).await
+    direct::start_prepared(&prepared, key, claim, Some(run_id), caller, deps, false).await
 }

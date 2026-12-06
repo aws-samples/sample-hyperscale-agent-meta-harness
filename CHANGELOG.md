@@ -6,6 +6,33 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.55] - 2026-12-05
+
+### Added
+
+- A run you start while the stage is being updated now waits in the stage's queue and starts after the update, in the order it arrived. `ham` says so after `started run <runId>`, the terminal app says so too, and `ham runs` shows `waits for the stage's update`; `ham runs --json` of such a run carries `startWhen` with the time of its start beside `updateWaitSince`.
+- New setting `run.wait_for_stage_update`, on by default. Off, a start during an update is refused as before.
+- In full setup or `./setup.sh --update`, `--opencode-default-model <id|alias>` sets the stage's default model for OpenCode runs with no model set; Cline's default still comes from `--default-model`. The setup plan shows `OpenCode default model: <id>` and says if the model needs provider data sharing.
+
+### Changed
+
+- A run held with `--start-at` or `--after` whose time comes, or whose run before delivers, during an update now waits for the update instead of starting in the middle of it.
+- `./setup.sh --update --wait-for-runs` now says that new runs wait in the stage's queue while it waits.
+- While the goal loop runs, a message you send becomes part of the goal: the loop's later prompts quote it under your first prompt, and a later message counts where it differs.
+- The run screen shows one goal-loop line for each message you send: that it joined the goal, or that it ended the loop.
+- Setting `run.prompt_as_goal = false` keeps the fixed goal text, quotes no message and turns the Stop rule off, so a message whose first word is Stop is an ordinary message. The stage setting `AGENTD_GOAL_MESSAGES` (on by default) turns both rules off for a stage.
+- With `default_engine` unset in your config, `ham config get default_engine`, `ham rules` messages that name an engine, and the terminal app's `/engine` panel show the stage's default engine. A rules command asks the stage only when it prints such a message (when it creates `continue.md` or refuses a rule file named `AGENTS.md`), at most once and for up to 5 seconds.
+- In the terminal app, a follow-up's run screen lists its own tags first in the name row. Tags it carries from its parent come next, marked `· from parent` as in the note under the Runs table.
+
+### Fixed
+
+- `ham update` no longer waits for your runs that wait to start (with `--start-at`, `--after` or in the stage's queue); it waits only for runs that work.
+- A message whose first word is Stop ends the goal loop once Cline or OpenCode has answered it, so the loop does not run again a command you stopped with `/now`; when the review round is on, it still runs once before the run ends.
+- `ham watch --json` includes the run's stored reason, if any, in `statusReason`, as the user guide describes for `--json` views.
+- When a poll reports a run's stall and end together, `ham watch` retries a failed read before printing, with longer waits between tries and the same limit as its wait for the run to end. The line can then show the stop reason, such as `stalled (provider stopped it; work so far saved)`, instead of `stalled (delivered)`.
+- A run started from an earlier run's branch targets `main` if the earlier pull request is already merged, even with a squash merge. A comment on the new pull request says why.
+- `ham runs --json` includes `baseSha`, the commit a run started from, even when its pull request targets `main`.
+
 ## [5.54] - 2026-12-05
 
 ### Added

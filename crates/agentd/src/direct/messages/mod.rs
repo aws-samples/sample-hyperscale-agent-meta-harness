@@ -392,6 +392,8 @@ struct Inner {
     gate: tokio::sync::Mutex<()>,
     /// Tests only: the next question whether a prompt is open is answered yes ([`MessagesHook::pretend_prompt_open`]).
     pretend_open: AtomicBool,
+    /// Who hears of each delivery (issue 1155: the goal module), set by [`MessagesHook::tell`].
+    heard: OnceLock<Arc<crate::direct::hooks::UserMessages>>,
     /// The reader of the observer's log ([`Wiring::rounds`]) and the start lines it has read so far.
     runs: Mutex<Option<(RoundsReader, u64)>>,
 }
@@ -416,8 +418,23 @@ pub fn hook(env: &HookEnv) -> Option<Arc<dyn DirectHook>> {
 }
 
 /// As [`hook`] with these settings. The switch is read from the environment, which a test cannot change, so the constructor takes the
-/// settings as a value. There is only this constructor.
+/// settings as a value. [`hook_telling`] is the same module wired to the goal module.
 pub fn hook_with(env: &HookEnv, settings: Settings) -> Option<Arc<dyn DirectHook>> {
+    built(env, settings).map(|h| h as Arc<dyn DirectHook>)
+}
+
+/// The module of the standard set (issue 1155): as [`hook`], telling `feed` of every message it delivers.
+pub fn hook_telling(
+    env: &HookEnv,
+    feed: Arc<crate::direct::hooks::UserMessages>,
+) -> Option<Arc<dyn DirectHook>> {
+    built(env, Settings::from_env(&|k| std::env::var(k).ok())).map(|h| {
+        h.tell(feed);
+        h as Arc<dyn DirectHook>
+    })
+}
+
+fn built(env: &HookEnv, settings: Settings) -> Option<Arc<MessagesHook>> {
     if !settings.enabled {
         // With the module off a run shows no earlier message, also none from a file an earlier process left in a machine that is used
         // again.
@@ -435,7 +452,7 @@ pub fn hook_with(env: &HookEnv, settings: Settings) -> Option<Arc<dyn DirectHook
         &env.agent_id,
         &http::new_generation(),
     );
-    module(Arc::new(store), settings)
+    Some(MessagesHook::new(Arc::new(store), settings))
 }
 
 /// The module of a run on `store`, or `None` when the settings switch it off (`AGENTD_MESSAGES=off`).
@@ -498,9 +515,18 @@ impl MessagesHook {
                 claim_done: Notify::new(),
                 gate: tokio::sync::Mutex::new(()),
                 pretend_open: AtomicBool::new(false),
+                heard: OnceLock::new(),
                 runs: Mutex::new(None),
             }),
         })
+    }
+
+    /// Tells `feed` of every message this module delivers (issue 1155): once per delivery, with the message's text, at the moment the
+    /// prompt that carries it went out (the goal module listens). Once; a second call changes nothing.
+    pub fn tell(&self, feed: Arc<crate::direct::hooks::UserMessages>) {
+        if self.inner.heard.set(feed.clone()).is_ok() {
+            feed.add_teller();
+        }
     }
 
     /// Wires the module to a run and starts its worker (the background calls to the store). Once; a second call changes nothing.
@@ -1750,6 +1776,10 @@ impl DirectHook for MessagesHook {
                     // middle of a call to the control plane, would come too late.
                     if let Some(said) = i.wiring.get().and_then(|w| w.said.as_ref()) {
                         said.delivered_message(session, &m.id, &m.text);
+                    }
+                    // Issue 1155: the goal loop takes what the user said into its goal before the engine's run that answers it ends.
+                    if let Some(feed) = i.heard.get() {
+                        feed.delivered(&m.text);
                     }
                     i.job(Job::Submitted(m.id, p.no));
                 } else if st

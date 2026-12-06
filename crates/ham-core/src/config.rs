@@ -296,6 +296,10 @@ pub struct RunTable {
     /// `false`, as `prIntoBase`. Unset and `true` aim it at the branch the run started from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_into_base: Option<bool>,
+    /// The switch of the wait in the stage's queue for a start sent while the stage is being updated; the start asks for it with the
+    /// query word `duringUpdate=wait`. Unset and `true` leave it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_stage_update: Option<bool>,
 }
 
 /// The keys of `[research]`.
@@ -458,7 +462,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 60] = [
+pub const KEYS: [(&str, &str); 61] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -519,7 +523,17 @@ pub const KEYS: [(&str, &str); 60] = [
     ("run.idle_timeout_retries", "run.idle_timeout_retries"),
     ("run.content_filter_switch", "run.content_filter_switch"),
     ("run.pr_into_base", "run.pr_into_base"),
+    ("run.wait_for_stage_update", "run.wait_for_stage_update"),
 ];
+
+/// Whether a start asks the stage to queue it while the stage is being updated: `run.wait_for_stage_update`, on unless the file says
+/// `false`.
+pub fn wait_for_stage_update(cfg: &Config) -> bool {
+    cfg.run
+        .as_ref()
+        .and_then(|r| r.wait_for_stage_update)
+        .unwrap_or(true)
+}
 
 /// The default of `run.prompt_help`: prompt help is on.
 pub const PROMPT_HELP_DEFAULT: bool = true;

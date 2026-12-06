@@ -1,6 +1,6 @@
 //! `ham config [get|set|unset|show|check|edit|docs]` and `ham models`.
 //! None of them needs the
-//! network or AWS credentials.
+//! network or AWS credentials; the note of `get default_engine` with the key unset names the stage's default engine when the caller read one.
 //!
 //! The file is read once, bounded ([`load_file`]: a regular file, at most the cap of the reader, its SHA-256 kept), changed as text by the
 //! comment-keeping patcher through [`ham_core::config_write`], and written by [`commit`]: a temp file in the same folder, synced, then, just
@@ -319,6 +319,15 @@ fn name_of(key: &str) -> &str {
     KEYS.iter()
         .find(|(f, s)| *f == key || *s == key)
         .map_or(key, |(_, s)| s)
+}
+
+/// The snake_case name of the key of the engine a run uses when none is named.
+const DEFAULT_ENGINE_KEY: &str = "default_engine";
+
+/// Whether `key` names `default_engine`, in either spelling of the file: `ham config get` of it is the one `config` verb whose text
+/// names the stage's default engine.
+pub fn is_default_engine_key(key: &str) -> bool {
+    name_of(key) == DEFAULT_ENGINE_KEY
 }
 
 // ---- the effective value of a key ----------------------------------------------------------------------------------------------------
@@ -706,10 +715,12 @@ fn run_edit(env: Env<'_>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     code
 }
 
-/// `ham config ...` against the file `env` points at.
+/// `ham config ...` against the file `env` points at. `stage_engine` is the stage's own default engine (issue 1065), read by the caller for
+/// `get default_engine` only ([`crate::cli`]): with the key unset, the note names it, since a run that names no engine runs on it.
 pub fn run_config(
     cmd: &ConfigCommand,
     env: Env<'_>,
+    stage_engine: Option<&str>,
     json_out: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -760,6 +771,14 @@ pub fn run_config(
                                 let n = builtin().default_model().map_or("", |m| m.name.as_str());
                                 format!(
                                     "default_model is not set; the built-in default is {DEFAULT_MODEL_ID} ({n})"
+                                )
+                            } else if let Some(e) = stage_engine
+                                .filter(|_| name == DEFAULT_ENGINE_KEY)
+                                .and_then(|id| ham_core::engines::choose(id).ok())
+                            {
+                                format!(
+                                    "{name} is not set; the stage's default engine is {} ({}), which a run that names no engine runs on",
+                                    e.name, e.id
                                 )
                             } else {
                                 format!("{name} is not set")
@@ -817,18 +836,28 @@ pub fn print_stage_models(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    // The stage's default decides only a run on the default engine (issue 1065): with `default_engine` naming another, or with nothing named and the
-    // stage's own default engine another, the selection is that engine's own default.
+    // Each engine's stage default decides only a run on that engine: the selection is the one a start with nothing
+    // named on the command line makes, the engine from `default_engine` or the stage's own default engine.
     let stage_engine = list.default_engine.map(|e| e.as_str().to_string());
-    let stage = ham_core::request::stage_default_applies_with(
+    // A word that names no engine is refused at a start; here it takes no stage default, as before the stage had defaults.
+    let run_engine = ham_core::engines::resolve_with_stage(
         None,
         cfg.default_engine.as_deref(),
         stage_engine.as_deref(),
     )
-    .then_some(list.default.as_str());
-    let choice =
-        ham_core::models::resolve_with_stage(builtin(), None, &model_prefs(env, cfg), stage)
-            .map(|r| (r.model.id.clone(), r.source));
+    .ok()
+    .and_then(|(e, _)| harness_protocol::common::Engine::new(e.id).ok());
+    let stage = run_engine
+        .map(|_| ham_core::models::StageModels::of_list(list))
+        .unwrap_or_default();
+    let choice = ham_core::models::resolve_on_engine(
+        builtin(),
+        run_engine.unwrap_or(harness_protocol::common::Engine::DEFAULT),
+        None,
+        &model_prefs(env, cfg),
+        &stage,
+    )
+    .map(|r| (r.model.id.clone(), r.source));
     let code = print_models_choosing(list, choice, json_out, out, err);
     if !json_out && let Some(line) = stage_engine_line(list, cfg) {
         let _ = writeln!(out, "\n{line}");

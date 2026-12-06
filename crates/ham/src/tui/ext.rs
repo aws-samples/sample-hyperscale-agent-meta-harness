@@ -44,9 +44,9 @@ pub enum Job {
         head: Option<String>,
         /// The engine of the finished run: the follow-up runs on it.
         engine: Option<String>,
-        /// The stage's default model the terminal app read when it started (issue 1065), or `None`: it decides the model when nothing the user
-        /// set does and the follow-up runs on the default engine. The follow-up reads no list for it.
-        stage_model: Option<String>,
+        /// The stage's default model of each engine the terminal app read when it started, or none: the one of the
+        /// follow-up's engine decides the model when nothing the user set does. The follow-up reads no list for it.
+        stage_models: ham_core::models::StageModels,
     },
     /// The second Enter of the follow-up of a repository run: like [`Job::StartFollowUp`], with the repository the finished run used
     /// as the target, so the new run opens a pull request in it (a zip alone would not).
@@ -57,7 +57,7 @@ pub enum Job {
         repo: harness_protocol::target::RepoTarget,
         engine: Option<String>,
         /// As for [`Job::StartFollowUp`].
-        stage_model: Option<String>,
+        stage_models: ham_core::models::StageModels,
     },
     /// The second Enter (or `r`) of the retry of a blocked run: `POST /v1/runs/{id}/retry`, which starts the run again with the request it
     /// was started with. The call carries no prompt, rules or settings; the key is `retry-<run id>`.
@@ -262,7 +262,7 @@ pub async fn perform_with_env<P: ControlPlane>(
             text,
             head,
             engine,
-            stage_model,
+            stage_models,
         } => {
             let mut note = None;
             let result = start_follow_up(
@@ -272,7 +272,7 @@ pub async fn perform_with_env<P: ControlPlane>(
                 head.as_deref(),
                 ham_core::command::TargetArg::S3Only,
                 engine.as_deref(),
-                stage_model.as_deref(),
+                &stage_models,
                 env,
                 &mut note,
             )
@@ -285,7 +285,7 @@ pub async fn perform_with_env<P: ControlPlane>(
             head,
             repo,
             engine,
-            stage_model,
+            stage_models,
         } => {
             let mut note = None;
             let result = start_follow_up(
@@ -295,7 +295,7 @@ pub async fn perform_with_env<P: ControlPlane>(
                 head.as_deref(),
                 ham_core::command::TargetArg::Repo(repo),
                 engine.as_deref(),
-                stage_model.as_deref(),
+                &stage_models,
                 env,
                 &mut note,
             )
@@ -394,7 +394,7 @@ async fn start_follow_up<P: ControlPlane>(
     head: Option<&str>,
     target: ham_core::command::TargetArg,
     engine: Option<&str>,
-    stage_model: Option<&str>,
+    stage_models: &ham_core::models::StageModels,
     env: &(dyn Fn(&str) -> Option<String> + Sync),
     note: &mut Option<String>,
 ) -> Result<String, String> {
@@ -429,11 +429,16 @@ async fn start_follow_up<P: ControlPlane>(
     };
     // A follow-up reads the file afresh and inherits no flag of the source run: the goal loop, research, rules, skills, wait, model and
     // report switch are what the file says now (the same function the command line and the composer call).
-    // The stage's default model (issue 1065) is the one the app read when it started; the resolver lets it decide only when nothing the user set
-    // chooses the model and the follow-up runs on the default engine. No request reads it again, so a follow-up sends one request.
-    let resolved =
-        ham_core::request::resolve_run_settings_with_stage(&cfg, env, &args, true, stage_model)
-            .map_err(|e| e.to_string())?;
+    // The stage's default models are the ones the app read when it started; the resolver lets the one of the
+    // follow-up's engine decide only when nothing the user set chooses the model. No request reads them again, so a follow-up sends one request.
+    let resolved = ham_core::request::resolve_run_settings_with_stage_models(
+        &cfg,
+        env,
+        &args,
+        true,
+        stage_models,
+    )
+    .map_err(|e| e.to_string())?;
     let inputs = crate::rules_cmd::direct_inputs_for(env, &resolved.args)?;
     // Issue 1146: the files that do not fit in one request, which the start PUTs before the run starts.
     let files = inputs.uploads.clone();

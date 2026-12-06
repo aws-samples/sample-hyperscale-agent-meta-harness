@@ -112,8 +112,8 @@ fn i1065_the_run_settings_take_the_stages_default() {
     assert_eq!(r.model.id, SONNET);
 }
 
-// M2 of the check of issue 1065: control-api serves the stage's default for the rows of the default engine alone, so it decides only a run on
-// that engine. GLM 5.3 is a selectable model of the default engine that OpenCode's list does not carry.
+// M2 of the check of issue 1065: the stage's `default` is the default engine's, so it decides only a run on that engine.
+// GLM 5.3 is a selectable model of the default engine that OpenCode's list does not carry.
 const CLINE_ONLY: &str = "us.zai.glm-5.3";
 
 fn opencode_runs(model: &str) -> bool {
@@ -123,7 +123,7 @@ fn opencode_runs(model: &str) -> bool {
 }
 
 #[test]
-fn i1065_m2_a_start_on_another_engine_keeps_its_own_default_and_does_not_ask_the_stage() {
+fn i1065_m2_a_start_on_another_engine_keeps_its_own_default_against_the_stages_cline_default() {
     assert!(
         !opencode_runs(CLINE_ONLY),
         "the premise: OpenCode's list has no row of {CLINE_ONLY}"
@@ -141,9 +141,11 @@ fn i1065_m2_a_start_on_another_engine_keeps_its_own_default_and_does_not_ask_the
         direct(&["p", "--s3-only", "--direct"]),
     );
     for (cfg, args) in [by_flag, by_file] {
+        // Point 10: the stage may set a default model for OpenCode too, so an OpenCode start with nothing set reads the stage's list
+        // (`tests/b1062_opencode_stage_model.rs`); the stage's default of the default engine still does not decide it.
         assert!(
-            !wants_stage_model(&cfg, &env, &args),
-            "an OpenCode start makes no read of the stage's list"
+            wants_stage_model(&cfg, &env, &args),
+            "an OpenCode start with nothing set asks the stage"
         );
         let r =
             resolve_run_settings_with_stage(&cfg, &env, &args, false, Some(CLINE_ONLY)).unwrap();

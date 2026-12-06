@@ -170,8 +170,8 @@ describe("control stack", () => {
     for (const s of writes("dynamodb:UpdateItem")) {
       const keys: string[] = s.Condition?.["ForAllValues:StringLike"]?.["dynamodb:LeadingKeys"] ?? [];
       expect(keys.length, s.Sid).toBeGreaterThan(0);
-      // OWNER# is the run index; the messages need only RUN#.
-      for (const k of keys) expect(["RUN#", "OWNER#", "REPOALLOW#", "HEALTH#"].some((p) => k.startsWith(p)), `${s.Sid}: ${k}`).toBe(true);
+      // OWNER# is the run index; the messages need only RUN#. QUEUE# is the stage's queue of starts during an update, one item.
+      for (const k of keys) expect(["RUN#", "OWNER#", "REPOALLOW#", "HEALTH#", "QUEUE#"].some((p) => k.startsWith(p)), `${s.Sid}: ${k}`).toBe(true);
     }
     for (const s of writes("dynamodb:DeleteItem")) {
       expect(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], s.Sid).toEqual(["REPOALLOW#*"]);
@@ -340,6 +340,19 @@ describe("control stack", () => {
       expect([s.Action].flat().filter((a: string) => a !== "ssm:GetParameter" && a !== "ssm:GetParameters"), s.Sid).toEqual([]);
       expect(JSON.stringify(s.Resource), s.Sid).not.toContain("*");
     }
+  });
+
+  // A start that arrives while a deploy holds the stage and asks to wait goes to the end of the stage's queue: one UpdateItem of the queue's one
+  // item, which answers with the run queued before it. The grant is that one partition; the role reads no other run's item through it.
+  test("b1053: control-api may put a start at the end of the stage's queue, UpdateItem of that one partition only", () => {
+    const role = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any)
+      .find((r) => r.RoleName === "hamh-direct-control-api");
+    const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
+    expect(stmts.find((x: any) => x.Sid === "UpdateQueue")).toEqual({
+      Sid: "UpdateQueue", Effect: "Allow", Action: ["dynamodb:UpdateItem"],
+      Resource: `arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/hamh-direct-harness`,
+      Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["QUEUE#stage-update"] } },
+    });
   });
 
   // A download URL carries control-api's permissions, so the role reads the deliverable and
@@ -578,7 +591,7 @@ describe("control stack", () => {
     expect(stmts.map((x: any) => x.Sid).sort()).toEqual([
       "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "HelpPromptThroughRunSession", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OwnLogs",
       "PresignArtifacts", "ReadRunRequests", "ReadTranscriptChunks", "RepositoryAllowlist", "RouteHealthRead", "RouteHealthReset", "RunControl", "RunIndex", "RunRequests",
-      "RunsByOwner", "SnapshotDownload", "StartRun", "Tracing", "UploadRunFiles", "VerifyRouteLadder",
+      "RunsByOwner", "SnapshotDownload", "StartRun", "Tracing", "UpdateQueue", "UploadRunFiles", "VerifyRouteLadder",
     ]);
     const index = stmts.find((x: any) => x.Sid === "RunIndex");
     expect(index.Effect).toBe("Allow");

@@ -242,3 +242,32 @@ async fn i1151_a_touch_without_an_outcome_names_no_providers_text() {
         .to_string();
     assert!(!expr.contains("providerDetail"), "{expr}");
 }
+
+// Issue 1161 point 12: the update of `start-session` that records the commit a run started from on its search item: `baseSha` only where it
+// is not set, the key fields only where the item is new, and no attribute of another writer.
+#[tokio::test]
+async fn i1161_the_update_sets_the_commit_only_where_it_is_not_set() {
+    let r = replay(vec![(200, "{}")]);
+    let base = "2".repeat(40);
+    ddb(&r).put_run_base_sha(&run(), &base).await.unwrap();
+    let b = &bodies(&r)[0];
+    assert_eq!(b["Key"]["PK"]["S"], owner_pk(OWNER));
+    assert_eq!(b["Key"]["SK"]["S"], search_sk("2026-10-13T18:00:00Z", RUN));
+    assert_eq!(
+        b["UpdateExpression"],
+        "SET runId = if_not_exists(runId, :r), createdAt = if_not_exists(createdAt, :c), baseSha = if_not_exists(baseSha, :b)"
+    );
+    assert_eq!(b["ExpressionAttributeValues"][":b"]["S"], base.as_str());
+    assert!(b.get("ConditionExpression").is_none(), "{b}");
+}
+
+#[tokio::test]
+async fn i1161_a_failed_update_of_the_commit_is_an_error() {
+    let r = replay(vec![(500, DDB_500)]);
+    assert!(
+        ddb(&r)
+            .put_run_base_sha(&run(), &"2".repeat(40))
+            .await
+            .is_err()
+    );
+}

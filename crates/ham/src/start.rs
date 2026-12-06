@@ -14,6 +14,8 @@ pub struct Started {
     pub run_id: String,
     pub status: GoalStatus,
     pub idempotency_key: String,
+    /// The stage is being updated and holds the run in its queue; it starts the run after the update.
+    pub waits_for_update: bool,
 }
 
 /// `HAMH_IDEMPOTENCY_NONCE` when set (1-64 visible ASCII characters; the live E2E sets it so it can
@@ -76,5 +78,6 @@ pub async fn start_direct_with_files<P: ControlPlane>(
         run_id: r.run_id,
         status: r.status,
         idempotency_key: key,
+        waits_for_update: r.waits_for_update,
     })
 }

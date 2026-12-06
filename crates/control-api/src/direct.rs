@@ -29,7 +29,7 @@ use harness_protocol::direct::{
 };
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};
 use harness_protocol::goal::{GoalPhase, GoalStatus};
-use harness_protocol::store::{GoalItem, IdempotencyItem, RunItem, s3};
+use harness_protocol::store::{GoalItem, IdempotencyItem, RunItem, UpdateWait, s3};
 use harness_protocol::target::{RepoTarget, RunTarget};
 use serde_json::json as value;
 
@@ -578,14 +578,15 @@ async fn earlier_records_kept<S: Store, B: Blobs, E: Execution>(
 }
 
 /// `GET /v1/direct/models`: the models a direct run may name, with the default marked (`ham models --server`). It reads the
-/// compiled-in `models.json`, the stage's own default model (`HAMH_DEFAULT_MODEL`) and its own default engine (`HAMH_DEFAULT_ENGINE`; issue 1065) and
-/// nothing else.
+/// compiled-in `models.json`, the stage's own default model (`HAMH_DEFAULT_MODEL`) and its own default engine (`HAMH_DEFAULT_ENGINE`; issue 1065),
+/// its own default model for the second engine and nothing else.
 pub(crate) fn list_models(
     default: Option<&str>,
     engine: Option<harness_protocol::common::Engine>,
+    second: Option<&str>,
 ) -> Reply {
     // The rows of the default engine as ever, then the rows of other engines (each names its engine); a build with rows of one engine lists what it always listed.
-    json(200, &direct_models::stage_list_with(default, engine))
+    json(200, &direct_models::stage_list_of(default, engine, second))
 }
 
 pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
@@ -621,6 +622,11 @@ pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
         .continue_from
         .as_ref()
         .map(|c| c.run_id.clone());
+    // The client asks to wait in the stage's queue when a deploy holds the stage.
+    let wait_during_update = req
+        .query
+        .get(harness_protocol::direct::DURING_UPDATE_QUERY)
+        .is_some_and(|v| v == harness_protocol::direct::DURING_UPDATE_WAIT);
     start_prepared(
         &prepared,
         key,
@@ -628,6 +634,7 @@ pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
         linked_to.as_deref(),
         caller,
         deps,
+        wait_during_update,
     )
     .await
 }
@@ -684,6 +691,7 @@ async fn upload_wanted<B: Blobs>(
                     headers: put.headers,
                     expires_at: put.expires_at,
                 }),
+                waits_for_update: false,
             },
         ),
         Err(e) => unavailable(&e, RETRY),
@@ -855,7 +863,9 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
 /// The write side of a start, after [`prepare`]: the idempotency claim, the request in S3, the Run item, the root Goal and `run.created`,
 /// one execution named after the run, and the run's search item. `claim_sha256` is what the claim compares for `key` (a fresh start hashes
 /// the request, [`Prepared::claim`]; a retry hashes the blocked run's id with it, so a key cannot return the run of another start). `linked_to` is the run the new
-/// Run item names in `continueFrom`: the source of a follow-up, or the blocked run a retry starts again.
+/// Run item names in `continueFrom`: the source of a follow-up, or the blocked run a retry starts again. `wait_during_update`
+/// lets a new run that arrives while a
+/// deploy holds the stage wait in the stage's queue in place of the 409.
 pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
     prepared: &Prepared,
     key: &str,
@@ -863,6 +873,7 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
     linked_to: Option<&str>,
     caller: &str,
     deps: &Deps<S, B, E>,
+    wait_during_update: bool,
 ) -> Reply {
     let Prepared {
         request,
@@ -920,22 +931,68 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
         // A repeat of a start that was admitted and launched (its first session pinned the worker runtime on the Run item): it returns its
         // run whatever the stage is doing, and the StartExecution below repeats a start that happened.
         Ok(Some(run)) if run.runtime_endpoint.is_some() => run,
+        // A run the stage holds (its Run item has a start condition) was admitted when it was written. A repeat starts its hold again
+        // whatever the stage is doing (a name that has one is a success), and the hold looks at the deploy lock itself before it starts the run.
+        Ok(Some(run)) if run.start_when.is_some() => run,
         Ok(found) => {
             // This request would launch work: a new run, or a run that nothing shows to have started. The stage's deploy lock is read now,
             // right before the write that creates the run, and a deploy that holds the stage refuses the start (`crate::admission`). Only
             // the claim above is written by then, and a repeat of the key after the update creates the run.
-            match crate::admission::admit(&deps.execution, RETRY).await {
-                Ok(lines) => notes.extend(lines),
+            let mut update_wait = None;
+            match crate::admission::look(&deps.execution, RETRY).await {
+                Ok(crate::admission::Look::Open(lines)) => notes.extend(lines),
+                // The start asked to wait and creates its run: the stage holds it in place of the refusal. A run with its own start
+                // condition keeps it, and its hold waits for the update once the condition holds; any other run waits for the update alone,
+                // at the end of the stage's queue.
+                Ok(crate::admission::Look::Closed { age_s })
+                    if wait_during_update && found.is_none() =>
+                {
+                    if request.start_when.is_some() {
+                        notes.push(format!(
+                            "the deploy lock of the stage was written {age_s} s ago, so a deploy holds the stage; the run is held with its own start condition and starts after the update"
+                        ));
+                    } else {
+                        match deps.store.queue_for_update(&run_id).await {
+                            Ok(behind) => {
+                                // A repeat whose first try wrote the queue but not the run finds itself at the end: it is no run before itself.
+                                let behind = behind.filter(|b| b != &run_id);
+                                notes.push(format!(
+                                    "the start waits in the stage's queue: the deploy lock of the stage was written {age_s} s ago, so a deploy holds the stage; {}",
+                                    behind.as_deref().map_or_else(
+                                        || "no run waits before it".to_string(),
+                                        |b| format!("it starts after run {b}")
+                                    )
+                                ));
+                                update_wait = Some(UpdateWait {
+                                    since: now_rfc3339(),
+                                    behind,
+                                });
+                            }
+                            Err(e @ StoreError::NotSetUp(_)) => {
+                                let (resp, mut logs) = crate::admission::refusal(age_s);
+                                logs.push(format!(
+                                    "the start could not wait in the stage's queue, so it is refused: {e}"
+                                ));
+                                return (resp, logs);
+                            }
+                            Err(e) => return unavailable(&e, RETRY),
+                        }
+                    }
+                }
+                Ok(crate::admission::Look::Closed { age_s }) => {
+                    return crate::admission::refusal(age_s);
+                }
                 Err(reply) => return reply,
             }
             match found {
                 Some(run) => run,
                 None => {
-                    match create_run(
-                        &run_id, caller, request, canonical, linked_to, deployed, deps,
-                    )
-                    .await
-                    {
+                    let new = NewRun {
+                        linked_to,
+                        deployed,
+                        update_wait,
+                    };
+                    match create_run(&run_id, caller, request, canonical, new, deps).await {
                         Ok(run) => run,
                         Err(e) => return unavailable(&e, RETRY),
                     }
@@ -965,8 +1022,9 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
         }
     }
     // Step Functions keeps one execution per name, so a retry never starts a second one. Issue 1145: a held run starts its hold in place
-    // of the run machine, with the same input on every try; the hold starts the run machine when the run's condition holds.
-    let started = match &request.start_when {
+    // of the run machine, with the same input on every try; the hold starts the run machine when the run's condition holds. The
+    // stored run decides, so a run the stage queued during an update starts its hold, and so does every repeat of its start.
+    let started = match &run.start_when {
         Some(_) => {
             deps.execution
                 .start_hold(
@@ -1001,12 +1059,15 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
         )
         .await,
     );
+    // The run waits for the stage's update: the stage queued it, or its own condition came true while a deploy held the stage.
+    let waits_for_update = run.start_when.is_some() && run.update_wait.is_some();
     let (resp, _) = json(
         201,
         &StartRunResponse {
             run_id,
             status: run.status,
             upload: None,
+            waits_for_update,
         },
     );
     (resp, notes)
@@ -1034,15 +1095,27 @@ pub fn backend_version_of(deployed: &crate::handler::DeployedAs) -> String {
     )
 }
 
+/// What a new Run item records besides its request: the run it continues or retries (`continueFrom`), the deployment it is created on,
+/// and its wait for the stage's update.
+struct NewRun<'a> {
+    linked_to: Option<&'a str>,
+    deployed: crate::handler::DeployedAs,
+    update_wait: Option<UpdateWait>,
+}
+
 async fn create_run<S: Store, B: Blobs, E: Execution>(
     run_id: &str,
     caller: &str,
     request: &StartDirectRunRequest,
     canonical: &[u8],
-    linked_to: Option<&str>,
-    deployed: crate::handler::DeployedAs,
+    new: NewRun<'_>,
     deps: &Deps<S, B, E>,
 ) -> Result<RunItem, StoreError> {
+    let NewRun {
+        linked_to,
+        deployed,
+        update_wait,
+    } = new;
     let request_uri = deps.blobs.put(&s3::request_key(run_id), canonical).await?;
     let now = now_rfc3339();
     let backend_version = backend_version_of(&deployed);
@@ -1079,8 +1152,19 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         recovered_copy: None,
         // Issue 1135: the version the stage reports now; the delivery names it in the run's evidence.
         backend_version: Some(backend_version),
-        // Issue 1145: the condition of a held run; run-session removes it in the write that launches the run.
-        start_when: request.start_when.clone().map(Box::new),
+        // Issue 1145: the condition of a held run; run-session removes it in the write that launches the run. A run that waits for
+        // the stage's update alone holds the time of its request (`updateWait.since`, a time already reached), so the hold of this release
+        // waits for the update (the rule of a held run whose time comes during an update), and the hold of a release that predates the
+        // queue, which ignores `updateWait`, starts it at once as before. The hold, the cancel and the launch treat it as every held run.
+        start_when: match (&request.start_when, &update_wait) {
+            (Some(w), _) => Some(Box::new(w.clone())),
+            (None, Some(wait)) => Some(Box::new(harness_protocol::api::v1::StartWhen {
+                at: Some(wait.since.clone()),
+                after_run: None,
+            })),
+            (None, None) => None,
+        },
+        update_wait,
         // Issue 1157: the number of files the request lists in `uploads`, for the run's summary and its end; none for a request without.
         uploads: (!request.uploads.is_empty())
             .then(|| u32::try_from(request.uploads.len()).unwrap_or(u32::MAX)),

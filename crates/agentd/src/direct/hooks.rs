@@ -124,6 +124,64 @@ pub struct HookEnv {
     pub ctl: DriverCtl,
 }
 
+/// The user's messages as the message module delivers them, for the modules that act on what the user said (issue 1155: the goal loop).
+/// One call of [`UserMessages::delivered`] per delivery, in order, at the moment the prompt that carries the message went out; a message
+/// sent once more to an idle engine is the same delivery and no second call. A listener runs on the caller's thread and must not block.
+#[derive(Default)]
+pub struct UserMessages {
+    listeners: std::sync::Mutex<Vec<MessageListener>>,
+    /// The modules that call [`UserMessages::delivered`] ([`UserMessages::add_teller`]).
+    tellers: std::sync::atomic::AtomicU32,
+}
+
+/// A listener of [`UserMessages`]: called with the text of each delivered message.
+pub type MessageListener = Arc<dyn Fn(&str) + Send + Sync>;
+
+impl std::fmt::Debug for UserMessages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserMessages").finish_non_exhaustive()
+    }
+}
+
+impl UserMessages {
+    /// Adds a listener: it is called with the text of every message delivered after this call.
+    pub fn listen(&self, f: MessageListener) {
+        self.listeners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(f);
+    }
+
+    /// A module that will call [`UserMessages::delivered`] is wired to the feed.
+    pub fn add_teller(&self) {
+        self.tellers
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How the feed is wired: the number of listeners and of tellers (the standard set has one of each).
+    pub fn wiring(&self) -> (usize, u32) {
+        (
+            self.listeners
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len(),
+            self.tellers.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// A message of the user went out to the engine with this text.
+    pub fn delivered(&self, text: &str) {
+        let listeners = self
+            .listeners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        for f in listeners {
+            f(text);
+        }
+    }
+}
+
 /// What a module may ask of the driver: cancel the prompt that is open ([`DriverCtl::interrupt`]), and read the process id of the
 /// engine.
 #[derive(Clone, Debug, Default)]
@@ -874,6 +932,8 @@ struct Inner {
     log: std::sync::OnceLock<Arc<dyn LogSink>>,
     limits: Limits,
     wire_seq: AtomicU64,
+    /// The feed of the user's messages the standard set wires between the message module and the goal module (issue 1155).
+    feed: std::sync::OnceLock<Arc<UserMessages>>,
 }
 
 impl Inner {
@@ -959,6 +1019,7 @@ impl Hooks {
                     })
                     .collect(),
                 log: std::sync::OnceLock::new(),
+                feed: std::sync::OnceLock::new(),
                 limits: Limits::default(),
                 wire_seq: AtomicU64::new(0),
             }),
@@ -992,9 +1053,11 @@ impl Hooks {
         goal: crate::direct::goal::settings::GoalSettings,
         tools: crate::direct::tools::settings::Settings,
     ) -> Self {
+        // Issue 1155: the message module tells the goal module of each message it delivers.
+        let feed = Arc::new(UserMessages::default());
         let modules = [
             crate::direct::transcript::hook(env),
-            crate::direct::goal::hook_with(env, goal),
+            crate::direct::goal::hook_hearing(env, goal, &feed),
             crate::direct::research::hook(env),
             crate::direct::tools::hook_for(env, tools),
             crate::direct::attachments::hook(env),
@@ -1002,9 +1065,11 @@ impl Hooks {
             crate::direct::skills::hook(env),
             crate::direct::continue_from::hook(env),
             crate::direct::report::hook(env),
-            crate::direct::messages::hook(env),
+            crate::direct::messages::hook_telling(env, feed.clone()),
         ];
-        Self::new(modules.into_iter().flatten().collect()).with_log(env.log.clone())
+        let hooks = Self::new(modules.into_iter().flatten().collect()).with_log(env.log.clone());
+        let _ = hooks.inner.feed.set(feed);
+        hooks
     }
 
     /// Where the "module disabled" lines go. The first log given is kept; a set that already has one ignores a later call.
@@ -1023,6 +1088,11 @@ impl Hooks {
 
     pub fn is_empty(&self) -> bool {
         self.inner.slots.is_empty()
+    }
+
+    /// The feed of the user's messages of the standard set; `None` for a set built from a list of modules.
+    pub fn user_messages(&self) -> Option<&Arc<UserMessages>> {
+        self.inner.feed.get()
     }
 
     /// The names of the registered modules, in order.

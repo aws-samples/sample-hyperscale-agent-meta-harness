@@ -51,11 +51,11 @@ describe("the stack", () => {
     expect(Object.keys(orch.toJSON().Resources).some((k) => /EventSourceMapping/.test(k))).toBe(false);
   });
 
-  test("the function's environment is exactly the seventeen settings the Lambda reads", () => {
+  test("the function's environment is exactly the eighteen settings the Lambda reads", () => {
     const f = Object.values(resourcesOf(orch, "AWS::Lambda::Function"))[0].Properties as any;
     const env = f.Environment.Variables;
     expect(Object.keys(env).sort()).toEqual([
-      "BUCKET_NAME", "DATA_KEY_ARN", "HAMH_STAGE", "INTERNAL_API_URL", "PACKAGES_DOMAIN", "PACKAGES_OWNER", "PACKAGES_REPOSITORY",
+      "BUCKET_NAME", "DATA_KEY_ARN", "DEPLOY_LOCK_PARAMETER", "HAMH_STAGE", "INTERNAL_API_URL", "PACKAGES_DOMAIN", "PACKAGES_OWNER", "PACKAGES_REPOSITORY",
       "RESEARCH_PROVIDER", "RESEARCH_TABLE_NAME", "RUNTIME_ARN_PARAMETER", "RUN_STATE_MACHINE_ARN", "TABLE_NAME", "TENANT",
       "UTILITY_MODEL", "UTILITY_PURPOSES", "WORKER_MAX_LIFETIME_S", "WORKER_SESSION_ROLE_ARN",
     ]);
@@ -67,6 +67,8 @@ describe("the stack", () => {
     expect(env.TABLE_NAME).toBe("hamh-direct-harness");
     expect(env.BUCKET_NAME).toBe(`hamh-direct-harness-${ACCOUNT}`);
     expect(env.RUNTIME_ARN_PARAMETER).toBe("/hamh/direct/worker-python-runtime-arn");
+    // The stage's deploy lock, which the hold reads before it starts a held run.
+    expect(env.DEPLOY_LOCK_PARAMETER).toBe("/hamh/direct/deploy-lock");
     expect(env.WORKER_SESSION_ROLE_ARN).toBe(`arn:aws:iam::${ACCOUNT}:role/hamh-direct-harness-worker-session`);
     expect(env.WORKER_MAX_LIFETIME_S).toBe("28800");
     expect(env.TENANT).toBe(OWNER);
@@ -216,7 +218,7 @@ describe("run-ended", () => {
 describe("the run-session role is least privilege", () => {
   test("exactly these statements", () => {
     expect(sids(runSession).sort()).toEqual([
-      "AgentOutputs", "DataKeyThroughServices", "Evidence", "HarnessTable", "InvokeUtilityModel", "InvokeWorkers", "ListForAbsentKeys", "MintWorkerSessions", "OwnLogs",
+      "AgentOutputs", "DataKeyThroughServices", "DeployLockParameter", "Evidence", "HarnessTable", "InvokeUtilityModel", "InvokeWorkers", "ListForAbsentKeys", "MintWorkerSessions", "OwnLogs",
       "PackageRead", "PackageToken", "PackageTokenBearer", "PinnedAgentOutputs", "RecoveryCopies", "RemoveRunUploads", "ResearchPolicyRow", "RunCreatedEvent", "RunInputs", "RunMessages", "RuntimeArn",
       "SessionNonce", "SessionNonceKey", "SliceRecords", "TagVocabulary", "TestReportEvidence", "Tracing", "TurnTokens",
     ]);
@@ -236,6 +238,16 @@ describe("the run-session role is least privilege", () => {
       .filter((s) => s.Effect === "Allow" && actions(s).some((a) => /^s3:Delete/.test(a)))
       .map((s) => s.Sid);
     expect(deletes).toEqual(["RemoveRunUploads"]);
+  });
+
+  // The hold's look reads the stage's deploy lock before it starts a held run, as control-api reads it before a start: GetParameter on that one
+  // parameter, which the role can neither write nor delete.
+  test("b1053: run-session may read the stage's deploy lock with GetParameter, that one parameter only", () => {
+    const x = byId(runSession, "DeployLockParameter");
+    expect(x).toEqual({
+      Sid: "DeployLockParameter", Effect: "Allow", Action: ["ssm:GetParameter"],
+      Resource: `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter/hamh/direct/deploy-lock`,
+    });
   });
 
   // run-session writes the run's research policy row when the run starts (a PutItem of run#<run>/cfg into the research

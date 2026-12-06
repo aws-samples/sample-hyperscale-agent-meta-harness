@@ -166,12 +166,19 @@ impl GoalHook {
         };
         let completed = stop == Some("end_turn");
         let calls = std::mem::take(&mut lock(&self.wire).turn_calls);
-        let (n, started_by_us, asked) = {
+        let (n, started_by_us, asked, stop_message, after_message) = {
             let mut c = lock(&self.core);
             c.rounds += 1;
             // The follow-up of this round, if there was one, has done its work.
             c.followup = None;
-            (c.rounds, c.verifying, c.asked)
+            // Issue 1155: the user's message that began this round, if one did.
+            (
+                c.rounds,
+                c.verifying,
+                c.asked,
+                c.stop_message.take(),
+                c.after_message.take(),
+            )
         };
         // The claim counts in a round the module's own prompt started, and only when the engine ended the turn itself.
         let claim = (completed && started_by_us)
@@ -191,6 +198,17 @@ impl GoalHook {
                     _ => "unknown".to_string(),
                 }
             ));
+        }
+        // Issue 1155: the round answered a message of the user that ends the loop: nothing follows it (the event said so at the delivery).
+        if stop_message.is_some() {
+            {
+                let mut c = lock(&self.core);
+                if matches!(c.phase, Phase::Running) {
+                    c.phase = Phase::Finished;
+                }
+            }
+            self.watch_done();
+            return TurnVote::Done;
         }
         let (decision, note) = {
             let mut c = lock(&self.core);
@@ -272,24 +290,21 @@ impl GoalHook {
             }
             Decision::Wait | Decision::Kick => {
                 let cfg = self.cfg();
+                let goal = self.goal_now();
                 let (text, again) = if asked {
-                    (
-                        continue_prompt(&cfg.goal_text, &nonce, cfg.outside_note),
-                        true,
-                    )
+                    (continue_prompt(&goal, &nonce, cfg.outside_note), true)
                 } else {
-                    (
-                        verification_prompt(&cfg.goal_text, &nonce, cfg.outside_note),
-                        false,
-                    )
+                    (verification_prompt(&goal, &nonce, cfg.outside_note), false)
                 };
                 lock(&self.core).followup = Some(text.clone());
                 self.note(
                     "kick",
                     &format!(
-                        "Goal loop: {} is asked {} whether the goal is met.",
+                        "Goal loop: {} is asked {} whether the goal is met{}.",
                         self.engine.label,
-                        if again { "again" } else { "once" }
+                        if again { "again" } else { "once" },
+                        after_message
+                            .map_or(String::new(), |m| format!(", after your message {m}"))
                     ),
                 );
                 TurnVote::Prompt(text)

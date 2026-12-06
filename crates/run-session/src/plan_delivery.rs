@@ -1275,6 +1275,28 @@ where
                     .filter(|b| !b.is_empty() && *b != text::PR_DESTINATION_BRANCH);
                 // Issue 1114: the pull request targets that branch unless the request keeps it on main (`run.pr_into_base = false`).
                 let aimed = request.pr_into_base != Some(false);
+                // Issue 1161: a branch `harness/<runId>` is an earlier run's. The link of that run's pull request, from its `delivery.pr`
+                // event, lets the gateway see a merge that left the branch in place (a squash). Only a run of the same principal on the
+                // same repository: the gateway refuses the link of any other pull request, and the run would then open none, where without
+                // the link it opens one into the branch. A store that cannot answer fails the op, which the machine retries.
+                let earlier_pr_url = match (&follow_up, started_branch, aimed) {
+                    (None, Some(branch), true) => match branch
+                        .strip_prefix("harness/")
+                        .filter(|id| harness_protocol::common::is_ulid(id))
+                    {
+                        Some(earlier) => match deps.store.get_run(earlier).await? {
+                            Some(e)
+                                if e.owner_principal_arn == run.owner_principal_arn
+                                    && repo_name(&e.target) == repo_name(&run.target) =>
+                            {
+                                deps.store.delivery_pr_url(earlier).await?
+                            }
+                            _ => None,
+                        },
+                        None => None,
+                    },
+                    _ => None,
+                };
                 let facts = PrFacts {
                     run_id,
                     engine,
@@ -1305,6 +1327,7 @@ where
                             branch,
                             commit,
                             aimed,
+                            earlier_pr: earlier_pr_url.is_some(),
                         }),
                         _ => None,
                     },
@@ -1347,6 +1370,9 @@ where
                     (&follow_up, started_branch, base_sha.as_deref(), aimed)
                 {
                     push["aimBase"] = json!({"ref": format!("refs/heads/{branch}"), "sha": commit});
+                    if let Some(u) = &earlier_pr_url {
+                        push["aimBase"]["pullRequestUrl"] = json!(u);
+                    }
                 }
                 (Some(push), None)
             }

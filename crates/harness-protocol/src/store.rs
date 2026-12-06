@@ -40,6 +40,8 @@ pub mod keys {
     /// The allowlist's listing item (`ham doctor`); no target key can equal it (`cc:` and `gl:`
     /// keys carry a scheme, `gh:` keys a slash).
     pub const REPO_ALLOW_INDEX_PK: &str = "REPOALLOW#INDEX";
+    /// The stage's queue of starts that wait for an update: one item (with [`META`]) whose `tail` is the run queued last.
+    pub const UPDATE_QUEUE_PK: &str = "QUEUE#stage-update";
 
     pub fn run_pk(run_id: &str) -> String {
         format!("RUN#{run_id}")
@@ -344,7 +346,26 @@ pub struct RunItem {
     /// uploads and for every item written before the member existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uploads: Option<u32>,
+    /// Protocol 1.77.0: why the run waited for the stage's update. control-api writes it with the run when a deploy holds the
+    /// stage and the start asked to wait (the run then holds a `startWhen` whose `at` is the time of the request, equal to `since`: it waits
+    /// for nothing but the update, and a run-session that predates the queue starts it at once); run-session writes it once when a held
+    /// run's own condition came true while a deploy held the stage. It stays on the item when the run has started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_wait: Option<UpdateWait>,
     pub version: u64,
+}
+
+/// The record of a run's wait for the stage's update ([`RunItem::update_wait`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateWait {
+    /// When the run began to wait (RFC 3339, UTC).
+    pub since: String,
+    /// The run the stage queued before this one, for a start queued during the update: after the update this run starts only once that
+    /// run has left the queue (started, or ended without starting; then the run before that one counts). Absent for the first run of the
+    /// queue and for a held run whose own condition came true during the update. Never shown to the caller: it may be another caller's run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<String>,
 }
 
 /// Whether `v` has the form of a backend version (`RunItem::backend_version`, issue 1135): `N.NN`, one to four digits, a dot and two digits.

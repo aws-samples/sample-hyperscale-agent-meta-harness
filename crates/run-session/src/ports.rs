@@ -125,6 +125,17 @@ pub trait Store: Send + Sync {
     ) -> impl Future<Output = Res<bool>> + Send;
     /// Issue 1145: the one write that launches a held run: the Run item's start condition comes off, and its version moves, only while the
     /// run is `active` and holds one; `false` when it no longer does (a cancel came first). A cancel competes with this write.
+    /// Records once that a held run waits for the stage's update (its own condition came true while a deploy held the stage):
+    /// `updateWait` with `since`, only while the run is `active`, holds a start condition and has no `updateWait` yet; the version moves.
+    /// `false` when the run no longer qualifies. Defaults to `false`: a store that cannot record it leaves the run's listing as it was.
+    fn mark_update_wait(
+        &self,
+        run: &RunItem,
+        since: &str,
+    ) -> impl Future<Output = Res<bool>> + Send {
+        let _ = (run, since);
+        async { Ok(false) }
+    }
     fn launch_held(&self, run: &RunItem) -> impl Future<Output = Res<bool>> + Send {
         let _ = run;
         async {
@@ -157,6 +168,17 @@ pub trait Store: Send + Sync {
         last_activity: &str,
         provider_detail: Option<&str>,
     ) -> impl Future<Output = Res<()>> + Send;
+    /// Issue 1161: records the commit the run started from (the staged `baseSha`) on its search item as `baseSha`, only where the item holds
+    /// none (`if_not_exists`), so a later session or a retry of the start keeps the first one; `runId` and `createdAt` where the item is new,
+    /// and nothing else. The run list names it (`RunRow.baseSha`). A store without search items stores nothing.
+    fn put_run_base_sha(
+        &self,
+        run: &RunItem,
+        base_sha: &str,
+    ) -> impl Future<Output = Res<()>> + Send {
+        let _ = (run, base_sha);
+        async { Ok(()) }
+    }
     /// The name stored on the run's search item, `None` when the item holds none or does not exist. A consistent read:
     /// a retry of the naming op must see the name its first invocation wrote. A store without search items has no names.
     fn run_name(&self, run: &RunItem) -> impl Future<Output = Res<Option<String>>> + Send {
@@ -322,6 +344,17 @@ pub trait PackageTokens: Send + Sync {
 }
 
 /// The worker runtime at a qualifier (the run's pinned endpoint).
+/// What a read of the stage's deploy lock found ([`Sessions::deploy_lock`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StageLock {
+    /// No lock: the stage is not being updated.
+    Absent,
+    /// The lock as SSM holds it; control-api's judgement says whether it closes the stage.
+    Held(control_api::handler::DeployLock),
+    /// The stage's own setup refuses the read; the words of the refusal.
+    Unreadable(String),
+}
+
 pub trait Sessions: Send + Sync {
     /// The worker runtime's ARN, looked up now (the SSM parameter the runtimes stack writes). `None` for an adapter with no lookup:
     /// a test, or a deployment whose `Config.runtime_arn` is fixed. The real adapter reads on every call, so the function does not
@@ -339,6 +372,12 @@ pub trait Sessions: Send + Sync {
     /// The id of the capacity provider the Instances runtime runs on, looked up now like [`Sessions::instances_runtime_arn`]: the stack that
     /// creates the provider publishes the id as an SSM parameter, and the function holds only the parameter's name. `None` is an adapter with no
     /// parameter named; `Invalid` is a stage whose parameter is absent or holds no provider id; `Unavailable` is a read that may pass on a retry.
+    /// The stage's deploy lock, read now (the SSM parameter setup and deploy hold while they change the stage). [`StageLock::Absent`]
+    /// when it does not exist or the adapter names no parameter; [`StageLock::Unreadable`] when the stage's own setup refuses the read (a role
+    /// without the grant), which leaves the stage open as control-api's admission does; `Unavailable` for a read that may pass on a retry.
+    fn deploy_lock(&self) -> impl Future<Output = Res<StageLock>> + Send {
+        async { Ok(StageLock::Absent) }
+    }
     fn capacity_provider_id(&self) -> impl Future<Output = Res<Option<String>>> + Send {
         async { Ok(None) }
     }
