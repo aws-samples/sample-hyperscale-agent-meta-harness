@@ -5,9 +5,9 @@ The store is an approved, create-only GOPROXY tree in the S3 bucket `hamh-<stage
 Go module otherwise: the gates run with GOPROXY=off, CodeArtifact has no Go format, and the worker VPC reaches no public proxy. Workers
 read the bucket anonymously through the stage's S3 gateway endpoint; this script is the only writer.
 
-usage: gomod-store.sh fill  --stage live|drill|direct --modules FILE [--approved FILE] [--tools FILE] [--out DIR] [--jobs N] [--dry-run]
+usage: gomod-store.sh fill  --stage live|drill|direct|<name> --modules FILE [--approved FILE] [--tools FILE] [--out DIR] [--jobs N] [--dry-run]
                             [--go PATH] [--bucket NAME] [--no-assume-role] [--reuse-current]
-       gomod-store.sh check --stage live|drill|direct [--manifest FILE] [--bucket NAME] [--no-assume-role] [--quick]
+       gomod-store.sh check --stage live|drill|direct|<name> [--manifest FILE] [--bucket NAME] [--no-assume-role] [--quick]
 
 fill, in order (each step prints lines; any failure before the upload leaves the bucket untouched):
  1. Refuses, exit 2, before any download or AWS call: a module line that is not `path@vX.Y.Z[-pre][+meta]` (no `latest`, no branch), a
@@ -1086,12 +1086,21 @@ def cmd_check(args: argparse.Namespace, env: Dict[str, str]) -> int:
     return 0
 
 
+def _stage_word(text: str) -> str:
+    """A `--stage` word: direct, live, drill or another stage name (scripts/lib/aws_target.py STAGE_NAME)."""
+    import aws_target  # noqa: PLC0415  the script's own folder is on the path when it runs, as for its other helpers
+    if not aws_target.is_stage_name(text):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a stage name (direct, or a lowercase letter and at most 10 lowercase letters or digits)")
+    return text
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="gomod-store.sh", description="Fill and audit the Go module store.")
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("fill", "check"):
         s = sub.add_parser(name)
-        s.add_argument("--stage", required=True, choices=["live", "drill", "direct"])
+        # Issue 1168: any stage name (aws_target.is_stage_name: direct, live, drill or a name a stage was deployed under).
+        s.add_argument("--stage", required=True, type=_stage_word)
         s.add_argument("--bucket")
         s.add_argument("--no-assume-role", action="store_true")
     f = sub.choices["fill"]

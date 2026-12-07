@@ -46,7 +46,7 @@ describe("app", () => {
     expect(written.filter((line) => /is deprecated/.test(line))).toEqual([]);
   });
 
-  test("cdk.json's default stage is direct, the only stage", () => {
+  test("cdk.json's default stage is direct", () => {
     const context = JSON.parse(readFileSync(new URL("../cdk.json", import.meta.url), "utf8")).context;
     expect(context.stage).toBe("direct");
   });
@@ -99,7 +99,8 @@ describe("app", () => {
     expect(stageConfig("direct").azs).toEqual(TARGET.azs.direct);
     expect(stageConfig("direct").azs).toHaveLength(1);
     for (const az of stageConfig("direct").azs) expect(az.startsWith(REGION), az).toBe(true);
-    expect(() => stageConfig("prod" as never)).toThrow(/stage/);
+    // Issue 1168: any lowercase name is a stage; a malformed word is refused by name.
+    expect(() => stageConfig("Prod" as never)).toThrow(/stage/);
     expect(() => stageConfig("live" as never)).toThrow(/expected direct/);
   });
 });

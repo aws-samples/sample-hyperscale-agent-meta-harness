@@ -98,8 +98,8 @@ Each count comes from the source file in the last column. Message-box commands a
 | Construct | Count | Source of truth |
 | --- | --- | --- |
 | Amazon Bedrock models you can pick | 8 | `engine/catalog/models.json` |
-| `ham` subcommands | 21 | `crates/ham-core/src/command.rs` |
-| Message-box commands | 34 | `crates/ham-core/src/registry.rs` |
+| `ham` subcommands | 22 | `crates/ham-core/src/command.rs` |
+| Message-box commands | 35 | `crates/ham-core/src/registry.rs` |
 | Key bindings in the terminal app | 48 (14 typing-mode keys and 34 browse-mode keys) | `crates/ham/src/tui/keys.rs` |
 | Fixed stop outcomes | 15 | `crates/harness-protocol/src/direct.rs` |
 | CloudFormation stacks in stage `direct` | 9 | `infra/lib/config.ts` |
@@ -968,7 +968,7 @@ Run `ham` with no arguments in a terminal to open the terminal app. A run opens 
 
 The app has 48 key bindings. A run opens in typing mode with the message box focused. The 14 typing-mode keys work while the box has the keyboard. In typing mode a letter is text and never a command. Esc leaves typing mode and keeps your text. The 34 browse-mode keys work after you press Esc. Press `i` or Enter to start typing again. The key table in `crates/ham/src/tui/keys.rs` has 48 rows. These tables list three more chords outside that key table: `Up` on the first row of the box and `Down` on the last row walk the history in typing mode, and `/` opens the conversation search in browse mode.
 
-The app has 34 message-box commands. Start a command with a slash at the first character of the first line, for example `/cancel`. A leading space makes the line a message to Cline. `/send` sends the rest of the line exactly as typed. Typing `/` opens a list of the commands above the box. A command that only reads runs at once. A command that changes a run, sends data off your machine, changes a security setting, hands the terminal over or starts a billable run shows a preview first and waits for a second Enter. `/mouse` says whether the mouse reports are on, and `/mouse on` or `/mouse off` turns them on or off for the session. `/tag +project:billing -tech:s3 csv-export` adds and removes tags on the run on screen, after a preview and a second Enter. `t` on the Runs list opens the tag explorer. `/settings` opens the Settings screen, also available with `s` on Runs. A run that ends as `blocked` delivered nothing and takes no messages; its message box offers `/retry`, the `r` key and Enter on your text to start it again with the same request, after a preview and a second Enter.
+The app has 35 message-box commands. Start a command with a slash at the first character of the first line, for example `/cancel`. A leading space makes the line a message to Cline. `/send` sends the rest of the line exactly as typed. Typing `/` opens a list of the commands above the box. A command that only reads runs at once. A command that changes a run, sends data off your machine, changes a security setting, hands the terminal over or starts a billable run shows a preview first and waits for a second Enter. `/mouse` says whether the mouse reports are on, and `/mouse on` or `/mouse off` turns them on or off for the session. `/tag +project:billing -tech:s3 csv-export` adds and removes tags on the run on screen, after a preview and a second Enter. `t` on the Runs list opens the tag explorer. `/settings` opens the Settings screen, also available with `s` on Runs. A run that ends as `blocked` delivered nothing and takes no messages; its message box offers `/retry`, the `r` key and Enter on your text to start it again with the same request, after a preview and a second Enter.
 
 The tables below list every key and every command. The chapter "The terminal app" of [docs/user-guide.md](docs/user-guide.md) describes each one in full.
 
@@ -1035,6 +1035,7 @@ The tables below list every key and every command. The chapter "The terminal app
 | `/clone` | Make a local git repository from a run's zip |
 | `/push` | Push a run's code to another git repository with your own git login; with no URL, the preview has a slot for it |
 | `/link` | Make a fresh download link for a run's zip (15 minutes) |
+| `/emptied` | List the files empty in a newer downloaded copy that were not in the older |
 | `/doctor` | Check your identity, the API, the model list and the allowlist |
 | `/rules` | Your rules files: write the defaults, edit, show |
 | `/config` | Show or change ham's settings |
@@ -1450,7 +1451,7 @@ Concurrent runs are bounded by your account's Amazon Bedrock and AgentCore quota
 
 `setup.sh` deploys the stage. Run `./setup.sh` for the full setup. It installs a runner in your AWS account that runs the deploy engine, `scripts/deploy.sh`. `./setup.sh --teardown` removes the stage with the AWS CLI on your machine. `scripts/teardown.sh` is a separate program for people who work on the repository.
 
-A stage is a named set of AWS resources. The only stage is `direct`. The stage creates billable resources; [Costs](#costs) lists them. Tear it down when unused.
+A stage is a named set of AWS resources. The stage creates billable resources; [Costs](#costs) lists them. Tear it down when unused.
 
 Both scripts first check the selected account and change nothing otherwise. The deploy ends in `DEPLOY-PASS` or `DEPLOY-FAIL`, or in `DEPLOY-REFUSED` when it refuses before its first stack change and leaves the stage unchanged.
 
@@ -1596,7 +1597,7 @@ Its flow is in `scripts/lib/deploy.py`.
 
 1. **Check flags and files.** Bad flags stop the deploy. Uncommitted changes to tracked files also stop it. Commit first; these checks happen before any AWS call.
 
-2. **Check the account and guard.** The caller must match the selected `accounts.json` account, or the deploy refuses with `DEPLOY-REFUSED reason=account`. The Availability Zone must match its recorded AZ id, or the deploy refuses with `DEPLOY-REFUSED reason=azs`; `10.50.0.0/16` must overlap no account VPC, or the deploy refuses with `DEPLOY-REFUSED reason=vpc-cidr`. Nothing is built before these pass; a new worker version requires no RUNNING run on `hamh-direct-run`, the run machine, or the deploy refuses with `DEPLOY-REFUSED reason=guard wait=yes`. A refusal leaves the stage unchanged and exits 3.
+2. **Check the account and guard.** The caller must match the selected `accounts.json` account, or the deploy refuses with `DEPLOY-REFUSED reason=account`. The Availability Zone must match its recorded AZ id, or the deploy refuses with `DEPLOY-REFUSED reason=azs`; the stage's VPC range (`HAMH_VPC_CIDR`, default `10.50.0.0/16`) must overlap no account VPC, or the deploy refuses with `DEPLOY-REFUSED reason=vpc-cidr`. Nothing is built before these pass; a new worker version requires no RUNNING run on `hamh-direct-run`, the run machine, or the deploy refuses with `DEPLOY-REFUSED reason=guard wait=yes`. A refusal leaves the stage unchanged and exits 3.
 
 3. **Build the code.** One `cargo lambda` call builds five Lambda programs and three delivery programs for arm64, in a separate account-and-Region build directory. These are `worker-api`, `control-api`, `run-session`, `research-api`, `research-job`, `repo-gateway`, `bundle-validator`, and `packager`. Before upload, each binary must match the selected account and Region, or the deploy stops with `DEPLOY-FAIL build-selection`; `pnpm install --frozen-lockfile` installs the CDK app's packages.
 
@@ -1651,7 +1652,7 @@ scripts/teardown.sh --stage direct [--e2e-only] [--dry-run] [--yes]
 
 | Script | Flag | What it does |
 |---|---|---|
-| `deploy.sh` | `--stage direct` | Required. `direct` is the only stage. |
+| `deploy.sh` | `--stage direct` | Required, unless `HAMH_STAGE_NAME` names the stage. `direct` is the default stage; another name deploys a stage of that name. |
 | `deploy.sh` | `--azs 1` | Optional. The stage uses one Availability Zone, so `1` is the only accepted value. |
 | `deploy.sh` | `--bump-worker-version` | Adds 1 to the stage's worker revision. A CloudFormation environment change then makes a new worker runtime version from the same source. The deploy guard applies. |
 | `deploy.sh` | `--check-guard` | Checks the account and the deploy guard and stops. Prints `DEPLOY-GUARD PASS stage=direct running=0` and exits 0 when no run is running; otherwise prints the `DEPLOY-FAIL guard` line and exits 1. |
@@ -1887,7 +1888,7 @@ The owner value is nonempty `HAMH_OWNER`, else the entry's `owner`, else the `na
 
 | # | Stack | What it provides |
 |---|---|---|
-| 1 | `hamh-direct-network` | The VPC `10.50.0.0/16` in one Availability Zone, one NAT gateway, an AWS Network Firewall with an egress allowlist, interface VPC endpoints, an S3 gateway endpoint whose policy admits only the stage's own buckets and the AgentCore session storage buckets, and Route 53 Resolver query logging |
+| 1 | `hamh-direct-network` | The VPC `10.50.0.0/16` (the stage setting `HAMH_VPC_CIDR`) in one Availability Zone, one NAT gateway, an AWS Network Firewall with an egress allowlist, interface VPC endpoints, an S3 gateway endpoint whose policy admits only the stage's own buckets and the AgentCore session storage buckets, and Route 53 Resolver query logging |
 | 2 | `hamh-direct-security` | The KMS data key, the key that signs engine policy, the runtime base role, the `harness-worker-session` role that run-session turns into short-lived session credentials, the Bedrock logging role and a second test principal |
 | 3 | `hamh-direct-data` | The `hamh-direct-harness` DynamoDB table (one global secondary index and a stream), the `hamh-direct-harness-<account id>` S3 bucket, and the Bedrock invocation log group `/hamh/direct/bedrock-invocations` with its own KMS key |
 | 4 | `hamh-direct-packages` | A CodeArtifact domain with four store repositories (npm, PyPI, Maven and crates) behind one aggregate repository `packages`, and the Go module store, an S3 bucket `hamh-direct-gomod-<account id>` that starts empty |
@@ -1956,7 +1957,7 @@ The table's first column shows failed deploy output. A `DEPLOY-REFUSED` line end
 |---|---|---|
 | `DEPLOY-REFUSED reason=account` | The caller is not the target account. | Use credentials for the account in `accounts.json`, or set `HAMH_AWS_PROFILE`. |
 | `DEPLOY-REFUSED reason=azs ...` | An AZ name does not map to the recorded AZ id in this account. | Fix the `azs` and `azIds` of the entry. |
-| `DEPLOY-REFUSED reason=vpc-cidr ...` | `10.50.0.0/16` overlaps another VPC. | Remove or retag the overlapping VPC. |
+| `DEPLOY-REFUSED reason=vpc-cidr ...` | The stage's VPC range (`HAMH_VPC_CIDR`, default `10.50.0.0/16`) overlaps another VPC. | Export `HAMH_VPC_CIDR` with another private range of `/16` to `/24`, or remove or retag the overlapping VPC. |
 | `DEPLOY-REFUSED reason=bootstrap ...` | The CDK bootstrap is older than the app needs. | Upgrade the bootstrap yourself. The deploy never modifies an existing one. |
 | `DEPLOY-FAIL build-selection ...` | A binary was built for another account. | Rebuild with the right `HAMH_AWS_PROFILE`. |
 | `DEPLOY-FAIL fork-binary ...` | The Cline binary does not match the pin, or cannot be read. | See "How the Cline binary reaches a new account". |

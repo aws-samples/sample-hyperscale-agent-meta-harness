@@ -1293,7 +1293,9 @@ class B833DefaultChangeCase(ScenarioBase):
         self.commit_more()
 
     def runtimes_reads(self) -> int:
-        return len([c for c in self.normalized_calls() if c[:4] == self.RUNTIMES_READ])
+        """The reads of the Instances machine settings: the get-template of the runtimes stack whose query is the capacity provider (pf_live_instances). Setup also
+        reads that stack for the test switch of the storage notice, a read of another resource that these cases do not count."""
+        return len([c for c in self.normalized_calls() if c[:4] == self.RUNTIMES_READ and any("Resources.InstancesCapacityProvider." in a for a in c)])
 
     def test_b833_a_new_default_that_would_replace_resources_is_kept_and_named_in_the_plan(self) -> None:
         self.stage_on_the_old_default()

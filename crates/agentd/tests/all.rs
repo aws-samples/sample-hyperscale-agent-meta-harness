@@ -27,6 +27,8 @@ mod hook_support;
 
 mod research_support;
 
+mod still_there_support;
+
 mod tools_support;
 
 #[path = "common/tree.rs"]
@@ -610,6 +612,8 @@ mod health;
 
 mod http;
 
+mod i1025_checked_setup_writes;
+
 mod i1045_look_from_the_place;
 
 mod i1045_open_round_after_a_restart;
@@ -645,6 +649,20 @@ mod i1167_encoded_secrets;
 mod i1167_redaction_cost;
 
 mod i1174_goal_stop;
+
+mod i917_process_handle;
+
+mod i921_settings_write;
+
+mod i921_whole_run;
+
+mod i939_invoked_twice;
+
+mod i953_cut_look_line;
+
+mod i967_refusal_inside_a_command;
+
+mod i974_git_still_there;
 
 mod nofile;
 

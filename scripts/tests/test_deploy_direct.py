@@ -28,8 +28,8 @@ CONFIG_TS = (REPO / "infra" / "lib" / "config.ts").read_text()
 
 
 def ts_stage_value(stage: str, key: str) -> str:
-    """The `key: "value"` of the stageConfig case for `stage` in infra/lib/config.ts."""
-    block = re.search(rf'case "{stage}":(.*?)(?:case "|default:)', CONFIG_TS, re.S)
+    """The `key: "value"` of stageConfig in infra/lib/config.ts, the layout of every stage name (issue 1168), `stage` included."""
+    block = re.search(r"export function stageConfig\((.*?)\n}\n", CONFIG_TS, re.S)
     assert block, stage
     m = re.search(rf'{key}: "([^"]+)"', block.group(1))
     assert m, (stage, key)
@@ -44,7 +44,11 @@ def ts_list(name: str) -> list[str]:
 
 class StageData(unittest.TestCase):
     def test_the_vpc_cidr_is_the_one_infra_config_ts_creates(self) -> None:
-        self.assertEqual(deploy.VPC_CIDRS, {"direct": ts_stage_value("direct", "vpcCidr")})
+        # Issue 1168 review, finding 2: stageConfig takes the range from the settings (HAMH_VPC_CIDR); its default is DEFAULT_VPC_CIDR.
+        self.assertIn("vpcCidr: settings.vpcCidr,", re.search(r"export function stageConfig\((.*?)\n}\n", CONFIG_TS, re.S).group(1))
+        default = re.search(r'export const DEFAULT_VPC_CIDR = "([^"]+)";', CONFIG_TS).group(1)
+        self.assertEqual(deploy.VPC_CIDRS, {"direct": default})
+        self.assertEqual(deploy.SETTING_DEFAULTS["HAMH_VPC_CIDR"], default)
 
     def test_b835_the_preflight_checks_the_range_and_the_tags_the_deploy_checks(self) -> None:
         # deploy_preflight.py cannot import deploy.py (deploy.py imports it), so its copies of the stage range and the project tag are pinned here.
@@ -308,6 +312,15 @@ class EndpointReady(unittest.TestCase):
                     self.assertRaisesRegex(deploy.Fail, "^endpoint invalid$"):
                 self.deployer.endpoint_ready()
 
+    def test_endpoint_of_another_stage_ends_in_its_own_name(self) -> None:
+        # Issue 1168: the API stage of the control stack is the stage name, so the V1ApiUrl of stage qa2 ends in /qa2 and never in /direct.
+        qa = deploy.Deployer("qa2")
+        url = f"https://abc123.execute-api.{qa.region}.amazonaws.com/qa2"
+        with mock.patch.object(qa, "outputs", return_value={"V1ApiUrl": url}):
+            self.assertTrue(qa.endpoint_ready())
+        with mock.patch.object(qa, "outputs", return_value={"V1ApiUrl": url.replace("/qa2", "/direct")}), self.assertRaisesRegex(deploy.Fail, "^endpoint invalid$"):
+            qa.endpoint_ready()
+
     def test_b835_an_endpoint_of_another_region_is_invalid(self) -> None:
         # The host must name the stage's own Region. A mutation that loosened the Region part of the host pattern passed the MR's tests.
         region = self.deployer.region
@@ -420,9 +433,10 @@ class ImageBuild(unittest.TestCase):
         self.assertIn("hamh-direct-delivery", d.delivery_uri)
 
     def test_the_script_the_deployer_calls_knows_the_stage_it_deploys(self) -> None:
+        # Issue 1168: the script takes every stage name the deployer takes (stage_ok, the shell form of aws_target.STAGE_NAME; test_codebuild_run.py runs it).
         text = (REPO / "scripts" / "codebuild-run.sh").read_text()
-        self.assertIn("direct", re.search(r"--stage\) .*", text).group(0))
-        self.assertNotIn("live", re.search(r"--stage\) .*", text).group(0))
+        self.assertIn('stage_ok "$2" || usage', re.search(r"--stage\) .*", text).group(0))
+        self.assertIn("live|drill", re.search(r"stage_ok\(\) \{\n(.*?)\n\}", text, re.S).group(1))
         usage = deploy.Deployer("direct").codebuild
         self.assertTrue(usage.endswith("codebuild-run.sh"), usage)
 
@@ -604,10 +618,11 @@ class ComputeInstances(unittest.TestCase):
 
 
 class Usage(unittest.TestCase):
-    def test_direct_has_one_az_and_is_the_only_stage(self) -> None:
+    def test_direct_has_one_az_and_a_word_that_is_no_stage_name_is_refused(self) -> None:
+        # Issue 1168: any lowercase stage name is a stage (test_stage_name.py); a malformed word and the names of the multi-agent line are usage errors.
         with mock.patch("sys.stderr"):
             self.assertEqual(deploy.main(["--stage", "direct", "--azs", "3"]), 2)
-            self.assertEqual(deploy.main(["--stage", "prod"]), 2)
+            self.assertEqual(deploy.main(["--stage", "Prod"]), 2)
             self.assertEqual(deploy.main(["--stage", "live"]), 2)
             self.assertEqual(deploy.main(["--stage", "drill"]), 2)
             self.assertEqual(deploy.main(["--stage", "direct", "--ladder-deferred"]), 2)

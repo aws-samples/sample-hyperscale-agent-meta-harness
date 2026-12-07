@@ -299,6 +299,8 @@ mod i1164_refused_start;
 
 mod i1174_goal_stop_views;
 
+mod i923_emptied;
+
 mod input_bin;
 
 mod input_cli;

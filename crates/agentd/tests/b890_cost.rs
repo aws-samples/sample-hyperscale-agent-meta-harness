@@ -2,10 +2,12 @@
 //!
 //! 1. **Nothing waits for it in front of the engine.** `git_settings::put_back` is called in one place: the end sequence of a
 //!    session (`direct/mod.rs`, `finish`), after the modules were told that the engine is gone. No other source file of the worker
-//!    calls it, and the checked write itself is called only for the git settings and for the marker of the copies, which was a synced
-//!    write before. So no tool call and no prompt waits for the added sync and rename. An assertion over the sources.
+//!    calls it, and the checked write itself is called only for the git settings, for the marker of the copies, which was a synced
+//!    write before, and for the writes of set-up before the first prompt (issue 1025). So no tool call and no prompt waits for the added
+//!    sync and rename. An assertion over the sources.
 //! 2. **The bound.** The end of a run takes less than [`BOUND`] more for both files at the median on the build host. An assertion,
-//!    held with every build.
+//!    held with every build. It is a timing assertion on the host's own disk, so it runs alone: a row of `.config/nextest.toml` gives
+//!    it every test thread of the run.
 //! 3. **What the end of a run takes more.** A measurement on the build host, printed with its noise beside it: the write as it was
 //!    before the change, run as two arms in turn with the write as it is now. Run it with
 //!    `cargo nextest run -p agentd --test all b890_cost:: --run-ignored only --no-capture`.
@@ -67,10 +69,12 @@ fn b890_only_the_end_sequence_puts_the_git_settings_back_after_the_engine_is_gon
             "crates/agentd/src/workspace.rs"
         ]
     );
-    // The checked write: the git settings and the marker of the copies.
+    // The checked write: the git settings, the marker of the copies, and the writes of set-up before the first prompt (issue 1025: the
+    // exclude file in workspace.rs, and in dox.rs the DOX starter, its undo and the put-back of an earlier request's records).
     assert_eq!(
         with("checked_write::replace("),
         vec![
+            "crates/agentd/src/direct/dox.rs",
             "crates/agentd/src/direct/marker.rs",
             "crates/agentd/src/workspace.rs"
         ]

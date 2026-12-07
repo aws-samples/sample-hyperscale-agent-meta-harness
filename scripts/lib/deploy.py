@@ -83,7 +83,7 @@ Flow (every step prints `deploy: ...`; failures end with `DEPLOY-FAIL <step> <de
    one exists, a pass carries the image the runtime serves.
 6. The runtime's `live` endpoint version (runtimes stack outputs `<Name>RuntimeId`) must be READY,
    VPC mode, platform V1, requireMMDSV2 true and run the deployed image. Next, before anything records the deployment, the
-   control stack's `V1ApiUrl` output must be the stage's execute-api URL in its Region, ending in `/direct` (`endpoint_ready`;
+   control stack's `V1ApiUrl` output must be the stage's execute-api URL in its Region, ending in `/<stage>` (`/direct`; `endpoint_ready`;
    30 s a lookup, three lookups when the stack gives no answer; `DEPLOY-FAIL endpoint missing|invalid|unavailable`; the URL is never printed).
 6a. Version endpoints. AgentCore's qualifier is an endpoint name,
    never a bare version, so a run pins `v<N>`, the endpoint on the worker version N its first dispatch
@@ -315,10 +315,13 @@ import gomod_store  # noqa: E402
 # previous names. This deploy only ever writes the current one; it reads the previous one to tell the old stage's VPC from a stranger's.
 PROJECT = "hyperscale-agent-meta-harness"
 LEGACY_PROJECT = "cline-agentcore-harness"  # COMPAT-CAH-STAGE: the project tag of a stage deployed under the previous names
+# Every stage name (issue 1168, aws_target.stage_name) has the layout of stage direct: one AZ and the CIDR below. The tables keep the key `direct`.
 AZS = {"direct": 1}
-# The VPC CIDR of the stage (infra/lib/config.ts stageConfig `vpcCidr`; scripts/tests/test_deploy_direct.py pins the two together).
-# A deploy refuses a CIDR that overlaps any other VPC of the account.
+# The default VPC CIDR of a stage (infra/lib/config.ts DEFAULT_VPC_CIDR; scripts/tests/test_deploy_direct.py pins the two together). Issue 1168 review, finding 2:
+# HAMH_VPC_CIDR (a row of stage-settings.tsv of the class fixed) names another range, so a second stage of the account deploys beside the first; a deployed
+# stage keeps the range of its VPC (`check_vpc_cidr`). A deploy refuses a CIDR that overlaps any other VPC of the account.
 VPC_CIDRS = {"direct": "10.50.0.0/16"}
+VPC_SETTING = deploy_preflight.VPC_SETTING
 # The stage deploys five Lambdas: worker-api, control-api and run-session, and the research route's research-api and research-job
 # (infra/lib/config.ts DIRECT_LAMBDAS); the delivery functions come from the delivery image. The cargo packages are four: the package
 # `research-api` builds two binaries, so one `-p research-api` yields the bootstraps of both functions.
@@ -501,7 +504,7 @@ LOCK_STARTS_LINE = "starts=yes"
 # Addendum 4 (A4.1): the commit the user asked to deploy, for a deploy whose tree is no clone of it. The setup runner sets it; 40 hex digits, else it is ignored.
 SOURCE_COMMIT_VARIABLE = "HAMH_SOURCE_COMMIT"
 HEX40 = re.compile(r"[0-9a-fA-F]{40}")
-CHANGE_CLASSES = ("free", "replace", "decrease", "remove", "refuse-off")
+CHANGE_CLASSES = ("free", "replace", "decrease", "remove", "refuse-off", "fixed")
 CONSENT_CLASSES = ("replace", "decrease", "remove")
 
 
@@ -691,6 +694,9 @@ class Deployer:
         env.setdefault(aws_target.FILE_HOOK, str(self.root / "accounts.json"))
         self.target = aws_target.select(env)
         self.account, self.region, self.profile = self.target.account, self.target.region, self.target.profile
+        # Issue 1168: the stage name, checked here before any AWS call (a bad one is a usage error from `main`); every name below is derived from it.
+        stage = aws_target.stage_name(stage, environ)
+        self.azs, self.az_ids = aws_target.stage_azs(self.target, stage)
         # The value of the `owner` tag of every resource this deploy creates by hand: the entry's, as the CDK app tags the stacks with it (infra/lib/owner.ts).
         self.owner = aws_target.owner_of(self.target)
         self.entries = aws_target.accounts(env)
@@ -772,14 +778,16 @@ class Deployer:
         # target directory keyed by account and Region, the Lambda bootstraps CDK zips keyed by stage as well.
         self.target_dir = build_selection.target_dir(self.root, self.target)
         self.lambda_dir = build_selection.lambda_dir(self.root, self.target, stage)
-        # The variables this deploy sets itself for the CDK app (the image references, the Lambda folder, the worker revision, the owner, the two settings) are given
+        # The variables this deploy sets itself for the CDK app (the image references, the Lambda folder, the worker revision, the stage name, the owner, the settings) are given
         # under their current names only; a previous spelling in the caller's environment is not handed on next to them.
-        own = (*IMAGE_ENV, "HAMH_LAMBDA_DIR", "HAMH_WORKER_REVISION", *(st.name for st in self.settings))
+        own = (*IMAGE_ENV, "HAMH_LAMBDA_DIR", "HAMH_WORKER_REVISION", aws_target.STAGE_NAME_ENV, *(st.name for st in self.settings))
         self.env = {k: v for k, v in environ.items() if k not in (*IMAGE_ENV, "HAMH_LAMBDA_DIR") and k not in map(aws_target.previous_name, own)}
         # The deploy's cargo builds go ahead of helper builds waiting for a slot (cargo-slot.sh).
         self.env["CARGO_SLOT_PRIORITY"] = "high"
         self.env["HAMH_TOOLS_MODE"] = self.tools_mode
         self.env["HAMH_COMPUTE_INSTANCES"] = "on" if self.compute_instances else "off"
+        # Issue 1168: the CDK app builds the stage of this name (it also gets the name as the context `stage` of every cdk call).
+        self.env[aws_target.STAGE_NAME_ENV] = self.stage
         # The selected entry's profile always: an inherited AWS_PROFILE never picks the account.
         self.env["AWS_PROFILE"] = self.profile
         # A cargo build compiles the selection in (harness-protocol's build script reads HAMH_AWS_PROFILE): the
@@ -914,7 +922,7 @@ class Deployer:
 
     def check_azs(self) -> dict[str, str]:
         """Each configured AZ name must map to the configured ID in this account."""
-        expected = tuple(zip(self.target.azs[self.stage], self.target.az_ids[self.stage]))
+        expected = tuple(zip(self.azs, self.az_ids))
         document = self.aws("ec2", "describe-availability-zones", "--zone-names", *(name for name, _ in expected)) or {}
         result = deploy_preflight.evaluate_az_mapping(document, expected)
         if result.state != "PASS":
@@ -939,14 +947,30 @@ class Deployer:
         return mapping
 
     def check_vpc_cidr(self) -> dict:
-        """Validate every VPC row, then refuse overlaps except the current stage's owned VPC."""
+        """Validate every VPC row, then refuse overlaps except the current stage's owned VPC. The range is HAMH_VPC_CIDR, else the range of the stage's own
+        VPC, else the default (deploy_preflight.wanted_vpc_cidr); a stage whose VPC exists keeps its range, and another one is refused (class fixed)."""
         document = self.aws("ec2", "describe-vpcs") or {}
         owned = {"project": PROJECT, "stage": self.stage}
-        result = deploy_preflight.evaluate_vpc_overlap(document, VPC_CIDRS[self.stage], owned)
+        own = deploy_preflight.owned_vpc_ranges(document, owned)
+        if own is None:
+            raise unreadable("vpc-cidr", "describe-vpcs")
+        setting = self.explicit.get(VPC_SETTING, "")
+        cidr = deploy_preflight.wanted_vpc_cidr(setting, own)
+        if own and cidr not in [c for _v, c in own]:
+            vpc_id, have = own[0]
+            raise Fail(
+                "vpc-cidr",
+                f"the VPC {vpc_id} of stage {self.stage} has the range {have} and {VPC_SETTING}={setting} names another",
+                action=f"A deployed stage keeps its range: export {VPC_SETTING}={have}, or leave it unset. To move the stage to another range, tear it down "
+                       f"(scripts/teardown.sh --stage {self.stage}) and deploy it again with {VPC_SETTING}=<range>.",
+            )
+        # The range of the stage's own VPC: `settle_settings` keeps it as the stage's value (class fixed) and hands it to the CDK app.
+        self.own_vpc_cidr = cidr if own else None
+        result = deploy_preflight.evaluate_vpc_overlap(document, cidr, owned)
         if result.state == "UNKNOWN":
             raise unreadable("vpc-cidr", "describe-vpcs")
         if result.state == "FAIL":
-            details = deploy_preflight.vpc_overlap_details(document, VPC_CIDRS[self.stage])
+            details = deploy_preflight.vpc_overlap_details(document, cidr)
             if details is None:
                 raise unreadable("vpc-cidr", "describe-vpcs")
             wanted, overlaps = details
@@ -969,7 +993,9 @@ class Deployer:
             raise Fail(
                 "vpc-cidr",
                 f"{wanted} overlaps {overlap}",
-                action=f"The stage needs {wanted} for its own VPC. Free that range in this account, or deploy to an account where it is free, then deploy again.",
+                action=f"The stage needs {wanted} for its own VPC ({VPC_SETTING}, default {VPC_CIDRS[aws_target.DEFAULT_STAGE]}). Choose a private range "
+                       f"of /16 to /24 that no VPC of this account uses and export {VPC_SETTING}=<range> (for example {VPC_SETTING}=10.51.0.0/16), or "
+                       "free that range in this account, then deploy again.",
             )
         say(f"vpc cidr {result.facts['cidr']} overlaps no other VPC of the account")
         return {"cidr": result.facts["cidr"], "overlaps": []}
@@ -1420,7 +1446,7 @@ class Deployer:
             or user is not None
             or password is not None
             or port is not None
-            or parsed.path != "/direct"
+            or parsed.path != f"/{self.stage}"  # issue 1168: the API stage of the control stack is the stage name
             or parsed.query
             or parsed.fragment
         ):
@@ -2151,6 +2177,12 @@ class Deployer:
             if len(set(kinds.values())) > 1:
                 raise LiveUnknown("the research functions of the stage have different kinds (" + ", ".join(f"{f} {k}" for f, k in kinds.items()) + ")")
             return next(iter(kinds.values()), None)
+        if name == VPC_SETTING:
+            vpcs = self.resources("network", "AWS::EC2::VPC")
+            if len(vpcs) > 1:
+                raise LiveUnknown(f"the network template holds {len(vpcs)} VPCs")
+            cidr = vpcs[0].get("CidrBlock") if vpcs else None
+            return None if cidr is None else self.scalar(cidr)
         if name == TEST_SWITCH_SETTING:
             runtime = self.current_runtimes.get(WORKER_IMAGE.runtime)
             if runtime is None:
@@ -2301,6 +2333,12 @@ class Deployer:
                     continue
                 # A4.2: the record decides the value of a stage that has one; the live value would only have been compared with it.
                 notes.append(f"the live value of {st.name} is not known ({why}); the settings record decides it")
+            if st.change == "fixed" and source != "explicit":
+                # Issue 1168 review, finding 2: a setting of the class fixed (the VPC range) keeps what the stage has, from its template or, for the VPC
+                # range, from the stage's own VPC; check_vpc_cidr refused an explicit other value already. The default needs no line.
+                have = live if live is not None else (getattr(self, "own_vpc_cidr", None) if st.name == VPC_SETTING else None)
+                if have is not None and self.effective(st.name, have) != self.effective(st.name, "default"):
+                    source, value = "kept", have
             new = self.effective(st.name, value, new_model if st.name == "HAMH_UTILITY_PURPOSES" else None)
             old = None
             if exists and why is None:
@@ -2447,7 +2485,7 @@ class Deployer:
         keep tag and the stage kind are always recorded, with the word the stage runs, because their default is the word of the entry's role and the entry
         of the next deploy may have another role."""
         lines = [f"schema={SETTINGS_SCHEMA}", f"status={status}", f"commit={self.commit}", f"tree={self.tree}", f"version={self.version_text()}",
-                 f"accounts={self.config_digest}", f"operator={self.operator_arn()}", f"azs={','.join(self.target.az_ids[self.stage])}",
+                 f"accounts={self.config_digest}", f"operator={self.operator_arn()}", f"azs={','.join(self.az_ids)}",
                  f"updated={dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ}"]
         # What this deploy got from its environment, with the earlier intent it carries: the consent of a retry if this deploy does not finish.
         lines.append("explicit=" + ",".join(st.name for st in self.settings
@@ -3062,14 +3100,14 @@ class Deployer:
 
 
 def usage(msg: str) -> int:
-    print(f"deploy.sh: {msg}\nusage: scripts/deploy.sh --stage direct [--azs 1] [--bump-worker-version] [--check-guard] [--print-settings] "
+    print(f"deploy.sh: {msg}\nusage: scripts/deploy.sh --stage direct|<name> [--azs 1] [--bump-worker-version] [--check-guard] [--print-settings] "
           "[--fork-source auto|build|copy] | --stage direct --relabel", file=sys.stderr)
     return 2
 
 
 def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(add_help=False)
-    p.add_argument("--stage", choices=("direct",))
+    p.add_argument("--stage")
     p.add_argument("--azs", type=int, choices=(1,))
     p.add_argument("--bump-worker-version", action="store_true")
     p.add_argument("--check-guard", action="store_true")
@@ -3080,12 +3118,17 @@ def main(argv: list[str]) -> int:
         args, extra = p.parse_known_args(argv)
     except SystemExit:
         return usage("bad arguments")
-    if extra or not args.stage:
+    if extra or not (args.stage or aws_target.env_get(aws_target.STAGE_NAME_ENV).strip(TOOLS_SPACE)):
         return usage("bad arguments" if extra else "--stage is required")
+    try:
+        # Issue 1168: --stage or HAMH_STAGE_NAME names the stage (any name aws_target.STAGE_NAME takes); two different names are refused.
+        args.stage = aws_target.stage_name(args.stage)
+    except aws_target.TargetError as e:
+        return usage(str(e))
     if args.relabel and (args.bump_worker_version or args.check_guard or args.print_settings):
         return usage("--relabel goes with no other mode")
-    if args.azs is not None and args.azs != AZS[args.stage]:
-        return usage(f"stage {args.stage} has {AZS[args.stage]} AZs (infra/lib/config.ts)")
+    if args.azs is not None and args.azs != AZS[aws_target.DEFAULT_STAGE]:
+        return usage(f"stage {args.stage} has {AZS[aws_target.DEFAULT_STAGE]} AZs (infra/lib/config.ts)")
     try:
         d = Deployer(args.stage, bump=args.bump_worker_version, fork_source=args.fork_source)
     except (aws_target.TargetError, ToolsModeError, ComputeInstancesError, SettingError) as e:

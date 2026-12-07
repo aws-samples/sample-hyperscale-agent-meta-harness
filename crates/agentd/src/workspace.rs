@@ -7,7 +7,6 @@ use crate::leave_out::{IndexEntry, Scan, Scanned, flagged, index_entries, scan_e
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, fchmod, fstat, openat, statat};
 use rustix::io::Errno;
 use std::collections::{BTreeSet, HashMap};
-use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -36,12 +35,13 @@ pub enum WsError {
     #[error("the repository is not the one the run started with: {0}")]
     Untrusted(String),
     /// The session's storage refused the data of a write agentd made itself: errno 28 at the create, the write, the sync, the close or
-    /// the rename. The file the write was for stands as it stood, and nothing says that the repository changed.
+    /// the rename, or at a removal or a folder the write of the git settings makes before them.
+    /// The file the write was for stands as it stood, and nothing says that the repository changed.
     #[error("the session's storage refused the write of {file} ({step}: {text})")]
     StorageRefused {
-        /// The file, as a path below the checkout: `.git/config` or `.git/info/attributes`.
+        /// The file, as a path below the checkout: `.git/config`, `.git/info/attributes` or `.git/info/exclude`.
         file: String,
-        /// The step that was refused (`crate::checked_write::replace`).
+        /// The step that was refused (`crate::checked_write::replace`, or `crate::checked_write::BEFORE_STEPS`).
         step: &'static str,
         /// The system's words.
         text: String,
@@ -61,26 +61,38 @@ pub const GENERATED: &[&str] = &["__pycache__/", "*.py[cod]"];
 /// It is listed beside [`GENERATED`] unless the user turned the default off.
 pub const BUILD_OUTPUT: &str = "target/";
 
-/// Appends `entry` to the repository's `.git/info/exclude` unless a line already equals it; a
-/// directory without `.git/info` is left alone.
-pub fn append_exclude(repo: &Path, entry: &str) -> std::io::Result<()> {
-    let info = repo.join(".git/info");
-    if !info.is_dir() {
-        return Ok(());
+/// The bytes of `.git/info/exclude` with each of `entries` that no line equals yet added at its end, one line each, or `None` when every
+/// entry is listed already. A last line without its line end gets one first. The file's own bytes are kept as they are, also when they
+/// are not UTF-8 text.
+fn with_entries(current: &[u8], entries: &[&str]) -> Option<Vec<u8>> {
+    let listed = |entry: &str| {
+        current
+            .split(|b| *b == b'\n')
+            .any(|l| l.strip_suffix(b"\r").unwrap_or(l) == entry.as_bytes())
+    };
+    let missing: Vec<&str> =
+        entries
+            .iter()
+            .copied()
+            .filter(|entry| !listed(entry))
+            .fold(Vec::new(), |mut v, entry| {
+                if !v.contains(&entry) {
+                    v.push(entry);
+                }
+                v
+            });
+    if missing.is_empty() {
+        return None;
     }
-    let path = info.join("exclude");
-    let current = std::fs::read_to_string(&path).unwrap_or_default();
-    if current.lines().any(|l| l == entry) {
-        return Ok(());
+    let mut bytes = current.to_vec();
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
     }
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)?;
-    if !current.is_empty() && !current.ends_with('\n') {
-        writeln!(f)?;
+    for entry in missing {
+        bytes.extend_from_slice(entry.as_bytes());
+        bytes.push(b'\n');
     }
-    writeln!(f, "{entry}")
+    Some(bytes)
 }
 
 /// Lists [`GENERATED`] and [`BUILD_OUTPUT`] in the worktree's `.git/info/exclude` (creating `.git/info` when the clone
@@ -92,14 +104,37 @@ pub fn exclude_generated(wt: &Worktree) -> Result<(), WsError> {
 /// [`exclude_generated`], with the build folder `target/` listed only when `build_output` is true: `false`
 /// leaves it to the repository's own ignore files. Run setup calls it before the engine starts.
 pub fn exclude_generated_with(wt: &Worktree, build_output: bool) -> Result<(), WsError> {
+    exclude_generated_with_calls(wt, build_output, &Host)
+}
+
+/// [`exclude_generated_with`] with the file calls of its write given, so that a test can answer one as the session's storage did.
+///
+/// The entries that are missing are written in one checked write (issue 1025, `crate::checked_write::replace`): the file's text with
+/// them added goes to a new file beside it, which is synced, closed with the close read, and renamed over it. A write the session's
+/// storage refuses is [`WsError::StorageRefused`] for `.git/info/exclude`, and the file then stands as it stood: no refusal leaves it
+/// empty or without the lines it had. Nothing is written when every entry is listed. A name at `exclude` that is not a plain file (a
+/// link) is read as an empty file and replaced, never followed.
+pub fn exclude_generated_with_calls(
+    wt: &Worktree,
+    build_output: bool,
+    calls: &dyn FileCalls,
+) -> Result<(), WsError> {
     std::fs::create_dir_all(wt.repo.join(".git/info")).map_err(io)?;
-    for entry in GENERATED {
-        append_exclude(&wt.repo, entry).map_err(io)?;
-    }
+    let mut entries: Vec<&str> = GENERATED.to_vec();
     if build_output {
-        append_exclude(&wt.repo, BUILD_OUTPUT).map_err(io)?;
+        entries.push(BUILD_OUTPUT);
     }
-    Ok(())
+    let path = wt.repo.join(".git/info/exclude");
+    let current = match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_file() => read_opt(&path)?.unwrap_or_default(),
+        Ok(_) => Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(io(e)),
+    };
+    match with_entries(&current, &entries) {
+        Some(bytes) => put_file(calls, &path, "info/exclude", &bytes),
+        None => Ok(()),
+    }
 }
 
 fn layout(workspace_root: &Path, run: &str, agent: &str) -> Worktree {
@@ -382,12 +417,46 @@ pub(crate) async fn git_with_env_until_input(
     input: Option<&[u8]>,
     give_up: &crate::direct::snapshot::GiveUp,
 ) -> Result<String, WsError> {
-    let what = args.first().copied().unwrap_or("");
     let input = match input {
         Some(bytes) => GitInput::Bytes(bytes),
         None => GitInput::None,
     };
-    match git_fed_until(dir, args, envs, input, give_up).await? {
+    git_until_ended_by(
+        dir,
+        args,
+        envs,
+        input,
+        give_up,
+        rustix::process::Signal::KILL,
+    )
+    .await
+}
+
+/// Test hook: [`git_with_env_until`] whose group and process are ended with `end` in place of `SIGKILL` once the call is
+/// given up. A stand-in git that ignores `end` stays after its group was ended, so a test reaches the words of a git that was still
+/// there after [`GIT_END_LIMIT`] with a real process; every agentd call ends git with `SIGKILL`.
+#[doc(hidden)]
+pub async fn git_until_ended_by_for_tests(
+    dir: &Path,
+    args: &[&str],
+    envs: &[(&str, &Path)],
+    give_up: &crate::direct::snapshot::GiveUp,
+    end: rustix::process::Signal,
+) -> Result<String, WsError> {
+    git_until_ended_by(dir, args, envs, GitInput::None, give_up, end).await
+}
+
+/// [`git_with_env_until_input`] with the signal that ends git once the call is given up.
+async fn git_until_ended_by(
+    dir: &Path,
+    args: &[&str],
+    envs: &[(&str, &Path)],
+    input: GitInput<'_>,
+    give_up: &crate::direct::snapshot::GiveUp,
+    end: rustix::process::Signal,
+) -> Result<String, WsError> {
+    let what = args.first().copied().unwrap_or("");
+    match git_fed_until_ended_by(dir, args, envs, input, give_up, end).await? {
         GitEnd::Done(out) => Ok(out),
         GitEnd::Refused(text) => Err(WsError::Git(format!("git {what}: {text}"))),
         GitEnd::GivenUp { gone } => Err(WsError::Git(format!(
@@ -435,6 +504,27 @@ pub(crate) async fn git_fed_until(
     envs: &[(&str, &Path)],
     input: GitInput<'_>,
     give_up: &crate::direct::snapshot::GiveUp,
+) -> Result<GitEnd, WsError> {
+    git_fed_until_ended_by(
+        dir,
+        args,
+        envs,
+        input,
+        give_up,
+        rustix::process::Signal::KILL,
+    )
+    .await
+}
+
+/// [`git_fed_until`] with the signal that ends the group and git once the call is given up: `SIGKILL` for every agentd call, another
+/// one only through [`git_until_ended_by_for_tests`].
+async fn git_fed_until_ended_by(
+    dir: &Path,
+    args: &[&str],
+    envs: &[(&str, &Path)],
+    input: GitInput<'_>,
+    give_up: &crate::direct::snapshot::GiveUp,
+    end: rustix::process::Signal,
 ) -> Result<GitEnd, WsError> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let what = args.first().copied().unwrap_or("");
@@ -492,9 +582,14 @@ pub(crate) async fn git_fed_until(
     let Some((status, out, err)) = ended else {
         // The whole group: git starts helpers of its own.
         if let Some(group) = guard.group() {
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            let _ = rustix::process::kill_process_group(group, end);
         }
-        let _ = child.start_kill();
+        if end == rustix::process::Signal::KILL {
+            let _ = child.start_kill();
+        } else if let Some(pid) = guard.group() {
+            // The group's id is git's process id (`process_group(0)`).
+            let _ = rustix::process::kill_process(pid, end);
+        }
         let gone = tokio::time::timeout(GIT_END_LIMIT, child.wait())
             .await
             .is_ok();
@@ -1765,13 +1860,31 @@ fn read_opt(p: &Path) -> Result<Option<Vec<u8>>, WsError> {
 }
 
 /// Takes the entry at `p` away without following it: a link goes, not what it names; a directory goes with what it holds (links inside it are
-/// removed, not followed). Nothing there is nothing to do.
-fn remove_entry(p: &Path) -> Result<(), WsError> {
+/// removed, not followed). Nothing there is nothing to do. Errno 28 is the storage's refusal of the write of `file`.
+fn remove_entry(calls: &dyn FileCalls, p: &Path, file: &str) -> Result<(), WsError> {
     match std::fs::symlink_metadata(p) {
-        Ok(m) if m.file_type().is_dir() => std::fs::remove_dir_all(p).map_err(io),
-        Ok(_) => std::fs::remove_file(p).map_err(io),
+        Ok(m) if m.file_type().is_dir() => calls
+            .remove_dir_all(p)
+            .map_err(|e| before_failed(file, "remove", e)),
+        Ok(_) => calls
+            .remove_file(p)
+            .map_err(|e| before_failed(file, "remove", e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io(e)),
+    }
+}
+
+/// A call before the five steps of the write of `file` (`step`: `crate::checked_write::BEFORE_STEPS`) that failed: errno 28 is the
+/// storage's refusal, repeated like a refused write; any other error is what it was.
+fn before_failed(file: &str, step: &'static str, e: std::io::Error) -> WsError {
+    if crate::checked_write::refused_before(step, e.raw_os_error()) {
+        WsError::StorageRefused {
+            file: file.to_string(),
+            step,
+            text: e.to_string(),
+        }
+    } else {
+        io(e)
     }
 }
 
@@ -1794,14 +1907,15 @@ fn beside(p: &Path) -> PathBuf {
 /// because no file can be renamed over it. The new file belongs to agentd's user, mode 0644, as before.
 fn put_file(calls: &dyn FileCalls, p: &Path, name: &str, bytes: &[u8]) -> Result<(), WsError> {
     let new = beside(p);
-    remove_entry(&new)?;
+    let file = format!(".git/{name}");
+    remove_entry(calls, &new, &file)?;
     if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir()) {
-        remove_entry(p)?;
+        remove_entry(calls, p, &file)?;
     }
     crate::checked_write::replace(calls, &new, p, 0o644, bytes).map_err(|failed| {
         if crate::checked_write::refused(&failed) {
             WsError::StorageRefused {
-                file: format!(".git/{name}"),
+                file,
                 step: failed.0,
                 text: failed.1.to_string(),
             }
@@ -1852,7 +1966,7 @@ impl GitState {
         let config = git_dir.join("config");
         match &self.config {
             Some(bytes) => put_file(calls, &config, "config", bytes)?,
-            None => remove_entry(&config)?,
+            None => remove_entry(calls, &config, ".git/config")?,
         }
         let info = info_dir(&git_dir)?;
         match (&self.attributes, info) {
@@ -1861,10 +1975,14 @@ impl GitState {
             }
             (Some(bytes), None) => {
                 let info = git_dir.join("info");
-                std::fs::create_dir(&info).map_err(io)?;
+                calls
+                    .create_dir(&info)
+                    .map_err(|e| before_failed(".git/info/attributes", "mkdir", e))?;
                 put_file(calls, &info.join("attributes"), "info/attributes", bytes)?;
             }
-            (None, Some(info)) => remove_entry(&info.join("attributes"))?,
+            (None, Some(info)) => {
+                remove_entry(calls, &info.join("attributes"), ".git/info/attributes")?;
+            }
             (None, None) => {}
         }
         self.verify(wt)

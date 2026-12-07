@@ -153,6 +153,9 @@ pub struct AwsState {
     /// Every version a key has had, oldest first, as (version id, body). The object in `objects` is the newest of them, as in a versioned
     /// bucket.
     versions: Mutex<Versions>,
+    /// Issue 961: when each version of `versions` was stored, in the same order (`FakeAws::version_moments_of`). Written while the
+    /// lock of `versions` is held, so a reader that takes that lock first finds one moment for each version.
+    version_moments: Mutex<BTreeMap<String, Vec<Instant>>>,
     /// An unversioned bucket: the answers to PUT and HEAD carry no `x-amz-version-id`.
     no_version_ids: Mutex<bool>,
     /// The `x-amz-checksum-sha256` each object was stored with (S3 keeps the value it validated). An object put through
@@ -677,6 +680,12 @@ fn record_version(s: &AwsState, full: &str, body: &[u8]) -> String {
         later_session_of(full)
     );
     history.push((id.clone(), body.to_vec()));
+    s.version_moments
+        .lock()
+        .unwrap()
+        .entry(full.to_string())
+        .or_default()
+        .push(Instant::now());
     id
 }
 
@@ -1436,6 +1445,20 @@ impl FakeAws {
             .unwrap_or_default()
     }
 
+    /// Issue 961: when each version of `key` was stored, oldest first: one moment for each entry of [`Self::versions_of`]. A test
+    /// that holds the moment of a copy against a limit reads it here, so its own polls and checkouts do not move it.
+    pub fn version_moments_of(&self, key: &str) -> Vec<Instant> {
+        let full = format!("{BUCKET}/{key}");
+        let _versions = self.state.versions.lock().unwrap();
+        self.state
+            .version_moments
+            .lock()
+            .unwrap()
+            .get(&full)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// From now on the answers to PUT and HEAD carry no version id, as those of a bucket that keeps no versions.
     pub fn without_version_ids(&self) {
         *self.state.no_version_ids.lock().unwrap() = true;
@@ -1908,15 +1931,15 @@ pub struct Started {
 pub type StartedCall = Arc<dyn Fn(&Started) + Send + Sync>;
 
 /// What only the tests of the rig's own start set (`tests/b1013_rig_start_says_which.rs`). Every other test keeps the
-/// default, under which nothing here changes a start: the namespace program is `unshare`, the worker listens at the address the rig
-/// took, the wait for the namespace program's first child is 10 s and the wait for the worker's first answer is
+/// default, under which nothing here changes a start: the namespace program is `unshare`, the worker takes a free port of its own,
+/// the wait for the namespace program's first child is 10 s and the wait for the worker's first answer is
 /// [`REAL_WORK_WITHIN`].
 #[derive(Clone, Default)]
 pub struct StartTest {
     /// The command the rig starts in place of `unshare`, with the arguments it gives `unshare`: a stand-in that a test can end or
     /// hold before it has a child, which the real program does not allow from outside (it has its child within a millisecond).
     pub namespace_program: Option<Vec<String>>,
-    /// The value after `--listen`, in place of the address the rig took: a value the worker refuses, or a port the test holds.
+    /// The value after `--listen`, in place of port 0 of the loopback address: a value the worker refuses, or a port the test holds.
     pub listen: Option<String>,
     /// Called once, after the rig has started the program and before its first look at it.
     pub started: Option<StartedCall>,
@@ -2294,6 +2317,28 @@ pub const PROCESS_1_PREFIX: &str = "agentd (process 1): ";
 /// another line, and the lines of what is left are compared. A line of process 1 that holds the same words never counts: it is cut
 /// out whole.
 pub fn says_it_listens(error_output: &str, listening_line: &str) -> bool {
+    without_process_1(error_output)
+        .lines()
+        .any(|line| line == listening_line)
+}
+
+/// Issue 960: the address in the worker's listening line (`agentd: listening on <addr>`), from its error output `error_output` with
+/// the lines of process 1 cut out as [`says_it_listens`] cuts them; `None` while the worker has said no such line. The worker names
+/// the address its listener got, so under `--listen 127.0.0.1:0` this is the port it took.
+pub fn listening_address(error_output: &str) -> Option<String> {
+    without_process_1(error_output)
+        .lines()
+        .find_map(|line| line.strip_prefix(LISTENING_PREFIX))
+        .filter(|at| !at.is_empty())
+        .map(str::to_string)
+}
+
+/// The words with which the worker's listening line begins; the address follows them (`src/main.rs` of agentd).
+const LISTENING_PREFIX: &str = "agentd: listening on ";
+
+/// The error output `error_output` with the text of every line of process 1 cut out, from its prefix up to and with its line end,
+/// wherever it stands ([`says_it_listens`]).
+fn without_process_1(error_output: &str) -> String {
     let mut pieces = error_output.split(PROCESS_1_PREFIX);
     let mut others = pieces.next().unwrap_or_default().to_string();
     for piece in pieces {
@@ -2302,7 +2347,37 @@ pub fn says_it_listens(error_output: &str, listening_line: &str) -> bool {
             others.push_str(after);
         }
     }
-    others.lines().any(|line| line == listening_line)
+    others
+}
+
+/// Issue 960: one look of the start at `url` while the program it started runs: the HTTP status of the answer, or `None` when the
+/// program `child` has ended or `deadline` has passed before an answer came. Every `pause` the rig looks at the program while the
+/// request waits, so a worker that has ended ends the look within one pause, whatever sits at its address; an answer that is only
+/// slow is waited for until the deadline. The request is ended when the look ends without it.
+async fn look(
+    url: &str,
+    child: &mut std::process::Child,
+    deadline: Instant,
+    pause: Duration,
+) -> Option<u16> {
+    let request = tokio::process::Command::new("curl")
+        .args(["-s", "-o", "/dev/null", "-w", "%{http_code}", url])
+        .kill_on_drop(true)
+        .output();
+    tokio::pin!(request);
+    loop {
+        tokio::select! {
+            out = &mut request => {
+                let out = out.unwrap();
+                return Some(String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0));
+            }
+            () = tokio::time::sleep(pause) => {
+                if !matches!(child.try_wait(), Ok(None)) || Instant::now() >= deadline {
+                    return None;
+                }
+            }
+        }
+    }
 }
 
 /// What `/proc/<pid>/stat` says of a process the rig looks at from outside: its state letter, and the page faults of the
@@ -2356,33 +2431,130 @@ fn first_child_now(outer: u32) -> Option<u32> {
         .and_then(|c| c.split_whitespace().next().and_then(|p| p.parse().ok()))
 }
 
-/// The rig's hold on the port of a worker that it starts as a process: a socket that is bound to a port of the loopback
-/// address with address reuse on and that never listens. Before this item the rig listened on a port, read its number and gave the
-/// port back; the worker bound it a moment later, and in between another process could get it (a bind to port 0, the own port of
-/// an outgoing connection), after which the worker ended with "Address already in use". While the hold stands the kernel gives the
-/// port to no bind to port 0 and to no outgoing connection and refuses a bind by number without address reuse; the worker's
-/// listener has address reuse on, binds the port by number and listens. The rig drops the hold when the worker has answered.
+/// Issue 917: one process of this machine, held by a handle that the kernel gives for that one process (a pidfd). A number names
+/// whichever process has it now: once the process has ended and something has waited for it, the machine may give the number to any
+/// other process. The handle names the process it was opened for as long as it is open, so a look and a signal through it never
+/// reach another process, however long lies between them.
 ///
-/// THE GAP THAT IS LEFT: a process that binds this very port BY NUMBER with address reuse on and listens before the worker does.
-/// The worker then ends with "Address already in use" in its error output, and the start says so in its sentence. Closing that too
-/// would take a change of the product: `agentd serve` prints the listen value it was given, not the address of its listener, so it
-/// cannot be given port 0 and asked which port it chose.
-pub struct PortHold {
-    _socket: tokio::net::TcpSocket,
-    pub addr: std::net::SocketAddr,
+/// A kernel without the call (before Linux 5.3) gives no handle; the hold then keeps the number and the moment the process began
+/// (field 22 of `/proc/<pid>/stat`), and a look and a signal read both again, which leaves a few microseconds between the two.
+pub struct Held {
+    pid: u32,
+    handle: Option<std::os::fd::OwnedFd>,
+    began: Option<u64>,
 }
 
-impl PortHold {
-    pub fn take() -> Self {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.set_reuseaddr(true).unwrap();
-        socket
-            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-            .unwrap();
-        let addr = socket.local_addr().unwrap();
-        Self {
-            _socket: socket,
-            addr,
+/// The moment process `pid` began, in clock ticks after the machine's start (field 22 of `/proc/<pid>/stat`), and whether it still
+/// runs (its state is not `Z`, ended, or `X`, gone); `None` when no such process is listed.
+fn began_and_runs(pid: u32) -> Option<(u64, bool)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut rest = stat[stat.rfind(')')? + 1..].split_whitespace();
+    let state = rest.next()?;
+    let began = rest.nth(18)?.parse().ok()?;
+    Some((began, state != "Z" && state != "X"))
+}
+
+/// The kernel's signal of a name as `kill -s` takes it (`TERM`, `INT`, `KILL`, ...). A name the rig does not know fails the test
+/// before any signal goes out.
+pub fn signal_named(name: &str) -> rustix::process::Signal {
+    use rustix::process::Signal;
+    match name {
+        "HUP" => Signal::HUP,
+        "INT" => Signal::INT,
+        "QUIT" => Signal::QUIT,
+        "KILL" => Signal::KILL,
+        "USR1" => Signal::USR1,
+        "USR2" => Signal::USR2,
+        "TERM" => Signal::TERM,
+        "CONT" => Signal::CONT,
+        "STOP" => Signal::STOP,
+        other => panic!("no signal of the rig is named {other:?}; no signal went out"),
+    }
+}
+
+impl Held {
+    /// Holds process `pid`. The caller knows that the number is the one of its process at this moment: a child it has not waited for,
+    /// or a number it checks again once the hold is taken ([`Held::child_of`]). `None` when no process has the number.
+    pub fn of(pid: u32) -> Option<Self> {
+        let target = i32::try_from(pid)
+            .ok()
+            .filter(|p| *p > 0)
+            .and_then(rustix::process::Pid::from_raw)?;
+        match rustix::process::pidfd_open(target, rustix::process::PidfdFlags::empty()) {
+            Ok(handle) => Some(Self {
+                pid,
+                handle: Some(handle),
+                began: None,
+            }),
+            Err(rustix::io::Errno::SRCH) => None,
+            Err(_) => {
+                let (began, _) = began_and_runs(pid)?;
+                Some(Self {
+                    pid,
+                    handle: None,
+                    began: Some(began),
+                })
+            }
+        }
+    }
+
+    /// Holds process `pid` only where it is a living child of process `parent` once the hold is taken: a number read from the list of
+    /// `parent`'s children may have gone to another process before the handle was opened, and that process is no child of `parent`.
+    pub fn child_of(pid: u32, parent: u32) -> Option<Self> {
+        let held = Self::of(pid)?;
+        let listed = std::fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"))
+            .unwrap_or_default()
+            .split_whitespace()
+            .any(|p| p.parse() == Ok(pid));
+        (listed && held.runs()).then_some(held)
+    }
+
+    /// The number the process had when the hold was taken.
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Whether the held process runs. A process that has ended and that nobody has waited for yet has ended too.
+    pub fn runs(&self) -> bool {
+        match &self.handle {
+            // The handle reads as ready once its process has ended, waited for or not.
+            Some(handle) => {
+                let mut fds = [rustix::event::PollFd::new(
+                    handle,
+                    rustix::event::PollFlags::IN,
+                )];
+                let now = rustix::event::Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 0,
+                };
+                matches!(rustix::event::poll(&mut fds, Some(&now)), Ok(0))
+            }
+            None => began_and_runs(self.pid)
+                .is_some_and(|(began, runs)| Some(began) == self.began && runs),
+        }
+    }
+
+    /// Sends the held process `signal`. Sends nothing and gives the words of the case when the process has ended.
+    pub fn signal(&self, signal: rustix::process::Signal) -> Result<(), String> {
+        let ended = || format!("process {} has ended, and no signal went out", self.pid);
+        if !self.runs() {
+            return Err(ended());
+        }
+        let sent = match &self.handle {
+            // A process that ends after the look above gets the signal as an ended process, which does nothing; no other process can.
+            Some(handle) => rustix::process::pidfd_send_signal(handle, signal),
+            None => match i32::try_from(self.pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                Some(target) => rustix::process::kill_process(target, signal),
+                None => return Err(ended()),
+            },
+        };
+        match sent {
+            Ok(()) => Ok(()),
+            Err(rustix::io::Errno::SRCH) => Err(ended()),
+            Err(e) => Err(format!("the signal to process {} failed: {e}", self.pid)),
         }
     }
 }
@@ -2393,6 +2565,9 @@ pub struct Process {
     /// The process id of `agentd serve` on this machine when `child` is the program that made its namespace ([`Opts::first_process`]).
     /// `None` under such a program until the start has seen its first child.
     in_namespace: Option<u32>,
+    /// Issue 917: `agentd serve` held by a handle, taken at the start while the process is known to be the rig's: `child` itself, or
+    /// the first child of the namespace program while that program lists it. `None` before, and where it had already ended.
+    held: Option<Held>,
     /// `child` is the program that makes the worker's namespace ([`Opts::first_process`]).
     under_namespace_program: bool,
     pub log_file: PathBuf,
@@ -2409,12 +2584,11 @@ impl Drop for Process {
             self.end_unseen_children();
         }
         // The first process of a process-id namespace takes every process of the namespace with it; the program that made the namespace
-        // would leave it running.
-        if let Some(pid) = self.first_to_end() {
-            let _ = std::process::Command::new("kill")
-                .args(["-s", "KILL", &pid.to_string()])
-                .stderr(std::process::Stdio::null())
-                .status();
+        // would leave it running. Issue 917: the signal goes through the handle, so it reaches that process or none.
+        if self.first_to_end().is_some()
+            && let Some(held) = &self.held
+        {
+            let _ = held.signal(rustix::process::Signal::KILL);
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -2598,11 +2772,13 @@ impl Process {
     }
 
     /// The process that the drop ends with KILL: `agentd serve` as process 1 of its namespace, and only while the program that made
-    /// the namespace still runs. That program waits for process 1, so the number stays taken until it has ended; afterwards
-    /// the machine may give the number to any other process, and the drop names none.
+    /// the namespace still runs and process 1 itself runs. The program waits for process 1, so the number stays
+    /// taken until the program has waited for it; afterwards the machine may give the number to any other process, and the drop
+    /// names none. The drop's KILL goes through the rig's handle of the process ([`Held`]).
     pub fn first_to_end(&mut self) -> Option<u32> {
         let pid = self.in_namespace?;
-        matches!(self.child.try_wait(), Ok(None)).then_some(pid)
+        (matches!(self.child.try_wait(), Ok(None)) && self.held.as_ref().is_some_and(Held::runs))
+            .then_some(pid)
     }
 
     /// The process id of `agentd serve` on this machine.
@@ -2623,22 +2799,29 @@ impl Process {
         line.split_whitespace().last()?.parse().ok()
     }
 
-    /// Whether `agentd serve` runs.
+    /// Whether `agentd serve` runs. Issue 917: the look goes through the rig's handle of the process ([`Held`]), so a process that
+    /// has ended reads as ended, whether or not anybody has waited for it, and a later process with the same number is never read.
     pub fn alive(&self) -> bool {
-        std::process::Command::new("kill")
-            .args(["-0", &self.pid().to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+        self.held.as_ref().is_some_and(Held::runs)
     }
 
-    /// Sends the process `signal` by its name (`TERM`, `INT`) with the `kill` program, as a container runtime or a person would.
+    /// Sends the process `signal` by its name (`TERM`, `INT`, `KILL`), as a container runtime or a person would. Issue 917: the signal
+    /// goes through the rig's handle of the process ([`Held`]); a test that sends after the process has ended fails here, and no
+    /// signal goes out.
     pub fn signal(&self, signal: &str) {
-        let status = std::process::Command::new("kill")
-            .args(["-s", signal, &self.pid().to_string()])
-            .status()
-            .unwrap();
-        assert!(status.success(), "kill -s {signal}: {status}");
+        let sent = match &self.held {
+            Some(held) => held.signal(signal_named(signal)),
+            None => Err(format!(
+                "{} has ended, and no signal went out",
+                self.started_as()
+            )),
+        };
+        if let Err(words) = sent {
+            panic!(
+                "no {signal} to agentd serve: {words}; log:\n{}",
+                self.log_text()
+            );
+        }
     }
 
     /// `Some(code)` once the process has ended (`None` inside: a signal ended it); `None` while it runs.
@@ -3097,25 +3280,21 @@ impl Direct {
                 .unwrap_or_else(|| Arc::new(PlentyOfMemory));
             assert!(app.memory_parts.set(own).is_ok());
         }
-        // The in-process server keeps its listener. A real process gets a port that the rig holds for it until it listens.
-        let (listener, hold, addr) = if as_process {
-            let hold = PortHold::take();
-            let addr = hold.addr;
-            (None, Some(hold), addr)
+        // The in-process server keeps its listener. A real process takes a free port of its own (`--listen 127.0.0.1:0`) and names it
+        // in its listening line, which the start reads: the rig picks no port and lets none go.
+        let (listener, mut addr) = if as_process {
+            (None, std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         } else {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            (Some(listener), None, addr)
+            (Some(listener), addr)
         };
         let mut process = None;
         if as_process {
-            // The process takes the port the rig holds; the in-process server is not started.
+            // The process takes its own port; the in-process server is not started.
             let log_file = dir.join("agentd.log");
-            let listen = opts
-                .start_test
-                .listen
-                .clone()
-                .unwrap_or_else(|| addr.to_string());
+            let fixed = opts.start_test.listen.clone();
+            let listen = fixed.clone().unwrap_or_else(|| addr.to_string());
             let mut command = if opts.first_process {
                 first_process_command(&opts.start_test, Path::new(env!("CARGO_BIN_EXE_agentd")))
             } else {
@@ -3139,6 +3318,7 @@ impl Direct {
             let mut started = Process {
                 child,
                 in_namespace: None,
+                held: None,
                 under_namespace_program: opts.first_process,
                 log_file,
                 start_took: Duration::ZERO,
@@ -3154,28 +3334,44 @@ impl Direct {
             }
             if opts.first_process {
                 let within = opts.start_test.child_within.unwrap_or(FIRST_CHILD_WITHIN);
-                started.in_namespace = Some(started.first_child_within(within, began));
+                let first = started.first_child_within(within, began);
+                started.in_namespace = Some(first);
+                // Issue 917: held only while the namespace program still lists it as its child: a number that went to another
+                // process between the look and the hold names no child of that program.
+                started.held = Held::child_of(first, started.child.id());
+            } else {
+                // A child the rig has not waited for keeps its number, even after it has ended.
+                started.held = Held::of(started.child.id());
             }
             let up_within = opts.start_test.up_within.unwrap_or(REAL_WORK_WITHIN);
             let deadline = Instant::now() + up_within;
             // A first process is looked for every 5 ms, so that the cost test can tell two starts apart; every other test keeps
             // its 50 ms.
             let pause = Duration::from_millis(if opts.first_process { 5 } else { 50 });
-            let ping = format!("http://{listen}/ping");
-            let listening_line = format!("agentd: listening on {listen}");
-            let mut another_answers = false;
+            let mut another_answers: Option<String> = None;
             loop {
-                if http("GET", &ping, None).await.0 == 200 {
-                    // An answer is the worker's when the worker's own error output says that it listens at the address.
-                    // On a taken port another process may answer while the worker has ended, or is about to.
-                    if says_it_listens(&started.error_output(), &listening_line) {
-                        break;
+                // Issue 960: the worker says in its listening line which address its listener got. The rig looks there, or, for a
+                // test that gave the worker a fixed address, at that address, also before the worker has said anything.
+                let said = listening_address(&started.error_output());
+                let look_at = fixed.clone().or_else(|| said.clone());
+                if let Some(at) = &look_at {
+                    let ping = format!("http://{at}/ping");
+                    if look(&ping, &mut started.child, deadline, pause).await == Some(200) {
+                        // An answer is the worker's when the worker's own error output says that it listens at the address.
+                        // On a taken port another process may answer while the worker has ended, or is about to.
+                        if said.as_deref() == Some(at.as_str()) {
+                            addr = at
+                                .parse()
+                                .expect("the address of the worker's listening line");
+                            break;
+                        }
+                        another_answers = Some(ping);
                     }
-                    another_answers = true;
                 }
                 // A start that cannot come up any more says so at once, with the status and the worker's own words, in
-                // place of one sentence after the whole wait.
-                let answers_at = another_answers.then_some(ping.as_str());
+                // place of one sentence after the whole wait. Issue 960: a look above ends as soon as the program has ended
+                // ([`look`]), so a worker that has ended is seen here at once, whatever sits at its address.
+                let answers_at = another_answers.as_deref();
                 if let Some(words) = started.ended_words(began, answers_at) {
                     panic!("agentd serve did not come up: {words}");
                 }
@@ -3187,8 +3383,6 @@ impl Direct {
                 tokio::time::sleep(pause).await;
             }
             started.start_took = began.elapsed();
-            // The worker listens: the hold on its port has done its work.
-            drop(hold);
             process = Some(started);
         } else {
             let served = app.clone();
@@ -3542,6 +3736,157 @@ pub fn checkout_of_copy_bytes(aws: &FakeAws, dir: &Path, copy: &[u8], name: &str
         );
     }
     clone
+}
+
+/// Issue 1047: the two edits of the scenario `writes_files`, in the order the engine makes them: the file each one writes, below the
+/// work tree, and a line that only the engine's text of that file has (the repository the run starts from has both files).
+pub const WRITES_FILES_EDITS: [(&str, &str); 2] = [
+    ("src/calc.py", "def percent_change(a, b):"),
+    ("tests/test_calc.py", "def test_percent_change_up():"),
+];
+
+/// Issue 1047: the scenario `writes_files` played one edit at a time (`FAKE_ACP_STEP_FILE`), so that a test knows by what it can see
+/// that the looks its tool calls asked for are over, and not by a sleep. The worker says nothing of a look that found its tree
+/// unchanged, and two tool calls that end close together can be copied by one look or by two, so no count of copies and no line
+/// of the worker says when those looks are done. Here the engine makes its second edit only when the copy of the first one is
+/// stored, and goes on past its edits only when the copy of the second one is. Before it lets an edit go, the test writes a file
+/// of its own ([`SteppedEdits::step_file`]), so each look a tool call asks for has a change to copy even where the edit changes
+/// nothing (a session that restored a copy that holds the edits already), and a test that waits for that copy waits for the look
+/// itself.
+///
+/// The engine writes the n-th message of its reply when the step file holds a number of at least n. The reply of `writes_files`
+/// is a tool call and its update for each edit (messages 1 to 4; an update writes its file), the engine's words and its usage
+/// figure; its answer to the prompt is the last message.
+pub struct SteppedEdits {
+    steps: PathBuf,
+    session: u32,
+    /// How many records of the session's copies the bucket held when the last copy that holds an edit was found.
+    seen: usize,
+    /// How many copies were checked out, for the names of their folders.
+    clones: u32,
+}
+
+impl SteppedEdits {
+    /// The edits of session `session` of the run (the turn of its keys), with an engine that makes none of them yet.
+    pub fn new(session: u32) -> Self {
+        let steps = scratch("stepped-edits").join("engine-steps");
+        std::fs::write(&steps, "0\n").unwrap();
+        Self {
+            steps,
+            session,
+            seen: 0,
+            clones: 0,
+        }
+    }
+
+    /// The variable of the engine's environment that steps it ([`Opts::engine_env`]).
+    pub fn engine_env(&self) -> (&'static str, String) {
+        ("FAKE_ACP_STEP_FILE", self.steps.display().to_string())
+    }
+
+    /// Lets the engine go on past its edits: its words, its usage figure and, after its silence (`FAKE_ACP_SILENCE_S`), its answer.
+    pub fn rest(&self) {
+        std::fs::write(&self.steps, "1000000\n").unwrap();
+    }
+
+    /// The file the test writes into the work tree before it lets edit `n` go, below the work tree.
+    pub fn step_file(n: usize) -> String {
+        format!("engine-step-{n}.txt")
+    }
+
+    /// Writes [`Self::step_file`] of edit `n` (1 or 2, [`WRITES_FILES_EDITS`]), lets the engine make the edit and waits until the bucket
+    /// holds a copy that holds both and the worker has read the store's answer to every record of a copy it was given: the look that
+    /// stored the copy has returned from storing it. `false` when that has not come within [`REAL_WORK_WITHIN`], a wait for real work
+    /// under way and no bound of a rule. A copy that holds the file of the edit as it was before the edit does not count: the look
+    /// after it copies the edit.
+    pub async fn edit_is_copied(&mut self, d: &Direct, n: usize) -> bool {
+        let (file, text) = WRITES_FILES_EDITS[n - 1];
+        let step = Self::step_file(n);
+        let began = Instant::now();
+        // The engine has its prompt once the worker has restored the work tree and started its copies: the test's file waits for that.
+        while !d.fake_engine_log().contains("session/prompt") {
+            if began.elapsed() > REAL_WORK_WITHIN {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::write(
+            d.worktree().join(&step),
+            format!("written before the engine's edit {n}\n"),
+        )
+        .unwrap();
+        std::fs::write(&self.steps, format!("{}\n", 2 * n)).unwrap();
+        let json_key = keys::snapshot_json_key_t(RUN, self.session);
+        let bundle_key = keys::snapshot_bundle_key_t(RUN, self.session);
+        let mut looked_at = self.seen;
+        let found = loop {
+            let records = d.aws.versions_of(&json_key);
+            // The records that came since the last call, oldest first: one of them is the copy of the edit.
+            let holds = records[looked_at..].iter().any(|(_, record)| {
+                self.clones += 1;
+                let name = format!("edit-copy-{}-{}", self.session, self.clones);
+                copy_holds(
+                    d,
+                    &bundle_key,
+                    record,
+                    &name,
+                    &[(&step, None), (file, Some(text))],
+                )
+            });
+            looked_at = records.len();
+            if holds {
+                break Some(records.len());
+            }
+            if began.elapsed() > REAL_WORK_WITHIN {
+                break None;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let Some(records) = found else {
+            return false;
+        };
+        self.seen = records;
+        // The store has an answer entry for a record before the record is seen in it, so the entry of this copy's record is there.
+        loop {
+            let (given, read) = d.aws.put_answers("snapshot.json");
+            if given >= records && read == given {
+                return true;
+            }
+            if began.elapsed() > REAL_WORK_WITHIN {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+/// Issue 1047: whether the copy that `record` names holds every file of `files`, each with its line when one is named: the version of
+/// the snapshot bundle at `bundle_key` whose head is the record's commit, checked out in a folder named `name` (the bucket keeps every
+/// version).
+fn copy_holds(
+    d: &Direct,
+    bundle_key: &str,
+    record: &[u8],
+    name: &str,
+    files: &[(&str, Option<&str>)],
+) -> bool {
+    let Some(head) = serde_json::from_slice::<serde_json::Value>(record)
+        .ok()
+        .and_then(|r| r["headSha"].as_str().map(str::to_string))
+    else {
+        return false;
+    };
+    let Some((_, copy)) = d.aws.versions_of(bundle_key).into_iter().find(|(_, copy)| {
+        harness_protocol::bundle_header::bundle_head(&copy[..copy.len().min(65_536)])
+            .is_ok_and(|at| at == head)
+    }) else {
+        return false;
+    };
+    let clone = checkout_of_copy_bytes(&d.aws, &d.dir, &copy, name);
+    files.iter().all(|(file, line)| {
+        std::fs::read_to_string(clone.join(file))
+            .is_ok_and(|t| line.is_none_or(|line| t.lines().any(|l| l == line)))
+    })
 }
 
 pub fn no_secrets(s: &str) {

@@ -2490,6 +2490,161 @@ async fn b860_kept_every_reader_restores_a_copy_made_beside_a_kept_pack() {
 /// test of these files waits for at the most.
 const SILENT_AT_MOST: Duration = Duration::from_secs(120);
 
+/// How long a test of this file waits for the worker's thread to come back with a read that the storage held, counted from
+/// the moment the storage answers: 30 s, the bound of the same waits in `b860_kept_commits_git.rs`.
+const BACK_WITHIN: Duration = Duration::from_secs(30);
+
+/// Issue 981: the storage of a test has answered, and the test waits until every call it held has returned on the storage's
+/// side: `held` counts a call when the storage holds it, `returned` when the storage lets it answer. The wait is on that
+/// condition and holds no time of its own (before, the tests slept 200 or 300 ms); a held call that has not returned within
+/// [`BACK_WITHIN`] fails the test. That is the storage's side only. The worker clears its own flag of an outstanding read
+/// later, on the same thread, behind the reader's answer, and no test can see that flag: what follows is made with
+/// [`keep_when_the_earlier_read_is_back`], [`a_keep_at_once_may_follow_when_the_earlier_read_is_back`] or
+/// [`a_look_of_the_timer_that_read_the_packs`].
+async fn the_held_calls_returned(
+    held: &std::sync::atomic::AtomicUsize,
+    returned: &std::sync::atomic::AtomicUsize,
+) {
+    use std::sync::atomic::Ordering;
+    let began = Instant::now();
+    while returned.load(Ordering::SeqCst) < held.load(Ordering::SeqCst) {
+        assert!(
+            began.elapsed() < BACK_WITHIN,
+            "a held call of the storage did not return within {} s of its answer: {} held, {} returned",
+            BACK_WITHIN.as_secs(),
+            held.load(Ordering::SeqCst),
+            returned.load(Ordering::SeqCst)
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Issue 981: the keep that is due now, behind [`the_held_calls_returned`]. The worker's own thread may still be on its way
+/// back with the earlier read, and a keep that starts before it is back is refused (`has not returned`). What a caller can
+/// see is the keep's answer. While that is the refusal, the test goes on as the worker's loop does: a refused read is no try,
+/// so after the next look of the same head (round `again` of the work, then the rounds after it; a look of the timer when
+/// `spaced`) the keep is due again and is made again, each time with a new `give_up()`. The wait is on the keep's answer and
+/// holds no time of its own; a keep that is still refused [`BACK_WITHIN`] after the first one fails the test. The answer is
+/// the first keep that was not refused for an outstanding read.
+async fn keep_when_the_earlier_read_is_back(
+    copies: &mut Snapshotter,
+    repo: &Path,
+    again: u32,
+    spaced: bool,
+    give_up: impl Fn() -> GiveUp,
+) -> Keep {
+    let began = Instant::now();
+    let mut refused = 0u32;
+    loop {
+        let keep = copies.keep_commits(&give_up()).await;
+        if !matches!(&keep, Keep::Missed(why) if why.contains("has not returned")) {
+            if refused > 0 {
+                println!(
+                    "THE WAIT FOR THE EARLIER READ: {refused} keeps were refused for an outstanding read before the \
+                     worker's thread was back with it ({} ms)",
+                    began.elapsed().as_millis()
+                );
+            }
+            return keep;
+        }
+        assert!(
+            began.elapsed() < BACK_WITHIN,
+            "the wait for the earlier read of the engine's packs to return on the worker's side: the storage has answered, \
+             and {} keeps in {} ms were all refused for an outstanding read: {keep:?}",
+            refused + 1,
+            began.elapsed().as_millis()
+        );
+        copies.look_is_spaced(spaced);
+        changed_look(copies, repo, again + refused).await;
+        refused += 1;
+        assert!(
+            copies.keep_is_due(),
+            "a refused read is no try: the keep is due again after the next look of the same head (refusal {refused})"
+        );
+    }
+}
+
+/// Issue 981: a look of the timer that leaves the timer on a new head and after which a keep at once may follow, behind
+/// [`the_held_calls_returned`]. A look of the timer that starts before the worker's thread is back with the earlier read
+/// fails nothing, but its own read of the engine's packs is refused: it has read no packs, and no keep at once may follow
+/// it. What a caller can see is the answer to whether one may follow. The first look is the one of round `round` of the
+/// work on the head of round `more` of the engine's commits. While no keep at once may follow, the test goes on as a run
+/// does: the engine commits once more and the next look of the timer leaves the timer on that head (round `again` of the
+/// commits and of the work, then the rounds after it). Every repetition needs a new head: a second look of the same head
+/// makes the keep due by the rule of the second look. The wait holds no time of its own; when no keep at once may follow
+/// [`BACK_WITHIN`] after the first look, the test fails.
+async fn a_keep_at_once_may_follow_when_the_earlier_read_is_back(
+    copies: &mut Snapshotter,
+    repo: &Path,
+    (round, more): (u32, u32),
+    again: u32,
+) {
+    a_look_of_the_timer_until(copies, repo, (round, more), again, |copies| {
+        copies.keep_at_once_may_follow()
+    })
+    .await;
+}
+
+/// Issue 981: a look of the timer that leaves the timer on a new head and has read the engine's packs, behind
+/// [`the_held_calls_returned`]. `reads` counts the calls of the storage's reader of the engine's packs. A look whose read was
+/// refused because the worker's thread was not back with an earlier read has not called that reader, and no keep at once
+/// may follow such a look whatever the marks are: a test that holds that none may follow for another reason asks it only of
+/// a look that called the reader, or a wrong worker passes it. The rounds are those of
+/// [`a_keep_at_once_may_follow_when_the_earlier_read_is_back`].
+async fn a_look_of_the_timer_that_read_the_packs(
+    copies: &mut Snapshotter,
+    repo: &Path,
+    reads: &std::sync::atomic::AtomicUsize,
+    (round, more): (u32, u32),
+    again: u32,
+) {
+    use std::sync::atomic::Ordering;
+    let mut before = reads.load(Ordering::SeqCst);
+    a_look_of_the_timer_until(copies, repo, (round, more), again, |_| {
+        let now = reads.load(Ordering::SeqCst);
+        std::mem::replace(&mut before, now) < now
+    })
+    .await;
+}
+
+/// The loop of [`a_keep_at_once_may_follow_when_the_earlier_read_is_back`] and [`a_look_of_the_timer_that_read_the_packs`]:
+/// a commit of the engine and a look of the timer that leaves the timer on that head, until `seen` holds after the look.
+async fn a_look_of_the_timer_until(
+    copies: &mut Snapshotter,
+    repo: &Path,
+    (round, more): (u32, u32),
+    again: u32,
+    mut seen: impl FnMut(&Snapshotter) -> bool,
+) {
+    let began = Instant::now();
+    let mut refused = 0u32;
+    let (mut work, mut commit) = (round, more);
+    loop {
+        engine_commits(repo, commit, 1);
+        copies.look_is_spaced(true);
+        changed_look(copies, repo, work).await;
+        copies.look_left_the_timer(true);
+        if seen(copies) {
+            break;
+        }
+        refused += 1;
+        assert!(
+            began.elapsed() < BACK_WITHIN,
+            "the wait for the earlier read of the engine's packs to return on the worker's side: the storage has answered, \
+             and none of {refused} looks of the timer that left the timer on a new head in {} ms read the packs",
+            began.elapsed().as_millis()
+        );
+        (work, commit) = (again + refused - 1, again + refused - 1);
+    }
+    if refused > 0 {
+        println!(
+            "THE WAIT FOR THE EARLIER READ: {refused} looks of the timer read no packs of the engine before the worker's \
+             thread was back with it ({} ms)",
+            began.elapsed().as_millis()
+        );
+    }
+}
+
 /// A file call of a keep on the session's storage that has not returned when the keep is cut fails no look. A keep reads the names
 /// of the engine's packs, a folder on the storage of the work tree. When the storage answers slowly and the keep is cut meanwhile
 /// (a tool call ended, agentd was asked to end), the look that follows at once must make its copy: the copy of a stop must not be
@@ -2507,12 +2662,14 @@ async fn b860_kept_a_read_of_the_keep_that_has_not_returned_fails_no_look() {
     // The names of the engine's packs come only when the test lets them.
     let answers = Arc::new(AtomicBool::new(false));
     let asked = Arc::new(AtomicUsize::new(0));
-    let (gate, count) = (answers.clone(), asked.clone());
+    let returned = Arc::new(AtomicUsize::new(0));
+    let (gate, count, back) = (answers.clone(), asked.clone(), returned.clone());
     // The storage's silence has a bound, and it ends with the test. Before, a read
     // that was held when an assertion failed was held for good: the runtime of a test waits for the thread of a held
     // call, so a fault that failed this test stalled the run where it should have failed it (two deliberate breakages of
     // the form's read did, for 15 and 25 minutes). A read that is still held after [`SILENT_AT_MOST`] answers with an
     // error that names what the storage saw; the guard lets the storage answer when the test ends, also when it fails.
+    // Issue 981: every read counts itself in `returned` when it answers ([`the_held_calls_returned`]).
     struct AnswersAtTheEnd(Arc<AtomicBool>);
     impl Drop for AnswersAtTheEnd {
         fn drop(&mut self) {
@@ -2525,6 +2682,7 @@ async fn b860_kept_a_read_of_the_keep_that_has_not_returned_fails_no_look() {
         let began = Instant::now();
         while !gate.load(Ordering::SeqCst) {
             if began.elapsed() > SILENT_AT_MOST {
+                back.fetch_add(1, Ordering::SeqCst);
                 return Err(format!(
                     "the storage of the test was silent for more than {} s at read {read} of the engine's packs and was \
                      not let go ({} reads asked so far): the worker did not come back to the test in that time",
@@ -2534,6 +2692,7 @@ async fn b860_kept_a_read_of_the_keep_that_has_not_returned_fails_no_look() {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        back.fetch_add(1, Ordering::SeqCst);
         Ok("the packs of the test".to_string())
     }));
 
@@ -2585,8 +2744,10 @@ async fn b860_kept_a_read_of_the_keep_that_has_not_returned_fails_no_look() {
     );
 
     // The storage answers, then stops again. The head moves and comes to rest, and this keep is given up while it waits.
+    // Issue 981: the storage stops again only once the held read has answered, and the keep that is given up is the first
+    // one that the worker's thread, back with that read, does not refuse.
     answers.store(true, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    the_held_calls_returned(&asked, &returned).await;
     answers.store(false, Ordering::SeqCst);
     engine_commits(&l.repo, 10, 1);
     changed_look(&mut copies, &l.repo, 4).await;
@@ -2596,10 +2757,13 @@ async fn b860_kept_a_read_of_the_keep_that_has_not_returned_fails_no_look() {
         "a moved head"
     );
     changed_look(&mut copies, &l.repo, 5).await;
-    let short = GiveUp::at(Some(
-        tokio::time::Instant::now() + Duration::from_millis(300),
-    ));
-    let given_up = copies.keep_commits(&short).await;
+    let short = || {
+        GiveUp::at(Some(
+            tokio::time::Instant::now() + Duration::from_millis(300),
+        ))
+    };
+    let given_up =
+        keep_when_the_earlier_read_is_back(&mut copies, &l.repo, 100, false, short).await;
     assert!(
         matches!(&given_up, Keep::Missed(why) if why.contains("did not answer")),
         "a keep that is given up while the storage is silent is a miss: {given_up:?}"
@@ -2609,11 +2773,11 @@ async fn b860_kept_a_read_of_the_keep_that_has_not_returned_fails_no_look() {
 
     // The storage answers again: a head that moved and came to rest keeps its pack.
     answers.store(true, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    the_held_calls_returned(&asked, &returned).await;
     engine_commits(&l.repo, 11, 1);
     changed_look(&mut copies, &l.repo, 7).await;
     changed_look(&mut copies, &l.repo, 8).await;
-    let kept = copies.keep_commits(&limit()).await;
+    let kept = keep_when_the_earlier_read_is_back(&mut copies, &l.repo, 200, false, limit).await;
     assert!(
         matches!(kept, Keep::Kept { .. }),
         "the keep once the storage answers: {kept:?}"
@@ -2657,6 +2821,7 @@ async fn b932_a_question_of_the_keep_at_once_that_has_not_returned_fails_no_look
     let hold_next = Arc::new(AtomicBool::new(false));
     let answers = Arc::new(AtomicBool::new(false));
     let held = Arc::new(AtomicUsize::new(0));
+    let returned = Arc::new(AtomicUsize::new(0));
     // The storage answers when the test ends, also when it fails: the runtime of a test waits for the thread of a held call.
     struct Answers(Arc<AtomicBool>);
     impl Drop for Answers {
@@ -2665,13 +2830,19 @@ async fn b932_a_question_of_the_keep_at_once_that_has_not_returned_fails_no_look
         }
     }
     let _answers_at_the_end = Answers(answers.clone());
-    let (hold, gate, count) = (hold_next.clone(), answers.clone(), held.clone());
+    let (hold, gate, count, back) = (
+        hold_next.clone(),
+        answers.clone(),
+        held.clone(),
+        returned.clone(),
+    );
     copies.set_git_dir_reader(Arc::new(move |repo: &Path| {
         if hold.swap(false, Ordering::SeqCst) {
             count.fetch_add(1, Ordering::SeqCst);
             while !gate.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(10));
             }
+            back.fetch_add(1, Ordering::SeqCst);
         }
         repo.join(".git").is_dir()
     }));
@@ -2776,13 +2947,11 @@ async fn b932_a_question_of_the_keep_at_once_that_has_not_returned_fails_no_look
     );
 
     // The storage answers again: a look of the timer that leaves the timer on a new head is followed by its keep at once.
+    // Issue 981: the first such look after which one may follow, once the worker's thread is back with the held call.
     answers.store(true, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    engine_commits(&l.repo, 10, 1);
-    copies.look_is_spaced(true);
-    changed_look(&mut copies, &l.repo, 5).await;
-    copies.look_left_the_timer(true);
-    assert!(copies.keep_at_once_may_follow());
+    the_held_calls_returned(&held, &returned).await;
+    a_keep_at_once_may_follow_when_the_earlier_read_is_back(&mut copies, &l.repo, (5, 10), 100)
+        .await;
     copies.keep_at_once(&limit()).await;
     let kept = copies.keep_commits(&limit()).await;
     assert!(
@@ -2896,6 +3065,7 @@ async fn a_keep_at_once_that_was_not_kept_is_not_tried_again(label: &str, how: N
         // The keep at once is dropped while it packs: its read of the engine's packs is held until the test lets it go.
         let answers = Arc::new(AtomicBool::new(false));
         let asked = Arc::new(AtomicUsize::new(0));
+        let returned = Arc::new(AtomicUsize::new(0));
         // The storage answers when the test ends, also when it fails: the runtime of a test waits for the thread of a held call.
         struct Answers(Arc<AtomicBool>);
         impl Drop for Answers {
@@ -2904,12 +3074,13 @@ async fn a_keep_at_once_that_was_not_kept_is_not_tried_again(label: &str, how: N
             }
         }
         let _answers_at_the_end = Answers(answers.clone());
-        let (gate, count) = (answers.clone(), asked.clone());
+        let (gate, count, back) = (answers.clone(), asked.clone(), returned.clone());
         copies.set_engine_packs_reader(Arc::new(move |_: &Path| {
             count.fetch_add(1, Ordering::SeqCst);
             while !gate.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(10));
             }
+            back.fetch_add(1, Ordering::SeqCst);
             Ok("the packs of the test".to_string())
         }));
         let far = limit();
@@ -2938,7 +3109,7 @@ async fn a_keep_at_once_that_was_not_kept_is_not_tried_again(label: &str, how: N
         copies.keep_cut(false);
         // The storage answers again, so that the looks after this one read the engine's packs.
         answers.store(true, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        the_held_calls_returned(&asked, &returned).await;
         println!("TRIGGER PRESENT: a keep at once was dropped while it packed");
     } else if how == NotKept::ShortDisk {
         // The disk of the private repository has no room for a pack: the keep's rule refuses the keep at once before
@@ -2962,17 +3133,23 @@ async fn a_keep_at_once_that_was_not_kept_is_not_tried_again(label: &str, how: N
         );
         println!("TRIGGER PRESENT: a keep at once was missed: {missed:?}");
     }
-    copies.set_engine_packs_reader(Arc::new(|_: &Path| Ok("the packs of the test".to_string())));
+    // The engine's packs, each read counted.
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    copies.set_engine_packs_reader(Arc::new(move |_: &Path| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok("the packs of the test".to_string())
+    }));
 
-    // The head moves. The next look of the timer leaves the timer on the new head and reads no kept pack.
-    engine_commits(&l.repo, 10, 1);
-    copies.look_is_spaced(true);
-    changed_look(&mut copies, &l.repo, 2).await;
-    copies.look_left_the_timer(true);
+    // The head moves. The next look of the timer leaves the timer on the new head and reads no kept pack. Issue 981: the
+    // look that is asked read the engine's packs. A look that starts while the worker's thread is not back with a read
+    // that was cut has its own read refused, and no keep at once may follow it whatever the marks are, so a worker that
+    // left no mark would pass the assertion behind such a look.
+    a_look_of_the_timer_that_read_the_packs(&mut copies, &l.repo, &reads, (2, 10), 100).await;
     assert!(
         !copies.keep_at_once_may_follow(),
         "a keep at once that was not kept is not tried again: no keep at once may follow the next look that left the timer \
-         on a new head"
+         on a new head and read the engine's packs"
     );
     copies.keep_at_once(&limit()).await;
     assert_eq!(copies.keep_commits(&limit()).await, Keep::NotDue);
@@ -3243,6 +3420,7 @@ async fn b932_a_keep_whose_first_read_of_the_packs_is_refused_is_no_try() {
     let hold_next = Arc::new(AtomicBool::new(false));
     let answers = Arc::new(AtomicBool::new(false));
     let held = Arc::new(AtomicUsize::new(0));
+    let returned = Arc::new(AtomicUsize::new(0));
     let reads = Arc::new(AtomicUsize::new(0));
     // The storage answers when the test ends, also when it fails: the runtime of a test waits for the thread of a held call.
     struct Answers(Arc<AtomicBool>);
@@ -3252,10 +3430,11 @@ async fn b932_a_keep_whose_first_read_of_the_packs_is_refused_is_no_try() {
         }
     }
     let _answers_at_the_end = Answers(answers.clone());
-    let (hold, gate, count, all) = (
+    let (hold, gate, count, back, all) = (
         hold_next.clone(),
         answers.clone(),
         held.clone(),
+        returned.clone(),
         reads.clone(),
     );
     copies.set_engine_packs_reader(Arc::new(move |_: &Path| {
@@ -3265,6 +3444,7 @@ async fn b932_a_keep_whose_first_read_of_the_packs_is_refused_is_no_try() {
             while !gate.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(10));
             }
+            back.fetch_add(1, Ordering::SeqCst);
         }
         Ok("the packs of the test".to_string())
     }));
@@ -3328,9 +3508,11 @@ async fn b932_a_keep_whose_first_read_of_the_packs_is_refused_is_no_try() {
         "TRIGGER PRESENT: the keep of the second look was refused its first read of the engine's packs: {refused:?}"
     );
 
-    // The storage answers. The third look of that head is followed by the keep: the refused keep tried nothing.
+    // The storage answers. The third look of that head is followed by the keep: the refused keep tried nothing. Issue 981:
+    // the held read has answered, and the keep is the first one that the worker's thread, back with that read, does not
+    // refuse; each refused one is followed by one more look of that head, after which the keep is due again.
     answers.store(true, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    the_held_calls_returned(&held, &returned).await;
     copies.look_is_spaced(true);
     changed_look(&mut copies, &l.repo, 3).await;
     assert!(
@@ -3338,7 +3520,7 @@ async fn b932_a_keep_whose_first_read_of_the_packs_is_refused_is_no_try() {
         "a keep whose first read of the engine's packs was refused is no try: a keep is due again after the next look of \
          the same head"
     );
-    let kept = copies.keep_commits(&limit()).await;
+    let kept = keep_when_the_earlier_read_is_back(&mut copies, &l.repo, 100, true, limit).await;
     assert!(
         matches!(kept, Keep::Kept { .. }),
         "the keep once the earlier read has returned: {kept:?}"

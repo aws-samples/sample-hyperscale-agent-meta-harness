@@ -1953,6 +1953,7 @@ async fn start_and_prompt(
             st.snapshots.clone(),
             rec,
             storage.clone(),
+            !fresh,
         )
         .await
         {
@@ -2694,9 +2695,13 @@ struct Copies {
     rec: Arc<EventRecorder>,
     /// A copy failed and none has been stored since: the run was told once.
     failing: Arc<std::sync::atomic::AtomicBool>,
-    /// A look was late and no copy has been stored since: the run was told once. It has a flag of its own, so that the look that is
+    /// A look was late and no copy has been stored since, and no look has found the tree unchanged since: the run was
+    /// told once. It has a flag of its own, so that the look that is
     /// then given up still says that the copy could not be saved.
     late_said: Arc<std::sync::atomic::AtomicBool>,
+    /// Issue 921: the copy of the end was stored before the wait on a refused write of the git settings, as the tree was. A copy of
+    /// the end after it that is not stored lacks only the harness's commit, and the run is told so ([`END_COPY_WITHOUT_COMMIT`]).
+    end_stored_before_commit: Arc<std::sync::atomic::AtomicBool>,
     /// Whether this agentd ends once the copy that a request to end asked for is saved (`server::ends_after_the_copy`). The first
     /// process of its machine runs on: a request to end cuts none of its looks short, and a copy of a stop that failed is tried again.
     ends_after_copy: bool,
@@ -2787,6 +2792,8 @@ struct LookBound {
     stop: GiveUp,
     /// When the git work of the look has run for its own limit.
     git_at: Instant,
+    /// Issue 915: when the look began, on the clock of the late rule; its `savedCopy` event says how long the look took from here.
+    began: Instant,
     /// agentd was asked to end before this look ended: what the run is told when it fails is said for the request ([`Copies::stop_done`]).
     asked: Arc<std::sync::atomic::AtomicBool>,
     /// The look was given up because the file system of the work tree did not answer.
@@ -2811,11 +2818,13 @@ struct LookBound {
 impl LookBound {
     /// A look that starts now, whose git work has `git`.
     fn new(git: Duration) -> Self {
-        let git_at = Instant::now() + git;
+        let began = Instant::now();
+        let git_at = began + git;
         Self {
             git: GiveUp::at(Some(git_at)),
             stop: GiveUp::at(None),
             git_at,
+            began,
             asked: Arc::default(),
             silent: Arc::default(),
             git_ended: Arc::default(),
@@ -2851,6 +2860,11 @@ impl LookBound {
     /// The worker's log line of this look up to its store ([`save_line`]), with what started the look and what it found of the
     /// engine's head.
     fn line(&self, stored: bool) -> KeepLine {
+        self.line_as(if stored { Saved::Stored } else { Saved::Failed })
+    }
+
+    /// The line of this look with `saved` as what came of it.
+    fn line_as(&self, saved: Saved) -> KeepLine {
         let note = self.note.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let by = match self.by {
             _ if note.for_a_stop => "stop",
@@ -2858,7 +2872,7 @@ impl LookBound {
             LookBy::Tool => "tool",
             LookBy::Retry => "retry",
         };
-        save_line(&note, by, note.steps.engine.word(), stored)
+        save_line_as(&note, by, note.steps.engine.word(), saved)
     }
 
     /// The git work of this look starts now.
@@ -2922,10 +2936,32 @@ impl LookBound {
 /// to now and the times of its steps in milliseconds. What came of the keep, the bytes of the bundle and the bytes of the kept pack
 /// follow it ([`KeepLine::text`]).
 fn save_line(note: &LookNote, by: &str, engine: &str, stored: bool) -> KeepLine {
-    let outcome = if stored {
-        "stored".to_string()
-    } else {
-        format!("failed why={}", note.step)
+    save_line_as(
+        note,
+        by,
+        engine,
+        if stored { Saved::Stored } else { Saved::Failed },
+    )
+}
+
+/// What came of a save, for its line ([`save_line_as`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saved {
+    /// The copy is stored: `stored`.
+    Stored,
+    /// The save failed in the step it was in: `failed why=<step>`.
+    Failed,
+    /// Issue 953: the end of the copy task cut the look in the step it was in (`ended why=<step>`, [`StoreCut`]). The look does
+    /// not know whether the bucket took its copy: the copy of the end that follows has the next number.
+    Ended,
+}
+
+/// [`save_line`] with `saved` as what came of the save.
+fn save_line_as(note: &LookNote, by: &str, engine: &str, saved: Saved) -> KeepLine {
+    let outcome = match saved {
+        Saved::Stored => "stored".to_string(),
+        Saved::Failed => format!("failed why={}", note.step),
+        Saved::Ended => format!("ended why={}", note.step),
     };
     KeepLine {
         head: format!(
@@ -2984,8 +3020,8 @@ struct LookNote {
     store_began: Option<std::time::Instant>,
 }
 
-/// The worker's log line of one look that stored a copy or failed, without what came of the keep that may follow the look:
-/// one line per such look, and none for a look at an unchanged tree.
+/// The worker's log line of one look that stored a copy, failed or was cut in its store, without what came of the
+/// keep that may follow the look: one line per such look, and none for a look at an unchanged tree.
 #[derive(Clone, Debug)]
 struct KeepLine {
     /// The line up to the time of the store ([`LookBound::line`]).
@@ -3040,6 +3076,35 @@ impl Drop for KeepEnding {
         if let Some(line) = self.line.take() {
             self.log
                 .line(&line.text(if self.started { "ended" } else { "0" }, line.kept));
+        }
+    }
+}
+
+/// Issue 953: a look that waits for the store's answer. The end of the engine's turn aborts the copy task, and that drops the
+/// look where it waits, so the look returns nothing and writes no line of its own. This guard writes it then:
+/// `ended why=store`, with the time the store had, because the look does not know whether the bucket took its copy. A store
+/// that returns disarms it ([`Self::returned`]): the look writes its own line, stored or failed, as before.
+struct StoreCut {
+    log: Arc<dyn crate::logging::LogSink>,
+    bound: Option<LookBound>,
+    /// When the store began.
+    began: std::time::Instant,
+}
+
+impl StoreCut {
+    /// The store returned: the look writes its own line.
+    fn returned(mut self) {
+        self.bound = None;
+    }
+}
+
+impl Drop for StoreCut {
+    fn drop(&mut self) {
+        if let Some(bound) = self.bound.take() {
+            let began = self.began;
+            bound.note(|n| n.store = began.elapsed());
+            let line = bound.line_as(Saved::Ended);
+            self.log.line(&line.text("0", line.kept));
         }
     }
 }
@@ -3111,7 +3176,8 @@ fn copy_named_no_space(e: &str) -> bool {
 pub const COPY_NOT_SAVED: &str = "A copy of the work could not be saved; ham keeps trying.";
 
 /// The sentence the run is told when a look has run for the late limit and still reads the work tree, once until a copy is stored
-/// again. The look goes on; when it is given up after all, the run is told that too ([`COPY_NOT_SAVED`]).
+/// again or a look finds the tree as the last copy has it. The look goes on; when it is given up after all, the run is told
+/// that too ([`COPY_NOT_SAVED`]).
 pub const COPY_LATE_TREE: &str =
     "A copy of the work is taking long: reading the work tree has not ended. ham keeps trying.";
 
@@ -3122,6 +3188,11 @@ pub const COPY_LATE_STORE: &str =
 /// The sentence the run is told when the copy of the end cannot be saved and no earlier failure was said: nothing tries again
 /// after the end, so it promises nothing.
 pub const END_COPY_NOT_SAVED: &str = "The last copy of the work could not be saved.";
+
+/// The sentence the run is told when the copy of the end with the harness's commit cannot be saved after the copy of the end from
+/// before the wait on the git settings was stored: `ham pull <runId> --snapshot` downloads that earlier copy, which holds
+/// the same files without the commit.
+pub const END_COPY_WITHOUT_COMMIT: &str = "The last copy of the work, with the harness's commit, could not be saved. The copy saved just before it holds the same files without that commit.";
 
 /// The sentence the run is told when the copy that a request to end asked for cannot be saved, once for each request and whatever
 /// was said before. The session is ending, so it promises no further try: a process that ends after the copy makes none, and the first
@@ -3545,12 +3616,17 @@ async fn started_from(
 /// not list the bucket, and the session before it is asked. A record that cannot be read after [`COPIES_BEFORE_TRIES`] tries leaves the
 /// number of the restored commit, and without one the count starts again: the session goes on either way, and the client tells two copies
 /// of one number apart by their commits.
+///
+/// Issue 939: `again` is a session that is invoked a second time on the same machine (the checkout of its first invocation was left,
+/// [`workspace::prepare_from_bundle_state`]). Its first invocation stored its copies under this session's own key, so that record is
+/// asked first, in a first session too, and the copies of the second invocation go on after the copy of the end of the first.
 async fn copies_before(
     app: &App,
     req: &DirectInvocationRequest,
     agent_data: &Path,
     repo: &Path,
     bucket: &str,
+    again: bool,
 ) -> u32 {
     let restored = workspace::git_with_env(repo, &["log", "-1", "--format=%s"], &[])
         .await
@@ -3559,7 +3635,12 @@ async fn copies_before(
     let s3_objects = S3Objects::new(req.region.clone(), app.cfg.s3_endpoint.clone());
     let dest = agent_data.join("earlier-snapshot.json");
     let mut recorded: Option<u32> = None;
-    'sessions: for k in (1..req.turn).rev() {
+    let newest = if again {
+        req.turn
+    } else {
+        req.turn.saturating_sub(1)
+    };
+    'sessions: for k in (1..=newest).rev() {
         let uri = s3::uri(bucket, &s3::snapshot_json_key_t(&req.run_id, k));
         for attempt in 1..=COPIES_BEFORE_TRIES {
             let got = match app.creds.current().await {
@@ -3663,7 +3744,7 @@ async fn floors_of_the_base(
 
 impl Copies {
     /// Makes the private repository of the session's copies for the work tree at `wt`; the error says why it cannot be made
-    /// ([`copies_off`] tells the run).
+    /// ([`copies_off`] tells the run). `again`: the checkout is the one an earlier invocation of this session left.
     #[allow(clippy::too_many_arguments)]
     async fn open(
         app: &App,
@@ -3675,6 +3756,7 @@ impl Copies {
         stats: Arc<Mutex<DirectSnapshots>>,
         rec: &Arc<EventRecorder>,
         storage: Option<storage_watch::StorageWatch>,
+        again: bool,
     ) -> Result<Self, String> {
         let mut snapshotter = Snapshotter::new(agent_data, &wt.repo, base).await?;
         // The tree was read once while the repository was made, before the engine starts, so that the first look of the copy
@@ -3727,8 +3809,9 @@ impl Copies {
             }
         }
         // The copies of a run are numbered within the run, so a session after the first goes on from the newest earlier copy.
-        let before = if req.turn > 1 {
-            copies_before(app, req, agent_data, &wt.repo, &bucket).await
+        // Issue 939: a session that is invoked again goes on from the copies of its own first invocation.
+        let before = if req.turn > 1 || again {
+            copies_before(app, req, agent_data, &wt.repo, &bucket, again).await
         } else {
             0
         };
@@ -3747,6 +3830,7 @@ impl Copies {
             rec: rec.clone(),
             failing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             late_said: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            end_stored_before_commit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             ends_after_copy: crate::server::ends_after_the_copy(
                 std::process::id(),
                 crate::first::behind_first(),
@@ -3776,7 +3860,15 @@ impl Copies {
     ///
     /// `request` is the whole-time limit of one request; `None` is the client's own. A look sets the limit of its store, and the first
     /// try of the copy of the end sets the copy's budget. A request also ends when nothing of it moved for `s3::NO_PROGRESS`.
-    async fn store(&self, made: &SnapshotMade, request: Option<Duration>) -> Result<(), String> {
+    ///
+    /// `look_began` is when the look that made `made` began: its event then says how long the look took, from that moment
+    /// to the moment the copy was stored, in whole milliseconds (`lookMs`). The copy of the end is no look and has no such member.
+    async fn store(
+        &self,
+        made: &SnapshotMade,
+        request: Option<Duration>,
+        look_began: Option<Instant>,
+    ) -> Result<(), String> {
         let s3_objects = S3Objects::new(self.region.clone(), self.endpoint.clone());
         let s3_objects = match request {
             Some(limit) => s3_objects.with_request_timeout(limit),
@@ -3832,6 +3924,10 @@ impl Copies {
         });
         if made.final_copy {
             saved["final"] = serde_json::json!(true);
+        }
+        if let Some(began) = look_began {
+            saved["lookMs"] =
+                serde_json::json!(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
         }
         self.rec.record(
             EventType::TurnProgress,
@@ -4006,7 +4102,13 @@ impl Copies {
         });
         let mut made = match looked {
             Ok(Some(made)) => made,
-            Ok(None) => return Looked::Same,
+            Ok(None) => {
+                // Issue 915: the tree is as the stored copy has it, so a streak of a late copy has ended: the next look that is
+                // late is said to the run again. A failure that was said stays said until a copy is stored.
+                self.late_said
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                return Looked::Same;
+            }
             Err(e) => return self.look_failed(bound, &e),
         };
         bound.note(|n| {
@@ -4035,10 +4137,20 @@ impl Copies {
             .limits
             .store
             .unwrap_or_else(|| store_limit(made.bundle_bytes));
+        // Issue 953: a look that the end of the copy task cuts in its store still writes its line.
+        let cut = StoreCut {
+            log: self.log.clone(),
+            bound: Some(bound.clone()),
+            began: git_ended,
+        };
         let stored = bound
             .stop
-            .run(tokio::time::timeout(limit, self.store(&made, Some(limit))))
+            .run(tokio::time::timeout(
+                limit,
+                self.store(&made, Some(limit), Some(bound.began)),
+            ))
             .await;
+        cut.returned();
         bound.note(|n| n.store = git_ended.elapsed());
         let e = match stored {
             Some(Ok(Ok(()))) => {
@@ -4062,9 +4174,10 @@ impl Copies {
     }
 
     /// The look in progress has run for the late limit and has not stored its copy: it is logged with what the look is doing, and
-    /// the run is told, once until a copy is stored again and not after a failure was said. Nothing is counted: the look goes on and may
-    /// still store its copy, which the run then sees as the copy's `savedCopy` event. The late notice has a flag of its own
-    /// (`late_said`): when the look is given up after all, the run is told that the copy could not be saved.
+    /// the run is told, once until a copy is stored again or a look finds the tree unchanged, and not after a failure was
+    /// said. Nothing is counted: the look goes on and may still store its copy, which the run then sees as the copy's `savedCopy`
+    /// event. The late notice has a flag of its own (`late_said`): when the look is given up after all, the run is told that the copy
+    /// could not be saved.
     ///
     /// The line states the worker's own numbers: how long the look had taken when its late timer fired (`taken`), the
     /// limit that was applied, the limit that was set, and what the last look that stored a copy took when the limit was made (`limit`).
@@ -4304,8 +4417,23 @@ impl Copies {
     }
 
     /// The end state of the work has no copy and nothing tries again: the run is told, unless an earlier failure was said already.
+    /// Issue 921: when the copy of the end was stored before the wait on the git settings, the end state has that copy without the
+    /// harness's commit, and the run is told that.
     fn end_copy_not_saved(&self) {
-        self.tell_failed(END_COPY_NOT_SAVED);
+        if self
+            .end_stored_before_commit
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            self.tell_failed(END_COPY_WITHOUT_COMMIT);
+        } else {
+            self.tell_failed(END_COPY_NOT_SAVED);
+        }
+    }
+
+    /// Issue 921: the copy of the end before the wait on the git settings was stored.
+    fn note_end_stored_before_commit(&self) {
+        self.end_stored_before_commit
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// A try of the copy of the end within `final_budget`. Each try that stored a copy or failed writes the worker's save line
@@ -4398,7 +4526,7 @@ impl Copies {
                     n.step = "store";
                     n.store_began = Some(store_began);
                 });
-                let stored = self.store(&made, request).await;
+                let stored = self.store(&made, request, None).await;
                 set(note, |n| n.store = store_began.elapsed());
                 stored
             }
@@ -5225,6 +5353,9 @@ async fn finish(
                             ),
                         });
                         early_copy_stored = said.is_none();
+                        if early_copy_stored {
+                            copies.note_end_stored_before_commit();
+                        }
                     }
                 },
             )
@@ -5519,8 +5650,10 @@ async fn finish(
     if let Some(why) = &no_git {
         if classified.outcome == DirectOutcome::ReportedDone {
             classified = classify::no_git(why, run);
-        } else if matches!(why, git_settings::NotPutBack::Refused { .. })
-            && let Some(said) = errors.iter_mut().find(|e| e.starts_with(SETTINGS_NOT_BACK))
+        } else if matches!(
+            why,
+            git_settings::NotPutBack::Refused { .. } | git_settings::NotPutBack::NoAnswer { .. }
+        ) && let Some(said) = errors.iter_mut().find(|e| e.starts_with(SETTINGS_NOT_BACK))
         {
             // The engine's label stays, so the harness's detail with the command of the newest copy is not said. The error
             // names the command itself, once.

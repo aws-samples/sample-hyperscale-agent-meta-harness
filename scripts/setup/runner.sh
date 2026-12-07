@@ -134,6 +134,16 @@ RN_LOCK_MAYBE=0
 # HangupTrapTextCase of scripts/tests/test_setup_stop_signals.py makes that state on purpose.
 RN_LOCK_HANGUP_TRAP='rn_lock_hangup
 )'
+# The texts of the traps for Ctrl-C and a TERM signal have the same two lines for the same reason (issue 1008): with the handler's name alone, a signal that
+# was due while bash scanned a command substitution is not handled and setup goes on; in the measurement of the issue one such run ended with exit 1,
+# `runner.sh: interrupt trap: line 2: unexpected EOF ...` and the lines of an unrelated failure, and the lock was gone without the line that says so. Each
+# handler ends the run and never returns, so the second line is never read in
+# the usual state. Set them as `trap "$RN_LOCK_INTERRUPTED_TRAP" INT TERM` and `trap "$RN_INTERRUPTED_TRAP" INT TERM`, never with the name alone;
+# InterruptTrapTextCase of scripts/tests/test_setup_stop_signals.py runs every such line of this file and of full.sh in that state.
+RN_LOCK_INTERRUPTED_TRAP='rn_lock_interrupted
+)'
+RN_INTERRUPTED_TRAP='rn_interrupted
+)'
 # RN_TEMPLATE_STARTING is 1 from just before the call that starts the build that prints the CDK bootstrap template (rn_start nolease) until rn_follow has set its
 # own handler. That build takes no lease and records nothing in the lock, so a run that is stopped there gives its lock back; rn_lock_interrupted then says that
 # the build may be running in the account all the same.
@@ -1206,7 +1216,7 @@ rn_lease_take() {
       RN_LOCK_MAYBE=0
       RN_LOCK_OPEN=0
       [ "$RN_LOCK_DEPLOYS" != no ] || RN_LOCK_OPEN=1
-      trap rn_lock_interrupted INT TERM
+      trap "$RN_LOCK_INTERRUPTED_TRAP" INT TERM
       log_line "took the deploy lock $(rn_lock_name) for commit $SRC_COMMIT"
       return 0
     fi
@@ -1783,6 +1793,15 @@ rn_same_deployment() {
   done <<EOF
 $SETUP_EXPLICIT_LINES
 EOF
+  # A read that could not tell keeps the shortcut (the plan says so and names --force-deploy).
+  pf_unkept_read
+  while IFS= read -r name; do
+    [ -n "$name" ] && [ "$(pf_unkept_get "$name" state)" = on ] || continue
+    RN_SAME_WHY="the stage runs $name=$(pf_unkept_get "$name" value), which it does not keep: only a deploy takes it off"
+    return 1
+  done <<EOF
+$(pf_unkept_names)
+EOF
   for stack in network security data packages control orchestration runtimes delivery observability; do
     status=$(printf '%s\n' "${STAGE_STACKS:-}" | awk -F '\t' -v n="hamh-$STAGE-$stack" '$1 == n { print $2; exit }')
     case $status in
@@ -1932,7 +1951,7 @@ rn_start() {
     [ "${SETUP_CLIENT_ONLY:-0}" != 1 ] || over="$over name=SETUP_CLIENT_ONLY,value=1,type=PLAINTEXT"
     [ "${SETUP_FORCE_DEPLOY:-0}" != 1 ] || over="$over name=SETUP_FORCE_DEPLOY,value=1,type=PLAINTEXT"
     rn_lock_verify
-    [ "$RN_LOCK_HELD" != 1 ] || trap rn_lock_interrupted INT TERM
+    [ "$RN_LOCK_HELD" != 1 ] || trap "$RN_LOCK_INTERRUPTED_TRAP" INT TERM
   fi
   # RN_STARTING: the build of the lock may have started, so a run that ends now leaves its lock to it. The build that prints the bootstrap template takes
   # no lease and carries no token of the lock, so no later run could find it: a run that is stopped while it starts that build gives its lock back.
@@ -2143,7 +2162,7 @@ rn_follow() {
   RN_RUNNER_PHASE=""
   RN_STARTED_AT=$(setup_epoch)
   RN_LAST_SAID=$RN_STARTED_AT
-  trap rn_interrupted INT TERM
+  trap "$RN_INTERRUPTED_TRAP" INT TERM
   RN_TEMPLATE_STARTING=0
   while :; do
     if aws_run codebuild batch-get-builds --ids "$RN_BUILD_ID" --query 'builds[0].[buildStatus,currentPhase]' --output text; then

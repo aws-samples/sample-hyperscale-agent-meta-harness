@@ -63,7 +63,9 @@
 //! | A look that returns before its limit | it is never said late | the tests named `..._is_never_said_late` |
 //! | What the line states | the time taken, the limit applied, the set limit, the last stored look or that there was none | every test named `..._is_said_late_...` |
 //! | The part a look is late in | storing the copy when its store has not ended; else reading the work tree | `b893_a_look_that_is_late_while_it_stores_...`: 200 ms stored, the next look's upload held: nothing at 599 ms, at 600 ms the line of the store and the run told so; every other test that drives the clock: the tree; the real-time test `b823_a_look_whose_upload_gets_no_answer_...` is a look that is late in its store and takes either notice |
-//! | What the run is told | the late notice with the line, once until a copy is stored and not after a failure was said | `b893_the_run_is_told_...`; `b893_a_look_after_a_look_that_was_given_up_...`; `b893_a_late_look_that_stored_a_copy_...`: late at 400 ms, stored, late again: told twice; `b893_two_late_looks_with_no_stored_copy_between_them_...`: late at 600 ms, found the tree unchanged, the next look late at 600 ms: told once |
+//! | What the run is told | the late notice with the line, once until a copy is stored or a look finds the tree unchanged, and not after a failure was said | `b893_the_run_is_told_...`; `b893_a_look_after_a_look_that_was_given_up_...`; `b893_a_late_look_that_stored_a_copy_...`: late at 400 ms, stored, late again: told twice; `i915_a_look_that_hangs_after_a_late_look_of_an_unchanged_tree_...`: late at 600 ms, found the tree unchanged, the next look late at 600 ms: told twice, then that the copy could not be saved when it is given up |
+//! | The limits of the product, a repository whose copies take long | the set limit of 20 s and the git limit of five minutes or ten times the git of the last stored copy | `i915_with_the_limits_of_the_product_...` (two): after a stored look of 40 s, 16 s of it git: late at 120 s, given up at 300 s, told late, late, not saved; after a stored look of 120 s, 48 s of it git and a store limit of 94 s: given up at 300 s before its late limit of 360 s, told only that the copy could not be saved |
+//! | What a stored look took, in its event | `lookMs` of the `savedCopy` event | `i915_the_saved_copy_event_holds_how_long_its_look_took`: late at 400 ms, stored at 500 ms: 500; the real-time `b823_a_look_that_hangs_in_git_add_is_said_late_...` compares the time it was told with it |
 //! | The question to the tree and the line | the tree is asked every period from the start of a look, asked to end or not; a look whose question is under way when its late timer fires waits for the tree's answer before the line | `b893_a_late_line_...` (two): a look that was asked to end; in `tests/b923_tree_question.rs`, `b923_a_look_that_was_not_asked_to_end_asks_its_tree_at_1500_ms_...`: a look that was not: asked at 1,500 ms, no late line at 3,000 ms while the question is held |
 //! | The look's end and its late timer at one moment | the end of the look comes first, by the order of the arms of `watched_look`: the look is not said late | in `tests/b923_tree_question.rs`, `b923_a_look_that_ends_at_its_late_limit_and_a_tick_of_5000_ms_...`: a look that fails 5,000 ms after it began, the moment of its late limit: no late line |
 //! | The look that follows a look which a request to end overtook | it makes its own limit from the last look that stored a copy, as every look does | in `tests/b923_tree_question.rs`: `b923_the_look_after_a_look_of_100_ms_...`: 200 ms stored, then a look of 100 ms that the request overtook: 400 ms, nothing at 399 ms; `b923_the_look_after_a_first_look_of_200_ms_...`: 600 ms, nothing at 599 ms; `b923_the_look_after_a_look_that_a_request_to_end_overtook_and_its_git_limit_gave_up_...`: the overtaken look failed, 200 ms stored before it: 600 ms, nothing at 599 ms |
@@ -80,6 +82,28 @@
 //! of the worker's late lines are read as a check that each line agrees with itself (`the_late_lines_hold`: the time a line
 //! states is not below the limit it states), never as a bound. That the first look of a worker is said late at the set limit and
 //! not a millisecond before is held by the tests that drive the clock (`b893_the_first_look_of_a_worker_...`).
+//!
+//! WAITS WHOSE LIMIT IS A BOUND. `wait_for` looks at its limit after every poll as well as before it, so a poll that
+//! sees its condition only after the limit fails the wait (`i961_a_wait_does_not_pass_...`). A wait for a copy polls the records
+//! alone and takes the moment at which the bucket stored the record (`FakeAws::version_moments_of`, `Arrivals`); the copies are
+//! checked out after the wait (`Arrivals::copy_with`, `Arrivals::first_with`), so no checkout of the test moves a moment
+//! (`i961_the_moment_of_a_copy_is_...`). Every wait of this file for a copy does so. These are the limits of this file that are
+//! bounds, a rule of the worker that a later moment breaks:
+//!
+//! | Test | Limit | What it bounds |
+//! |---|---|---|
+//! | `b823_a_look_that_hangs_in_git_add_is_given_up_...` | 22 s (`copy_with`) | a later look copies before the engine's silence of 28 s ends and the copy of its end would hold the file too |
+//! | `b823_a_look_is_given_up_when_the_file_system_...` | 5 s (`wait_for` on the log) | the look that hung is given up while the tree is gone |
+//! | `b823_a_termination_signal_saves_the_newest_work_at_once` | 20 s (`copy_with`) | the copy of the stop comes at once; the timer is an hour away |
+//! | `b823_the_first_process_lets_the_look_in_flight_store_...` | 11 s, 8 s and 16 s (`Arrivals`) | the copy in flight, the look after it, and that look before the next tick |
+//! | `b823_the_first_process_tries_a_stop_copy_that_failed_again_soon` | 20 s (`copy_with`) | the stop copy is tried again soon; the timer is an hour away |
+//! | `b823_a_copy_names_a_time_before_its_tree_was_read_...` | 2 s (the second of the bucket) | the time a copy names is at least its upload before its record was stored |
+//!
+//! Every other limit of this file only gives a wait up: a condition that comes later fails no rule, so those limits stay as they
+//! are. Among them are the waits for a trigger (`FIRST_LOOK_WITHIN`, the first record, a bundle that is written), the 6 s and 12 s
+//! of a notice, the 8 s for the event of a copy, the 8 s of `b823_a_look_that_hangs_in_git_add_is_said_late_...` (its git work has
+//! a minute), the 25 s of `b823_a_termination_signal_during_a_look_in_flight_...`, and the copies of
+//! `b823_the_first_process_saves_a_copy_...`, which its timer of 4 s would save as well.
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -91,10 +115,10 @@ use agentd::direct::snapshot::{
 };
 use agentd::server::{Ending, ends_after_the_copy};
 use direct_support::{
-    Direct, Opts, RUN, checkout_of_copy, checkout_of_copy_bytes, first_process_possible,
+    Direct, Opts, RUN, SteppedEdits, checkout_of_copy_bytes, first_process_possible,
 };
 use harness_protocol::bundle_header::bundle_head;
-use harness_protocol::direct::s3 as keys;
+use harness_protocol::direct::{DIRECT_TURN, s3 as keys};
 use harness_protocol::envelope::EventType;
 use harness_protocol::runtime::TurnOutcome;
 use std::os::unix::fs::PermissionsExt;
@@ -152,44 +176,27 @@ fn copy_notices(d: &Direct) -> Vec<String> {
         .collect()
 }
 
-/// A checkout of the snapshot bundle the bucket holds now, on its `snapshot` branch: the copy alone when it holds the whole history (the
-/// command the client prints), and on the bundle the run started from when the copy needs it, as every reader does.
-fn clone_of_snapshot(d: &Direct, name: &str) -> PathBuf {
-    checkout_of_copy(&d.aws, &d.dir, &keys::snapshot_bundle_key(RUN), name)
-}
-
-/// Waits until `seen` holds, at most `limit`; `false` when it never did.
+/// Waits until `seen` holds, at most `limit`; `false` when it never did. The limit is looked at after every poll too, so a poll that
+/// sees `seen` hold only after the limit does not pass the wait: a limit that one poll can outrun is no bound.
 async fn wait_for(limit: Duration, mut seen: impl FnMut() -> bool) -> bool {
     let began = Instant::now();
-    while !seen() {
+    loop {
+        let held = seen();
         if began.elapsed() > limit {
             return false;
         }
+        if held {
+            return true;
+        }
         tokio::time::sleep(ASKS_EVERY).await;
     }
-    true
 }
 
-/// Looks into the copy in the bucket each time a new one is there (its record is stored after its bundle, so a new record means both).
-#[derive(Default)]
-struct CopyWatch {
-    seen: usize,
-    clones: u32,
-}
-
-impl CopyWatch {
-    /// Whether a copy that came since the last call holds the file `name`.
-    fn new_copy_holds(&mut self, d: &Direct, name: &str) -> bool {
-        let now = records(d).len();
-        if now == self.seen {
-            return false;
-        }
-        self.seen = now;
-        self.clones += 1;
-        clone_of_snapshot(d, &format!("copy-{}", self.clones))
-            .join(name)
-            .is_file()
-    }
+/// The second of the Unix clock in which `moment` was, as `agentd::time::now_unix` would have read it then.
+fn unix_second_of(moment: Instant) -> i64 {
+    let then = std::time::SystemTime::now() - moment.elapsed();
+    then.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap())
 }
 
 /// A checkout of the copy that the record `record` names, in a folder named `name`: the version of the snapshot bundle in the
@@ -206,16 +213,20 @@ fn clone_of_record(d: &Direct, record: &serde_json::Value, name: &str) -> Option
     Some(checkout_of_copy_bytes(&d.aws, &d.dir, &copy, name))
 }
 
-/// When the records of a run's copies came into the bucket, read by a wait that checks no copy out. A wait that checks a copy out
-/// at every new record ([`CopyWatch::new_copy_holds`]) looks at its limit only between two checkouts, and a moment taken behind
-/// it holds the test's own checkouts: seconds on a crowded machine. A moment noted here is the worker's, to the grain of
-/// [`ASKS_EVERY`]; the copies are checked out after the wait ([`Self::first_with`]).
+/// When the records of a run's copies came into the bucket. A moment noted here is the one at which the bucket stored the record
+/// (`FakeAws::version_moments_of`), never the moment a poll of the test read it, so neither a late poll nor a checkout of the test
+/// moves it. A wait polls only the records, and the copies are checked out after the wait ([`Self::first_with`],
+/// [`Self::copy_with`]): a checkout is the test's own work, seconds on a crowded machine.
 #[derive(Default)]
 struct Arrivals {
     /// How many records the bucket had before the first one noted here.
     from: usize,
-    /// When each record since then was first read in the bucket, oldest first.
+    /// When each record since then was stored in the bucket, oldest first.
     at: Vec<Instant>,
+    /// How many of the records noted here [`Self::copy_with`] has checked out.
+    looked: usize,
+    /// How many checkouts this has made: each gets a folder of its own.
+    clones: u32,
 }
 
 impl Arrivals {
@@ -223,29 +234,71 @@ impl Arrivals {
     fn after_now(d: &Direct) -> Self {
         Self {
             from: records(d).len(),
-            at: Vec::new(),
+            ..Self::default()
         }
     }
 
     /// Notes the moment of every record that is new since the last call, and says how many have come.
     fn read(&mut self, d: &Direct) -> usize {
-        let came = records(d).len().saturating_sub(self.from);
-        while self.at.len() < came {
-            self.at.push(Instant::now());
-        }
-        came
+        let moments = d.aws.version_moments_of(&keys::snapshot_json_key(RUN));
+        self.at = moments.get(self.from..).unwrap_or_default().to_vec();
+        self.at.len()
+    }
+
+    /// Whether the copy of the record at `place` among [`records`] holds the file `name`. This checks the copy out.
+    fn holds(&mut self, d: &Direct, place: usize, name: &str) -> bool {
+        self.clones += 1;
+        let folder = format!("record-{place}-for-{name}-{}", self.clones);
+        records(d)
+            .get(place)
+            .and_then(|record| clone_of_record(d, record, &folder))
+            .is_some_and(|clone| clone.join(name).is_file())
     }
 
     /// The first record noted whose copy holds the file `name`: its place among [`records`] and the moment it came. This checks
     /// copies out, so a test calls it after its wait. A file of these tests stays in the tree once it is written, so every copy
     /// after that one holds it too.
-    fn first_with(&self, d: &Direct, name: &str) -> Option<(usize, Instant)> {
-        let all = records(d);
-        self.at.iter().enumerate().find_map(|(i, at)| {
-            let place = self.from + i;
-            let clone = clone_of_record(d, all.get(place)?, &format!("record-{place}-for-{name}"))?;
-            clone.join(name).is_file().then_some((place, *at))
+    fn first_with(&mut self, d: &Direct, name: &str) -> Option<(usize, Instant)> {
+        (0..self.at.len()).find_map(|i| {
+            let (place, at) = (self.from + i, self.at[i]);
+            self.holds(d, place, name).then_some((place, at))
         })
+    }
+
+    /// Waits for the first copy not checked out before whose record the bucket stored at most `limit` after `from` and that
+    /// holds the file `name`: its place among [`records`] and the moment the bucket stored its record. The wait polls the records
+    /// only, and the copies that came are checked out after it, so the limit is held against the moment of the bucket and a
+    /// checkout that ends after the limit fails no copy that came in time. `None` when no copy that came by then holds the file.
+    async fn copy_with(
+        &mut self,
+        d: &Direct,
+        name: &str,
+        from: Instant,
+        limit: Duration,
+    ) -> Option<(usize, Instant)> {
+        let by = from + limit;
+        loop {
+            let looked = self.looked;
+            wait_for(by.saturating_duration_since(Instant::now()), || {
+                self.read(d) > looked
+            })
+            .await;
+            // A record can come in the last poll of a wait that ran out: its moment decides.
+            let came = self.read(d);
+            if came == looked {
+                return None;
+            }
+            for i in looked..came {
+                self.looked = i + 1;
+                let (place, at) = (self.from + i, self.at[i]);
+                if at > by {
+                    return None;
+                }
+                if self.holds(d, place, name) {
+                    return Some((place, at));
+                }
+            }
+        }
     }
 }
 
@@ -562,8 +615,8 @@ fn the_late_lines_hold(since: &str, log: &str) -> Vec<SaidLate> {
     all
 }
 
-/// How long the tests of a look that hangs wait for the first look of the copy task to hang in `git add`: as long as the other
-/// tests of this file wait for the first copy of the engine's first tool call (`working_process`).
+/// How long the tests of a look that hangs wait for the first look of the copy task to hang in `git add`: as long as the copy tests that
+/// run a real `agentd serve` once waited for the first copy of the engine's first tool call.
 const FIRST_LOOK_WITHIN: Duration = Duration::from_secs(30);
 
 /// The files the engine of the scenario `writes_files` writes, below the work tree: one in each of its two tool calls.
@@ -761,11 +814,12 @@ async fn b823_a_look_that_hangs_in_git_add_is_said_late_and_copies_when_the_tree
         log()
     );
     // The look ends by itself and stores its copy. Its `git add` went on after the file was written, so that copy holds the file.
-    let mut watch = CopyWatch::default();
-    let copied = wait_for(Duration::from_secs(8), || {
-        watch.new_copy_holds(&d, "late.txt")
-    })
-    .await;
+    // The copies are checked out after the wait, which polls the records alone.
+    let mut came = Arrivals::default();
+    let copied = came
+        .copy_with(&d, "late.txt", Instant::now(), Duration::from_secs(8))
+        .await
+        .is_some();
     assert!(
         copied,
         "no copy held the file after the tree answered again: {:?}; log:\n{}",
@@ -777,6 +831,29 @@ async fn b823_a_look_that_hangs_in_git_add_is_said_late_and_copies_when_the_tree
         told_before_the_first_copy(&d).await,
         [LATE_TREE.to_string()],
         "what the run was told before the look that hung stored its copy"
+    );
+    // Issue 915: the event of that copy says how long its look took (`lookMs`), and the run was told that the copy is late before
+    // the look ended. Both numbers are the worker's, from the start of the look on one clock; a late line rounds to the
+    // millisecond and the event cuts to it, so the two may differ by `LINE_GRAIN`.
+    let first = records(&d)[0]["count"].as_u64();
+    let event = saved_copies(&d)
+        .into_iter()
+        .find(|c| c["count"].as_u64() == first)
+        .expect("the event of the first copy reached the run");
+    let Some(look_ms) = event["lookMs"].as_u64() else {
+        panic!(
+            "the savedCopy event of the look that hung does not say how long the look took: {event}"
+        );
+    };
+    println!(
+        "STATED: the run was told that the copy is late {} ms after the look began; the look stored its copy after {look_ms} ms",
+        stated[0].taken.as_millis()
+    );
+    assert!(
+        stated[0].taken <= Duration::from_millis(look_ms) + LINE_GRAIN,
+        "the run was told that the copy is late {} ms after the look began, and the look took {look_ms} ms: the notice came \
+         after the look had stored its copy; {event}",
+        stated[0].taken.as_millis()
     );
     assert!(
         !log().contains("direct turn snapshot failed:"),
@@ -832,11 +909,13 @@ async fn b823_a_look_that_hangs_in_git_add_is_given_up_its_git_is_ended_and_a_la
     );
     // The look is given up, its git is ended, and a later look stores the file while the engine still works. The file was written
     // after the look hung and the looks run one after another, so a copy that holds it comes from a look after the one that hung.
-    let mut watch = CopyWatch::default();
-    let copied = wait_for(Duration::from_secs(22), || {
-        watch.new_copy_holds(&d, "late.txt")
-    })
-    .await;
+    // The 22 s are a bound: after them the engine ends and the copy of its end would hold the file too. So the moment is the one
+    // at which the bucket stored the record, and the copies are checked out after the wait.
+    let mut came = Arrivals::default();
+    let copied = came
+        .copy_with(&d, "late.txt", Instant::now(), Duration::from_secs(22))
+        .await
+        .is_some();
     assert!(
         copied,
         "no copy held the file after the tree answered again: {:?}; log:\n{}",
@@ -1848,17 +1927,40 @@ impl HeldLook {
 /// the stand-in lets the first `git add` through, which is the reading of the tree the worker makes before it starts the
 /// engine, and holds the second: the first look of the copy task.
 async fn the_first_look_held(set: Duration, git_limit: Duration, dir: &Path) -> HeldLook {
+    the_first_look_held_with(
+        Some(set),
+        Some(git_limit),
+        None,
+        Opts::default().timeout_s,
+        dir,
+    )
+    .await
+}
+
+/// [`the_first_look_held`] with the limits of the product where `set` or `git_limit` is `None`: the late limit of
+/// `snapshot::COPY_LATE_AFTER` and the git limit that follows the last stored copy (`snapshot::git_limit`). `store` is the limit
+/// of storing one copy, `None` for `snapshot::store_limit` of the bundle's size. The turn has `timeout_s` seconds on the driven
+/// clock, so that a test can run that clock past the five minutes of a git limit.
+async fn the_first_look_held_with(
+    set: Option<Duration>,
+    git_limit: Option<Duration>,
+    store: Option<Duration>,
+    timeout_s: u32,
+    dir: &Path,
+) -> HeldLook {
     let clock = DrivenClock::stands();
     let first = DrivenClock::now();
     let (mark, held) = held_git_files(dir);
     let d = Direct::start(Opts {
         scenario: "writes_files",
         engine_env: vec![("FAKE_ACP_SILENCE_S", "600".into())],
+        timeout_s,
         edit_cfg: Some(Box::new(move |c| {
             c.direct.snapshot_interval = Some(DRIVEN_TIMER);
             c.direct.snapshot_floor = Some(Duration::from_millis(50));
-            c.direct.copy_late = Some(set);
-            c.direct.copy_git_limit = Some(git_limit);
+            c.direct.copy_late = set;
+            c.direct.copy_git_limit = git_limit;
+            c.direct.copy_store_limit = store;
         })),
         ..Opts::default()
     })
@@ -2857,15 +2959,14 @@ async fn told_again_after_a_late_look_that_stored_a_copy(dir: PathBuf) {
     look.ends();
 }
 
-/// The late notice is made once until a copy is stored, not once per look. A look stored a copy and took 200 ms, and the tree
-/// stays as that copy has it. The look after it is held: it is said late at 600 ms, and the run is told. Then it goes on, finds
-/// the tree unchanged and stores nothing, and the look after it begins at that moment and is held while the tree still does not
-/// answer: its limit is 600 ms as well, and its late line states 600, 600, 400 and 200 ms. The run has been told once; a worker
-/// that clears the flag of the late notice when a look begins tells it twice.
-///
-/// The timer of this worker is [`ALWAYS_DUE`]: after the look that found the tree unchanged, no spacing holds the next look back,
-/// and its tick is due, so it begins at the moment the clock stands at when that look ends ([`a_look_held_on_the_timer`]).
-async fn told_once_over_two_late_looks_with_no_stored_copy_between(dir: PathBuf) {
+/// A look that found the tree unchanged ends the streak of a late notice: the copy in the bucket is the tree again. A
+/// look stored a copy and took 200 ms, and the tree stays as that copy has it. The look after it is held: it is said late at
+/// 600 ms, and the run is told. Then it goes on, finds the tree unchanged and stores nothing, and the look after it begins at that
+/// moment and is held while the tree still does not answer. That look is said late at its own limit of 600 ms, and the run is told
+/// again that a copy is late, before the look is given up at the limit of its git work; then the run is told that the copy could
+/// not be saved. A worker that keeps the flag of the late notice set after a look that stored nothing tells the run only that the
+/// copy could not be saved for the look that hangs, with no earlier sentence that it is taking long.
+async fn told_again_after_a_late_look_that_found_the_tree_unchanged(dir: PathBuf) {
     let set = HANG_LATE_LIMIT;
     let stored = Duration::from_millis(200);
     let limit = Duration::from_millis(600);
@@ -2878,8 +2979,6 @@ async fn told_once_over_two_late_looks_with_no_stored_copy_between(dir: PathBuf)
     look.has_stored(1);
 
     // The look after the stored look: said late at 600 ms, and the run is told.
-    look.clock.runs_to(look.began + limit - ms).await;
-    assert!(late_lines(&look.d).is_empty(), "{}", look.log());
     assert!(
         look.is_said_late_at(look.began + limit).await,
         "TRIGGER PRESENT: the look after the stored look was not said late at its limit of {} ms; log:\n{}",
@@ -2918,59 +3017,283 @@ async fn told_once_over_two_late_looks_with_no_stored_copy_between(dir: PathBuf)
         look.log()
     );
     let late_at = look.began + limit;
+    let given_up_at = look.began + git_limit;
 
     // One millisecond before its limit: no second late line.
     look.clock.runs_to(late_at - ms).await;
-    assert_eq!(
-        late_lines(&look.d).len(),
-        1,
-        "a look after a late look that stored nothing was said late before its limit of {} ms; log:\n{}",
-        limit.as_millis(),
-        look.log()
-    );
+    assert_eq!(late_lines(&look.d).len(), 1, "{}", look.log());
     // At its limit, while the clock stands there: the second late line of the log.
     assert!(
         look.has_late_lines_at(late_at, 2).await,
-        "a look after a late look that stored nothing was not said late at its limit of {} ms (three times the {} ms the last \
-         look that stored a copy took): the clock stands at the limit and the log has no second late line; log:\n{}",
+        "TRIGGER PRESENT: the look that hangs after a late look that stored nothing was not said late in the log at its limit of \
+         {} ms; log:\n{}",
         limit.as_millis(),
-        stored.as_millis(),
         look.log()
     );
     let said = late_lines(&look.d);
-    assert_eq!(said.len(), 2, "{}", look.log());
     let Some(stated) = said_late(said[1].trim_end()) else {
         panic!("the worker's late line does not state its numbers: {said:?}");
     };
-    println!(
-        "DRIVEN: a look stored a copy and took {} ms, the look after it was said late and found the tree unchanged, and the look \
-         after that was held; the test saw its late line {} ms after it began, with the clock standing; the line states {} ms \
-         taken, a limit of {} ms, a set limit of {} ms and a last stored copy of {:?}",
-        stored.as_millis(),
-        look.has_run().as_millis(),
-        stated.taken.as_millis(),
-        stated.limit.as_millis(),
-        stated.set.as_millis(),
-        stated.last
-    );
     assert_eq!(
         (stated.taken, stated.limit, stated.set, stated.last),
         (limit, limit, set, Some(stored)),
         "the late line of a look after a late look that stored nothing states the time the look had taken, the limit that \
          applied, the set limit and what the last look that stored a copy took (taken, limit, set, last): {said:?}"
     );
-
-    // The run is told nothing more: no copy was stored since its late notice.
+    // The run is told again that a copy is late, before the look is given up.
     look.the_run_has_what_was_made().await;
+    assert!(
+        failed_lines(&look.d).is_empty(),
+        "TRIGGER PRESENT: the look that hangs is not given up before the limit of its git work; log:\n{}",
+        look.log()
+    );
     assert_eq!(
         copy_notices(&look.d),
-        [LATE_TREE.to_string()],
-        "what the run was told about its copies over two late looks with no stored copy between them: the late notice, once; \
-         log:\n{}",
+        [LATE_TREE.to_string(), LATE_TREE.to_string()],
+        "after a late look that found the tree unchanged and stored nothing, the look that hangs is said late to the run before \
+         it is given up; log:\n{}",
+        look.log()
+    );
+
+    // At the limit of its git work it is given up, and the run is told that the copy could not be saved.
+    look.clock.runs_to(given_up_at).await;
+    assert!(
+        look.clock
+            .stands_until(REAL_WORK_WITHIN, || !failed_lines(&look.d).is_empty())
+            .await,
+        "the look was not given up at the limit of its git work; log:\n{}",
+        look.log()
+    );
+    look.the_run_has_what_was_made().await;
+    let notices = copy_notices(&look.d);
+    println!(
+        "DRIVEN: a look stored a copy and took {} ms, the look after it was said late and found the tree unchanged, and the look \
+         after that was held; it was said late {} ms after it began and given up {} ms after it began; the run was told {:?}",
+        stored.as_millis(),
+        limit.as_millis(),
+        git_limit.as_millis(),
+        notices
+    );
+    assert_eq!(
+        notices,
+        [
+            LATE_TREE.to_string(),
+            LATE_TREE.to_string(),
+            NOT_SAVED.to_string()
+        ],
+        "what the run was told about its copies: the late notice of each of the two late looks, then that the copy could not be \
+         saved; log:\n{}",
         look.log()
     );
     assert_eq!(late_lines(&look.d).len(), 2, "{}", look.log());
+    look.ends();
+}
+
+/// What a stored look took is in its `savedCopy` event: `lookMs`, the milliseconds from the start of the look to
+/// the moment its copy was stored, on the clock the late rule reads. The first look of the worker is held: it is said late at the
+/// set limit of 400 ms, and then it stores its copy and ends at 500 ms. The event of that copy holds 500, and the time the late
+/// line states (when the run was told) is below it.
+async fn the_saved_copy_holds_how_long_its_look_took(dir: PathBuf) {
+    let set = HANG_LATE_LIMIT;
+    let stored = Duration::from_millis(500);
+    let mut look = the_first_look_held(set, set + HELD_PAST_THE_LIMIT, &dir).await;
+    assert!(
+        look.is_said_late_at(look.began + set).await,
+        "TRIGGER PRESENT: the first look was not said late at the set limit of {} ms; log:\n{}",
+        set.as_millis(),
+        look.log()
+    );
+    let said = late_lines(&look.d);
+    let Some(told) = said_late(said[0].trim_end()) else {
+        panic!("the worker's late line does not state its numbers: {said:?}");
+    };
+    look.stores_a_copy_at(look.began + stored, Next::HELD).await;
+    look.the_run_has_what_was_made().await;
+    let copies = saved_copies(&look.d);
+    println!(
+        "DRIVEN: the first look was said late after {} ms and stored its copy {} ms after it began; its savedCopy event is {:?}",
+        told.taken.as_millis(),
+        stored.as_millis(),
+        copies
+    );
+    assert_eq!(copies.len(), 1, "one copy was stored: {copies:?}");
+    assert_eq!(
+        copies[0]["lookMs"].as_u64(),
+        Some(500),
+        "the savedCopy event of a look that stored its copy 500 ms after it began holds how long the look took: {copies:?}"
+    );
+    assert!(
+        told.taken.as_millis() <= u128::from(copies[0]["lookMs"].as_u64().unwrap_or(0)),
+        "the run was told that the copy is late {} ms after the look began, before the look ended: {copies:?}",
+        told.taken.as_millis()
+    );
+    look.ends();
+}
+
+/// What a user sees of a hung copy on a repository whose copies take long, with the product's own limits: the late
+/// limit of `COPY_LATE_AFTER` (20 s) and the git limit that follows the last stored copy (`git_limit`, five minutes at least).
+/// The first look of the worker takes 40 s on the driven clock: 16 s while its git works and 24 s while its upload is held, under
+/// the 30 s that a store of a small bundle has. It is said late at 20 s, while it stores, and stores its copy at 40 s. The look
+/// after it hangs in `git add`. Its late limit is three times those 40 s, 120 s, and the late line states 120 s taken, a limit of
+/// 120 s, the set limit of 20 s and the 40 s of the last stored copy. Its git work has the floor of five minutes: the git budget
+/// counts real time (`GitBudget`, `std::time::Instant`), which the driven clock does not move, and the real git of the stored look
+/// takes milliseconds. Ten times the 16 s would be 160 s, under the floor too. So it is given up at 300 s. The run is told, in this order: storing the copy is taking long,
+/// reading the work tree is taking long, the copy could not be saved.
+async fn a_hung_look_after_a_long_look_with_the_limits_of_the_product(dir: PathBuf) {
+    let set = Duration::from_secs(20);
+    let stored = Duration::from_secs(40);
+    let limit = Duration::from_secs(120);
+    let given_up = Duration::from_secs(300);
+    let ms = Duration::from_millis(1);
+    let mut look = the_first_look_held_with(None, None, None, 1_800, &dir).await;
+    look.stores_a_copy_at(look.began + stored, Next::HELD).await;
+    look.a_look_waits_in_git_add("the look after the stored look of 40 s")
+        .await;
+    assert_eq!(
+        records(&look.d).len(),
+        1,
+        "TRIGGER PRESENT: the first look stored its copy; log:\n{}",
+        look.log()
+    );
+    assert_eq!(
+        late_lines(&look.d).len(),
+        1,
+        "TRIGGER PRESENT: the first look, of 40 s, was said late once at the set limit of 20 s; log:\n{}",
+        look.log()
+    );
+
+    // One millisecond before its limit the look that hangs is not said late; at its limit it is.
+    look.clock.runs_to(look.began + limit - ms).await;
+    assert_eq!(late_lines(&look.d).len(), 1, "{}", look.log());
+    assert!(
+        look.has_late_lines_at(look.began + limit, 2).await,
+        "the look that hangs after a stored look of 40 s was not said late at 120 s; log:\n{}",
+        look.log()
+    );
+    let said = late_lines(&look.d);
+    let Some(stated) = said_late(said[1].trim_end()) else {
+        panic!("the worker's late line does not state its numbers: {said:?}");
+    };
+    assert_eq!(
+        (stated.taken, stated.limit, stated.set, stated.last),
+        (limit, limit, set, Some(stored)),
+        "the late line states the time taken, the limit applied, the set limit and the last stored copy: {said:?}"
+    );
+    look.the_run_has_what_was_made().await;
+    assert_eq!(
+        copy_notices(&look.d),
+        [LATE_STORE.to_string(), LATE_TREE.to_string()],
+        "what the run was told before the look that hangs is given up; log:\n{}",
+        look.log()
+    );
+
+    // It is given up at the floor of the git limit, five minutes after it began.
+    look.clock.runs_to(look.began + given_up - ms).await;
     assert!(failed_lines(&look.d).is_empty(), "{}", look.log());
+    look.clock.runs_to(look.began + given_up).await;
+    assert!(
+        look.clock
+            .stands_until(REAL_WORK_WITHIN, || !failed_lines(&look.d).is_empty())
+            .await,
+        "the look that hangs was not given up at 300 s; log:\n{}",
+        look.log()
+    );
+    look.the_run_has_what_was_made().await;
+    let notices = copy_notices(&look.d);
+    println!(
+        "DRIVEN: with the limits of the product, a first look of {} s was said late at {} s and stored its copy; the look after \
+         it hung, its late line states {} ms taken, a limit of {} ms, a set limit of {} ms and a last stored copy of {:?}; it was \
+         given up at {} s; the run was told {:?}",
+        stored.as_secs(),
+        set.as_secs(),
+        stated.taken.as_millis(),
+        stated.limit.as_millis(),
+        stated.set.as_millis(),
+        stated.last,
+        given_up.as_secs(),
+        notices
+    );
+    assert_eq!(
+        notices,
+        [
+            LATE_STORE.to_string(),
+            LATE_TREE.to_string(),
+            NOT_SAVED.to_string()
+        ],
+        "the order in which the run is told about a hung copy after a copy of 40 s; log:\n{}",
+        look.log()
+    );
+    look.ends();
+}
+
+/// The other order, with the product's own limits: a repository whose copies spend most of their time in the store,
+/// as a large bundle does. The first look of the worker takes 120 s on the driven clock, the first 48 s of it before its upload
+/// begins and 72 s while its upload is held; its store has the limit the product gives a bundle of 64 MiB (`store_limit`, 94 s).
+/// It is said late at 20 s and stores its copy. The look after it hangs in `git add`. Its late limit is three times those 120 s,
+/// 360 s, and its git work has the floor of five minutes: the git budget counts real time (`GitBudget`, `std::time::Instant`),
+/// which the driven clock does not move, and the real git of the stored look takes milliseconds. So the scene is a stored look of
+/// 120 s whose git work took under 30 s, the rest of it being its store. (A git work of 36 s or more of those 120 s would give a
+/// git limit of 360 s or more, and the look would be said late first; that arm is no part of this test.) The look is given up at
+/// 300 s and never said late: for that look the run hears only that the copy could not be saved, and the worker's log has no
+/// late line of it.
+async fn a_hung_look_after_a_long_store_is_given_up_before_it_is_late(dir: PathBuf) {
+    let stored = Duration::from_secs(120);
+    let given_up = Duration::from_secs(300);
+    let ms = Duration::from_millis(1);
+    let store = store_limit(64 * 1024 * 1024);
+    assert_eq!(
+        store,
+        Duration::from_secs(94),
+        "the store limit of a bundle of 64 MiB"
+    );
+    let mut look = the_first_look_held_with(None, None, Some(store), 1_800, &dir).await;
+    look.stores_a_copy_at(look.began + stored, Next::HELD).await;
+    look.a_look_waits_in_git_add("the look after the stored look of 120 s")
+        .await;
+    assert_eq!(
+        (records(&look.d).len(), late_lines(&look.d).len()),
+        (1, 1),
+        "TRIGGER PRESENT: the first look stored its copy and was said late once; log:\n{}",
+        look.log()
+    );
+
+    // One millisecond before 300 s: neither late nor given up.
+    look.clock.runs_to(look.began + given_up - ms).await;
+    assert_eq!(late_lines(&look.d).len(), 1, "{}", look.log());
+    assert!(failed_lines(&look.d).is_empty(), "{}", look.log());
+    // At 300 s it is given up.
+    look.clock.runs_to(look.began + given_up).await;
+    assert!(
+        look.clock
+            .stands_until(REAL_WORK_WITHIN, || !failed_lines(&look.d).is_empty())
+            .await,
+        "the look that hangs was not given up at 300 s; log:\n{}",
+        look.log()
+    );
+    look.the_run_has_what_was_made().await;
+    let notices = copy_notices(&look.d);
+    println!(
+        "DRIVEN: with the limits of the product and a store limit of {} s, a first look of {} s was said late at 20 s and stored \
+         its copy; the look after it hung and was given up at {} s, before its late limit of 360 s; the log has {} late lines; \
+         the run was told {:?}",
+        store.as_secs(),
+        stored.as_secs(),
+        given_up.as_secs(),
+        late_lines(&look.d).len(),
+        notices
+    );
+    assert_eq!(
+        notices,
+        [LATE_TREE.to_string(), NOT_SAVED.to_string()],
+        "the order in which the run is told about a hung copy after a copy of 120 s that spent most of it in its store; log:\n{}",
+        look.log()
+    );
+    assert_eq!(
+        late_lines(&look.d).len(),
+        1,
+        "the look that was given up at 300 s has no late line: its late limit was 360 s; log:\n{}",
+        look.log()
+    );
     look.ends();
 }
 
@@ -3457,13 +3780,46 @@ fn b893_a_late_look_that_stored_a_copy_counts_and_the_next_late_look_tells_the_r
     );
 }
 
-/// A look is said late at 600 ms and then finds the tree unchanged; the look after it is said late at 600 ms as well. No copy
-/// was stored between them, so the run is told once.
+/// A look is said late at 600 ms and then finds the tree unchanged; the look after it hangs. It is said late to the run at its
+/// own 600 ms, before it is given up.
 #[test]
-fn b893_two_late_looks_with_no_stored_copy_between_them_tell_the_run_once() {
+fn i915_a_look_that_hangs_after_a_late_look_of_an_unchanged_tree_is_said_late_before_it_is_given_up()
+ {
     on_a_driven_clock(
-        "b893_two_late_looks_with_no_stored_copy_between_them_tell_the_run_once",
-        told_once_over_two_late_looks_with_no_stored_copy_between,
+        "i915_a_look_that_hangs_after_a_late_look_of_an_unchanged_tree_is_said_late_before_it_is_given_up",
+        told_again_after_a_late_look_that_found_the_tree_unchanged,
+    );
+}
+
+/// The first look of a worker is said late at 400 ms and stores its copy at 500 ms: its `savedCopy` event holds 500 as
+/// `lookMs`.
+#[test]
+fn i915_the_saved_copy_event_holds_how_long_its_look_took() {
+    on_a_driven_clock(
+        "i915_the_saved_copy_event_holds_how_long_its_look_took",
+        the_saved_copy_holds_how_long_its_look_took,
+    );
+}
+
+/// With the limits of the product, a hung look after a stored look of 40 s is said late at 120 s and given up at 300 s; the run
+/// is told that the stored look was late in its store, that the hung look is late, and that its copy could not be saved.
+#[test]
+fn i915_with_the_limits_of_the_product_a_hung_look_after_a_look_of_40_s_is_said_late_at_120_s_and_given_up_at_300_s()
+ {
+    on_a_driven_clock(
+        "i915_with_the_limits_of_the_product_a_hung_look_after_a_look_of_40_s_is_said_late_at_120_s_and_given_up_at_300_s",
+        a_hung_look_after_a_long_look_with_the_limits_of_the_product,
+    );
+}
+
+/// With the limits of the product, a hung look after a stored look of 120 s that spent most of it in its store is given up at
+/// 300 s, before its late limit of 360 s: the run hears only that its copy could not be saved.
+#[test]
+fn i915_with_the_limits_of_the_product_a_hung_look_after_a_long_store_is_given_up_before_it_is_said_late()
+ {
+    on_a_driven_clock(
+        "i915_with_the_limits_of_the_product_a_hung_look_after_a_long_store_is_given_up_before_it_is_said_late",
+        a_hung_look_after_a_long_store_is_given_up_before_it_is_late,
     );
 }
 
@@ -3501,22 +3857,35 @@ async fn working_process(
         ("AGENTD_DIRECT_SNAPSHOT_FLOOR_MS", "50".to_string()),
     ];
     agentd_env.extend(more);
+    let mut edits = SteppedEdits::new(DIRECT_TURN);
     let d = Direct::start_process(Opts {
         scenario: "writes_files",
-        engine_env: vec![("FAKE_ACP_SILENCE_S", silence_s.into())],
+        engine_env: vec![("FAKE_ACP_SILENCE_S", silence_s.into()), edits.engine_env()],
         agentd_env,
         ..Opts::default()
     })
     .await;
     let (code, text) = d.post().await;
     assert_eq!(code, 200, "{text}");
-    assert!(
-        wait_for(Duration::from_secs(30), || !records(&d).is_empty()).await,
-        "the copy after the engine's first tool call"
-    );
-    // The engine's edits are two tool calls: the copy the second one asks for is stored before the test goes on.
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    tool_call_looks_are_over(&d, &mut edits).await;
     d
+}
+
+/// Issue 1047: the engine makes its two edits one at a time, each when the look of the tool call before it has stored its copy and
+/// read the store's answer ([`SteppedEdits`]), and then goes on to its silence. So the looks its tool calls asked for are over when
+/// this returns, on any machine: before, a sleep of 1.5 s after the first copy stood for that, and on a loaded machine the look of
+/// the second tool call was still under way when the test woke, stored the test's file or took the test's delayed upload, and the
+/// test failed with a worker that was right.
+async fn tool_call_looks_are_over(d: &Direct, edits: &mut SteppedEdits) {
+    for n in 1..=2 {
+        assert!(
+            edits.edit_is_copied(d, n).await,
+            "the copy of the engine's edit {n} and the store's answer to it; records {:?}; log:\n{}",
+            records(d),
+            d.process.as_ref().unwrap().log_text()
+        );
+    }
+    edits.rest();
 }
 
 /// Waits until the process has ended and returns its exit code; `None` when it still runs after `limit`.
@@ -3539,10 +3908,7 @@ async fn ended_within(d: &mut Direct, limit: Duration) -> Option<Option<i32>> {
 #[tokio::test(flavor = "multi_thread")]
 async fn b823_a_termination_signal_saves_the_newest_work_at_once() {
     let mut d = working_process("3600000", "40", Vec::new()).await;
-    let mut watch = CopyWatch {
-        seen: records(&d).len(),
-        clones: 0,
-    };
+    let mut came = Arrivals::after_now(&d);
     std::fs::write(
         d.worktree().join("late.txt"),
         "written after the last copy and before the signal\n",
@@ -3550,19 +3916,19 @@ async fn b823_a_termination_signal_saves_the_newest_work_at_once() {
     .unwrap();
     let asked = Instant::now();
     d.process.as_ref().unwrap().signal("TERM");
-    let stored = wait_for(Duration::from_secs(20), || {
-        watch.new_copy_holds(&d, "late.txt")
-    })
-    .await;
-    let took = asked.elapsed();
+    // The 20 s are a bound of the copy of the stop: the moment is the bucket's, and the copies are checked out after it.
+    let copy = came
+        .copy_with(&d, "late.txt", asked, Duration::from_secs(20))
+        .await;
+    let took = copy.map(|(_, at)| at.duration_since(asked));
     assert!(
-        stored,
+        copy.is_some(),
         "TRIGGER PRESENT: no copy after the termination signal holds the file written before it; the process ended with {:?}; log:\n{}",
         d.process.as_mut().unwrap().ended(),
         d.process.as_ref().unwrap().log_text()
     );
     assert!(
-        took < Duration::from_secs(20),
+        took.is_some_and(|took| took < Duration::from_secs(20)),
         "the copy came {took:?} after the signal"
     );
     let last = records(&d).pop().unwrap();
@@ -3593,10 +3959,7 @@ async fn b823_a_termination_signal_saves_the_newest_work_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn b823_a_termination_signal_during_a_look_in_flight_still_saves_the_newest_work() {
     let mut d = working_process("300", "40", Vec::new()).await;
-    let mut watch = CopyWatch {
-        seen: records(&d).len(),
-        clones: 0,
-    };
+    let mut came = Arrivals::after_now(&d);
     // The next upload of a copy's bundle is answered after 3 s: the look that reads `mid.txt` is in flight for that long.
     d.aws
         .delay_next_puts("snapshot.bundle", Duration::from_secs(3), 1);
@@ -3608,10 +3971,10 @@ async fn b823_a_termination_signal_during_a_look_in_flight_still_saves_the_newes
     )
     .unwrap();
     d.process.as_ref().unwrap().signal("TERM");
-    let stored = wait_for(Duration::from_secs(25), || {
-        watch.new_copy_holds(&d, "late.txt")
-    })
-    .await;
+    let stored = came
+        .copy_with(&d, "late.txt", Instant::now(), Duration::from_secs(25))
+        .await
+        .is_some();
     assert!(
         stored,
         "TRIGGER PRESENT: the copy in the bucket does not hold the file written before the signal; records {:?}; the process ended \
@@ -3767,8 +4130,8 @@ fn bundle_written(d: &Direct) -> Option<std::time::SystemTime> {
 #[tokio::test(flavor = "multi_thread")]
 async fn b823_a_signal_in_the_end_sequence_is_logged_as_a_turn_outside_its_prompt_phase() {
     let mut d = working_process("3600000", "8", Vec::new()).await;
-    // The copies the engine's tool calls asked for are stored by now; the engine is silent for some seconds more.
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    // The copies the engine's tool calls asked for are stored and no look runs ([`working_process`]); the engine is silent for some
+    // seconds more.
     // The copy of the end is the next copy: its bundle goes up for 6 s.
     let before = bundle_written(&d);
     d.aws
@@ -3818,9 +4181,10 @@ async fn working_first_process(
         ("AGENTD_DIRECT_SNAPSHOT_FLOOR_MS", "50".to_string()),
     ];
     agentd_env.extend(more);
+    let mut edits = SteppedEdits::new(DIRECT_TURN);
     let d = Direct::start_process(Opts {
         scenario: "writes_files",
-        engine_env: vec![("FAKE_ACP_SILENCE_S", silence_s.into())],
+        engine_env: vec![("FAKE_ACP_SILENCE_S", silence_s.into()), edits.engine_env()],
         agentd_env,
         first_process: true,
         ..Opts::default()
@@ -3833,12 +4197,7 @@ async fn working_first_process(
     );
     let (code, text) = d.post().await;
     assert_eq!(code, 200, "{text}");
-    assert!(
-        wait_for(Duration::from_secs(60), || !records(&d).is_empty()).await,
-        "the copy after the engine's first tool call; log:\n{}",
-        d.process.as_ref().unwrap().log_text()
-    );
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    tool_call_looks_are_over(&d, &mut edits).await;
     Some(d)
 }
 
@@ -3868,16 +4227,13 @@ async fn b823_the_first_process_saves_a_copy_when_asked_to_end_and_runs_on_and_t
         return;
     };
     let agentd = d.process.as_ref().unwrap();
-    let mut watch = CopyWatch {
-        seen: records(&d).len(),
-        clones: 0,
-    };
+    let mut came = Arrivals::after_now(&d);
     std::fs::write(d.worktree().join("late.txt"), "written before the signal\n").unwrap();
     agentd.signal("TERM");
-    let stored = wait_for(Duration::from_secs(20), || {
-        watch.new_copy_holds(&d, "late.txt")
-    })
-    .await;
+    let stored = came
+        .copy_with(&d, "late.txt", Instant::now(), Duration::from_secs(20))
+        .await
+        .is_some();
     assert!(
         stored,
         "TRIGGER PRESENT: process 1 saved no copy when it was asked to end; log:\n{}",
@@ -3895,10 +4251,10 @@ async fn b823_the_first_process_saves_a_copy_when_asked_to_end_and_runs_on_and_t
         "written after the stop copy\n",
     )
     .unwrap();
-    let by_timer = wait_for(Duration::from_secs(20), || {
-        watch.new_copy_holds(&d, "third.txt")
-    })
-    .await;
+    let by_timer = came
+        .copy_with(&d, "third.txt", Instant::now(), Duration::from_secs(20))
+        .await
+        .is_some();
     assert!(
         by_timer,
         "the timer keeps saving copies after the stop copy; log:\n{}",
@@ -3911,10 +4267,10 @@ async fn b823_the_first_process_saves_a_copy_when_asked_to_end_and_runs_on_and_t
     )
     .unwrap();
     agentd.signal("TERM");
-    let again = wait_for(Duration::from_secs(20), || {
-        watch.new_copy_holds(&d, "fourth.txt")
-    })
-    .await;
+    let again = came
+        .copy_with(&d, "fourth.txt", Instant::now(), Duration::from_secs(20))
+        .await
+        .is_some();
     let log = agentd.log_text();
     assert!(again, "a second request saves a copy again; log:\n{log}");
     assert!(
@@ -4030,21 +4386,20 @@ async fn b823_the_first_process_tries_a_stop_copy_that_failed_again_soon() {
         return;
     };
     let agentd = d.process.as_ref().unwrap();
-    let mut watch = CopyWatch {
-        seen: records(&d).len(),
-        clones: 0,
-    };
+    let mut came = Arrivals::after_now(&d);
     // The next upload of a copy's bundle gets no answer for a minute; the store answers every PUT after it at once.
     d.aws
         .delay_next_puts("snapshot.bundle", Duration::from_secs(60), 1);
     std::fs::write(d.worktree().join("late.txt"), "written before the signal\n").unwrap();
     let asked = Instant::now();
     agentd.signal("TERM");
-    let stored = wait_for(Duration::from_secs(20), || {
-        watch.new_copy_holds(&d, "late.txt")
-    })
-    .await;
-    let took = asked.elapsed();
+    // The 20 s are a bound of "again soon" (the timer is an hour away): the moment is the bucket's, and the copies are checked out
+    // after it.
+    let copy = came
+        .copy_with(&d, "late.txt", asked, Duration::from_secs(20))
+        .await;
+    let stored = copy.is_some();
+    let took = copy.map(|(_, at)| at.duration_since(asked));
     let log = agentd.log_text();
     assert!(
         log.contains("direct turn session ending: no copy of the work could be saved"),
@@ -4105,13 +4460,14 @@ async fn b823_a_copy_names_a_time_before_its_tree_was_read_not_the_time_it_was_s
     // The first upload of a copy's bundle takes 2 s: the tree of that copy was read at least 2 s before its record is in the bucket.
     d.aws
         .delay_next_puts("snapshot.bundle", Duration::from_secs(2), 1);
-    let watcher = async {
-        let seen = wait_for(Duration::from_secs(60), || !records(&d).is_empty()).await;
-        (seen, agentd::time::now_unix())
-    };
-    let ((_, resp), (seen, seen_unix)) = tokio::join!(d.invoke(), watcher);
+    let watcher = wait_for(Duration::from_secs(60), || !records(&d).is_empty());
+    let ((_, resp), seen) = tokio::join!(d.invoke(), watcher);
     assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
     assert!(seen, "a first copy");
+    // The second in which the bucket stored the record, not the second in which a poll of the test read it: a late poll would
+    // pass a copy that names the second it was stored.
+    let moment = d.aws.version_moments_of(&keys::snapshot_json_key(RUN))[0];
+    let seen_unix = unix_second_of(moment);
     let first = records(&d).remove(0);
     let at = agentd::time::parse_rfc3339(first["at"].as_str().unwrap()).unwrap();
     assert!(
@@ -4131,6 +4487,123 @@ async fn b823_a_copy_names_a_time_before_its_tree_was_read_not_the_time_it_was_s
 fn took_secs(took: Duration, secs: u64) -> bool {
     took >= Duration::from_secs(secs)
         && took < Duration::from_secs(secs) + Duration::from_millis(50)
+}
+
+/// A wait whose limit is a bound does not pass when the poll that sees its condition ends after the limit. Before, the
+/// wait looked at its limit only before a poll, so one poll that outran the limit let the wait pass: a copy seen 35 s after its
+/// cause passed a wait of 8 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn i961_a_wait_does_not_pass_when_the_poll_that_sees_it_ends_after_its_limit() {
+    let limit = Duration::from_millis(200);
+    // The first poll sees the condition, and it takes three times the limit.
+    let began = Instant::now();
+    let passed = wait_for(limit, || {
+        std::thread::sleep(3 * limit);
+        true
+    })
+    .await;
+    assert!(
+        !passed,
+        "the poll saw the condition {:?} after the wait began, past its limit of {limit:?}, and the wait passed",
+        began.elapsed()
+    );
+    // A poll that has not seen it starts inside the limit, and the next poll, which sees it, ends after the limit.
+    let mut polls = 0;
+    let began = Instant::now();
+    let passed = wait_for(limit, || {
+        polls += 1;
+        if polls == 1 {
+            return false;
+        }
+        std::thread::sleep(3 * limit);
+        true
+    })
+    .await;
+    assert!(
+        !passed,
+        "the second poll saw the condition {:?} after the wait began, past its limit of {limit:?}, and the wait passed",
+        began.elapsed()
+    );
+    // A condition that a poll sees inside the limit passes.
+    assert!(wait_for(limit, || true).await);
+}
+
+/// A copy is judged by the moment the bucket stored its record, not by when a poll or a checkout of the test ended. Both
+/// calls below come after the limit has passed: a copy stored inside the limit counts, and one stored after it does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn i961_a_copy_counts_by_the_moment_its_record_was_stored_not_when_the_wait_read_it() {
+    let d = Direct::start(Opts::default()).await;
+    // A whole copy that holds `late.txt`, on its `snapshot` branch, as the worker stores it.
+    let tree = d.dir.join("i961-tree");
+    std::fs::create_dir_all(&tree).unwrap();
+    common::git(&tree, &["init", "-q", "-b", "snapshot"]);
+    std::fs::write(tree.join("late.txt"), "in the copy\n").unwrap();
+    common::git(&tree, &["add", "late.txt"]);
+    common::git(&tree, &["commit", "-q", "-m", "copy"]);
+    let head = common::git(&tree, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+    let bundle = d.dir.join("i961.bundle");
+    common::git(
+        &tree,
+        &[
+            "bundle",
+            "create",
+            "-q",
+            bundle.to_str().unwrap(),
+            "snapshot",
+        ],
+    );
+    let record = format!("{{\"count\":1,\"headSha\":\"{head}\"}}").into_bytes();
+    let limit = Duration::from_millis(200);
+
+    // Stored inside the limit, read 600 ms after the limit has passed.
+    let mut came = Arrivals::after_now(&d);
+    let from = Instant::now();
+    d.aws.put(
+        &keys::snapshot_bundle_key(RUN),
+        std::fs::read(&bundle).unwrap(),
+    );
+    d.aws.put(&keys::snapshot_json_key(RUN), record.clone());
+    std::thread::sleep(limit + Duration::from_millis(600));
+    let in_time = came.copy_with(&d, "late.txt", from, limit).await;
+    assert!(
+        in_time.is_some_and(|(_, at)| at.duration_since(from) <= limit),
+        "a copy whose record was stored inside the limit of {limit:?} did not count, because the wait read it after the limit: \
+         {in_time:?}"
+    );
+
+    // Stored after the limit: it does not count, however soon the wait reads it.
+    let mut came = Arrivals::after_now(&d);
+    let from = Instant::now();
+    std::thread::sleep(limit + Duration::from_millis(300));
+    d.aws.put(&keys::snapshot_json_key(RUN), record);
+    let late = came.copy_with(&d, "late.txt", from, limit).await;
+    assert!(
+        late.is_none(),
+        "a copy whose record was stored after the limit of {limit:?} counted: {late:?}"
+    );
+}
+
+/// The moment of a copy is when the bucket stored its record, not when a poll of the test read it. A poll that comes
+/// late, behind the test's own work on a crowded machine, must not move the moment, or a figure fails a worker that was in time.
+#[tokio::test(flavor = "multi_thread")]
+async fn i961_the_moment_of_a_copy_is_when_the_bucket_stored_its_record_not_when_a_poll_read_it() {
+    let d = Direct::start(Opts::default()).await;
+    let mut came = Arrivals::after_now(&d);
+    let stored = Instant::now();
+    d.aws
+        .put(&keys::snapshot_json_key(RUN), b"{\"count\":1}".to_vec());
+    let after = Instant::now();
+    // The poll that reads the record comes 600 ms after the record was stored.
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(came.read(&d), 1);
+    let at = came.at[0];
+    assert!(
+        at >= stored && at <= after,
+        "the moment of the record is {:?} after it was stored, the moment of the poll that read it, not the bucket's",
+        at.duration_since(stored)
+    );
 }
 
 #[test]

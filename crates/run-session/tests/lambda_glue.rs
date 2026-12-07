@@ -38,7 +38,7 @@ fn full_env() -> BTreeMap<String, String> {
 }
 
 #[test]
-fn the_configuration_comes_from_the_environment_and_only_the_direct_stage_runs_it() {
+fn the_configuration_comes_from_the_environment_and_a_stage_name_runs_it() {
     let e = full_env();
     let c = config_from_lookup(|k| e.get(k).cloned(), RUNTIME.into()).unwrap();
     assert_eq!(c.bucket, BUCKET);
@@ -46,13 +46,34 @@ fn the_configuration_comes_from_the_environment_and_only_the_direct_stage_runs_i
     assert_eq!(c.runtime_arn, RUNTIME);
     assert_eq!(c.max_lifetime_s, 28_800);
     assert_eq!(c.run_state_machine_arn, MACHINE);
-    for (k, v) in [("HAMH_STAGE", "live"), ("HAMH_STAGE", "drill")] {
+    // Issue 1168: the stage name is a setting; a function of another stage (a lowercase letter, then at most 10 lowercase letters or digits)
+    // starts, and a word that is no stage name, or a stage of the multi-agent line, does not.
+    for name in ["qa2", "canary"] {
         let mut e = full_env();
-        e.insert(k.into(), v.into());
+        e.insert("HAMH_STAGE".into(), name.into());
+        assert!(
+            config_from_lookup(|k| e.get(k).cloned(), RUNTIME.into()).is_ok(),
+            "{name}"
+        );
+    }
+    for v in ["live", "drill", "Qa2", "qa-2", "aaaaaaaaaaaa"] {
+        let mut e = full_env();
+        e.insert("HAMH_STAGE".into(), v.into());
         assert!(
             config_from_lookup(|k| e.get(k).cloned(), RUNTIME.into())
                 .unwrap_err()
-                .contains("must be direct")
+                .contains("must be direct or another stage name"),
+            "{v}"
+        );
+    }
+    // Issue 1168 review: a reserved word (the first word of names that are no stage's) is refused with the sentence that names it.
+    for v in ["setup", "build"] {
+        let mut e = full_env();
+        e.insert("HAMH_STAGE".into(), v.into());
+        let err = config_from_lookup(|k| e.get(k).cloned(), RUNTIME.into()).unwrap_err();
+        assert!(
+            err.contains(&format!("the stage name {v} is reserved")),
+            "{v}: {err}"
         );
     }
     for missing in [

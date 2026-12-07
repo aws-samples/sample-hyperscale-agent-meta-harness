@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Fill and audit the Go module store: the approved, create-only GOPROXY tree in the S3 bucket
 # hamh-<stage>-gomod-<account> that the workers read for Go modules. Run on a Linux machine with the tools pinned in `tools.lock`.
-# usage: scripts/gomod-store.sh fill  --stage live|drill|direct --modules <list file> [--approved FILE] [--out DIR] [--jobs N] [--dry-run]
+# usage: scripts/gomod-store.sh fill  --stage live|drill|direct|<name> --modules <list file> [--approved FILE] [--out DIR] [--jobs N] [--dry-run]
 #                                     [--go PATH] [--bucket NAME] [--no-assume-role] [--reuse-current]
-#        scripts/gomod-store.sh check --stage live|drill|direct [--manifest FILE] [--bucket NAME] [--no-assume-role] [--quick]
+#        scripts/gomod-store.sh check --stage live|drill|direct|<name> [--manifest FILE] [--bucket NAME] [--no-assume-role] [--quick]
 #
 # fill resolves each `module@version` of the list with real Go against the checksum database (GOPROXY=direct), proves the staged tree OFFLINE with the lock step's environment, then uploads create-only
 # as the role hamh-<stage>-gomod-filler and writes a manifest. A module not on the approved list

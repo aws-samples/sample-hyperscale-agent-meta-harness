@@ -88,7 +88,7 @@ class HelpWordsCase(SetupBase):
     def test_no_time_relative_word(self) -> None:
         text = self.help_text()
         self.assertNotIn("today", text)
-        self.assertIn("--stage NAME the stage (only direct is supported)", text)
+        self.assertIn("--stage NAME the stage: direct (the default) or another name", text)  # issue 1168
         self.assertIn("(only 1 is supported)", text)
 
     def test_no_rule_for_the_coding_agents_of_the_repository(self) -> None:

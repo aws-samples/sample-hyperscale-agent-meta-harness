@@ -31,6 +31,14 @@ const DIRECT_ASL = new URL("../../../statemachines/direct.asl.json", import.meta
 const DIRECT_RUN_ENDED_ASL = new URL("../../../statemachines/direct-run-ended.asl.json", import.meta.url);
 const DIRECT_HOLD_ASL = new URL("../../../statemachines/direct-hold.asl.json", import.meta.url);
 
+/**
+ * A machine definition of statemachines/ for the stage: the files name the machines of stage `direct` in their `Comment` (`hamh-direct-run: ...`), and another
+ * stage's definition names its own (issue 1168). For stage `direct` the text is the file's, byte for byte.
+ */
+export function stageDefinition(file: URL, cfg: Pick<StageConfig, "prefix">): string {
+  return readFileSync(file, "utf8").split("hamh-direct-").join(`${cfg.prefix}-`);
+}
+
 /** The delivery Lambdas the machine invokes, by function name (the delivery stack creates them). */
 export const DELIVERY_STEPS = ["repo-gateway", "bundle-validator", "packager"] as const;
 
@@ -301,7 +309,7 @@ export class DirectOrchestrationStack extends Stack {
       stateMachineName: runStateMachineName,
       stateMachineType: "STANDARD",
       roleArn: runRole.attrArn,
-      definitionString: readFileSync(DIRECT_ASL, "utf8"),
+      definitionString: stageDefinition(DIRECT_ASL, cfg),
       definitionSubstitutions: {
         RunSessionArn: fn.attrArn, RepoGatewayArn: delivery[0], BundleValidatorArn: delivery[1], PackagerArn: delivery[2],
       },
@@ -337,7 +345,7 @@ export class DirectOrchestrationStack extends Stack {
       stateMachineName: names.stateMachine(cfg, "hold"),
       stateMachineType: "STANDARD",
       roleArn: holdRole.attrArn,
-      definitionString: readFileSync(DIRECT_HOLD_ASL, "utf8"),
+      definitionString: stageDefinition(DIRECT_HOLD_ASL, cfg),
       definitionSubstitutions: { RunSessionArn: fn.attrArn, RunMachineArn: runMachineArn },
       tracingConfiguration: { enabled: true },
     });
@@ -368,7 +376,7 @@ export class DirectOrchestrationStack extends Stack {
       stateMachineName: endedName,
       stateMachineType: "STANDARD",
       roleArn: endedRole.attrArn,
-      definitionString: readFileSync(DIRECT_RUN_ENDED_ASL, "utf8"),
+      definitionString: stageDefinition(DIRECT_RUN_ENDED_ASL, cfg),
       definitionSubstitutions: { RunSessionArn: fn.attrArn },
       tracingConfiguration: { enabled: true },
     });

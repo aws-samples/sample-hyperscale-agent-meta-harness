@@ -1076,3 +1076,152 @@ fn b988_a_log_that_was_not_read_to_its_end_says_nothing() {
         "a part of the log was taken for the log read to its end: after a read that failed, a read that found nothing, a read that came back short"
     );
 }
+
+// ---- the highest run number at the change of a session (issue 1035) ---------------------------------------------------------------
+
+/// Issue 1035: when a fresh session keeps the engine process, the worker reads the highest run number the observer has written
+/// for that process. The observer numbers the runs of one engine process from 1 and appends to one log, so the lines of the
+/// process that runs now begin at its last start numbered 1, and the highest number of a start or an end from there is the
+/// answer. Before, there was no such read.
+#[test]
+fn i1035_the_highest_run_is_that_of_the_engine_process_whose_lines_stand_last() {
+    use agentd::direct::goal::rounds::highest_run;
+    assert_eq!(highest_run(&rounds_log(&[START_1])), Some(1));
+    assert_eq!(highest_run(&rounds_log(&[START_1, END_1])), Some(1));
+    assert_eq!(
+        highest_run(&rounds_log(&[START_1, END_1, START_2, END_2])),
+        Some(2)
+    );
+    assert_eq!(
+        highest_run(&rounds_log(&[START_1, END_1, START_2, END_2, START_3])),
+        Some(3),
+        "a start whose end line is not written yet is a run"
+    );
+    // A line that is no round line changes nothing.
+    assert_eq!(
+        highest_run(&rounds_log(&[START_1, END_1, START_2, "not a round line"])),
+        Some(2)
+    );
+    // An engine process started anew numbers its runs from 1 again, in the same file: the process before counts no more.
+    let path = rounds_log(&[START_1, END_1, START_2, END_2, START_3, START_1]);
+    assert_eq!(highest_run(&path), Some(1));
+    append(&path, &format!("{END_1}\n{START_2}\n"));
+    assert_eq!(highest_run(&path), Some(2));
+}
+
+/// Issue 1035: the read says a number only from a log it read to its end, as the look at an open round does: no file, a
+/// directory, a file reached through a link, a log with no run line, a line whose end is not written yet and a log too long
+/// to read to its end say nothing.
+#[test]
+fn i1035_a_log_that_does_not_say_its_highest_run_beyond_doubt_says_nothing() {
+    use agentd::direct::goal::rounds::{OPEN_READS, POLL_BYTES, highest_run};
+    let d = scratch("i1035-rounds");
+    assert_eq!(highest_run(&d.join("no-such-file.jsonl")), None);
+    assert_eq!(highest_run(&d), None, "a directory is no log");
+    let path = rounds_log(&[START_1, END_1, START_2]);
+    let link = d.join("link.jsonl");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert_eq!(highest_run(&link), None, "a file reached through a link");
+    let empty = scratch("i1035-rounds").join("rounds.jsonl");
+    std::fs::write(&empty, "").unwrap();
+    assert_eq!(highest_run(&empty), None, "a log with no run line");
+    append(&path, r#"{"ev":"start","n":3"#);
+    assert_eq!(highest_run(&path), None, "a line whose end is not written");
+    let long = scratch("i1035-rounds").join("rounds.jsonl");
+    let pair = format!("{START_2}\n{END_2}\n");
+    let pairs = OPEN_READS * POLL_BYTES / pair.len() + 2;
+    let mut text = String::with_capacity(pairs * pair.len() + 64);
+    text.push_str(START_1);
+    text.push('\n');
+    for _ in 0..pairs {
+        text.push_str(&pair);
+    }
+    assert!(text.len() > OPEN_READS * POLL_BYTES);
+    std::fs::write(&long, &text).unwrap();
+    assert_eq!(
+        highest_run(&long),
+        None,
+        "a log too long to read to its end"
+    );
+}
+
+/// Issue 1035: the read moves no other reader and writes nothing.
+#[test]
+fn i1035_the_read_of_the_highest_run_moves_no_other_reader_and_writes_nothing() {
+    use agentd::direct::goal::rounds::highest_run;
+    let path = rounds_log(&[START_1, END_1]);
+    let mut r = RoundsReader::new(path.clone());
+    assert_eq!(r.poll().lines.len(), 2);
+    let at = r.offset();
+    append(&path, &format!("{START_2}\n"));
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(highest_run(&path), Some(2));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "the read writes nothing"
+    );
+    assert_eq!(r.offset(), at, "the other reader's place did not move");
+    assert_eq!(r.poll().lines, vec![RoundLine::Start { n: 2 }]);
+}
+
+/// Issue 1035: the read of the highest run says a number only from a log it read to its end. A read that fails and a file that
+/// was cut between the size read and the read of one poll leave it with a part of the log, and a part says nothing. The read
+/// of the file is handed in (`highest_run_with`) for the reason the look at an open round has it: no file can be made to fail
+/// a read or to shrink inside one poll without a race.
+#[test]
+fn i1035_a_log_that_was_not_read_to_its_end_says_no_highest_run() {
+    use agentd::direct::goal::rounds::{POLL_BYTES, highest_run, highest_run_with};
+    use std::fs::File;
+    use std::os::unix::fs::FileExt;
+    // Two pieces: the first piece of a poll ends with the start numbered 2, the start numbered 3 is in the second.
+    let pair = format!("{START_2}\n{END_2}\n");
+    let mut piece = format!("{START_1}\n{END_1}\n");
+    while piece.len() + pair.len() + 2 <= POLL_BYTES {
+        piece.push_str(&pair);
+    }
+    let fill = POLL_BYTES - piece.len();
+    piece.push_str(&"x".repeat(fill - 1));
+    piece.push('\n');
+    assert_eq!(piece.len(), POLL_BYTES);
+    let path = scratch("i1035-rounds").join("rounds.jsonl");
+    std::fs::write(&path, format!("{piece}{START_3}\n")).unwrap();
+    // Control: the whole log says 3, through the seam with the file's own read too.
+    assert_eq!(highest_run(&path), Some(3));
+    assert_eq!(
+        highest_run_with(&path, &mut |file: &File, buf: &mut [u8], at: u64| file
+            .read_at(buf, at)),
+        Some(3)
+    );
+    let mut reads = 0;
+    let failed = highest_run_with(&path, &mut |file: &File, buf: &mut [u8], at: u64| {
+        reads += 1;
+        if reads == 1 {
+            file.read_at(buf, at)
+        } else {
+            Err(std::io::Error::other("the read failed"))
+        }
+    });
+    assert_eq!(
+        reads, 2,
+        "the second read was not made: the test proves nothing"
+    );
+    let mut reads = 0;
+    let cut = highest_run_with(&path, &mut |file: &File, buf: &mut [u8], at: u64| {
+        reads += 1;
+        if reads == 1 {
+            file.read_at(buf, at)
+        } else {
+            Ok(0)
+        }
+    });
+    assert_eq!(
+        reads, 2,
+        "the second read was not made: the test proves nothing"
+    );
+    assert_eq!(
+        [failed, cut],
+        [None, None],
+        "a part of the log was taken for the log read to its end: after a read that failed, a read that found nothing"
+    );
+}

@@ -340,6 +340,24 @@ class EmptyBucketCase(unittest.TestCase):
                 self.assertEqual(call[call.index("--bucket") + 1], bucket)
                 self.assertEqual(call[call.index("--expected-bucket-owner") + 1], ACCOUNT)
 
+    def test_a_bucket_of_another_stage_name_is_emptied_too(self) -> None:
+        # Issue 1168: the stage name is a setting, so setup's teardown of stage qa2 empties the buckets of qa2; the Go store keeps its governance bypass.
+        for kind in ("harness", "gomod"):
+            bucket = f"hamh-qa2-{kind}-{ACCOUNT}"
+            rig = Rig(self, versions=3, markers=1)
+            proc = rig.run(bucket, AWS_REGION="us-west-2")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(last_line(proc), f"EMPTY-BUCKET PASS bucket={bucket} deleted=4")
+            deletes = [c for c in rig.calls() if c[1] == "delete-objects"]
+            self.assertTrue(deletes)
+            bypassed = ["--bypass-governance-retention" in c for c in deletes]
+            self.assertEqual(bypassed, [kind == "gomod"] * len(deletes), deletes)
+        for name in (f"hamh-Qa2-harness-{ACCOUNT}", f"hamh-q-a-harness-{ACCOUNT}", f"hamh-{'a' * 12}-harness-{ACCOUNT}", f"hamh-drill-gomod-{ACCOUNT}"):
+            rig = Rig(self)
+            proc = rig.run(name, AWS_REGION="us-east-1")
+            self.assertEqual(proc.returncode, 2, f"{name!r}: {proc.stdout}{proc.stderr}")
+            self.assertEqual(rig.all_calls(), [], name)
+
     def test_a_bucket_of_the_stage_without_a_region_is_refused_before_any_call(self) -> None:
         rig = Rig(self)
         proc = rig.run(f"hamh-direct-harness-{ACCOUNT}")

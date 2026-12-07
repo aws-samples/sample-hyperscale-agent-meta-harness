@@ -48,7 +48,9 @@ tokio = { workspace = true, features = ["test-util"] }
 # (`TCP_QUICKACK`). It adds no package.
 # `thread`, with which the rig of `tests/direct_support` starts a worker on one processor (`Opts::one_processor`). It adds no
 # package.
-rustix = { workspace = true, features = ["time", "net", "thread"] }
+# Issue 917: `event`, with which the rig of `tests/direct_support` asks the handle of a process it holds whether that process has
+# ended (`Held::runs`). It adds no package.
+rustix = { workspace = true, features = ["time", "net", "thread", "event"] }
 # The same tests call the worker's connector as the service it is, to read the option of a connection it opens. It adds no
 # package: hyper-util brings it.
 tower-service.workspace = true

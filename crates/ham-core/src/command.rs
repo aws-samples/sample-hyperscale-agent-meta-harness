@@ -30,6 +30,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "clone",
     "push",
     "link",
+    "emptied",
     "doctor",
     "rules",
     "config",
@@ -112,6 +113,14 @@ pub enum Command {
     Clone {
         run_id: String,
         dir: Option<String>,
+    },
+    /// `ham emptied <older copy> <newer copy> [--base <file>]`: two copies of a run's work that `ham pull` downloaded, compared on this
+    /// machine; the files that are empty in the newer one and were not in the older one are listed. `base` names the repository the run started
+    /// from when it is not beside a copy as `<runId>-base.bundle`. The work is `ham::emptied`.
+    Emptied {
+        older: String,
+        newer: String,
+        base: Option<String>,
     },
     /// `ham push <runId> <git-url> [--branch <name>]`: the run's branch, built from the delivered zip, pushed to `url` with the user's
     /// own git. `branch` is the remote branch name; `None` means the run's own branch (`harness/<runId>`).
@@ -995,6 +1004,9 @@ impl Sub {
 pub const RESUME_KEEPS: &str =
     "ham resume keeps the compute, model and settings of the run it resumes";
 
+/// Issue 923: the form of `ham emptied`, the text of its usage error and of `ham emptied --help`.
+pub const EMPTIED_USAGE: &str = "ham emptied <older copy> <newer copy> [--base <file>] takes the files of two copies that ham pull downloaded";
+
 /// The forms of `ham rules`, joined by ` | `: the text of the parser's errors and of `ham rules --help` (`crate::help`).
 pub const RULES_FORMS: &str = "ham rules init [--pack lifecycle|none] [--skills-as-rules] [--skills|--no-skills] | ham rules edit [<file.md>|continue|review] | ham rules show [--rules <path>|--no-rules] [--continue <file>] [--skills <dir>|--no-skills]";
 /// The forms of `ham lifecycle`: the text of the parser's errors and of `ham lifecycle --help`.
@@ -1477,6 +1489,16 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                 run_id: s.pos(0, name, "runId")?,
                 dir,
             }
+        }
+        "emptied" => {
+            let s = scan(name, a, &["--base"], &[], 2)?;
+            let older = s.pos(0, name, "older copy")?;
+            let newer = s.pos(1, name, "newer copy")?;
+            let base = s.opt("--base");
+            if [&older, &newer].iter().any(|p| p.is_empty()) || base.as_deref() == Some("") {
+                return err(EMPTIED_USAGE);
+            }
+            Command::Emptied { older, newer, base }
         }
         "push" => {
             let s = scan(name, a, &["--branch"], &[], 2)
@@ -2092,6 +2114,13 @@ impl Invocation {
                 push(&["clone", run_id]);
                 if let Some(d) = dir {
                     push(&[d]);
+                }
+            }
+            Command::Emptied { older, newer, base } => {
+                // The parser takes no path that starts with `-` (it reads as an option), so the argv reads back the same.
+                push(&["emptied", older, newer]);
+                if let Some(b) = base {
+                    push(&["--base", b]);
                 }
             }
             Command::Push {

@@ -8,7 +8,7 @@
                                operator (`role/<name>` or `user/<name>`, empty when the entry names none),
                                owner (the value of the `owner` tag of the entry's stage; see below),
                                repoNames (the repository-name rule of the entry's stage, comma-joined; see below),
-                               azs.<stage>, azIds.<stage> (lists comma-joined)
+                               azs.<stage>, azIds.<stage> (lists comma-joined; a stage the entry names no AZs for has those of direct)
   aws_target.py digest         `committed`, or the SHA-256 of the account file HAMH_ACCOUNTS_FILE names (the deploy record's
                                deploymentConfigDigest)
 
@@ -25,7 +25,8 @@ account file or the owner: both spellings set with different values is a refusal
 The file (schemaVersion 1): `selector` "HAMH_AWS_PROFILE" (a file that was generated before the rename names its previous spelling, and still loads) and `accounts`, each entry with the four
 criteria fields `account` (12 digits), `region`, `profile`, `role` (`active` exactly once, else
 `history` or `test`), plus `azs` and `azIds` per stage (names in the entry's Region, the same count as IDs; both name the
-stage `direct`, which is the stage the product deploys, and may name `live` and `drill` as well), `invocationLogging` (`enable-and-restore`: deploy.sh records the prior state,
+stage `direct`, which is the stage the product deploys by default, and may name `live`, `drill` and any other stage name; issue 1168: a stage the file
+names no AZs for has those of `direct`), `invocationLogging` (`enable-and-restore`: deploy.sh records the prior state,
 enables it only when unset and teardown.sh restores it; `read-only`: read and recorded, never
 written).
 The optional `operator` names the one identity that runs setup and later operates the stage: `{"kind": "role", "name": "<role name>"}` (the name as it
@@ -76,8 +77,26 @@ SELECTOR = "HAMH_AWS_PROFILE"
 SELECTOR_WORD_PREVIOUS = "CAH_AWS_PROFILE"  # COMPAT-CAH: the selector word of an account file generated before the rename; such a file still loads
 FILE_HOOK = "HAMH_ACCOUNTS_FILE"  # the account-file override: an absolute path read in place of the committed accounts.json
 ROLES = ("active", "history", "test")
-STAGES = ("live", "drill", "direct")  # the stage names a file may use
+STAGES = ("live", "drill", "direct")  # the stage names a file has always used; issue 1168 adds every name STAGE_NAME takes
 DEPLOYED_STAGE = "direct"  # the one stage every file names: the stage the product deploys
+# Issue 1168: the name of the stage is a setting. HAMH_STAGE_NAME (or --stage) names it; unset or empty is DEFAULT_STAGE, the stage of every release
+# before the setting, whose names stay as they were. A name is a lowercase letter and at most 10 lowercase letters or digits (no hyphen, so the prefix
+# of one stage never starts a name of another; 11 characters at most, so the longest derived name fits AgentCore's 48), other than the names of the
+# multi-agent line. infra/lib/config.ts `resolveStageName` holds the same rule (scripts/tests/test_stage_name.py compares them).
+DEFAULT_STAGE = DEPLOYED_STAGE
+STAGE_NAME_ENV = "HAMH_STAGE_NAME"
+STAGE_NAME = re.compile(r"^[a-z][a-z0-9]{0,10}$")
+EARLIER_STAGES = ("live", "drill")
+# Issue 1168 review, finding 1: the first words of the names this repository creates for something that is not a stage.
+# Teardown takes untagged log groups by the prefix hamh-<stage>- alone, so no stage may take one of
+# these words. One list, refused by every copy of the rule with RESERVED_STAGE_MESSAGE (infra/lib/config.ts, harness-protocol accounts.rs, setup.sh,
+# scripts/codebuild-run.sh, scripts/setup/runner-build.sh, scripts/setup/empty-bucket.sh); scripts/tests/fixtures/stage-name-cases.json is the table every
+# copy is tested with, and scripts/tests/test_stage_name_reserved.py finds the words in the repository's sources.
+RESERVED_STAGE_WORDS = ("a5", "a7", "attachments", "aws", "backend", "binfmt", "build", "cache", "completion", "creds", "dev", "disk", "e2e", "env", "fleet",
+                        "gates", "goal", "h2h", "host", "invlog", "p", "pr", "prcheck", "research", "sandbox", "scanner", "scorer", "semgrep", "setup",
+                        "shell", "slot", "stage", "tag", "tui")
+RESERVED_STAGE_MESSAGE = ("the stage name {word} is reserved: names that begin hamh-{word}- or hamh_{word}_ belong to something that is not a stage; "
+                          "choose another stage name")
 LOGGING_MODES = ("enable-and-restore", "read-only")
 CORE = ("account", "region", "profile", "role")
 OPERATOR_KINDS = ("role", "user")
@@ -298,14 +317,43 @@ def operator_may_deploy(account: str, op: Operator, caller_arn: str) -> bool:
     return False
 
 
+def is_stage_name(word: str) -> bool:
+    """Whether `word` names a stage: `direct`, a name STAGE_NAME takes other than a reserved word, or one of the names of the multi-agent line that an account
+    file may still carry."""
+    return word in STAGES or (bool(STAGE_NAME.fullmatch(word)) and word not in RESERVED_STAGE_WORDS)
+
+
+def stage_name(flag: Optional[str] = None, env: Optional[Mapping[str, str]] = None) -> str:
+    """The stage a deploy or a teardown acts on (issue 1168): `flag` (`--stage`) else HAMH_STAGE_NAME, each with the space around it trimmed; neither
+    is DEFAULT_STAGE. Both given with different names, or a word that is no stage name, is a TargetError."""
+    named = env_get(STAGE_NAME_ENV, env).strip(" \t\n\r\f\v")
+    given = (flag or "").strip(" \t\n\r\f\v")
+    for word, where in ((given, "--stage"), (named, STAGE_NAME_ENV)):
+        if word and (not STAGE_NAME.fullmatch(word) or word in EARLIER_STAGES):
+            raise TargetError(f"{where}={word!r} is not a stage name: expected {DEFAULT_STAGE} or another lowercase letter followed by at most 10 lowercase "
+                              f"letters or digits, other than {' and '.join(EARLIER_STAGES)} (unset or empty means {DEFAULT_STAGE})")
+        if word in RESERVED_STAGE_WORDS:
+            raise TargetError(f"{where}={word!r} is not a stage name: {RESERVED_STAGE_MESSAGE.format(word=word)}")
+    if given and named and given != named:
+        raise TargetError(f"--stage {given} and {STAGE_NAME_ENV}={named} name two stages; give one name")
+    return given or named or DEFAULT_STAGE
+
+
+def stage_azs(t: "Target", stage: str) -> tuple:
+    """(AZ names, AZ IDs) of `stage` in the entry: the stage's own lists when the file names them, else those of DEFAULT_STAGE, which every file names."""
+    own = stage if stage in t.azs else DEFAULT_STAGE
+    return list(t.azs[own]), list(t.az_ids[own])
+
+
 def _stage_lists(e: dict, key: str, where: str) -> Dict[str, List[str]]:
     v = e.get(key)
-    if not isinstance(v, dict) or DEPLOYED_STAGE not in v or any(s not in STAGES for s in v):
-        raise TargetError(f"{where}: {key} must name the stage {DEPLOYED_STAGE}, and may name {' and '.join(s for s in STAGES if s != DEPLOYED_STAGE)}")
+    if not isinstance(v, dict) or DEPLOYED_STAGE not in v or any(not isinstance(s, str) or not is_stage_name(s) for s in v):
+        raise TargetError(f"{where}: {key} must name the stage {DEPLOYED_STAGE}, and may name live, drill and other stage names "
+                          "(a lowercase letter and at most 10 lowercase letters or digits)")
     for s in v:
         if not isinstance(v[s], list) or not all(isinstance(x, str) and x for x in v[s]):
             raise TargetError(f"{where}: {key}.{s} must be a list of names")
-    return {s: list(v[s]) for s in STAGES if s in v}
+    return {s: list(v[s]) for s in [*STAGES, *sorted(k for k in v if k not in STAGES)] if s in v}
 
 
 def _entry(e: dict, i: int) -> Target:
@@ -409,11 +457,14 @@ def field(t: Target, name: str) -> str:
     if name == "repoNames":
         return ",".join(repo_names_of(t))
     kind, _, stage = name.partition(".")
-    if kind in ("azs", "azIds") and stage in STAGES:
-        names = (t.azs if kind == "azs" else t.az_ids).get(stage)
-        if names is None:
-            raise TargetError(f"{name}: the entry names no {stage} stage")
-        return ",".join(names)
+    if kind in ("azs", "azIds") and is_stage_name(stage):
+        if stage in EARLIER_STAGES:
+            names = (t.azs if kind == "azs" else t.az_ids).get(stage)
+            if names is None:
+                raise TargetError(f"{name}: the entry names no {stage} stage")
+            return ",".join(names)
+        # Issue 1168: a stage the file names no AZs for has those of the default stage.
+        return ",".join(stage_azs(t, stage)[0 if kind == "azs" else 1])
     raise TargetError(f"unknown field {name}")
 
 

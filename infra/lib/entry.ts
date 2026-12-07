@@ -11,7 +11,7 @@ import type { BuildOptions } from "./app.ts";
 import { lookupEnv, resolveEnv } from "./env.ts";
 import {
   LAMBDAS, REGION, RESEARCH_PROVIDERS, type ResearchProvider, resolveComputeInstances, resolveResearchAlarms, resolveStageSettings, resolveTestStorageRefusal, resolveToolsMode, statedStageKind,
-  resolveUtilityModel, resolveUtilityPurposes, type Stage, type StageSettingsRaw, trimSetting,
+  resolveUtilityModel, resolveUtilityPurposes, DEFAULT_STAGE_NAME, resolveStageName, type StageSettingsRaw, trimSetting,
 } from "./config.ts";
 
 export function entryOptions(env: Record<string, string | undefined>): BuildOptions {
@@ -25,7 +25,17 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
   if (!/^(0|[1-9][0-9]*)$/.test(revision)) {
     throw new Error(`${workerRevision.name} must be a non-negative integer, got "${revision}"`);
   }
-  const context = JSON.parse(env.CDK_CONTEXT_JSON ?? "{}") as { stage?: Stage };
+  const context = JSON.parse(env.CDK_CONTEXT_JSON ?? "{}") as { stage?: string };
+  // Issue 1168: the stage name, `HAMH_STAGE_NAME` or the context `stage` (`cdk -c stage=<name>`, which scripts/deploy.sh and scripts/teardown.sh pass); unset is direct.
+  // cdk.json gives every call the context `stage: direct`, the default, so that word in the context gives way to the variable. Another name in the context and a
+  // different name in the variable stop the synth by name, so a deploy never builds one stage under the name of another.
+  const stageSetting = resolveEnv(env, "STAGE_NAME");
+  const named = trimSetting(stageSetting.value ?? "");
+  const fromContext = context.stage === undefined ? "" : resolveStageName(String(context.stage), "the CDK context stage");
+  const stage = resolveStageName(named === "" ? fromContext : named, stageSetting.name);
+  if (named !== "" && fromContext !== "" && fromContext !== DEFAULT_STAGE_NAME && fromContext !== stage) {
+    throw new Error(`${stageSetting.name}=${stage} and the CDK context stage=${fromContext} name two stages; give one name`);
+  }
   // The binaries of the stage: worker-api, control-api, run-session and the two research functions.
   for (const name of LAMBDAS) {
     if (!existsSync(join(lambdaDir, name, "bootstrap"))) {
@@ -71,14 +81,14 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
   for (const [member, suffix] of [
     ["logRetentionDays", "LOG_RETENTION_DAYS"], ["providerSilenceS", "PROVIDER_SILENCE_S"], ["prCheckMinutes", "PR_CHECK_MINUTES"], ["prCheckCompute", "PR_CHECK_COMPUTE"], ["instancesTypes", "INSTANCES_TYPES"],
     ["instancesRootFreeGiB", "INSTANCES_ROOT_FREE_GIB"], ["instancesWorkspaceGiB", "INSTANCES_WORKSPACE_GIB"], ["instancesLifetimeS", "INSTANCES_LIFETIME_S"],
-    ["instancesIdleS", "INSTANCES_IDLE_S"],
+    ["instancesIdleS", "INSTANCES_IDLE_S"], ["vpcCidr", "VPC_CIDR"],
   ] as const) {
     const word = trimSetting(lookupEnv(env, suffix) ?? "");
     if (word !== "") words[member] = word;
   }
   resolveStageSettings(words);
   return {
-    stage: context.stage ?? "direct", lambdaDir, workerImage: lookupEnv(env, "WORKER_IMAGE") || undefined, workerRevision: Number(revision),
+    stage, lambdaDir, workerImage: lookupEnv(env, "WORKER_IMAGE") || undefined, workerRevision: Number(revision),
     deliveryImage: lookupEnv(env, "DELIVERY_IMAGE") || undefined,
     ...(provider === "" ? {} : { researchProvider: provider as ResearchProvider }),
     ...(utility === "" ? {} : { utilityModel: utility }),

@@ -4,7 +4,8 @@ import { Template } from "aws-cdk-lib/assertions";
 import { buildApp, type BuildOptions } from "../lib/app.ts";
 import { ACCOUNT, REGION } from "../lib/config.ts";
 
-export type Stage = "direct";
+// Issue 1168: any stage name the app takes (lib/config.ts `resolveStageName`).
+export type Stage = string;
 
 /** Representative digest-pinned images: with them every phase-2 resource synthesizes (the worker runtime, the delivery functions). */
 export function phase2Images(stage: Stage = "direct"): Omit<BuildOptions, "stage"> {

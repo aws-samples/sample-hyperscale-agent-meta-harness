@@ -211,11 +211,25 @@ class CodebuildRunCase(CodebuildRunBase):
         self.assertNotIn("hamh-drill", sent)
 
     def test_a_stage_that_is_not_direct_is_usage_before_any_call(self) -> None:
-        for stage in ("prod", "", "lanes", "live", "drill"):
+        # Issue 1168: any stage name is a stage (a lowercase letter, then up to 10 lowercase letters or digits); live, drill and malformed words are not.
+        for stage in ("Prod", "", "lanes-2", "live", "drill", "abcdefghijkl"):
             proc = self.run_cb("--buildspec", "images/build.yml", "--stage", stage)
             self.assertEqual(proc.returncode, 2, stage)
             self.assertIn("--stage direct", proc.stderr)
         self.assertFalse(self.log.exists(), "no AWS call")
+
+    def test_another_stage_name_builds_in_its_own_project_and_bucket(self) -> None:
+        # Issue 1168: a deploy of stage qa2 builds its images in the project and the bucket of qa2.
+        proc = self.run_cb("--buildspec", "images/build.yml", "--stage", "qa2")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        calls = self.calls()
+        cp = next(c for c in calls if c[:2] == ["s3", "cp"])
+        self.assertEqual(cp[3], f"s3://hamh-qa2-harness-111111111111/builds/source/{self.sha}.zip")
+        start = " ".join(next(c for c in calls if c[:2] == ["codebuild", "start-build"]))
+        self.assertIn("--project-name hamh-qa2-image-build", start)
+        # the fake CLI answers every build with an id of its own; what the script itself addresses is the qa2 stage's
+        sent = " ".join(" ".join(c) for c in calls if c[:2] in (["s3", "cp"], ["codebuild", "start-build"]))
+        self.assertNotIn("hamh-direct", sent)
 
 
 class PythonAndPolling(CodebuildRunBase):

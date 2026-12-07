@@ -59,8 +59,9 @@ describe("stage config", () => {
     expect(vpcs.map((v) => v.Properties!.CidrBlock)).toEqual(["10.50.0.0/16"]);
   });
 
-  test("an unknown stage is refused with direct named, live and drill included", () => {
-    for (const stage of ["prod", "live", "drill"]) expect(() => stageConfig(stage as never)).toThrow(/expected direct/);
+  test("a word that is no stage name is refused with direct named, live and drill included", () => {
+    // Issue 1168: any lowercase name is a stage (test/stage-name.test.ts); a word that is not one, and the names of the multi-agent line, are refused.
+    for (const stage of ["Prod", "qa-2", "live", "drill"]) expect(() => stageConfig(stage as never)).toThrow(/expected direct/);
   });
 });
 

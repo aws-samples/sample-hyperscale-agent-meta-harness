@@ -245,6 +245,9 @@ const OPT_PULL_SNAPSHOT: &str = "Download the latest saved copy of the run's wor
 const OPT_PULL_READ_BACK: &str = "Download the files the service read back from the storage of session n after that session ended, whether the run went on from them or not; this option stands alone.";
 const OPT_PULL_BEFORE_REFUSAL: &str = "Download the last copy a session had saved before ham first saw the session's storage refuse a write; the id is the one the run's notice printed; this option stands alone.";
 const ABOUT_CLONE: &str = "Use ham clone <runId> [dir], with ./<repository name> as the default directory. The local repository comes from repo.bundle inside the zip.";
+const ABOUT_EMPTIED: &str = "Give two copies that ham pull downloaded, the older first. A copy that needs the repository the run started from reads <runId>-base.bundle beside it, or the file --base names. Nothing is sent and the files are not changed.";
+const OPT_EMPTIED_BASE: &str =
+    "Name the repository the run started from when it is not beside the copies.";
 const ABOUT_PUSH: &str = "Use ham push <runId> <git-url> [--branch <name>] to rebuild the repository from the zip and push the run's branch with your git credentials. Give a URL without a password.";
 const OPT_PUSH_BRANCH: &str =
     "Choose the destination branch; the default is the run's branch, harness/<runId>.";
@@ -414,6 +417,7 @@ fn forms(name: &str) -> Vec<String> {
             "ham pull <runId> [--artifact zip|partial|evidence | --snapshot | --read-back <n> | --before-refusal <notice id>]",
         ]),
         "clone" => fixed(&["ham clone <runId> [dir]"]),
+        "emptied" => fixed(&["ham emptied <older copy> <newer copy> [--base <file>]"]),
         "push" => fixed(&["ham push <runId> <git-url> [--branch <name>]"]),
         "link" => fixed(&["ham link <runId>"]),
         "doctor" => fixed(&["ham doctor [--catalog-max-age <hours>]"]),
@@ -455,6 +459,7 @@ fn about(name: &str) -> &'static str {
         "pr" => ABOUT_PR,
         "pull" => ABOUT_PULL,
         "clone" => ABOUT_CLONE,
+        "emptied" => ABOUT_EMPTIED,
         "push" => ABOUT_PUSH,
         "link" => ABOUT_LINK,
         "doctor" => ABOUT_DOCTOR,
@@ -508,6 +513,7 @@ fn sections(name: &str) -> Vec<Section> {
             ("--before-refusal <notice id>", OPT_PULL_BEFORE_REFUSAL),
         ]),
         "push" => with_json(&[("--branch <name>", OPT_PUSH_BRANCH)]),
+        "emptied" => with_json(&[("--base <file>", OPT_EMPTIED_BASE)]),
         "doctor" => with_json(&[("--catalog-max-age <hours>", OPT_DOCTOR_CATALOG_MAX_AGE)]),
         "say" | "new-session" | "try-model" => {
             let mut items: Vec<(&str, &'static str)> = REQUEST_OPTIONS.to_vec();

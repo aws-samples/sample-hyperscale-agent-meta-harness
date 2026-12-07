@@ -76,14 +76,14 @@ def apply_fake_aws_control(pair: tuple[str, str], arguments: list[str] | None = 
     return None
 
 
-def write_control_endpoint(body: dict, region: str) -> None:
-    """Add the fake control stack endpoint unless a test selects another producer value."""
+def write_control_endpoint(body: dict, region: str, stage: str = "direct") -> None:
+    """Add the fake control stack endpoint of `stage` unless a test selects another producer value."""
     if os.environ.get("FAKE_NO_V1_API_URL") == "1":
         return
     value = os.environ.get("FAKE_V1_API_URL")
     if value is None:
         value = "not-an-endpoint" if os.environ.get("FAKE_MALFORMED_V1_API_URL") == "1" else (
-            f"https://abc123.execute-api.{region}.amazonaws.com/direct"
+            f"https://abc123.execute-api.{region}.amazonaws.com/{stage}"
         )
     body.setdefault("outputs", {})["V1ApiUrl"] = value
 

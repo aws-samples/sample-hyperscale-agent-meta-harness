@@ -263,13 +263,22 @@ fn left_by_the_dead_add(lock: &Path) -> bool {
 /// The lock it leaves holds a text of the stand-in's own ([`LEFT_BY_THE_DEAD_ADD`]), so that a test can tell it from the lock that a
 /// git holds while it runs ([`left_by_the_dead_add`]).
 ///
+/// A git call on the private repository of the copies that takes the index lock and starts while that lock is there is noted in the
+/// file `met`, one line with its arguments, before it runs (issue 1047). Those are the calls that fail on the lock: `add`,
+/// `update-index`, `read-tree`, `write-tree`, `reset`, `checkout`, `commit` and the other commands that write the index, and a
+/// `status` that may refresh it (one without `--no-optional-locks` and without `GIT_OPTIONAL_LOCKS=0`). A call that only reads
+/// (`rev-parse`, `ls-files`, `cat-file`, `ls-tree`, `for-each-ref`, a `status` that takes no optional lock) never takes the lock,
+/// so its meeting it is no fault of the worker and is not noted. A worker that leaves the lock is then seen by what its next
+/// staging met, however late the test looks: a read of the lock at one moment missed a worker that left it when a later look
+/// removed it first.
+///
 /// Which add dies is decided by what the add did, not by when it began. Until one has died the stand-in keeps a copy of the index, runs
 /// the real git and reads the index that git left; when that index holds `file`, the stand-in puts the index back as it was and ends
 /// as above. A look whose add began before the test wrote `file` and whose git read the tree after it stages `file` too, and so it is
 /// that add that dies. No save stores `file` before an add has died, whatever look is under way when the test writes the file.
 /// (Before, the stand-in asked for a mark of the test when the add began. An add that was past that question when the mark was set and
 /// read the tree after the test's file was written stored the file, no add had died, and the test's check of its own trigger failed.)
-fn dying_git(dir: &Path, file: &str) -> (PathBuf, PathBuf, PathBuf) {
+fn dying_git(dir: &Path, file: &str) -> DyingGit {
     let found = std::process::Command::new("sh")
         .args(["-c", "command -v git"])
         .output()
@@ -281,8 +290,30 @@ fn dying_git(dir: &Path, file: &str) -> (PathBuf, PathBuf, PathBuf) {
     let died = dir.join("the-add-that-staged-the-file-died");
     let before = dir.join("the-index-before-the-add");
     let whole = dir.join("the-whole-tree-is-not-staged");
+    let met = dir.join("git-calls-that-met-the-lock");
     let script = format!(
         r#"#!/bin/sh
+case "$GIT_DIR" in
+  */snapshot.git)
+    if [ -f "$GIT_DIR/index.lock" ] && read -r held < "$GIT_DIR/index.lock" && [ "$held" = '{left}' ]; then
+      sub=; skip=0; optional=1
+      for a in "$@"; do
+        if [ "$skip" = 1 ]; then skip=0; continue; fi
+        case "$a" in
+          -C|-c) skip=1 ;;
+          --no-optional-locks) optional=0 ;;
+          -*) ;;
+          *) sub=$a; break ;;
+        esac
+      done
+      [ "${{GIT_OPTIONAL_LOCKS:-1}}" = 0 ] && optional=0
+      case "$sub" in
+        add|update-index|read-tree|write-tree|reset|checkout|switch|restore|commit|rm|mv|stash|merge|apply|am|cherry-pick|revert|rebase)
+          echo "$*" >> '{met}' ;;
+        status) if [ "$optional" = 1 ]; then echo "$*" >> '{met}'; fi ;;
+      esac
+    fi ;;
+esac
 add=0
 for a in "$@"; do if [ "$a" = add ]; then add=1; fi; done
 if [ "$add" = 1 ]; then
@@ -310,11 +341,34 @@ exec '{real}' "$@"
         before = before.display(),
         left = LEFT_BY_THE_DEAD_ADD,
         whole = whole.display(),
+        met = met.display(),
     );
     let path = bin.join("git");
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    (bin, died, whole)
+    DyingGit {
+        bin,
+        died,
+        whole,
+        met,
+    }
+}
+
+/// The paths of [`dying_git`]: the folder of the stand-in, and the files `died`, `whole` and `met`.
+struct DyingGit {
+    bin: PathBuf,
+    died: PathBuf,
+    whole: PathBuf,
+    met: PathBuf,
+}
+
+/// The git calls on the private repository of the copies that started while the dead add's lock was there ([`dying_git`]), in order.
+fn calls_that_met_the_lock(met: &Path) -> Vec<String> {
+    std::fs::read_to_string(met)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
 }
 
 /// What the worker's log says of the look that stored record `seen` of the bucket (counted from 1): the line that names the number
@@ -356,7 +410,8 @@ async fn line_of_copy(d: &Direct, seen: usize) -> String {
 #[tokio::test]
 async fn b860_the_stand_in_ends_the_add_that_stages_the_file_once_and_leaves_the_index_as_it_was() {
     let (dir, repo, data, _snap) = setup("b860-stand-in").await;
-    let (bin, died, _whole) = dying_git(&dir, "first.txt");
+    let stand_in = dying_git(&dir, "first.txt");
+    let (bin, died) = (&stand_in.bin, &stand_in.died);
     let private = data.join("snapshot.git");
     let (index, lock) = (private.join("index"), private.join("index.lock"));
     assert!(
@@ -365,7 +420,7 @@ async fn b860_the_stand_in_ends_the_add_that_stages_the_file_once_and_leaves_the
     );
     // The stand-in is read by the shell its first line names: a script that is started by its name while another test of this
     // program starts a process can be refused as a file that is being written.
-    let call = |started_in: &Path, args: &[&str]| {
+    let call_with = |started_in: &Path, args: &[&str], more: &[(&str, &str)]| {
         std::process::Command::new("/bin/sh")
             .arg(bin.join("git"))
             .arg("-C")
@@ -374,10 +429,12 @@ async fn b860_the_stand_in_ends_the_add_that_stages_the_file_once_and_leaves_the
             .env("GIT_DIR", &private)
             .env("GIT_WORK_TREE", &repo)
             .env("GIT_INDEX_FILE", &index)
+            .envs(more.iter().copied())
             .current_dir(started_in)
             .output()
             .unwrap()
     };
+    let call = |started_in: &Path, args: &[&str]| call_with(started_in, args, &[]);
     let tracked = |name: &str| {
         call(&dir, &["ls-files", "--error-unmatch", "--", name])
             .status
@@ -417,6 +474,41 @@ async fn b860_the_stand_in_ends_the_add_that_stages_the_file_once_and_leaves_the
         "the add that died left the index as it was before it"
     );
     assert!(!tracked("first.txt"));
+    // Issue 1047: only a git call that takes the index lock is noted when it starts while the dead add's lock is there, with its
+    // arguments. A call that only reads (`tracked` above, a `rev-parse`, a `cat-file`, a status that takes no optional lock) is
+    // not: it never takes that lock, so meeting the lock is no fault of the worker.
+    let _ = call(&dir, &["rev-parse", "HEAD"]);
+    let _ = call(&dir, &["cat-file", "-t", "HEAD"]);
+    let _ = call(&dir, &["--no-optional-locks", "status", "--porcelain"]);
+    let _ = call_with(
+        &dir,
+        &["status", "--porcelain"],
+        &[("GIT_OPTIONAL_LOCKS", "0")],
+    );
+    assert_eq!(
+        calls_that_met_the_lock(&stand_in.met),
+        Vec::<String>::new(),
+        "a git call that takes no index lock was noted as one that met the dead add's lock"
+    );
+    let met_add = call(&dir, &["add", "-A"]);
+    assert!(!met_add.status.success(), "{met_add:?}");
+    let _ = call(&dir, &["status", "--porcelain"]);
+    // The worker puts `-c <key>=<value>` guards in front of every subcommand; the value is no subcommand.
+    let met_tree = call(&dir, &["-c", "core.hooksPath=/dev/null", "write-tree"]);
+    assert!(!met_tree.status.success(), "{met_tree:?}");
+    assert_eq!(
+        calls_that_met_the_lock(&stand_in.met),
+        vec![
+            format!("-C {} add -A", repo.display()),
+            format!("-C {} status --porcelain", repo.display()),
+            format!(
+                "-C {} -c core.hooksPath=/dev/null write-tree",
+                repo.display()
+            ),
+        ],
+        "the stand-in notes the git calls that take the index lock and met the dead add's lock: an add, a status that \
+         refreshes the index, and a write-tree behind a -c guard"
+    );
     // A lock that a git holds while it runs is not taken for the dead add's: git makes the file empty and fills it with the index
     // it writes.
     for held in [&b""[..], &as_it_was[..]] {
@@ -424,6 +516,14 @@ async fn b860_the_stand_in_ends_the_add_that_stages_the_file_once_and_leaves_the
         assert!(
             lock.exists() && !left_by_the_dead_add(&lock),
             "a lock that holds {} bytes of a git's own was taken for the dead add's",
+            held.len()
+        );
+        // Nor by the stand-in's note: a call that takes the index lock and meets such a lock is not noted.
+        let _ = call(&dir, &["add", "-A"]);
+        assert_eq!(
+            calls_that_met_the_lock(&stand_in.met).len(),
+            3,
+            "a call that met a lock of {} bytes of a git's own was noted as one that met the dead add's",
             held.len()
         );
     }
@@ -473,10 +573,11 @@ async fn working_process(silence_s: &str, more: Vec<(&'static str, String)>) -> 
 async fn b860_a_save_whose_git_add_died_stores_its_copy_and_the_save_after_it_does_not_meet_the_lock()
  {
     let scratch = common::scratch("b860-died-add");
-    let (bin, died, whole) = dying_git(&scratch, "first.txt");
+    let stand_in = dying_git(&scratch, "first.txt");
+    let (died, whole) = (&stand_in.died, &stand_in.whole);
     let d = working_process(
         "25",
-        vec![("PATH", format!("{}:/usr/bin:/bin", bin.display()))],
+        vec![("PATH", format!("{}:/usr/bin:/bin", stand_in.bin.display()))],
     )
     .await;
     let lock = d.agent_data().join("snapshot.git/index.lock");
@@ -494,7 +595,9 @@ async fn b860_a_save_whose_git_add_died_stores_its_copy_and_the_save_after_it_do
     .await;
     // Whether that save left the lock is read at once, before the worker's log is read.
     // A lock file that is there would say less: a later look's own git holds a lock of the same name while it runs. The test asks
-    // for the lock that holds the stand-in's text ([`left_by_the_dead_add`]).
+    // for the lock that holds the stand-in's text ([`left_by_the_dead_add`]). This read is of one moment: a later look whose
+    // staging fails on the lock removes it, and a read after that finds none. What every git call that takes the index lock met is
+    // read at the end.
     let lock_left = left_by_the_dead_add(&lock);
     // The worker's own line of the copy the test looked into last: the copy that holds first.txt, when one came.
     let line = line_of_copy(&d, watch.seen).await;
@@ -518,7 +621,7 @@ async fn b860_a_save_whose_git_add_died_stores_its_copy_and_the_save_after_it_do
     );
 
     // The save after it. A copy of the whole tree cannot be made now, as on the bench, where the same file ended that git too.
-    std::fs::write(&whole, "set\n").unwrap();
+    std::fs::write(whole, "set\n").unwrap();
     std::fs::write(
         d.worktree().join("second.txt"),
         "written before the save after it\n",
@@ -546,6 +649,15 @@ async fn b860_a_save_whose_git_add_died_stores_its_copy_and_the_save_after_it_do
     assert!(second_stored, "{:?}", records(&d));
     let resp = d.wait_result().await;
     assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    // Issue 1047: no git call of the worker on the private repository that takes the index lock, in any look or in the copy of the
+    // end, started while the dead add's lock was there ([`dying_git`] notes only those). The worker removes the lock right after
+    // the staging that failed, before its next such call, so a worker that left it is seen here, whenever a later look removed it
+    // and however late the test reads. A call that only reads and meets the lock is not counted: it takes no index lock.
+    let met = calls_that_met_the_lock(&stand_in.met);
+    assert!(
+        met.is_empty(),
+        "TRIGGER PRESENT: the save whose git add died left the lock of that git, and later git calls of the worker met it: {met:?}"
+    );
     assert_eq!(
         d.summary().snapshots.failures,
         0,

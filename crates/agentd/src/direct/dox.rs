@@ -23,6 +23,7 @@
 //! and the run goes on without it; the delivery skill still writes the root at the end of the run when none exists. Only an undo that fails ends
 //! the run before the prompt, because the work tree is then not known.
 
+use crate::checked_write::{FileCalls, Host};
 use crate::workspace::{self, Worktree, WsError};
 use harness_protocol::direct::{Skill, check_skills};
 use regex::Regex;
@@ -610,21 +611,30 @@ async fn apply(
     seed: &str,
     puts: &[Put],
 ) -> Result<Result<(), Why>, String> {
+    apply_with(wt, origin, seed, puts, &Host).await
+}
+
+/// [`apply`] with the file calls of its writes given, so that a test can answer one as the session's storage did.
+async fn apply_with(
+    wt: &Worktree,
+    origin: &str,
+    seed: &str,
+    puts: &[Put],
+    calls: &dyn FileCalls,
+) -> Result<Result<(), Why>, String> {
     let repo = wt.repo.as_path();
     if let Err(why) = preconditions(wt, puts).await {
         return Ok(Err(why));
     }
-    // 1. the files, each without following a link. A file counts as touched once it is open: a write that fails after the open leaves a part.
+    // 1. the files, each a checked write that follows no link (issue 1025): a write that fails or that the storage refuses leaves its path as
+    // it stood, so only the files written before it are undone.
     let mut touched: Vec<&Put> = Vec::new();
     for put in puts {
-        match write_file(repo, put) {
+        match write_file(calls, repo, put) {
             Ok(()) => touched.push(put),
-            Err(e) => {
-                if e.opened {
-                    touched.push(put);
-                }
-                undo_files(repo, &touched)?;
-                return Ok(Err(Why::Failed(e.why)));
+            Err(why) => {
+                undo_files(calls, repo, &touched)?;
+                return Ok(Err(Why::Failed(why)));
             }
         }
     }
@@ -632,7 +642,7 @@ async fn apply(
     // already in the work tree and a filter that the repository's configuration names. The index was equal to the head's tree (preconditions), so the
     // entries other than the starter's are the ones it had; only their stat data is read again by the next `git status`.
     if let Err(e) = git_text(repo, &["read-tree", seed], &[], None).await {
-        return undone(repo, origin, &touched, git_err(&e)).await;
+        return undone(calls, repo, origin, &touched, git_err(&e)).await;
     }
     // 3. the branch, last: a compare-and-swap on the head the checkout is at
     let branch = format!("refs/heads/{}", wt.branch);
@@ -644,20 +654,21 @@ async fn apply(
     )
     .await
     {
-        return undone(repo, origin, &touched, git_err(&e)).await;
+        return undone(calls, repo, origin, &touched, git_err(&e)).await;
     }
     Ok(Ok(()))
 }
 
 /// Both undos run whatever the first one says; a failure of either is the fatal answer, because the tree is then not known.
 async fn undone(
+    calls: &dyn FileCalls,
     repo: &Path,
     origin: &str,
     touched: &[&Put],
     why: Why,
 ) -> Result<Result<(), Why>, String> {
     let index = undo_index(repo, origin).await;
-    let files = undo_files(repo, touched);
+    let files = undo_files(calls, repo, touched);
     match (index, files) {
         (Ok(()), Ok(())) => Ok(Err(why)),
         (a, b) => Err([a.err(), b.err()]
@@ -734,47 +745,205 @@ async fn preconditions(wt: &Worktree, puts: &[Put]) -> Result<(), Why> {
     Ok(())
 }
 
-/// A write that did not finish: whether the file was opened (and so may be created, truncated or partly written) or the open itself failed.
-struct WriteError {
-    opened: bool,
-    why: String,
+/// Writes the file `put` names with a checked write (issue 1025, [`checked_put`]): a new file is made only where nothing stands (the
+/// preconditions saw none), an extended file is replaced whole and keeps its permission bits. A write that failed or was refused leaves
+/// the path as it stood, so a file of the user's repository is never left cut or empty.
+fn write_file(calls: &dyn FileCalls, repo: &Path, put: &Put) -> Result<(), String> {
+    let path = repo.join(put.path);
+    let kept = match &put.was {
+        Some(_) => {
+            // The file must be one the worker may write, as when it was opened for the write: opened for writing without following a
+            // link, and not cut (no truncate). What is read is its permission set, from the open file.
+            let file = OpenOptions::new()
+                .write(true)
+                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+                .open(&path)
+                .map_err(|e| format!("{}: {e}", put.path))?;
+            Some(
+                file.metadata()
+                    .map_err(|e| format!("{}: {e}", put.path))?
+                    .permissions(),
+            )
+        }
+        None => None,
+    };
+    checked_put(calls, &path, kept.as_ref(), 0o644, put.text.as_bytes())
+        .map_err(|e| format!("{}: {e}", put.path))
 }
 
-/// Writes the file: a new one with `O_EXCL` (which refuses a link at the last name), an extended one opened without following a link.
-fn write_file(repo: &Path, put: &Put) -> Result<(), WriteError> {
-    let path = repo.join(put.path);
-    let mut options = OpenOptions::new();
-    options
-        .write(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed());
-    if put.was.is_some() {
-        options.truncate(true);
-    } else {
-        options.create_new(true).mode(0o644);
-    }
-    let mut f = options.open(&path).map_err(|e| WriteError {
-        opened: false,
-        why: format!("{}: {e}", put.path),
-    })?;
-    f.write_all(put.text.as_bytes()).map_err(|e| WriteError {
-        opened: true,
-        why: format!("{}: {e}", put.path),
+/// What follows a file's name in the name beside it that its new bytes are written to before they are renamed over it.
+pub(super) const BESIDE_SUFFIX: &str = workspace::NEW_SUFFIX;
+
+/// The checked write of a file of the checkout (issue 1025, `crate::checked_write::replace`): the bytes go to a new file beside `path`
+/// (`<name>.agentd-new`, made with `O_EXCL` and `O_NOFOLLOW`, so a name that stands there already is an error and is left alone), it is
+/// synced, its close is read, and only then is it put at `path`. `keep` is the permission set of the file it replaces: the new file gets
+/// it outright and is renamed over `path` (a link at `path` is replaced, never followed). Without `keep` the file is new: it is made with
+/// `mode` under the umask, as a plain create was, and is put at `path` only where nothing stands ([`NoReplace`]). Any failure leaves
+/// `path` as it stood and takes the file beside it away again. The error names the step and the system's words, and says when errno 28
+/// there was the storage's refusal (`crate::checked_write::refused`).
+pub(super) fn checked_put(
+    calls: &dyn FileCalls,
+    path: &Path,
+    keep: Option<&std::fs::Permissions>,
+    mode: u32,
+    bytes: &[u8],
+) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut name = path
+        .file_name()
+        .map_or_else(std::ffi::OsString::new, std::ffi::OsStr::to_os_string);
+    name.push(BESIDE_SUFFIX);
+    let beside = path.with_file_name(name);
+    let done = match keep {
+        Some(perms) => crate::checked_write::replace(
+            &crate::checked_write::ExactMode(calls),
+            &beside,
+            path,
+            perms.mode() & 0o7777,
+            bytes,
+        ),
+        None => crate::checked_write::replace(
+            &NoReplace { calls, mode, bytes },
+            &beside,
+            path,
+            mode,
+            bytes,
+        ),
+    };
+    done.map_err(|failed| {
+        if crate::checked_write::refused(&failed) {
+            format!(
+                "the session's storage refused the write ({}: {})",
+                failed.0, failed.1
+            )
+        } else {
+            format!("{}: {}", failed.0, failed.1)
+        }
     })
 }
 
-/// Puts the files back: an extended file gets its text again, a new file is removed. Every file is tried; the first failure is reported.
-fn undo_files(repo: &Path, touched: &[&Put]) -> Result<(), String> {
+/// The file calls of a checked write of a new file: the last step puts the new file at its name only where nothing stands there, so a
+/// file that appeared at the name since the preconditions looked is never replaced, as the plain create with `O_EXCL` before it never
+/// did. Three ways, each of which refuses a name that exists (a link among them) and follows none (issue 1025):
+/// 1. a hard link ([`FileCalls::link`]), then the name beside it is taken away;
+/// 2. where the storage makes no hard links ([`link_unsupported`]), a rename that replaces nothing ([`FileCalls::rename_new`]:
+///    `renameat2` with `RENAME_NOREPLACE`);
+/// 3. where the storage knows no such rename either ([`rename_unsupported`]), the file is made at its name itself: `create` (`O_EXCL`,
+///    `O_NOFOLLOW`) with `mode`, `bytes` written, synced and closed with the close read. On any failure after the create the name is
+///    removed again: the file is the worker's own, made by this call, so its removal takes nothing of the user's. Then the name beside it
+///    is taken away. Unlike ways 1 and 2 this way is not atomic: a worker killed between the create and the close leaves the file at its
+///    name with part of its bytes (a write that fails or is refused is cleaned up).
+///
+/// A name that stands (`EEXIST`) and every other error end the write at the way that met it.
+#[derive(Debug)]
+struct NoReplace<'a> {
+    calls: &'a dyn FileCalls,
+    mode: u32,
+    bytes: &'a [u8],
+}
+
+/// The kernel's `ENOTSUPP` (524), which has no name in libc ("Unknown error 524" in user space). The NFS client returns it for a hard link
+/// the server does not make: the microVM session's checkout (nfs4, vers=4.0) answers every `link` with it (issue 1025).
+const ENOTSUPP: i32 = 524;
+
+/// A hard link the file system does not make: `EPERM`, `EOPNOTSUPP`, `ENOSYS`, `EXDEV`, `EMLINK` or the kernel's [`ENOTSUPP`]. `EEXIST`
+/// is never one of them.
+fn link_unsupported(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EPERM | libc::EOPNOTSUPP | libc::ENOSYS | libc::EXDEV | libc::EMLINK | ENOTSUPP)
+    )
+}
+
+/// A no-replace rename the file system does not make: `EINVAL` (it does not know the flag), `ENOSYS`, `EOPNOTSUPP`, `EPERM` or `EXDEV`.
+/// `EEXIST` is never one of them.
+fn rename_unsupported(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP | libc::EPERM | libc::EXDEV)
+    )
+}
+
+impl NoReplace<'_> {
+    /// Way 3: the file made at `to` itself. A failure after the create removes `to` again; a create that failed made nothing to remove.
+    fn create_at(&self, to: &Path) -> std::io::Result<()> {
+        let mut file = self.calls.create(to, self.mode)?;
+        let written = self
+            .calls
+            .write(&mut file, self.bytes)
+            .and_then(|()| self.calls.sync(&file));
+        // The close ends the descriptor whatever came before it. What the write or the sync met comes first.
+        let closed = self.calls.close(file);
+        let done = written.and(closed);
+        if done.is_err() {
+            let _ = std::fs::remove_file(to);
+        }
+        done
+    }
+}
+
+impl FileCalls for NoReplace<'_> {
+    fn create(&self, path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
+        self.calls.create(path, mode)
+    }
+
+    fn write(&self, file: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+        self.calls.write(file, bytes)
+    }
+
+    fn sync(&self, file: &std::fs::File) -> std::io::Result<()> {
+        self.calls.sync(file)
+    }
+
+    fn close(&self, file: std::fs::File) -> std::io::Result<()> {
+        self.calls.close(file)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        match self.calls.link(from, to) {
+            Ok(()) => {}
+            Err(e) if link_unsupported(&e) => {
+                return match self.calls.rename_new(from, to) {
+                    Err(e) if rename_unsupported(&e) => {
+                        self.create_at(to)?;
+                        // The caller takes the name beside it away when this fails, so only the new name goes again here.
+                        std::fs::remove_file(from).inspect_err(|_| {
+                            let _ = std::fs::remove_file(to);
+                        })
+                    }
+                    other => other,
+                };
+            }
+            Err(e) => return Err(e),
+        }
+        if let Err(e) = std::fs::remove_file(from) {
+            // Two names for one file are never left: the new one goes again, and the caller takes the one beside it away.
+            let _ = std::fs::remove_file(to);
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+/// Puts the files back: an extended file gets its text again in a checked write ([`checked_put`]), a new file is removed. Every file is
+/// tried; the first failure is reported.
+fn undo_files(calls: &dyn FileCalls, repo: &Path, touched: &[&Put]) -> Result<(), String> {
     let mut failed: Option<String> = None;
     for put in touched.iter().rev() {
         let path = repo.join(put.path);
         let done = match &put.was {
-            Some(was) => OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
-                .open(&path)
-                .and_then(|mut f| f.write_all(was.as_bytes())),
-            None => std::fs::remove_file(&path),
+            Some(was) => std::fs::symlink_metadata(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|meta| {
+                    checked_put(
+                        calls,
+                        &path,
+                        Some(&meta.permissions()),
+                        0o644,
+                        was.as_bytes(),
+                    )
+                }),
+            None => std::fs::remove_file(&path).map_err(|e| e.to_string()),
         };
         if let Err(e) = done {
             failed.get_or_insert(format!("{}: {e}", put.path));
@@ -882,6 +1051,37 @@ mod tests {
             mode: "100644".to_string(),
             text: Some(text.to_string()),
         }
+    }
+
+    // Issue 1025, the lead's review: the answers that lead to the next way are exactly the ones a file system gives when it does not make
+    // the call. A name that stands (EEXIST), a refused permission (EACCES) and a full disk (ENOSPC) never do.
+    #[test]
+    fn i1025_only_an_unsupported_answer_leads_to_the_next_way() {
+        let e = std::io::Error::from_raw_os_error;
+        for errno in [
+            libc::EPERM,
+            libc::EOPNOTSUPP,
+            libc::ENOSYS,
+            libc::EXDEV,
+            libc::EMLINK,
+            524,
+        ] {
+            assert!(link_unsupported(&e(errno)), "link errno {errno}");
+        }
+        for errno in [
+            libc::EINVAL,
+            libc::ENOSYS,
+            libc::EOPNOTSUPP,
+            libc::EPERM,
+            libc::EXDEV,
+        ] {
+            assert!(rename_unsupported(&e(errno)), "rename errno {errno}");
+        }
+        for errno in [libc::EEXIST, libc::EACCES, libc::ENOSPC, libc::ENOENT] {
+            assert!(!link_unsupported(&e(errno)), "link errno {errno}");
+            assert!(!rename_unsupported(&e(errno)), "rename errno {errno}");
+        }
+        assert!(!link_unsupported(&std::io::ErrorKind::Other.into()));
     }
 
     #[test]
@@ -1337,6 +1537,374 @@ mod repo_tests {
         let seed = build_commit(&wt, &data, &origin, &puts).await.unwrap();
         assert_eq!(apply(&wt, &origin, &seed, &puts).await.unwrap(), Ok(()));
         assert!(!marker.exists(), "the filter of the repository ran");
+    }
+
+    /// Every name in the root of the checkout, so that a test sees a file left beside a target.
+    fn root_names(wt: &Worktree) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&wt.repo)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    // Issue 1025: the session's storage refuses the data of the extended file at its close. The write is a checked one, so the refusal is
+    // seen: the starter is not made, the new root goes again, and the user's file keeps its text; it is never left cut to nothing.
+    #[tokio::test]
+    async fn i1025_a_refusal_at_the_close_of_an_extended_file_is_seen_and_the_file_keeps_its_text()
+    {
+        use crate::checked_write::stand_in::RefusedAtClose;
+        let (wt, data) = repo(
+            "refused-extended",
+            &[("THIRD-PARTY-NOTICES.md", "Left pad, MIT.\n")],
+        );
+        let notices = wt.repo.join("THIRD-PARTY-NOTICES.md");
+        let origin = git_in(&wt.repo, &["rev-parse", "HEAD"]);
+        let puts = puts_for(&wt, &origin).await;
+        assert_eq!(
+            puts.iter()
+                .map(|p| (p.path, p.was.is_some()))
+                .collect::<Vec<_>>(),
+            [("AGENTS.md", false), ("THIRD-PARTY-NOTICES.md", true)],
+            "the trigger: the root is new, the notices file is extended"
+        );
+        let names = root_names(&wt);
+        let seed = build_commit(&wt, &data, &origin, &puts).await.unwrap();
+        // The root is taken, the notices file is refused at its close.
+        let calls = RefusedAtClose::after(1, 1);
+        let answer = apply_with(&wt, &origin, &seed, &puts, &calls)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&answer, Err(Why::Failed(why)) if why.contains("THIRD-PARTY-NOTICES.md")),
+            "the refusal at the close was not seen: {answer:?}"
+        );
+        assert_eq!(calls.refused(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&notices).unwrap(),
+            "Left pad, MIT.\n",
+            "the user's file keeps its text"
+        );
+        assert_eq!(
+            root_names(&wt),
+            names,
+            "the new root and every file beside a target are gone"
+        );
+        assert_eq!(git_in(&wt.repo, &["rev-parse", "HEAD"]), origin);
+        assert_eq!(git_in(&wt.repo, &["status", "--porcelain"]), "");
+    }
+
+    // Issue 1025: a refusal at the close of the new root leaves no empty root behind.
+    #[tokio::test]
+    async fn i1025_a_refusal_at_the_close_of_a_new_file_leaves_no_file() {
+        use crate::checked_write::stand_in::RefusedAtClose;
+        let (wt, data) = repo("refused-new", &[("README.md", "hello\n")]);
+        let origin = git_in(&wt.repo, &["rev-parse", "HEAD"]);
+        let puts = puts_for(&wt, &origin).await;
+        let names = root_names(&wt);
+        let seed = build_commit(&wt, &data, &origin, &puts).await.unwrap();
+        let calls = RefusedAtClose::after(0, 1);
+        let answer = apply_with(&wt, &origin, &seed, &puts, &calls)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&answer, Err(Why::Failed(why)) if why.contains("AGENTS.md")),
+            "the refusal at the close was not seen: {answer:?}"
+        );
+        assert_eq!(
+            root_names(&wt),
+            names,
+            "no empty root and no file beside it"
+        );
+        assert_eq!(git_in(&wt.repo, &["status", "--porcelain"]), "");
+    }
+
+    // Issue 1025, the lead's finding: the session's storage may make no hard links. The hard link that puts a new file at its name answers
+    // EPERM; the file is put there by a rename that replaces nothing (renameat2 RENAME_NOREPLACE), and the starter is made.
+    #[tokio::test]
+    async fn i1025_a_new_file_is_put_at_its_name_by_a_no_replace_rename_when_the_storage_makes_no_hard_links()
+     {
+        use crate::checked_write::stand_in::NoHardLinks;
+        let (wt, data) = repo("no-links-rename", &[("README.md", "hello\n")]);
+        let origin = git_in(&wt.repo, &["rev-parse", "HEAD"]);
+        let puts = puts_for(&wt, &origin).await;
+        let seed = build_commit(&wt, &data, &origin, &puts).await.unwrap();
+        let calls = NoHardLinks::over(&Host, true);
+        let answer = apply_with(&wt, &origin, &seed, &puts, &calls)
+            .await
+            .unwrap();
+        assert_eq!(
+            answer,
+            Ok(()),
+            "the starter was not made without a hard link"
+        );
+        assert_eq!(
+            calls.links_asked(),
+            2,
+            "each new file asked for a hard link"
+        );
+        assert_eq!(
+            calls.renames_asked(),
+            2,
+            "each new file was renamed instead"
+        );
+        for put in &puts {
+            assert_eq!(
+                std::fs::read_to_string(wt.repo.join(put.path)).unwrap(),
+                put.text
+            );
+        }
+        assert_eq!(
+            root_names(&wt),
+            [".git", "AGENTS.md", "README.md", "THIRD-PARTY-NOTICES.md"],
+            "no file is left beside a target"
+        );
+        assert_eq!(git_in(&wt.repo, &["rev-parse", "HEAD"]), seed);
+        assert_eq!(git_in(&wt.repo, &["status", "--porcelain"]), "");
+    }
+
+    // Issue 1025, the lead's finding: neither a hard link (EPERM) nor a no-replace rename (EINVAL: a file system without the flag) is
+    // made. The file is made at its name itself (O_EXCL, O_NOFOLLOW), written, synced and closed with the close read, and the starter is
+    // made with the mode a plain create gives.
+    #[tokio::test]
+    async fn i1025_a_new_file_is_made_at_its_name_when_neither_a_hard_link_nor_a_no_replace_rename_is_made()
+     {
+        use crate::checked_write::stand_in::NoHardLinks;
+        use std::os::unix::fs::PermissionsExt;
+        let (wt, data) = repo("no-links-create", &[("README.md", "hello\n")]);
+        let origin = git_in(&wt.repo, &["rev-parse", "HEAD"]);
+        let puts = puts_for(&wt, &origin).await;
+        let seed = build_commit(&wt, &data, &origin, &puts).await.unwrap();
+        let calls = NoHardLinks::over(&Host, false);
+        let answer = apply_with(&wt, &origin, &seed, &puts, &calls)
+            .await
+            .unwrap();
+        assert_eq!(answer, Ok(()), "the starter was not made by the fallback");
+        assert_eq!(calls.links_asked(), 2);
+        assert_eq!(calls.renames_asked(), 2);
+        for put in &puts {
+            let path = wt.repo.join(put.path);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), put.text);
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(mode & !0o644, 0, "no bit beyond 0644: {mode:o}");
+        }
+        assert_eq!(
+            root_names(&wt),
+            [".git", "AGENTS.md", "README.md", "THIRD-PARTY-NOTICES.md"],
+            "no file is left beside a target"
+        );
+        assert_eq!(git_in(&wt.repo, &["status", "--porcelain"]), "");
+    }
+
+    // Issue 1025, the lead's finding: in the fallback the storage refuses the data of the file made at its name, at the close. The refusal
+    // is seen, the name is removed again, the file beside it is gone, and the tree stands as it stood: no empty root.
+    #[tokio::test]
+    async fn i1025_a_refusal_at_the_close_in_the_fallback_leaves_no_file() {
+        use crate::checked_write::stand_in::{NoHardLinks, RefusedAtClose};
+        let (wt, data) = repo("no-links-refused", &[("README.md", "hello\n")]);
+        let origin = git_in(&wt.repo, &["rev-parse", "HEAD"]);
+        let puts = puts_for(&wt, &origin).await;
+        let names = root_names(&wt);
+        let seed = build_commit(&wt, &data, &origin, &puts).await.unwrap();
+        // The file beside the root is taken; the file the fallback makes at the root's name is refused at its close.
+        let refusing = RefusedAtClose::after(1, 1);
+        let calls = NoHardLinks::over(&refusing, false);
+        let answer = apply_with(&wt, &origin, &seed, &puts, &calls)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&answer, Err(Why::Failed(why)) if why.contains("AGENTS.md") && why.contains("refused the write")),
+            "the refusal at the close in the fallback was not seen: {answer:?}"
+        );
+        assert_eq!(refusing.refused(), 1, "the fallback's own file was refused");
+        assert_eq!(
+            root_names(&wt),
+            names,
+            "no empty root and no file beside it"
+        );
+        assert_eq!(git_in(&wt.repo, &["rev-parse", "HEAD"]), origin);
+        assert_eq!(git_in(&wt.repo, &["status", "--porcelain"]), "");
+    }
+
+    // Issue 1025, the maintainers' measurement on the microVM runtime (checkout on nfs4, vers=4.0): a hard link answers errno 524, the
+    // kernel's ENOTSUPP, and renameat2 RENAME_NOREPLACE onto a free name answers EINVAL and makes no file. The new file is put at its name
+    // by the plain create, and the starter is made.
+    #[tokio::test]
+    async fn i1025_a_hard_link_that_answers_524_leads_on_and_the_file_is_made_at_its_name() {
+        use crate::checked_write::stand_in::NoHardLinks;
+        let (wt, data) = repo("no-links-524", &[("README.md", "hello\n")]);
+        let origin = git_in(&wt.repo, &["rev-parse", "HEAD"]);
+        let puts = puts_for(&wt, &origin).await;
+        let seed = build_commit(&wt, &data, &origin, &puts).await.unwrap();
+        let calls = NoHardLinks::over(&Host, false).link_answers(524);
+        let answer = apply_with(&wt, &origin, &seed, &puts, &calls)
+            .await
+            .unwrap();
+        assert_eq!(
+            answer,
+            Ok(()),
+            "the starter was not made when the hard link answered 524"
+        );
+        assert_eq!(
+            calls.links_asked(),
+            2,
+            "each new file asked for a hard link"
+        );
+        assert_eq!(
+            calls.renames_asked(),
+            2,
+            "each new file tried the no-replace rename"
+        );
+        for put in &puts {
+            assert_eq!(
+                std::fs::read_to_string(wt.repo.join(put.path)).unwrap(),
+                put.text
+            );
+        }
+        assert_eq!(
+            root_names(&wt),
+            [".git", "AGENTS.md", "README.md", "THIRD-PARTY-NOTICES.md"],
+            "no file is left beside a target"
+        );
+        assert_eq!(git_in(&wt.repo, &["rev-parse", "HEAD"]), seed);
+        assert_eq!(git_in(&wt.repo, &["status", "--porcelain"]), "");
+    }
+
+    // Issue 1025, the lead's finding: the fallback never replaces a name that stands at the path. A file that appeared there keeps its
+    // text, the answer says the name exists, and no file is left beside it.
+    #[test]
+    fn i1025_the_fallback_replaces_no_name_that_stands() {
+        use crate::checked_write::stand_in::NoHardLinks;
+        let dir = new_dir_in(&scratch_root(), "no-links-stands", &NEXT);
+        let path = dir.join("AGENTS.md");
+        std::fs::write(&path, "someone else's\n").unwrap();
+        for renames in [true, false] {
+            let calls = NoHardLinks::over(&Host, renames);
+            let answer = checked_put(&calls, &path, None, 0o644, b"# DOX framework\n");
+            let why = answer.expect_err("a name that stands was replaced");
+            assert!(why.contains("File exists"), "renames {renames}: {why}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone else's\n");
+            let names: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                names,
+                ["AGENTS.md"],
+                "renames {renames}: no file is left beside it"
+            );
+        }
+    }
+
+    // Issue 1025, the lead's review: the session's storage can refuse the data at the sync as well. In the fallback the sync of the
+    // file made at its name is asked and its refusal seen: the name is removed again and no file is left.
+    #[test]
+    fn i1025_a_refusal_at_the_sync_in_the_fallback_leaves_no_file() {
+        use crate::checked_write::stand_in::NoHardLinks;
+        /// The host's calls, with the sync of the second file made (the fallback's own, after the one beside it) answered errno 28.
+        #[derive(Debug, Default)]
+        struct RefusedAtSecondSync {
+            made: AtomicU32,
+            syncs_refused: AtomicU32,
+        }
+        impl FileCalls for RefusedAtSecondSync {
+            fn create(&self, path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
+                self.made.fetch_add(1, Ordering::SeqCst);
+                Host.create(path, mode)
+            }
+            fn sync(&self, file: &std::fs::File) -> std::io::Result<()> {
+                if self.made.load(Ordering::SeqCst) == 2 {
+                    self.syncs_refused.fetch_add(1, Ordering::SeqCst);
+                    return Err(std::io::Error::from_raw_os_error(
+                        crate::checked_write::ENOSPC,
+                    ));
+                }
+                Host.sync(file)
+            }
+        }
+        let dir = new_dir_in(&scratch_root(), "no-links-sync", &NEXT);
+        let path = dir.join("AGENTS.md");
+        let refusing = RefusedAtSecondSync::default();
+        let calls = NoHardLinks::over(&refusing, false);
+        let why = checked_put(&calls, &path, None, 0o644, b"# DOX framework\n")
+            .expect_err("the refusal at the sync in the fallback was not seen");
+        assert!(why.contains("refused the write"), "{why}");
+        assert_eq!(refusing.syncs_refused.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "no file at the name and none beside it"
+        );
+    }
+
+    // Issue 1025: the undo of an extended file is a checked write too. The branch moved, so both files are put back; the storage refuses
+    // the put-back of the notices file at its close. The undo says that it failed (the run does not start), and the user's file is never
+    // left cut to nothing: it holds the whole text it had before the undo.
+    #[tokio::test]
+    async fn i1025_a_refused_undo_is_seen_and_leaves_no_file_cut_to_nothing() {
+        use crate::checked_write::stand_in::RefusedAtClose;
+        let (wt, data) = repo(
+            "refused-undo",
+            &[
+                ("AGENTS.md", "# Development lifecycle\nsteps\n"),
+                ("THIRD-PARTY-NOTICES.md", "Left pad, MIT.\n"),
+            ],
+        );
+        let origin = git_in(&wt.repo, &["rev-parse", "HEAD"]);
+        git_in(&wt.repo, &["commit", "-q", "--allow-empty", "-m", "later"]);
+        let puts = puts_for(&wt, &origin).await;
+        assert!(
+            puts.iter().all(|p| p.was.is_some()),
+            "the trigger: both files are extended"
+        );
+        let seed = build_commit(&wt, &data, &origin, &puts).await.unwrap();
+        // Both writes are taken; the first file the undo writes (the notices file: the undo goes backwards) is refused at its close.
+        let calls = RefusedAtClose::after(2, 1);
+        let answer = apply_with(&wt, &origin, &seed, &puts, &calls).await;
+        let fatal = answer.expect_err("the refused undo was not seen");
+        assert!(fatal.contains("THIRD-PARTY-NOTICES.md"), "{fatal}");
+        assert_eq!(calls.refused(), 1);
+        assert_eq!(
+            std::fs::read_to_string(wt.repo.join("THIRD-PARTY-NOTICES.md")).unwrap(),
+            puts[1].text,
+            "the notices file holds the whole text it had before the undo"
+        );
+        assert_eq!(
+            std::fs::read_to_string(wt.repo.join("AGENTS.md")).unwrap(),
+            "# Development lifecycle\nsteps\n",
+            "the root was put back"
+        );
+        assert_eq!(
+            root_names(&wt),
+            [".git", "AGENTS.md", "THIRD-PARTY-NOTICES.md"],
+            "no file is left beside a target"
+        );
+    }
+
+    // Issue 1025: an extended file keeps its permission bits through the checked write.
+    #[tokio::test]
+    async fn i1025_an_extended_file_keeps_its_permission_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let (wt, data) = repo(
+            "mode-kept",
+            &[("THIRD-PARTY-NOTICES.md", "Left pad, MIT.\n")],
+        );
+        let notices = wt.repo.join("THIRD-PARTY-NOTICES.md");
+        std::fs::set_permissions(&notices, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let origin = git_in(&wt.repo, &["rev-parse", "HEAD"]);
+        let puts = puts_for(&wt, &origin).await;
+        let seed = build_commit(&wt, &data, &origin, &puts).await.unwrap();
+        assert_eq!(apply(&wt, &origin, &seed, &puts).await.unwrap(), Ok(()));
+        assert_eq!(
+            std::fs::metadata(&notices).unwrap().permissions().mode() & 0o7777,
+            0o640
+        );
+        assert!(
+            std::fs::read_to_string(&notices)
+                .unwrap()
+                .starts_with("Left pad, MIT.\n\n")
+        );
     }
 
     #[tokio::test]

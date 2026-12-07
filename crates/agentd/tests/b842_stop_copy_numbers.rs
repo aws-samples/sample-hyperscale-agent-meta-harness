@@ -18,7 +18,7 @@ use crate::common;
 #[allow(unused_imports)]
 use crate::direct_support;
 
-use direct_support::{BUCKET, Direct, Opts, RUN, needs_the_base};
+use direct_support::{BUCKET, Direct, Opts, RUN, SteppedEdits, needs_the_base};
 use harness_protocol::direct::{DirectSlice, s3 as keys, validate_direct_invocation};
 use harness_protocol::envelope::EventType;
 use harness_protocol::runtime::{RepoSource, TurnOutcome};
@@ -99,9 +99,11 @@ async fn b842_b823_b841_a_restarted_session_with_a_long_timer_and_a_stop_copy_go
     let (bundle, head, base, started_from) = first_session().await;
 
     // Session 2 as the service starts it: a real worker process whose invocation names the interval of the run and the work to restore.
+    // Its engine makes its two edits one at a time (issue 1047, [`SteppedEdits`]).
+    let mut edits = SteppedEdits::new(2);
     let mut d = Direct::start_process(Opts {
         scenario: "writes_files",
-        engine_env: vec![("FAKE_ACP_SILENCE_S", "40".into())],
+        engine_env: vec![("FAKE_ACP_SILENCE_S", "40".into()), edits.engine_env()],
         // The floor of a copy that a tool call asks for, short so the test does not wait 15 s; the timer is the invocation's own.
         agentd_env: vec![("AGENTD_DIRECT_SNAPSHOT_FLOOR_MS", "50".to_string())],
         ..Opts::default()
@@ -137,12 +139,18 @@ async fn b842_b823_b841_a_restarted_session_with_a_long_timer_and_a_stop_copy_go
     assert_eq!(code, 200, "{text}");
 
     // The engine edits its files in two tool calls and is then silent: the copies those calls ask for. The timer is 15 minutes away.
-    assert!(
-        wait_for(Duration::from_secs(60), || !records(&d, 2).is_empty()).await,
-        "TRIGGER PRESENT: session 2 saved no copy after the engine's first tool call; log:\n{}",
-        d.process.as_ref().unwrap().log_text()
-    );
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    // Each edit is made when the look of the tool call before it has stored its copy and read the store's answer, so the looks of
+    // the tool calls are over when the engine goes on to its silence. Before, a sleep of 1.5 s after the first copy stood for that,
+    // and a look of the second tool call that was still under way on a loaded machine stored one copy more after the numbers below
+    // were read.
+    for n in 1..=2 {
+        assert!(
+            edits.edit_is_copied(&d, n).await,
+            "TRIGGER PRESENT: session 2 saved no copy of the engine's edit {n}; log:\n{}",
+            d.process.as_ref().unwrap().log_text()
+        );
+    }
+    edits.rest();
     let by_tool_calls = counts(&records(&d, 2));
     assert_eq!(
         by_tool_calls.first(),

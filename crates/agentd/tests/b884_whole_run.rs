@@ -14,7 +14,7 @@ use crate::common;
 use crate::direct_support;
 
 use agentd::checked_write::FileCalls;
-use agentd::direct::git_settings::Repeat;
+use agentd::direct::git_settings::{ANSWER_WITHIN, Repeat};
 use direct_support::{Direct, Opts, RUN};
 use harness_protocol::direct::s3 as keys;
 use harness_protocol::envelope::EventType;
@@ -258,6 +258,7 @@ impl FileCalls for RefusesEvery {
 const SHORT: Repeat = Repeat {
     every: Duration::from_secs(1),
     for_at_most: Duration::from_secs(2),
+    answer_within: ANSWER_WITHIN,
 };
 
 #[tokio::test(flavor = "multi_thread")]

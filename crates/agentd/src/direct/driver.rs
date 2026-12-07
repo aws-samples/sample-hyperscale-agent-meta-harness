@@ -298,6 +298,10 @@ pub(crate) struct Inner {
     /// process, and the count at the restart for a process that a fresh session started anew (`fresh::start`, the one
     /// place that starts an engine process again). A fresh session that keeps the process leaves it as it is.
     pub(crate) process_began_at: u32,
+    /// Issue 1035: the runs of the engine process that runs now that no begun prompt counts, as the rounds log numbered them
+    /// when a fresh session kept the process: the log's highest run number then less the prompts begun in the process then,
+    /// when it was above them. 0 for a new process and when no module read a number (`fresh::start` sets it in both places).
+    pub(crate) runs_not_prompted: u32,
     /// Every fresh session the run started.
     pub(crate) fresh: Vec<DirectFreshSession>,
     /// The kind of the first send of the stage in progress: what a stalled try is recorded as.
@@ -316,6 +320,7 @@ impl Inner {
             failover: FailoverRecord::default(),
             sessions: 1,
             process_began_at: 0,
+            runs_not_prompted: 0,
             fresh: Vec::new(),
             stage_kind: DirectAttemptKind::Prompt,
         }
@@ -323,14 +328,41 @@ impl Inner {
 
     /// The `session/prompt`s the driver has begun in the engine process that runs now: the collector's count less
     /// the prompts of the processes before it. The observer numbers the runs of one engine process from 1, so this is the
-    /// count the question about an open round is put with ([`Hooks::round_open`]). In a run whose engine was never started
-    /// anew it is the collector's count. The collector's count only grows and `process_began_at` was read from it, so the
-    /// count is never below it: a debug build asserts that, and the subtraction cannot go below zero.
+    /// count the question about an open round is put with ([`Hooks::round_open`]), with [`Self::process_runs`]. In a run
+    /// whose engine was never started anew it is the collector's count. The collector's count only grows and
+    /// `process_began_at` was read from it, so the count is never below it: a debug build asserts that, and the subtraction
+    /// cannot go below zero.
     pub(crate) fn process_prompts(&self, collector: &DirectCollector) -> u32 {
         debug_assert!(collector.prompts_begun() >= self.process_began_at);
         collector
             .prompts_begun()
             .saturating_sub(self.process_began_at)
+    }
+
+    /// Issue 1035: the count the question about an open round is put with. It is the prompts begun in the engine process that
+    /// runs now ([`Self::process_prompts`]) and the runs of that process that no prompt counts, as the rounds log numbered them
+    /// when a fresh session kept the process (`runs_not_prompted`). After a change of session that kept the process it is the
+    /// log's highest run number then (never below the prompts begun then) plus the prompts begun since. Rounds of the engine's
+    /// own after the change are not in it.
+    pub(crate) fn process_runs(&self, collector: &DirectCollector) -> u32 {
+        self.process_prompts(collector)
+            .saturating_add(self.runs_not_prompted)
+    }
+
+    /// Issue 1035: a fresh session keeps the engine process, and `highest` is the highest run number the modules read in the
+    /// rounds log ([`Hooks::highest_run`]); `None` when none read one. A number above the count now raises the count to it; a
+    /// number at or below it changes nothing, so a log that lags or was cut never lowers the count.
+    pub(crate) fn session_kept_process(
+        &mut self,
+        collector: &DirectCollector,
+        highest: Option<u64>,
+    ) {
+        let Some(highest) = highest else { return };
+        let highest = u32::try_from(highest).unwrap_or(u32::MAX);
+        let prompts = self.process_prompts(collector);
+        if highest > prompts.saturating_add(self.runs_not_prompted) {
+            self.runs_not_prompted = highest - prompts;
+        }
     }
 }
 
@@ -799,7 +831,7 @@ where
                             && cancel_up
                             && answered
                             && !raw.cancel_sent
-                            && hooks.round_open(inner.process_prompts(collector));
+                            && hooks.round_open(inner.process_runs(collector));
                         let stop = NoWait {
                             no_vote: voted.is_none(),
                             worked_alone: held.working || before.worked_alone || round_open,
@@ -2772,4 +2804,56 @@ where
     }
     done.usage = inner.usage.total();
     Ok(done)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod kept_process_count {
+    use super::{DirectCollector, Inner};
+    use crate::events::EventRecorder;
+
+    fn begun(n: u32) -> DirectCollector {
+        let mut c = DirectCollector::new(EventRecorder::new("run1", "direct"));
+        for _ in 0..n {
+            c.begin_prompt();
+        }
+        c
+    }
+
+    /// Issue 1035: the count of a kept engine process is the log's highest run at the change plus the prompts begun since; a
+    /// number at or below the count, or none, changes nothing; a second kept session raises it only above what it is.
+    #[test]
+    fn i1035_a_kept_session_starts_the_count_from_the_highest_run_and_never_lowers_it() {
+        let mut inner = Inner::new();
+        let mut c = begun(1);
+        assert_eq!(inner.process_runs(&c), 1);
+        // The engine made rounds 2 and 3 of its own: the log says 3 at the change, the prompt counts 1.
+        inner.session_kept_process(&c, Some(3));
+        assert_eq!(inner.process_runs(&c), 3);
+        c.begin_prompt();
+        assert_eq!(
+            inner.process_runs(&c),
+            4,
+            "the prompts begun since are added"
+        );
+        // None and a number at or below the count change nothing.
+        inner.session_kept_process(&c, None);
+        inner.session_kept_process(&c, Some(4));
+        inner.session_kept_process(&c, Some(1));
+        assert_eq!(
+            inner.process_runs(&c),
+            4,
+            "a lagging or cut log lowered the count"
+        );
+        // A second kept session after a round of its own (run 5): the count is 5, then the prompt begun since.
+        inner.session_kept_process(&c, Some(5));
+        assert_eq!(inner.process_runs(&c), 5);
+        c.begin_prompt();
+        assert_eq!(inner.process_runs(&c), 6);
+        // A number past u32 is taken as u32::MAX, and the sum never wraps.
+        inner.session_kept_process(&c, Some(u64::MAX));
+        assert_eq!(inner.process_runs(&c), u32::MAX);
+        c.begin_prompt();
+        assert_eq!(inner.process_runs(&c), u32::MAX);
+    }
 }

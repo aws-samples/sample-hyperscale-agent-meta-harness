@@ -24,7 +24,57 @@ JsonScalar: TypeAlias = None | bool | int | float | str
 FrozenJson: TypeAlias = JsonScalar | tuple["FrozenJson", ...] | Mapping[str, "FrozenJson"]
 READ_TIMEOUT_S = 30
 PROJECT = "hyperscale-agent-meta-harness"
+# The default VPC range of a stage (infra/lib/config.ts DEFAULT_VPC_CIDR; scripts/tests/test_deploy_direct.py pins the two together). Issue 1168 review, finding 2:
+# the setting VPC_SETTING names another range, a private range of /16 to /24 written as its network address (`vpc_cidr_ok`; the row of
+# scripts/lib/stage-settings.tsv holds the same rule as a pattern), so a second stage of the account takes a range that overlaps no other VPC.
 VPC_CIDR = "10.50.0.0/16"
+VPC_SETTING = "HAMH_VPC_CIDR"
+PRIVATE_RANGES = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+_VPC_CIDR_FORM = re.compile(r"(0|[1-9][0-9]{0,2})[.](0|[1-9][0-9]{0,2})[.](0|[1-9][0-9]{0,2})[.](0|[1-9][0-9]{0,2})/(1[6-9]|2[0-4])")
+
+
+def vpc_cidr_ok(value: str) -> bool:
+    """Whether `value` is a VPC range a stage takes: an IPv4 network address without leading zeros in a private range, with a prefix of /16 to /24."""
+    m = _VPC_CIDR_FORM.fullmatch(value)
+    if not m or any(int(g) > 255 for g in m.groups()[:4]):
+        return False
+    try:
+        network = ipaddress.ip_network(value, strict=True)
+    except ValueError:
+        return False
+    return any(network.subnet_of(p) for p in PRIVATE_RANGES)
+
+
+def owned_vpc_ranges(doc: object, owned_tags: Mapping[str, str]) -> tuple[tuple[str, str], ...] | None:
+    """(VPC id, range) of every VPC that carries the stage's own tags, the stage's own VPC; None for an answer of another shape."""
+    if not isinstance(doc, Mapping) or not isinstance(doc.get("Vpcs"), (list, tuple)):
+        return None
+    own: list[tuple[str, str]] = []
+    for vpc in doc["Vpcs"]:
+        if not isinstance(vpc, Mapping) or not isinstance(vpc.get("Tags", ()), (list, tuple)):
+            return None
+        tags = {t.get("Key"): t.get("Value") for t in vpc.get("Tags", ()) if isinstance(t, Mapping)}
+        if all(tags.get(k) == v for k, v in owned_tags.items()) and isinstance(vpc.get("VpcId"), str) and isinstance(vpc.get("CidrBlock"), str):
+            own.append((vpc["VpcId"], vpc["CidrBlock"]))
+    return tuple(own)
+
+
+def wanted_vpc_cidr(setting: str, own: Sequence[tuple[str, str]]) -> str:
+    """The range a deploy of the stage checks and builds: the setting (`default` is VPC_CIDR), else the range of the stage's own VPC, else VPC_CIDR."""
+    if setting:
+        return VPC_CIDR if setting == "default" else setting
+    ranges = [cidr for _vpc, cidr in own]
+    if not ranges:
+        return VPC_CIDR
+    return VPC_CIDR if VPC_CIDR in ranges else sorted(ranges)[0]
+
+
+def vpc_setting(environment: Mapping[str, str]) -> str:
+    """The trimmed value of VPC_SETTING in `environment` (the earlier spelling counts); `default` or a range vpc_cidr_ok takes, else a TargetError."""
+    word = aws_target.env_get(VPC_SETTING, environment).strip(" \t\n\r\f\v")
+    if word and word != "default" and not vpc_cidr_ok(word):
+        raise aws_target.TargetError(f"{VPC_SETTING}={word!r} is not a private range of /16 to /24 written as its network address")
+    return word
 
 
 @dataclass(frozen=True)
@@ -38,6 +88,8 @@ class Context:
     owned_tags: tuple[tuple[str, str], ...]
     # The operator the selected entry names, or None: the deploy refuses another caller of the account (reason=caller), so the preflight does too.
     operator: aws_target.Operator | None = None
+    # Issue 1168 review, finding 2: the value of VPC_SETTING ("" when unset). The range checked is `wanted_vpc_cidr` of it and of the stage's own VPC.
+    vpc_setting: str = ""
 
 
 @dataclass(frozen=True)
@@ -236,7 +288,15 @@ def _vpc_check(context: Context, reads: Mapping[str, ReadResult]) -> CheckResult
     result = reads["vpcs"]
     if result.state != "OK":
         return CheckResult("VPC_OVERLAP", "UNKNOWN", result.reason_code, _facts())
-    return evaluate_vpc_overlap(_read_document(result), context.wanted_cidr, dict(context.owned_tags))
+    document = _read_document(result)
+    own = owned_vpc_ranges(document, dict(context.owned_tags))
+    if own is None:
+        return CheckResult("VPC_OVERLAP", "UNKNOWN", "MALFORMED_RESPONSE", _facts())
+    wanted = wanted_vpc_cidr(context.vpc_setting, own)
+    if own and wanted not in [cidr for _vpc, cidr in own]:
+        # A deployed stage keeps the range of its VPC: another range would replace its network (deploy.py refuses the same with reason vpc-cidr).
+        return CheckResult("VPC_OVERLAP", "FAIL", "VPC_RANGE_CHANGED", _facts(cidr=wanted))
+    return evaluate_vpc_overlap(document, wanted, dict(context.owned_tags))
 
 
 def _no_arguments(_context: Context) -> tuple[str, ...]:
@@ -420,16 +480,23 @@ def _print_results(context: Context, results: Sequence[CheckResult], *, expected
 
 def main(argv: Sequence[str], *, environ: Mapping[str, str] | None = None, aws_bin: str | None = None) -> int:
     environment = os.environ if environ is None else environ
-    if list(argv) != ["--stage", "direct"]:
+    # Issue 1168: `--stage <name>` with any stage name aws_target.stage_name takes (direct unless the deploy names another).
+    if len(argv) != 2 or argv[0] != "--stage":
+        print("DEPLOY-PREFLIGHT USAGE arguments")
+        return 2
+    try:
+        stage = aws_target.stage_name(argv[1], {})
+    except aws_target.TargetError:
         print("DEPLOY-PREFLIGHT USAGE arguments")
         return 2
     try:
         target = aws_target.select(environment)
-        expected = tuple(zip(target.azs["direct"], target.az_ids["direct"]))
+        azs, az_ids = aws_target.stage_azs(target, stage)
+        expected = tuple(zip(azs, az_ids))
         context = Context(
-            stage="direct", region=target.region, profile=target.profile, expected_account=target.account,
+            stage=stage, region=target.region, profile=target.profile, expected_account=target.account,
             expected_azs=expected, wanted_cidr=VPC_CIDR,
-            owned_tags=(("project", PROJECT), ("stage", "direct")), operator=target.operator,
+            owned_tags=(("project", PROJECT), ("stage", stage)), operator=target.operator, vpc_setting=vpc_setting(environment),
         )
         registration = register(context, COMMON_READS, COMMON_CHECKS, engine=())
         reader = AwsReader(context, registration, aws_bin=aws_bin or environment.get("DEPLOY_AWS_BIN", "aws"),

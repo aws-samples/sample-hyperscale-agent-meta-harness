@@ -100,6 +100,47 @@ fn the_configuration_comes_from_the_environment_with_defaults() {
     assert_eq!(c.work_root, PathBuf::from("/tmp/w"));
 }
 
+/// Issue 1168: the stage name is a setting, so the delivery functions of another stage start; a word that is no stage name does not.
+#[test]
+fn another_stage_name_is_a_stage() {
+    for name in ["qa2", "canary"] {
+        let e = env(&[
+            ("BUCKET_NAME", "b"),
+            ("TABLE_NAME", "t"),
+            ("HAMH_STAGE", name),
+            ("HAMH_OWNER", "team-a"),
+        ]);
+        assert_eq!(
+            Config::from_lookup(|k| e.get(k).cloned()).unwrap().stage,
+            name
+        );
+    }
+    for bad in ["Qa2", "qa-2", "aaaaaaaaaaaa", ""] {
+        let e = env(&[
+            ("BUCKET_NAME", "b"),
+            ("TABLE_NAME", "t"),
+            ("HAMH_STAGE", bad),
+            ("HAMH_OWNER", "team-a"),
+        ]);
+        let err = Config::from_lookup(|k| e.get(k).cloned()).unwrap_err();
+        assert!(err.contains("HAMH_STAGE must be"), "{bad}: {err}");
+    }
+    // Issue 1168 review: a reserved word (the first word of names that are no stage's) is refused with the sentence that names it.
+    for bad in ["setup", "e2e"] {
+        let e = env(&[
+            ("BUCKET_NAME", "b"),
+            ("TABLE_NAME", "t"),
+            ("HAMH_STAGE", bad),
+            ("HAMH_OWNER", "team-a"),
+        ]);
+        let err = Config::from_lookup(|k| e.get(k).cloned()).unwrap_err();
+        assert!(
+            err.contains(&format!("the stage name {bad} is reserved")),
+            "{bad}: {err}"
+        );
+    }
+}
+
 #[test]
 fn the_direct_stage_is_a_stage() {
     let e = env(&[
@@ -128,7 +169,7 @@ fn a_missing_variable_or_an_unknown_stage_is_an_error_naming_it() {
     let e = env(&[
         ("BUCKET_NAME", "b"),
         ("TABLE_NAME", "t"),
-        ("HAMH_STAGE", "prod"),
+        ("HAMH_STAGE", "Prod"), // issue 1168: a lowercase "prod" is a stage name
         ("HAMH_OWNER", "team-a"),
     ]);
     assert!(

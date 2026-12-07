@@ -94,11 +94,18 @@ where
         // The prompts begun so far went to the processes before this one. The new process numbers its runs from 1,
         // and the driver counts the prompts it begins in it from here.
         inner.process_began_at = collector.prompts_begun();
+        // Issue 1035: no run of the new process was numbered before its first prompt.
+        inner.runs_not_prompted = 0;
         // The new process has run nothing: its silence is counted from now, and no tool of the old one is open.
         activity.reset_for_stage();
         step(client, collector, "initialize", "initialize", init_params())
             .await
             .map_err(|f| could_not_start(f.stage, f.err))?;
+    } else {
+        // Issue 1035: the process is kept and its observer's numbers go on. The runs it numbered before this change, the
+        // rounds of the engine's own among them, are counted from the rounds log's highest run number now.
+        let highest = collector.hooks().highest_run();
+        inner.session_kept_process(collector, highest);
     }
     // No `_meta`, and never `session/set_config_option`: the model is the one the launch pinned.
     let new = step(

@@ -254,14 +254,24 @@ async fn b881_a_refused_storage_brings_one_notice_and_the_run_stays_the_engines(
             "{kind}: {progress:?}"
         );
     }
-    assert_eq!(
-        progress.iter().filter(|v| v["kind"] == "notify").count(),
-        plain
-            .events_of(EventType::TurnProgress)
-            .iter()
-            .filter(|v| v["kind"] == "notify")
+    // Issue 967: the scenario's command failed with errno 28. In the plain run the storage took the test write after it, so that run
+    // says once that a failed command named no space left; in the run with the fault the storage notice says it instead.
+    let plain_progress = plain.events_of(EventType::TurnProgress);
+    let named = |p: &[Value]| {
+        p.iter()
+            .filter(|v| v["kind"] == "notify" && v["reason"] == "no_space_named")
             .count()
-            + 1,
+    };
+    assert_eq!(named(&plain_progress), 1, "{plain_progress:?}");
+    assert_eq!(named(&progress), 0, "{progress:?}");
+    let others = |p: &[Value]| {
+        p.iter()
+            .filter(|v| v["kind"] == "notify" && v["reason"] != "no_space_named")
+            .count()
+    };
+    assert_eq!(
+        others(&progress),
+        others(&plain_progress) + 1,
         "the storage notice is the only notice the fault added"
     );
     // The copy of the end is stored, as in the run without the fault. (How many copies a run stores before it follows the clock of

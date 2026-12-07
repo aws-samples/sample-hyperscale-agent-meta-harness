@@ -48,9 +48,16 @@ impl Config {
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Config, String> {
         let need = |k: &str| get(k).ok_or_else(|| format!("missing environment variable {k}"));
         let stage = need("HAMH_STAGE")?;
-        if !matches!(stage.as_str(), "live" | "drill" | "direct") {
+        // Issue 1168: the stage name is a setting; `live` and `drill`, the stages of the multi-agent line, stay accepted here. A reserved word is
+        // refused with the sentence that names it (issue 1168 review).
+        if let Some(why) = harness_protocol::accounts::stage_name_refusal(&stage) {
+            return Err(format!("HAMH_STAGE={stage:?} is not a stage name: {why}"));
+        }
+        if !matches!(stage.as_str(), "live" | "drill")
+            && !harness_protocol::accounts::is_deployable_stage_name(&stage)
+        {
             return Err(format!(
-                "HAMH_STAGE must be live, drill or direct, got {stage:?}"
+                "HAMH_STAGE must be live, drill, direct or another stage name (a lowercase letter and at most 10 lowercase letters or digits), got {stage:?}"
             ));
         }
         let owner = need("HAMH_OWNER")?;

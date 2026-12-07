@@ -304,7 +304,7 @@ Full-setup options:
   --build-on WHERE     runner (default: the CodeBuild runner in your account) or local (scripts/deploy.sh on this machine; you need cargo,
                        cargo-zigbuild, zig, node and docker)
   --account-id ID      the account you mean; setup stops with exit 7 when your credentials are for another one
-  --stage NAME         the stage (only direct is supported)
+  --stage NAME         the stage: direct (the default) or another name, a lowercase letter and at most 10 lowercase letters or digits
   --azs N              the number of Availability Zones of the stage (only 1 is supported)
   --invocation-logging MODE  read-only (default) or enable-and-restore: what the deploy may do with Bedrock invocation logging
   --repo-name NAME     CodeCommit repository names in which a run may open a pull request, once the operator has allowed the repository. Use a name, a prefix ending in * (team-*), or * for every name.
@@ -526,7 +526,15 @@ if [ -n "$FROM" ] && [ "$BUILD" = 1 ]; then
   usage_die "give --from or --build, not both"
 fi
 # the options of the full setup and of the lifecycle commands
-case $STAGE in direct) ;; *) usage_die "--stage must be direct, the only stage there is (got: $STAGE)" ;; esac
+# Issue 1168: the stage name is a setting (scripts/lib/aws_target.py STAGE_NAME): direct, or a lowercase letter and at most 10 lowercase letters or digits.
+case $STAGE in
+  live|drill|""|[!a-z]*|*[!a-z0-9]*) usage_die "--stage must be direct or another stage name: a lowercase letter and at most 10 lowercase letters or digits, not live or drill (got: $STAGE)" ;;
+esac
+[ "${#STAGE}" -le 11 ] || usage_die "--stage must be direct or another stage name: a lowercase letter and at most 10 lowercase letters or digits, not live or drill (got: $STAGE)"
+# The first words of names that are no stage's (scripts/lib/aws_target.py RESERVED_STAGE_WORDS, the same list and message).
+case $STAGE in
+  a5|a7|attachments|aws|backend|binfmt|build|cache|completion|creds|dev|disk|e2e|env|fleet|gates|goal|h2h|host|invlog|p|pr|prcheck|research|sandbox|scanner|scorer|semgrep|setup|shell|slot|stage|tag|tui) usage_die "--stage: the stage name $STAGE is reserved: names that begin hamh-$STAGE- or hamh_${STAGE}_ belong to something that is not a stage; choose another stage name" ;;
+esac
 case $AZS in 1) ;; *) usage_die "--azs must be 1, the number of zones the stage uses (got: $AZS)" ;; esac
 case $INV_LOGGING in read-only|enable-and-restore) ;; *) usage_die "--invocation-logging must be read-only or enable-and-restore (got: $INV_LOGGING)" ;; esac
 if [ -n "$BUILD_ON" ]; then
@@ -1590,8 +1598,8 @@ else
   # The Region matters when ham doctor will run: an endpoint is given or already stored.
   if [ -n "$ENDPOINT_NOW" ]; then check_region; fi
   case $ENDPOINT_NOW in
-    ''|*/direct) ;;
-    *) warn "the endpoint does not end with /direct. The V1ApiUrl of the stage does; without it every call is refused with HTTP 403." ;;
+    ''|*/"$STAGE") ;;
+    *) warn "the endpoint does not end with /$STAGE. The V1ApiUrl of the stage does; without it every call is refused with HTTP 403." ;;
   esac
 fi
 

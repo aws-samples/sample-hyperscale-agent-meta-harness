@@ -1,0 +1,23 @@
+{
+  "comment": "The one table of the stage settings that no settings record keeps (KEPT no in scripts/lib/stage-settings.tsv) and where the deployed stage shows each one. infra/test/unkept-settings.test.ts holds every row to the templates the CDK app synthesizes: the resource of `resource` in the stack hamh-direct-<stack> has the type `type`, and the property at `path` holds `value` when the deploy got `on` and is absent when it did not. scripts/tests/test_setup_unkept_settings.py serves these resources to the reader of scripts/setup/preflight.sh (pf_unkept_read) through the stand-in AWS CLI (scripts/tests/setup_fake_aws.py), so the reader and the app cannot drift apart. `on` is the word of the setting the row is synthesized with; `word` maps the value of the property back to the word setup shows (`value` means the value itself).",
+  "settings": {
+    "HAMH_SLICE_DEADLINE_S": {
+      "on": "600",
+      "stack": "orchestration",
+      "resource": "RunSessionFunction",
+      "type": "AWS::Lambda::Function",
+      "path": ["Environment", "Variables", "HAMH_SLICE_DEADLINE_S"],
+      "value": "600",
+      "word": "value"
+    },
+    "HAMH_TEST_STORAGE_REFUSAL": {
+      "on": "on",
+      "stack": "runtimes",
+      "resource": "WorkerPython",
+      "type": "AWS::BedrockAgentCore::Runtime",
+      "path": ["EnvironmentVariables", "AGENTD_TEST_STORAGE_REFUSAL"],
+      "value": "1",
+      "word": "on"
+    }
+  }
+}

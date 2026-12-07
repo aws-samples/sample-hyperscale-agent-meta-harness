@@ -6,6 +6,30 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.58] - 2026-12-07
+
+### Added
+
+- New stage setting `HAMH_VPC_CIDR`: the VPC range of a stage, a private range of /16 to /24, default `10.50.0.0/16`. A second stage in the same account deploys with a range of its own. A deployed stage keeps its range, and the `vpc-cidr` refusal names the setting.
+- New local command `ham emptied <older copy> <newer copy> [--base <file>] [--json]` compares two copies of a run's work that `ham pull` downloaded. It lists each file that is empty in the newer copy and was either not empty in the older copy or not there at all, with its size in the older copy when it had one. It reads only the two copies and the base, and asks no stage.
+- A run now gets a notice when a command fails with `no space left on device`, even when the session's storage takes writes again right after.
+
+### Changed
+
+- A stage name may no longer be one of the reserved words that begin the names of other parts of the product. Every tool refuses such a name and names the word.
+- `./setup.sh --teardown` of one stage keeps the setup runner while another stage of the account still uses it, and ends with `runner=kept`.
+- At the end of a run, each write of the git settings gets a bounded time to answer. When a write does not answer, the worker saves the copy of the end at once and reports that the write did not answer.
+- When the end of the engine's turn cuts off a copy while the worker is storing it, the worker writes a save line that says the copy ended in its store, and the copy of the end follows with the next number.
+- `./setup.sh --status` and `./setup.sh --doctor` name a test setting that the stage runs and does not keep, and an update without that setting deploys so that the setting goes off.
+- The writes the worker makes when it sets up a session (`.git/info/exclude` and the starter files of the docs, including their undo) are now checked. A write the session's storage refuses stops the setup with a sentence that names the file, and the file stays as it was.
+
+### Fixed
+
+- Setup no longer misses Ctrl-C while it waits for a command whose output it collects.
+- A cancel right after a fresh session that kept the engine process keeps the engine's outcome.
+- The notice that a copy is taking long is shown again for a later slow copy after a look that found no change.
+- A session that the stage invokes a second time goes on numbering its work copies from where the first invocation stopped.
+
 ## [5.57] - 2026-12-06
 
 ### Changed

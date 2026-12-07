@@ -27,6 +27,8 @@ use crate::b854_support;
 use crate::common;
 #[allow(unused_imports)]
 use crate::direct_support;
+#[allow(unused_imports)]
+use crate::still_there_support;
 
 use agentd::direct::recover;
 use agentd::direct::snapshot::{GiveUp, Snapshotter};
@@ -41,9 +43,11 @@ use direct_support::{
 };
 use harness_protocol::direct::{DirectSlice, s3 as keys, validate_direct_invocation};
 use harness_protocol::runtime::{PingStatus, RepoSource, TurnOutcome};
+use rustix::process::Signal;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use still_there_support::Clock;
 
 /// Every entry under `root`: its path, kind, size and time of change. The time of an object file of the engine's store is left out:
 /// git renews it when a copy uses the object again through the alternate, as it does for every copy of a working session, and
@@ -1219,8 +1223,9 @@ fn b945_a_copy_that_its_give_up_ends_while_it_runs_answers_budget_at_that_instan
 /// copy that fails while its give-up has not come keeps its own words.
 ///
 /// No read of this file leaves a git that is still there 2 s after it was ended. The worker ends git with a signal that git
-/// cannot catch, and what keeps a process after that is the machine, which a test does not hold. So the last part is a stand-in:
-/// it gives the line the words such a call says (`workspace::git_with_env_until_input`) and asks what the log would say.
+/// cannot catch, and what keeps a process after that is the machine, which a test does not hold. So the last part gives the line
+/// the words such a call says, and those words are taken from the worker's own call: a real stand-in git that ignores
+/// the signal the test ends its group with (`workspace::git_until_ended_by_for_tests`, `still_there_support`) says them.
 #[tokio::test(flavor = "multi_thread")]
 async fn b945_the_log_of_a_copy_that_ran_out_of_time_says_so_and_never_blames_the_work_tree() {
     let s = stopped_session().await;
@@ -1283,7 +1288,7 @@ async fn b945_the_log_of_a_copy_that_ran_out_of_time_says_so_and_never_blames_th
 
     // A git that could not be ended, by a stand-in: the words of its call are given to the line. The step and the process that
     // stayed are in it. The forms after it are the ones the reads of this file log, asked the same way.
-    for (ended, line) in [
+    let typed = [
         (
             "snapshot: git: git bundle: given up before it had ended; the process was still there 2 s after it was ended",
             "the read's time ended before it was made; git bundle: given up before it had ended; the process was still there 2 s \
@@ -1305,7 +1310,28 @@ async fn b945_the_log_of_a_copy_that_ran_out_of_time_says_so_and_never_blames_th
             "snapshot: the work tree has not answered an earlier call; its ignore rules was not read",
             "the read's time ended before it was made; its ignore rules was not read",
         ),
-    ] {
+    ];
+    // Issue 974: the words of the three git calls are the product's. Each is said by a real call of the worker that was given up while
+    // a stand-in git ran (`still_there_support`): one whose stand-in stayed after its group was ended, two whose stand-in went. The copy
+    // puts `snapshot: ` in front of a call's error (`snapshot::ws`). A change of the words in `workspace.rs` or of the typed words
+    // above, without the other, fails here.
+    for ((step, signal, clock), (ended, _)) in [
+        ("bundle", Signal::TERM, Clock::Paused),
+        ("add", Signal::KILL, Clock::Wall),
+        ("write-tree", Signal::KILL, Clock::Wall),
+    ]
+    .into_iter()
+    .zip(typed)
+    {
+        let said = still_there_support::given_up(&format!("said-{step}"), step, signal, clock);
+        still_there_support::wait_ended(said.pid);
+        assert_eq!(
+            said.said.map_err(|e| format!("snapshot: {e}")),
+            Err(ended.to_string()),
+            "the typed words of a `git {step}` that was given up are what the worker's call says"
+        );
+    }
+    for (ended, line) in typed {
         assert_eq!(
             recover::copy_out_of_time(ended),
             line,

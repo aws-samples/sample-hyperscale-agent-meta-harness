@@ -1,6 +1,9 @@
 """scripts/teardown.sh: tear one stage down and prove what is left (within the stage limits).
 
-  teardown.sh --stage direct [--e2e-only] [--dry-run] [--yes] [--names new|old|both] [--network-wait-minutes N|full]
+  teardown.sh --stage direct|<name> [--e2e-only] [--dry-run] [--yes] [--names new|old|both] [--network-wait-minutes N|full]
+
+The stage is `--stage` or HAMH_STAGE_NAME (issue 1168; aws_target.stage_name): unset is direct. Every name below is derived from it, so a teardown of one
+stage reads and removes only the names of that stage and leaves another stage of the same account as it was.
 
 Names: a stage can be deployed under the current names or under the names that releases before the rename used. A generation
 owns a name only when the name prefix and the project tag are both its own: a stack with the prefix of one and the tag of the other is foreign, is named on a `kept:` line
@@ -36,7 +39,7 @@ teardown goes on; the inventory shows what it left):
    search provider: each target first, then the gateway once the last target is gone, because a gateway with a target cannot be
    deleted and a target goes asynchronously); the stage's tagged buckets (emptied, then
    deleted) and ECR repositories; log groups tagged for the stage in the three inference Regions
-   and those under /aws/bedrock-agentcore/runtimes/hamh_<stage>, /aws/lambda/hamh-<stage>-
+   and those under /aws/bedrock-agentcore/runtimes/hamh_<stage>_, /aws/lambda/hamh-<stage>-
    and /aws/codebuild/hamh-<stage>- (the name is the ownership proof for groups a service created
    without tags); KMS keys tagged for the stage scheduled
    for deletion in 7 days (a longer schedule, such as CloudFormation's 30-day default, is cancelled
@@ -1043,7 +1046,8 @@ class Teardown:
                          "--repository-name", repo["repositoryName"], "--force")
 
     def log_group_prefixes(self) -> tuple[str, ...]:
-        return (f"/aws/bedrock-agentcore/runtimes/{self.u}", f"/aws/lambda/{self.p}-", f"/aws/codebuild/{self.p}-")
+        # Each prefix ends in a separator, so a stage whose name begins with this one (qa2 for qa, issue 1168) is never matched.
+        return (f"/aws/bedrock-agentcore/runtimes/{self.u}_", f"/aws/lambda/{self.p}-", f"/aws/codebuild/{self.p}-")
 
     def log_groups(self) -> list[tuple[str, str]]:
         """(region, name) of the stage's log groups: tagged in every Region, or under the three prefixes."""
@@ -1621,13 +1625,13 @@ class Teardown:
 
 
 def usage(msg: str) -> int:
-    print(f"teardown.sh: {msg}\nusage: scripts/teardown.sh --stage direct [--e2e-only] [--dry-run] [--yes] [--names new|old|both] [--network-wait-minutes N|full]", file=sys.stderr)
+    print(f"teardown.sh: {msg}\nusage: scripts/teardown.sh --stage direct|<name> [--e2e-only] [--dry-run] [--yes] [--names new|old|both] [--network-wait-minutes N|full]", file=sys.stderr)
     return 2
 
 
 def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(add_help=False)
-    p.add_argument("--stage", choices=("direct",))
+    p.add_argument("--stage")
     p.add_argument("--e2e-only", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--yes", action="store_true")
@@ -1637,8 +1641,14 @@ def main(argv: list[str]) -> int:
         args, extra = p.parse_known_args(argv)
     except SystemExit:
         return usage("bad arguments")
-    if extra or not args.stage:
+    if extra or not (args.stage or aws_target.env_get(aws_target.STAGE_NAME_ENV).strip()):
         return usage("bad arguments" if extra else "--stage is required")
+    try:
+        # Issue 1168: --stage or HAMH_STAGE_NAME names the stage; its names (hamh-<stage>-*, hamh_<stage>_*, /hamh/<stage>/) are the only ones this run
+        # touches, so the teardown of one stage leaves every other stage of the account as it was. Two different names, or no stage name, are refused.
+        args.stage = aws_target.stage_name(args.stage)
+    except aws_target.TargetError as e:
+        return usage(str(e))
     # How long to wait for AWS to release AgentCore's network interface. The flag, else TEARDOWN_NETWORK_TIMEOUT_S (seconds), else one hour; both are checked before any AWS call.
     wait_s: float | None = None
     if len(args.network_wait_minutes) > 1:

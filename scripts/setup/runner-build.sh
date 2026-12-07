@@ -6,7 +6,7 @@
 #   SETUP_SOURCE_SHA256 the SHA-256 (64 hex) of the source archive setup.sh uploaded     SETUP_CONFIG_SHA256  the SHA-256 (64 hex) of the account file it uploaded
 #                       Other principals of the account may be able to write the bucket, so the bytes this script reads are hashed and compared with what setup.sh sent in
 #                       the build environment (which the bucket cannot change) before anything of them is used.
-#   SETUP_STAGE        direct (the default; the only stage)      SETUP_AZS  1 (the default; the only count)
+#   SETUP_STAGE        direct (the default) or another stage name SETUP_AZS  1 (the default; the only count)
 #   SETUP_ACTION        deploy (the default) or bootstrap-template. `setup.sh` starts it with bootstrap-template in an account that has no CDK bootstrap: the build prints
 #                       the bootstrap template with the pinned CDK CLI and puts it in the bucket (phases inputs, fetch, toolchain, account-file, template). Any other value,
 #                       teardown included, stops the build in inputs: `setup.sh --teardown` runs on the user's machine with the user's own credentials and starts no build.
@@ -238,7 +238,12 @@ fail() { fail_run "$CUR_PHASE" "$1"; }
 phase_inputs() {
   local re_src='^source/[0-9a-f]{40}\.zip$' re_cfg='^config/accounts-[0-9a-f]{12}\.json$' re_bin='^[a-z][a-z0-9-]{0,30}$' re_sha='^[0-9a-f]{64}$'
   [ "$ACTION" = deploy ] || [ "$ACTION" = bootstrap-template ] || fail "SETUP_ACTION must be deploy or bootstrap-template, not '$ACTION'"
-  [ "$STAGE" = direct ] || fail "SETUP_STAGE must be direct, not $STAGE"
+  # Issue 1168: direct or another stage name (scripts/lib/aws_target.py STAGE_NAME): a lowercase letter, then at most 10 lowercase letters or digits.
+  local re_stage='^[a-z][a-z0-9]{0,10}$'
+  { [[ $STAGE =~ $re_stage ]] && [ "$STAGE" != live ] && [ "$STAGE" != drill ]; } ||
+    fail "SETUP_STAGE must be direct or another stage name (a lowercase letter and at most 10 lowercase letters or digits), not $STAGE"
+  # The first words of names that are no stage's (scripts/lib/aws_target.py RESERVED_STAGE_WORDS, the same list and message).
+  case $STAGE in a5|a7|attachments|aws|backend|binfmt|build|cache|completion|creds|dev|disk|e2e|env|fleet|gates|goal|h2h|host|invlog|p|pr|prcheck|research|sandbox|scanner|scorer|semgrep|setup|shell|slot|stage|tag|tui) fail "SETUP_STAGE: the stage name $STAGE is reserved: names that begin hamh-$STAGE- or hamh_${STAGE}_ belong to something that is not a stage; choose another stage name" ;; esac
   [ "$AZS" = 1 ] || fail "SETUP_AZS must be 1, not $AZS"
   [[ ${SETUP_SOURCE_KEY:-} =~ $re_src ]] || fail "SETUP_SOURCE_KEY must be source/<40 hex commit>.zip, not '${SETUP_SOURCE_KEY:-}'"
   [[ ${SETUP_CONFIG_KEY:-} =~ $re_cfg ]] || fail "SETUP_CONFIG_KEY must be config/accounts-<12 hex>.json, not '${SETUP_CONFIG_KEY:-}'"

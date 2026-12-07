@@ -45,6 +45,13 @@ fn samples() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
             ],
         ),
         ("link", vec![vec![RUN]]),
+        (
+            "emptied",
+            vec![
+                vec!["old.bundle", "new.bundle"],
+                vec!["old.bundle", "new.bundle", "--base", "base.bundle"],
+            ],
+        ),
         ("doctor", vec![vec![], vec!["--catalog-max-age", "24"]]),
         (
             "rules",

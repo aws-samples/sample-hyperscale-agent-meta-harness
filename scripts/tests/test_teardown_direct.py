@@ -2,7 +2,7 @@
 
 Teardown finds a stage's resources by the name prefix `hamh-<stage>` / `hamh_<stage>` and by the tag pair `project` + `stage`. The world here
 is a deployed direct stage next to the foreign resources of the account (the model of test_teardown.py): `--stage direct` lists and
-deletes the direct resources only, and the stages the line retired (live, drill) are no longer a choice.
+deletes the direct resources only, and the stages the line retired (live, drill) are no longer a choice (another stage name: test_stage_name.py).
 """
 
 from __future__ import annotations
@@ -73,8 +73,10 @@ class DirectStage(tt.TeardownCase):
         left = {r.get("name") for r in self.get()["resources"] if r["type"] == "project"}
         self.assertNotIn("hamh-direct-image-build", left)
 
-    def test_direct_is_the_only_stage(self) -> None:
-        for stage in ("prod", "live", "drill"):
+    def test_a_word_that_is_no_stage_name_is_refused(self) -> None:
+        # Issue 1168: any lowercase stage name is a stage (test_stage_name.py tears a second stage down); a malformed word and the stages the line
+        # retired are usage errors before any AWS call.
+        for stage in ("Prod", "qa-2", "live", "drill"):
             proc = self.run_teardown("--stage", stage, "--yes")
             self.assertEqual(proc.returncode, 2, stage)
             self.assertIn("direct", proc.stderr)

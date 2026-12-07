@@ -308,8 +308,9 @@ class FullRefusalCase(FullBase):
         self.assertIn("--region", p.stderr)
 
     def test_other_options_that_cannot_go_with_the_full_setup_are_usage_errors(self) -> None:
+        # Issue 1168: a lowercase stage name is a stage, so the bad --stage is a word that is no stage name.
         art = self.make_artifact()
-        for args in (("--from", str(art)), ("--build",), ("--endpoint", self.ENDPOINT), ("--client-only",), ("--stage", "other"), ("--azs", "2"),
+        for args in (("--from", str(art)), ("--build",), ("--endpoint", self.ENDPOINT), ("--client-only",), ("--stage", "Other"), ("--azs", "2"),
                      ("--build-on", "moon"), ("--invocation-logging", "loud"), ("--revision", "main")):
             with self.subTest(args=args):
                 p = self.run_full(*self.ARGS, *args)
@@ -426,6 +427,19 @@ class FullPreviewCase(FullBase):
         self.assertRegex(p.stdout, r"(?m)^would .*runner")
         self.assertIn("NAT gateway", p.stdout)
         self.assertFalse(self.installed().exists())
+
+    def test_a_dry_run_of_another_stage_name_plans_that_stage(self) -> None:
+        # Issue 1168: the stage name is a setting; --stage qa2 plans stage qa2, and a word that is no stage name is a usage error before any call.
+        p = self.run_full("--full", "--profile", "work", "--region", "us-east-1", "--stage", "qa2", "--dry-run")
+        self.assertEqual(p.returncode, 0, self.out(p))
+        self.assertEqual(self.mutations(), [])
+        self.assertRegex(p.stdout, r"(?m)^\s*stage:\s+qa2$")
+        for bad in ("Qa-2", "live", "a" * 12):
+            with self.subTest(bad=bad):
+                p = self.run_full("--full", "--profile", "work", "--region", "us-east-1", "--stage", bad, "--dry-run")
+                self.assertEqual(p.returncode, 2, self.out(p))
+                self.assertIn("--stage", p.stderr)
+                self.assertEqual(self.mutations(), [])
 
     def test_the_plan_names_the_account_zone_commit_permissions_and_every_cost_item(self) -> None:
         commit = self.commit()

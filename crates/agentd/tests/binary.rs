@@ -53,6 +53,52 @@ fn serve_answers_ping_until_killed() {
     assert!(v["time_of_last_update"].as_u64().unwrap() > 0);
 }
 
+/// `agentd serve --listen 127.0.0.1:0` takes a free port of its own and its listening line names the port it got, so a caller that
+/// starts it never picks a port, lets it go and hands it over. The worker answers `/ping` at the address of that line.
+#[test]
+fn serve_on_port_0_takes_its_own_port_and_names_it() {
+    let d = scratch("bin-serve-port-0");
+    let log_file = d.join("agentd.log");
+    let mut child = Command::new(EXE)
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env("AGENTD_WORKSPACE_ROOT", d.join("ws"))
+        .env("AGENTD_DATA_ROOT", d.join("data"))
+        .env("AGENTD_RUNTIME_DIR", d.join("run"))
+        .env_remove("AGENTD_EXE")
+        .stderr(std::fs::File::create(&log_file).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let addr = loop {
+        let log = std::fs::read_to_string(&log_file).unwrap_or_default();
+        if let Some(addr) = log
+            .lines()
+            .find_map(|l| l.strip_prefix("agentd: listening on "))
+        {
+            break addr.to_string();
+        }
+        if Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("agentd serve never said where it listens:\n{log}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let out = Command::new("curl")
+        .args(["-s", &format!("http://{addr}/ping")])
+        .output()
+        .unwrap();
+    child.kill().unwrap();
+    let _ = child.wait();
+    let port: u16 = addr.rsplit_once(':').unwrap().1.parse().unwrap();
+    assert_ne!(
+        port, 0,
+        "the listening line names the port the worker got, not the 0 it was given: {addr}"
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    assert_eq!(v["status"], "Healthy", "/ping at {addr}");
+}
+
 #[test]
 fn a_taken_port_exits_1_and_usage_errors_exit_2() {
     let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -18,7 +18,9 @@ use agentd::BoxFuture;
 use agentd::checked_write::{self, FileCalls, Host};
 use agentd::direct::classify;
 use agentd::direct::disk::{DiskProbe, Limits, Reading};
-use agentd::direct::git_settings::{self, NotPutBack, REPEAT_EVERY, REPEAT_FOR, Repeat};
+use agentd::direct::git_settings::{
+    self, ANSWER_WITHIN, NotPutBack, REPEAT_EVERY, REPEAT_FOR, Repeat,
+};
 use agentd::direct::marker;
 use agentd::direct::snapshot::TREE_ANSWER_LIMIT;
 use agentd::direct::storage_watch::{HostWrites, StorageWatch, WatchSetup, WriteError};
@@ -49,6 +51,7 @@ const CHANGED: &str = "Cline stopped: the harness ended the run (agentd did not 
 const QUICK: Repeat = Repeat {
     every: Duration::from_millis(5),
     for_at_most: Duration::from_secs(2),
+    answer_within: ANSWER_WITHIN,
 };
 
 fn no_space() -> std::io::Error {
@@ -397,7 +400,8 @@ async fn b890_when_the_bound_runs_out_the_end_names_the_storage_and_the_newest_c
         Repeat::default(),
         Repeat {
             every: REPEAT_EVERY,
-            for_at_most: REPEAT_FOR
+            for_at_most: REPEAT_FOR,
+            answer_within: ANSWER_WITHIN,
         }
     );
     let wt = checkout("b890-bound").await;
@@ -623,6 +627,7 @@ async fn b890_an_error_that_is_not_errno_28_is_not_repeated() {
         let quick = Repeat {
             every: Duration::from_millis(5),
             for_at_most: Duration::from_millis(20),
+            answer_within: ANSWER_WITHIN,
         };
         // The session's clock, stopped: the pauses pass at once and are counted, and the time a try takes on this machine is
         // not part of them. The bound counts from the first try, so on a running clock a first try that outlasts it is the only
@@ -1167,6 +1172,7 @@ async fn b890_a_write_that_took_long_is_not_followed_by_a_burst_of_tries() {
         Repeat {
             every,
             for_at_most: Duration::from_secs(4),
+            answer_within: ANSWER_WITHIN,
         },
         &sink(&log),
         None,

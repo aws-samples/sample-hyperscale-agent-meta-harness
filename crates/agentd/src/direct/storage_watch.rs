@@ -73,6 +73,12 @@ use std::time::Instant;
 
 /// The reason word of the notice.
 pub const REASON: &str = "storage_refused";
+/// Issue 967: the reason word of the notice of a failed command whose result named no space left on device while the worker's own
+/// test write after it worked ([`NAMED_SENTENCE`]).
+pub const NAMED_REASON: &str = "no_space_named";
+/// Issue 967: what that notice says. A refusal that begins and ends inside one command is over before the worker can test the
+/// storage, so the worker says what it saw: the command's error and its own write that worked. One notice line of the client.
+pub const NAMED_SENTENCE: &str = "A command failed with no space left on device, and ham's own test write right after it worked. A file the command wrote can be empty.";
 /// The name of the test file in the run's folder.
 pub const TEST_FILE: &str = ".ham-storage-test";
 /// The size of the test write.
@@ -416,6 +422,8 @@ struct State {
     refusal_seen: bool,
     /// The test switch has made its one answer.
     switch_spent: bool,
+    /// Issue 967: the notice of a failed command that named no space left ([`NAMED_REASON`]) was recorded in this session.
+    named_told: bool,
     /// The newest result applied was a write the storage took. It says whether a stretch is open when the walk of the
     /// session's first notice answers, because other writes are applied while the files are measured.
     took_last: bool,
@@ -457,6 +465,8 @@ struct Asked {
     /// A tool result named no space left on device while this write, which something else had asked for, had not
     /// started. The write is made after the result and answers it too.
     tool_named: bool,
+    /// Issue 967: a tool result that named the words was of a call that failed.
+    failed: bool,
 }
 
 #[derive(Debug)]
@@ -579,7 +589,7 @@ impl StorageWatch {
                         .unwrap_or_else(|p| p.into_inner())
                         .take();
                     if let Some(asked) = next {
-                        inner.test(asked.seen, asked.tool_named).await;
+                        inner.test(asked.seen, asked.tool_named, asked.failed).await;
                         inner.answered.fetch_add(1, Ordering::SeqCst);
                         continue;
                     }
@@ -601,19 +611,32 @@ impl StorageWatch {
     /// test write, which keeps the word of the first. A tool result that finds the write of something else pending is
     /// remembered with it, so that the log says that a test write worked after that result too.
     pub fn wake(&self, seen: Seen) {
+        self.wake_with(seen, false);
+    }
+
+    /// Issue 967: [`Self::wake`] for a tool result that named no space left on device, with whether its call failed. When the storage
+    /// takes the test write that answers a failed call and no stretch is open, the session's first such answer brings the notice
+    /// [`NAMED_REASON`]: the refusal the command met is then over, and the worker says what it saw.
+    pub fn wake_after_tool_result(&self, failed: bool) {
+        self.wake_with(Seen::ToolResult, failed);
+    }
+
+    fn wake_with(&self, seen: Seen, failed: bool) {
         let mut pending = self.inner.pending.lock().unwrap_or_else(|p| p.into_inner());
         match pending.as_mut() {
             None => {
                 *pending = Some(Asked {
                     seen,
                     tool_named: false,
+                    failed,
                 });
                 self.inner.asked.fetch_add(1, Ordering::SeqCst);
             }
             Some(first) if seen == Seen::ToolResult && first.seen != Seen::ToolResult => {
                 first.tool_named = true;
+                first.failed |= failed;
             }
-            Some(_) => {}
+            Some(first) => first.failed |= failed,
         }
         drop(pending);
         // Issue 1129: the words of a tool result also have the root volume looked at, where the copies are made.
@@ -627,7 +650,7 @@ impl StorageWatch {
     /// fresh measurement of the disks after an engine error, whether the run then stops or goes on, and once more at the stop after
     /// every route refused the switch; the words of a stop depend on the answer.
     pub async fn test_now(&self, seen: Seen) -> StorageWrite {
-        self.inner.test(seen, false).await
+        self.inner.test(seen, false, false).await
     }
 
     /// [`Self::marker_write_for`] for a stored copy the bucket gave a version (`Some`) or for the marker of a session's start (`None`).
@@ -766,8 +789,8 @@ impl Drop for WalkOut<'_> {
 
 impl Inner {
     /// One test write under the lock, and its result applied. `tool_named`: a tool result named no space left on device while
-    /// this write, which `seen` had asked for, had not started.
-    async fn test(&self, seen: Seen, tool_named: bool) -> StorageWrite {
+    /// this write, which `seen` had asked for, had not started. `failed`: such a tool result was of a call that failed.
+    async fn test(&self, seen: Seen, tool_named: bool, failed: bool) -> StorageWrite {
         let mut st = self.state.lock().await;
         // The switch of the live test row: one answer, to a test write that a tool result asked for once a copy of the session is
         // marked, so that the notice names a copy and the row can download it.
@@ -789,6 +812,15 @@ impl Inner {
         // so, as `step` does for a write that the tool result itself asked for.
         let answered_a_tool_result =
             tool_named && result == StorageWrite::Took && st.open.is_none();
+        // Issue 967: a failed call named the words and the storage took the write after it, with no stretch open.
+        let tell_named = failed
+            && (tool_named || seen == Seen::ToolResult)
+            && result == StorageWrite::Took
+            && st.open.is_none()
+            && !std::mem::replace(&mut st.named_told, true);
+        if tell_named {
+            self.named_notice();
+        }
         self.step(st, seen, &result, false).await;
         if answered_a_tool_result {
             self.setup.log.line(&format!(
@@ -874,6 +906,24 @@ impl Inner {
             )),
             None => {}
         }
+    }
+
+    /// Issue 967: the notice of a failed command that named no space left on device while the worker's test write after it worked.
+    /// It goes to the event log only, as the storage notice does, and is said once in a session.
+    fn named_notice(&self) {
+        self.setup.log.line(
+            "direct turn storage: a failed tool call named no space left on device and the test write after it worked; the run says so once in this session",
+        );
+        self.setup.rec.record(
+            EventType::TurnProgress,
+            json!({
+                "turn": DIRECT_TURN,
+                "kind": "notify",
+                "reason": NAMED_REASON,
+                "outageMinutes": null,
+                "detail": NAMED_SENTENCE,
+            }),
+        );
     }
 
     /// Issue 1129: one notice about the root volume (`notify`, reason `disk_low`, the word the client shows for a disk that runs

@@ -20,6 +20,11 @@
 //! * **The bound is the storage's time.** What the first refusal brought (the copy of the end, the watch's first notice) does not
 //!   use it up: the grid of the tries is moved on by the time that took, so the tries after it still stand [`REPEAT_EVERY`] apart
 //!   for [`REPEAT_FOR`], and the end's "for 270 s" is true.
+//! * **A try that does not answer is not waited for without end**. A try that has not answered within
+//!   [`ANSWER_WITHIN`] brings what the first refusal brings (the copy of the end, once), and the wait for it ends with the bound. No
+//!   second try starts beside one in flight. When the bound runs out with a try in flight, the try is let go and the end of the run
+//!   says that the storage did not answer the write ([`NotPutBack::NoAnswer`], `classify::settings_write_unanswered`). The reads
+//!   of the comparison are part of the try and are bounded with it; the renames of the hidden paths before it are not.
 //! * **When the bound runs out** agentd runs no git in the checkout, as for a repository it does not trust, and the end of the run
 //!   says that the storage refused the write ([`NotPutBack::Refused`], `classify::settings_write_refused`). It never says that the
 //!   repository changed.
@@ -45,6 +50,10 @@ pub const REPEAT_FOR: Duration = Duration::from_secs(270);
 /// [`TREE_ANSWER_LIMIT`]). That test write has no pace of its own: it is made when something asks for it.
 pub const REPEAT_EVERY: Duration = TREE_ANSWER_LIMIT;
 
+/// How long one try of the write is waited for before the copy of the end is saved while the wait goes on: the time one
+/// test write of the storage watch is waited for, as for the pause.
+pub const ANSWER_WITHIN: Duration = TREE_ANSWER_LIMIT;
+
 /// The worker's log line when the copy of the end was stored before the wait on the storage.
 pub const COPIED_BEFORE_WAIT: &str =
     "direct turn git settings: the end state of the work was copied before the wait";
@@ -59,6 +68,9 @@ pub struct Repeat {
     pub every: Duration,
     /// No try starts later than this after the first one. The time of what is done at the first refusal is not counted.
     pub for_at_most: Duration,
+    /// A try that has not answered within this brings what the first refusal brings, and a try is given at least this
+    /// long to answer before the end gives up on it, also when it started near the end of the bound.
+    pub answer_within: Duration,
 }
 
 impl Default for Repeat {
@@ -66,6 +78,7 @@ impl Default for Repeat {
         Self {
             every: REPEAT_EVERY,
             for_at_most: REPEAT_FOR,
+            answer_within: ANSWER_WITHIN,
         }
     }
 }
@@ -84,6 +97,14 @@ pub enum NotPutBack {
         /// The step of the last try that was refused, with the system's words.
         last: String,
     },
+    /// A try of the write had not answered when the bound ran out. The try is let go; nothing says that the repository
+    /// changed.
+    NoAnswer {
+        /// The bound, in seconds.
+        secs: u64,
+        /// How many tries the storage refused before the one that did not answer.
+        refused_before: u32,
+    },
     /// The checkout is not one agentd runs git in: `.git` moved or redirected, a settings file that does not read as it did, or a
     /// file call that failed in another way than errno 28.
     Other(WsError),
@@ -100,6 +121,13 @@ impl std::fmt::Display for NotPutBack {
             } => write!(
                 f,
                 "the session's storage refused the write of {file} for {secs} s ({tries} tries; the last answer was {last})"
+            ),
+            Self::NoAnswer {
+                secs,
+                refused_before,
+            } => write!(
+                f,
+                "the session's storage did not answer the write of the git settings for {secs} s ({refused_before} tries refused before it)"
             ),
             Self::Other(e) => write!(f, "{e}"),
         }
@@ -121,8 +149,9 @@ fn tries_word(n: u32) -> &'static str {
 /// Puts the git settings of the checkout back as `state` holds them, and repeats the write while the session's storage answers
 /// errno 28 (`repeat`). `calls` are the file calls of the write, and `watch` is told each answer. The file calls run on a thread of
 /// their own; between two tries this waits without holding anything. `at_first_refusal` is called once, after the first refused
-/// write, before the watch is told of it and before the first pause, and never when no write is refused: what must not wait for
-/// the storage is done there. The time it takes is not part of the bound.
+/// write, before the watch is told of it and before the first pause, or once a try has not answered within `answer_within`, and
+/// never when every try answers in time and none is refused: what must not wait for the storage is done there. The time it takes is
+/// not part of the bound. A try still in flight when the bound runs out is let go ([`NotPutBack::NoAnswer`]).
 pub async fn put_back<F>(
     state: &GitState,
     wt: &Worktree,
@@ -143,12 +172,53 @@ where
     let mut refused: u32 = 0;
     let mut at_first_refusal = Some(at_first_refusal);
     loop {
-        let (state, wt, calls) = (state.clone(), wt.clone(), calls.clone());
-        let tried = match tokio::task::spawn_blocking(move || {
-            state.restore_with(&wt, calls.as_ref())
-        })
-        .await
-        {
+        let (state_now, wt_now, calls_now) = (state.clone(), wt.clone(), calls.clone());
+        let mut task = tokio::task::spawn_blocking(move || {
+            state_now.restore_with(&wt_now, calls_now.as_ref())
+        });
+        // Issue 921: a try is waited for until the bound runs out, never longer, and no second try starts while it is in flight. A try
+        // that has not answered within `answer_within` brings what the first refusal brings: the copy of the end does not wait for a
+        // storage that does not answer. A try that starts near the end of the bound still has `answer_within` to answer in.
+        let at_least = Instant::now() + repeat.answer_within;
+        let mut first_wait = Some(at_least);
+        let joined = loop {
+            let deadline = (grid + repeat.for_at_most).max(at_least);
+            let wake = first_wait.map_or(deadline, |w| w.min(deadline));
+            tokio::select! {
+                biased;
+                joined = &mut task => break Some(joined),
+                () = tokio::time::sleep_until(wake) => {
+                    if first_wait.take().is_some() && wake < deadline {
+                        if let Some(first) = at_first_refusal.take() {
+                            log.line(&format!(
+                                "direct turn git settings: the write of the git settings has not answered for {} s; the end state of the work is copied while it is waited for, for up to {} s",
+                                repeat.answer_within.as_secs(),
+                                repeat.for_at_most.as_secs()
+                            ));
+                            let before = Instant::now();
+                            first().await;
+                            // The copy is not the storage's time: the bound starts again where it ends.
+                            grid += before.elapsed();
+                        }
+                    } else if Instant::now() >= deadline {
+                        break None;
+                    }
+                }
+            }
+        };
+        let Some(joined) = joined else {
+            // The try in flight is let go: its thread ends when the storage answers, and what it writes is the settings as the run
+            // found them. agentd runs no git in the checkout either way.
+            let secs = repeat.for_at_most.as_secs();
+            log.line(&format!(
+                "direct turn git settings not put back: the session's storage did not answer the write of the git settings for {secs} s; agentd runs no git in the checkout"
+            ));
+            return Err(NotPutBack::NoAnswer {
+                secs,
+                refused_before: refused,
+            });
+        };
+        let tried = match joined {
             Ok(done) => done,
             Err(e) => Err(WsError::Io(format!(
                 "the write of the git settings did not end: {e}"

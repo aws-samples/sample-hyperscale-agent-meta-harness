@@ -3,7 +3,7 @@
 Fakes stand in for every external tool: aws (DEPLOY_AWS_BIN, a state directory models ECR, S3,
 CloudFormation, AgentCore, EC2 and SSM), cargo (DEPLOY_CARGO_BIN), scripts/node.sh (DEPLOY_NODE_BIN,
 the CDK CLI) and scripts/codebuild-run.sh (DEPLOY_CODEBUILD_BIN). The contract:
-- stage `direct` is the only stage: any other `--stage`, an `--azs` other than 1 and a retired flag
+- stage `direct` is the default stage: a `--stage` that is no stage name (issue 1168), an `--azs` other than 1 and a retired flag
   (`--ladder-deferred`) are usage errors, as is a dirty tree (exit 2), all before any AWS call;
 - a fresh stage gets a phase-1 pass of its 9 stacks (no worker image), then the image build, then a full pass
   with the image; a stage whose image already exists gets one pass and no build (idempotent);
@@ -212,8 +212,9 @@ if (svc, op) == ("cloudformation", "describe-stacks"):
     name = arg("--stack-name")
     if not has("stack-" + name): fail(f"An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id {name} does not exist")
     body = json.loads(read("stack-" + name))
-    if name == "hamh-direct-control":
-        write_control_endpoint(body, arg("--region"))
+    if name.startswith("hamh-") and name.endswith("-control"):
+        # Issue 1168: the control stack of any stage answers the URL of its own stage (ending in /<stage>).
+        write_control_endpoint(body, arg("--region"), name[len("hamh-"):-len("-control")])
     outputs = [{"OutputKey": k, "OutputValue": v} for k, v in body.get("outputs", {}).items()]
     # A test that models a stack as CloudFormation holds it writes "status" and "tags" (a dict) into the stack file.
     out({"Stacks": [{"StackName": name, "StackStatus": body.get("status", "UPDATE_COMPLETE"), "Outputs": outputs,
@@ -2296,7 +2297,7 @@ class DeployCase(unittest.TestCase):
         self.assertEqual(self.log("aws"), [])
 
     def test_bad_flags_are_usage_errors(self) -> None:
-        for args in ((), ("--stage", "prod"), ("--stage", "live"), ("--stage", "drill"), ("--stage", "direct", "--azs", "3"),
+        for args in ((), ("--stage", "Prod"), ("--stage", "qa-2"), ("--stage", "live"), ("--stage", "drill"), ("--stage", "direct", "--azs", "3"),
                      ("--stage", "direct", "--ladder-deferred"), ("--stage", "direct", "--bogus")):
             proc = self.run_deploy(*args)
             self.assertEqual(proc.returncode, 2, args)

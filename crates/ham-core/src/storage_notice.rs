@@ -303,11 +303,23 @@ pub struct StorageSeen {
     pub recent: Vec<Recent>,
     /// A notice of the run was made by the stage's test switch.
     pub test_switch: bool,
+    /// Issue 967: the notices that a failed command named no space left on device while the worker's test write after it worked
+    /// (`crate::notice::NO_SPACE_NAMED`), over every session of the run.
+    pub named_count: u32,
+    /// The time of the run's first such notice (RFC 3339, UTC).
+    pub named_first: Option<String>,
 }
 
 impl StorageSeen {
     /// Counts the notice of `e`, if it is one.
     pub fn fold(&mut self, e: &Envelope, run_id: &str) {
+        if crate::notice::disk_reason(e) == Some(crate::notice::NO_SPACE_NAMED) {
+            self.named_count = self.named_count.saturating_add(1);
+            if self.named_first.is_none() {
+                self.named_first = Some(sanitize_line(&e.ts));
+            }
+            return;
+        }
         let Some(n) = parse(e) else {
             return;
         };
@@ -339,7 +351,7 @@ impl StorageSeen {
 /// the newest copy. For the copy a session started from, the row about how long it is kept is [`started_from_kept`].
 pub fn card_values(seen: &StorageSeen, run_id: &str) -> Vec<String> {
     let Some(first) = &seen.first else {
-        return Vec::new();
+        return named_values(seen, run_id);
     };
     let run = sanitize_line(run_id);
     let when = crate::saved_copy::utc_minute(&first.ts);
@@ -379,6 +391,31 @@ pub fn card_values(seen: &StorageSeen, run_id: &str) -> Vec<String> {
         out.push("Made by the stage's test switch: the storage refused no write.".to_string());
     }
     out
+}
+
+/// Issue 967: the rows of a run whose worker saw no refused write of its own, while a failed command named no space left on device and
+/// the test write after it worked: when first, that a file the command wrote can be empty, and the command for the newest copy. No copy
+/// from before is named: the worker cannot tell when the refusal inside the command began. Empty for a run without such a notice.
+fn named_values(seen: &StorageSeen, run_id: &str) -> Vec<String> {
+    let Some(ts) = &seen.named_first else {
+        return Vec::new();
+    };
+    let when = crate::saved_copy::utc_minute(ts);
+    let often = if seen.named_count <= 1 {
+        when
+    } else {
+        format!("{} times in this run, first {when}", seen.named_count)
+    };
+    vec![
+        format!(
+            "A command failed with no space left on device ({often}) and ham's own test write after it worked."
+        ),
+        "A file the command wrote can be empty.".to_string(),
+        format!(
+            "ham pull {} --snapshot downloads the newest copy, with the files as they are.",
+            sanitize_line(run_id)
+        ),
+    ]
 }
 
 /// [`card_values`] as the rows of the card: the label `Storage` on the first, ten spaces before the others.

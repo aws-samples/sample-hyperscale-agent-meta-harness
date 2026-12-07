@@ -22,7 +22,7 @@ builds the payloads of all three.
   `gateway.rs`), S3 and DynamoDB (`ports.rs`) are traits; `aws.rs` implements them; `git` and
   `gitleaks` run as child processes. `lambda.rs` builds the AWS-backed handlers from the function
   environment and one SDK configuration pinned to the home Region (`E2E_REGION`), and holds the per-event handlers; each
-  binary is configuration, handler and the Lambda loop. `HAMH_STAGE` is `live`, `drill` or `direct`. `HAMH_OWNER` is the stage's `owner` tag value. The CDK app sets it from the account file. It contains 1 to 64 letters, digits or `+ = . @ _ -`. A function with a missing or invalid `HAMH_OWNER` does not start. `repo-gateway` puts the value on the CodeCommit repositories it creates. The
+  binary is configuration, handler and the Lambda loop. `HAMH_STAGE` is `live`, `drill`, `direct` or another stage name (issue 1168: `harness_protocol::accounts::is_deployable_stage_name`). `HAMH_OWNER` is the stage's `owner` tag value. The CDK app sets it from the account file. It contains 1 to 64 letters, digits or `+ = . @ _ -`. A function with a missing or invalid `HAMH_OWNER` does not start. `repo-gateway` puts the value on the CodeCommit repositories it creates. The
   delivery stack's IAM condition `aws:RequestTag/owner` requires the same value.
 - Large objects travel by S3 URI (Step Functions state caps at 256 KiB): every URI input is
   `s3://<harness bucket>/runs/<runId>/...` with no empty, `.` or `..` segment (`run_object_key`).

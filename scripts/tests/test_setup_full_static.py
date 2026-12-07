@@ -264,10 +264,16 @@ class OptionConflictCase(SetupBase):
                 self.usage(cmd, "--client-only")
 
     def test_the_values_of_the_new_options_are_checked(self) -> None:
-        for args in (("--build-on", "moon"), ("--stage", "other"), ("--azs", "2"), ("--azs", "x"), ("--invocation-logging", "loud"), ("--account-id", "abc"),
-                     ("--revision", "main")):
+        for args in (("--build-on", "moon"), ("--stage", "Other"), ("--stage", "setup"), ("--stage", "live"), ("--azs", "2"), ("--azs", "x"),
+                     ("--invocation-logging", "loud"), ("--account-id", "abc"), ("--revision", "main")):
             with self.subTest(args=args):
                 self.usage("--full", *args)
+
+    def test_a_new_stage_name_passes_the_option_check(self) -> None:
+        # Issue 1168: a well-formed name other than direct is a stage; setup goes on past the options (here it stops later, for lack of the AWS CLI).
+        p = self.run_setup("--full", "--stage", "other")
+        self.assertNotEqual(p.returncode, 2, self.out(p))
+        self.assertNotIn("--stage", p.stderr)
 
     def test_a_value_is_required(self) -> None:
         for flag in ("--build-on", "--stage", "--azs", "--invocation-logging", "--account-id", "--revision"):

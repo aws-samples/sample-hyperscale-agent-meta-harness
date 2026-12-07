@@ -175,6 +175,8 @@ mod command_continue_target;
 
 mod command_direct;
 
+mod command_emptied;
+
 mod command_engine;
 
 mod command_input;
@@ -326,6 +328,8 @@ mod i1161_start_commit_row;
 mod i1165_container_signals_flag;
 
 mod i1176_keep_uploads_key;
+
+mod i967_no_space_named;
 
 mod input_fold;
 

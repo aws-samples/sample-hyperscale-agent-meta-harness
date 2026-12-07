@@ -153,6 +153,7 @@ fn b881_the_command_the_notice_prints_is_the_one_the_parser_takes() {
         }),
         recent: Vec::new(),
         test_switch: false,
+        ..StorageSeen::default()
     };
     let rows = card_values(&seen, RUN);
     let row = rows

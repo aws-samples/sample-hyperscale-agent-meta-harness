@@ -126,7 +126,16 @@ PF_HOLD_WHY=""
 PF_HOLD_NAMES=""
 PF_LIVE_READ=0
 PF_LIVE_FLAT=""
-
+# Issue 969: the stage settings that no settings record keeps (KEPT no in the registry), and where the deployed stage shows each one. One row per setting:
+# NAME|STACK|RESOURCE|TYPE|PATH|WORD|ON. The property at PATH (dotted, under Properties) of the resource RESOURCE, of the type TYPE, in the deployed template of the stack
+# hamh-<stage>-<STACK> holds the setting while the stage runs it and is absent while it does not. WORD `value`: the value itself is the setting's value; any other WORD is
+# the setting's word while the property holds ON. infra/test/fixtures/unkept-settings.json is the same table; infra/test/unkept-settings.test.ts holds it to the
+# templates the CDK app synthesizes and scripts/tests/test_setup_unkept_settings.py holds these rows to it and to the registry.
+PF_UNKEPT_READERS="HAMH_SLICE_DEADLINE_S|orchestration|RunSessionFunction|AWS::Lambda::Function|Environment.Variables.HAMH_SLICE_DEADLINE_S|value|
+HAMH_TEST_STORAGE_REFUSAL|runtimes|WorkerPython|AWS::BedrockAgentCore::Runtime|EnvironmentVariables.AGENTD_TEST_STORAGE_REFUSAL|on|1"
+# What pf_unkept_read found: one line per row of PF_UNKEPT_READERS, NAME|STATE|VALUE|WHY. STATE is on (VALUE is what the stage runs), off or unknown (WHY says why).
+PF_UNKEPT=""
+PF_UNKEPT_DONE=0
 pf_region() {
   local p
   if [ -z "${REGION:-}" ]; then
@@ -522,6 +531,66 @@ pf_live_get() {
     ''|null) return 1 ;;
   esac
   pf_canonical "$1" "$_all"
+}
+
+# pf_unkept_read: whether the stage runs each setting of PF_UNKEPT_READERS, read from its deployed templates with one read-only get-template call per
+# setting (once per run: PF_UNKEPT_DONE), into PF_UNKEPT. A stack that is not listed in STAGE_STACKS (pf_stage first) holds nothing, so the setting is off. The reader
+# never answers off for a read it could not make: a call that fails, a template without the resource of that type and a value it does not know are unknown, with the
+# reason, so a setting cannot stay on unseen.
+pf_unkept_read() {
+  local rows row name stack resource rtype path word on flat type value state why
+  [ "$PF_UNKEPT_DONE" = 0 ] || return 0
+  PF_UNKEPT_DONE=1
+  PF_UNKEPT=""
+  rows=$PF_UNKEPT_READERS
+  while [ -n "$rows" ]; do
+    row=${rows%%"$NL"*}
+    if [ "$row" = "$rows" ]; then rows=""; else rows=${rows#*"$NL"}; fi
+    IFS='|' read -r name stack resource rtype path word on <<EOF
+$row
+EOF
+    [ -n "$name" ] || continue
+    state=off value="" why=""
+    if printf '%s\n' "$STAGE_STACKS" | awk -F'\t' -v n="hamh-$STAGE-$stack" '$1 == n { f = 1 } END { exit f ? 0 : 1 }'; then
+      if ! aws_run cloudformation get-template --stack-name "hamh-$STAGE-$stack" --query "TemplateBody.Resources.$resource.[Type, Properties.$path]" --output json; then
+        state=unknown
+        why="the deployed template of the stack hamh-$STAGE-$stack could not be read: $(printf '%s' "${AWS_ERR:-no answer}" | head -n 1)"
+      else
+        flat=$(printf '%s\n' "$AWS_OUT" | json_flat 2>/dev/null) || flat=""
+        type=$(cl_flat_get "$flat" 0)
+        value=$(cl_flat_get "$flat" 1)
+        [ "$value" != null ] || value=""
+        if [ "$type" != "$rtype" ]; then
+          state=unknown value=""
+          why="the deployed template of the stack hamh-$STAGE-$stack holds no resource $resource of the type $rtype"
+        elif [ -z "$value" ] && printf '%s\n' "$flat" | awk -F'\t' 'index($1, "1.") == 1 { f = 1 } END { exit f ? 0 : 1 }'; then
+          state=unknown
+          why="the deployed template of the stack hamh-$STAGE-$stack holds $path of $resource in a form setup cannot read"
+        elif [ -z "$value" ]; then
+          state=off
+        elif [ "$word" = value ]; then
+          state=on
+        elif [ "$value" = "$on" ]; then
+          state=on value=$word
+        else
+          state=unknown
+          why="the deployed template of the stack hamh-$STAGE-$stack holds $path=$value on $resource, a value setup does not know"
+          value=""
+        fi
+      fi
+    fi
+    PF_UNKEPT="$PF_UNKEPT$name|$state|$value|$why$NL"
+  done
+}
+
+# pf_unkept_get <name> <state|value|why>: one field of what pf_unkept_read found for a setting (empty when it read nothing for it).
+pf_unkept_get() {
+  printf '%s' "$PF_UNKEPT" | awk -F'|' -v n="$1" -v f="$2" '$1 == n { if (f == "state") print $2; else if (f == "value") print $3; else print substr($0, length($1 $2 $3) + 4); exit }'
+}
+
+# pf_unkept_names: the names of PF_UNKEPT_READERS, in their order.
+pf_unkept_names() {
+  printf '%s\n' "$PF_UNKEPT_READERS" | awk -F'|' 'NF { print $1 }'
 }
 
 # pf_needs_consent <class> <old> <new>: whether going from old to new needs your consent, as deploy.py's needs_consent says: any change of the class replace, a lower

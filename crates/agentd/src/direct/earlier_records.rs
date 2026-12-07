@@ -54,11 +54,12 @@
 //! before the prompt, because the work tree is then not known. The step never takes the last state out of `.cah`: the folder is chosen
 //! again at the start of every session, and a `.cah` without state would make a later session of the same run choose `.ham`.
 
+use crate::checked_write::{FileCalls, Host};
 use crate::direct::dox::{self, Settled};
 use crate::direct::records::{self, Records};
 use crate::workspace::{self, Worktree, WsError};
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// The subject of the commit that takes the earlier request's records out of the work tree.
@@ -1187,9 +1188,18 @@ async fn undone(
 
 /// Writes the removed files back from their blobs, with the mode of the head. Every file is tried; the first failure is reported.
 async fn undo_files(repo: &Path, gone: &[&Entry]) -> Result<(), String> {
+    undo_files_with(&Host, repo, gone).await
+}
+
+/// [`undo_files`] with the file calls of its writes given, so that a test can answer one as the session's storage did.
+async fn undo_files_with(
+    calls: &dyn FileCalls,
+    repo: &Path,
+    gone: &[&Entry],
+) -> Result<(), String> {
     let mut failed: Option<String> = None;
     for entry in gone.iter().rev() {
-        if let Err(e) = put_back(repo, entry).await {
+        if let Err(e) = put_back(calls, repo, entry).await {
             failed.get_or_insert(format!("{}: {e}", entry.path));
         }
     }
@@ -1198,8 +1208,10 @@ async fn undo_files(repo: &Path, gone: &[&Entry]) -> Result<(), String> {
     })
 }
 
-async fn put_back(repo: &Path, entry: &Entry) -> Result<(), String> {
-    use std::io::Write as _;
+/// Writes one removed entry back from its blob: a link as a link, a file with the mode of the head in a checked write (issue 1025,
+/// [`dox::checked_put`]): a new file beside the path, synced, its close read, and then put at the path only where nothing stands. A write
+/// that fails or that the session's storage refuses leaves nothing at the path, so no record is left empty.
+async fn put_back(calls: &dyn FileCalls, repo: &Path, entry: &Entry) -> Result<(), String> {
     let path: PathBuf = repo.join(&entry.path);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -1212,13 +1224,7 @@ async fn put_back(repo: &Path, entry: &Entry) -> Result<(), String> {
         return std::os::unix::fs::symlink(target, &path).map_err(|e| e.to_string());
     }
     let mode = if entry.mode == "100755" { 0o755 } else { 0o644 };
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&path)
-        .map_err(|e| e.to_string())?;
-    file.write_all(&blob).map_err(|e| e.to_string())
+    dox::checked_put(calls, &path, None, mode, &blob)
 }
 
 #[cfg(test)]
@@ -1518,5 +1524,142 @@ mod tests {
                 ".ham"
             ]
         );
+    }
+
+    /// A repository that holds the blob of `text` and an entry for it at `path` with `mode`; the file itself is not in the work tree,
+    /// as after the step took it out.
+    fn removed_record(label: &str, path: &str, mode: &str, text: &str) -> (PathBuf, Entry) {
+        let base = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("."), PathBuf::from);
+        let repo = base.join(format!(
+            "i1025-records-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q"]);
+        let scratch = repo.join(".git/i1025-blob");
+        std::fs::write(&scratch, text).unwrap();
+        let id = git(&["hash-object", "-w", "--no-filters", ".git/i1025-blob"]);
+        std::fs::remove_file(&scratch).unwrap();
+        let mut entry = entry(mode, path);
+        entry.id = id;
+        (repo, entry)
+    }
+
+    // Issue 1025: the put-back of an earlier request's record is a checked write. The session's storage refuses it at the close: the
+    // undo says that it failed (the run does not start), and no empty file and no file beside it is left at the record's path.
+    #[tokio::test]
+    async fn i1025_a_refused_put_back_is_seen_and_leaves_no_empty_record() {
+        use crate::checked_write::stand_in::RefusedAtClose;
+        let (repo, entry) = removed_record(
+            "refused",
+            ".ham/lifecycle/GOAL.md",
+            "100644",
+            "# Goal\n1. `true` -> exit 0\n",
+        );
+        let calls = RefusedAtClose::after(0, 1);
+        let answer = undo_files_with(&calls, &repo, &[&entry]).await;
+        let why = answer.expect_err("the refusal at the close was not seen");
+        assert!(why.contains(".ham/lifecycle/GOAL.md"), "{why}");
+        assert_eq!(calls.refused(), 1);
+        let folder = repo.join(".ham/lifecycle");
+        let names: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.is_empty(),
+            "no empty record and no file beside it: {names:?}"
+        );
+        // The storage takes the next try: the record is back with its text.
+        undo_files_with(&Host, &repo, &[&entry]).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(folder.join("GOAL.md")).unwrap(),
+            "# Goal\n1. `true` -> exit 0\n"
+        );
+    }
+
+    // Issue 1025, the lead's finding: the session's storage may make no hard links. An earlier request's record is put back all the same,
+    // by the no-replace rename and, where that too is not made, by the plain create at its name; nothing is left beside it.
+    #[tokio::test]
+    async fn i1025_a_put_back_is_made_when_the_storage_makes_no_hard_links() {
+        use crate::checked_write::stand_in::NoHardLinks;
+        for renames in [true, false] {
+            let label = if renames {
+                "no-links-rename"
+            } else {
+                "no-links-create"
+            };
+            let (repo, entry) = removed_record(
+                label,
+                ".ham/lifecycle/GOAL.md",
+                "100644",
+                "# Goal\n1. `true` -> exit 0\n",
+            );
+            let calls = NoHardLinks::over(&Host, renames);
+            undo_files_with(&calls, &repo, &[&entry])
+                .await
+                .unwrap_or_else(|e| panic!("renames {renames}: the record was not put back: {e}"));
+            assert_eq!(calls.links_asked(), 1);
+            let folder = repo.join(".ham/lifecycle");
+            assert_eq!(
+                std::fs::read_to_string(folder.join("GOAL.md")).unwrap(),
+                "# Goal\n1. `true` -> exit 0\n"
+            );
+            let names: Vec<String> = std::fs::read_dir(&folder)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                names,
+                ["GOAL.md"],
+                "renames {renames}: no file is left beside it"
+            );
+        }
+    }
+
+    // Issue 1025: a record put back keeps the executable bit of the head, and a name that stands at the path is never replaced.
+    #[tokio::test]
+    async fn i1025_a_put_back_keeps_the_mode_and_replaces_nothing() {
+        let (repo, entry) = removed_record(
+            "mode",
+            ".ham/lifecycle/red/01-run.sh",
+            "100755",
+            "#!/bin/sh\nexit 1\n",
+        );
+        undo_files_with(&Host, &repo, &[&entry]).await.unwrap();
+        let path = repo.join(".ham/lifecycle/red/01-run.sh");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "#!/bin/sh\nexit 1\n"
+        );
+        assert_ne!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o100,
+            0,
+            "the executable bit of the head"
+        );
+        // A file that stands at the path is left as it is, and the answer is an error.
+        std::fs::write(&path, "someone else's\n").unwrap();
+        assert!(undo_files_with(&Host, &repo, &[&entry]).await.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone else's\n");
+        let names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["01-run.sh"], "no file is left beside it");
     }
 }

@@ -21,6 +21,12 @@ FULL_MODE_NOTE=""
 FULL_REMOVE_RUNNER=0
 ACCT_PROFILE_FILE=""
 LOCAL_AWS_CONFIG=0
+# The texts of the traps of the look for active runs and of the local deploy: the handler's name and a closing parenthesis on a second line, as
+# RN_LOCK_INTERRUPTED_TRAP of runner.sh (issue 1008: bash 5.2 does not run a trap that is the name alone when it is due while it scans a command substitution).
+FULL_GATE_INTERRUPTED_TRAP='full_gate_interrupted
+)'
+FULL_LOCAL_INTERRUPTED_TRAP='full_local_interrupted
+)'
 
 # full_local_profile: the profile name the generated account file carries on the local route: the one you named (--profile or the ham config), else AWS_PROFILE, else
 # `hamh-setup` for credentials that are only in the AWS_* variables (full_local_flow writes a configuration file that has that profile), else `default`. The deploy scripts
@@ -369,6 +375,23 @@ EOF
   done <<EOF
 ${PF_TAKES:-}
 EOF
+  if [ "$action" = update ] && [ "${STAGE_STATE:-none}" != none ]; then
+    pf_unkept_read
+    while IFS= read -r _name; do
+      [ -n "$_name" ] && [ -z "$(pf_explicit_get "$_name")" ] || continue
+      value=$(pf_unkept_get "$_name" value)
+      case "$(pf_unkept_get "$_name" state):${SETUP_CLIENT_ONLY:-0}" in
+        on:1) continue ;;
+        on:*) say "  setting:       $_name: $value -> off (the stage runs it and does not keep it: this update deploys without it, so it goes; export $_name=$value to keep it)" ;;
+        unknown:1) say "  setting:       $_name: setup could not tell whether the stage runs it ($(pf_unkept_get "$_name" why)); an update that deploys nothing leaves it as it is, and --force-deploy deploys without it" ;;
+        unknown:*) say "  setting:       $_name: setup could not tell whether the stage runs it ($(pf_unkept_get "$_name" why)); this update deploys without it, so it is off afterwards" ;;
+        *) continue ;;
+      esac
+      shown=1
+    done <<EOF
+$(pf_unkept_names)
+EOF
+  fi
   if [ -n "${PF_HOLD_NAMES:-}" ] && [ "${PF_REC_DEPLOYING:-0}" = 1 ]; then
     say "  setting:       $PF_HOLD_NAMES: the plan could not read what the stage runs (${PF_HOLD_WHY:-no answer}); the stage's record is of an update that did not finish; the deploy reads the values and says on its DEPLOY-SETTING lines what it carries on, keeps or asks your consent for"
     shown=1
@@ -948,7 +971,7 @@ full_runs_gate() {
   minute=$(setup_number "${HAMH_SETUP_RUN_MINUTE_SECONDS:-60}" 60)
   [ "$minute" -ge 1 ] || minute=1
   [ -z "${WAIT_FOR_RUNS:-}" ] || limit=$((WAIT_FOR_RUNS * minute))
-  trap full_gate_interrupted INT TERM HUP
+  trap "$FULL_GATE_INTERRUPTED_TRAP" INT TERM HUP
   say_log "The stage starts no new runs while this update holds its deploy lock. Looking for runs that are still active ..."
   [ "$settle" -eq 0 ] || sleep "$settle"
   while :; do
@@ -1017,7 +1040,7 @@ full_runs_gate() {
   full_gate_own "$poll"
   # the lock is held: its own handler for a hang-up takes the place of the look's (RN_LOCK_HANGUP_TRAP of runner.sh), with no moment at the default between them
   trap "$RN_LOCK_HANGUP_TRAP" HUP
-  trap rn_lock_interrupted INT TERM
+  trap "$RN_LOCK_INTERRUPTED_TRAP" INT TERM
   if [ "$waited" = 1 ]; then
     ok "the active runs have ended (waited $(full_minutes $(((SECONDS - started + minute - 1) / minute))))"
   else
@@ -1317,7 +1340,7 @@ full_local_flow() {
     esac
     # With the lock held the stage starts no new runs; the look for active runs that decides comes before the deploy
     full_runs_gate
-    trap full_local_interrupted INT TERM
+    trap "$FULL_LOCAL_INTERRUPTED_TRAP" INT TERM
     # The deploy runs under the lock from here, so an exit that nothing handles leaves the lock to it (rn_lock_on_exit)
     RN_LOCK_BUSY=1
     FULL_LOCK_AT=$SECONDS

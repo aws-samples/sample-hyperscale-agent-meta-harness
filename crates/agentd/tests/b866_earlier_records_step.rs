@@ -522,6 +522,7 @@ fn made_with_a_link_and_a_mode(label: &str) -> Made {
         ],
     );
     git(&repo, &["checkout", "-q", "-B", BRANCH]);
+    set_head_modes(&repo.join(".ham"));
     let agent_data = dir.join("agent-data");
     std::fs::create_dir_all(&agent_data).unwrap();
     Made {
@@ -533,6 +534,27 @@ fn made_with_a_link_and_a_mode(label: &str) -> Made {
         seed,
         agent_data,
         source,
+    }
+}
+
+/// Every regular file below `dir` gets the mode the step writes back for its entry, 0755 for an executable and 0644 for the rest. git
+/// checks a file out with the mode its umask leaves (0775 and 0664 under 0002), so without this the modes the case compares came from the
+/// umask of the test run.
+fn set_head_modes(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        if meta.is_dir() {
+            set_head_modes(&path);
+        } else if meta.is_file() {
+            let mode = if meta.permissions().mode() & 0o111 != 0 {
+                0o755
+            } else {
+                0o644
+            };
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
     }
 }
 

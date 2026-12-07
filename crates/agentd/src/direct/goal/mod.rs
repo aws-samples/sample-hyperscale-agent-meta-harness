@@ -2150,6 +2150,12 @@ impl DirectHook for GoalHook {
         path.is_some_and(|p| rounds::follow_up_open_from(&p, from, prompts_begun))
     }
 
+    fn highest_run(&self) -> Option<u64> {
+        // Issue 1035: read as `round_open` reads, from the observer's rounds log alone with a reader of its own.
+        let path = lock(&self.reader).as_ref().map(|r| r.path().to_path_buf());
+        path.and_then(|p| rounds::highest_run(&p))
+    }
+
     /// Issue 1110: the rounds of the goal loop, after the read at the run's end (`usage_outside_prompts` comes before this hook).
     fn on_summary<'a>(&'a self, ctx: SummaryCtx<'a>) -> BoxFuture<'a, ()> {
         Box::pin(async move {

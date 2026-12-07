@@ -412,3 +412,49 @@ async fn i1110_a_run_without_the_goal_loop_lists_no_round() {
     assert_eq!(s.goal_rounds, None);
     assert!(serde_json::to_value(s).unwrap().get("goalRounds").is_none());
 }
+
+/// Issue 1035: the goal module answers the read of the highest run (`DirectHook::highest_run`) from the observer's rounds log
+/// with a reader of its own, as it answers the question about an open round. After a whole run whose engine made follow-up
+/// rounds of its own in one process, the answer is the highest number the observer wrote. Before, the module had no answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1035_the_goal_module_reads_the_highest_run_of_the_rounds_log() {
+    let d = Direct::start(Opts {
+        scenario: "goal_loop_fixes_then_passes",
+        timeout_s: 60,
+        ..Opts::default()
+    })
+    .await;
+    let goal =
+        GoalHook::for_engine("cline", settings()).expect("the plugin folder is in the repository");
+    run(&d, vec![goal.clone()]).await;
+    let lines = log_lines(&d);
+    let highest = lines.iter().filter_map(|l| l["n"].as_u64()).max();
+    // TRIGGER PRESENT: the engine made rounds of its own after the run of the prompt, in one engine process.
+    assert!(
+        highest.is_some_and(|n| n >= 2),
+        "the engine made no round of its own: the test proves nothing: {lines:?}"
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l["ev"] == "start" && l["n"] == 1)
+            .count(),
+        1,
+        "more than one engine process wrote the log: the test proves nothing: {lines:?}"
+    );
+    let before = std::fs::read(
+        d.agent_data()
+            .join("data/plugins/harness-rounds/rounds.jsonl"),
+    )
+    .unwrap();
+    assert_eq!(goal.highest_run(), highest, "{lines:?}");
+    assert_eq!(
+        std::fs::read(
+            d.agent_data()
+                .join("data/plugins/harness-rounds/rounds.jsonl")
+        )
+        .unwrap(),
+        before,
+        "the read writes nothing"
+    );
+}

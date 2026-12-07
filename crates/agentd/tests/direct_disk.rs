@@ -673,11 +673,20 @@ fn the_engine_failing_on_every_route_says_the_disk_when_the_numbers_or_a_write_d
     assert_eq!(refused.reason_word(), "disk_full");
 }
 
+/// A folder of the test's own that neither group nor others may write, whatever the umask of the test run: the test write is made
+/// only in such a folder.
+fn own(label: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let d = common::scratch(label);
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    d
+}
+
 #[tokio::test]
 async fn the_host_probe_writes_a_file_in_each_folder_and_leaves_none_behind() {
-    let root = common::scratch("wp-root");
-    let ws = common::scratch("wp-ws");
-    let run = common::scratch("wp-run");
+    let root = own("wp-root");
+    let ws = own("wp-ws");
+    let run = own("wp-run");
     let host = HostDisk::new(&root, &ws).with_write_dirs([run.clone(), run.clone()]);
     let r = host.measure().await;
     assert_eq!(r.writable, Some(true));
@@ -704,7 +713,7 @@ async fn a_folder_that_refuses_the_write_makes_the_reading_unwritable() {
     // The folder of this process in `/proc` is a directory that takes no new file, for any user: the same refusal a read-only file
     // system gives. The folder itself is named and not the link `/proc/self`, because a link in a folder's place gets no test
     // write (`tests/b886_disk_measure.rs`).
-    let ok = common::scratch("wp-ok");
+    let ok = own("wp-ok");
     let no_new_file = Path::new("/proc").join(std::process::id().to_string());
     let host = HostDisk::new(&ok, &ok).with_write_dirs([no_new_file.clone()]);
     let r = host.measure().await;
@@ -716,8 +725,8 @@ async fn a_folder_that_refuses_the_write_makes_the_reading_unwritable() {
 
 #[tokio::test]
 async fn the_machines_report_names_each_folder_and_stays_bounded() {
-    let root = common::scratch("wp-diag");
-    let ws = common::scratch("wp-diag-ws");
+    let root = own("wp-diag");
+    let ws = own("wp-diag-ws");
     let host = HostDisk::new(&root, &ws);
     let text = host.diagnose().await;
     assert!(

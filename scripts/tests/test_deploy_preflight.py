@@ -249,6 +249,25 @@ class PreflightCase(unittest.TestCase):
                 self.assertNotIn("READY stage=direct region=", output.getvalue())
                 self.assertEqual(output.getvalue().splitlines()[-1], "DEPLOY-PREFLIGHT NOT-READY stage=direct")
 
+    def test_cli_checks_another_stage_name_as_its_own_stage(self) -> None:
+        # Issue 1168: the preflight of stage qa2 names qa2 and owns the VPC tagged stage=qa2; a word that is no stage name is a usage error.
+        target = aws_target.Target(
+            account=deploy_fakes.TEST_ACCOUNT, region="us-east-1", profile="private-profile", role="active",
+            azs={"direct": ["us-east-1a"]}, az_ids={"direct": ["use1-az1"]}, invocation_logging="read-only",
+        )
+        recorder = deploy_fakes.FakeAwsRecorder()
+        out = io.StringIO()
+        with mock.patch.object(preflight.aws_target, "select", return_value=target), \
+             mock.patch.object(preflight.subprocess, "run", side_effect=recorder), \
+             redirect_stdout(out), redirect_stderr(io.StringIO()):
+            rc = preflight.main(["--stage", "qa2"], environ={}, aws_bin="aws")
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertTrue(out.getvalue().splitlines()[-1].startswith("DEPLOY-PREFLIGHT READY stage=qa2 "), out.getvalue())
+        for bad in (["--stage", "Qa2"], ["--stage", "live"], ["--stage"]):
+            with redirect_stdout(io.StringIO()) as o:
+                self.assertEqual(preflight.main(bad, environ={}, aws_bin="aws"), 2, bad)
+            self.assertEqual(o.getvalue().splitlines()[-1], "DEPLOY-PREFLIGHT USAGE arguments")
+
     def test_cli_output_is_deterministic_and_redacted(self) -> None:
         target = aws_target.Target(
             account=deploy_fakes.TEST_ACCOUNT, region="us-east-1", profile="private-profile", role="active",

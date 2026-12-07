@@ -2,7 +2,8 @@
 //!
 //! While a run works, the service keeps a copy of its latest work in the bucket; when the engine has stopped it saves the end state once
 //! more. agentd tells the run of each stored copy with a progress event that has no `kind` and carries a `savedCopy` member
-//! (`{at, count, headSha, session, final?}`); a client older than the member ignores the event. The newest one is what the run screen and
+//! (`{at, count, headSha, session, final?, lookMs?}`; `lookMs`, how long the look of the copy took, is read by no client); a client
+//! older than the member ignores the event. The newest one is what the run screen and
 //! the card show ([`screen_line`], [`card_line`]). The record in the bucket stays the authority: the event is what the client shows, and
 //! `ham pull <runId> --snapshot` asks the service.
 //!

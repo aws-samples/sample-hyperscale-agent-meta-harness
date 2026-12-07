@@ -1775,7 +1775,7 @@ async fn a_missing_variable_stops_the_start_by_name_before_any_call() {
             "{name}: no call before the environment is complete"
         );
     }
-    // an empty value is a missing one, and only the direct stage runs it
+    // an empty value is a missing one, and a stage of the multi-agent line does not run it
     let mut env = full_env();
     env.insert("TABLE_NAME", "");
     let e = wire(&sdk_config(Some(test_creds()), None), env_lookup(env))
@@ -1789,7 +1789,10 @@ async fn a_missing_variable_stops_the_start_by_name_before_any_call() {
         .await
         .map(|_| ())
         .unwrap_err();
-    assert!(e.contains("HAMH_STAGE must be direct"), "{e}");
+    assert!(
+        e.contains("HAMH_STAGE must be direct or another stage name"),
+        "{e}"
+    );
     // a parameter that does not exist, or holds no runtime ARN, does not stop the start (it fails `start-session` alone)
     let r = json10(vec![(200, &parameter(Some("nope")))]);
     let deps = wire(

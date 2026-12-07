@@ -109,6 +109,9 @@ TD_BUCKETS_OTHER=""
 TD_VPCS=""
 TD_VPCS_OWNED=""
 TD_RUNNER_OTHER=0
+# Issue 1168 review: the runner is the account's, not a stage's. TD_RUNNER_SHARED names the other stages of this generation whose network stack is in the account
+# (td_other_stages): while one is there, the teardown of this stage keeps the runner, because an update of that stage runs through it.
+TD_RUNNER_SHARED=""
 # the stack of the runner's exact name that is no runner with its bucket (td_runner_no_runner): TD_RUNNER_STATE is its state (empty when the state could not be read), and
 # TD_RUNNER_BARE is 1 when it is setup's own stack that an interrupted deploy left: it stands in REVIEW_IN_PROGRESS and shows no tag at all
 TD_RUNNER_STATE=""
@@ -656,6 +659,40 @@ td_runner_left() {
   [ "$TD_RUNNER_BARE" = 1 ] && td_has "$TD_LEFT_EMPTY" "$SETUP_RUNNER_STACK"
 }
 
+# td_other_stages: TD_RUNNER_SHARED becomes the names, separated by spaces, of the other stages of this generation in the account and Region: a stack
+# <prefix>-<stage>-network that carries the project tag and the tag stage=<stage>, for a stage that is not this one. A list or a read that fails counts as a stage there
+# (the runner is kept: keeping it is the safe side, and setup.sh --teardown of the last stage removes it). It sets the variable rather than printing it, so that no
+# output of the AWS CLI wrapper can become a stage name.
+td_other_stages() {
+  local line name other tags listing _statuses
+  TD_RUNNER_SHARED=""
+  # $_statuses is the list of the statuses that mean a stack exists, split on purpose
+  _statuses=$SETUP_LIVE_STATUSES
+  # shellcheck disable=SC2086
+  if ! td_try cloudformation list-stacks --stack-status-filter $_statuses \
+      --query "StackSummaries[?starts_with(StackName,'$GEN_PREFIX-')].[StackName]" --output text; then
+    TD_RUNNER_SHARED="(a stage this teardown could not list)"
+    return 0
+  fi
+  listing=$AWS_OUT
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    name=${line%%"$TAB"*}
+    case $name in "$GEN_PREFIX"-*-network) ;; *) continue ;; esac
+    other=${name#"$GEN_PREFIX"-}
+    other=${other%-network}
+    case $other in "$STAGE"|''|*-*) continue ;; esac
+    if ! td_try cloudformation describe-stacks --stack-name "$name" --query 'Stacks[0].Tags[].[Key,Value]' --output text; then
+      TD_RUNNER_SHARED="${TD_RUNNER_SHARED:+$TD_RUNNER_SHARED }$other"
+      continue
+    fi
+    tags=$AWS_OUT
+    if [ "$(td_tag_of project "$tags")" = "$SETUP_PROJECT_TAG" ] && [ "$(td_tag_of stage "$tags")" = "$other" ]; then
+      TD_RUNNER_SHARED="${TD_RUNNER_SHARED:+$TD_RUNNER_SHARED }$other"
+    fi
+  done <<<"$listing"
+}
+
 # td_read_runner: the runner stack (RN_EXISTS and its outputs, as rn_describe sets them), when it carries the project tag and names the bucket of this account and Region.
 # Any other stack of that name is no runner (td_runner_no_runner): the one that an interrupted deploy left is taken (TD_RUNNER_BARE), every other one is left alone
 # (TD_RUNNER_OTHER). The reads of a runner with its bucket are the ones they were: its state is not read.
@@ -669,6 +706,7 @@ td_read_runner() {
   RN_ROLE=""
   RN_EXPIRES=""
   TD_RUNNER_OTHER=0
+  TD_RUNNER_SHARED=""
   TD_RUNNER_STATE=""
   TD_RUNNER_BARE=0
   TD_RUNNER_ROLLED=0
@@ -690,6 +728,12 @@ td_read_runner() {
     return 0
   fi
   RN_EXISTS=1
+  # Issue 1168 review: another stage of the account still uses the runner, so this teardown keeps it (a kept: line and runner=kept say so).
+  td_other_stages
+  if [ -n "$TD_RUNNER_SHARED" ]; then
+    RN_EXISTS=0
+    return 0
+  fi
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     key=${line%%"$TAB"*}
@@ -1321,6 +1365,10 @@ td_plan() {
       say "  AgentCore runtime ${line##*"$TAB"}: its sessions are stopped and the v<N> endpoints that deploys made on it are deleted first (id $(printf '%s' "$line" | cut -f1))"
     done <<<"$TD_RUNTIMES"
     say "  Teardown deletes the stacks one at a time. An importing stack is deleted before the stack it imports. CloudFormation uses the role stored with each stack."
+  fi
+  if [ -n "$TD_RUNNER_SHARED" ]; then
+    # Issue 1168 review: the plan says that the runner stays, and why, as the result's kept: line does.
+    say "  The runner stack $SETUP_RUNNER_STACK and its bucket stay: stage $TD_RUNNER_SHARED still uses them for its updates."
   fi
   if [ "$RN_EXISTS" = 1 ]; then
     ends=""
@@ -2912,6 +2960,9 @@ td_say_not_touched() {
     [ -n "$line" ] || continue
     say "kept: AgentCore runtime ${line##*"$TAB"} was not touched (no stack of the stage lists it and it carries no stage tags)"
   done <<<"$TD_RUNTIMES_OTHER"
+  if [ -n "$TD_RUNNER_SHARED" ]; then
+    say "kept: stack $SETUP_RUNNER_STACK and its bucket $GEN_SETUP-$ACCOUNT-$REGION, the setup runner of this account, which stage $TD_RUNNER_SHARED still uses for its updates (./setup.sh --teardown of the last stage removes it)"
+  fi
   for n in $TD_BUCKETS_OTHER; do say "kept: bucket $n was not touched (no stack of the stage lists it and it carries no stage tags)"; done
   n=$(td_count "$TD_PARAMS_OTHER")
   [ "$n" = 0 ] || say "kept: $n SSM parameter(s) under $GEN_ROOT/$STAGE/ without the stage tags were not touched"
@@ -3088,6 +3139,7 @@ run_teardown() {
     td_inventory keep
     [ "$TD_STACKS_LISTED" = 1 ] || setup_exit 1 "could not list the CloudFormation stacks: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:ListStacks." "Nothing was deleted."
     td_slot_set kept "$(td_say_not_touched)"
+    td_slot_set runner-shared "$TD_RUNNER_SHARED"
     vpcs_left_all="$vpcs_left_all$(td_vpcs_left)$NL"
     td_found || continue
     if [ -z "$TD_FOUND_GENS" ]; then td_plan_head; fi
@@ -3278,6 +3330,7 @@ run_teardown() {
     stacks_gen=$(td_count "$TD_STACKS")
     stacks_left=$((stacks_left + stacks_gen))
     td_slot_set kept "$(td_say_not_touched)"
+    td_slot_set runner-shared "$TD_RUNNER_SHARED"
   done
   if [ -n "$(td_skipped_gen)" ]; then skipped_note=", and the generation using $(td_gen_label "$(td_skipped_gen)") (excluded by --only)"; fi
   step "Teardown result"
@@ -3322,7 +3375,13 @@ run_teardown() {
     td_say_agentcore_summary 0
     say "checked: $(td_checked_sentence)."
   else
-    say "TEARDOWN-INVENTORY 0 stacks stage=$STAGE runner=none"
+    # Issue 1168 review: runner=kept when another stage of the account still uses the runner (td_other_stages), else runner=none.
+    runner_word=none
+    for g in $TD_COVER; do
+      td_use_generation "$g"
+      [ -z "$(td_slot_get runner-shared)" ] || runner_word=kept
+    done
+    say "TEARDOWN-INVENTORY 0 stacks stage=$STAGE runner=$runner_word"
     say "checked: $(td_checked_sentence). Not checked: untagged resources, IAM roles outside the stacks, and the files and images in the CDK bootstrap bucket$skipped_note."
   fi
   for g in $TD_COVER; do

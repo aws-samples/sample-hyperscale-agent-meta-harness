@@ -1,5 +1,5 @@
 //! What `ham` prints when `config.toml` names no stage URL. The setting is called `api_endpoint` everywhere a person reads about it, its value is the
-//! stage URL, which ends in `/direct`, and `ham config set api_endpoint <url>` sets it. The message says the same.
+//! stage URL, which ends in `/direct` (or in `/<stage>` for a stage of another name), and `ham config set api_endpoint <url>` sets it. The message says the same.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -34,6 +34,8 @@ fn a_command_that_needs_the_stage_names_the_setting_and_the_form_of_its_url() {
         "api_endpoint",
         "`ham config set api_endpoint <url>`",
         "/direct",
+        // Issue 1168: the stage name is a setting, and the URL of a stage of another name ends in that name.
+        "/<stage>",
         "config.toml",
     ] {
         assert!(err.contains(want), "{want:?} missing from: {err}");

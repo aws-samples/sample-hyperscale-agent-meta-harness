@@ -33,6 +33,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import io
+import ipaddress
 import json
 import os
 import re
@@ -71,7 +72,10 @@ CONTRACT_ROWS = {
     "HAMH_INSTANCES_LIFETIME_S": ("yes", "replace"), "HAMH_INSTANCES_IDLE_S": ("yes", "replace"),
     "HAMH_TOOLS_MODE": ("yes", "free"), "HAMH_UTILITY_MODEL": ("yes", "free"), "HAMH_UTILITY_PURPOSES": ("yes", "free"),
     "HAMH_RESEARCH_PROVIDER": ("yes", "free"), "HAMH_RESEARCH_ALARM_TOPIC_ARN": ("yes", "remove"), "HAMH_TAVILY_ALARMS": ("yes", "remove"),
-    "HAMH_TAVILY_KEY_MAX_AGE_DAYS": ("yes", "free"), "HAMH_LOG_RETENTION_DAYS": ("yes", "decrease"),
+    "HAMH_TAVILY_KEY_MAX_AGE_DAYS": ("yes", "free"),
+    # Issue 1168 review, finding 2: the VPC range of the stage, which a deployed stage keeps.
+    "HAMH_VPC_CIDR": ("yes", "fixed"),
+    "HAMH_LOG_RETENTION_DAYS": ("yes", "decrease"),
     "HAMH_PR_CHECK_MINUTES": ("yes", "free"), "HAMH_PR_CHECK_COMPUTE": ("yes", "free"),
     "HAMH_AGENTCORE_STORAGE_ACCOUNTS": ("yes", "remove"), "HAMH_PROVIDER_SILENCE_S": ("yes", "free"), "HAMH_SLICE_DEADLINE_S": ("no", "free"),
     # The test switch of the storage notice, the second setting a stage does not keep.
@@ -141,7 +145,7 @@ rc = subprocess.run([sys.executable, os.environ["FAKE_NODE_REAL"], *args], env=e
 if rc != 0 or args[:2] != ["cdk", "deploy"]:
     sys.exit(rc)
 name = args[2]
-short = name.split("hamh-direct-", 1)[1]
+short = name.split("-", 2)[2]  # hamh-<stage>-<stack>: issue 1168, any stage name
 path = os.path.join(st, "stack-" + name)
 body = json.load(open(path))
 res = body.setdefault("template", {}).setdefault("Resources", {})
@@ -157,6 +161,8 @@ if short in ("network", "runtimes"):
         "LogGroupName": {"Fn::Join": ["", ["/aws/lambda/", {"Ref": "AWS679f53fac002430cb0da5b7982bd22872D164C4C"}]]}, "RetentionInDays": 731}}
 provider = word("HAMH_RESEARCH_PROVIDER", "auto")
 if short == "network":
+    # Issue 1168 review, finding 2: the VPC in the range HAMH_VPC_CIDR names (config.ts resolveVpcCidr), the default when it is unset.
+    res["Vpc"] = {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": word("HAMH_VPC_CIDR", "10.50.0.0/16")}}
     owners = {}
     for part in word("HAMH_AGENTCORE_STORAGE_ACCOUNTS").split(","):
         if part.strip():
@@ -475,6 +481,10 @@ class CodeModel:
     def __init__(self) -> None:
         cfg, net = ts("infra/lib/config.ts"), ts("infra/lib/stacks/network.ts")
         self.log_days = ts_ints(ts_const("LOG_RETENTION_DAYS_ALLOWED", cfg).split("]")[0])
+        form = re.search(r'const m = /\^(.+)\$/\.exec\(text\);\n  if \(m === null\) return refuse\("is not an IPv4', cfg)
+        self.vpc_form = re.compile(form.group(1).replace("\\/", "/"))
+        blocks = re.search(r"PRIVATE_RANGES[^=]*= \[(.*?)\];", cfg).group(1)
+        self.vpc_private = [ipaddress.ip_network(f"{ipaddress.ip_address(int(base, 16))}/{bits}") for base, bits in re.findall(r"\[0x([0-9a-f]+), ([0-9]+)\]", blocks)]
         self.pr = (ts_ints(ts_const("MIN_PR_CHECK_MINUTES", cfg))[0], ts_ints(ts_const("MAX_PR_CHECK_MINUTES", cfg))[0])
         self.compute = ts_words(ts_const("PR_CHECK_COMPUTE_WORDS", cfg))
         self.providers = ts_words(ts_const("RESEARCH_PROVIDERS", cfg))
@@ -531,6 +541,16 @@ class CodeModel:
             return self.number(v, *self.max_age, shape=r"[0-9]{1,3}")
         if name == "HAMH_LOG_RETENTION_DAYS":
             return re.fullmatch(r"[1-9][0-9]{0,4}", v) is not None and int(v) in self.log_days
+        if name == "HAMH_VPC_CIDR":
+            # config.ts resolveVpcCidr: the form of its regex, the network address of the prefix, inside one of PRIVATE_RANGES.
+            m = self.vpc_form.fullmatch(v)
+            if not m or any(int(g) > 255 for g in m.groups()[:4]):
+                return False
+            try:
+                net = ipaddress.ip_network(v, strict=True)
+            except ValueError:
+                return False
+            return any(net.subnet_of(p) for p in self.vpc_private)
         if name == "HAMH_PR_CHECK_MINUTES":
             return self.number(v, *self.pr)
         if name == "HAMH_PR_CHECK_COMPUTE":
@@ -589,6 +609,13 @@ class CodeModel:
             return bad + nums(*self.max_age) + ["007", "0007", "000", "00", "0365", "366"]
         if name == "HAMH_LOG_RETENTION_DAYS":
             return bad + [str(d) for d in range(0, 4000)] + ["030", "365 "]
+        if name == "HAMH_VPC_CIDR":
+            out = ["10.50.0.0/16", "10.51.0.0/16", "010.51.0.0/16", "10.51.0.0/016", "10.51.0.0", "10.51.0.0 /16", "10.51.0.0/16,10.52.0.0/16", "10.256.0.0/16"]
+            for first, second in ((10, 0), (10, 255), (9, 0), (11, 0), (172, 15), (172, 16), (172, 31), (172, 32), (192, 167), (192, 168), (192, 169)):
+                for third in (0, 1, 2, 4, 7, 8, 16, 64, 128, 129, 192, 255):
+                    for bits in (8, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 32):
+                        out.append(f"{first}.{second}.{third}.0/{bits}")
+            return bad + out + ["10.51.0.1/24", "10.51.0.128/24", "192.168.0.0/16 "]
         if name == "HAMH_PR_CHECK_MINUTES":
             return bad + nums(*self.pr)
         if name == "HAMH_PR_CHECK_COMPUTE":

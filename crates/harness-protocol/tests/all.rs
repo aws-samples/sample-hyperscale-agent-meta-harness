@@ -183,6 +183,8 @@ mod runtime_endpoint;
 
 mod schemas;
 
+mod stage_name_reserved;
+
 mod store;
 
 mod target;

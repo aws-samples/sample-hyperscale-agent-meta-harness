@@ -330,6 +330,14 @@ pub const ENTRIES: &[Entry] = &[
         1,
     ),
     sub(
+        "emptied",
+        "<older copy> <newer copy> [--base <file>]",
+        "List the files empty in a newer downloaded copy that were not in the older",
+        Fx::NONE,
+        NoRun,
+        2,
+    ),
+    sub(
         "doctor",
         "",
         "Check your identity, the API, the model list and the allowlist",
@@ -813,6 +821,7 @@ pub fn effects_of(command: &Command) -> Effects {
         | Command::ModelsServer
         | Command::Pr { .. }
         | Command::Link { .. }
+        | Command::Emptied { .. }
         | Command::Doctor { .. } => Effects::NONE,
         Command::Pull { .. } | Command::Clone { .. } => Effects::LOCAL_WRITE,
         Command::Push { .. } => Effects::DATA_LEAVES

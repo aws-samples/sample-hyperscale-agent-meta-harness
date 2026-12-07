@@ -55,19 +55,19 @@ export class ResearchAlarms extends Construct {
       {
         which: "key-age", metric: TAVILY_METRIC.keyAgeDays, statistic: "Maximum", period: 3600, threshold: settings.maxKeyAgeDays, treatMissingData: "ignore",
         description: `The Tavily key stored in the secret ${secret} is ${settings.maxKeyAgeDays} days old or older. A Tavily key from the dashboard does not expire, so only this alarm says it is old. ` +
-          "Rotate it: create a new key in the Tavily dashboard and keep the old one, store the new one with scripts/research-key-put.py --stage direct, check it with --check, " +
+          `Rotate it: create a new key in the Tavily dashboard and keep the old one, store the new one with scripts/research-key-put.py --stage ${cfg.stage}, check it with --check, ` +
           "wait 10 minutes, then delete the old key in the dashboard.",
       },
       {
         which: "key-refused", metric: TAVILY_METRIC.keyRefused, statistic: "Sum", period: 300, threshold: 1, treatMissingData: "notBreaching",
         description: "Tavily refused the stored key (HTTP 401 or 403) at least once in 5 minutes, so web search answers no_key. The key was probably deleted or deactivated in the Tavily dashboard, " +
-          "or the wrong text was stored. Create a key in the dashboard and store it with scripts/research-key-put.py --stage direct; search works again within 5 minutes.",
+          `or the wrong text was stored. Create a key in the dashboard and store it with scripts/research-key-put.py --stage ${cfg.stage}; search works again within 5 minutes.`,
       },
       {
         which: "rate-limited", metric: TAVILY_METRIC.rateLimited, statistic: "Sum", period: 900, threshold: 1, treatMissingData: "notBreaching",
         description: "Tavily limited the rate of calls (HTTP 429) at least once in 15 minutes. A Tavily development key allows 100 requests a minute and the stage sends at most 80, " +
           "so the key is probably also used somewhere else, or it is a smaller key. Wait for it to pass, or store a production key (it needs a paid plan or pay as you go) " +
-          "with scripts/research-key-put.py --stage direct.",
+          `with scripts/research-key-put.py --stage ${cfg.stage}.`,
       },
       {
         which: "plan-limit", metric: TAVILY_METRIC.planLimit, statistic: "Sum", period: 3600, threshold: 1, treatMissingData: "notBreaching",

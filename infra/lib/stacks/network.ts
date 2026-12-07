@@ -114,6 +114,24 @@ export function agentCoreStorageStatement(region: string, raw: string | undefine
   };
 }
 
+/**
+ * The subnets of AZ `i` in the stage's range (issue 1168 review, finding 2: `HAMH_VPC_CIDR`, lib/config.ts `resolveVpcCidr`). A /16 keeps the layout stage
+ * `direct` always had: private /20 at the third octet 16*i, public /24 at 128+i, firewall /28 at 140+i. A /17 to /24 splits in two halves: the private subnet
+ * is the lower half, and the upper half holds the public /28 at its start and the firewall /28 after it. The private subnet holds the endpoints and the
+ * worker network interfaces, so it gets the most addresses.
+ */
+export function subnetLayout(vpcCidr: string, i: number): { private: string; public: string; firewall: string } {
+  const [address, bitsText] = vpcCidr.split("/");
+  const bits = Number(bitsText);
+  const [a, b, c] = address.split(".").map(Number);
+  if (bits === 16) return { private: `${a}.${b}.${16 * i}.0/20`, public: `${a}.${b}.${128 + i}.0/24`, firewall: `${a}.${b}.${140 + i}.0/28` };
+  if (i !== 0) throw new Error(`HAMH_VPC_CIDR=${vpcCidr}: a range smaller than /16 holds the subnets of one Availability Zone`);
+  const base = ((a << 24) | (b << 16) | (c << 8)) >>> 0;
+  const half = 2 ** (32 - bits - 1);
+  const ip = (n: number) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join(".");
+  return { private: `${ip(base)}/${bits + 1}`, public: `${ip(base + half)}/28`, firewall: `${ip(base + half + 16)}/28` };
+}
+
 export interface NetworkStackProps extends StackProps {
   cfg: StageConfig;
 }
@@ -149,8 +167,7 @@ export class NetworkStack extends Stack {
     const igw = new ec2.CfnInternetGateway(this, "Igw", { tags: name("igw") });
     const igwAttach = new ec2.CfnVPCGatewayAttachment(this, "IgwAttach", { vpcId: vpc.ref, internetGatewayId: igw.ref });
 
-    // Octets of the /16: private /20 at 16*i, public /24 at 128+i, firewall /28 at 140+i.
-    const [a, b] = cfg.vpcCidr.split(".");
+    // The subnets of each AZ in the stage's range (`subnetLayout`).
     const subnet = (tier: string, i: number, az: string, cidr: string) => new ec2.CfnSubnet(this, `${tier}${i}`, {
       vpcId: vpc.ref, availabilityZone: az, cidrBlock: cidr, mapPublicIpOnLaunch: false,
       tags: [...name(`${tier}-${az}`), { key: "tier", value: tier }],
@@ -190,8 +207,8 @@ export class NetworkStack extends Stack {
     const firewallSubnets: ec2.CfnSubnet[] = [];
     const publicSubnets: ec2.CfnSubnet[] = [];
     cfg.azs.forEach((az, i) => {
-      firewallSubnets.push(subnet("firewall", i, az, `${a}.${b}.${140 + i}.0/28`));
-      publicSubnets.push(subnet("public", i, az, `${a}.${b}.${128 + i}.0/24`));
+      firewallSubnets.push(subnet("firewall", i, az, subnetLayout(cfg.vpcCidr, i).firewall));
+      publicSubnets.push(subnet("public", i, az, subnetLayout(cfg.vpcCidr, i).public));
     });
 
     const firewall = new nfw.CfnFirewall(this, "Firewall", {
@@ -249,7 +266,7 @@ export class NetworkStack extends Stack {
       this.natPublicIps.push(eip.attrPublicIp);
       const nat = new ec2.CfnNatGateway(this, `Nat${i}`, { subnetId: pub.ref, allocationId: eip.attrAllocationId, tags: name(`nat-${az}`) });
 
-      const priv = subnet("private", i, az, `${a}.${b}.${16 * i}.0/20`);
+      const priv = subnet("private", i, az, subnetLayout(cfg.vpcCidr, i).private);
       this.privateSubnetIds.push(priv.ref);
       const privateRt = new ec2.CfnRouteTable(this, `PrivateRt${i}`, { vpcId: vpc.ref, tags: name(`rt-private-${az}`) });
       privateRts.push(privateRt);

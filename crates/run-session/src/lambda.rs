@@ -22,8 +22,14 @@ pub fn config_from_lookup(
             .ok_or_else(|| format!("missing environment variable {k}"))
     };
     let stage = need("HAMH_STAGE")?;
-    if stage != "direct" {
-        return Err(format!("HAMH_STAGE must be direct, got {stage:?}"));
+    // Issue 1168: the stage name is a setting (`direct` unless the deploy named another); the names of the multi-agent line are refused.
+    if let Some(why) = harness_protocol::accounts::stage_name_refusal(&stage) {
+        return Err(format!("HAMH_STAGE={stage:?} is not a stage name: {why}"));
+    }
+    if !harness_protocol::accounts::is_deployable_stage_name(&stage) {
+        return Err(format!(
+            "HAMH_STAGE must be direct or another stage name (a lowercase letter and at most 10 lowercase letters or digits, not live or drill), got {stage:?}"
+        ));
     }
     let max_lifetime_s = need("WORKER_MAX_LIFETIME_S")?
         .parse::<u64>()

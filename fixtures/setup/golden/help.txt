@@ -36,7 +36,7 @@ Full-setup options:
   --build-on WHERE     runner (default: the CodeBuild runner in your account) or local (scripts/deploy.sh on this machine; you need cargo,
                        cargo-zigbuild, zig, node and docker)
   --account-id ID      the account you mean; setup stops with exit 7 when your credentials are for another one
-  --stage NAME         the stage (only direct is supported)
+  --stage NAME         the stage: direct (the default) or another name, a lowercase letter and at most 10 lowercase letters or digits
   --azs N              the number of Availability Zones of the stage (only 1 is supported)
   --invocation-logging MODE  read-only (default) or enable-and-restore: what the deploy may do with Bedrock invocation logging
   --repo-name NAME     CodeCommit repository names in which a run may open a pull request, once the operator has allowed the repository. Use a name, a prefix ending in * (team-*), or * for every name.

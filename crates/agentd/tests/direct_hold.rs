@@ -13,7 +13,7 @@ use agentd::acp::{AcpClient, Activity, Dir};
 use agentd::direct::classify::classify;
 use agentd::direct::collector::DirectCollector;
 use agentd::direct::driver::{NoProbe, NoWait, OwnEnd, OwnStop, PromptPlan, run_direct_prompt};
-use agentd::direct::goal::rounds::follow_up_open;
+use agentd::direct::goal::rounds::{follow_up_open, highest_run};
 use agentd::direct::hooks::{DirectHook, Event, Hooks, TurnEnd, TurnVote, Wire};
 use agentd::direct::retry::{RESUME_PROMPT, RetryPolicy};
 use agentd::events::{EventRecorder, TurnControls};
@@ -3273,8 +3273,9 @@ async fn b1011_at_a_later_stop_of_a_fresh_session_nothing_is_asked_and_the_run_k
 const END_3: &str =
     r#"{"ev":"end","n":3,"t":6,"status":"completed","iterations":2,"text":"Done."}"#;
 
-/// The limit of the count in a fresh session that keeps the engine process after a round of the engine's own. The
-/// count counts prompts only, so the run of that session's first prompt is numbered above it. The log of
+/// The limit of the count in a fresh session that keeps the engine process after a round of the engine's own, for a
+/// module that reads no highest run at the change of the session (issue 1035; the `i1035_` tests below hold the module that
+/// does). The count counts prompts only, so the run of that session's first prompt is numbered above it. The log of
 /// `b1011_a_round_open_at_the_first_stop_of_a_fresh_session_that_keeps_the_engine_process_is_the_users_stop` is also the log
 /// of that history, and the look cannot tell the two apart: run 2 was a round of the engine's own and run 3 is the run of the
 /// new session's first prompt, with no end line yet. That test pins what a cancel reads in that window: the look is handed 2
@@ -3862,5 +3863,316 @@ async fn a_cancel_written_to_a_prompt_the_working_engine_answered_says_what_was_
     assert_eq!(
         classify(&run.end.raw).detail.as_deref(),
         Some(ANSWERED_AT_WORK)
+    );
+}
+
+// ---- the count of a fresh session that keeps the engine process starts from the highest run (issue 1035) --------------------------
+
+/// The start line of a fourth run, as the pinned engine's observer writes it.
+const START_4: &str = r#"{"ev":"start","n":4,"t":7}"#;
+
+/// A module that watches the engine's runs as the goal module does, with the log in two states: `at_change` is the rounds log
+/// as the observer left it when the fresh session began, `at_cancel` the same log when the user's cancel is read. It answers
+/// the read of the highest run (`DirectHook::highest_run`) with the product's read of the first and the question about an open
+/// round with the product's look at the second, and keeps how often it was read and every count it was handed.
+struct RoundsAtTheChange {
+    at_change: std::path::PathBuf,
+    at_cancel: std::path::PathBuf,
+    reads: AtomicU32,
+    counts: Mutex<Vec<u32>>,
+}
+
+impl RoundsAtTheChange {
+    /// `at_change: None` is a log the read finds no number in (no file).
+    fn new(at_change: Option<&[&str]>, at_cancel: &[&str]) -> Arc<Self> {
+        let write = |name: &str, lines: &[&str]| {
+            let path = scratch("i1035-hold").join(name);
+            let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let at_change = match at_change {
+            Some(lines) => write("at-change.jsonl", lines),
+            None => scratch("i1035-hold").join("no-such-log.jsonl"),
+        };
+        Arc::new(Self {
+            at_change,
+            at_cancel: write("at-cancel.jsonl", at_cancel),
+            reads: AtomicU32::new(0),
+            counts: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn counts(&self) -> Vec<u32> {
+        self.counts.lock().unwrap().clone()
+    }
+}
+
+impl DirectHook for RoundsAtTheChange {
+    fn name(&self) -> &'static str {
+        "rounds-at-the-change"
+    }
+
+    fn highest_run(&self) -> Option<u64> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        highest_run(&self.at_change)
+    }
+
+    fn round_open(&self, prompts_begun: u32) -> bool {
+        self.counts.lock().unwrap().push(prompts_begun);
+        follow_up_open(&self.at_cancel, prompts_begun)
+    }
+}
+
+/// Issue 1035: the history of the issue 1029 tests of a fresh session that keeps the engine process, with the log read at the
+/// change of the session. The first prompt ends with the provider's refusal of a conversation that is too long, a fresh session
+/// starts in the live process and its first prompt is answered; the user's cancel is delivered at that answer.
+async fn a_cancel_at_the_first_stop_of_a_kept_session(rounds: &Arc<RoundsAtTheChange>) -> Sessions {
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 2);
+    let goal = Arc::new(WaitsForAClaim::default());
+    let run = drive_sessions(
+        vec![
+            vec![Step::Fail(-32603, CONTEXT_FULL)],
+            vec![chunk("second"), Step::Finish],
+        ],
+        Vec::new(),
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![at.clone(), goal.clone(), rounds.clone()],
+        controls,
+    )
+    .await;
+    // TRIGGER PRESENT: one fresh session in the one engine process, both prompts went to that engine, the cancel was delivered
+    // at the answer of the second, and no module was asked for a vote.
+    assert_eq!(run.end.fresh_sessions.len(), 1, "no fresh session began");
+    assert!(
+        !run.end.fresh_sessions[0].restarted_process,
+        "the engine process was started again: the test proves nothing"
+    );
+    assert_eq!(count(&run.first, "session/new"), 2);
+    assert_eq!(count(&run.first, "session/prompt"), 2);
+    assert!(
+        at.done.load(Ordering::SeqCst),
+        "the cancel was not delivered at the answer of the new session's prompt: the test proves nothing"
+    );
+    assert_eq!(goal.first.load(Ordering::SeqCst), 0);
+    assert_eq!(goal.later.load(Ordering::SeqCst), 0);
+    run
+}
+
+/// The highest run was read once, at the change of the session.
+fn read_once_at_the_change(rounds: &RoundsAtTheChange) {
+    assert_eq!(
+        rounds.reads.load(Ordering::SeqCst),
+        1,
+        "the highest run was not read once at the change of the session"
+    );
+}
+
+/// Issue 1035, the limit issue 1029 left: the engine made a round of its own (its run 2) before the fresh session that keeps its
+/// process, and the run of that session's first prompt is run 3, whose end line is not written at the cancel. The count starts
+/// from the highest run at the change, 2, and adds the one prompt begun since: the look is handed 3 and says no, the run keeps
+/// the engine's outcome and nothing is written. Before, the look was handed 2, the prompts alone, and said yes: the user's
+/// stop, with `session/cancel` written once.
+#[tokio::test(start_paused = true)]
+async fn i1035_after_a_round_of_the_engines_own_before_the_change_the_open_first_run_of_a_kept_session_is_no_round()
+ {
+    let rounds = RoundsAtTheChange::new(
+        Some(&[START_1, END_1_FAILED, START_2, END_2]),
+        &[START_1, END_1_FAILED, START_2, END_2, START_3],
+    );
+    let run = a_cancel_at_the_first_stop_of_a_kept_session(&rounds).await;
+    assert_eq!(
+        rounds.counts(),
+        [3],
+        "the count did not start from the highest run at the change of the session"
+    );
+    the_engines_outcome_and_nothing_written(&run, &run.first);
+    read_once_at_the_change(&rounds);
+}
+
+/// Issue 1035: the same history, and a round of the engine's own is open after the session's first run (its run 4): the look
+/// is handed 3 and says yes, the user's stop, and the engine is told once.
+#[tokio::test(start_paused = true)]
+async fn i1035_a_round_open_after_the_first_run_of_a_kept_session_is_the_users_stop() {
+    let rounds = RoundsAtTheChange::new(
+        Some(&[START_1, END_1_FAILED, START_2, END_2]),
+        &[
+            START_1,
+            END_1_FAILED,
+            START_2,
+            END_2,
+            START_3,
+            END_3,
+            START_4,
+        ],
+    );
+    let run = a_cancel_at_the_first_stop_of_a_kept_session(&rounds).await;
+    assert_eq!(rounds.counts(), [3]);
+    the_users_stop_and_one_cancel(&run, &run.first);
+    read_once_at_the_change(&rounds);
+}
+
+/// Issue 1035: with no round of the engine's own before the change the highest run is the refused prompt's, 1, and the count
+/// is 2, as it was: the session's own open run 2 is no round.
+#[tokio::test(start_paused = true)]
+async fn i1035_with_no_round_of_the_engines_own_before_the_change_the_count_is_as_before() {
+    let rounds = RoundsAtTheChange::new(
+        Some(&[START_1, END_1_FAILED]),
+        &[START_1, END_1_FAILED, START_2],
+    );
+    let run = a_cancel_at_the_first_stop_of_a_kept_session(&rounds).await;
+    assert_eq!(rounds.counts(), [2]);
+    the_engines_outcome_and_nothing_written(&run, &run.first);
+    read_once_at_the_change(&rounds);
+}
+
+/// Issue 1035: a log that says no number at the change (here no file) leaves the count of the prompts alone, 2, and the limit
+/// with it: the open run 3 after a round of the engine's own is read as a round, the user's stop.
+#[tokio::test(start_paused = true)]
+async fn i1035_a_log_with_no_number_at_the_change_leaves_the_count_of_the_prompts() {
+    let rounds = RoundsAtTheChange::new(None, &[START_1, END_1_FAILED, START_2, END_2, START_3]);
+    let run = a_cancel_at_the_first_stop_of_a_kept_session(&rounds).await;
+    assert_eq!(rounds.counts(), [2]);
+    the_users_stop_and_one_cancel(&run, &run.first);
+    read_once_at_the_change(&rounds);
+}
+
+/// Issue 1035: the highest run is never taken below the prompts begun in the process. A forged or lagging log whose highest
+/// number at the change is below them (here a log of the refused prompt's start alone, numbered 1, after a line of the
+/// engine's own was cut) changes nothing: the count is 2, as it was.
+#[tokio::test(start_paused = true)]
+async fn i1035_a_highest_run_below_the_prompts_begun_leaves_the_count_of_the_prompts() {
+    let rounds = RoundsAtTheChange::new(Some(&[START_1]), &[START_1, END_1_FAILED, START_2]);
+    let run = a_cancel_at_the_first_stop_of_a_kept_session(&rounds).await;
+    assert_eq!(rounds.counts(), [2]);
+    the_engines_outcome_and_nothing_written(&run, &run.first);
+    read_once_at_the_change(&rounds);
+}
+
+/// Issue 1035: a fresh session that starts the engine process anew reads no highest run: the new process numbers its runs
+/// from 1, and the count is the one prompt begun in it, as issue 1029 has it.
+#[tokio::test(start_paused = true)]
+async fn i1035_a_fresh_session_that_starts_the_engine_anew_reads_no_highest_run() {
+    let rounds = RoundsAtTheChange::new(
+        Some(&[START_1, END_1, START_2, END_2, START_3]),
+        &log_over_a_restart(true, true),
+    );
+    let (controls, _) = TurnControls::new();
+    let at = CancelAtTheAnswer::new(&controls, 2);
+    let run = drive_sessions(
+        dies_at_work(),
+        vec![vec![vec![chunk("second"), Step::Finish]]],
+        plan(10_000, 900, Some(controls.subscribe())),
+        vec![at.clone(), Arc::new(ArmedAgain::default()), rounds.clone()],
+        controls,
+    )
+    .await;
+    assert!(
+        run.end.fresh_sessions[0].restarted_process,
+        "the engine process was not started again: the test proves nothing"
+    );
+    assert!(at.done.load(Ordering::SeqCst));
+    assert_eq!(rounds.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(rounds.counts(), [1]);
+    let second = run.second();
+    the_users_stop_and_one_cancel(&run, &second);
+}
+
+/// A module that answers the read of the highest run with a fixed number, or panics in it.
+struct HighestRunIs(Option<u64>, bool);
+
+impl DirectHook for HighestRunIs {
+    fn name(&self) -> &'static str {
+        "highest-run-is"
+    }
+
+    fn highest_run(&self) -> Option<u64> {
+        if self.1 {
+            panic!("the read of the highest run panicked");
+        }
+        self.0
+    }
+}
+
+/// Issue 1035: the modules' answers to the read of the highest run. The largest answer counts, whatever the order of the
+/// modules; a module with none adds nothing; a module that panics in the read is switched off, counts as none, and the
+/// modules after it are still read. An empty set reads none.
+#[test]
+fn i1035_the_largest_answer_of_the_modules_counts_and_a_panic_counts_as_none() {
+    let set = |m: Vec<HighestRunIs>| {
+        Hooks::new(
+            m.into_iter()
+                .map(|h| Arc::new(h) as Arc<dyn DirectHook>)
+                .collect(),
+        )
+    };
+    assert_eq!(Hooks::none().highest_run(), None);
+    assert_eq!(set(vec![HighestRunIs(None, false)]).highest_run(), None);
+    assert_eq!(
+        set(vec![
+            HighestRunIs(Some(2), false),
+            HighestRunIs(Some(5), false)
+        ])
+        .highest_run(),
+        Some(5)
+    );
+    assert_eq!(
+        set(vec![
+            HighestRunIs(Some(5), false),
+            HighestRunIs(Some(2), false)
+        ])
+        .highest_run(),
+        Some(5)
+    );
+    assert_eq!(
+        set(vec![
+            HighestRunIs(None, false),
+            HighestRunIs(Some(4), false)
+        ])
+        .highest_run(),
+        Some(4)
+    );
+    let panics = set(vec![
+        HighestRunIs(Some(9), true),
+        HighestRunIs(Some(3), false),
+    ]);
+    assert_eq!(panics.highest_run(), Some(3));
+    assert_eq!(
+        panics.highest_run(),
+        Some(3),
+        "the module that panicked is off from then on"
+    );
+}
+
+/// Issue 1035, the sources, beside `b1011_one_place_of_the_worker_starts_an_engine_process_again`: where `fresh::start` starts
+/// the engine process again it sets the runs that no prompt counts back to 0 behind the count of the new process, because the
+/// observer of a new process numbers its runs from 1, and only where it keeps the process does it read the highest run. A
+/// restart that kept the number of the process before would hand the new engine's question a count too high by it. No driver
+/// test holds that history: a kept session followed by a restart needs two automatic sessions.
+#[test]
+fn i1035_a_restart_sets_the_runs_that_no_prompt_counts_back_and_only_a_kept_process_is_read() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut all = Vec::new();
+    code_of_the_worker(&root, &root, &mut all);
+    let one_place = [("direct/fresh.rs".to_string(), 1)];
+    assert_eq!(places(&all, "runs_not_prompted = 0"), one_place);
+    // The driver's own unit test calls it too; the worker's one caller is fresh::start.
+    assert!(
+        calls(&all, "session_kept_process").contains(&("direct/fresh.rs".to_string(), 1)),
+        "fresh::start does not count the runs of a kept process"
+    );
+    let fresh = &all
+        .iter()
+        .find(|(name, _)| name == "direct/fresh.rs")
+        .unwrap()
+        .1;
+    let at = |text: &str| fresh.find(text).unwrap();
+    assert!(
+        at("process_began_at = ") < at("runs_not_prompted = 0")
+            && at("runs_not_prompted = 0") < at("} else {")
+            && at("} else {") < at(".highest_run()")
+            && at(".highest_run()") < at("session_kept_process("),
+        "fresh::start does not set the runs back on a restart and read the highest run only where it keeps the process"
     );
 }

@@ -400,6 +400,53 @@ fn open_from(path: &std::path::Path, from: u64, prompts_begun: u32, read: ReadAt
     false
 }
 
+/// Issue 1035: the highest run number of the engine process whose lines the log at `path` holds last, read when a fresh
+/// session keeps the engine process. The observer appends the lines of every engine process of a run to one file and numbers
+/// the runs of one process from 1, so the lines of the process that runs now begin at the log's last start numbered 1; the
+/// answer is the highest number of a start or an end line from there.
+///
+/// The log is read as [`follow_up_open`] reads it: from its start, with a reader of its own, so no other reader's place moves
+/// and nothing is written. The answer is a number only from a log that was read to its end. It is `None` for no file, a file
+/// reached through a link, a damaged file, a line whose end is not written yet, a part of the log (a read that failed, a file
+/// cut inside one poll), a log too long to read to its end in [`OPEN_READS`] reads, and a log with no start or end line. The
+/// engine's user can write the file: a forged number can only raise the count of the question about an open round, which then
+/// says no more often, and a run the user cancelled reads as it would without the look.
+pub fn highest_run(path: &std::path::Path) -> Option<u64> {
+    highest_run_with(path, &mut |file, buf, at| file.read_at(buf, at))
+}
+
+/// [`highest_run`] with the read of the file handed in ([`ReadAt`]), as [`follow_up_open_with`] has it.
+pub fn highest_run_with(path: &std::path::Path, read: ReadAt<'_>) -> Option<u64> {
+    let mut reader = RoundsReader::new(path.to_path_buf());
+    let mut highest = None::<u64>;
+    for _ in 0..OPEN_READS {
+        let polled = reader.poll_with(&mut *read);
+        if !polled.present || polled.damaged {
+            return None;
+        }
+        for line in &polled.lines {
+            let n = match line {
+                // The first line an engine process writes: the numbers of the process before count no more.
+                RoundLine::Start { n: 1 } => {
+                    highest = Some(1);
+                    continue;
+                }
+                RoundLine::Start { n } => *n,
+                RoundLine::End(end) => end.n,
+            };
+            highest = Some(highest.map_or(n, |h| h.max(n)));
+        }
+        match reader.reach {
+            Reach::End => {
+                return highest.filter(|_| reader.partial.is_empty() && !reader.skipping);
+            }
+            Reach::More => {}
+            Reach::Short | Reach::Unread => return None,
+        }
+    }
+    None
+}
+
 /// How the last poll of a reader stood to the end of the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reach {

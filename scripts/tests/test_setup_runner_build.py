@@ -578,6 +578,22 @@ class HappyPathCase(Base):
         self.assertEqual(client[1:], [BUCKET, BUILD_ID])
         self.assertTrue(client[0].startswith(str(rig.work)))
 
+    def test_another_stage_name_reaches_the_deploy_and_the_store(self) -> None:
+        # Issue 1168: the stage name is a setting; a build of SETUP_STAGE=qa2 deploys stage qa2 and fills the store of qa2.
+        rig = self.rig()
+        # The stage qa2 of the fake account: the runner reads the outputs of its stacks by their names (hamh-qa2-*).
+        rig.state["stacks"].update({f"hamh-qa2-{n}": {} for n in STACK_NAMES})
+        rig.state["stacks"]["hamh-qa2-control"] = {"V1ApiUrl": ENDPOINT.replace("/direct", "/qa2"), "InternalApiUrl": "https://internal.example.invalid/qa2"}
+        rig.state["stacks"]["hamh-qa2-runtimes"] = {"WorkerPythonRuntimeId": "rt-2"}
+        rig.state["ssm"]["/hamh/qa2/deployment-digest"] = DEPLOY_DIGEST
+        proc = rig.run(SETUP_STAGE="qa2")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(rig.result()["stackOutputs"]["hamh-qa2-control.V1ApiUrl"], ENDPOINT.replace("/direct", "/qa2"))
+        self.assertEqual(rig.calls("deploy")[0]["argv"], ["--stage", "qa2", "--azs", "1", "--fork-source", "build"])
+        fill, check = rig.calls("gomod")
+        self.assertEqual(fill["argv"][fill["argv"].index("--stage") + 1], "qa2")
+        self.assertEqual(check["argv"], ["check", "--stage", "qa2"])
+
     def test_b812_fix_the_deploy_gets_the_commit_the_user_asked_for(self) -> None:
         # Addendum 4, A4.1: the build deploys from a repository it makes of the archive, whose HEAD no clone holds; deploy.py records HAMH_SOURCE_COMMIT instead
         rig = self.rig()
@@ -739,6 +755,8 @@ class InputsCase(Base):
             ({"SETUP_CONFIG_KEY": None}, "SETUP_CONFIG_KEY"),
             ({"SETUP_CONFIG_KEY": "config/accounts-XYZ.json"}, "SETUP_CONFIG_KEY"),
             ({"SETUP_STAGE": "live"}, "SETUP_STAGE"),
+            ({"SETUP_STAGE": "Qa-2"}, "SETUP_STAGE"),  # issue 1168: any stage name, never a malformed word
+            ({"SETUP_STAGE": "a" * 12}, "SETUP_STAGE"),
             ({"SETUP_AZS": "2"}, "SETUP_AZS"),
             ({"SETUP_BINARY_NAME": "Bad Name"}, "SETUP_BINARY_NAME"),
             ({"SETUP_SOURCE_SHA256": None}, "SETUP_SOURCE_SHA256"),

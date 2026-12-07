@@ -295,8 +295,25 @@ pub fn no_git(why: &crate::direct::git_settings::NotPutBack, run: &str) -> Class
     use crate::direct::git_settings::{NotPutBack, reason};
     match why {
         NotPutBack::Refused { file, secs, .. } => settings_write_refused(file, *secs, run),
+        NotPutBack::NoAnswer { secs, .. } => settings_write_unanswered(*secs, run),
         NotPutBack::Other(e) => repository_not_trusted(&reason(e)),
     }
+}
+
+/// Issue 921: a try of agentd's own write of the git settings had not answered when the bound of the repeat ran out (`secs` seconds,
+/// `git_settings::put_back`), so agentd ran no git in the checkout of a run the engine ended with a message. As
+/// [`settings_write_refused`], with the words of a storage that did not answer: row 14 (`stopped_other`), and `DirectOutcome::label_for`
+/// reads "<engine> stopped: the harness ended the run (the session's storage did not answer the write of the git settings for <secs>
+/// s; agentd did not commit or bundle the checkout)". Nothing says that the repository changed. Pure.
+pub fn settings_write_unanswered(secs: u64, run: &str) -> Classified {
+    classified(
+        DirectOutcome::StoppedOther,
+        TurnOutcome::Failed,
+        Some(format!(
+            "{HARNESS_STOP_PREFIX} the session's storage did not answer the write of the git settings for {secs} s; agentd did not commit or bundle the checkout. What the engine did is in the checkout and in the newest copy, if one was saved: ham pull {run} --snapshot downloads it."
+        )),
+        None,
+    )
 }
 
 /// The session's storage refused agentd's own write of a git settings file (`file`: `.git/config` or `.git/info/attributes`)

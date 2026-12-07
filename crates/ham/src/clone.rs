@@ -144,7 +144,7 @@ fn first_line(bytes: &[u8]) -> Option<String> {
 }
 
 /// Removes every `GIT_*` variable but `GIT_EXEC_PATH` (a relocated git needs it) from the child's environment.
-fn clear_git_env(c: &mut Command) {
+pub(crate) fn clear_git_env(c: &mut Command) {
     for (k, _) in std::env::vars_os() {
         let name = k.to_string_lossy();
         if name.starts_with("GIT_") && name != "GIT_EXEC_PATH" {

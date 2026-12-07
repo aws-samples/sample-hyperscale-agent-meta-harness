@@ -4,6 +4,8 @@
 #        AWS_REGION=<Region> scripts/setup/empty-bucket.sh hamh-direct-harness-<account>
 #        AWS_REGION=<Region> scripts/setup/empty-bucket.sh hamh-direct-gomod-<account>
 #        (and the same three names under the first word of the previous names, for a stage that was deployed before the rename; see FIRST_WORDS below)
+#        Issue 1168: the stage name is a setting, so a stage bucket of the current names is hamh-<stage>-harness-<account> or hamh-<stage>-gomod-<account>, where
+#        <stage> is direct or another stage name (a lowercase letter and at most 10 lowercase letters or digits, not live or drill and no reserved word: scripts/lib/aws_target.py STAGE_NAME, RESERVED_STAGE_WORDS).
 #
 # The buckets of infra/setup-runner.yaml and of the stage are versioned, and CloudFormation cannot delete a bucket that holds an object version or a delete marker.
 # Neither template has a custom resource to do it, so the caller does, with their own credentials: this script lists one page of versions and delete markers with
@@ -27,14 +29,14 @@
 # A name that is not a setup bucket, or a wrong number of arguments, exits 2 with a message on stderr and calls nothing.
 set -uo pipefail
 
-usage() { echo "usage: empty-bucket.sh hamh-setup-<account>-<Region> | AWS_REGION=<Region> empty-bucket.sh hamh-direct-harness-<account> | hamh-direct-gomod-<account>" >&2; exit 2; }
+usage() { echo "usage: empty-bucket.sh hamh-setup-<account>-<Region> | AWS_REGION=<Region> empty-bucket.sh hamh-<stage>-harness-<account> | hamh-<stage>-gomod-<account>" >&2; exit 2; }
 [ $# -eq 1 ] || usage
 BUCKET=$1
 # The first word of the names setup gives its buckets: the current one first, then the one that releases before the rename used (the generation table of lib.sh holds both
 # rows). A name-shape check is a guard that refuses everything it does not know, never the permission to delete.
 FIRST_WORDS="hamh cah"  # COMPAT-CAH-STAGE: the second word is the first word of the previous names
 # bash 3.2 of macOS: no [[ =~ ]]; case, grep and parameter expansion read the name.
-not_ours() { echo "empty-bucket.sh: '$BUCKET' is not a setup bucket (hamh-setup-<12 digit account>-<Region>) or a bucket of the stage (hamh-direct-harness-<12 digit account>, hamh-direct-gomod-<12 digit account>), under one of the first words: $FIRST_WORDS" >&2; exit 2; }
+not_ours() { echo "empty-bucket.sh: '$BUCKET' is not a setup bucket (hamh-setup-<12 digit account>-<Region>) or a bucket of the stage (hamh-<stage>-harness-<12 digit account>, hamh-<stage>-gomod-<12 digit account>; <stage> is direct or another stage name), under one of the first words: $FIRST_WORDS" >&2; exit 2; }
 case "$BUCKET" in
   *[!A-Za-z0-9-]*) not_ours ;;
 esac
@@ -55,6 +57,15 @@ for _w in $_words; do
     WORD=$_w
     break
   fi
+  # Issue 1168: a stage of another name has the current first word only (the previous names had no stage setting).
+  if [ "$_w" = hamh ] && grep -Eq "^$_w-[a-z][a-z0-9]{0,10}-(harness|gomod)-[0-9]{12}$" <<<"$BUCKET"; then
+    case "$BUCKET" in
+      "$_w"-live-*|"$_w"-drill-*|"$_w"-setup-*) ;;
+      # The first words of names that are no stage's (scripts/lib/aws_target.py RESERVED_STAGE_WORDS): no stage bucket begins with one.
+      "$_w"-a5-*|"$_w"-a7-*|"$_w"-attachments-*|"$_w"-aws-*|"$_w"-backend-*|"$_w"-binfmt-*|"$_w"-build-*|"$_w"-cache-*|"$_w"-completion-*|"$_w"-creds-*|"$_w"-dev-*|"$_w"-disk-*|"$_w"-e2e-*|"$_w"-env-*|"$_w"-fleet-*|"$_w"-gates-*|"$_w"-goal-*|"$_w"-h2h-*|"$_w"-host-*|"$_w"-invlog-*|"$_w"-p-*|"$_w"-pr-*|"$_w"-prcheck-*|"$_w"-research-*|"$_w"-sandbox-*|"$_w"-scanner-*|"$_w"-scorer-*|"$_w"-semgrep-*|"$_w"-shell-*|"$_w"-slot-*|"$_w"-stage-*|"$_w"-tag-*|"$_w"-tui-*) ;;
+      *) KIND=stage; WORD=$_w; break ;;
+    esac
+  fi
 done
 case "$KIND" in
   setup)
@@ -64,7 +75,7 @@ case "$KIND" in
   stage)
     OWNER=${BUCKET##*-}
     case "$BUCKET" in
-      "$WORD"-direct-gomod-*) _bypass="--bypass-governance-retention" ;;
+      "$WORD"-*-gomod-"$OWNER") _bypass="--bypass-governance-retention" ;;
     esac
     REGION=${AWS_REGION:-}
     case "$REGION" in

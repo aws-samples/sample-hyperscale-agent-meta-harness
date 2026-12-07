@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run a CodeBuild ARM build of the committed HEAD (project hamh-direct-image-build, in the runtimes stack of stage direct).
-# usage: scripts/codebuild-run.sh --buildspec <path in repo> [--env NAME=VALUE]... [--stage direct]
+# usage: scripts/codebuild-run.sh --buildspec <path in repo> [--env NAME=VALUE]... [--stage direct|<name>]
+# The stage (issue 1168) is direct unless --stage names another: a lowercase letter and at most 10 lowercase letters or digits, not live or drill and no reserved word (scripts/lib/aws_target.py RESERVED_STAGE_WORDS).
 #
 # Zips `git archive HEAD`, uploads it to s3://hamh-<stage>-harness-<account>/builds/source/<sha>.zip,
 # starts the build with that source, the buildspec override and SOURCE_SHA plus every --env,
@@ -19,7 +20,14 @@
 # either limit ends the run with exit 1 and a message, and the build itself keeps running in CodeBuild.
 # Test hooks: CODEBUILD_AWS_BIN, CODEBUILD_ROOT, CODEBUILD_TMP, CODEBUILD_POLL_S, CODEBUILD_MAX_WAIT_S, CODEBUILD_MAX_ERRORS.
 set -uo pipefail
-usage() { echo "usage: codebuild-run.sh --buildspec <path> [--env NAME=VALUE]... [--stage direct]" >&2; exit 2; }
+usage() { echo "usage: codebuild-run.sh --buildspec <path> [--env NAME=VALUE]... [--stage direct|<name>]" >&2; exit 2; }
+# Issue 1168: the stage names of scripts/lib/aws_target.py STAGE_NAME, in shell patterns: a lowercase letter, then at most 10 lowercase letters or digits.
+stage_ok() {
+  case "$1" in live|drill|""|[!a-z]*|*[!a-z0-9]*) return 1 ;; esac
+  [ "${#1}" -le 11 ] || return 1
+  # The first words of names that are no stage's (scripts/lib/aws_target.py RESERVED_STAGE_WORDS, the same list and message).
+  case "$1" in a5|a7|attachments|aws|backend|binfmt|build|cache|completion|creds|dev|disk|e2e|env|fleet|gates|goal|h2h|host|invlog|p|pr|prcheck|research|sandbox|scanner|scorer|semgrep|setup|shell|slot|stage|tag|tui) echo "codebuild-run: the stage name $1 is reserved: names that begin hamh-$1- or hamh_$1_ belong to something that is not a stage; choose another stage name" >&2; return 1 ;; esac
+}
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="${CODEBUILD_ROOT:-$(cd "$here/.." && pwd)}"
@@ -43,7 +51,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --buildspec) [ $# -ge 2 ] || usage; buildspec=$2; shift 2 ;;
     --env) [ $# -ge 2 ] || usage; case "$2" in *=*) envs+=("$2") ;; *) usage ;; esac; shift 2 ;;
-    --stage) [ $# -ge 2 ] || usage; case "$2" in direct) stage=$2 ;; *) usage ;; esac; shift 2 ;;
+    --stage) [ $# -ge 2 ] || usage; stage_ok "$2" || usage; stage=$2; shift 2 ;;
     *) usage ;;
   esac
 done

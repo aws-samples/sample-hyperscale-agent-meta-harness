@@ -11,6 +11,8 @@ You see:   "Tavily API key: " and "Tavily API key again: " (typing is hidden), t
            Replace the key and prove it: python3 scripts/research-key-put.py --stage direct --rotate   (probe, store, wait for the route; below)
            Enterprise plan only: python3 scripts/research-key-put.py --stage direct --rotate-enterprise --ttl-hours 960 --key-limit 500
 
+A stage of another name (issue 1168) is named the same way, `--stage <name>`: the secret and the function are then that stage's (`stage_names`).
+
 The stage's CDK stack creates the secret EMPTY under RESEARCH_STORE_NAME; this script only adds a version to it and never creates it. The research
 Lambda (`research-api`) is the one principal the secret's resource policy lets read the value, so this script cannot read it back either.
 
@@ -142,6 +144,23 @@ DEPLOY_HINT = (f"the secret {RESEARCH_STORE_NAME} does not exist in this account
                "secret empty, and this script never creates it")
 
 FUNCTION_NAME = "hamh-direct-research-api"
+
+
+def stage_names(stage: str) -> Tuple[str, str]:
+    """Issue 1168: the secret and the research-api function of `stage`. The stage name is a setting (scripts/lib/aws_target.py `stage_name`); the names of
+    stage direct are the two constants above, and another stage's names are theirs with `hamh-<stage>` in place of `hamh-direct`."""
+    prefix = f"hamh-{stage}"
+    return RESEARCH_STORE_NAME.replace("hamh-direct", prefix, 1), FUNCTION_NAME.replace("hamh-direct", prefix, 1)
+
+
+def _use_stage(stage: str) -> None:
+    """Point the module's names at `stage` before any AWS call: every call and message of this run then names that stage's secret and function."""
+    global RESEARCH_STORE_NAME, FUNCTION_NAME, DEPLOY_HINT
+    store, function = stage_names(stage)
+    DEPLOY_HINT = DEPLOY_HINT.replace(RESEARCH_STORE_NAME, store)
+    RESEARCH_STORE_NAME, FUNCTION_NAME = store, function
+
+
 # The wait: the research Lambda keeps a found key 5 minutes, so every instance holds a new version within 5 minutes of the store; 6 minutes leaves margin.
 ROUTE_POLL_S, ROUTE_WAIT_S = 15, 360
 # The previous generation goes only after the longest an instance may still hold the old key (the 5 minute cache and the 30 second re-read window).
@@ -187,6 +206,15 @@ def _whole(low: int, high: int) -> Callable[[str], int]:
     return parse
 
 
+def _stage(text: str) -> str:
+    """A `--stage` word (issue 1168): direct or another stage name of scripts/lib/aws_target.py `stage_name`."""
+    target = _aws_target()
+    try:
+        return target.stage_name(text, {})
+    except target.TargetError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def _key_name(text: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", text):
         raise argparse.ArgumentTypeError("must be 1 to 64 letters, digits, dots, underscores or hyphens")
@@ -196,7 +224,7 @@ def _key_name(text: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="research-key-put.py", description="Store or rotate the Tavily API key in the stage's Secrets Manager secret.",
                 allow_abbrev=False)
-    p.add_argument("--stage", required=True, choices=["direct"], help="the stage (only direct exists)")
+    p.add_argument("--stage", required=True, type=_stage, help="the stage: direct, or the name a stage of another name was deployed under")
     p.add_argument("--check", action="store_true",
                    help="only report whether an AWSCURRENT version exists and how long ago the secret was last changed "
                         "(never reads the value, no prompt)")
@@ -1222,6 +1250,8 @@ def main(argv: Optional[Sequence[str]] = None, *, env: Optional[Mapping[str, str
         parser.error("--ttl-hours, --key-limit, --key-type and --key-name belong to --rotate-enterprise")
     if args.rotate_enterprise and (args.ttl_hours is None or args.key_limit is None):
         parser.error("--rotate-enterprise needs --ttl-hours and --key-limit")
+    if args.stage != "direct":
+        _use_stage(args.stage)
     env = dict(os.environ) if env is None else dict(env)
     out, err = stdout or sys.stdout, stderr or sys.stderr
     is_tty = is_tty or sys.stdin.isatty

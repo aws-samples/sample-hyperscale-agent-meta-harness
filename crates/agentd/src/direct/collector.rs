@@ -140,11 +140,13 @@ impl DirectCollector {
     }
 
     /// Hands a tool result that named no space left on to the watch of the storage, once.
+    /// Issue 967: the watch is told whether the call failed.
     fn storage_named(&mut self) {
+        let failed = self.recorder.space_named_failed();
         if self.recorder.take_space_named()
             && let Some(watch) = &self.storage
         {
-            watch.wake(crate::direct::storage_watch::Seen::ToolResult);
+            watch.wake_after_tool_result(failed);
         }
     }
 

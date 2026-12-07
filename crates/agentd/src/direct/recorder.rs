@@ -581,6 +581,8 @@ pub struct Recorder {
     /// The newest final result of a tool call names that no space is left on a device (`disk::names_no_space`), until
     /// [`Self::take_space_named`] hands it out.
     space_named: bool,
+    /// Issue 967: that newest final result was of a call that failed ([`Self::space_named_failed`]).
+    space_failed: bool,
 }
 
 impl Recorder {
@@ -625,6 +627,12 @@ impl Recorder {
     /// itself (`crate::direct::storage_watch`).
     pub fn take_space_named(&mut self) -> bool {
         std::mem::take(&mut self.space_named)
+    }
+
+    /// Issue 967: whether the newest final result that named no space left on device was of a call that failed (the engine said
+    /// `failed`, the result carries an error or the command exited non-zero). Read it before [`Self::take_space_named`].
+    pub fn space_named_failed(&self) -> bool {
+        self.space_named && self.space_failed
     }
 
     /// Replaces the secret values with a set of its own holding `secrets` (the collector's `with_secrets`).
@@ -844,6 +852,7 @@ impl Recorder {
         } else {
             CallVerdict::Ok
         };
+        self.space_failed = space_named && entry.rec.verdict != CallVerdict::Ok;
         if entry.rec.verdict != CallVerdict::Ok && entry.rec.error.is_none() {
             let basis = if entry.rec.output_tail.is_empty() {
                 "the engine reported the call failed".to_string()

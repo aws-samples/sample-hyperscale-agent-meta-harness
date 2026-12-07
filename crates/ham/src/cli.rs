@@ -106,7 +106,7 @@ async fn connect(cfg: &Config, shown: &str) -> Result<CliApi, String> {
         && only.api_endpoint.as_deref().is_none_or(str::is_empty)
     {
         return Err(format!(
-            "No stage URL is set. You set api_endpoint to your stage URL with `ham config set api_endpoint <url>`. Your stage URL ends in /direct. Your config file is {shown}."
+            "No stage URL is set. You set api_endpoint to your stage URL with `ham config set api_endpoint <url>`. Your stage URL ends in /direct, or in /<stage> for a stage of another name. Your config file is {shown}."
         ));
     }
     let backends = crate::backends::Backends::connect(
@@ -124,7 +124,7 @@ async fn connect(cfg: &Config, shown: &str) -> Result<CliApi, String> {
 async fn connect_single(cfg: &Config, shown: &str) -> Result<Api<HttpsPlane>, String> {
     let Some(endpoint) = cfg.api_endpoint.as_deref().filter(|e| !e.is_empty()) else {
         return Err(format!(
-            "No stage URL is set. You set api_endpoint to your stage URL with `ham config set api_endpoint <url>`. Your stage URL ends in /direct. Your config file is {shown}."
+            "No stage URL is set. You set api_endpoint to your stage URL with `ham config set api_endpoint <url>`. Your stage URL ends in /direct, or in /<stage> for a stage of another name. Your config file is {shown}."
         ));
     };
     let signer = Signer::from_profile(cfg.aws_profile.as_deref(), cfg.region.as_deref())
@@ -399,6 +399,10 @@ fn execute_local(
         }
         Command::Engine(c) => crate::engine_cmd::run(c, env, json, &mut o, &mut e),
         Command::Models => config_cmd::run_models(env, json, &mut o, &mut e),
+        // Issue 923: two downloaded copies compared on this machine; no stage, no credentials.
+        Command::Emptied { older, newer, base } => {
+            crate::emptied::run(older, newer, base.as_deref(), json, out)
+        }
         _ => return None,
     })
 }
@@ -523,6 +527,7 @@ pub async fn execute<P: ControlPlane>(
         | Command::Lifecycle(_)
         | Command::Config(_)
         | Command::Engine(_)
+        | Command::Emptied { .. }
         | Command::Models => 0,
         Command::Pull { run_id, artifact } if *artifact == PullArtifact::Snapshot => {
             crate::snapshot_cmd::pull_snapshot(api, run_id, None, json, ctx.downloads, out).await

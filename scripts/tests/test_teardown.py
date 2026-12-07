@@ -1137,7 +1137,7 @@ class Guards(TeardownCase):
         self.assertEqual(self.log("node"), [])
 
     def test_bad_flags_are_usage_errors(self) -> None:
-        for args in ((), ("--stage", "prod", "--yes"), ("--stage", "direct", "--yes", "--bogus"), ("--yes",)):
+        for args in ((), ("--stage", "Prod", "--yes"), ("--stage", "direct", "--yes", "--bogus"), ("--yes",)):
             proc = self.run_teardown(*args)
             self.assertEqual(proc.returncode, 2, args)
             self.assertIn("usage", proc.stderr)

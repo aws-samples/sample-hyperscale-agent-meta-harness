@@ -91,6 +91,11 @@ async fn b823_when_the_engine_stops_the_snapshot_is_the_final_head() {
     assert_eq!(copies[0]["count"], 1);
     assert_eq!(copies[0]["at"], r["at"]);
     assert_eq!(copies[0]["session"], 1);
+    // Issue 915: the copy of the end is no look of the copy task, so its event says nothing of a look's time.
+    assert!(
+        copies[0].get("lookMs").is_none(),
+        "the copy of the end has no lookMs: {copies:?}"
+    );
     // The event has no kind, no text and no tool call id: a client that does not know the member shows nothing for it.
     for (t, v) in d.aws.events() {
         if t == EventType::TurnProgress && v.get("savedCopy").is_some() {

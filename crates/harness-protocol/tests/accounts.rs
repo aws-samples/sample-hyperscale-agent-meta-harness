@@ -261,7 +261,7 @@ fn malformed_fields_are_refused() {
 }
 
 /// Stage `direct`: every entry of the committed file names the stage `direct` with the same stages in `azs` and
-/// `azIds`, and only the stage names `live`, `drill` and `direct` appear.
+/// `azIds`, and only the stage names `live`, `drill` and `direct` appear (a user's own file may name other stage names, issue 1168).
 #[test]
 fn every_entry_of_the_committed_file_names_the_stage_direct() {
     let doc: serde_json::Value = serde_json::from_str(&committed()).unwrap();
@@ -301,7 +301,7 @@ fn the_direct_stage_gets_the_drill_stages_az_when_a_file_names_both() {
     }
 }
 
-/// The product deploys the stage `direct` only: a file may name it alone, and `live` and `drill` stay optional names.
+/// Every file names the stage `direct`, the default: a file may name it alone, and `live`, `drill` and other stage names stay optional.
 #[test]
 fn a_file_with_only_the_direct_stage_is_accepted() {
     let mut one = valid("123456789012", "us-east-1", "my-profile", "active");
@@ -322,13 +322,24 @@ fn azs_and_az_ids_name_the_same_stages() {
     assert!(e.contains("azs and azIds must name the same stages"), "{e}");
 }
 
+/// Issue 1168: the stage name is a setting, so an entry may name the AZs of any stage name (a lowercase letter, then at most 10 lowercase
+/// letters or digits, the rule of `scripts/lib/aws_target.py` `STAGE_NAME`); a key that is no stage name is refused.
 #[test]
-fn a_stage_name_other_than_live_drill_direct_is_refused() {
+fn a_key_that_is_no_stage_name_is_refused_and_another_stage_name_is_read() {
+    for bad in ["Canary", "can-ary", "aaaaaaaaaaaa", ""] {
+        let mut e = valid("123456789012", "us-east-1", "my-profile", "active");
+        e["azs"] = serde_json::json!({"direct": ["us-east-1b"], bad: ["us-east-1b"]});
+        e["azIds"] = serde_json::json!({"direct": ["x-az1"], bad: ["x-az1"]});
+        let e = parse_accounts(&file(&[e])).unwrap_err();
+        assert!(e.contains("must name the stage direct"), "{bad}: {e}");
+    }
     let mut e = valid("123456789012", "us-east-1", "my-profile", "active");
-    e["azs"] = serde_json::json!({"direct": ["us-east-1b"], "canary": ["us-east-1b"]});
-    e["azIds"] = serde_json::json!({"direct": ["x-az1"], "canary": ["x-az1"]});
-    let e = parse_accounts(&file(&[e])).unwrap_err();
-    assert!(e.contains("must name the stage direct"), "{e}");
+    e["azs"] = serde_json::json!({"direct": ["us-east-1b"], "canary": ["us-east-1c"]});
+    e["azIds"] = serde_json::json!({"direct": ["x-az1"], "canary": ["x-az2"]});
+    assert_eq!(
+        parse_accounts(&file(&[e])).unwrap(),
+        [entry("123456789012", "us-east-1", "my-profile", "active")]
+    );
 }
 
 #[test]

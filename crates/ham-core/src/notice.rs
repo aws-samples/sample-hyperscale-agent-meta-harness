@@ -210,6 +210,12 @@ pub const DISK_LOW: &str = "disk_low";
 /// The reason of the worker's note about a large workspace folder at the start of a session:
 /// one event for each of its two rows.
 pub const DISK_NOTE: &str = "disk_note";
+/// Issue 967: the reason of the worker's notice that a failed command named no space left on device while the worker's own test write
+/// after it worked (`agentd::direct::storage_watch`, `NAMED_REASON`): a refusal that began and ended inside the command.
+pub const NO_SPACE_NAMED: &str = "no_space_named";
+/// What a [`NO_SPACE_NAMED`] notice reads when the event carries no sentence.
+pub const NO_SPACE_NAMED_FALLBACK: &str =
+    "A command failed with no space left on device; a file it wrote can be empty.";
 /// What a [`DISK_LOW`] notice reads when the event carries no sentence.
 pub const DISK_LOW_FALLBACK: &str = "The run said its disk is running low.";
 /// What a [`DISK_NOTE`] notice reads when the event carries no sentence.
@@ -222,13 +228,13 @@ pub const MAX_DISK_NOTICES: usize = 32;
 pub struct DiskNotice {
     pub event_id: String,
     pub ts: String,
-    /// [`DISK_LOW`] or [`DISK_NOTE`].
+    /// [`DISK_LOW`], [`DISK_NOTE`] or [`NO_SPACE_NAMED`].
     pub reason: &'static str,
     pub text: String,
 }
 
 /// The reason of `e` when it is the worker's word about the disks of its session: a `turn.progress` event of kind `notify`
-/// with the reason [`DISK_LOW`] or [`DISK_NOTE`]. The run view keeps these apart (`RunView::disk_notices`) for a surface that has
+/// with the reason [`DISK_LOW`], [`DISK_NOTE`] or [`NO_SPACE_NAMED`]. The run view keeps these apart (`RunView::disk_notices`) for a surface that has
 /// no conversation to show them in: `ham watch` printed none of them, so a run on a nearly full workspace folder said so only on
 /// the run screen.
 pub fn disk_reason(e: &Envelope) -> Option<&'static str> {
@@ -244,6 +250,7 @@ pub fn disk_reason(e: &Envelope) -> Option<&'static str> {
     match string(value, "reason") {
         Some(DISK_LOW) => Some(DISK_LOW),
         Some(DISK_NOTE) => Some(DISK_NOTE),
+        Some(NO_SPACE_NAMED) => Some(NO_SPACE_NAMED),
         _ => None,
     }
 }
@@ -363,6 +370,8 @@ fn notify(v: &Value) -> String {
         DISK_LOW => own_detail(v, DISK_LOW_FALLBACK),
         // A row of the worker's note about a large workspace folder, as the worker wrote it.
         DISK_NOTE => own_detail(v, DISK_NOTE_FALLBACK),
+        // Issue 967: the worker's own sentence about a failed command that named no space left while its test write after it worked.
+        NO_SPACE_NAMED => own_detail(v, NO_SPACE_NAMED_FALLBACK),
         // The worker's own words about the memory of its session machine: the first of its sentences (the others follow as
         // lines of their own, `memory_lines`), or its whole paragraph, cut, from a worker that sends no sentences one by one. The
         // sentence says what was ended and why, so the reason word is not printed in front of it.

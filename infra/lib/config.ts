@@ -348,7 +348,56 @@ export function remoteInferenceRegions(home: string): string[] {
 }
 export const REMOTE_INFERENCE_REGIONS: readonly string[] = remoteInferenceRegions(REGION);
 
-export type Stage = "direct";
+/**
+ * The name of the stage (issue 1168): every stack, role, parameter, bucket, log group and state machine the stage creates is derived from it
+ * (`hamh-<stage>-*`, `hamh_<stage>_*`, `/hamh/<stage>/*`), so two stages of other names in one account share no name. The setting is `HAMH_STAGE_NAME`
+ * or the CDK context `stage` (scripts/deploy.sh and scripts/teardown.sh pass `--stage` as the context); unset, empty or blank is `direct`, the stage
+ * every earlier release deployed, whose names stay as they were. scripts/lib/aws_target.py `stage_name` holds the same rule.
+ */
+export type Stage = string;
+/** The stage an unset setting names, and its prefix: the names of every release before the setting. */
+export const DEFAULT_STAGE = { stage: "direct", prefix: "hamh-direct" } as const;
+export const DEFAULT_STAGE_NAME: Stage = DEFAULT_STAGE.stage;
+/** `hamh-<stage>`: the prefix of every stack and named resource of `stage`. */
+export function stagePrefix(stage: Stage): string {
+  return stage === DEFAULT_STAGE.stage ? DEFAULT_STAGE.prefix : `${DEFAULT_STAGE.prefix.slice(0, -DEFAULT_STAGE.stage.length)}${stage}`;
+}
+/** The stage names of the multi-agent line, which an account file may still name for its AZs; no stage of this product takes them. */
+export const EARLIER_STAGE_NAMES: readonly string[] = ["live", "drill"];
+/**
+ * A lowercase letter, then at most 10 lowercase letters or digits. No hyphen, so the prefix `hamh-<a>-` of one stage never starts a name of another stage; at most 11
+ * characters, so the longest derived name, the runtime `hamh_<stage>_harness_worker_python_instances`, fits AgentCore's 48 characters.
+ */
+export const STAGE_NAME_PATTERN = /^[a-z][a-z0-9]{0,10}$/;
+/**
+ * Issue 1168 review, finding 1: the first words of the names this repository creates for something that is not a stage.
+ * No stage takes one: teardown takes untagged log groups by the prefix `hamh-<stage>-` alone.
+ * scripts/lib/aws_target.py `RESERVED_STAGE_WORDS` is the same list; scripts/tests/fixtures/stage-name-cases.json is the table every copy is tested with.
+ */
+export const RESERVED_STAGE_WORDS: readonly string[] = [
+  "a5", "a7", "attachments", "aws", "backend", "binfmt", "build", "cache", "completion", "creds", "dev", "disk", "e2e", "env", "fleet", "gates", "goal", "h2h", "host", "invlog", "p", "pr", "prcheck", "research", "sandbox", "scanner", "scorer", "semgrep", "setup", "shell", "slot", "stage", "tag", "tui",
+];
+/** The refusal of a reserved word, the same sentence in every copy of the rule. */
+export function reservedStageMessage(word: string): string {
+  return `the stage name ${word} is reserved: names that begin hamh-${word}- or hamh_${word}_ belong to something that is not a stage; choose another stage name`;
+}
+
+/** The stage `setting` names (`name` is the variable or the switch it came from, for the refusal): unset, empty or blank is `direct`. A word that is no stage name throws. */
+export function resolveStageName(setting: string | undefined, name = "HAMH_STAGE_NAME"): Stage {
+  const word = trimSetting(setting ?? "");
+  if (word === "") return DEFAULT_STAGE_NAME;
+  if (!STAGE_NAME_PATTERN.test(word) || EARLIER_STAGE_NAMES.includes(word)) {
+    throw new Error(`${name}=${JSON.stringify(setting)} is not a stage name: expected direct or another lowercase letter followed by at most 10 lowercase letters or digits, ` +
+      `other than ${EARLIER_STAGE_NAMES.join(" and ")} (unset or empty means ${DEFAULT_STAGE_NAME})`);
+  }
+  if (RESERVED_STAGE_WORDS.includes(word)) throw new Error(`${name}=${JSON.stringify(setting)} is not a stage name: ${reservedStageMessage(word)}`);
+  return word;
+}
+
+/** The AZ names of `stage` in the entry: its own list when the account file names the stage, else the list of `direct`, which every file names. */
+export function stageAzs(target: Pick<Target, "azs">, stage: Stage): string[] {
+  return [...(target.azs[stage] ?? target.azs[DEFAULT_STAGE_NAME])];
+}
 
 /**
  * Whether the stage is the official one or a test stage. `HAMH_STAGE_KIND` (official or test) decides when it is set: a stage keeps its kind whatever role the account
@@ -777,6 +826,8 @@ export const MAX_INSTANCES_DISK_GIB = 16_384;
 /** The words of the settings as the deploy was given them. */
 export interface StageSettingsRaw {
   logRetentionDays?: string;
+  /** `HAMH_VPC_CIDR` (issue 1168 review, finding 2): the VPC range of the stage. */
+  vpcCidr?: string;
   providerSilenceS?: string;
   prCheckMinutes?: string;
   prCheckCompute?: string;
@@ -794,6 +845,8 @@ export interface PrCheckConfig {
 }
 export interface StageSettings {
   logRetentionDays: number;
+  /** The VPC range of the stage: `HAMH_VPC_CIDR`, else DEFAULT_VPC_CIDR. */
+  vpcCidr: string;
   /** Seconds of silence from Cline after which the prompt is cancelled; absent leaves agentd's own 900. */
   providerSilenceS?: number;
   prCheck: PrCheckConfig;
@@ -833,8 +886,39 @@ function instanceTypesOf(raw: string | undefined): { types: string[]; vcpus: num
   return { types, vcpus: smallest };
 }
 
+/**
+ * The VPC range of a stage (issue 1168 review, finding 2): `HAMH_VPC_CIDR`, whose default is the range stage `direct` always had, so a second stage of the
+ * account takes another range and the two never overlap (scripts/lib/deploy.py refuses an overlap before anything is built). A range is an IPv4 network
+ * address in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16 with a prefix of /16 to /24 (scripts/lib/stage-settings.tsv holds the same rule as a pattern).
+ * A /16 keeps the subnets of stage `direct`; a smaller range splits in two halves (lib/stacks/network.ts `subnetLayout`).
+ */
+export const DEFAULT_VPC_CIDR = "10.50.0.0/16";
+const PRIVATE_RANGES: readonly (readonly [number, number])[] = [[0x0a000000, 8], [0xac100000, 12], [0xc0a80000, 16]];
+
+/** The VPC range `raw` names (trimmed), else DEFAULT_VPC_CIDR; anything but a private /16 to /24 written as its network address throws with the variable's name. */
+export function resolveVpcCidr(raw: string | undefined): string {
+  const text = trimSetting(raw ?? "");
+  if (text === "") return DEFAULT_VPC_CIDR;
+  const refuse = (why: string): never => {
+    throw new Error(`HAMH_VPC_CIDR="${raw}" ${why}: give a private range (10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16) of /16 to /24 written as its network ` +
+      `address, such as 10.51.0.0/16 (unset or empty means ${DEFAULT_VPC_CIDR})`);
+  };
+  const m = /^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\/(1[6-9]|2[0-4])$/.exec(text);
+  if (m === null) return refuse("is not an IPv4 range of /16 to /24");
+  const octets = m.slice(1, 5).map(Number);
+  if (octets.some((o) => o > 255)) return refuse("is not an IPv4 range of /16 to /24");
+  const address = ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0;
+  const bits = Number(m[5]);
+  const mask = (bits === 0 ? 0 : (0xffffffff << (32 - bits))) >>> 0;
+  if ((address & mask) >>> 0 !== address) return refuse("is not the network address of its range");
+  const inside = PRIVATE_RANGES.some(([base, len]) => ((address & ((0xffffffff << (32 - len)) >>> 0)) >>> 0) === base);
+  if (!inside) return refuse("is not a private range");
+  return text;
+}
+
 /** Resolves the settings above; see the comment on `LOG_RETENTION_DAYS_ALLOWED`. */
 export function resolveStageSettings(raw: StageSettingsRaw = {}): StageSettings {
+  const vpcCidr = resolveVpcCidr(raw.vpcCidr);
   const days = trimSetting(raw.logRetentionDays ?? "");
   const dayCount = /^[1-9][0-9]{0,4}$/.test(days) ? Number(days) : Number.NaN;
   if (days !== "" && !(LOG_RETENTION_DAYS_ALLOWED as readonly number[]).includes(dayCount)) {
@@ -859,6 +943,7 @@ export function resolveStageSettings(raw: StageSettingsRaw = {}): StageSettings 
   }
   return {
     logRetentionDays: days === "" ? DEFAULT_LOG_RETENTION_DAYS : dayCount,
+    vpcCidr,
     ...(silence === undefined ? {} : { providerSilenceS: silence }),
     prCheck: { buildMinutes: minutes ?? DEFAULT_PR_CHECK_MINUTES, compute: word === "" ? DEFAULT_PR_CHECK_COMPUTE : (word as PrCheckCompute) },
     instances: {
@@ -949,7 +1034,7 @@ export interface StageConfig {
   prefix: string;
   /** The selected accounts.json entry's AZ names for the stage (direct 1). */
   azs: string[];
-  /** VPC CIDR; /16 split into per-AZ private /20s, public /24s and firewall /28s. */
+  /** VPC CIDR (`HAMH_VPC_CIDR`, default DEFAULT_VPC_CIDR); lib/stacks/network.ts `subnetLayout` splits it into the private, public and firewall subnets. */
   vpcCidr: string;
   logRetentionDays: number;
   /** `HAMH_PROVIDER_SILENCE_S`: the run-session function's silence limit for Cline; absent leaves agentd's own 900 s. */
@@ -966,26 +1051,23 @@ export interface StageConfig {
 }
 
 export function stageConfig(stage: Stage, settings: StageSettings = resolveStageSettings()): StageConfig {
-  switch (stage) {
-    case "direct":
-      // Direct run: its own network (10.50.0.0/16), one AZ, the full 8 h microVM lifetime with a 30 minute
-      // idle timeout, one engine route (`run`), no ladder, and no CloudTrail trail of its own: CloudTrail allows five trails per Region and
-      // counts the shadow of every multi-Region trail, so an account that holds five refuses a sixth.
-      return {
-        stage, prefix: "hamh-direct", azs: [...TARGET.azs.direct], vpcCidr: "10.50.0.0/16", logRetentionDays: settings.logRetentionDays,
-        prCheck: { ...settings.prCheck },
-        ...(settings.providerSilenceS === undefined ? {} : { providerSilenceS: settings.providerSilenceS }),
-        worker: { maxLifetimeS: 28_800, idleTimeoutS: 1_800 },
-        instances: {
-          instanceTypes: [...DEFAULT_INSTANCE_TYPES], vcpus: 16, rootFreeGiB: 100, workspaceGiB: 150, volumeName: "workspace", mountPath: "/mnt/workspace",
-          maxLifetimeS: 28_800, idleInstanceTimeoutS: 1_800,
-          ...settings.instances,
-        },
-        engineRouting: "run", routeLadder: "off",
-      };
-    default:
-      throw new Error(`unknown stage ${String(stage)}: expected direct`);
-  }
+  // Issue 1168: any stage name (`resolveStageName`) has the layout of the direct run; only the names (the prefix `hamh-<stage>`) and the AZs of the entry follow it.
+  const name = resolveStageName(stage, "stage");
+  // Direct run: its own network (DEFAULT_VPC_CIDR unless HAMH_VPC_CIDR names another range), one AZ, the full 8 h microVM lifetime with a 30 minute
+  // idle timeout, one engine route (`run`), no ladder, and no CloudTrail trail of its own: CloudTrail allows five trails per Region and
+  // counts the shadow of every multi-Region trail, so an account that holds five refuses a sixth.
+  return {
+    stage: name, prefix: stagePrefix(name), azs: stageAzs(TARGET, name), vpcCidr: settings.vpcCidr, logRetentionDays: settings.logRetentionDays,
+    prCheck: { ...settings.prCheck },
+    ...(settings.providerSilenceS === undefined ? {} : { providerSilenceS: settings.providerSilenceS }),
+    worker: { maxLifetimeS: 28_800, idleTimeoutS: 1_800 },
+    instances: {
+      instanceTypes: [...DEFAULT_INSTANCE_TYPES], vcpus: 16, rootFreeGiB: 100, workspaceGiB: 150, volumeName: "workspace", mountPath: "/mnt/workspace",
+      maxLifetimeS: 28_800, idleInstanceTimeoutS: 1_800,
+      ...settings.instances,
+    },
+    engineRouting: "run", routeLadder: "off",
+  };
 }
 
 /** Names shared across stacks by convention, so policies need no reference back to their resources. */

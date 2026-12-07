@@ -891,7 +891,7 @@ class HangupTrapTextCase(unittest.TestCase):
         ("runner.sh", SET, [("rn_lease_take", "trap rn_lock_on_exit EXIT", CREATE), ("rn_lease_take_soft", "trap rn_lock_on_exit EXIT", CREATE)]),
         ("runner.sh", OFF, [("rn_lease_take", "trap - EXIT", "case $AWS_ERR in"), ("rn_lease_take_soft", "trap - EXIT", "case $AWS_ERR in"),
                             ("rn_lock_hangup", "rn_lock_on_exit", "kill -HUP $$")]),
-        ("full.sh", SET, [("full_runs_gate", 'full_gate_own "$poll"', "trap rn_lock_interrupted INT TERM"),
+        ("full.sh", SET, [("full_runs_gate", 'full_gate_own "$poll"', 'trap "$RN_LOCK_INTERRUPTED_TRAP" INT TERM'),
                           ("full_gate_stop", "trap - INT TERM", "rn_lease_release quiet")]),
     )
 
@@ -988,6 +988,78 @@ class HangupTrapTextCase(unittest.TestCase):
         self.assertEqual(out, ["the release ran"], f"the release was made, once (wait status {code}; error text: {err})")
         self.assertIn(code, (-signal.SIGTERM, -signal.SIGHUP, 128 + signal.SIGHUP), "the script ended by the TERM signal, by the hang-up, or with the handler's last exit")
         self.assertEqual(err, "")
+
+
+class InterruptTrapTextCase(unittest.TestCase):
+    """Issue 1008: the handlers of setup for Ctrl-C and a TERM signal as bash runs them while it scans a command substitution. Bash 5.2 runs a trap that
+    is due at the start of that scan, in the scan's state, so the text of the trap is read as the inside of a command substitution. A text that is the
+    handler's name alone ends there with `unexpected EOF while looking for matching )`: the handler is not run and setup goes on. In the measurement of
+    the stretch from the lock to the template build this ended a run with exit 1, the line `runner.sh: interrupt trap: line 2: unexpected EOF ...` and an
+    unrelated failure, and the lock was gone without the line that says so. The text of the trap for a hang-up (`RN_LOCK_HANGUP_TRAP`) has a second line
+    with a closing parenthesis for that reason (`HangupTrapTextCase`); the four handlers for INT and TERM need it as well.
+
+    Every line of scripts/setup/runner.sh and scripts/setup/full.sh that sets one of those handlers is run here as it stands, after the two files are
+    sourced, with a stand-in for each handler that says which one ran and ends the script with exit 6, as each real handler ends the run. Then the script
+    sends itself the signal from inside the first of two command substitutions of one word, so the trap is due when bash scans the second."""
+
+    LIB_SH = REPO / "scripts" / "setup" / "lib.sh"
+    RUNNER_SH = REPO / "scripts" / "setup" / "runner.sh"
+    FULL_SH = REPO / "scripts" / "setup" / "full.sh"
+    HANDLERS = ("rn_lock_interrupted", "rn_interrupted", "full_gate_interrupted", "full_local_interrupted")
+    # a line that sets a handler for INT and TERM (with HUP for the look for active runs): `trap <name or "$VARIABLE"> INT TERM [HUP]`
+    SETS = re.compile(r'(?m)\btrap ("\$[A-Z_]+"|[a-z_]+) (INT TERM(?: HUP)?)[ \t]*$')
+    BODY = ('source "$1"\nsource "$2"\nsource "$3"\n'
+            '%s\n'
+            '%s\n'
+            'word="$(kill -%s $$)$(echo second)"\n'
+            'echo "bash went on: [$word]"\n')
+
+    def places(self) -> list:
+        """Each line that sets one of the handlers: (the file, the trap command as it stands there)."""
+        found = []
+        for path in (self.RUNNER_SH, self.FULL_SH):
+            for match in self.SETS.finditer(path.read_text(encoding="utf-8")):
+                found.append((path.name, match.group(0).strip()))
+        return found
+
+    def stand_ins(self) -> str:
+        return "\n".join(f'{name}() {{ echo "HANDLED {name}"; exit 6; }}' for name in self.HANDLERS)
+
+    def run_place(self, command: str, sig: str) -> subprocess.CompletedProcess:
+        return bash_script(self.BODY % (self.stand_ins(), command, sig), str(self.LIB_SH), str(self.RUNNER_SH), str(self.FULL_SH))
+
+    def test_issue1008_the_six_lines_that_set_a_handler_for_ctrl_c_are_found(self) -> None:
+        # the reader of the places: two takes of the lock's handler in runner.sh (after the create, before the start of a build), the follow of a build, the
+        # look for active runs with its end where the lock's handler comes back, and the local deploy
+        self.assertEqual(sorted(name for name, _ in self.places()), ["full.sh"] * 3 + ["runner.sh"] * 3, self.places())
+
+    def test_issue1008_no_line_sets_one_of_the_handlers_with_its_name_alone(self) -> None:
+        # a line that the reader above does not find (the signals in another order, another signal first) must not set a handler by its name either
+        name_alone = re.compile(r"(?m)^\s*[^#\n]*\btrap +[\"']?(%s)[\"']? " % "|".join(self.HANDLERS))
+        for path in (self.RUNNER_SH, self.FULL_SH):
+            with self.subTest(file=path.name):
+                self.assertEqual([m.group(0).strip() for m in name_alone.finditer(path.read_text(encoding="utf-8"))], [])
+
+    def test_issue1008_ctrl_c_or_a_term_signal_that_is_due_while_bash_scans_a_command_substitution_runs_the_handler(self) -> None:
+        for name, command in self.places():
+            for sig in ("INT", "TERM"):
+                with self.subTest(file=name, line=command, signal=sig):
+                    done = self.run_place(command, sig)
+                    self.assertEqual(done.returncode, 6, f"the handler ended the script: {done.stdout!r} {done.stderr!r}")
+                    self.assertEqual(len(done.stdout.splitlines()), 1, done.stdout)
+                    self.assertTrue(done.stdout.startswith("HANDLED "), done.stdout)
+                    self.assertNotIn("bash went on", done.stdout)
+                    self.assertEqual(done.stderr.strip(), "", "bash read the whole text of the trap in the state of the scan")
+
+    def test_issue1008_the_fault_of_bash_5_2_is_the_one_the_second_line_answers(self) -> None:
+        # TRIGGER PRESENT for the case above: with the handler's name alone, a bash with the fault does not run the handler and goes on. A bash without the
+        # fault runs it with the name alone too, and this case then holds only that.
+        done = self.run_place("trap rn_interrupted INT TERM", "INT")
+        if done.returncode == 6:
+            self.assertEqual(done.stdout.splitlines(), ["HANDLED rn_interrupted"])
+        else:
+            self.assertIn("unexpected EOF while looking for matching", done.stderr)
+            self.assertIn("bash went on", done.stdout)
 
 
 class NoLockAtTheStartCase(unittest.TestCase):

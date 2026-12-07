@@ -52,6 +52,62 @@ def tgz(member: str, content: bytes) -> bytes:
     return buf.getvalue()
 
 
+# Issue 917: a stand-in for a managed CPython build that has neither function of a process handle. It answers only the question of
+# `gate_python_refusal`, the way such a build would.
+STAND_IN_PYTHON_WITHOUT_HANDLES = """#!/bin/sh
+echo "[]"
+"""
+# A stand-in for a build that has both.
+STAND_IN_PYTHON_WITH_HANDLES = """#!/bin/sh
+echo '["os.pidfd_open", "signal.pidfd_send_signal"]'
+"""
+
+
+# The functions of a process handle that the worker image's helper calls, as the interpreter names them.
+HANDLE_FUNCTIONS = ("os.pidfd_open", "signal.pidfd_send_signal")
+# What an interpreter prints for the question of `gate_python_refusal`: the functions of HANDLE_FUNCTIONS it has, as a JSON list.
+HAS_HANDLE_FUNCTIONS = ("import json, os, signal; print(json.dumps([n for n, m, f in ((n,) + tuple(n.split('.')) for n in %r) "
+                        "if hasattr({'os': os, 'signal': signal}[m], f)]))" % (HANDLE_FUNCTIONS,))
+
+
+def pinned_interpreter(version: str) -> str | None:
+    """The managed CPython `version` on this machine: the interpreter of these tests when it is that version (the build fleet runs the
+    script tests with the CPython of `[gate_tools].python`), else the one the pinned uv finds among its managed builds. `None` where
+    neither is there: the check of the functions then cannot be made on this machine."""
+    if "%d.%d.%d" % sys.version_info[:3] == version:
+        return sys.executable
+    uv = shutil.which("uv")
+    if uv is None:
+        return None
+    proc = subprocess.run([uv, "python", "find", "--managed-python", "--no-project", version],  # nosec B603: argument list, no shell, program under test that is the interpreter, a repository script or a standard tool  # nosemgrep: dangerous-subprocess-use-audit -- argv is a list built here, never a shell string
+                          capture_output=True, text=True, timeout=60)
+    found = proc.stdout.strip().splitlines()
+    return found[-1] if proc.returncode == 0 and found else None
+
+
+def gate_python_refusal(version: str, python: str | None) -> str:
+    """Why the CPython `version` of `[gate_tools].python` cannot run the tests of the worker image's helper, or "" when it can. `python`
+    is that interpreter, or `None` where this machine has none of it. Issue 917: the floor alone says nothing of a later build, so the
+    interpreter itself is asked whether it has both functions of a process handle."""
+    if tuple(int(part) for part in version.split(".")) < (3, 12, 14):
+        return (f"tools.lock [gate_tools] python {version} is older than 3.12.14: the managed CPython 3.12.11 has no os.pidfd_open, so the "
+                "tests of the worker image's helper (images/worker-python/ham-containers) fail where this interpreter runs the script tests")
+    if python is None:
+        return ""
+    proc = subprocess.run([python, "-c", HAS_HANDLE_FUNCTIONS], capture_output=True, text=True, timeout=60)  # nosec B603: argument list, no shell, program under test that is the interpreter, a repository script or a standard tool  # nosemgrep: dangerous-subprocess-use-audit -- argv is a list built here, never a shell string
+    try:
+        has = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except ValueError:
+        has = None
+    if not isinstance(has, list):
+        return f"the CPython {version} at {python} did not answer which functions of a process handle it has: {proc.stdout!r} {proc.stderr!r}"
+    missing = [name for name in HANDLE_FUNCTIONS if name not in has]
+    if missing:
+        return (f"tools.lock [gate_tools] python {version} at {python} has no {' and no '.join(missing)}, so the tests of the worker "
+                "image's helper (images/worker-python/ham-containers) fail where this interpreter runs the script tests")
+    return ""
+
+
 class ToolsLockCase(unittest.TestCase):
     def setUp(self) -> None:
         import tools_lock  # noqa: PLC0415 (imported after sys.path setup)
@@ -113,12 +169,27 @@ class ToolsLockCase(unittest.TestCase):
         tests of the worker image's helper `images/worker-python/ham-containers` start the helper with their own interpreter, which
         stands in for the image's python3.12. The helper holds a process by a handle (`os.pidfd_open`, `signal.pidfd_send_signal`).
         The managed CPython 3.12.11 has neither function and 3.12.14 has both, so the pin stays at 3.12.14 or later."""
-        lock = self.tl.load(LOCK)
-        version = tuple(int(part) for part in lock["gate_tools"]["python"].split("."))
-        self.assertGreaterEqual(
-            version, (3, 12, 14),
-            "tools.lock [gate_tools] python is older than 3.12.14: the managed CPython 3.12.11 has no os.pidfd_open, so the tests of the "
-            "worker image's helper (images/worker-python/ham-containers) fail where this interpreter runs the script tests")
+        version = self.tl.load(LOCK)["gate_tools"]["python"]
+        self.assertEqual(gate_python_refusal(version, pinned_interpreter(version)), "")
+
+    def test_issue_917_an_interpreter_with_both_handle_functions_is_accepted(self) -> None:
+        """A stand-in interpreter that reports 3.12.99 and names both functions passes: the check reads the interpreter's answer."""
+        python = self.tmp / "python3.12"
+        python.write_text(STAND_IN_PYTHON_WITH_HANDLES)
+        python.chmod(0o755)
+        self.assertEqual(gate_python_refusal("3.12.99", str(python)), "")
+
+    def test_issue_917_a_later_managed_build_without_the_handle_functions_is_refused(self) -> None:
+        """Issue 917: a version floor says nothing of a later build. A stand-in interpreter that reports 3.12.99 and has neither
+        `os.pidfd_open` nor `signal.pidfd_send_signal` passes the floor, and the pin check refuses it all the same."""
+        python = self.tmp / "python3.12"
+        python.write_text(STAND_IN_PYTHON_WITHOUT_HANDLES)
+        python.chmod(0o755)
+        refusal = gate_python_refusal("3.12.99", str(python))
+        self.assertIn(
+            "os.pidfd_open", refusal,
+            "TRIGGER PRESENT: a managed build later than 3.12.14 without os.pidfd_open passes the pin check of the gate tools' python")
+        self.assertIn("signal.pidfd_send_signal", refusal)
 
     def test_repo_lock_pins_the_audit_scanners(self) -> None:
         # The advisory check runs `cargo audit --json` and `osv-scanner --format json -r <directory>` from the

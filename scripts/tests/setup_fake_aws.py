@@ -43,7 +43,7 @@ PROJECT_TAGS = {"project": "hyperscale-agent-meta-harness", "stage": "direct"}
 # lib.sh of scripts/setup/ holds the frozen row; these two lines are the stand-in's copy of it, and everything else is derived from the current names by leg().
 LEGACY_WORD = "cah"  # COMPAT-CAH-STAGE: the first word of the stage names of the previous generation
 LEGACY_PROJECT = "cline-agentcore-harness"  # COMPAT-CAH-STAGE: the project tag value of the previous generation
-GEN_TAGS = {"current": PROJECT_TAGS, "legacy": {"project": LEGACY_PROJECT, "stage": "direct"}}
+GEN_TAGS = {"current": PROJECT_TAGS, "legacy": {"project": LEGACY_PROJECT, "stage": "direct"}, "qa2": {"project": PROJECT_TAGS["project"], "stage": "qa2"}}
 # Ids that two stages of one account must not share (a VPC, a key, a runtime id suffix, a secret suffix, a REST API id): the previous generation gets its own.
 _LEGACY_IDS = (("key-runner-0001", "key-runner-leg0001"), ("0abc1234", "0leg1234"), ("key-0001", "key-leg0001"), ("abcde12345", "abcde54321"), ("fghij67890", "fghij09876"),
                ("AbCdEf", "GhIjKl"), ("abc123", "leg123"))
@@ -73,9 +73,39 @@ def leg(value):
     return value
 
 
+# Issue 1168: a second stage of the current names beside stage direct, the stage `QA2` (scenario `qa2_stage_deployed`). It is played as a third "generation" of the
+# world: every name of stage direct with the stage word qa2 in place of direct, and ids of its own (a VPC, a key, a runtime id suffix, a REST API id), so the two
+# stages of one account share nothing that a teardown of one could take.
+QA2 = "qa2"
+_QA2_IDS = (("key-runner-0001", "key-runner-0001"), ("0abc1234", "0qa21234"), ("key-0001", "key-qa20001"), ("abcde12345", "qa2de12345"), ("fghij67890", "qa2ij67890"),
+            ("AbCdEf", "QaTwOo"), ("abc123", "qa2123"))
+
+
+def qa2(value):
+    """A name, a list or a dict of stage direct as stage qa2 spells it (the current generation; the runner, which all stages of an account share, keeps its names)."""
+    if isinstance(value, str):
+        for a, b in _QA2_IDS:
+            value = value.replace(a, b)
+        for a, b in (("hamh-direct", f"hamh-{QA2}"), ("hamh_direct", f"hamh_{QA2}"), ("/hamh/direct/", f"/hamh/{QA2}/"), ("hamh/direct/", f"hamh/{QA2}/"),
+                     (".amazonaws.com/direct", f".amazonaws.com/{QA2}")):
+            value = value.replace(a, b)
+        return QA2 if value == "direct" else value
+    if isinstance(value, tuple):
+        return tuple(qa2(v) for v in value)
+    if isinstance(value, list):
+        return [qa2(v) for v in value]
+    if isinstance(value, dict):
+        return {qa2(k): qa2(v) for k, v in value.items()}
+    return value
+
+
 def gen_text(value, gen: str = "current"):
-    """`value` in the names of the generation (current is unchanged)."""
-    return leg(value) if gen == "legacy" else value
+    """`value` in the names of the generation (current is unchanged; `qa2` is the second stage of the current names)."""
+    if gen == "legacy":
+        return leg(value)
+    if gen == QA2:
+        return qa2(value)
+    return value
 
 
 def exec_role_arn(acct: str, region: str) -> str:
@@ -132,6 +162,10 @@ REGISTRY_PATH = "scripts/lib/stage-settings.tsv"
 # The code defaults of the stage settings in an archive (NAME|DEFAULT), and the machine of the Instances part that the stand-in stage runs unless a scenario
 # (`instances_shape`) or a deploy of the stand-in (world `instances_shape`) says otherwise: the defaults of this release.
 DEFAULTS_PATH = "scripts/lib/stage-defaults.tsv"
+# Issue 969: where the deployed stage shows each stage setting that no settings record keeps (infra/test/fixtures/unkept-settings.json, which
+# infra/test/unkept-settings.test.ts holds to the templates the CDK app synthesizes). The stand-in's templates hold those resources, with the property while the world's
+# `unkept` names the setting; a deploy of the stand-in sets `unkept` to the settings of this table that it was given and that are not off or default.
+UNKEPT_TABLE = json.loads((Path(__file__).resolve().parents[2] / "infra" / "test" / "fixtures" / "unkept-settings.json").read_text())["settings"]
 INSTANCES_SHAPE = {"HAMH_INSTANCES_TYPES": "m7g.4xlarge,m6g.4xlarge", "HAMH_INSTANCES_ROOT_FREE_GIB": "100", "HAMH_INSTANCES_WORKSPACE_GIB": "150",
                    "HAMH_INSTANCES_LIFETIME_S": "28800", "HAMH_INSTANCES_IDLE_S": "1800"}
 RUNNER_BUILD_PATH = "scripts/setup/runner-build.sh"
@@ -617,6 +651,9 @@ class World:
                 self.deploy_stage(record=not self.scenario.get("legacy_unfinished_deploy"), gen="legacy")
             if self.scenario.get("legacy_runner_present"):
                 self.make_runner("legacy")
+            # issue 1168: `qa2_stage_deployed`, stage qa2 of the current names beside stage direct (its settings record names its VPC range, `qa2_vpc_cidr`)
+            if self.scenario.get("qa2_stage_deployed"):
+                self.deploy_stage(gen=QA2)
             for fs in self.scenario.get("foreign_stacks") or []:
                 tags = GEN_TAGS[fs["tags"]] if isinstance(fs.get("tags"), str) else dict(fs.get("tags") or {})
                 self.w["stacks"].setdefault(fs["name"], {"status": fs.get("status", "CREATE_COMPLETE"), "outputs": {}, "exports": {}, "imports": [], "tags": dict(tags),
@@ -758,12 +795,12 @@ class World:
     @staticmethod
     def stage_stack_gen(name: str):
         """The generation whose stage-stack prefix the name has (current or legacy), None for any other name."""
-        return next((g for g in ("current", "legacy") if name.startswith(gen_text("hamh-direct-", g))), None)
+        return next((g for g in ("current", "legacy", QA2) if name.startswith(gen_text("hamh-direct-", g))), None)
 
     @staticmethod
     def gomod_bucket_gen(bucket: str):
         """The generation of a Go module store bucket name, None for any other name."""
-        return next((g for g in ("current", "legacy") if bucket.startswith(gen_text("hamh-direct-gomod-", g))), None)
+        return next((g for g in ("current", "legacy", QA2) if bucket.startswith(gen_text("hamh-direct-gomod-", g))), None)
 
     def account(self) -> str:
         return self.scenario.get("account", ACCOUNT)
@@ -834,11 +871,35 @@ class World:
             self.w["stacks"][name] = {"status": status, "outputs": {k: f"value-of-{k}" for k in spec.get("exports", {})}, "exports": dict(spec.get("exports", {})),
                                       "imports": list(spec.get("imports", [])), "resources": [{"logical": a, "type": b, "id": c} for a, b, c in spec["resources"]],
                                       "tags": {**GEN_TAGS[gen], **({"owner": self.scenario["stage_owner"]} if self.scenario.get("stage_owner") else {})}}
-        endpoint = self.scenario.get("endpoint", ENDPOINT) if gen == "current" else self.scenario.get("legacy_endpoint", leg(ENDPOINT))
+        endpoint = (self.scenario.get("endpoint", ENDPOINT) if gen == "current" else qa2(ENDPOINT) if gen == QA2
+                    else self.scenario.get("legacy_endpoint", leg(ENDPOINT)))
         self.w["stacks"][gen_text("hamh-direct-control", gen)]["outputs"]["V1ApiUrl"] = endpoint
         self.seed_stage_things(model, record=record, gen=gen)
         if instances:
             self.add_instances_part(gen)
+
+    def unkept_resources(self, stack_name: str) -> dict | None:
+        """Issue 969: the resources of UNKEPT_TABLE in the deployed template of the stage stack `stack_name`, of the current generation (None for a stack that holds
+        none). The property of a setting is there while the world's `unkept` names the setting. The scenario `unkept_template` of `no-resource` leaves the resources
+        out, as a template whose shape setup does not know would."""
+        if self.stage_stack_gen(stack_name) != "current":
+            return None
+        rows = {n: t for n, t in UNKEPT_TABLE.items() if stack_name == f"hamh-direct-{t['stack']}"}
+        if not rows:
+            return None
+        if self.scenario.get("unkept_template") == "no-resource":
+            return {}
+        on = self.w.get("unkept") or {}
+        resources: dict = {}
+        for name, t in rows.items():
+            props = resources.setdefault(t["resource"], {"Type": t["type"], "Properties": {}})["Properties"]
+            if name not in on:
+                continue
+            node = props
+            for key in t["path"][:-1]:
+                node = node.setdefault(key, {})
+            node[t["path"][-1]] = on[name] if t["word"] == "value" else t["value"]
+        return resources
 
     def instances_shape(self) -> dict:
         """The Instances machine settings the stand-in stage runs: this release's defaults, then the scenario's `instances_shape`, then what a deploy of the
@@ -1247,6 +1308,12 @@ class Build:
             return _git_id(b"commit", b"source archive " + self.commit().encode())
         return self.commit()
 
+    def note_unkept(self) -> None:
+        """Issue 969: a deploy leaves on the settings that no record keeps that it was given (SETUP_EXPLICIT_SETTINGS) with a value that is neither off nor default,
+        and takes every other one off: the deploy of the product hands the app only what this deploy was given."""
+        given = explicit_settings(self.env)
+        self.world.w["unkept"] = {n: v for n, v in given.items() if n in UNKEPT_TABLE and v not in ("off", "default")}
+
     def note_operator(self) -> None:
         """The stage trusts the operator of the account file this build deployed with (its control function names it; cloudformation get-template shows it)."""
         w = self.world
@@ -1348,6 +1415,7 @@ class Build:
             if self.action() == "deploy" and not self.client_only() and phase in POST_DEPLOY_PHASES and not refusal and self.records_settings(files):
                 # ... so the stage runs the commit and its record says so
                 w.deploy_stage(instances=self.instances_setting() == "on" or w.has_instances_part())
+                self.note_unkept()
                 self.note_operator()
                 self.write_record(files)
             if cfg["result"] == "none":
@@ -1366,6 +1434,7 @@ class Build:
             endpoint = w.scenario.get("endpoint", ENDPOINT)
             if not self.client_only():
                 w.deploy_stage(instances=self.instances_setting() == "on" or w.has_instances_part())
+                self.note_unkept()
                 self.note_operator()
                 files = self.source_files()
                 if self.records_settings(files):
@@ -1832,10 +1901,14 @@ class Cli:
         else the scenario `operator` ([kind, name]), else the identity that calls the stand-in. `control_template` of `no-operator` leaves the variable out."""
         name = self.opts.get("--stack-name")
         self.stack(name)
+        unkept = self.world.unkept_resources(name)
+        if unkept is not None and not name.endswith(("-runtimes", "-control")):
+            self.emit({"TemplateBody": {"Resources": unkept}, "StagesAvailable": ["Original", "Processed"]})
+            return
         if self.world.stage_stack_gen(name) == "current" and name.endswith("-runtimes"):
             # The runtimes stack, read for the plan of an update: its capacity provider when the stage has the Instances part, with the machine it runs.
             w = self.world
-            resources = {"WorkerPythonRepository": {"Type": "AWS::ECR::Repository", "Properties": {}}}
+            resources = {"WorkerPythonRepository": {"Type": "AWS::ECR::Repository", "Properties": {}}, **(unkept or {})}
             if w.has_instances_part():
                 s = w.instances_shape()
                 resources["InstancesCapacityProvider"] = {"Type": "AWS::BedrockAgentCore::CapacityProvider", "Properties": {
@@ -2365,7 +2438,7 @@ class Cli:
 
     def dynamodb__scan(self) -> None:
         table = self.opts.get("--table-name")
-        if table not in (gen_text("hamh-direct-harness", "current"), gen_text("hamh-direct-harness", "legacy")):
+        if table not in (gen_text("hamh-direct-harness", "current"), gen_text("hamh-direct-harness", "legacy"), gen_text("hamh-direct-harness", QA2)):
             raise Refuse("scan of another table")
         if not self.world.w.get("tables", {}).get(table):
             raise AwsError("An error occurred (ResourceNotFoundException) when calling the Scan operation: Requested resource not found", 254)

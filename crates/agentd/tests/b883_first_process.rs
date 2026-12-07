@@ -16,8 +16,8 @@ use crate::direct_support;
 
 use agentd::first::{Collected, Ended, Watched, supervise_with};
 use direct_support::{
-    as_first_process, child_of, ended_entries_with_parent, first_process_possible, record_skip_in,
-    with_coverage_profile,
+    Held, as_first_process, child_of, ended_entries_with_parent, first_process_possible,
+    record_skip_in, signal_named, with_coverage_profile,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -90,6 +90,10 @@ struct Rig {
     child: std::process::Child,
     /// Process 1 of the namespace, as this machine numbers it (the rig itself when it is an ordinary process).
     first: u32,
+    /// Issue 917: process 1 held by a handle of the kernel, taken while the program that the test started lists it as its child
+    /// (the rig itself where it runs as an ordinary process). The signals of the rig go through it, so they reach that process or
+    /// none, however long lies between the look and the signal. `None` where process 1 had ended before it could be held.
+    held: Option<Held>,
     in_namespace: bool,
     dir: PathBuf,
 }
@@ -97,11 +101,31 @@ struct Rig {
 impl Rig {
     fn start_program(label: &str, as_first: bool, program: &[&str]) -> Self {
         let dir = common::scratch(label);
-        let mut command = if as_first {
+        let command = if as_first {
             as_first_process(Path::new(RIG))
         } else {
             std::process::Command::new(RIG)
         };
+        Self::launch(dir, command, as_first, program)
+    }
+
+    /// Issue 917: the rig under a stand-in for the program that makes the namespace: the shell script `body`, whose arguments are the
+    /// rig's command line. The rig is then no process 1, and the test decides when the outer program waits for it and what it does
+    /// afterwards, which the real `unshare` does not let a test do.
+    fn start_under(label: &str, body: &str, program: &[&str]) -> Self {
+        let dir = common::scratch(label);
+        std::fs::write(dir.join("outer.sh"), body).unwrap();
+        let mut command = std::process::Command::new("/bin/sh");
+        command.arg(dir.join("outer.sh")).arg(RIG);
+        Self::launch(dir, command, true, program)
+    }
+
+    fn launch(
+        dir: PathBuf,
+        mut command: std::process::Command,
+        as_first: bool,
+        program: &[&str],
+    ) -> Self {
         let mut child = command
             .arg("--")
             .args(program)
@@ -111,10 +135,10 @@ impl Rig {
             .stderr(std::fs::File::create(dir.join("first.log")).unwrap())
             .spawn()
             .unwrap();
+        let outer = child.id();
         let first = if as_first {
             // The first child of the program that made the namespace. A namespace whose worker ends at once may be gone before it
             // can be read: it then has no first process to name (0).
-            let outer = child.id();
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 let found = std::fs::read_to_string(format!("/proc/{outer}/task/{outer}/children"))
@@ -135,9 +159,20 @@ impl Rig {
         } else {
             child.id()
         };
+        let held = if !as_first {
+            // A child the test has not waited for keeps its number, even once it has ended.
+            Held::of(first)
+        } else if first == 0 {
+            None
+        } else {
+            // Held only while the outer program still lists it: a number that went to another process between the look and the
+            // hold is no child of that program.
+            Held::child_of(first, outer)
+        };
         Self {
             child,
             first,
+            held,
             in_namespace: as_first,
             dir,
         }
@@ -194,30 +229,39 @@ impl Rig {
     }
 
     /// The process that a signal of a test goes to: process 1 of the namespace (the rig itself, where it runs as an ordinary
-    /// process), and only while the program that the test started still runs, the guard of [`Rig::first_to_end`]. Once that program
-    /// has ended, the number names no process of this rig: 0, which `ended_within` leaves, is the caller's own process group to
-    /// `kill`, and a number whose end nobody saw may by now be another process of the machine.
+    /// process), and only while the program that the test started still runs and process 1 itself runs, the guard of
+    /// [`Rig::first_to_end`]. Once that program has ended, the number names no process of this rig: 0, which `ended_within` leaves,
+    /// is the caller's own process group to `kill`, and a number whose end nobody saw may by now be another process of the machine.
+    /// Issue 917: whether process 1 runs is read through the rig's handle of it ([`Held`]), and a process 1 that has ended is
+    /// forgotten too: its program may have waited for it and run on, and the number may then be another process's.
     fn first_to_signal(&mut self) -> Option<u32> {
         if self.first == 0 {
             return None;
         }
-        if !matches!(self.child.try_wait(), Ok(None)) {
+        if !matches!(self.child.try_wait(), Ok(None)) || !self.held.as_ref().is_some_and(Held::runs)
+        {
             self.first = 0;
             return None;
         }
         Some(self.first)
     }
 
-    /// Sends process 1 `signal` by its name with the `kill` program, as a container runtime or a person would. A test that sends
-    /// after the end of its namespace fails here, before `kill` is started.
+    /// Sends process 1 `signal` by its name, as a container runtime or a person would. A test that sends after the end of its
+    /// namespace or of process 1 fails here, before any signal goes out. Issue 917: the signal goes through the rig's handle of
+    /// process 1, so the moments between the look of [`Rig::first_to_signal`] and the signal can let it reach no other process: a
+    /// process 1 that ends between the two gets it as an ended process, which does nothing.
     fn signal(&mut self, signal: &str) {
-        let Some(first) = self.first_to_signal() else {
+        let held = self.first_to_signal().and(self.held.as_ref());
+        let sent = match held {
+            Some(held) => held.signal(signal_named(signal)),
+            None => Err("the program that made the namespace or process 1 has ended".to_string()),
+        };
+        if let Err(words) = sent {
             panic!(
-                "no process 1 to send {signal} to: the program that made the namespace has ended; log:\n{}",
+                "no process 1 to send {signal} to: {words}; log:\n{}",
                 self.log()
             );
-        };
-        send(signal, first);
+        }
     }
 
     /// The last line of process 1: (ended processes collected, passes of the loop, stop signals passed on).
@@ -247,12 +291,11 @@ fn counts_of_last_line(log: &str) -> (u64, u64, u64) {
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        // The first process of a namespace takes every process of the namespace with it.
-        if let Some(first) = self.first_to_end() {
-            let _ = std::process::Command::new("kill")
-                .args(["-s", "KILL", &first.to_string()])
-                .stderr(std::process::Stdio::null())
-                .status();
+        // The first process of a namespace takes every process of the namespace with it. Issue 917: through the rig's handle of it.
+        if self.first_to_end().is_some()
+            && let Some(held) = &self.held
+        {
+            let _ = held.signal(rustix::process::Signal::KILL);
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -421,6 +464,65 @@ fn b883_the_rig_names_no_process_to_signal_once_its_namespace_has_ended() {
         ordinary.log()
     );
     assert_eq!(ordinary.first_to_signal(), None);
+}
+
+/// The words of the panic of `call`, or `None` when it returned.
+fn panic_words(call: impl FnOnce()) -> Option<String> {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).err()?;
+    Some(
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap_or_default(),
+    )
+}
+
+/// Issue 917: the rig looked at the program that the test started and then sent its signal to the number of process 1. Between the
+/// look and the signal, process 1 could end and its program wait for it; the number was then free for any other process of the
+/// machine. Here the outer program waits for process 1 and runs on, so a look at it says what it said before process 1 ended: the
+/// widest form of that gap. The rig holds process 1 by a handle of the kernel (a pidfd), so it names no process 1 to signal once
+/// process 1 has ended, whatever its program does. The rig runs as an ordinary process under a stand-in, so the test needs no
+/// process-id namespace.
+#[test]
+fn i917_the_rig_sends_no_signal_to_a_process_1_whose_program_waited_for_it_and_runs_on() {
+    const OUTER: &str = "\"$@\" &\nwait\n: > outer-waited\nexec sleep 600\n";
+    let mut rig = Rig::start_under(
+        "i917-outer-runs-on",
+        OUTER,
+        &[
+            "sh",
+            "-c",
+            "while [ ! -e stop ]; do sleep 0.05; done\nexit 0\n",
+        ],
+    );
+    let first = rig.first;
+    assert_ne!(first, 0, "the rig read the number of process 1");
+    assert_eq!(rig.first_to_signal(), Some(first), "process 1 runs");
+    rig.put("stop");
+    assert!(
+        wait_until(Duration::from_secs(20), || rig.has("outer-waited")),
+        "the outer program waited for process 1; log:\n{}",
+        rig.log()
+    );
+    assert_eq!(
+        rig.child.try_wait().unwrap(),
+        None,
+        "the program that the test started runs on"
+    );
+    assert_eq!(
+        rig.first_to_signal(),
+        None,
+        "TRIGGER PRESENT: process 1 has ended and its program waited for it, so its number {first} is free for any other process, \
+         and the rig still names it to signal"
+    );
+    let words = panic_words(|| rig.signal("TERM"));
+    assert!(
+        words
+            .as_deref()
+            .is_some_and(|w| w.contains("no process 1 to send TERM to")),
+        "TRIGGER PRESENT: the rig did not refuse TERM to the number of a process 1 that has ended ({words:?})"
+    );
 }
 
 /// To `kill`, number 0 is the caller's own process group, which always answers. The rig leaves 0 where a process has ended, so a

@@ -1315,10 +1315,10 @@ async fn b906_the_record_of_a_copy_the_restored_copy_descends_from_names_no_copy
     // descends from the copy of the end of the first. Session 1 ended its first invocation in order and was lost in its second
     // between the two uploads of a copy: the bucket holds the bundle of that copy beside the record of the copy of the end, each
     // as session 1 wrote it. Session 2 restored the bundle. The record names a commit the restored commit descends from, and it
-    // is not the restored copy's record: the notice names no copy. A session that is invoked a second time numbers its copies
-    // from 1 again, so the two records carry one number and differ in the commit only: the record of the copy of the end, which
-    // the bucket holds, and the record the restored copy would have had. The commit alone tells them apart here; a comparison
-    // of the numbers would not.
+    // is not the restored copy's record: the notice names no copy. A session that is invoked a second time goes on from the number
+    // of the copy of the end of its first invocation, so the two records carry two numbers: the record of the copy of
+    // the end, which the bucket holds, and the record the restored copy would have had, one number later. The guard compares the
+    // commits all the same; the numbers are asserted below.
     let steps = common::scratch("b906-invoked-twice").join("engine-steps");
     std::fs::write(&steps, GO_ON).unwrap();
     let d1 = Direct::start(stepped(&steps)).await;
@@ -1392,6 +1392,12 @@ async fn b906_the_record_of_a_copy_the_restored_copy_descends_from_names_no_copy
             && bundle.is_some(),
         "TRIGGER PRESENT is not shown: the first invocation left the record of its copy of the end, and the second saved a \
          copy of another commit while its engine worked: {end}, then {later}"
+    );
+    // Issue 939: the copy of the second invocation goes on from the number of the copy of the end of the first.
+    assert_eq!(
+        later["count"].as_u64(),
+        end["count"].as_u64().map(|n| n + 1),
+        "the copy of the second invocation follows the copy of the end of the first: {end}, then {later}"
     );
     let base = d1.summary().git.base_sha.clone().unwrap();
 

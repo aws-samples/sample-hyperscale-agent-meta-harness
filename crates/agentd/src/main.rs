@@ -130,6 +130,11 @@ fn serve_cmd(args: &[String]) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
+        // Issue 960: the line names the address the listener got, so `--listen 127.0.0.1:0` lets agentd take a free port of its own and
+        // say which; the rest of agentd (the engine's closed port) reads that port too. A fixed port reads as before.
+        if let Ok(bound) = listener.local_addr() {
+            cfg.listen = bound;
+        }
         eprintln!("agentd: listening on {}", cfg.listen);
         // A worker whose own environment switches the live test row of the storage notice on says so once, at its start.
         if let Some(line) = test_switch_start_line(&cfg.direct) {

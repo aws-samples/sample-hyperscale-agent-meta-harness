@@ -89,6 +89,27 @@ status_left() {
   [ -z "${LEGACY_RUNNER_WORDS:-}" ] || say "$1$LEGACY_RUNNER_WORDS"
 }
 
+# status_unkept <prefix> <suffix of a setting that is on>: one line for each stage setting that no settings record keeps and that the stage runs (its value, then
+# the suffix), and one for each that setup could not read from the deployed templates (pf_unkept_read: unknown, with the reason). A setting the stage does not run has no
+# line. Only a stage that has stacks is read.
+status_unkept() {
+  local name state line
+  [ "$STAGE_STATE" != none ] || return 0
+  pf_unkept_read
+  while IFS= read -r name; do
+    state=$(pf_unkept_get "$name" state)
+    line=""
+    if [ "$state" = on ]; then
+      line="$1$name=$(pf_unkept_get "$name" value)$2"
+    elif [ "$state" = unknown ]; then
+      line=$(printf '%s%s: setup could not tell whether the stage runs it (%s)' "$1" "$name" "$(pf_unkept_get "$name" why)")
+    fi
+    [ -z "$line" ] || say "$line"
+  done <<EOF
+$(pf_unkept_names)
+EOF
+}
+
 run_status() {
   local state code=0 lease build_id build_status phase retained failed_phase failed_detail last unfinished running
   pf_region
@@ -151,6 +172,7 @@ run_status() {
   if [ -n "$build_id" ]; then
     say "  build:    $build_id ${build_status:-unknown}${phase:+ ($phase)}"
   fi
+  status_unkept "  setting:  " " (the stage runs it and does not keep it: the next ./setup.sh --update without it takes it off)"
   if [ "$RN_EXISTS" = 1 ]; then
     # a runner stack that an interrupted deploy left in REVIEW_IN_PROGRESS is no installed runner: it is named by its state and by what it holds (rn_runner_words)
     rn_runner_words
@@ -263,6 +285,7 @@ run_doctor() {
     rn_runner_words
     say "WARN runner $RN_RUNNER_WORDS"
   fi
+  status_unkept "WARN setting " ": the stage runs it and does not keep it; the next ./setup.sh --update without it takes it off"
   bin=$STATUS_CLIENT_BIN
   if [ -n "$bin" ]; then
     out=$("$bin" doctor 2>&1)

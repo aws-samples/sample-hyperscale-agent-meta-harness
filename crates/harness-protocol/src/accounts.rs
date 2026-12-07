@@ -83,8 +83,75 @@ pub fn paired_variable(
 
 const ACCOUNT_ROLES: [&str; 3] = ["active", "history", "test"];
 const ACCOUNT_STAGES: [&str; 3] = ["live", "drill", "direct"];
-/// The stage every file names: the stage the product deploys. A file may name `live` and `drill` as well.
+/// The stage every file names: the stage the product deploys by default. A file may name `live`, `drill` and other stage names as well.
 const DEPLOYED_STAGE: &str = "direct";
+
+/// Issue 1168: whether `s` is a name a stage of this product can be deployed under: `direct` or another lowercase letter followed by at
+/// most 10 lowercase letters or digits, other than `live`, `drill` and the words of `RESERVED_STAGE_WORDS` (`scripts/lib/aws_target.py` `STAGE_NAME`, `infra/lib/config.ts`
+/// `STAGE_NAME_PATTERN`). The Lambdas of the stage check their `HAMH_STAGE` with it.
+pub fn is_deployable_stage_name(s: &str) -> bool {
+    s.len() <= 11
+        && s.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && s != "live"
+        && s != "drill"
+        && !RESERVED_STAGE_WORDS.contains(&s)
+}
+
+/// Issue 1168 review, finding 1: the first words of the names this repository creates for something that is not a stage.
+/// No stage takes one (`scripts/lib/aws_target.py` `RESERVED_STAGE_WORDS` is the
+/// same list; `scripts/tests/fixtures/stage-name-cases.json` is the table every copy is tested with).
+pub const RESERVED_STAGE_WORDS: [&str; 34] = [
+    "a5",
+    "a7",
+    "attachments",
+    "aws",
+    "backend",
+    "binfmt",
+    "build",
+    "cache",
+    "completion",
+    "creds",
+    "dev",
+    "disk",
+    "e2e",
+    "env",
+    "fleet",
+    "gates",
+    "goal",
+    "h2h",
+    "host",
+    "invlog",
+    "p",
+    "pr",
+    "prcheck",
+    "research",
+    "sandbox",
+    "scanner",
+    "scorer",
+    "semgrep",
+    "setup",
+    "shell",
+    "slot",
+    "stage",
+    "tag",
+    "tui",
+];
+
+/// The refusal of a reserved word, the same sentence in every copy of the rule; `None` for a word that is not reserved.
+pub fn stage_name_refusal(s: &str) -> Option<String> {
+    RESERVED_STAGE_WORDS.contains(&s).then(|| {
+        format!(
+            "the stage name {s} is reserved: names that begin hamh-{s}- or hamh_{s}_ belong to something that is not a stage; choose another stage name"
+        )
+    })
+}
+
+/// A stage name an account file may name AZs for: a deployable one or a stage of the multi-agent line.
+fn is_stage_name(s: &str) -> bool {
+    ACCOUNT_STAGES.contains(&s) || is_deployable_stage_name(s)
+}
 const LOGGING_MODES: [&str; 2] = ["enable-and-restore", "read-only"];
 
 fn is_region_name(s: &str) -> bool {
@@ -105,14 +172,27 @@ fn stage_lists(
     key: &str,
     at: &str,
 ) -> Result<Vec<(String, Vec<String>)>, String> {
-    let bad =
-        || format!("{at}: {key} must name the stage {DEPLOYED_STAGE}, and may name live and drill");
+    let bad = || {
+        format!(
+            "{at}: {key} must name the stage {DEPLOYED_STAGE}, and may name live, drill and other stage names (a lowercase letter and at most 10 lowercase letters or digits)"
+        )
+    };
     let m = e.get(key).and_then(|v| v.as_object()).ok_or_else(bad)?;
-    if !m.contains_key(DEPLOYED_STAGE) || !m.keys().all(|k| ACCOUNT_STAGES.contains(&k.as_str())) {
+    if !m.contains_key(DEPLOYED_STAGE) || !m.keys().all(|k| is_stage_name(k)) {
         return Err(bad());
     }
+    let mut others: Vec<&str> = m
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !ACCOUNT_STAGES.contains(k))
+        .collect();
+    others.sort_unstable();
     let mut out = Vec::new();
-    for s in ACCOUNT_STAGES.into_iter().filter(|s| m.contains_key(*s)) {
+    for s in ACCOUNT_STAGES
+        .into_iter()
+        .filter(|s| m.contains_key(*s))
+        .chain(others)
+    {
         let names = m[s]
             .as_array()
             .and_then(|a| {

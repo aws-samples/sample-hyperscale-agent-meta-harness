@@ -16,7 +16,8 @@
 //! | [`DirectHook::on_controls`] | a batch of controls from the internal API | nothing |
 //! | [`DirectHook::on_turn_end`] | a prompt (with its retries) ended: is the run done? (also after a module's [`DriverCtl::interrupt`]) | the next prompt, the end of the run, or a hold ([`TurnVote::Wait`], [`TurnVote::WaitIdle`]) |
 //! | [`DirectHook::on_seal`] | everything else says the run is over: the one atomic last question | the next prompt |
-//! | [`DirectHook::round_open`] | the user's cancel is up and no vote came back (no module was asked for one, or the cancel came up while the modules were asked and no work wait was heard), at the first stop of a run or of a fresh session or, at a later stop, beside a hold that was not the engine at work, about a prompt that the engine answered by itself and that no cancel was written to; the question carries the count of prompts the driver has begun in the engine process that runs now | nothing; a `true` makes the stop the user's |
+//! | [`DirectHook::round_open`] | the user's cancel is up and no vote came back (no module was asked for one, or the cancel came up while the modules were asked and no work wait was heard), at the first stop of a run or of a fresh session or, at a later stop, beside a hold that was not the engine at work, about a prompt that the engine answered by itself and that no cancel was written to; the question carries the count of prompts the driver has begun in the engine process that runs now, started from the highest run of [`DirectHook::highest_run`] when a fresh session kept the process (issue 1035) | nothing; a `true` makes the stop the user's |
+//! | [`DirectHook::highest_run`] | a fresh session keeps the engine process (issue 1035): the highest run number of the engine's runs the module sees, which starts the count the question about an open round is put with | nothing |
 //! | [`DirectHook::usage_outside_prompts`] | the engine is reaped, before the run's usage is set | adds to the run's usage |
 //! | [`DirectHook::on_shutdown`] | the engine is gone, before the tree is committed and uploaded | nothing |
 //! | [`DirectHook::on_summary`] | `summary.json` is built, before it is checked and uploaded | the summary |
@@ -869,8 +870,9 @@ pub trait DirectHook: Send + Sync {
     /// Whether a round of the engine's own loop is open right now, as far as this module can see: the engine started a round by itself, with no prompt open, and that round has not ended. The driver asks at the first stop of a run, and of a fresh session, when the user's cancel is up and no
     /// vote came back: no module was asked for one, or the cancel came up while the modules were asked and no work wait was heard. It asks at a later stop too where it held the run, at that stop or the one before, for nothing but waits that were not the engine at work
     /// ([`TurnVote::WaitIdle`]), or where such a wait was voted at that stop and came back after the cancel, and nowhere else at a later stop. It asks only about a prompt that the engine answered by itself and that no cancel was written to. `_prompts_begun` is the count of `session/prompt`s
-    /// the driver has begun in the engine process that runs now: each of them may have started one run of the engine, so a module that numbers the engine's runs takes only a run numbered above that count for a round of the engine's own. Read-only and synchronous: no vote is cast, nothing is
-    /// claimed and nothing of the module changes. A module that cannot tell says `false`, also one that would keep the run open for another reason. A panic switches the module off and counts as `false`.
+    /// the driver has begun in the engine process that runs now, started from the highest run number a module read ([`Self::highest_run`]) when a fresh session kept the process (issue 1035): each of them may have started one run of the engine, so a module that numbers the engine's runs
+    /// takes only a run numbered above that count for a round of the engine's own. Read-only and synchronous: no vote is cast, nothing is claimed and nothing of the module changes. A module that cannot tell says `false`, also one that would keep the run open for another reason. A panic
+    /// switches the module off and counts as `false`.
     fn round_open(&self, _prompts_begun: u32) -> bool {
         false
     }
@@ -881,6 +883,14 @@ pub trait DirectHook: Send + Sync {
     /// switches the module off and counts as `false`.
     fn answered_stop(&self) -> bool {
         false
+    }
+
+    /// Issue 1035: the highest run number this module sees in the log of the engine process that runs now, read when a fresh
+    /// session keeps that process. Read-only and synchronous, like [`Self::round_open`]: nothing is claimed and nothing of
+    /// the module changes. `None` when the module numbers no runs or cannot tell. A panic switches the module off and counts
+    /// as `None`.
+    fn highest_run(&self) -> Option<u64> {
+        None
     }
 
     /// The engine is reaped and the driver sets the usage of the run: the tokens this module saw the engine spend that no answered
@@ -1226,6 +1236,18 @@ impl Hooks {
             }
         });
         stop.get()
+    }
+
+    /// The highest run number a module sees in the log of the engine process that runs now ([`DirectHook::highest_run`],
+    /// issue 1035): the largest of the modules' answers, `None` when no module has one.
+    pub fn highest_run(&self) -> Option<u64> {
+        let highest = std::cell::Cell::new(None::<u64>);
+        self.inner.each("highest_run", |h| {
+            if let Some(n) = h.highest_run() {
+                highest.set(Some(highest.get().map_or(n, |m| m.max(n))));
+            }
+        });
+        highest.get()
     }
 
     /// Shows a batch of controls to the modules.

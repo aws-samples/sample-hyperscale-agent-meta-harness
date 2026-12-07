@@ -262,6 +262,17 @@ class StoreCase(unittest.TestCase):
     def store(self, **kw):
         return run_main(self.mod, ["--stage", "direct"], self.bench, answers=[self.key, self.key], **kw)
 
+    def test_another_stage_name_stores_in_the_secret_of_that_stage(self) -> None:
+        # Issue 1168: the stage name is a setting; the secret of stage qa2 is hamh-qa2-research-tavily-api-key (infra/lib/config.ts names.researchSecret).
+        code, _out, err, _ = run_main(self.mod, ["--stage", "qa2"], self.bench, answers=[self.key, self.key])
+        self.assertEqual(code, 0, err)
+        ids = {c["argv"][c["argv"].index("--secret-id") + 1] for c in self.bench.calls() if "--secret-id" in c["argv"]}
+        self.assertEqual(ids, {"hamh-qa2-research-tavily-api-key"})
+        self.assertEqual(self.mod.stage_names("qa2"), ("hamh-qa2-research-tavily-api-key", "hamh-qa2-research-api"))
+        self.assertEqual(self.mod.stage_names("direct"), (self.mod.RESEARCH_STORE_NAME, self.mod.FUNCTION_NAME))
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.mod.build_parser().parse_args(["--stage", "Qa-2"])
+
     def test_the_key_reaches_the_cli_on_stdin_only(self) -> None:
         code, out, err, asked = self.store()
         self.assertEqual(code, 0, err)
