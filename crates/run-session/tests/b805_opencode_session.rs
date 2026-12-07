@@ -3,7 +3,8 @@
 //! never reach the sharing model by a switch, and a run on it that did stays on OpenCode's own list.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::common::Engine;
 use harness_protocol::direct::DirectInvocationRequest;

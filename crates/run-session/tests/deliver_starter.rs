@@ -5,7 +5,8 @@
 //! keeps naming the repository the user supplied.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::DirectOutcome;
 use harness_protocol::target::RunTarget;

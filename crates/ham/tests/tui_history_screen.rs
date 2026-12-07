@@ -4,7 +4,8 @@
 //! gives the draft back, and Ctrl-R searches the same lines. Nothing is written to disk.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::*;
 use crossterm::event::{KeyCode, KeyModifiers};

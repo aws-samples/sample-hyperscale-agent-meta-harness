@@ -7,7 +7,8 @@
 //! in the repository `odd` and hold `tech:rust`; every third run holds `topic:alpha`; each run holds `topic:r<its number>`, which names it.
 #![allow(clippy::unwrap_used)]
 
-mod tagsfx;
+#[allow(unused_imports)]
+use crate::tagsfx;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ham::tui::{App, Effect};

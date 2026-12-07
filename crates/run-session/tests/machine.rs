@@ -6,7 +6,8 @@
 //! plus the retried `waitForTaskToken` state.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::gateway::GatewayRequest;
 use delivery::packager::PackageRequest;

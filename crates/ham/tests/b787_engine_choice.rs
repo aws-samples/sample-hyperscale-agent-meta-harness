@@ -3,7 +3,8 @@
 //! naming the engine the run is on.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ham::tui::{App, DirectSettings, Effect, Screen};

@@ -5,7 +5,8 @@
 //! Nothing here starts a process.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::command::{
     Parsed, classify, program_found, program_found_as, runs_directly, strip_notes,

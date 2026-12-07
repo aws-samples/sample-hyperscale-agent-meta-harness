@@ -4,7 +4,8 @@
 //! whether asking again can help.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::creds::CredStore;
 use agentd::direct::research::route::{FailureKind, HttpRoute, Route};

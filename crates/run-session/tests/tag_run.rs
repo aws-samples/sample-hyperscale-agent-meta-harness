@@ -9,7 +9,8 @@
 //! pieces at run time.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::run_index::owner_pk;
 use ham_core::runtag::dynamo;

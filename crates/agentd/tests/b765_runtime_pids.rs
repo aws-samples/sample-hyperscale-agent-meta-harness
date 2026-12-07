@@ -3,8 +3,10 @@
 //! output; the run hands the pids to every module at startup (`StartupCtx::runtime_pids`); the messages module protects them in its reaper.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::hooks::{DirectHook, Hooks, StartupCtx};
 use agentd::direct::messages::reap::TAG_ENV;

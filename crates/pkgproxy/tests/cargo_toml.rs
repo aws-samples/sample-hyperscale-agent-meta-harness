@@ -2,7 +2,8 @@
 //! Maven `settings.xml` it holds no secret; it is the same text for the engine's session and for the report steps.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 
 #[tokio::test]

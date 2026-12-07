@@ -5,8 +5,10 @@
 //! is now (`run_paths.rs` pins the member).
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
-mod support;
+#[allow(unused_imports)]
+use crate::chatfx;
+#[allow(unused_imports)]
+use crate::support;
 
 use chatfx::*;
 use ham::api::Api;

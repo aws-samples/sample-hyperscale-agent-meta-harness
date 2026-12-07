@@ -1,0 +1,486 @@
+// The one test program of the crate `ham-core`. A test keeps its name inside its file's module. The test runner
+// starts a process for each test, as before.
+
+// Support modules: what the test files share, declared once.
+
+mod runname_common;
+
+// Test files: one module each.
+
+mod agents;
+
+mod alert;
+
+mod attachments_read;
+
+mod b1034_memory_guard_help;
+
+mod b1034_memory_guard_keys;
+
+mod b1037_user_review_file;
+
+mod b1041_review_history;
+
+mod b1041_review_refresh;
+
+mod b1053_wait_for_stage_update_key;
+
+mod b1062_opencode_stage_model;
+
+mod b513_needs_update;
+
+mod b513_update_notice;
+
+mod b513_update_notice_key;
+
+mod b513_update_texts;
+
+mod b584_backend_flags;
+
+mod b584_backends_config;
+
+mod b584_backends_core;
+
+mod b584_idempotency;
+
+mod b584_review_core;
+
+mod b602_goal_card_no_delivery;
+
+mod b668_prompt_help_key;
+
+mod b668_prompthelp;
+
+mod b688_max_run_key;
+
+mod b688_session_card;
+
+mod b730_phase_listed;
+
+mod b776_client_limits;
+
+mod b776_input_limits;
+
+mod b776w_client_limits;
+
+mod b776w_follow;
+
+mod b776w_limits_keys;
+
+mod b787_catalog;
+
+mod b787_engine_key;
+
+mod b787_engines_table;
+
+mod b787_opencode_rows;
+
+mod b787_run_texts;
+
+mod b789_default_rules_root;
+
+mod b800_limit_notice;
+
+mod b800_opencode_limit_texts;
+
+mod b801_help_names_no_engine;
+
+mod b803_catalog_sharing;
+
+mod b803_provider_sharing_key;
+
+mod b804_update_core;
+
+mod b805_opencode_catalog_row;
+
+mod b805_opencode_sharing;
+
+mod b814_sharing_switch;
+
+mod b817_skills_notice_engine;
+
+mod b821_default_rules;
+
+mod b823_copy_seconds_key;
+
+mod b823_saved_copy;
+
+mod b826_wait_stop_notice;
+
+mod b841_copy_interval_key;
+
+mod b842_copy_notices;
+
+mod b842_lost_session;
+
+mod b843_core;
+
+mod b846_client_notices;
+
+mod b847_default_rules;
+
+mod b850_delivery_note_key;
+
+mod b853_b854_copy_words;
+
+mod b853_cancel_note;
+
+mod b853_silent_after_cancel;
+
+mod b854_lost_words;
+
+mod b854_pull_read_back;
+
+mod b854_recover_after_stop_key;
+
+mod b854_silence_words;
+
+mod b855_stored_end;
+
+mod b862_failover;
+
+mod b862_names;
+
+mod b862_rows;
+
+mod b864_window;
+
+mod b866_earlier_records_key;
+
+mod b869_prompt_as_goal_key;
+
+mod b881_notice;
+
+mod b881_pull_before_refusal;
+
+mod b891_disk_notices;
+
+mod b904_copy_words;
+
+mod b906_notice;
+
+mod b981_engine_names;
+
+mod build_settings;
+
+mod chat;
+
+mod command;
+
+mod command_clone;
+
+mod command_config_verbs;
+
+mod command_continue_target;
+
+mod command_direct;
+
+mod command_engine;
+
+mod command_input;
+
+mod command_members;
+
+mod command_model;
+
+mod command_pack;
+
+mod command_push;
+
+mod command_snapshot;
+
+mod command_typo;
+
+mod compute_setting;
+
+mod config;
+
+mod config_bounded;
+
+mod config_dir;
+
+mod config_edit;
+
+mod config_edit_prop;
+
+mod config_edit_spans;
+
+mod config_hostile;
+
+mod config_input;
+
+mod config_keys;
+
+mod config_model;
+
+mod config_mouse;
+
+mod config_read;
+
+mod config_report;
+
+mod config_write;
+
+mod container_signals;
+
+mod container_signals_setting;
+
+mod convergence;
+
+mod deprecation_notices_key;
+
+mod direct_outcome;
+
+mod download;
+
+mod dynamo_rules;
+
+mod editor;
+
+mod engine_config_card;
+
+mod engine_file;
+
+mod engine_hostile;
+
+mod engine_names;
+
+mod engine_texts;
+
+mod engines;
+
+mod envnames;
+
+mod events_view;
+
+mod exit;
+
+mod failover_card;
+
+mod fix515_sharing_rules;
+
+mod fix515_update_rules;
+
+mod flow_card;
+
+mod followup;
+
+mod goal_card;
+
+mod goal_limits_keys;
+
+mod goal_loop_notices;
+
+mod gzip;
+
+mod gzip_blocks;
+
+mod gzip_corpus;
+
+mod harness_prompts;
+
+mod head;
+
+mod help;
+
+mod history;
+
+mod i1065_stage_engine_layer;
+
+mod i1065_stage_model_layer;
+
+mod i1066_not_commands;
+
+mod i1068_watch_options;
+
+mod i1070_rules_show_skills;
+
+mod i1082_read_option;
+
+mod i1101_storage_full_words;
+
+mod i1109_resume_compute;
+
+mod i1114_pr_into_base_key;
+
+mod i1123_say_now;
+
+mod i1130_idle_timeout_retries_key;
+
+mod i1145_start_options;
+
+mod i1146_attach_uploads;
+
+mod i1148_left_out_warns;
+
+mod i1151_content_filter_switch_key;
+
+mod i1151_provider_stop_state;
+
+mod i1157_fit_request;
+
+mod i1157_keep_uploads;
+
+mod i1161_start_commit_row;
+
+mod i1165_container_signals_flag;
+
+mod i1176_keep_uploads_key;
+
+mod input_fold;
+
+mod label_missing;
+
+mod lifecycle_flow;
+
+mod link_line;
+
+mod mascot_key;
+
+mod mascot_motion_key;
+
+mod messages;
+
+mod meters;
+
+mod model_reasoning;
+
+mod model_routes;
+
+mod models;
+
+mod notices;
+
+mod number_text;
+
+mod pack;
+
+mod pack_history;
+
+mod paste;
+
+mod poll;
+
+mod poll_open_run;
+
+mod poll_sweep;
+
+mod redact_display;
+
+mod registry;
+
+mod registry_settings;
+
+mod render;
+
+mod render_input;
+
+mod report_card;
+
+mod request;
+
+mod request_default_bytes;
+
+mod request_engine;
+
+mod request_input;
+
+mod research_notices;
+
+mod result_observations;
+
+mod resume;
+
+mod retry;
+
+mod review_round;
+
+mod router;
+
+mod router_earlier_word;
+
+mod router_now;
+
+mod rules;
+
+mod rules_history;
+
+mod run_continue_from;
+
+mod run_index;
+
+mod run_settings;
+
+mod runfilter;
+
+mod runfilter_key_label;
+
+mod runname_judge;
+
+mod runname_plan;
+
+mod runname_seed;
+
+mod runsearch;
+
+mod runtag_edit;
+
+mod runtag_effective;
+
+mod runtag_grammar;
+
+mod runtag_guard;
+
+mod runtag_judge;
+
+mod runtag_key;
+
+mod runtag_plan;
+
+mod runtag_vocab;
+
+mod runtag_wire;
+
+mod sanitize;
+
+mod sanitize_display;
+
+mod sanitize_stream;
+
+mod search;
+
+mod settings_docs;
+
+mod settings_registry;
+
+mod skills_card;
+
+mod skills_namespace;
+
+mod skills_read;
+
+mod snapshot;
+
+mod stall_new_calls_key;
+
+mod state;
+
+mod stored;
+
+mod tables;
+
+mod tagexplore;
+
+mod testfirst_order;
+
+mod tool_rows;
+
+mod transcript;
+
+mod utility;
+
+mod utility_builtin;
+
+mod utility_purposes;
+
+mod utility_seams;

@@ -4,8 +4,10 @@
 //! row below it), so `/tag` also says in its note what the run holds. The header line is the same bytes with and without tags.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
-mod tagsfx;
+#[allow(unused_imports)]
+use crate::chatfx;
+#[allow(unused_imports)]
+use crate::tagsfx;
 
 use chatfx::{RUN, base_events, ready};
 use ham::tui::chat::{ChatFacts, ChatView, Header, InputPane};

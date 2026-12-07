@@ -4,7 +4,8 @@
 //! each repository against the stage's rule and allowlist when it stages it), and a request without the member is stored without it.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, SONNET, World, deps, request};
 use harness_protocol::api::v1::StartDirectRunRequest;

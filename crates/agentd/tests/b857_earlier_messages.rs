@@ -4,7 +4,8 @@
 //! that stands for the run's bucket). The whole runs are in `b857_earlier_sessions.rs`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::direct::input::{DigestSources, StopWhy, digest, new_session_prompt};

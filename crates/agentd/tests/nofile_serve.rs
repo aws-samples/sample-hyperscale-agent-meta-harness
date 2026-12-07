@@ -4,8 +4,10 @@
 //! to a high start value and never lowers it, so the tests of this file may run in one process.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::nofile::{DEFAULT_CAP, VAR};
 use direct_support::{Direct, Opts, RUN};

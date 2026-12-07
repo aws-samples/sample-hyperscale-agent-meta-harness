@@ -4,7 +4,8 @@
 //! words, nothing written. `default` and `off` are never checked against the row. A request without the member is not checked at all.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, SONNET, World, deps, request};
 use control_api::direct::{REASONING_REFUSAL_STATUS, reasoning_refusal};

@@ -15,7 +15,8 @@
 #![allow(clippy::unwrap_used)]
 #![cfg(target_os = "linux")]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::disk::{self, DiskProbe, HostDisk, Limits, Reading};
 use std::future::Future;

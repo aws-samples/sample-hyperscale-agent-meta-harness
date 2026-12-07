@@ -3,7 +3,8 @@
 //! frame needs no repaint of its own. The worst case is a frame whose every cell holds text and whose style changes every eight cells.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::{finished_events, ready};
 use ratatui::Terminal;

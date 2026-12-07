@@ -9,7 +9,8 @@
 //! `RUSTFLAGS`, no wrapper, its own `CARGO_HOME` and target directory under the temporary directory.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};

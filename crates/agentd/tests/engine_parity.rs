@@ -7,7 +7,8 @@
 //! so no row is owed on a merged tree.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::acp::{AcpClient, AcpHandler, Activity};
 use agentd::direct::classify::classify;

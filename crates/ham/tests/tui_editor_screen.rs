@@ -4,7 +4,8 @@
 //! goes to the notice row. `run_editor_with` runs the edit with the terminal handed over by the closure it is given.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::*;
 use crossterm::event::KeyCode;

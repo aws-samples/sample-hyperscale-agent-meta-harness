@@ -3,7 +3,8 @@
 //! list is the user's own, else the one word `default`; the gateway parses exactly this payload.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::gateway::{GatewayRequest, StageRequest};
 use run_session::compute::ComputePolicy;

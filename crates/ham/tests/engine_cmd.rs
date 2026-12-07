@@ -4,8 +4,10 @@
 //! has none. No verb needs the network, the config file or AWS credentials.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use home::{Home, ham_env, text};
 use sha2::{Digest, Sha256};

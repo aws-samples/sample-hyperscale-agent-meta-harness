@@ -12,7 +12,8 @@ use agentd::direct::messages::reap::{Reaper, TAG_ENV};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 // ---- the scan, on a fabricated /proc ----------------------------------------------------------------------------------------------
 

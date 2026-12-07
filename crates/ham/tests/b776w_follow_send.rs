@@ -2,7 +2,8 @@
 //! twenty-first stays in the box with the number in the words of the refusal.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use ham::tui::ext::{Done, Job};

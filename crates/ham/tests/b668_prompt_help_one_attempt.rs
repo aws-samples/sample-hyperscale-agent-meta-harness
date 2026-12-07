@@ -2,7 +2,8 @@
 //! sent again, although the client's other calls are sent again (`Api::retried`).
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;

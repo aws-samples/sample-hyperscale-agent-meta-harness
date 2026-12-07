@@ -3,7 +3,8 @@
 //! was installed. The real `ham` binary in a temp HOME; no network and no AWS credentials.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::pack;
 use ham_core::rules::{DEFAULT_RULES, MAX_RULE_FILES};

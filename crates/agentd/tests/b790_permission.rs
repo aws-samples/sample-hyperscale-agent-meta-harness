@@ -2,7 +2,8 @@
 //! middle of a turn, and nothing else the engine asks of the client is left open.
 #![allow(clippy::unwrap_used)]
 
-mod b790_support;
+#[allow(unused_imports)]
+use crate::b790_support;
 
 use agentd::acp::Activity;
 use agentd::direct::classify::classify;

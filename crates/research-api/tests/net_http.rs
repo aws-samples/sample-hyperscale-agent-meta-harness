@@ -4,8 +4,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-#[path = "support/net_fake.rs"]
-mod net_fake;
+#[allow(unused_imports)]
+use crate::net_fake;
 
 use net_fake::{FakeServer, Reply, closed_addr};
 use research_api::http::testing::TestNet;

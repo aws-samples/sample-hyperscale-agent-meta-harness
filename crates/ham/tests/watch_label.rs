@@ -6,7 +6,8 @@
 //! These tests use the watch as it is called today (`watch`, the default bound). The bound itself is in `watch_label_bound.rs`.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;

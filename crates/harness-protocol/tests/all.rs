@@ -1,0 +1,246 @@
+// The one test program of the crate `harness-protocol`. A test keeps its name inside its file's module. The test
+// runner starts a process for each test, as before.
+
+// Support modules: what the test files share, declared once.
+
+// Test files: one module each.
+
+mod accounts;
+
+mod api;
+
+mod b1034_memory_guard_member;
+
+mod b1037_review_default_text;
+
+mod b1062_wording_1_77_0;
+
+mod b593_completion_key;
+
+mod b600_service_report;
+
+mod b664_compile_timeout;
+
+mod b668_prompt_help_wire;
+
+mod b696_no_command_sentence;
+
+mod b719_service_step_sentence;
+
+mod b759_output_pins;
+
+mod b776_input_limits;
+
+mod b776_message_limits;
+
+mod b776_report_limits;
+
+mod b776w_follow;
+
+mod b776w_limits;
+
+mod b776w_run_ceiling;
+
+mod b787_engine_wire;
+
+mod b788_engine_labels;
+
+mod b788_label_callers;
+
+mod b790_opencode_keys;
+
+mod b800_opencode_command_limit_key;
+
+mod b803_provider_sharing;
+
+mod b823_b847_joined;
+
+mod b823_look_interval;
+
+mod b831_partial_setup_sentence;
+
+mod b834_as_written_sentence;
+
+mod b841_copy_interval;
+
+mod b842_lost_question;
+
+mod b844_plan_words;
+
+mod b844_report_notes;
+
+mod b847_delivery_word;
+
+mod b850_delivery_note;
+
+mod b853_b854_joined;
+
+mod b854_recovery_wire;
+
+mod b857_message_history;
+
+mod b860_bundle_header;
+
+mod b866_remove_earlier_records_member;
+
+mod b869_continuation_mark;
+
+mod b869_prompt_as_goal_member;
+
+mod b981_summary_engine;
+
+mod catalog;
+
+mod controls;
+
+mod creds_binding;
+
+mod direct_label_for;
+
+mod engine;
+
+mod engine_config_check;
+
+mod engine_profile;
+
+mod envelope;
+
+mod evidence;
+
+mod fix515_b664_no_test_began;
+
+mod i1065_default_engine_member;
+
+mod i1074_binary_attachments;
+
+mod i1082_read_repos;
+
+mod i1083_message_before_review;
+
+mod i1084_unreadable_detail;
+
+mod i1085_step_line_result;
+
+mod i1091_failed_command_counts;
+
+mod i1094_review_cache_tokens;
+
+mod i1101_recovery_storage;
+
+mod i1102_review_delivered_paths;
+
+mod i1103_partial_counts;
+
+mod i1110_goal_rounds_member;
+
+mod i1111_run_base_member;
+
+mod i1114_base_ref_member;
+
+mod i1128_review_prompt_points;
+
+mod i1130_idle_timeout_retries_member;
+
+mod i1135_backend_version_member;
+
+mod i1142_timed_out_member;
+
+mod i1145_start_when_member;
+
+mod i1146_uploads;
+
+mod i1148_left_out;
+
+mod i1151_content_filter_switch_member;
+
+mod i1157_uploads_member;
+
+mod i1163_stop_message_reason;
+
+mod i1173_wording_1_78_0;
+
+mod i1174_goal_stop_member;
+
+mod mcp_template;
+
+mod orchestration;
+
+mod packages_token;
+
+mod profile_bytes;
+
+mod research_copy;
+
+mod research_copy_review;
+
+mod run_aborted;
+
+mod run_kind;
+
+mod runtime;
+
+mod runtime_endpoint;
+
+mod schemas;
+
+mod store;
+
+mod target;
+
+mod test_report;
+
+mod test_report_not_run;
+
+mod tools_input;
+
+mod tools_table;
+
+mod wire_1_24;
+
+mod wire_answered_tokens;
+
+mod wire_cancel_session;
+
+mod wire_direct;
+
+mod wire_direct_attempts;
+
+mod wire_direct_compute;
+
+mod wire_direct_container_signals;
+
+mod wire_direct_failover;
+
+mod wire_direct_identity;
+
+mod wire_direct_input;
+
+mod wire_direct_input_runtime;
+
+mod wire_direct_review;
+
+mod wire_direct_runtime;
+
+mod wire_direct_skills;
+
+mod wire_direct_slices;
+
+mod wire_engine_config;
+
+mod wire_flow_build;
+
+mod wire_goal_brake;
+
+mod wire_messages;
+
+mod wire_reasoning_default;
+
+mod wire_report_card;
+
+mod wire_request_members;
+
+mod wire_research;
+
+mod wire_run_continue_from;
+
+mod wire_transcript;

@@ -5,7 +5,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, World, at, deps, request, run_item, ulid};
 use harness_protocol::store::RunItem;

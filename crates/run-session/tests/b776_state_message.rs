@@ -2,7 +2,8 @@
 //! byte budget, so a long message can neither be cut to its last 8,000 characters nor push the state over 256 KiB.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{DirectOutcome, MAX_STATE_MESSAGE_BYTES, json_len, s3};
 use harness_protocol::target::RunTarget;

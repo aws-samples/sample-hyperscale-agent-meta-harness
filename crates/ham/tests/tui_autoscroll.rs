@@ -7,7 +7,8 @@
 //! The clock is injected everywhere except in the one test that runs the real loop, so these tests count and compare.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,

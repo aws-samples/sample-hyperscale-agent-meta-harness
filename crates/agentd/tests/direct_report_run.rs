@@ -3,7 +3,8 @@
 //! see (its environment and directory) and on how a step that never ends is stopped.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::plan::PlannedStep;
 use agentd::direct::report::run::{RunEnv, checkout, run_step};

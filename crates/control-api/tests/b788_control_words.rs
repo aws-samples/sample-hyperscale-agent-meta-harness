@@ -3,7 +3,8 @@
 //! the run's engine.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, World, agent_item, post, run_item};
 use harness_protocol::common::Engine;

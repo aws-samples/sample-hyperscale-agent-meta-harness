@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
-mod b790_support;
+#[allow(unused_imports)]
+use crate::b790_support;
 
 use agentd::acp::Activity;
 use agentd::direct::classify::{classify, stop_reason};

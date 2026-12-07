@@ -4,7 +4,8 @@
 //! in `config.toml`, then Claude Sonnet 5.5. `ham config set|get|unset` and `ham models` need no network and no credentials.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;

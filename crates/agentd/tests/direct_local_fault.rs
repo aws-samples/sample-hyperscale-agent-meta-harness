@@ -10,7 +10,8 @@
 //! does not answer. The tests for those stay in `direct_retry.rs` and `direct_failover.rs`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::acp::{AcpClient, Activity, Watched};

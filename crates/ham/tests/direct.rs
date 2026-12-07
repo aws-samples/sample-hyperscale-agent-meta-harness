@@ -4,7 +4,8 @@
 //! `direct` stage. Edits to a rules file change the next run's sha256.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;

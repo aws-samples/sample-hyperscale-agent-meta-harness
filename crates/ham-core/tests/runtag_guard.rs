@@ -8,7 +8,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod runname_common;
+#[allow(unused_imports)]
+use crate::runname_common;
 
 use ham_core::runtag::grammar::Reason;
 use ham_core::runtag::judge::{MAX_REPLY_BYTES, judge_reply, read_reply};

@@ -2,7 +2,8 @@
 //! the collector hands it on, and neither waits for the test write.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::acp::AcpHandler;

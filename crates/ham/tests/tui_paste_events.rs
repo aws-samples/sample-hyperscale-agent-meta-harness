@@ -3,7 +3,8 @@
 //! `q` quit, and `ff` finished it); in a text box it inserts the text; the same letters typed key by key still act as hotkeys.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ham::api::{Api, Retry};

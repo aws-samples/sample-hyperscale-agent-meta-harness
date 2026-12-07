@@ -4,7 +4,8 @@
 //! the member must be absent unless the client asked for a window.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{DirectInvocationRequest, validate_direct_invocation};
 use run_session::error::RunSessionError;

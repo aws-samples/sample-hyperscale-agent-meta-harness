@@ -6,7 +6,8 @@
 //! read or push. The CodeCommit fake's repositories are bare repositories, so git runs for real.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::checks::{NO_CHECK_NOTE, prcheck_rule_content};

@@ -1,7 +1,8 @@
 //! Any other target answers `502 redirect refused`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 
 fn file() -> Reply {

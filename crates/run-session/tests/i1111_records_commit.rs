@@ -3,7 +3,8 @@
 //! that the pull request holds those removals, and that the summary counts from it, as it names the DOX starter of a first request.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{ContinueFrom, DirectOutcome};

@@ -16,7 +16,8 @@
 //! * A run that is delivered from its final bundle gets no such section and no such member.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::copy_differs::START_SUBJECTS;

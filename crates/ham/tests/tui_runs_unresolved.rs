@@ -3,7 +3,8 @@
 //! 80-column terminal as well as on a wide one. A short error keeps its one row, and the key line stays the last row.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, ApiError, Retry};
 use ham::http::TransportError;

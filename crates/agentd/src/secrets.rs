@@ -146,7 +146,7 @@ impl SecretSet {
     /// does (a text under 8 characters is ignored, it would eat ordinary words), in one pass over the text with the set's matcher.
     ///
     /// Cost: no list is copied and the text is read in one pass for every form at once; the matcher is built when a value is added, not
-    /// per redaction. Measured with `cargo test --release -p agentd --test i1167_redaction_cost -- --nocapture` on a 16-processor build
+    /// per redaction. Measured with `cargo test --release -p agentd --test all i1167_redaction_cost:: -- --nocapture` on a 16-processor build
     /// machine: one redaction of 4 KiB with 100 values (828 forms) takes 29 to 33 µs, 1.7 to 1.9 times one value (before: 1,414 µs
     /// with 728 forms, 61 times one value, each form a pass of its own). The bound that the test holds: at most 8 times one value, and
     /// under 5 ms in a release build (50 ms in a debug build). A microVM of 2 vCPUs is slower per processor; the factor does not

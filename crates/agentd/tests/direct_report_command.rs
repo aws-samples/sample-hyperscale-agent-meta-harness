@@ -8,7 +8,8 @@
 //! start a shell for them.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::command::{Parsed, classify, strip_notes};
 use agentd::direct::report::plan::{Plan, PlannedStep, plan};

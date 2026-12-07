@@ -1,0 +1,707 @@
+// The one test program of the crate `agentd`. A test keeps its name inside its file's module. The test runner
+// starts a process for each test, as before.
+
+// Support modules: what the test files share, declared once.
+
+mod b790_support;
+
+mod b854_support;
+
+mod b860_support;
+
+mod b860_thin_support;
+
+#[cfg(target_os = "linux")]
+mod b979_support;
+
+mod common;
+
+#[cfg(target_os = "linux")]
+mod direct_messages_world;
+
+mod direct_support;
+
+mod direct_transcript_support;
+
+mod hook_support;
+
+mod research_support;
+
+mod tools_support;
+
+#[path = "common/tree.rs"]
+mod tree;
+
+// Test files: one module each.
+
+mod acp;
+
+mod acp_interrupt;
+
+mod acp_tap;
+
+mod b1013_rig_start_says_which;
+
+mod b1015_cancel_read_line;
+
+mod b1034_memory_guard;
+
+mod b1034_memory_launch;
+
+mod b1034_memory_launch_run;
+
+mod b1034_memory_real;
+
+mod b1034_memory_run;
+
+mod b1034_memory_select;
+
+mod b1034_memory_settings;
+
+mod b1034_memory_words;
+
+mod b1038_commit_messages;
+
+mod b1038_flow_newest_commit;
+
+mod b1050_memory_server;
+
+mod b1050_reap_server;
+
+mod b1051_reap_helper;
+
+mod b1056_goal_follows_messages;
+
+mod b1060_report_git_identity;
+
+mod b1062_report_launch_paths;
+
+mod b592_secret_reach;
+
+mod b592_transcript_secrets;
+
+mod b593_completion_key;
+
+mod b602_brake_files_changed;
+
+mod b633_engine_user;
+
+mod b664_report_build_timeout;
+
+mod b696_test_command_discovery;
+
+mod b759_agentd_pins;
+
+mod b765_report_runtime_log;
+
+mod b765_runtime_pids;
+
+mod b765_runtime_reap;
+
+mod b767_go_counts;
+
+mod b767_log_rows;
+
+mod b776_digest;
+
+mod b776_events;
+
+mod b776_report_tail;
+
+mod b776_skills_event;
+
+mod b776_summary_fit;
+
+mod b776_turn_summary;
+
+mod b776w_grace;
+
+mod b776w_limits;
+
+mod b776w_messages;
+
+mod b776w_report_budget;
+
+mod b776w_request_caps;
+
+mod b776w_twenty_messages;
+
+mod b788_agentd_labels;
+
+mod b789_layout;
+
+mod b789_model_value;
+
+mod b789_placement;
+
+mod b789_run;
+
+mod b789_tool_tables;
+
+mod b790_credentials;
+
+mod b790_engine_settings;
+
+mod b790_hidden_paths;
+
+mod b790_ladder;
+
+mod b790_loopback;
+
+mod b790_opencode_config;
+
+mod b790_permission;
+
+mod b790_prompt_guard;
+
+mod b790_replay;
+
+mod b790_sandbox_config_dir;
+
+mod b790_watchdog;
+
+mod b791_goal_harness;
+
+mod b791_goal_run;
+
+mod b791_goal_wire;
+
+mod b800_command_limit;
+
+mod b800_confirm;
+
+mod b800_shell_limit;
+
+mod b801_review_round_engine;
+
+mod b805_opencode_fable_launch;
+
+mod b823_copies;
+
+mod b823_copies_run;
+
+mod b823_copy_rules;
+
+mod b823_look_cadence;
+
+mod b823_look_run;
+
+mod b823_look_tree;
+
+mod b823_private_repo;
+
+mod b823_spacing;
+
+mod b824_usage;
+
+mod b825_install_step;
+
+mod b831_scoped_installs;
+
+mod b834_logged_prose;
+
+mod b841_copy_cadence;
+
+mod b842_sessions;
+
+mod b842_stop_copy_numbers;
+
+mod b844_focused_rows;
+
+mod b844_stand_in_rules;
+
+mod b847_delivery_word;
+
+mod b850_delivery_note;
+
+mod b851_logged_failing;
+
+mod b854_b857_first_words;
+
+mod b854_ending;
+
+mod b854_marker;
+
+mod b854_recover;
+
+mod b857_earlier_messages;
+
+mod b857_earlier_sessions;
+
+mod b857_engine_working;
+
+mod b857_history_http;
+
+mod b857_now_in_follow_up_rounds;
+
+mod b857_trusted_messages;
+
+mod b857_trusted_sessions;
+
+mod b859_run_env;
+
+mod b859_scratch_git;
+
+mod b860_first_reading;
+
+mod b860_lock_left;
+
+mod b860_no_wait;
+
+mod b860_restore;
+
+mod b860_store_stream;
+
+mod b860_thin_copies;
+
+mod b866_earlier_records;
+
+mod b866_earlier_records_step;
+
+mod b869_goal_from_prompt;
+
+mod b881_cost;
+
+mod b881_private_write;
+
+mod b881_storage_watch;
+
+mod b881_test_switch;
+
+mod b881_tool_result;
+
+mod b881_whole_run;
+
+mod b883_first_process;
+
+mod b884_whole_run;
+
+mod b886_disk_measure;
+
+mod b886_test_write;
+
+mod b890_checked_writes;
+
+mod b890_cost;
+
+mod b890_whole_run;
+
+mod b892_fixture_dates;
+
+mod b892_whole_stop_copy;
+
+mod b904_head_moved;
+
+mod b906_started_from;
+
+mod b906_whole_run;
+
+mod b909_switch_role;
+
+mod b930_end_copy_line;
+
+mod b970_no_delay;
+
+mod b978_base_read;
+
+mod b978_read_retry;
+
+mod b978_start_reads;
+
+mod b979_disk_numbers_kept;
+
+mod b980_stops_beside_the_first_poll;
+
+mod b982_read_back_reads;
+
+mod b988_cancel_before_the_first_ask;
+
+mod b989_earlier_record;
+
+mod b989_earlier_session;
+
+mod b989_end_credentials;
+
+mod b989_refresh_kinds;
+
+mod b993_limit_moment;
+
+mod b995_a_wait_that_is_not_work;
+
+mod b995_cancel_in_the_claim_wait_today;
+
+mod b997_end_of_run_read_lines;
+
+mod b997_own_round_start_line;
+
+mod b997_round_end_line;
+
+mod b997_starts_of_the_process_before;
+
+mod binary;
+
+mod creds;
+
+mod direct_activity;
+
+mod direct_attachments;
+
+mod direct_build_switches;
+
+mod direct_cargo;
+
+mod direct_classify;
+
+mod direct_collector;
+
+mod direct_config;
+
+mod direct_containers;
+
+mod direct_context;
+
+mod direct_continue_from;
+
+mod direct_controls;
+
+mod direct_disk;
+
+mod direct_disk_stop;
+
+mod direct_dox_seed;
+
+mod direct_driver;
+
+mod direct_engine_config;
+
+mod direct_engine_config_hook;
+
+mod direct_engine_stop;
+
+mod direct_failover;
+
+mod direct_flow;
+
+mod direct_goal;
+
+mod direct_goal_b728;
+
+mod direct_goal_b777;
+
+mod direct_goal_b777_run;
+
+mod direct_goal_busy;
+
+mod direct_goal_command;
+
+mod direct_goal_command_replay;
+
+mod direct_goal_command_run;
+
+mod direct_goal_command_window;
+
+mod direct_goal_explore;
+
+mod direct_goal_files;
+
+mod direct_goal_hold;
+
+mod direct_goal_machine;
+
+mod direct_goal_off;
+
+mod direct_goal_settings;
+
+mod direct_goal_tree;
+
+mod direct_goal_watch;
+
+mod direct_hold;
+
+mod direct_hooks;
+
+mod direct_hooks_standard;
+
+mod direct_hooks_unit;
+
+mod direct_input;
+
+mod direct_input_auto;
+
+mod direct_input_driver;
+
+mod direct_input_machine;
+
+mod direct_input_triggers;
+
+mod direct_invocation;
+
+mod direct_ladder;
+
+mod direct_launch;
+
+mod direct_local_fault;
+
+mod direct_messages_contract;
+
+mod direct_messages_e2e;
+
+mod direct_messages_fake_engine;
+
+mod direct_messages_hardening;
+
+mod direct_messages_hook;
+
+mod direct_messages_http;
+
+mod direct_messages_reap;
+
+mod direct_messages_unit;
+
+mod direct_messages_wire;
+
+mod direct_observe;
+
+mod direct_observe_run;
+
+mod direct_probe;
+
+mod direct_prune;
+
+mod direct_real_cline;
+
+mod direct_reasoning_default;
+
+mod direct_recorder;
+
+mod direct_records;
+
+mod direct_records_run;
+
+mod direct_report;
+
+mod direct_report_b600;
+
+mod direct_report_budget;
+
+mod direct_report_card;
+
+mod direct_report_command;
+
+mod direct_report_command_parse;
+
+mod direct_report_parse;
+
+mod direct_report_plan;
+
+mod direct_report_run;
+
+mod direct_report_seam;
+
+mod direct_report_session;
+
+mod direct_report_step;
+
+mod direct_request;
+
+mod direct_research_api;
+
+mod direct_research_cli;
+
+mod direct_research_edges;
+
+mod direct_research_extract;
+
+mod direct_research_hook;
+
+mod direct_research_place;
+
+mod direct_research_review;
+
+mod direct_research_route;
+
+mod direct_research_settings;
+
+mod direct_research_sources;
+
+mod direct_retry;
+
+mod direct_review;
+
+mod direct_review_config;
+
+mod direct_review_run;
+
+mod direct_rules;
+
+mod direct_serve_process;
+
+mod direct_skills_place;
+
+mod direct_skills_preflight;
+
+mod direct_skills_run;
+
+mod direct_slices;
+
+mod direct_snapshot;
+
+mod direct_summary;
+
+mod direct_tools_connect;
+
+mod direct_tools_mcp_run;
+
+mod direct_tools_off;
+
+mod direct_tools_register;
+
+mod direct_tools_result;
+
+mod direct_tools_rg;
+
+mod direct_tools_server;
+
+mod direct_tools_settings;
+
+mod direct_tools_summary;
+
+mod direct_transcript;
+
+mod direct_transcript_capability;
+
+mod direct_transcript_chunk;
+
+mod direct_transcript_pipeline;
+
+mod direct_transcript_s3;
+
+mod direct_transcript_settings;
+
+mod direct_transcript_writer;
+
+mod direct_uid_split;
+
+mod emit;
+
+mod engine;
+
+mod engine_exit;
+
+mod engine_neutral;
+
+mod engine_parity;
+
+mod engine_reasoning;
+
+mod engine_user_settings;
+
+mod events;
+
+mod fault_hint;
+
+mod fix515_b696_plain_python;
+
+mod goal_probe_helper;
+
+mod goal_probe_helper_real;
+
+mod health;
+
+mod http;
+
+mod i1045_look_from_the_place;
+
+mod i1045_open_round_after_a_restart;
+
+mod i1082_read_repos;
+
+mod i1096_pytest_subtests;
+
+mod i1101_recover_storage;
+
+mod i1104_brake_words;
+
+mod i1110_goal_rounds;
+
+mod i1112_engine_git_identity;
+
+mod i1113_unittest_summaries;
+
+mod i1119_by_content_commit;
+
+mod i1129_root_volume;
+
+mod i1132_report_rest_of_time;
+
+mod i1146_uploads;
+
+mod i1148_left_out;
+
+mod i1163_goal_message_follow_ups;
+
+mod i1167_encoded_secrets;
+
+mod i1167_redaction_cost;
+
+mod i1174_goal_stop;
+
+mod nofile;
+
+mod nofile_process;
+
+mod nofile_serve;
+
+mod packages;
+
+mod plain_build_env;
+
+mod restart_prompt_engine;
+
+mod s3;
+
+mod s3_create_only;
+
+mod sandbox_cli;
+
+mod sandbox_creds_socket;
+
+mod sandbox_driver;
+
+mod sandbox_dumpable;
+
+mod sandbox_engine_argv;
+
+mod sandbox_goal_probe;
+
+mod sandbox_launch;
+
+mod sandbox_mode;
+
+mod sandbox_nobody;
+
+mod sandbox_nobody_driver;
+
+mod sandbox_policy;
+
+mod sandbox_probe;
+
+mod sandbox_seam;
+
+mod sandbox_shared_tmp;
+
+mod sandbox_tool_env;
+
+mod stall;
+
+mod time_ulid;
+
+mod turn_commit_identity;
+
+mod turn_commit_modes;
+
+mod turn_commit_owner;
+
+mod workspace;
+
+mod workspace_redirect;

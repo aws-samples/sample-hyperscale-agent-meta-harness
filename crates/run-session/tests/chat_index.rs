@@ -3,7 +3,8 @@
 //! the run. The transcript prefix is one the engine can write, so every read is bounded and every object is treated as hostile.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::gzip::gzip_stored;
 use ham_core::runsearch::{Coverage, chat_sk, owner_pk};

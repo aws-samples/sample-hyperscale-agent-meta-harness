@@ -3,7 +3,8 @@
 //! stored as sent, so agentd reads exactly what the user set.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, SONNET, World, deps, request};
 use harness_protocol::api::v1::StartDirectRunRequest;

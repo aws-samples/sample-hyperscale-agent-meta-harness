@@ -5,7 +5,8 @@
 //! fenced as untrusted text; nothing adds it by itself.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

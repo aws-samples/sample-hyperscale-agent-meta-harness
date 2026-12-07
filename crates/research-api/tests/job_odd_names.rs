@@ -3,8 +3,10 @@
 //! path of at most 256 bytes without a control character, a dropped entry with a path and a reason). Ordinary input only.
 #![allow(clippy::unwrap_used)]
 
-mod job_support;
-mod support;
+#[allow(unused_imports)]
+use crate::job_support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::research::{ItemManifest, JobState};
 use job_support::{COMMIT, Tar, github, gz, top};

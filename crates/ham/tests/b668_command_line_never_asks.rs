@@ -3,7 +3,8 @@
 //! helper has a suggestion ready: the route `POST /v1/prompt-help` is never called, and the stored request holds the prompt as given.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

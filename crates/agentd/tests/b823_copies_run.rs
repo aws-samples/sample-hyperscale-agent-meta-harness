@@ -3,8 +3,10 @@
 //! delivery; while the engine works, a tool call that changed the tree is copied without waiting for the timer.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use common::git;
 use direct_support::{Direct, Opts, RUN, checkout_of_copy};

@@ -2,7 +2,8 @@
 //! Unix socket, so the socket reads the caller's user id from the connection and answers a stranger with a refusal that never reaches the store.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::creds::{CredStore, RefreshContext, Refresher};

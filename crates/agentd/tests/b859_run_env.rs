@@ -5,8 +5,10 @@
 //! and the fake engine, which writes down the directory it was started in and its environment. No AWS call is made.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use direct_support::{Direct, Opts};
 use std::collections::BTreeMap;

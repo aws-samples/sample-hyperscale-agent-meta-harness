@@ -5,8 +5,10 @@
 //! not served.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod research_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::research_support;
 
 use agentd::direct::context::ContextDir;
 use agentd::direct::research::api;

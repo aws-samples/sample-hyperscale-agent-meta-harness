@@ -2,7 +2,8 @@
 //! unknown prefix are all refused with the stated status, and none of them reaches an upstream.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 
 fn raw(addr: std::net::SocketAddr, line: &str, host: Option<&str>, extra: &str) -> Vec<u8> {

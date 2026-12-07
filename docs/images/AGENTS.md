@@ -27,7 +27,7 @@ Owned by `docs/AGENTS.md`. The architecture picture is built with the official A
 
 ```bash
 python3 scripts/dox_lint.py
-cargo nextest run -p ham --test mascot_svg
+cargo nextest run -p ham --test all mascot_svg::
 ```
 
 ## Child DOX Index

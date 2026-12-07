@@ -5,7 +5,8 @@
 //! request is aimed by the gateway, get neither.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{ContinueFrom, DirectOutcome};

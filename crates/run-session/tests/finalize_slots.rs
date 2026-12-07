@@ -5,7 +5,8 @@
 //! the set counts it against every later cap. The release is one idempotent DELETE of the run's own id, so `end_session` makes it for every run.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::orchestration::ExecutionEnd;
 use run_session::compute::ComputePolicy;

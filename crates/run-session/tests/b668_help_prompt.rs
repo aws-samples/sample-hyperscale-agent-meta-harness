@@ -6,7 +6,8 @@
 //! counts, and never a word of the prompt or of the reply.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::prompthelp;
 use ham_core::utility::{UtilityModel, UtilityModels, UtilityPurpose, bedrock_rejects};

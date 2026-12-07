@@ -7,8 +7,10 @@
 //! The digests are stand-ins made at run time from a seed: no value of the tests is a secret.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::slice::{Carry, bring_copy, carry_into_tree};
 use agentd::leave_out::{Scan, Scanned};

@@ -3,7 +3,7 @@
 
 Each case is `<i>.gz` (a gzip member made by Python's zlib with a random level, strategy, memory level and window size over random,
 text, repeated or mixed data of 0 to 300,000 bytes) and `<i>.sha256` (the hex SHA-256 and the length of what it must decode to).
-Run the test with HAMH_GZIP_CORPUS=OUT_DIR cargo test -p ham-core --test gzip_corpus -- --ignored. Standard library only.
+Run the test with HAMH_GZIP_CORPUS=OUT_DIR cargo test -p ham-core --test all gzip_corpus:: -- --ignored. Standard library only.
 """
 import hashlib, os, random, struct, sys, zlib
 

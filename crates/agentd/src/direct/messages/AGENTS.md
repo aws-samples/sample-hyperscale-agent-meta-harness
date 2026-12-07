@@ -168,11 +168,11 @@
 - **Live checks.** Run the chat client's scenario battery after deploy.
 - **Module tests.**
   ```sh
-  cargo nextest run -p agentd --test direct_messages_unit --test direct_messages_hook --test direct_messages_http --test direct_messages_reap --test direct_messages_reap_sandboxed --test b1050_reap_server --test b1051_reap_helper --test direct_messages_fake_engine --test direct_messages_e2e --test direct_messages_wire --test direct_messages_hardening --test direct_messages_contract
+  cargo nextest run -p agentd --test all --test direct_messages_reap_sandboxed -E 'binary(=direct_messages_reap_sandboxed) | (binary(=all) & (test(/^direct_messages_unit::/) | test(/^direct_messages_hook::/) | test(/^direct_messages_http::/) | test(/^direct_messages_reap::/) | test(/^b1050_reap_server::/) | test(/^b1051_reap_helper::/) | test(/^direct_messages_fake_engine::/) | test(/^direct_messages_e2e::/) | test(/^direct_messages_wire::/) | test(/^direct_messages_hardening::/) | test(/^direct_messages_contract::/)))'
   ```
 - **Earlier-messages tests.**
   ```sh
-  cargo nextest run -p agentd --test b857_earlier_messages --test b857_earlier_sessions --test b857_trusted_messages --test b857_history_http --test b857_trusted_sessions --test b989_earlier_record --test b989_earlier_session
+  cargo nextest run -p agentd --test all b857_earlier_messages:: b857_earlier_sessions:: b857_trusted_messages:: b857_history_http:: b857_trusted_sessions:: b989_earlier_record:: b989_earlier_session::
   ```
 - **DOX check.**
   ```sh

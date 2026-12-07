@@ -7,8 +7,10 @@
 //! Each test that proves "off" has its twin that proves the trigger: the same scenario and the same module without the member loops by itself.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::Deps;
 use agentd::direct::goal::GoalHook;

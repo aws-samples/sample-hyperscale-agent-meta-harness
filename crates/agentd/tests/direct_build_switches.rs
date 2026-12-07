@@ -4,8 +4,10 @@
 //! always was.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::cargo::{build_env, build_env_with};
 use agentd::direct::goal::settings::{DEFAULT_GOAL_TEXT, GoalSettings, OUTSIDE_CHECKOUT_NOTE};

@@ -3,7 +3,8 @@
 //! sent; a request without the list is stored byte for byte as an older client sent it.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, SONNET, World, deps, request};
 use harness_protocol::store::s3;

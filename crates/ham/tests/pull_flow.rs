@@ -4,7 +4,8 @@
 //! The deliveries are fakes: zips written here and served by the fake control plane.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::flow::{flow_of_zip, flow_row};
 use harness_protocol::direct::{DirectFlow, DirectOutcome};

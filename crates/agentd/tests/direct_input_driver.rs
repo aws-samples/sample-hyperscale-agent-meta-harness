@@ -6,7 +6,8 @@
 //! sessions, the attempt numbers continue, and a user's prompt starts the ladder on the route the engine is really on.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::acp::{AcpClient, Activity, Watched};
 use agentd::direct::classify::classify;

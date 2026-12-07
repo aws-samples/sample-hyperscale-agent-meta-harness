@@ -10,7 +10,8 @@
 //! stops calling `with_attachments` (or calls it with the wrong list) fails the test. A file that cannot be sent stops the start before any POST.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;

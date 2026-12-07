@@ -59,7 +59,7 @@ fn i1173_the_pr_into_base_note_names_the_version_of_its_byte_for_byte_claim() {
 fn i1173_both_generated_copies_of_the_note_carry_the_same_wording() {
     for rel in [
         "../../schemas/openapi-v1.json",
-        "tests/snapshots/schemas__openapi-v1.snap",
+        "tests/snapshots/all__schemas__openapi-v1.snap",
     ] {
         let text = folded(&repo_file(rel));
         assert!(!text.contains(OLD), "{rel}");

@@ -6,8 +6,10 @@
 //! cleared and its execution stopped. A cancel without the option never clears a run that has a session record.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::api::v1::RunSummary;
 use harness_protocol::goal::GoalStatus;

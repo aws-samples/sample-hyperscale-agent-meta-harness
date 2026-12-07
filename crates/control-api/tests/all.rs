@@ -1,0 +1,154 @@
+// The one test program of the crate `control-api`. A test keeps its name inside its file's module. The test runner
+// starts a process for each test, as before.
+
+// Support modules: what the test files share, declared once.
+
+mod chat_support;
+
+mod support;
+
+// Test files: one module each.
+
+mod aws_adapters;
+
+mod aws_chat_routes;
+
+mod aws_controls;
+
+mod b1034_memory_guard;
+
+mod b1034_memory_guard_kept;
+
+mod b1034_memory_guard_stored;
+
+mod b1053_update_queue;
+
+mod b1062_opencode_stage_model;
+
+mod b668_helper_one_attempt;
+
+mod b668_prompt_help_route;
+
+mod b776w_limits;
+
+mod b787_engine_start;
+
+mod b788_control_words;
+
+mod b800_opencode_engine_config;
+
+mod b804_admit;
+
+mod b805_opencode_sharing_start;
+
+mod b821_follow_up_routes;
+
+mod b823_inventory;
+
+mod b839_release_label;
+
+mod b841_copy_interval;
+
+mod b841_starts;
+
+mod b850_delivery_note;
+
+mod b853_cancel_recorded;
+
+mod b854_recovered_copy;
+
+mod b855_last_session;
+
+mod b860_copy_parts;
+
+mod b869_continuation_mark;
+
+mod b881_before_refusal;
+
+mod b906_before_refusal;
+
+mod b981_summary_engine;
+
+mod bad_body;
+
+mod cost;
+
+mod cursor;
+
+mod direct;
+
+mod direct_compute;
+
+mod direct_compute_ssm;
+
+mod direct_container_signals;
+
+mod direct_engine_config;
+
+mod direct_goal_limits;
+
+mod direct_members;
+
+mod direct_models;
+
+mod direct_pack;
+
+mod direct_reasoning;
+
+mod direct_resume;
+
+mod direct_retry;
+
+mod direct_review;
+
+mod direct_stage;
+
+mod events_tail;
+
+mod handler;
+
+mod head_route;
+
+mod i1065_stage_default_engine;
+
+mod i1065_stage_default_model;
+
+mod i1069_test_command;
+
+mod i1082_read_repos;
+
+mod i1135_backend_version;
+
+mod i1146_uploads;
+
+mod i1151_content_filter_switch;
+
+mod i1164_repo_allowlist_start;
+
+mod i1176_waiting_uploads;
+
+mod input;
+
+mod input_aws;
+
+mod lambda_glue;
+
+mod messages;
+
+mod repo_names;
+
+mod run_continue_from;
+
+mod run_index;
+
+mod search_route;
+
+mod snapshot;
+
+mod tags_route;
+
+mod transcript_aws;
+
+mod transcript_route;
+
+mod version;

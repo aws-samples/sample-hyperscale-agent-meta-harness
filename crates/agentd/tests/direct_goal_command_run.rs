@@ -5,8 +5,10 @@
 //! Each test that proves "the run goes on" has its twin that proves the trigger: the same polls with nothing running end the run.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::Deps;
 use agentd::direct::goal::command::CommandProbe;

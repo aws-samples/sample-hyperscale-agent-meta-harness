@@ -5,7 +5,8 @@
 //! `tests/chat_support`, whose tag store reads each `UpdateSpec` from its own text and panics on what DynamoDB refuses.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, OTHER, SONNET, World, at, deps, get, post, request, run_item, ulid};
 use control_api::handler::Store;

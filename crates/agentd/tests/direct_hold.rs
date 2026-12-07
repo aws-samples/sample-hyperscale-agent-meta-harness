@@ -5,7 +5,8 @@
 //! with a scripted engine and a paused clock.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::acp::{AcpClient, Activity, Dir};

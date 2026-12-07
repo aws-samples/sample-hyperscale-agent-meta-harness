@@ -3,7 +3,8 @@
 //! status and every wrong byte exact) and the stand-in API behind the real `control_api::handler` (the route and the client agree).
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, ApiError, Retry};
 use ham::chat_routes::{SnapshotFetchError, fetch_snapshot_with};

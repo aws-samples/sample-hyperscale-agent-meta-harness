@@ -3,7 +3,8 @@
 //! and no other row, and a zip with no record shows nothing more than before. The deliveries are fakes.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::Api;
 use ham::https::HttpsPlane;

@@ -3,7 +3,8 @@
 //! that asks for the mouse says in one line how to select text with the terminal itself, and the line goes with the first key.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::*;
 use crossterm::event::KeyCode;

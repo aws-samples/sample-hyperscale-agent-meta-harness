@@ -6,7 +6,8 @@
 //! (`b789_agentd_src_outside_the_engine_directories_names_no_engine_tool`) finds 0 lines.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use regex::Regex;
 use std::path::{Path, PathBuf};

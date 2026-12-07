@@ -4,7 +4,8 @@
 //! not exist. The five routes keep needing a worker session. No test reaches the network or AWS.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::research::{ResearchErrorCode, ResearchProvider, route};
 use research_api::fakes::{FixedClock, MemBlobs, MemTable, RecordingInvoker, ScriptedProvider};

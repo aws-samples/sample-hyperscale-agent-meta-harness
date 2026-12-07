@@ -8,7 +8,8 @@
 //! that the switch made the answer. The last two are held by `b881_storage_watch.rs` and `b881_whole_run.rs`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::config::{
     DirectConfig, STORAGE_TEST_REFUSAL_VAR, built_for_role, storage_test_refusal,

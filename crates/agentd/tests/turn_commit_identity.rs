@@ -7,7 +7,8 @@
 //! of `%s` and `%an` see no change. The evaluator's git log tool prints `%B`, so the trailers reach it.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::workspace::{TurnAuthor, commit_turn, commit_turn_as, prepare_local, turn_message};
 use common::{git, python_calc, scratch};

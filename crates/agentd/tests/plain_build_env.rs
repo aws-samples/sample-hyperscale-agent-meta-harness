@@ -15,7 +15,8 @@
 //!   `RUSTFLAGS` does not keep a rebuild plain.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::{plain_build_env_removals, plain_build_env_sets, scrub_build_env};
 use std::process::Command;

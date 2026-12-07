@@ -23,9 +23,12 @@
 //! tested there in `b906_before_refusal.rs`). The first test holds each of those three against the stand-in bucket's own versions.
 #![allow(clippy::unwrap_used)]
 
-mod b860_thin_support;
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::b860_thin_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use b860_thin_support::{later_session, record_of, stored_copy, summary_of};
 use direct_support::{BUCKET, Direct, Opts, RUN};

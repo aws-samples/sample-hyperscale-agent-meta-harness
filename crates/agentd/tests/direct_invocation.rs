@@ -3,8 +3,10 @@
 //! failures, the uploads, the server's refusals, the optional nudge and the package proxy seam. No AWS call is made.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::{Deps, ProxyLauncher, ProxyRun, ProxyStart};
 use agentd::time::{format_rfc3339, now_unix};

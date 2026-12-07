@@ -10,7 +10,8 @@
 //! the words the service uses. The version header is the stand-in's own switch. The real binary and the real transport read both.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ham::api::{Api, ApiError, Retry, older_backend_line};

@@ -4,8 +4,10 @@
 //! handler over an in-memory store with a snapshot object in it). The two print the same text.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::Api;
 use ham::cli::{ExecContext, run_captured};

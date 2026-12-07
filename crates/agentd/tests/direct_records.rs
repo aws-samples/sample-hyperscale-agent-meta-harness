@@ -6,7 +6,8 @@
 //! and with the self-check script. The file is the user's: it is read without following a link and holds one short value.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::records::{EARLIER_BASE, LOCATOR, Records, choose};
 use common::scratch;

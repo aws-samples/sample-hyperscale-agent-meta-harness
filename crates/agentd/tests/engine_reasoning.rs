@@ -5,7 +5,8 @@
 //! model spec (`DirectModelSpec.defaultReasoningEffort`). `off` and a spec with no level launch the engine with no reasoning argument.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::engine::direct::direct_launch_argv;
 use agentd::engine::user_settings::{

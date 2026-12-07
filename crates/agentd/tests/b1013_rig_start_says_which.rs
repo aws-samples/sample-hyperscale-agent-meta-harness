@@ -34,8 +34,10 @@
 //! (`StartTest::child_within`, `StartTest::up_within`); the limits of every other test's start are what they were.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use direct_support::{
     Direct, Opts, PROCESS_1_PREFIX, PortHold, REAL_WORK_WITHIN, StartTest, Started,

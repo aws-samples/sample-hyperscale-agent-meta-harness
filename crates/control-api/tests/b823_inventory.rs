@@ -3,7 +3,8 @@
 //! deployed bucket: the route's role may read the two snapshot keys and may not read a key that does not exist.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, World, post, run_item};
 use ham_core::snapshot::{SNAPSHOT_REF, SnapshotDownload};

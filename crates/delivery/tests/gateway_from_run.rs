@@ -4,7 +4,8 @@
 //! `input/repo.bundle`: the new run's base is the old head, with the full history behind it. Git runs for real on temporary repositories.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::error::DeliveryError;

@@ -4,8 +4,10 @@
 //! (`ShellContainersLauncher`) is tested against fake scripts; no container is started here.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::{
     ContainersLauncher, ContainersRun, ContainersStart, Deps, ShellContainersLauncher,

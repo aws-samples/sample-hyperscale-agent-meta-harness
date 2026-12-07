@@ -2,8 +2,10 @@
 //! listing command has its rules checked on the disk while Cline keeps its own listing preflight.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use direct_support::{Direct, Opts};
 use harness_protocol::runtime::TurnOutcome;

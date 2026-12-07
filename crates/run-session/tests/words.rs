@@ -2,7 +2,8 @@
 //! mutants `description_sentence`, `desc_cut`, `objective_uncut` and `wall_time_units` survived).
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{

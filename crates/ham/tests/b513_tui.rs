@@ -9,7 +9,8 @@
 //! and the git the app is told is never started. No test reads a host outside this machine.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ham::api::{Api, Retry};

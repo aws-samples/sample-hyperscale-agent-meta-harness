@@ -5,9 +5,12 @@
 //! no code of its own for this reason: it shows the status and the stored reason of every stalled run.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::chatfx;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use chatfx::*;
 use ham::api::{Api, Retry};

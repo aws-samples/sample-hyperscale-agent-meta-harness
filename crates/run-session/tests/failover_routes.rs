@@ -3,7 +3,8 @@
 //! model of the run, so a switch would have been refused by IAM).
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use dispatcher::stage::{ACCOUNT, REGION};
 use ham_core::models::builtin;

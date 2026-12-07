@@ -11,7 +11,8 @@
 //! * the files read back from a stopped session are served as before either way: they are never served in parts and never refused.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, World, etag_of, post, run_item, version_of};
 use control_api::handler::DOWNLOAD_URL_TTL;

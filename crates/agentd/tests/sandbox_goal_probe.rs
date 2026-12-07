@@ -2,7 +2,8 @@
 //! it is the processes below the engine's own. The tests read a fabricated `/proc`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::goal::command::{CommandProbe, ProcProbe};
 use agentd::direct::goal::watch::Command;

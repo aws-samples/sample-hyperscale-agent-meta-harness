@@ -6,7 +6,8 @@
 //! its id and is asked again by that id. The follow-up start waits for the `continueFrom` request member of the image wave.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

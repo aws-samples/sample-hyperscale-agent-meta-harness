@@ -6,7 +6,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::messages::{
     MAX_HISTORY_TEXT_BYTES, MessageOutcome, MessageState, RejectReason,

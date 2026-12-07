@@ -5,7 +5,8 @@
 //! requires the records reads agentd's versions and checks their digests; a run that does not is read as it always was.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::packager::PackageRequest;
 use delivery::validator::ValidateRequest;

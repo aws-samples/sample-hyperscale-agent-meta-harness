@@ -15,7 +15,8 @@
 //! * a newer object at the same key changes nothing.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, OTHER, World, at, etag_of, post, progress, run_item, ulid, version_of};
 use control_api::handler::DOWNLOAD_URL_TTL;

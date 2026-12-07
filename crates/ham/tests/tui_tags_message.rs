@@ -4,8 +4,10 @@
 //! sends nothing. The answer updates the tags of the run on screen and says what the run holds now.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
-mod tagsfx;
+#[allow(unused_imports)]
+use crate::chatfx;
+#[allow(unused_imports)]
+use crate::tagsfx;
 
 use chatfx::{Clock, RUN, base_events, enter, press, ready, send, type_text};
 use crossterm::event::KeyCode;

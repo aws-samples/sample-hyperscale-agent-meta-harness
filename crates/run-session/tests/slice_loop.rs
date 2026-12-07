@@ -8,7 +8,8 @@
 //! in a row that lose or change nothing stall the run; the total time ends the run paused; and a repeated `next-slice` decides nothing twice.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::gateway::GatewayRequest;
 use delivery::packager::PackageRequest;

@@ -5,10 +5,14 @@
 //! the query, in the answer and in the registration's neighbours, and look for it everywhere the module writes.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
-mod hook_support;
-mod tools_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
+#[allow(unused_imports)]
+use crate::hook_support;
+#[allow(unused_imports)]
+use crate::tools_support;
 
 use agentd::direct::tools::ToolsHook;
 use agentd::direct::tools::settings::Settings;

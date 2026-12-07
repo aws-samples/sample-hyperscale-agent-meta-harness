@@ -3,7 +3,8 @@
 //! saying why), and the note of the terminal app's Runs screen shows the text for the selected run.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use ham::cli::{run_json, runs_row_line};

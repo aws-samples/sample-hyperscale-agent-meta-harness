@@ -1,7 +1,8 @@
 //! Credential store, refresh and the credential_process helper.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::creds::{CredError, CredStore, REFRESH_WINDOW_S, RefreshContext, Refresher};

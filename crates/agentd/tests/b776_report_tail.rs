@@ -2,8 +2,10 @@
 //! default), not the last 4 KiB. The time one command may run reaches the session bound.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::Deps;
 use agentd::direct::hooks::{DirectHook, Hooks};

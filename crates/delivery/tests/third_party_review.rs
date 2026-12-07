@@ -3,8 +3,10 @@
 //! item that cannot be checked, and the answer of `git cat-file --batch` is read with checked offsets and every incomplete record is an error.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod third_party_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::third_party_support;
 
 use common::*;
 use delivery::git::parse_blobs;

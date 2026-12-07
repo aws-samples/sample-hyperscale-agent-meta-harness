@@ -9,8 +9,10 @@
 //! unit compiled inside the window never goes, and nothing is pruned while a cargo build holds its lock files.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::config::DirectConfig;
 use agentd::direct::prune::{self, FreeProbe, PruneSettings, Pruned, prune_target};

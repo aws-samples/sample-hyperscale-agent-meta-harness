@@ -6,7 +6,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod runname_common;
+#[allow(unused_imports)]
+use crate::runname_common;
 
 use ham_core::runtag::judge::{MAX_TOKENS, PROMPT_VERSION, STOP, request, system_text, user_text};
 use ham_core::runtag::vocab::Vocabulary;

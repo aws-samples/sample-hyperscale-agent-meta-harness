@@ -5,7 +5,8 @@
 //! nothing to deliver ends `blocked` and exits 12).
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;

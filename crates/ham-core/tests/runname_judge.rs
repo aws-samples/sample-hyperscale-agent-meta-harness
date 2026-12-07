@@ -6,7 +6,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod runname_common;
+#[allow(unused_imports)]
+use crate::runname_common;
 
 use ham_core::runname::{
     self, Judged, REASON_CODES, Reason, accept_stored, check_stored, display_width, judge, plan,

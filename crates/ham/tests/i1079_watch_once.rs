@@ -5,7 +5,8 @@
 //! [`follow_of_start`] are the choices `ham` makes from the options.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;

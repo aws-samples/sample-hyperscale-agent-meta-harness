@@ -4,7 +4,8 @@
 //! `s3-only`, and the head must be there. Nothing is staged by `prepare`; a refusal ends the run with the reason.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::gateway::{FromRun, GatewayRequest, StageRequest, StageTarget};
 use harness_protocol::api::v1::StartDirectRunRequest;

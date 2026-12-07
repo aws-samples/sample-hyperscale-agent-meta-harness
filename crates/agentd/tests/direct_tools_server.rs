@@ -7,8 +7,10 @@
 //! envelope rules, and what the log and the counters hold.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod tools_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::tools_support;
 
 use agentd::direct::tools::server::{
     self, Limits, MAX_BODY_BYTES, MAX_INFLIGHT, SUPPORTED_VERSIONS, ServerState, bind,

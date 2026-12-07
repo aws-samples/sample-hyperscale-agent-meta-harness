@@ -1,7 +1,8 @@
 //! The `research-job` runner: one queued job in, one stored repository item and a finished job out. The archive source and the filter are
 //! stand-ins here; the filter's own rules are tested in the archive module.
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::research::{
     DroppedEntry, ItemKind, ItemManifest, JobState, LicenceEvidence, ManifestFile,

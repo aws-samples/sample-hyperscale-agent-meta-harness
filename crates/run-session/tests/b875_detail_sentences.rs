@@ -14,7 +14,8 @@
 //! and the detail of a run whose session left no summary, which wraps the error agentd joined for the turn. Both follow the same rule.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{

@@ -8,10 +8,14 @@
 //! `initialize` look like this) or `ok`. The summary keeps the worst word over the sessions that were judged.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
-mod hook_support;
-mod tools_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
+#[allow(unused_imports)]
+use crate::hook_support;
+#[allow(unused_imports)]
+use crate::tools_support;
 
 use agentd::direct::tools::ToolsHook;
 use agentd::direct::tools::connect::{Connect, DEFAULT_WINDOW, Watch, classify};

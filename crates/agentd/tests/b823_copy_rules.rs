@@ -2,7 +2,8 @@
 //! request to end, and what the copy task asks the file system of the work tree.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::snapshot::{
     COPY_GIT_FACTOR, COPY_GIT_FLOOR, COPY_GIT_LIMIT, CopyTimer, GitBudget, STOP_COPY_RETRY,

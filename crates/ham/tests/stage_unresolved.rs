@@ -4,7 +4,8 @@
 //! lookup of a presigned object URL, which is not the stage's address.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, ApiError, Retry};
 use ham::http::{ControlPlane, TransportError};

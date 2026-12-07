@@ -1,7 +1,8 @@
 //! Engine launch: program resolution, the setpriv uid split, and the root check.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::engine::{LaunchSpec, command_argv, engine_identity, resolve_program, spawn};
 use common::scratch;

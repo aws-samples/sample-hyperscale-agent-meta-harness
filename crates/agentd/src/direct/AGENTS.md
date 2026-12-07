@@ -810,12 +810,12 @@ set up), so a message then goes by the next turn end. `ctl.prompt_open()` says w
 ## Verification
 
 ```bash
-cargo nextest run -p agentd --test direct_hooks_unit --test direct_hooks_standard --test direct_hooks --test direct_golden
+cargo nextest run -p agentd --test all --test direct_golden -E 'binary(=direct_golden) | (binary(=all) & (test(/^direct_hooks_unit::/) | test(/^direct_hooks_standard::/) | test(/^direct_hooks::/)))'
 cargo nextest run -p agentd                      # the whole crate: every direct_* test, the fake-engine runs, engine_neutral
-cargo nextest run -p agentd --test direct_tools_server --test direct_tools_result --test direct_tools_settings
-cargo nextest run -p agentd --test direct_tools_register --test direct_tools_connect --test direct_tools_off --test direct_tools_summary --test direct_tools_mcp_run --test direct_hooks_standard
-HAMH_RG_BIN=<ripgrep 14.1.1> cargo nextest run -p agentd --test direct_tools_rg
-cargo nextest run -p agentd --test b890_checked_writes --test b890_whole_run --test b890_cost
+cargo nextest run -p agentd --test all direct_tools_server:: direct_tools_result:: direct_tools_settings::
+cargo nextest run -p agentd --test all direct_tools_register:: direct_tools_connect:: direct_tools_off:: direct_tools_summary:: direct_tools_mcp_run:: direct_hooks_standard::
+HAMH_RG_BIN=<ripgrep 14.1.1> cargo nextest run -p agentd --test all direct_tools_rg::
+cargo nextest run -p agentd --test all b890_checked_writes:: b890_whole_run:: b890_cost::
 python3 scripts/dox_lint.py
 ```
 

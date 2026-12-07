@@ -8,7 +8,8 @@
 //! makes these facts from the Turn items.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use control_api::handler::{Deps, V1Request, handle_logged};
 use control_api::transcript::{SummaryFact, TranscriptFacts};

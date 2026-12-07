@@ -9,7 +9,8 @@
 //! again, and needs nothing itself.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::gateway::{Gateway, StageRequest, StageTarget};

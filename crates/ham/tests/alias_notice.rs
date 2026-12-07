@@ -3,8 +3,10 @@
 //! does, and the same standard output. The notice goes off with `HAMH_NO_DEPRECATION_NOTICES=1` or `ui.deprecation_notices = false`.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use std::path::PathBuf;
 use std::process::Stdio;

@@ -4,8 +4,10 @@
 //! user's text as typed (invariant 1); nothing about the earlier run is put into it.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::Deps;
 use agentd::direct::continue_from::{ContinueFromHook, seed_check};

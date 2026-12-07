@@ -12,8 +12,10 @@
 //! The stand-in API runs the real control-api handler, so a request that reaches it is also the request the service stores.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::Api;
 use ham::http::{ControlPlane, Response, TransportError};

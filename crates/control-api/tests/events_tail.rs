@@ -3,7 +3,8 @@
 //! 404. The response is the `ham-core` superset of the old page, so an old client reads it unchanged.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{
     ME, OTHER, World, agent_item, answer_control, get, get_logged, message, question, run_item,

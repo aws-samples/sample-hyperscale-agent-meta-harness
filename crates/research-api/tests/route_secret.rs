@@ -6,7 +6,8 @@
 //! where they were. The stand-in values are built at run time from pieces: no line of this file is a credential.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::research::route;
 use research_api::ports::Table;

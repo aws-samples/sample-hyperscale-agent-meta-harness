@@ -5,7 +5,8 @@
 //! tests build a `/proc` of their own, as `direct_goal_command.rs` does; the clock is the file `uptime`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::goal::command::{CommandProbe, ProcProbe};
 use agentd::direct::goal::settings::GoalSettings;

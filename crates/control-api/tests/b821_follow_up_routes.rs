@@ -13,7 +13,8 @@
 //! source again if the first is ever relaxed (`crates/run-session/tests/b821_zip_delivery.rs`).
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, SONNET, World, deps, request, run_item};
 use harness_protocol::api::v1::StartDirectRunRequest;

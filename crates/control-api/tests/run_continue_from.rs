@@ -3,7 +3,8 @@
 //! behind `Store`, `Blobs` and `Execution` is the one the other chat-client routes use; the handlers are the real ones.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, OTHER, SONNET, World, deps, get, request, run_item};
 use harness_protocol::direct::{DirectOutcome, s3 as direct_s3};

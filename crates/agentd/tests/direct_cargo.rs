@@ -4,7 +4,8 @@
 //! `direct_invocation.rs` (the engine's environment) and `direct_report_run.rs` (the report steps).
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::config::{Config, DirectConfig};
 use agentd::direct::cargo;

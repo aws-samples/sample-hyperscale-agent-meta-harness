@@ -1,10 +1,11 @@
 //!
 //! * `pip` and `uv` run on the host when they exist.
-//! * npm and Go run in containers (`--network host`) and are ignored by default: `cargo nextest run -p pkgproxy --test clients
-//!   --run-ignored ignored-only` on a host with Docker.
+//! * npm and Go run in containers (`--network host`) and are ignored by default: `cargo nextest run -p pkgproxy --test all
+//!   clients:: --run-ignored ignored-only` on a host with Docker.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 use bytes::Bytes;
 use common::*;
 use sha2::{Digest, Sha256, Sha512};

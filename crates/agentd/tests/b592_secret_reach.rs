@@ -2,8 +2,10 @@
 //! secret is replaced first; the digest's source structure prints no secret when it is formatted with Debug.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::Deps;
 use agentd::direct::classify::redact_known;

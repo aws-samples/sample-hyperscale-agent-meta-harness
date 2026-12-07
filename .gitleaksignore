@@ -3,7 +3,7 @@
 # and every block has its reason above it. Never add a line for a real secret: rotate the secret instead.
 
 # a made-up key id that a test uses to tell a refreshed credential from the first one; no cloud account issued it
-crates/agentd/tests/creds.rs:aws-access-token:128
+crates/agentd/tests/creds.rs:aws-access-token:129
 
 # a made-up key id that the test passes to a fake credential provider; no cloud account issued it
 crates/agentd/tests/direct_probe.rs:generic-api-key:28

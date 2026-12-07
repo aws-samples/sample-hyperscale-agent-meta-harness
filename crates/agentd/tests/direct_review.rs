@@ -7,7 +7,8 @@
 //! evidence fields; and the pure rules (the gate, the facts, the template).
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::acp::{AcpClient, Activity, Watched};

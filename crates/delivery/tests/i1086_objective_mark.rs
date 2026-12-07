@@ -3,7 +3,8 @@
 //! characters, a last quoted line says how many of how many, and where the whole prompt is. A record that says nothing of it adds no line.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::git::Git;

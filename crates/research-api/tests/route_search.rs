@@ -1,7 +1,8 @@
 //! `POST /internal/research/search` and the checks every call passes first: identity, the run's policy row, the rate limits, the
 //! request's own bounds. Ordinary input only: oversize, wrong type, over quota, wrong owner.
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::research::{ResearchErrorCode, ResearchProvider, route};
 use research_api::fakes::ScriptedProvider;

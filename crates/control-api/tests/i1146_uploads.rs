@@ -6,7 +6,8 @@
 //! a `400 invalid-attachments` before anything is written. A request without the member never lists the bucket.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, SONNET, World, deps, request};
 use control_api::aws::S3Blobs;

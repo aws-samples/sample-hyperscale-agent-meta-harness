@@ -7,8 +7,10 @@
 //! the engine in them (the texts of release 5.42 for the facts of this file).
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::config::Config;
 use agentd::direct::input::{

@@ -3,7 +3,8 @@
 //! ([`CredError::RefreshFailed`]). The kinds are read through the real refresher against a stand-in service. No AWS call is made.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::creds::{

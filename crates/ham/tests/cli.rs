@@ -5,7 +5,8 @@
 //! codes; and no prompt, key or token ever reaches stdout or stderr unasked.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};

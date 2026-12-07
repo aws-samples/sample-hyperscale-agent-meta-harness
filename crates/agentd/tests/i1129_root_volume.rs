@@ -8,7 +8,8 @@
 //! probe does not measure the root volume.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::direct::disk::{

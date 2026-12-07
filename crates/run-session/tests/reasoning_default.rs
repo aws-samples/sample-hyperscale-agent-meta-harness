@@ -3,7 +3,8 @@
 //! keeps `default`. The catalog is the one source: no level is written in this crate.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::models::builtin;
 use harness_protocol::direct::{DirectInvocationRequest, validate_direct_invocation};

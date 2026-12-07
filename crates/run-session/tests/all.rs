@@ -1,0 +1,186 @@
+// The one test program of the crate `run-session`. A test keeps its name inside its file's module. The test runner
+// starts a process for each test, as before.
+
+// Support modules: what the test files share, declared once.
+
+mod support;
+
+// Test files: one module each.
+
+mod aws_adapters;
+
+mod aws_compute;
+
+mod aws_research_policy;
+
+mod aws_run_index;
+
+mod aws_run_name;
+
+mod aws_run_tags;
+
+mod b1035_copy_notice;
+
+mod b1053_update_hold;
+
+mod b668_help_prompt;
+
+mod b759_pinned_delivery;
+
+mod b776_pr_comments;
+
+mod b776_state_message;
+
+mod b776w_answers_paging;
+
+mod b776w_provider_silence;
+
+mod b776w_run_limits;
+
+mod b787_engine_session;
+
+mod b788_engine_words;
+
+mod b803_failover_sharing;
+
+mod b805_opencode_session;
+
+mod b815_capacity_reason;
+
+mod b821_zip_delivery;
+
+mod b823_blocked_copy;
+
+mod b823_pair;
+
+mod b841_copy_interval;
+
+mod b842_lost_event;
+
+mod b847_delivery_word;
+
+mod b853_b854_cancel_read_back;
+
+mod b853_cancel_sticks;
+
+mod b854_recovery;
+
+mod b854_use_rule;
+
+mod b862_catalog_launch;
+
+mod b862_policy;
+
+mod b875_detail_sentences;
+
+mod bedrock_converse_wire;
+
+mod chat_index;
+
+mod chat_index_aws;
+
+mod compute_choice;
+
+mod container_choice;
+
+mod deliver;
+
+mod deliver_flow;
+
+mod deliver_follow_up;
+
+mod deliver_starter;
+
+mod deliver_third_party;
+
+mod end_of_run;
+
+mod engine_config_request;
+
+mod event_order;
+
+mod failover_routes;
+
+mod finalize_compute;
+
+mod finalize_slots;
+
+mod i1082_prepare_read_repos;
+
+mod i1086_objective_chars;
+
+mod i1100_objective_record;
+
+mod i1101_full_storage;
+
+mod i1105_title_ban;
+
+mod i1107_blocked_reason;
+
+mod i1111_records_commit;
+
+mod i1114_destination_branch;
+
+mod i1114_started_from;
+
+mod i1122_read_back_words;
+
+mod i1145_hold;
+
+mod i1148_left_out;
+
+mod i1151_provider_stop;
+
+mod i1157_remove_uploads;
+
+mod i1161_start_commit;
+
+mod i1174_goal_stop_stalled;
+
+mod input_wait;
+
+mod lambda_glue;
+
+mod machine;
+
+mod name_run;
+
+mod prepare_container_signals;
+
+mod prepare_from_run;
+
+mod prepare_start;
+
+mod reaper_machine;
+
+mod reasoning_default;
+
+mod research_policy;
+
+mod research_policy_auto;
+
+mod run_index_touch;
+
+mod session_lost;
+
+mod slice_loop;
+
+mod slice_rules;
+
+mod start_retry;
+
+mod start_session_compute;
+
+mod start_session_container;
+
+mod start_session_discard;
+
+mod summary_new_kinds;
+
+mod summary_research;
+
+mod tag_run;
+
+mod test_report;
+
+mod words;

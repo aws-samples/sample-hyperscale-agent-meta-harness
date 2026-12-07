@@ -3,7 +3,8 @@
 //! says, so a stage that lists only its own repositories can still use `--new-repo`.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::error::DeliveryError;

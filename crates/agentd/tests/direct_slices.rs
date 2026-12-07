@@ -4,8 +4,10 @@
 //! task, the work tree's facts and the earlier session's last message. A restore at another commit never starts the engine.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::slice::Restored;
 use common::CANARY_TOKEN;

@@ -4,8 +4,10 @@
 //! before the limit of the whole read. A stand-in bucket; no AWS call is made.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::messages::earlier::{
     self, Again, AskedAgain, Earlier, RECORD_AGAIN_ENDS, RECORD_AGAIN_PAUSE, RECORD_AGAIN_TRIES,

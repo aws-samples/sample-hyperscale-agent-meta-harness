@@ -5,7 +5,8 @@
 //! be read. The file is the engine's, so it is read without following a link and only its tail.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::observe::{
     LOG_FILE, is_test_run, last_log_observation, note_says_pass, parse_last_entry,

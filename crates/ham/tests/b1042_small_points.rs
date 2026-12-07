@@ -11,7 +11,8 @@
 //! The real `ham` binary in a temp HOME; no network, no AWS credentials.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::rules::{DEFAULT_RULES, default_review_file};
 use std::os::unix::fs::PermissionsExt;

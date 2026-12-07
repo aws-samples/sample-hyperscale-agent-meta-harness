@@ -3,7 +3,8 @@
 //! (12) and not the 10 of an active one, also with `--no-follow`. With the entry the same start prints its run and returns 10.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

@@ -2,7 +2,8 @@
 //! One layout per engine behind one API; Cline's place and protection are the ones it always had.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::engine::direct::{
     config_is_read_only, lock_global_settings, locked_settings_path, protect_config,

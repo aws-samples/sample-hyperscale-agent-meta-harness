@@ -2,7 +2,8 @@
 //! launch, and `workspace::hide_paths` moves them aside and back.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::workspace::{hide_paths, prepare_local, restore_hidden};
 use common::{git, python_calc, repo_root, scratch};

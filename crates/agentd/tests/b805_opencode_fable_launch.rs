@@ -3,7 +3,8 @@
 //! no reasoning argument or variant (it has none: the `reasoning.effort` levels are a Cline setting, and an OpenCode row carries no reasoning table).
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::emit::{EmitContext, emit_engine_for};
 use agentd::engine::config::{acp_model_value, catalog_model_id};

@@ -6,7 +6,8 @@
 //! exact. The fake machine's clock is the file `uptime`, which each sample writes first.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::goal::command::{CommandProbe, ProcProbe, parse_stat};
 use agentd::direct::goal::watch::Command;

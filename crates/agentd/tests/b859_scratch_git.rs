@@ -19,7 +19,8 @@
 //! two real owners and needs root (it is listed as ignored; run it as root in a container, `crates/agentd/AGENTS.md`).
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::engine::launch::{
     BaseEnv, GIT_CONFIG_COUNT, GIT_CONFIG_COUNT_MAX, Launch, SAFE_DIRECTORY, Standalone,

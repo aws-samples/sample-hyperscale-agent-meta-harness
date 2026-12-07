@@ -4,7 +4,8 @@
 //! member. The real binary against the local `/v1` API, which runs the real control-api handler as the `direct` stage.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::rules::{REVIEW_NAME, default_review_file};
 use harness_protocol::direct::DEFAULT_REVIEW_PROMPT;

@@ -4,7 +4,8 @@
 //! the notice or the preview goes with it: the screen must not keep asking for a second key that now only asks again.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::*;
 use crossterm::event::KeyCode;

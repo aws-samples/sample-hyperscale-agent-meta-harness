@@ -3,7 +3,8 @@
 //! readers of the record, which read at most 2 MiB of it beside a summary of at most 1 MiB, keep reading it.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{DirectOutcome, json_len, s3};
 use run_session::ops::{Op, handle};

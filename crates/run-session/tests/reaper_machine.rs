@@ -4,7 +4,8 @@
 //! every five minutes until it answers.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::target::RunTarget;

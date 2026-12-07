@@ -3,7 +3,8 @@
 //! the last saved snapshot keeps its words and its record has no such member.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::s3;
 use run_session::RunSessionError;

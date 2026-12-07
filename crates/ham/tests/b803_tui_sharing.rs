@@ -3,7 +3,8 @@
 //! shows the same words as the command line when the user submits a model that needs sharing while the setting is off.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ham::tui::{App, DirectSettings, Effect, Screen};

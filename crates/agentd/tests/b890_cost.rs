@@ -8,10 +8,11 @@
 //!    held with every build.
 //! 3. **What the end of a run takes more.** A measurement on the build host, printed with its noise beside it: the write as it was
 //!    before the change, run as two arms in turn with the write as it is now. Run it with
-//!    `cargo nextest run -p agentd --test b890_cost --run-ignored only --no-capture`.
+//!    `cargo nextest run -p agentd --test all b890_cost:: --run-ignored only --no-capture`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::workspace::{GitState, Worktree, check_git_dir, prepare_local};
 use common::{python_calc, scratch};

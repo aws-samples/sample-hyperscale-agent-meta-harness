@@ -9,7 +9,8 @@
 //!   with one sentence, and nothing is written: no file, and no download directory.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::chat_routes::{SnapshotFetchError, before_refusal_not_known, fetch_before_refusal};

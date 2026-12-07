@@ -3,7 +3,8 @@
 //! and the line never changes it; a zip with no report prints nothing more than before.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::report::{card_line, summary_of_zip};
 use harness_protocol::direct::{

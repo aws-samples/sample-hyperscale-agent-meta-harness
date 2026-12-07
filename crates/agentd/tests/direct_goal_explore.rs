@@ -16,8 +16,10 @@
 //! (its scenarios `goal_explore_*` carry `rawInput` and `rawOutput` like the real engine's calls).
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::Deps;
 use agentd::direct::goal::GoalHook;

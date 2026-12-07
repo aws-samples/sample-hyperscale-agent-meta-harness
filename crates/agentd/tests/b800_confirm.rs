@@ -3,7 +3,8 @@
 //! `command_limit`, and goes on: the prompt is sent and the run ends as its engine ends it. Nothing ends on a missing sign.
 #![allow(clippy::unwrap_used)]
 
-mod b790_support;
+#[allow(unused_imports)]
+use crate::b790_support;
 
 use agentd::acp::{AcpClient, Activity};
 use agentd::direct::classify::classify;

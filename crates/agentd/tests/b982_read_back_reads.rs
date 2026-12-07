@@ -16,9 +16,12 @@
 //! with the same storage is the new machine. The bucket of `direct_support` answers a GET as the test says. No AWS call is made.
 #![allow(clippy::unwrap_used)]
 
-mod b854_support;
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::b854_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::UPLOAD_RETRIES;
 use b854_support::{ATTEMPT, Machine, Stopped, new_machine, stopped_session};

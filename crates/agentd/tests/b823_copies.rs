@@ -2,7 +2,8 @@
 //! task looks at the tree (`Cadence`). These tests run git and no engine; `b823_copies_run.rs` runs whole turns.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::snapshot::{
     COPY_FLOOR, COPY_SPACING, Cadence, CopyClock, Snapshotter, WAKE_MAX_BUNDLE_BYTES, snapshot_json,

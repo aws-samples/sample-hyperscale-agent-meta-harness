@@ -9,7 +9,8 @@
 //! than one names no server. Cline runs its session itself: only the engine is kept, as before.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::messages::reap::{Reaper, TAG_ENV};
 use std::path::Path;

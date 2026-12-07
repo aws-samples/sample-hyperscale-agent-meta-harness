@@ -9,8 +9,10 @@
 //! stand-in: it writes `$HOME/policy.json` and executes what follows the `--`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::config::Config;
 use agentd::direct::Deps;

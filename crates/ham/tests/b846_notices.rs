@@ -11,7 +11,8 @@
 //!   waits for the session the service starts, and the card of an open question says when the session that asked was asked to end.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use crossterm::event::KeyCode;

@@ -6,7 +6,8 @@
 //! memory pressure. The test process stands where the worker stands: it is the parent of the made-up engine.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::memory_guard::{
     Config, EndFacts, Guard, HeldFacts, MemSource, Parts, Say, Tick, Unreadable,

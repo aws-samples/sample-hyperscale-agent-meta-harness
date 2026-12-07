@@ -8,7 +8,8 @@
 //! Nothing here starts a process except the one contract test at the end, which runs two stand-in scripts.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::command::strip_timeout;
 use agentd::direct::report::plan::{Plan, PlannedStep, is_focused, is_test_command, plan};

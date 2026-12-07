@@ -4,7 +4,8 @@
 //! instead. A failed open that no `o` key asked for copies nothing, and so does every event, poll and tick.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::*;
 use crossterm::event::KeyCode;

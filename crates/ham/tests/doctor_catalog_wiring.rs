@@ -4,7 +4,8 @@
 //! limit. The rule of the check itself (`catalog_check_limited`) is `tests/doctor_catalog.rs`; the flag through the binary is `tests/cli.rs`.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::doctor::{self, Check};

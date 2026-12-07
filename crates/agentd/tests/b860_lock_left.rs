@@ -13,8 +13,10 @@
 //! of the whole tree, as before.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::snapshot::{GiveUp, Snapshotter};
 use common::{git, python_calc, scratch};

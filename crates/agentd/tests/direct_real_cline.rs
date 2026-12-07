@@ -4,7 +4,8 @@
 //! fake engine's listing in `direct_invocation.rs` on every CI host.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::preflight::{check_rules_listing, run_listing};
 use agentd::direct::request::sha256_hex;

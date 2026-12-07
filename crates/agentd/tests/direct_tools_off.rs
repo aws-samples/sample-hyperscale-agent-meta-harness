@@ -13,10 +13,14 @@
 //! the table present, compared with the control run of a profile without the table.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
-mod hook_support;
-mod tools_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
+#[allow(unused_imports)]
+use crate::hook_support;
+#[allow(unused_imports)]
+use crate::tools_support;
 
 use agentd::direct::Deps;
 use agentd::direct::goal::settings::GoalSettings;

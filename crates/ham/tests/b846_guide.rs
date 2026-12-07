@@ -5,7 +5,8 @@
 //!   shows no such card. The guide said the card stays until a later retry starts.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use ham::tui::ext::Done;

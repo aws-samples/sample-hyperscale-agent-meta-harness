@@ -4,8 +4,10 @@
 //! of the records of a repository without `.ham/records`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use direct_support::{Direct, Opts};
 use harness_protocol::direct::{DirectObservationKind, DirectOutcome, banned_claim_word};

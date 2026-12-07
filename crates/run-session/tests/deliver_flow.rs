@@ -3,7 +3,8 @@
 //! evidence the packager renders. A summary with no flow gives neither. The flow changes no outcome, label or delivery.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::packager::PackageRequest;
 use harness_protocol::direct::{DirectFlow, DirectOutcome, s3};

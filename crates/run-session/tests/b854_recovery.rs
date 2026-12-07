@@ -8,7 +8,8 @@
 //! one miss; the whole op ends within its limit; the credentials of the read are its own.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::gateway::GatewayRequest;
 use harness_protocol::direct::{

@@ -3,7 +3,8 @@
 //! go only to the harness ref, and bundle reads report what a bundle holds.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;

@@ -3,7 +3,8 @@
 //! delivery with a change list, one with none and one the validator recorded as empty, and the route's refusals arrive with their status and code.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, ApiError};
 use ham::https::HttpsPlane;

@@ -4,7 +4,8 @@
 //! that predates the member reads. What differs from the default is stored as sent.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, SONNET, World, deps, request};
 use harness_protocol::store::s3;

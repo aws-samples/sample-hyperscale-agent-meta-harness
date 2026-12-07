@@ -28,10 +28,10 @@ Owned by `fixtures/AGENTS.md`. `default-earlier/` is read by `crates/ham-core/te
 ## Verification
 
 ```bash
-scripts/cargo-slot.sh cargo nextest run -p ham-core --test rules_history
-scripts/cargo-slot.sh cargo nextest run -p ham --test rules_default_refresh
-scripts/cargo-slot.sh cargo nextest run -p ham-core --test b1041_review_history --test b1041_review_refresh
-scripts/cargo-slot.sh cargo nextest run -p ham --test b1041_review_default_refresh
+scripts/cargo-slot.sh cargo nextest run -p ham-core --test all rules_history::
+scripts/cargo-slot.sh cargo nextest run -p ham --test all rules_default_refresh::
+scripts/cargo-slot.sh cargo nextest run -p ham-core --test all b1041_review_history:: b1041_review_refresh::
+scripts/cargo-slot.sh cargo nextest run -p ham --test all b1041_review_default_refresh::
 ```
 
 ## Child DOX Index

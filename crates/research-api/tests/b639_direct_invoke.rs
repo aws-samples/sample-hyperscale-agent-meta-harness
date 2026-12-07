@@ -4,7 +4,8 @@
 //! settled by IAM (SECURITY.md). The operator's key-state question needs no caller and keeps working.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::research::route;
 use lambda_http::RequestExt;

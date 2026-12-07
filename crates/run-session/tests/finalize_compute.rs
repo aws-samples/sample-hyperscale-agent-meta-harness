@@ -3,7 +3,8 @@
 //! session. `run-ended` reaches the same function for a run whose execution failed, so the failure path cleans up too.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::orchestration::ExecutionEnd;
 use run_session::compute::ComputePolicy;

@@ -29,7 +29,7 @@ Never edit these files by hand.
 ## Verification
 
 ```bash
-cargo test -p harness-protocol --test schemas
+cargo test -p harness-protocol --test all schemas::
 ```
 
 ## Child DOX Index

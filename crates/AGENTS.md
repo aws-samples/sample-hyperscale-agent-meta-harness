@@ -74,6 +74,10 @@ Owned by the root contract. Each crate's `AGENTS.md` owns its local rules.
 - A test that runs its work as several processes side by side gets a row in `.config/nextest.toml` with one test thread of the run for each of them
   (`threads-required = <n>`, no priority): nextest counts a test as one thread otherwise and starts as many other tests beside the processes as beside
   one.
+- Every crate has one test program, `all.rs` in its test folder: its manifest sets `autotests = false` and has the `[[test]]` table `all`; each test file is a module of the program and a
+  test is named `<file>::<test>` in it, with its snapshots `tests/snapshots/all__<file>__<name>.snap`. A file that starts its own program again (`current_exe`) stays a program of its own
+  with a `[[test]]` table. One file runs with `cargo nextest run -p <crate> --test all <file>::`, or with `-E 'binary(=all) & test(/^<file>::/)'` when another module's name ends with the
+  file's (a name filter matches any part of a path).
 - A row of `.config/nextest.toml` names its test program as `binary(=<name>)`, a term of its own that `&` joins to the rest of the filter.
   cargo-nextest reads the file before it builds anything and refuses it when a `binary()` or `package()` term selects no test program or package of the
   tree.

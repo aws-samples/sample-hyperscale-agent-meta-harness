@@ -3,7 +3,8 @@
 //! typed `//word` follow the capability record of the focused run, so two recorded handshakes render differently with no code change.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use crossterm::event::KeyCode;

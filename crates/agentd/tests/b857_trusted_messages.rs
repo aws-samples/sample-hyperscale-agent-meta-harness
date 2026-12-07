@@ -6,7 +6,8 @@
 //! machine and the two switches. The calls to the route are in `b857_history_http.rs`, the whole runs in `b857_trusted_sessions.rs`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::direct::messages::earlier::{

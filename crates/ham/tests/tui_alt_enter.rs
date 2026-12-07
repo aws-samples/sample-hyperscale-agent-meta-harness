@@ -3,7 +3,8 @@
 //! cannot send the key use `/send <text>` as before. Inside a burst, or with a preview up, it never sends.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::*;
 use crossterm::event::{KeyCode, KeyModifiers};

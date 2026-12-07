@@ -4,7 +4,8 @@
 //! in `.ham/lifecycle` unless `.ham/records` names another folder.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::plan::{
     MAX_TEST_STEPS, Plan, PlannedStep, is_focused, is_test_command, parse_log_line, plan,

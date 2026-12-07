@@ -5,7 +5,8 @@
 //! (two output lines; a missing or malformed file stops the build) and the header on answers that come out of the real handler.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, OTHER, World, request, run_item};
 use control_api::handler::{V1Request, handle_logged};

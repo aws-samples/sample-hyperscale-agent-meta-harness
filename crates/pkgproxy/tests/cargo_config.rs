@@ -7,7 +7,8 @@
 //! upstream's.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 use serde_json::{Value, json};
 use std::time::Duration;

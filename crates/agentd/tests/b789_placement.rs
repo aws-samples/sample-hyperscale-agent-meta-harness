@@ -2,7 +2,8 @@
 //! missing, changed, extra or shadowed rule or skill stops the run before any model call, for every engine.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::placement::{verify_rules_placed, verify_skills_placed};
 use agentd::direct::rules_place::place_rules;

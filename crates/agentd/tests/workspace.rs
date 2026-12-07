@@ -1,7 +1,8 @@
 //! Worktree restore, hidden paths, commit and bundle.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::workspace::{
     AGENT_AUTHOR, GitState, WsError, commit_turn, exclude_generated, head, hide_paths,

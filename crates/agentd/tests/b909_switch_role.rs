@@ -7,8 +7,10 @@
 //! that the switch is on.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::config::{
     DirectConfig, STORAGE_TEST_REFUSAL_VAR, built_for_role, storage_test_refusal,

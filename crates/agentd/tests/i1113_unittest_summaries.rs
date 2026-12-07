@@ -7,7 +7,8 @@
 //! The parse tests start no process. The step test runs a stand-in `python3` made here, through the module's own `run_steps`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::parse::count_in;
 use agentd::direct::report::plan::{Plan, PlannedStep, plan};

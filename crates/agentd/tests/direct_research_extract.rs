@@ -5,7 +5,8 @@
 //! these tests need to try.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::research::extract::{ExtractCaps, ExtractError, WantedFile, extract_targz};
 use common::scratch;

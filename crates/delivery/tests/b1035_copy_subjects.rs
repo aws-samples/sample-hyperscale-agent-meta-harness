@@ -3,7 +3,8 @@
 //! the chain stays small: git cuts a long subject, and no more commits are read than asked for.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::copy_differs::{COPY_SUBJECTS, START_SUBJECTS, is_copy, is_start};

@@ -3,7 +3,8 @@
 //! `runId` with one execution; a 4xx is not retried.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, ApiError, Retry};
 use ham::https::HttpsPlane;

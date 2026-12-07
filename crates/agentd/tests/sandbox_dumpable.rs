@@ -1,7 +1,8 @@
 //! In the `landlock` mode `agentd serve` makes itself non-dumpable at once, so a process of the same user cannot read its environment or memory.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use std::io::ErrorKind;
 use std::process::{Child, Command, Stdio};

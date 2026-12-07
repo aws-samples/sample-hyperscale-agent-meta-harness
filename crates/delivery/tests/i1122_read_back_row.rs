@@ -3,7 +3,8 @@
 //! `readBack`), which it zips. A record without the member, of another run, or that is no JSON keeps the words it had.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::git::Git;

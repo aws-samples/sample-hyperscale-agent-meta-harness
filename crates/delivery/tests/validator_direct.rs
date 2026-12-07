@@ -5,7 +5,8 @@
 //! finished run must not be discarded for one. Workflow files and the PR-check buildspec stay protected in both modes.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::git::Git;

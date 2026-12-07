@@ -5,7 +5,8 @@
 //! network or AWS.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::research::{
     PolicyItem, ResearchErrorCode, ResearchLimits, ResearchProvider, route,

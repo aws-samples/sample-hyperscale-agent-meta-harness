@@ -9,7 +9,8 @@
 //! later, up to the next shared moment. A read of the lock that may pass on a retry launches nothing.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use control_api::handler::DeployLock;
 use harness_protocol::api::v1::StartWhen;

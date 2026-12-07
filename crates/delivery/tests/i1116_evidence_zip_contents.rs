@@ -9,7 +9,8 @@
 //!   releases did, and the evidence zip still lists only what it holds.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::git::Git;

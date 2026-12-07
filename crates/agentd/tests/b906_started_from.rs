@@ -15,7 +15,8 @@
 //! * an own copy the bucket gave no version leaves no copy to name.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::direct::disk::{DiskProbe, Limits, Reading};

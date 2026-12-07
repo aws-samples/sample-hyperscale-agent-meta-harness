@@ -2,7 +2,8 @@
 //! without names), and the words typed match the name as well as the title. A chat hit for a held run is listed under the run's name.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::{Clock, screen as shot, type_text};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

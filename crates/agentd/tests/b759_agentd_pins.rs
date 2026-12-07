@@ -4,8 +4,10 @@
 //! keeps every version of a key and answers with `x-amz-version-id` as a versioned bucket does.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::Deps;
 use agentd::direct::hooks::{DirectHook, Hooks};

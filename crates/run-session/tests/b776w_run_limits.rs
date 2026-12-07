@@ -2,7 +2,8 @@
 //! number of Instances sessions has no ceiling of its own.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{DEFAULT_MAX_RUN_S, MAX_MAX_RUN_S};
 use harness_protocol::research::{MAX_PROMPT_URLS, ResearchLimits, ResearchProvider};

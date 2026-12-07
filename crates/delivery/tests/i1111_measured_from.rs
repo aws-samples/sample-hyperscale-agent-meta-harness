@@ -4,7 +4,8 @@
 //! `summary.git.baseSha`). A summary measured from Base, a record without a summary, of another run or that is no JSON adds no row.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::git::Git;

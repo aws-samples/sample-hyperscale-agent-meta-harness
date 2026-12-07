@@ -4,8 +4,10 @@
 //! empty, git missing, a download that resumes, and a tree that does not equal the zip's `src/`.
 #![allow(clippy::unwrap_used)]
 
-mod clonefix;
-mod support;
+#[allow(unused_imports)]
+use crate::clonefix;
+#[allow(unused_imports)]
+use crate::support;
 
 use clonefix::{
     Entry, Opts, RUN, assert_tree, build, build_custom, build_opts, build_with, git, git_os,

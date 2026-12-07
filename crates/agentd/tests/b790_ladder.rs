@@ -2,7 +2,8 @@
 //! tool-idle limit cancels the prompt, the process is started again and the fresh session finishes the work. Nobody is asked.
 #![allow(clippy::unwrap_used)]
 
-mod b790_support;
+#[allow(unused_imports)]
+use crate::b790_support;
 
 use agentd::acp::{AcpClient, Activity};
 use agentd::direct::classify::classify;

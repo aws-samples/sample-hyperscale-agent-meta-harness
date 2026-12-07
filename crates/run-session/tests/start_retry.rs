@@ -3,7 +3,8 @@
 //! running agentd a second nonce nor overwrite what worker-api recorded on the Agent item since.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::DirectInvocationRequest;
 use harness_protocol::store::{AgentStatus, CredsBinding};

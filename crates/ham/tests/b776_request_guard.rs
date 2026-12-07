@@ -3,7 +3,8 @@
 //! request over that bound with a gateway error that names nothing.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, ApiError, Retry};
 use ham::https::HttpsPlane;

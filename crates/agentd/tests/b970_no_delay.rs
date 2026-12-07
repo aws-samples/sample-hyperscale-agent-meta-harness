@@ -11,7 +11,8 @@
 //! - the sources: no file of the worker but `src/http.rs` builds a connector, so every client has the one.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::http::{FilePut, Limits, SignedHttp};
 use agentd::s3::FileDigest;

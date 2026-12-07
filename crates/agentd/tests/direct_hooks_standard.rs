@@ -4,8 +4,10 @@
 //! purpose and a pending message of the user wins over the continuation another module proposes.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::goal::settings::GoalSettings;
 use agentd::direct::hooks::{HookEnv, Hooks};

@@ -7,8 +7,10 @@
 //! where it competes with nothing; the first look of the copy task then costs what a look at an unchanged tree costs.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::snapshot::{PRIME_LIMIT, Snapshotter};
 use common::{BASE_CALC, git, python_calc, scratch};

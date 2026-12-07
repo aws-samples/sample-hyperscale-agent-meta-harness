@@ -6,7 +6,8 @@
 //! rig's own copy of the document.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 use bytes::Bytes;
 use common::*;
 use std::sync::Arc;

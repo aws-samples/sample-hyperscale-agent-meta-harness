@@ -7,8 +7,10 @@
 //! Now the end sequence sees the refusal, writes again after its pause, commits, bundles and delivers, and the run stays the engine's.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::checked_write::FileCalls;
 use agentd::direct::git_settings::Repeat;

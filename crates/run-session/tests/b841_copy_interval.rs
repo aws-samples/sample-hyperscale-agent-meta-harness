@@ -4,7 +4,8 @@
 //! since the copies exist.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{
     DEFAULT_SNAPSHOT_EVERY_S, DirectInvocationRequest, s3, validate_direct_invocation,

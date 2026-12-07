@@ -3,7 +3,8 @@
 //! made up: no machine is put under memory pressure, no process is started and no signal is sent.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::memory_guard::{
     Config, DEFAULT_FLOOR_MIB, DEFAULT_INTERVAL_MS, EndFacts, Guard, HeldFacts, MEMINFO_BYTES,

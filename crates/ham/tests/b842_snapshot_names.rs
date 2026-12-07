@@ -3,8 +3,10 @@
 //! and the new copy is named with its commit as well.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::Api;
 use ham::https::HttpsPlane;

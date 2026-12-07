@@ -18,9 +18,12 @@
 //! (`tests/b860_look_cost.rs`) and measured on the bench and in the live proof of a release.
 #![allow(clippy::unwrap_used)]
 
-mod b860_support;
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::b860_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use b860_support::{MIB, big_file};
 use common::scratch;

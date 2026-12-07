@@ -4,12 +4,13 @@
 //! sees the marker in the live answer, so the negative checks can fail. No test reaches the network or AWS.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
-#[path = "support/net_fake.rs"]
-mod net_fake;
-#[path = "support/net_gateway.rs"]
-mod net_gateway;
+#[allow(unused_imports)]
+use crate::net_fake;
+#[allow(unused_imports)]
+use crate::net_gateway;
 
 use harness_protocol::research::{ResearchLimits, ResearchProvider, route};
 use net_fake::{FakeServer, Reply};

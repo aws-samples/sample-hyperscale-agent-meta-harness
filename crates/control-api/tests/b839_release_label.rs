@@ -6,7 +6,8 @@
 //! These cases pin the rule, the read through the SSM adapter, the cache, the fallbacks and the header on every answer. No network.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
 use aws_smithy_types::body::SdkBody;

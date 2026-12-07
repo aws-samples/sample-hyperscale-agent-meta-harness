@@ -4,7 +4,8 @@
 //! place; a live run polls for newer ones; reopening shows the same view; and nothing a stored record says becomes a key, a role or a card.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use crossterm::event::KeyCode;

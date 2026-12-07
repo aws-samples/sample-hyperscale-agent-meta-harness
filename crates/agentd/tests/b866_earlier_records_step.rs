@@ -7,7 +7,8 @@
 //! that the same seed in a clean checkout does get the commit: the trigger of the case.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::earlier_records::{self, MAX_ENTRIES, Outcome, Request, SUBJECT};
 use agentd::workspace::Worktree;

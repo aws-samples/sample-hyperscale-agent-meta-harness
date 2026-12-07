@@ -16,7 +16,8 @@
 //! no command line holds more than `bash <file>`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::messages::reap::{Reaper, Report, TAG_ENV, survived_line};
 use std::collections::BTreeSet;

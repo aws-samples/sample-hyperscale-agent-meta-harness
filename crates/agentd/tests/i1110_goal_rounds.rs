@@ -10,8 +10,10 @@
 //! * The whole agent: the summary of a goal-loop run lists one round for each round the observer's log holds; a run without the loop has none.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::Deps;
 use agentd::direct::goal::GoalHook;

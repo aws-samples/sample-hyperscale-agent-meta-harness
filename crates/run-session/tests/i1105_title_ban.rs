@@ -2,7 +2,8 @@
 //! left out of the pull request title, so the title names the work. A line that says more than the ban keeps its place.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::DirectOutcome;
 use run_session::ops::{Op, handle};

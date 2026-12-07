@@ -4,7 +4,7 @@
 //! ```bash
 //! HAMH_LIVE_API=<apiEndpoint of the stage file> HAMH_LIVE_PROFILE=<profile of the caller> \
 //!   [HAMH_LIVE_OTHER_PROFILE=<profile of a second principal; proves the 404 on every route>] \
-//!   scripts/cargo-slot.sh cargo nextest run -p ham --test live_chat_routes --run-ignored only --no-capture
+//!   scripts/cargo-slot.sh cargo nextest run -p ham --test all live_chat_routes:: --run-ignored only --no-capture
 //! ```
 //!
 //! Every check prints one `LIVE PASS <id>: <measured value>` line and fails the test when it does not hold. It writes the backfill

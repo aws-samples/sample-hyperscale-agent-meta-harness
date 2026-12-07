@@ -3,7 +3,8 @@
 //! ask for one, so a long silent test run of that engine is left alone.
 #![allow(clippy::unwrap_used)]
 
-mod b790_support;
+#[allow(unused_imports)]
+use crate::b790_support;
 
 use agentd::BoxFuture;
 use agentd::acp::{AcpError, Activity, Watched};

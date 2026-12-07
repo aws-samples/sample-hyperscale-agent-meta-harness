@@ -1,7 +1,8 @@
 //! How the launch command of a process of the engine's family is built: through `setpriv` (uid), through the launcher (landlock), never both.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::config::Config;
 use agentd::engine::{LaunchSpec, command_argv};

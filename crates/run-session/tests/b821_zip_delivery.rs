@@ -14,7 +14,8 @@
 //!   snapshot, with the time it was saved.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::validator::ValidateRequest;
 use harness_protocol::api::v1::StartDirectRunRequest;

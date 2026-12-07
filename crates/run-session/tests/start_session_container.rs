@@ -3,7 +3,8 @@
 //! a machine that is already recorded on the Agent item is never decided again.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use run_session::compute::ComputePolicy;
 use run_session::error::RunSessionError;

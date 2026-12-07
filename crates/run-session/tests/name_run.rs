@@ -5,7 +5,8 @@
 //! what the live service refuses (`ham_core::utility::bedrock_rejects_with`).
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::runname;
 use ham_core::utility::bedrock_rejects;

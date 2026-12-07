@@ -2,7 +2,8 @@
 //! pull request's title and description say that the provider stopped it and quote the provider's text, and its work is still delivered.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{DirectOutcome, banned_claim_word};
 use harness_protocol::goal::{GoalStatus, ResumeMode};

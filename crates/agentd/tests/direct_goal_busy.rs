@@ -9,8 +9,10 @@
 //! settings; then whole runs against the fake engine (the polls of `goal_command_polling`, 20 calls over 12 seconds, with a window of 10 seconds).
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::Deps;
 use agentd::direct::goal::GoalHook;

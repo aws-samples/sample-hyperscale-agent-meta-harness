@@ -3,7 +3,8 @@
 //! the failover routes that engine has a smoke record for. A pair the catalog has no row for ends the start with the pair named.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::models::Catalog;
 use harness_protocol::common::Engine;

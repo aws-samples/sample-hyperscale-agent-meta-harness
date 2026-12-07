@@ -3,7 +3,8 @@
 //! for the first one that did, with `line` for a signal that read the file (issue 1149). Without the member there is no check and no member in the answer. A bad line is refused before anything is written.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::error::DeliveryError;

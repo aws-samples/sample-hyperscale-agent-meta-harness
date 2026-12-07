@@ -6,7 +6,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::messages::{
     Admission, ClaimResponse, MessageCtlItem, MessageOutcome, MessageState, RejectReason, SealMode,

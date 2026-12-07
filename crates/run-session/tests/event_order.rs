@@ -7,7 +7,8 @@
 //! `goal.status`, so a poll between the two writes moved the reader past it. Every flow here is checked against the order of its writes.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use dispatcher::ids::ulid_from;
 use harness_protocol::common::Engine;

@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 const SELF: u32 = 100;
 const ENGINE_UID: u32 = 901;

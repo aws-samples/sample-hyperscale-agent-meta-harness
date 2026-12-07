@@ -4,7 +4,8 @@
 //! as a lost session. That is why run-session deploys before the runtime image; the last test pins the strictness.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{DirectOutcome, s3};
 use run_session::error::RunSessionError;

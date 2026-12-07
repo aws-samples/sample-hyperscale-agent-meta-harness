@@ -20,7 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 struct Rig {
     hook: Arc<MessagesHook>,

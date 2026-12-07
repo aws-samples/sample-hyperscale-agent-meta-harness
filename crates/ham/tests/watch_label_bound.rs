@@ -4,7 +4,8 @@
 //! Outcome line that says the same. A failing read during the wait does not extend it.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;

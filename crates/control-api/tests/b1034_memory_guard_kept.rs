@@ -4,7 +4,8 @@
 //! the one the other chat-client routes use; the handlers are the real ones.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, SONNET, World, deps, request};
 use harness_protocol::goal::ResumeMode;

@@ -3,7 +3,8 @@
 //! and objects built here. Every response is read back as the client reads it: through `ham_core::transcript::parse_page`.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use control_api::cursor::{self, Position};
 use control_api::handler::{Deps, V1Request, handle_logged};

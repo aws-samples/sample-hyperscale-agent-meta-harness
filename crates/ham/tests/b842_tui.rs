@@ -2,7 +2,8 @@
 //! what the service does next; a session the service lost is named with the session that starts and the copy it starts from.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use crossterm::event::KeyCode;

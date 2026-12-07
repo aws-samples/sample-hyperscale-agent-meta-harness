@@ -3,7 +3,8 @@
 //! had, and `--auto-approve true` belongs to the direct launch only.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::engine::direct::direct_launch_argv;
 use agentd::engine::user_settings::Effort;

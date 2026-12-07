@@ -5,7 +5,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::plan::{Plan, plan};
 use harness_protocol::direct::{TestCommandSource, TestStepRole};

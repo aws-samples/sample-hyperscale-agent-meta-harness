@@ -4,7 +4,8 @@
 //! cannot ask for that. A good value is stored as sent, so run-session reads exactly what the user set; a request without the member stores none.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, SONNET, World, deps, request};
 use harness_protocol::store::s3;

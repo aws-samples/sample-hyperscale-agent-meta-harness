@@ -4,7 +4,8 @@
 //! shown) and the key of the follow-up. A finished `--s3-only` run keeps the follow-up it had: a zip and no pull request.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use ham::api::Api;

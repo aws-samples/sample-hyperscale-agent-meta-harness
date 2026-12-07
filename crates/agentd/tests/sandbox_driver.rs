@@ -2,8 +2,10 @@
 //! give the Landlock domain ends before anything is fetched, and a Landlock run starts its engine through the launcher.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::config::Config;
 use agentd::direct::Deps;

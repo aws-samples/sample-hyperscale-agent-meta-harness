@@ -9,8 +9,10 @@
 //! as barriers only.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::first::{Collected, Ended, Watched, supervise_with};
 use direct_support::{

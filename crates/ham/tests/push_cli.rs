@@ -5,9 +5,12 @@
 //! repository. Exit codes: 0 pushed, 1 error, 2 usage.
 #![allow(clippy::unwrap_used)]
 
-mod clonefix;
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::clonefix;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use clonefix::{build, git_in};
 use home::{Home, command, ham, home, json_lines, new_run, text};

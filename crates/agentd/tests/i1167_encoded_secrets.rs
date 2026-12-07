@@ -5,8 +5,10 @@
 //! workspace's `base64` crate encodes.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_transcript_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_transcript_support;
 
 use agentd::acp::Dir;
 use agentd::direct::transcript::settings::Settings;

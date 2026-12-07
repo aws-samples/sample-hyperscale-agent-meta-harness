@@ -8,7 +8,8 @@
 //! count the runs. It is an ordinary script file; no command line or environment carries more than its path.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::workspace::{GitState, commit_turn, prepare_local};
 use common::{git, python_calc, scratch};

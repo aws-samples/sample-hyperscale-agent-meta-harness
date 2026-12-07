@@ -5,7 +5,8 @@
 //! Without a split (`set_engine_uid` never called) every file of the worktree is agentd's own.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::workspace::{apply_staged_exec, commit_turn, prepare_local, set_engine_uid};
 use common::{git, scratch};

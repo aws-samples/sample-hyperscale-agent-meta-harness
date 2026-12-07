@@ -11,7 +11,8 @@
 //! Item: issue 1101.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::s3;
 use harness_protocol::goal::GoalStatus;

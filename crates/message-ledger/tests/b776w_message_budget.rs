@@ -4,7 +4,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::messages::{MAX_RUN_MESSAGE_BYTES, MAX_RUN_MESSAGES};
 use message_ledger::Refusal;

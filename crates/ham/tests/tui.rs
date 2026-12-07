@@ -4,8 +4,10 @@
 //! reaches the screen only through `sanitize_line`.
 #![allow(clippy::unwrap_used)]
 
-mod clonefix;
-mod support;
+#[allow(unused_imports)]
+use crate::clonefix;
+#[allow(unused_imports)]
+use crate::support;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ham::api::{Api, Retry};

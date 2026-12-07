@@ -13,7 +13,8 @@
 //! run of `golden_deadline` hold that on the real clock.
 #![allow(clippy::unwrap_used)]
 
-mod b790_support;
+#[allow(unused_imports)]
+use crate::b790_support;
 
 use agentd::acp::{Activity, Watched};
 use agentd::direct::collector::DirectCollector;

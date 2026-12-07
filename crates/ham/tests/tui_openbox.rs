@@ -4,7 +4,8 @@
 //! is the route `GET /v1/search`, asked after the words stop changing; the held list answers the rest at once.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::{Clock, screen as shot, type_text};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

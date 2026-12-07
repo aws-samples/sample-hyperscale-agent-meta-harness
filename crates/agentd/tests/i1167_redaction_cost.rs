@@ -1,9 +1,9 @@
-//! Issue 1167, second review: what one redaction with the run's secret set costs. agentd redacts every event text, record and log line of a
-//! run with the set, on a microVM of two vCPUs, and a run gathers values with every credential refresh. The cost of one redaction of 4 KiB
-//! is held two ways: with 100 values it takes at most `MAX_FACTOR` times what it takes with 1 value (the two are timed in turns in the same
-//! run, so a busy machine slows both), and it stays under an absolute ceiling (`CEILING_RELEASE` or `CEILING_DEBUG`). A matcher that makes
-//! one pass per form costs about 100 times one value and fails; one pass over the text for every form at once passes. The stand-in values
-//! are made at run time.
+//! Issue 1167, second review: what one redaction with the run's secret set costs. agentd redacts every event text, record and log line of a run
+//! with the set, on a microVM of two vCPUs, and a run gathers values with every credential refresh. The cost of one redaction of 4 KiB is held
+//! two ways: with 100 values it takes at most `MAX_FACTOR` times what it takes with 1 value (the two are timed in turns in the same run, so a
+//! busy machine slows both), and it stays under an absolute ceiling (`CEILING_RELEASE` or `CEILING_DEBUG`). A matcher that makes one pass per
+//! form costs about 100 times one value and fails; one pass over the text for every form at once passes. The stand-in values are made at run
+//! time.
 #![allow(clippy::unwrap_used)]
 
 use agentd::secrets::SecretSet;

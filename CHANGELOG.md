@@ -6,6 +6,12 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.57] - 2026-12-06
+
+### Changed
+
+- Each crate's integration tests now build as one test program, `tests/all.rs`, with the test files as its modules. Test commands and nextest filters name these tests by their module path, as `binary(=all) & test(=direct_goal::<test>)`. A few test files that need a process of their own stay programs of their own and keep their names.
+
 ## [5.56] - 2026-12-06
 
 ### Added

@@ -6,8 +6,10 @@
 //! as typed. A repository with state in both folders does not start: no model call, and the words name both folders.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use direct_support::{Direct, Opts, PROMPT};
 use harness_protocol::direct::DirectOutcome;

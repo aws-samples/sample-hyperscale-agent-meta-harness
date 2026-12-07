@@ -16,8 +16,10 @@
 //! answers after that is the end sequence's take, the next one is the copy of the end's, and the ones after it are the uploads'.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::checked_write::{FileCalls, Host};
 use agentd::direct::git_settings::Repeat;

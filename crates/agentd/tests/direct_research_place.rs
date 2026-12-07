@@ -4,7 +4,8 @@
 //! nothing can change it, and keeps the index (origin, date, licence, SHA-256 of each item). The bucket is a fake here.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::direct::context::ContextDir;

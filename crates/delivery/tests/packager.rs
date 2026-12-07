@@ -6,7 +6,8 @@
 //! `ART#<artifactId>` item and returns the `delivery.ready` payload.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::error::DeliveryError;

@@ -11,7 +11,8 @@
 //! member as missing; the client carried it in `run`, as these cases hold.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;

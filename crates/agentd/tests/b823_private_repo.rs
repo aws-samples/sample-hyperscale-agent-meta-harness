@@ -3,7 +3,8 @@
 //! These tests run git and no engine; `b823_copies.rs` tests what a copy holds.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::snapshot::{Snapshotter, TidyMarks};
 use common::{git, python_calc, scratch};

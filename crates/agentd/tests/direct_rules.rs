@@ -4,7 +4,8 @@
 //! launch setting that switches a tool off lives in a directory the engine user cannot write.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::preflight::check_rules_listing;
 use agentd::direct::rules_place::{PlacedRule, place_rules};

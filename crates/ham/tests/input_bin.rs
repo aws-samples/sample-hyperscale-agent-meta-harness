@@ -3,8 +3,10 @@
 //! acknowledges it, and the command prints the result. Standard input is the text of `ham say <run> -`.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::api::internal::PendingControl;
 use harness_protocol::direct::InstructAction;

@@ -3,7 +3,8 @@
 //! 412, 409 and 5xx the way S3 does. The stand-in refuses an unconditional put to a chunk key, as the bucket policy will.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::creds::{CredStore, RefreshContext, Refresher};
 use agentd::direct::transcript::s3store::S3Store;

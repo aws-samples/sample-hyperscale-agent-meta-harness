@@ -6,7 +6,8 @@
 //! file keeps the setting, the key tables, the first engine's variable and the read-back of both engines.
 #![allow(clippy::unwrap_used)]
 
-mod b790_support;
+#[allow(unused_imports)]
+use crate::b790_support;
 
 use agentd::direct::request::engine_settings;
 use agentd::emit::EmitContext;

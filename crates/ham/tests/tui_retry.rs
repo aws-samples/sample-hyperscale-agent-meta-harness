@@ -5,7 +5,8 @@
 //! same offer. A run that is not blocked behaves as it did.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

@@ -3,7 +3,8 @@
 //! store stay exactly as they were, so the engine's own `git commit` is never blocked and never sees the snapshot.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::input::{ChangedFiles, DigestSources, TreeSource};
 use agentd::direct::snapshot::{

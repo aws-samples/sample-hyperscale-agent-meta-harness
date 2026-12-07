@@ -6,7 +6,8 @@
 //! pure rules (what counts as full, what counts as pressure, the words that name the cause) and the measurement of a real folder.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::acp::AcpError;
 use agentd::direct::disk::{

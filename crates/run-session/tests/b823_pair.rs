@@ -5,7 +5,8 @@
 //! ("headSha ... is not in the source bundle"), the next session could not start, and a bundle without a record was no copy to deliver.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{DirectOutcome, s3};
 use harness_protocol::target::RunTarget;

@@ -5,7 +5,8 @@
 //! not edited by you)`; an edited file is kept and the output says so. The real `ham` binary in a temp HOME; no network, no AWS credentials.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::rules::DEFAULT_RULES;
 use sha2::{Digest, Sha256};

@@ -4,7 +4,8 @@
 //! and the engine cannot write. The file is created new, without following a link, mode 0600, 4 KiB, synced and removed.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::storage_watch::{HostWrites, StorageWrites, TEST_FILE, test_write_with};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};

@@ -2,8 +2,10 @@
 //! `/internal/turn-complete`, the two routes worker-api guards with it. The key is a secret of the run: no event, log line or summary holds it.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use common::CANARY_NONCE;
 use direct_support::{Direct, Opts};

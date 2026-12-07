@@ -4,8 +4,10 @@
 //! temp HOME; no verb needs the network or AWS.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use home::{Home, ham_env, text};
 use std::process::Output;

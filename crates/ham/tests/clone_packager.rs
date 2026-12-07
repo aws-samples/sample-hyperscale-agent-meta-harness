@@ -5,9 +5,12 @@
 //! repositories with a symlink or an `eol=crlf` rule (Spring Initializr's `*.cmd text eol=crlf`).
 #![allow(clippy::unwrap_used)]
 
-mod clonefix;
-mod packagerfx;
-mod support;
+#[allow(unused_imports)]
+use crate::clonefix;
+#[allow(unused_imports)]
+use crate::packagerfx;
+#[allow(unused_imports)]
+use crate::support;
 
 use clonefix::{Item, first_commit, git, item};
 use ham::clone::{Git, Request, clone_zip};

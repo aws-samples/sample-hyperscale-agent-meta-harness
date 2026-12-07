@@ -6,7 +6,8 @@
 //! and exits 1. The services are a fake `ham-services` in a folder of the test. Nothing here starts a real server.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::note_needs;
 use agentd::direct::report::parse::refused_port;

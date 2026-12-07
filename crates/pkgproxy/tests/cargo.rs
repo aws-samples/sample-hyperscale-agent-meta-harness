@@ -5,7 +5,8 @@
 //! (path rules, expiry, redirects).
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 use pkgproxy::{Auth, Prefix, Secret, codeartifact_upstreams};
 use std::sync::atomic::Ordering;

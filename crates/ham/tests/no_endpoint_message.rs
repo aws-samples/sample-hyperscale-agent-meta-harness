@@ -2,7 +2,8 @@
 //! stage URL, which ends in `/direct`, and `ham config set api_endpoint <url>` sets it. The message says the same.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use std::process::{Command, Stdio};
 

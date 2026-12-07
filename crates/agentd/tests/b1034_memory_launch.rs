@@ -13,7 +13,8 @@
 //! memory as its own. The kernel says which process that is. It heads no group at that look.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::config::Config as WorkerConfig;
 use agentd::direct::memory_guard::{

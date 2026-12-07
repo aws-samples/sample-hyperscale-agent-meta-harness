@@ -6,7 +6,8 @@
 //! `git log` in a scratch folder. No AWS call is made.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::plan::PlannedStep;
 use agentd::direct::report::run::{RunEnv, capture, run_step};

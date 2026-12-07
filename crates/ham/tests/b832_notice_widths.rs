@@ -5,7 +5,8 @@
 //! `/resume --all` wraps its lines. Every test draws the screen at 80 and at 120 columns.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use crossterm::event::KeyCode;

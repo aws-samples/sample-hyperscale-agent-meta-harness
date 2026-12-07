@@ -5,7 +5,8 @@
 //! table. The doctor lists what is wrong with the file.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::Api;
 use ham::cli::{ExecContext, run_captured};

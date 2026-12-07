@@ -1,7 +1,8 @@
 //! `prepare` and `start-session`, run over the in-memory ports.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::gateway::GatewayRequest;
 use harness_protocol::direct::{DirectInvocationRequest, validate_direct_invocation};

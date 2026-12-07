@@ -13,8 +13,10 @@
 //! worker's log against the observer's own file. The line is a note: no event and no decision follows from it.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::Deps;
 use agentd::direct::goal::GoalHook;

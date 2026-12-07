@@ -5,8 +5,10 @@
 //! enterprise sample was red for the first two and for the fourth, though Cline's own tests had passed.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::config::Config;
 use agentd::direct::hooks::{DirectHook, Hooks};

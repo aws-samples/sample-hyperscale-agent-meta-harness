@@ -9,8 +9,10 @@
 //! upper bound of time: the waits are held from below.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::UPLOAD_RETRIES;
 use direct_support::{Direct, GetFailure, Opts, RUN};

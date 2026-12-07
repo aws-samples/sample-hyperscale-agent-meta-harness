@@ -4,7 +4,8 @@
 //! tested, gated or evaluated anything. Screens are pinned by insta snapshots at 80x24 and 100x30.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::tui::{App, Msg};
 use harness_protocol::api::v1::{ArtifactView, DownloadUrlResponse, EventsPage};

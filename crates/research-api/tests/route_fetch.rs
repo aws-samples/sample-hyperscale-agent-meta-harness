@@ -1,6 +1,7 @@
 //! `POST /internal/research/fetch`: the provenance gate, the URL rules, the stored page and its manifest, the budgets. Ordinary input only.
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::research::{ItemManifest, ResearchErrorCode, route};
 use research_api::ops::frame_page;

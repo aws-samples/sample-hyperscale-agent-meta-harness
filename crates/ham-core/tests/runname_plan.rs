@@ -3,7 +3,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod runname_common;
+#[allow(unused_imports)]
+use crate::runname_common;
 
 use ham_core::redact::{REDACTED, redact_tokens};
 use ham_core::runname::{self, MAX_TOKENS, STOP, plan, redacted_prompt, system_text};

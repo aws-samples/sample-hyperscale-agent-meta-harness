@@ -4,8 +4,10 @@
 //! refused (exit 2), and `--dry-run` writes nothing.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

@@ -70,13 +70,13 @@
 - Build secret-shaped values at run time as in-memory data. Never put exploit-looking text on a command line.
 - Changing a recorded event or field requires re-recording 13 golden streams. Use `GOLDEN_UPDATE=1 cargo nextest run -p agentd --test direct_golden`. Give the reason in the commit message.
 - Chunk-format changes must remain readable by `ham_core::transcript::decode_chunk`.
-- `HAMH_TRANSCRIPT_DUMP_DIR=<dir> cargo nextest run -p agentd --test direct_transcript_writer` also writes every object of those tests to `<dir>` (`<test name>-<key file name>`), so the reader of another crate can be run over what the writer made.
+- `HAMH_TRANSCRIPT_DUMP_DIR=<dir> cargo nextest run -p agentd --test all direct_transcript_writer::` also writes every object of those tests to `<dir>` (`<test name>-<key file name>`; the name is `direct_transcript_writer-<test>`), so the reader of another crate can be run over what the writer made.
 
 ## Verification
 
-- `cargo nextest run -p agentd -E 'binary(~direct_transcript)'`
-- `cargo nextest run -p harness-core --test redact`
-- `cargo nextest run -p harness-protocol --test wire_transcript`
+- `cargo nextest run -p agentd -E 'binary(=all) & test(/^direct_transcript[A-Za-z0-9_]*::/)'`
+- `cargo nextest run -p harness-core --test all redact::`
+- `cargo nextest run -p harness-protocol --test all wire_transcript::`
 - `python3 scripts/dox_lint.py`
 
 ## Child DOX Index

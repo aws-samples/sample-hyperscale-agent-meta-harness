@@ -2,8 +2,10 @@
 //! sends them; `--no-skills` and `--no-rules` show that none are sent. The preview reads the options as the start line does.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::pack;
 use harness_protocol::direct::skill_sha256;

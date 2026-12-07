@@ -2,7 +2,8 @@
 //! `run-ended`, and nothing in the log line carries a token, a prompt or a credential.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::utility::UtilityPurpose;
 use harness_protocol::goal::GoalStatus;

@@ -7,7 +7,8 @@
 //! tail still fits the 4096 bytes. A step that is run and judged by its exit code (it passed, or it failed for another reason) is left alone.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::parse::{OutputScan, RUNTIME_LINE_BYTES, RUNTIME_LOG_BYTES};
 use agentd::direct::report::plan::PlannedStep;

@@ -3,10 +3,10 @@
 
 #![allow(clippy::unwrap_used)]
 
-#[path = "support/net_fake.rs"]
-mod net_fake;
-#[path = "support/net_keys.rs"]
-mod net_keys;
+#[allow(unused_imports)]
+use crate::net_fake;
+#[allow(unused_imports)]
+use crate::net_keys;
 
 use harness_protocol::research::{
     ResearchErrorCode as C, ResearchProvider, SearchDepth, SearchRequest, TimeRange,

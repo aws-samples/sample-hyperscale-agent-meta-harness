@@ -4,7 +4,8 @@
 //! same parser as `/push <url>`: the confirmation that asks for the last four characters of the run id follows, then the terminal is handed over.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::*;
 use crossterm::event::KeyCode;

@@ -5,8 +5,10 @@
 //! count. A run that stored nothing is not asked anything. A per-run setting lets the files through and reports them as findings.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod third_party_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::third_party_support;
 
 use common::*;
 use delivery::validator::{Rule, ThirdPartyMode, ValidateRequest};

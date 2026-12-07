@@ -3,10 +3,10 @@
 
 #![allow(clippy::unwrap_used)]
 
-#[path = "support/net_fake.rs"]
-mod net_fake;
-#[path = "support/net_gateway.rs"]
-mod net_gateway;
+#[allow(unused_imports)]
+use crate::net_fake;
+#[allow(unused_imports)]
+use crate::net_gateway;
 
 use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
 use aws_smithy_types::body::SdkBody;

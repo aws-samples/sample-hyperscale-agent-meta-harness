@@ -10,8 +10,10 @@
 //! at its edges, with a paused clock, is the pure test `direct_input_machine.rs` (package A1).
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::config::Config;
 use agentd::direct::retry::{RESUME_PROMPT, RESUME_PROMPT_INTERRUPTED};

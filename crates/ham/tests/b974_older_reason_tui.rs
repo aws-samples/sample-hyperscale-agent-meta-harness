@@ -5,7 +5,8 @@
 //! These tests drive `App::update` and draw on a test terminal; no time is asserted.
 #![allow(clippy::unwrap_used)]
 
-mod tagsfx;
+#[allow(unused_imports)]
+use crate::tagsfx;
 
 use crossterm::event::KeyCode;
 use ham::tui::mascot::{self, Form, Look};

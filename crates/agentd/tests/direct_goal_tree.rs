@@ -5,7 +5,8 @@
 //! repository is never written. Real git in a scratch directory.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::goal::tree::TreeFp;
 use common::{git, scratch};

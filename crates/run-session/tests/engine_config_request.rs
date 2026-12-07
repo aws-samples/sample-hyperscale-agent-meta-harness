@@ -6,7 +6,8 @@
 //! order of the runbook (control, runtimes, orchestration) shows up as a loud, named failure and never as a silent drop.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use run_session::error::RunSessionError;
 use run_session::ops::{Op, handle};

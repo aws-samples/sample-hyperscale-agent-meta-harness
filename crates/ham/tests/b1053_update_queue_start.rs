@@ -4,7 +4,8 @@
 //! stage that is being updated refuses it with its one sentence.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, stage_updating};
 use ham::http::{ControlPlane, Response, TransportError};

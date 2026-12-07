@@ -3,7 +3,8 @@
 //! only the files whose stat data changed. These tests run git and no engine.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::snapshot::{ScratchRepo, Snapshotter};
 use common::{git, python_calc, scratch};
@@ -75,7 +76,7 @@ fn seconds(took: &[Duration]) -> Vec<String> {
 /// A measurement, no check of a number: what one look costs on a tree of 50,000 small files (500 folders of 100 files, committed as the
 /// base of the session), with the index the private repository keeps between its looks and with an index made new for the look
 /// (`ScratchRepo::whole_tree`, what every look would cost if the index were not kept). Run it by hand:
-/// `cargo test -p agentd --test b823_look_tree -- --ignored --nocapture`; it prints one line that starts with `B823-LOOK-MEASURE`.
+/// `cargo test -p agentd --test all b823_look_tree:: -- --ignored --nocapture`; it prints one line that starts with `B823-LOOK-MEASURE`.
 #[tokio::test]
 #[ignore = "a measurement on 50,000 files; run it by hand"]
 async fn b823_look_measure_a_look_on_fifty_thousand_files() {

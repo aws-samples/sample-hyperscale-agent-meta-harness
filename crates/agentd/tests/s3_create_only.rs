@@ -3,8 +3,10 @@
 //! validated against the body, refused when it does not match, and refuses an `x-amz-*` header the signature does not cover.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::s3::{PutNew, S3Objects, base64_encode, sha256_base64};
 use agentd::time::{format_rfc3339, now_unix};

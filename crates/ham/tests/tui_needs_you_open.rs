@@ -3,7 +3,8 @@
 //! only the keys the question offers. A run that does not wait keeps the usual typing footer.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::*;
 use harness_protocol::envelope::{Envelope, EventType};

@@ -4,7 +4,8 @@
 //! An index that cannot be updated never fails the end of a run.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::DirectOutcome;
 use harness_protocol::goal::GoalStatus;

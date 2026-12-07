@@ -6,8 +6,10 @@
 //! machine it runs on.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::memory_guard::{MemSource, Parts, PartsMaker, Unreadable};
 use agentd::direct::memory_procs::{Ended, Proc, Scanner, Signals, Table};

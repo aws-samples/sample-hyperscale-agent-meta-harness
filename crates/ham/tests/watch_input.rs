@@ -3,7 +3,8 @@
 //! `restarted from the work tree: session <n>`, and `--json` carries `input` and `sessions` only for a run that has them.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;

@@ -4,7 +4,8 @@
 //! delivered head, and nothing in a bundle or in the evidence reaches the access line.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, OTHER, World, get_logged, request, run_item};
 use ham_core::head::DeliveredHead;

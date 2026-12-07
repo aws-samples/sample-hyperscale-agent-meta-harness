@@ -2,8 +2,10 @@
 //! earlier session, written where the new Cline session can read them and nothing the harness delivers can contain them.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::context::{
     AUDIT_UPLOAD_RETRIES, ContextDir, TASK_FILE, audit_uri, sha256_hex, upload_audit_copy,

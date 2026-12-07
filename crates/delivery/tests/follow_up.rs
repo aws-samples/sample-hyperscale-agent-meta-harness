@@ -10,7 +10,8 @@
 //! request of another repository, a commit that does not exist); the tests at the end hold the fake to the API reference.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::checks::{pr_console_url, pull_request_id_in};

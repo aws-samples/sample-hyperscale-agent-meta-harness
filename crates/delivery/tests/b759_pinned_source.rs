@@ -3,7 +3,8 @@
 //! and the SHA-256 of agentd's own write, so a newer version changes nothing and a missing or different one fails closed.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::error::DeliveryError;

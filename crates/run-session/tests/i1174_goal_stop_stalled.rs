@@ -5,7 +5,8 @@
 //! copies stay as they are.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{DirectOutcome, s3};
 use harness_protocol::goal::{GoalStatus, ResumeMode};

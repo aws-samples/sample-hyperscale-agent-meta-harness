@@ -3,8 +3,10 @@
 //! host, not the request.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 #[tokio::test]
 async fn ham_runs_on_a_stage_that_is_gone_names_both_ways_forward() {

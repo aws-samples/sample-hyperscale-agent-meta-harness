@@ -2,7 +2,8 @@
 //! document in the environment, what the launch adds once the modules ran, and the two lines of the engine (v1 and v2).
 #![allow(clippy::unwrap_used)]
 
-mod b790_support;
+#[allow(unused_imports)]
+use crate::b790_support;
 
 use agentd::emit::{aws_env, emit_aws_config, emit_engine};
 use agentd::engine::opencode::{self, Line};

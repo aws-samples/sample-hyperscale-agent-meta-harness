@@ -12,10 +12,14 @@
 #![allow(clippy::unwrap_used)]
 #![cfg(target_os = "linux")]
 
-mod b979_support;
-mod common;
-mod direct_messages_world;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::b979_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_messages_world;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::BoxFuture;
 use agentd::direct::disk::{DiskProbe, HostDisk, Limits, Reading};

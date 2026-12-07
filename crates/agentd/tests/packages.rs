@@ -3,7 +3,8 @@
 //! package proxy's memory. The token is never logged.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::config::Config;
 use agentd::http::SignedHttp;

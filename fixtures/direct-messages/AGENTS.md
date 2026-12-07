@@ -42,7 +42,7 @@ Tell every package that reads it.
 
 ## Verification
 
-`cargo nextest run -p harness-protocol --test wire_messages`
+`cargo nextest run -p harness-protocol --test all wire_messages::`
 
 ## Child DOX Index
 

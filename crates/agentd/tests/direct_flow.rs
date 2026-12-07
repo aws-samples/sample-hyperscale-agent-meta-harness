@@ -6,8 +6,10 @@
 //! ACP engine, whose wrapper can make a commit before it works (`WRAP_COMMIT_MESSAGE`).
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::flow::of_run;
 use agentd::workspace::{WsError, commit_message, head, prepare_local};

@@ -3,7 +3,8 @@
 //! local `/v1` API of the `ham` tests.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::pack;
 use harness_protocol::direct::{check_skills, skill_sha256};

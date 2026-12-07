@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+autotests = false
 
 [lints]
 workspace = true
@@ -39,3 +40,7 @@ tokio.workspace = true
 aws-smithy-http-client = { workspace = true, features = ["test-util"] }
 aws-smithy-types.workspace = true
 http.workspace = true
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

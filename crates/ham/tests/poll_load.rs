@@ -3,7 +3,8 @@
 //! virtual clock in `ham-core/tests/poll.rs`; here the real `watch` and the real TUI app talk to the local `/v1` API.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;

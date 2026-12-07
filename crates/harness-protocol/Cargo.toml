@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+autotests = false
 
 [lints]
 workspace = true
@@ -30,3 +31,7 @@ proptest.workspace = true
 [[bin]]
 name = "export-schemas"
 path = "src/bin/export-schemas.rs"
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

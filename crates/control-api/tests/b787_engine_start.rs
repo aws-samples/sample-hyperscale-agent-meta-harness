@@ -3,7 +3,8 @@
 //! passing smoke record for that engine (422, the message names the pair). Nothing is written for a refused request. The engine is stored with the run.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, SONNET, World, deps, request};
 use control_api::direct::{EngineRefusal, engine_config_mismatch, engine_refusal};

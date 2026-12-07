@@ -5,7 +5,8 @@
 //! when only a snapshot exists, and keep the real time limit as it was.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{DirectOutcome, HeadSource};
 use run_session::error::RunSessionError;

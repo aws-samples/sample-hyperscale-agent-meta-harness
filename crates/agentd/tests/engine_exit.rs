@@ -3,7 +3,8 @@
 //! directory and can swap the path for a link while it runs).
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::engine::{
     Exit, LaunchSpec, describe_exit, exit_of, prev_stderr_path, spawn, spawn_captured,

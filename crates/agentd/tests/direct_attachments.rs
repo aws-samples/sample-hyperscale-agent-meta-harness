@@ -8,8 +8,10 @@
 //! before the first model call ("did not start"), with words that name the item and never its content.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::Deps;
 use agentd::direct::attachments::{AttachmentsHook, place};

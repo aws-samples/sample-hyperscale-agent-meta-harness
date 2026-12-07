@@ -5,9 +5,12 @@
 #![allow(clippy::unwrap_used)]
 #![cfg(target_os = "linux")]
 
-mod common;
-mod direct_messages_world;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_messages_world;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::messages::{Mode, State};
 use direct_messages_world::*;

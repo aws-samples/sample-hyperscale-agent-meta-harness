@@ -4,7 +4,8 @@
 //! the press came too soon. A second `c` a second later cancels once. The 300 ms delay itself is pinned by `tui_confirm_notice.rs`.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::*;
 use crossterm::event::KeyCode;

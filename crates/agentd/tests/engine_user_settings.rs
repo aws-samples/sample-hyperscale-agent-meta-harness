@@ -6,7 +6,8 @@
 //! No user string reaches a file: every value is an enum member or a number in the engine's own range, so the text written is the harness's own.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::request::engine_settings;
 use agentd::emit::{EmitContext, emit_engine};

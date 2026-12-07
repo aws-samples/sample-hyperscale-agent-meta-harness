@@ -7,7 +7,8 @@
 //! user, a kernel thread, a process that is no descendant of the engine. A process that ends or changes while it is read is left out.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::memory_procs::{
     Choice, Group, PF_KTHREAD, Proc, ProcFs, Scanner, Table, choose, parse_stat, parse_status,

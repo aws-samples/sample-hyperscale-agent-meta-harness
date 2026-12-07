@@ -2,7 +2,8 @@
 //! puts it on the run-session function). Unset leaves agentd's own 900 s: the invocation then carries no `providerSilenceS`, as before.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{DirectInvocationRequest, validate_direct_invocation};
 use run_session::lambda::provider_silence_from_lookup;

@@ -2160,13 +2160,15 @@ pub fn first_process_possible() -> bool {
 /// The variable that names the file in which a first-process test that skips leaves its `SKIPPED:` line.
 const SKIP_RECORD_VAR: &str = "HAMH_TEST_SKIP_RECORD";
 
-/// Appends the `SKIPPED:` line of the test that runs on this thread to `record`.
+/// Appends the `SKIPPED:` line of the test that runs on this thread to `record`. The line names the test by its own name: in the crate's one
+/// test program the thread is named `<file>::<test>`, and the line keeps the last segment.
 pub fn record_skip_in(record: &Path) {
     use std::io::Write;
     let thread = std::thread::current();
+    let name = thread.name().unwrap_or("a test without a name");
     let line = format!(
         "SKIPPED: {}: this machine cannot start a process as the first one of a process-id namespace\n",
-        thread.name().unwrap_or("a test without a name")
+        name.rsplit("::").next().unwrap_or(name)
     );
     // One write of the whole line in append mode, so that the lines of tests that run at the same time do not mix.
     if let Ok(mut file) = std::fs::OpenOptions::new()

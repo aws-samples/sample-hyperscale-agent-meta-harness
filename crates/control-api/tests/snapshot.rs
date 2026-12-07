@@ -3,7 +3,8 @@
 //! checks that they name the same commit, and presigns the bundle. Only the owner gets a URL; a presigned URL never reaches a log.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, OTHER, World, deps, etag_of, post, request, run_item, version_of};
 use control_api::handler::DOWNLOAD_URL_TTL;

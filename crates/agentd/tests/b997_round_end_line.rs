@@ -16,7 +16,8 @@
 //! The rule and the line are tested on their own, without a clock; the whole runs are in `b997_end_of_run_read_lines.rs`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::goal::rounds::{
     EndsNoted, OwnStarts, RoundEnded, RoundStart, RoundsReader, parse_ended, round_end_line,

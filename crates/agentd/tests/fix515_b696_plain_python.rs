@@ -10,7 +10,8 @@
 //! Nothing here starts a process; `b825_install_step.rs` runs the steps of such a tree with a stand-in `python3`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::plan::{Plan, PlannedStep, plan};
 use harness_protocol::direct::{

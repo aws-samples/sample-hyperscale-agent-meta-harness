@@ -2,13 +2,13 @@
 # Run every test and report every failure. A failing test still fails the run (exit code 100).
 fail-fast = false
 
-# Tests that put a seccomp filter on a child process, and the tests that stop every process which has more filters than their own (the reap of a
-# sandboxed run), must not overlap: the reap would stop the other test's child. They run one at a time.
+# Tests that put a seccomp filter on a child process, and the tests that stop every process which has more filters than their own (the reap of a sandboxed run), must not overlap: the reap would stop the other
+# test's child. They run one at a time.
 [test-groups]
 seccomp-children = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary(~sandbox_) | binary(=direct_messages_reap_sandboxed) | binary(=b790_loopback) | binary(=b1034_memory_launch_run) | binary(=b1062_report_launch_paths)'
+filter = 'binary(~sandbox_) | (binary(=all) & test(/^[A-Za-z0-9_]*sandbox_[A-Za-z0-9_]*::/)) | binary(=direct_messages_reap_sandboxed) | (binary(=all) & test(/^b790_loopback::/)) | (binary(=all) & test(/^b1034_memory_launch_run::/)) | (binary(=all) & test(/^b1062_report_launch_paths::/))'
 test-group = 'seccomp-children'
 
 # Every row with `threads-required = 'num-test-threads'` also has `priority = 100`: nextest starts the tests of the highest priority first, so
@@ -18,7 +18,7 @@ test-group = 'seccomp-children'
 # A test that starts one busy thread per processor of the machine takes every test thread of the run: nextest starts it when no other test
 # runs and starts no other test until it has ended.
 [[profile.default.overrides]]
-filter = 'binary(=fake_cline_inproc) & test(=b836_a_thousand_exchanges_beside_busy_threads_are_never_answered_from_the_queue)'
+filter = 'binary(=all) & test(=fake_cline_inproc::b836_a_thousand_exchanges_beside_busy_threads_are_never_answered_from_the_queue)'
 threads-required = 'num-test-threads'
 priority = 100
 
@@ -28,7 +28,7 @@ priority = 100
 # tests. It gets every test thread of the run, as the stress test above does. The row costs a run the length of the test, in which no other test of the
 # run works; with its priority it waits for no test in flight.
 [[profile.default.overrides]]
-filter = 'binary(=b883_first_process) & test(=b883_cost_a_turn_behind_process_1_against_process_1_serving_itself)'
+filter = 'binary(=all) & test(=b883_first_process::b883_cost_a_turn_behind_process_1_against_process_1_serving_itself)'
 threads-required = 'num-test-threads'
 priority = 100
 
@@ -37,7 +37,7 @@ priority = 100
 # differs from machine to machine and with what else the machine does. So the test gets every test thread of the run, as the cost test does: its turns then meet
 # what the turns of the cost test meet on the same machine.
 [[profile.default.overrides]]
-filter = 'binary(=b883_first_process) & test(=b965_the_uploads_of_a_cost_turn_do_not_wait_for_the_acknowledgement_of_their_head)'
+filter = 'binary(=all) & test(=b883_first_process::b965_the_uploads_of_a_cost_turn_do_not_wait_for_the_acknowledgement_of_their_head)'
 threads-required = 'num-test-threads'
 priority = 100
 
@@ -49,7 +49,7 @@ priority = 100
 # test keeps its row all the same: its clock leaves out the wait for a processor, but the draw itself is slower while other work shares the processors, and beside the other tests of a run that
 # work is the run's own.
 [[profile.default.overrides]]
-filter = 'binary(=tui_w2) & test(=five_thousand_agents_draw_in_bounded_time)'
+filter = 'binary(=all) & test(=tui_w2::five_thousand_agents_draw_in_bounded_time)'
 threads-required = 'num-test-threads'
 priority = 100
 
@@ -58,7 +58,7 @@ priority = 100
 # yardstick), and wait under 0.05 s a draw. A busy machine slows the yardstick as it slows the draw, so the ratio says nearly the same
 # alone and in a crowd. The test prints its build and what both bounds read in every run (DRAW-RATIOS).
 [[profile.default.overrides]]
-filter = 'binary(=tui_w2) & (test(=five_thousand_agents_draw_in_bounded_time))'
+filter = 'binary(=all) & (test(=tui_w2::five_thousand_agents_draw_in_bounded_time))'
 success-output = 'immediate'
 
 # A third copy test of the worker had such a row (a copy not seen within its 7 s):
@@ -103,23 +103,23 @@ success-output = 'immediate'
 # ends such a run, so the test's own failure, which names the outcome, comes first. The period is nextest's own, so the test is said slow when any other
 # test would be.
 [[profile.default.overrides]]
-filter = 'binary(=direct_goal) & test(=trigger_present_without_the_brakes_the_blocked_scenario_never_ends_on_its_own)'
+filter = 'binary(=all) & test(=direct_goal::trigger_present_without_the_brakes_the_blocked_scenario_never_ends_on_its_own)'
 slow-timeout = { period = "60s", terminate-after = 3 }
 
 # The worker test below holds its run 50 ms at a time up to the run's time limit of 5 s, so it too ends only at that limit. A run
 # of the worker's tests against a worker whose driver and guard both stop nothing showed it never to end (issue 1014): nextest said it
 # slow at 60, 120, 180 and 240 s. The row ends it as the row above ends its test, for the same reasons and with the same limit.
 [[profile.default.overrides]]
-filter = 'binary(=direct_goal) & test(=b902_holds_of_50_ms_up_to_the_time_limit_end_the_run_as_its_time_limit)'
+filter = 'binary(=all) & test(=direct_goal::b902_holds_of_50_ms_up_to_the_time_limit_end_the_run_as_its_time_limit)'
 slow-timeout = { period = "60s", terminate-after = 3 }
 
 # The same whole run of the worker's tests (issue 1014) showed two more tests never to end: in each the fake engine holds every prompt
 # (`FAKE_ACP_HOLD_PROMPTS`), so only the run's time limit ends it (6 s in the first, 15 s in the second). The worker's guard would end
 # such a run after 66 s and 75 s; the 180 s are more than twice that.
 [[profile.default.overrides]]
-filter = 'binary(=direct_dox_seed) & test(=b766_a_run_that_ends_early_still_delivers_the_root_agents_md)'
+filter = 'binary(=all) & test(=direct_dox_seed::b766_a_run_that_ends_early_still_delivers_the_root_agents_md)'
 slow-timeout = { period = "60s", terminate-after = 3 }
 
 [[profile.default.overrides]]
-filter = 'binary(=direct_report_seam) & test(=a_run_that_missed_its_deadline_is_wound_up_without_the_report_step)'
+filter = 'binary(=all) & test(=direct_report_seam::a_run_that_missed_its_deadline_is_wound_up_without_the_report_step)'
 slow-timeout = { period = "60s", terminate-after = 3 }

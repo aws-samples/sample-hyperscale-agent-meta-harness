@@ -23,9 +23,12 @@
 //! `b860_kept_commits_run.rs`; what a look at an unchanged tree may start is held by `b860_look_cost.rs`.
 #![allow(clippy::unwrap_used)]
 
-mod b860_thin_support;
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::b860_thin_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::snapshot::{SnapshotMade, Snapshotter};
 use b860_thin_support::{Lab, lab, needed, restored, stage_base, thin};

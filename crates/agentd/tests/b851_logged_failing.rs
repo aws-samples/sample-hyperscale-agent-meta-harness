@@ -20,7 +20,8 @@
 //! `run_planned`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::plan::{
     LeftOut, NotAgain, Omitted, Plan, PlanNotes, PlannedStep, plan_with_notes,

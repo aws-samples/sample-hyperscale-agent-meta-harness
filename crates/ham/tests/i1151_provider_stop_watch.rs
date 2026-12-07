@@ -2,8 +2,10 @@
 //! line of a follow and the card at the end of a follow take it from the run's detail (`statusReason`).
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;

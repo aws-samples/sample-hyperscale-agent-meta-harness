@@ -16,7 +16,8 @@
 #![allow(clippy::unwrap_used)]
 #![cfg(unix)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};

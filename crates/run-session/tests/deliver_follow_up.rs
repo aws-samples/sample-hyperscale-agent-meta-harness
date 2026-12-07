@@ -4,7 +4,8 @@
 //! run's, with the delivered commit as their base.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::checks::pr_console_url;
 use delivery::follow_up::FollowUp;

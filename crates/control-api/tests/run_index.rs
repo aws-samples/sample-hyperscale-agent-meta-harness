@@ -4,7 +4,8 @@
 //! created before the index existed. A second principal never sees, matches or indexes another principal's runs.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{
     ME, OTHER, SONNET, World, agent_item, at, deps, get, get_logged, goal_item, message, post,

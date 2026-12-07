@@ -1,0 +1,20 @@
+// The one test program of the crate `worker-api`. A test keeps its name inside its file's module. The test runner
+// starts a process for each test, as before.
+
+// Support modules: what the test files share, declared once.
+
+// Test files: one module each.
+
+mod aws_adapters;
+
+mod b854_fence;
+
+mod b857_history;
+
+mod creds;
+
+mod handler;
+
+mod lambda_glue;
+
+mod messages;

@@ -5,7 +5,8 @@
 //! (confirmed) and open the Artifacts screen, whose Enter downloads the selected artifact.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ham::pull::Pulled;

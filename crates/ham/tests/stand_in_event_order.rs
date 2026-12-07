@@ -4,7 +4,8 @@
 //! that had read up to the played events never saw it (its cursor was past it).
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use control_api::handler::Store;
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};

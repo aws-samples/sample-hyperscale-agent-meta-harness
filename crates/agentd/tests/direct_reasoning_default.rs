@@ -7,8 +7,10 @@
 //! Each test runs the whole agent in process against the fake AWS and the fake ACP engine, with the product's module set.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use direct_support::{Direct, Opts, RUN, sha};
 use harness_protocol::direct::{DirectOutcome, s3 as keys};

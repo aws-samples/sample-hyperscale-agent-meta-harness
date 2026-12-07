@@ -9,8 +9,10 @@
 #![allow(clippy::unwrap_used)]
 #![cfg(target_os = "linux")]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::messages::earlier::{self, Earlier, RECORD_HEAD, UNREAD_LINE};
 use direct_support::{BUCKET, Direct, GetFailure, Opts, PROMPT, RUN};

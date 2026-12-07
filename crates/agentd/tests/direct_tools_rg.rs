@@ -14,10 +14,12 @@
 //! `$HOME`, and assert that the literal arrived.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod tools_support;
-#[path = "common/tree.rs"]
-mod tree;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::tools_support;
+#[allow(unused_imports)]
+use crate::tree;
 
 use agentd::direct::tools::backend::{
     CancelToken, FailureWord, SpecFn, ToolBackend, ToolContext, ToolOutput,

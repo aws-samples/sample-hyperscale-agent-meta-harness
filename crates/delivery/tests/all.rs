@@ -1,0 +1,104 @@
+// The one test program of the crate `delivery`. A test keeps its name inside its file's module. The test runner
+// starts a process for each test, as before.
+
+// Support modules: what the test files share, declared once.
+
+mod common;
+
+mod third_party_support;
+
+// Test files: one module each.
+
+mod aws_adapters;
+
+mod b1035_copy_differs;
+
+mod b1035_copy_subjects;
+
+mod b719_allowlist_remedy;
+
+mod b759_pinned_source;
+
+mod b776w_file_size;
+
+mod b788_engine_evidence;
+
+mod b790_engine_config_files;
+
+mod b821_source_runs;
+
+mod b821_zip_target;
+
+mod b844_evidence_lines;
+
+mod b847_delivery_word;
+
+mod b850_evidence_delivery;
+
+mod b860_thin_source;
+
+mod b866_follow_up_records;
+
+mod checks;
+
+mod credential;
+
+mod follow_up;
+
+mod gateway;
+
+mod gateway_container_signals;
+
+mod gateway_from_run;
+
+mod gateway_repo_names;
+
+mod git;
+
+mod glob;
+
+mod i1082_gateway_reads;
+
+mod i1086_objective_mark;
+
+mod i1100_objective_whole;
+
+mod i1110_goal_rounds_table;
+
+mod i1111_measured_from;
+
+mod i1112_commit_sentence;
+
+mod i1116_evidence_zip_contents;
+
+mod i1122_read_back_row;
+
+mod i1129_copy_failures;
+
+mod lambda_glue;
+
+mod packager;
+
+mod packager_direct;
+
+mod packager_flow;
+
+mod packager_report;
+
+mod packager_review;
+
+mod repo_names;
+
+mod third_party;
+
+mod third_party_access;
+
+mod third_party_edges;
+
+mod third_party_review;
+
+mod validator;
+
+mod validator_changes;
+
+mod validator_direct;

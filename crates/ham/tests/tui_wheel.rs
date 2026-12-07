@@ -3,7 +3,8 @@
 //! the arrow keys do, and does nothing on a screen where an arrow key would edit or choose.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ham::api::{Api, Retry};

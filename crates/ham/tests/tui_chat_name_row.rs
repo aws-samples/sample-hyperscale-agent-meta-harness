@@ -4,7 +4,8 @@
 //! A run started from the composer shows its seed at once, and a name that a read brings in replaces the seed on the screen.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::{RUN, finished_events, screen};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

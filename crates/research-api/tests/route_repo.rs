@@ -1,7 +1,8 @@
 //! `POST /internal/research/repo`, `/job` and `/limits`: the job start, its idempotency, the lazy time limits of a job, the owner check and
 //! the limits answer. Ordinary input only.
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::research::{
     ItemKind, ItemRef, JobState, ResearchError, ResearchErrorCode, route,

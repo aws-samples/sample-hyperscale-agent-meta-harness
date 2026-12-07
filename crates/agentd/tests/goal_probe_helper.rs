@@ -6,7 +6,8 @@
 //! tests read a fabricated `/proc`; `goal_probe_helper_real.rs` runs the same rules with real processes.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::goal::command::{CommandProbe, ProcProbe};
 use agentd::direct::goal::watch::Command;

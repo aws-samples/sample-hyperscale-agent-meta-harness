@@ -4,7 +4,8 @@
 //! every prompt that does not start with `/`, go on the wire byte for byte.
 #![allow(clippy::unwrap_used)]
 
-mod b790_support;
+#[allow(unused_imports)]
+use crate::b790_support;
 
 use agentd::acp::Activity;
 use agentd::direct::collector::DirectCollector;

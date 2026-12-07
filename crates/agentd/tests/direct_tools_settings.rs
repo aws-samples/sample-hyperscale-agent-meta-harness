@@ -5,8 +5,10 @@
 //! because a typo in a kill switch must not leave the thing running.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod tools_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::tools_support;
 
 use agentd::direct::tools::backend::{
     CancelToken, FailureWord, ToolContext, ToolOutput, validate_input,

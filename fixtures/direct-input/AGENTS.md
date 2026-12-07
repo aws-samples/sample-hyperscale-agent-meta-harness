@@ -23,7 +23,7 @@ Owned by `fixtures/AGENTS.md`; the types are in `crates/harness-protocol/src/dir
 
 ## Verification
 
-`cargo nextest run -p harness-protocol --test wire_direct_input`
+`cargo nextest run -p harness-protocol --test all wire_direct_input::`
 
 ## Child DOX Index
 

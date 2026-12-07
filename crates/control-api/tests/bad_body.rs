@@ -8,7 +8,8 @@
 //! text hold the sentinel, so a case that stops triggering fails instead of passing for the wrong reason.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, SONNET, World, deps, request, ulid};
 use ham_core::runtag::wire::TagEditRequest;

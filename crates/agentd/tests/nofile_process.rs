@@ -3,7 +3,8 @@
 //! is the only test of this file (the other tests that need a high limit are in `nofile_serve.rs`, which never lowers its own).
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::plan::PlannedStep;
 use agentd::direct::report::run::{RunEnv, run_step};

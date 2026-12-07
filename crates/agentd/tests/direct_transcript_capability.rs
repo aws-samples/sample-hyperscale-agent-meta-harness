@@ -3,7 +3,8 @@
 //! golden files in `tests/golden_capability/` are the exact records; `GOLDEN_UPDATE=1` rewrites them.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::transcript::capability::{CAPABILITY_PAYLOAD_BYTES, build, event_value};
 use harness_protocol::transcript::{HarnessCapabilities, SessionCapabilitiesPayload};

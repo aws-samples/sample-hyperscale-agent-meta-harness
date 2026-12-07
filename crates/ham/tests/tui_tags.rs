@@ -1,11 +1,12 @@
 //! The tag explorer: an overlay on the Runs screen, opened with `t`, built from the rows the screen already holds. It
 //! takes every key while it is open: `Space` picks a tag (picks are AND), `/` opens the find line, `Enter` applies the picks to the Runs list
 //! (with no pick, the tag under the cursor), `d` removes the tag under the cursor from every held run after a question, `r` reads every page, `Esc`
-//! clears the find and then closes. The drawings are those of design 9.2 and 9.3 (`snapshots/tui_tags__*.snap`); counts cover the held rows
+//! clears the find and then closes. The drawings are those of design 9.2 and 9.3 (`snapshots/all__tui_tags__*.snap`); counts cover the held rows
 //! and the title says whether the list was read in full.
 #![allow(clippy::unwrap_used)]
 
-mod tagsfx;
+#[allow(unused_imports)]
+use crate::tagsfx;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ham::tui::version_tag::split_tag;

@@ -4,7 +4,8 @@
 //! mouse off the keys do everything.
 #![allow(clippy::unwrap_used)]
 
-mod tagsfx;
+#[allow(unused_imports)]
+use crate::tagsfx;
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ham::tui::{App, Effect, MouseState, Screen};

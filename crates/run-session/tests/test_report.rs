@@ -3,7 +3,8 @@
 //! outcome and the decision to deliver are what they were without it.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::gateway::GatewayRequest;
 use delivery::packager::PackageRequest;

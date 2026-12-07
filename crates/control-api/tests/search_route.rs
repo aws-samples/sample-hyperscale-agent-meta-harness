@@ -2,7 +2,8 @@
 //! per run, the read cost counted by a fake that mimics DynamoDB's 1 MB pages. The route never touches the transcript bucket.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

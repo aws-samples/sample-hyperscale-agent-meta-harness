@@ -3,7 +3,8 @@
 //! every run, also one whose pull request targets `main`. The search item is derived data: a write that fails never stops the start.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use run_session::error::RunSessionError;
 use run_session::ops::{Op, handle};

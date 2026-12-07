@@ -7,7 +7,8 @@
 //! is the absolute path of the file, a name comes from the frontmatter, a skill without a description has none.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::skills::place::{PlacedSkill, place_skills};
 use agentd::direct::skills::preflight::{

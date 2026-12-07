@@ -4,7 +4,8 @@
 //! The store is an in-memory stand-in that answers 412 the way S3 does for `If-None-Match: *`; time is paused.
 #![allow(clippy::unwrap_used)]
 
-mod direct_transcript_support;
+#[allow(unused_imports)]
+use crate::direct_transcript_support;
 
 use agentd::acp::Dir;
 use agentd::direct::transcript::settings::Settings;

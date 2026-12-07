@@ -4,7 +4,8 @@
 //!
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use serde_json::Value;
 use std::path::PathBuf;

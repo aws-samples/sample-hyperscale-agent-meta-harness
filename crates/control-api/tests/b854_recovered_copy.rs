@@ -11,7 +11,8 @@
 //! request of a default run is byte for byte the one of protocol 1.62.0. A value that is no boolean is refused before anything is written.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, OTHER, SONNET, World, deps, post, request, run_item, version_of};
 use control_api::handler::DOWNLOAD_URL_TTL;

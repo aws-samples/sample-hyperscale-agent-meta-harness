@@ -10,8 +10,10 @@
 //! * a base that cannot be downloaded or is not what the route said leaves the copy on disk, and the command says where it is.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::chat_routes::{SnapshotFetchError, fetch_snapshot_with};

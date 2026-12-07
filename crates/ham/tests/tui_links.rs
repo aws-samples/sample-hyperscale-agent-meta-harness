@@ -5,8 +5,10 @@
 //! downloads the zip again through the `ham pull` code path. No screen, notice or error carries a presigned URL.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ham::api::{Api, Retry};

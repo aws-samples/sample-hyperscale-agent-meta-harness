@@ -9,8 +9,10 @@
 //! The requests are built as JSON, the way run-session sends them.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
-mod common;
-mod third_party_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::third_party_support;
 
 use common::*;
 use delivery::lambda::validator_event;

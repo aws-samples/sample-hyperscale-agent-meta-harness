@@ -67,8 +67,7 @@ Owned by the root contract. `engines/<name>/` is owned with the matching `engine
 ## Verification
 
 ```bash
-cargo nextest run -p ham-e2e --test acp_replay --test fake_acp_engine --test fake_permission
-cargo nextest run -p agentd --test direct_invocation
+cargo nextest run -p agentd --test all direct_invocation::
 uv run --no-project --python 3.12 python -m unittest
 ```
 

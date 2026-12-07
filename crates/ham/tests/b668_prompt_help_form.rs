@@ -9,7 +9,8 @@
 //! form whose own check fails make no call.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ham::api::{Api, PROMPT_HELP_WAIT, Retry};

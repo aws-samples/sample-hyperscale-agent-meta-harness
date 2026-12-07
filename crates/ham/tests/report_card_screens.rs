@@ -6,7 +6,8 @@
 //! (`crates/harness-protocol/tests/fixtures/dogfood-t3-test-report.json`).
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::Api;
 use ham::https::HttpsPlane;

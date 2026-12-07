@@ -8,8 +8,10 @@
 //! then the prompt of that run, and nothing about an earlier session.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::Deps;
 use agentd::direct::delivery_word::{HEADING, block};

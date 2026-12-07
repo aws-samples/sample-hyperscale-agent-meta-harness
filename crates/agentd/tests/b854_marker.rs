@@ -8,9 +8,12 @@
 //! marker only when the trusted user alone can write it.
 #![allow(clippy::unwrap_used)]
 
-mod b854_support;
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::b854_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::marker;
 use b854_support::{ATTEMPT, LATE_FILE, LATE_TEXT, machine_for, stopped_session, storage_owner};

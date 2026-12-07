@@ -4,7 +4,8 @@
 //! Without the options the same commands follow the run and download its zip, as before.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

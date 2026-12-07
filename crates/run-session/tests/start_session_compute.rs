@@ -3,7 +3,8 @@
 //! so no later policy moves a run; an `instances` run claims one of the stage's slots, and a stage without the runtime refuses with the reason.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use dispatcher::ids::runtime_session_id;
 use harness_protocol::orchestration::ExecutionEnd;

@@ -24,10 +24,6 @@ Owned by `fixtures/AGENTS.md`; read by `crates/ham-e2e`.
 
 ## Verification
 
-```bash
-cargo nextest run -p ham-e2e --test acp_replay
-```
-
 ## Child DOX Index
 
 None.

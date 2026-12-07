@@ -4,8 +4,10 @@
 //! local `/v1` API where a command talks to one.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use home::{Home, ham_env, home, text};
 use serde_json::Value;

@@ -4,7 +4,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod job_support;
+#[allow(unused_imports)]
+use crate::job_support;
 
 use harness_protocol::research::{ResearchErrorCode as C, ResearchLimits};
 use job_support::*;

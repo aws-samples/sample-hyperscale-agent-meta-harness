@@ -3,7 +3,8 @@
 //! both the engine and the agreement.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, World, deps, request};
 use serde_json::{Value, json};

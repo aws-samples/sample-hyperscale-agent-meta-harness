@@ -9,8 +9,10 @@
 //! The binary runs against the local `/v1` API, as in `commands.rs`. The exit code stays 1 and nothing goes to standard output.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::envelope::EventType;
 use home::{ham, home, new_run, text};

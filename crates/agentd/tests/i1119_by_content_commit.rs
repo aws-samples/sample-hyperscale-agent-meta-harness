@@ -7,8 +7,10 @@
 //! tree with HEAD by content in an index of its own and commits each such file in a commit of its own.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::workspace::{
     GitState, MissedEdits, TurnAuthor, Worktree, WsError, commit_missed_edits, commit_turn,

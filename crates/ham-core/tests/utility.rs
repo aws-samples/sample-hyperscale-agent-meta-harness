@@ -4,7 +4,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod runname_common;
+#[allow(unused_imports)]
+use crate::runname_common;
 
 use ham_core::models;
 use ham_core::runname::{

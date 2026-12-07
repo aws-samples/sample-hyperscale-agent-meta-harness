@@ -4,8 +4,10 @@
 //! whole, never file by file.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 const ENDPOINT: &str = "https://ham-rules-shadow.invalid/direct";
 

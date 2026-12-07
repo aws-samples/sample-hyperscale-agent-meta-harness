@@ -3,8 +3,10 @@
 //! start the engine as before.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::BoxFuture;
 use agentd::config::Config;

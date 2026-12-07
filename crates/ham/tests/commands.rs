@@ -4,8 +4,10 @@
 //! Every command has a `--json` form; exit codes: 0 done, 1 error, 2 usage.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::api::internal::PendingControl;
 use home::{assert_no_secrets, ham, ham_env, home, home_with, json_lines, new_run, text};

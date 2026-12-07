@@ -17,7 +17,8 @@
 //! is still open.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use std::path::PathBuf;
 use std::process::Output;

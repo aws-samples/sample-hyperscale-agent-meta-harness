@@ -5,7 +5,8 @@
 //! session with the size of the files, and never a notice for an error that is not errno 28 or for files that nearly fill the storage.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::direct::disk::{DiskProbe, Limits, Reading};

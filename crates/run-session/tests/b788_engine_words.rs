@@ -2,7 +2,8 @@
 //! Cline run are the words they were, byte for byte; for an OpenCode run each one says OpenCode and none says Cline.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{DirectOutcome, DirectSummary, banned_claim_word};

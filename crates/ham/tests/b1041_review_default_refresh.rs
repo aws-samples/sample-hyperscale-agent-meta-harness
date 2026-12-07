@@ -7,7 +7,8 @@
 //! `ham` binary in a temp HOME; no network, no AWS credentials.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::rules::default_review_file;
 use harness_protocol::direct::DEFAULT_REVIEW_PROMPT;

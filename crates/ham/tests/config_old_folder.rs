@@ -5,8 +5,10 @@
 //! answer after the new ones with a notice of their own.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use std::path::Path;
 

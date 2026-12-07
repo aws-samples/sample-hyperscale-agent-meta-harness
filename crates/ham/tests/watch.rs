@@ -4,7 +4,8 @@
 //! final card printed; the exit code is `ham_core::exit::exit_code` of the final status.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;

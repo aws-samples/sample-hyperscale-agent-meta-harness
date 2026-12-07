@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+autotests = false
 
 [lints]
 workspace = true
@@ -68,3 +69,63 @@ path = "src/main.rs"
 name = "agentd-first-process-rig"
 path = "src/bin/first_process_rig.rs"
 test = false
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+[[test]]
+name = "b1034_memory_launch_real"
+path = "tests/b1034_memory_launch_real.rs"
+
+[[test]]
+name = "b823_stop_copy"
+path = "tests/b823_stop_copy.rs"
+
+[[test]]
+name = "b860_kept_commits"
+path = "tests/b860_kept_commits.rs"
+
+[[test]]
+name = "b860_kept_commits_git"
+path = "tests/b860_kept_commits_git.rs"
+
+[[test]]
+name = "b860_kept_commits_run"
+path = "tests/b860_kept_commits_run.rs"
+
+[[test]]
+name = "b860_look_cost"
+path = "tests/b860_look_cost.rs"
+
+[[test]]
+name = "b860_tidy"
+path = "tests/b860_tidy.rs"
+
+[[test]]
+name = "b883_stop_in_process"
+path = "tests/b883_stop_in_process.rs"
+
+[[test]]
+name = "b923_tree_question"
+path = "tests/b923_tree_question.rs"
+
+[[test]]
+name = "direct_golden"
+path = "tests/direct_golden.rs"
+
+[[test]]
+name = "direct_messages_reap_sandboxed"
+path = "tests/direct_messages_reap_sandboxed.rs"
+
+[[test]]
+name = "sandbox_ipc"
+path = "tests/sandbox_ipc.rs"
+
+[[test]]
+name = "sandbox_ipc_network"
+path = "tests/sandbox_ipc_network.rs"
+
+[[test]]
+name = "workspace_verify"
+path = "tests/workspace_verify.rs"

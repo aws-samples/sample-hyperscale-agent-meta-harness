@@ -3,8 +3,10 @@
 //! call is made. The waits between the reads are held from below only; no test holds an upper bound of time.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::s3::{GetDone, S3Objects, temporary_answer};
 use agentd::time::{format_rfc3339, now_unix};

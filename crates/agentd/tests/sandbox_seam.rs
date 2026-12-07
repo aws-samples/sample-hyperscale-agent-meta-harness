@@ -4,7 +4,8 @@
 //! document (`src/direct/AGENTS.md`), which owns the hook contract and must say that the sandbox is part of it.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::repo_root;
 use std::path::{Path, PathBuf};

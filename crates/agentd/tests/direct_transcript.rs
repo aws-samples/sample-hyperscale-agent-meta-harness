@@ -4,9 +4,12 @@
 //! reach no stored byte. The fake bucket honours `If-None-Match` and lists, as S3 does.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
-mod direct_transcript_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
+#[allow(unused_imports)]
+use crate::direct_transcript_support;
 
 use agentd::direct::hooks::HookEnv;
 use agentd::direct::transcript::settings::Settings;

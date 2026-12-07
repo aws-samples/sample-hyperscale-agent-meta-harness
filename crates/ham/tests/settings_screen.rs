@@ -9,7 +9,8 @@
 //! `Effect::Settings` to it and the answer back to the app.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{Clock, press};
 use crossterm::event::KeyCode;

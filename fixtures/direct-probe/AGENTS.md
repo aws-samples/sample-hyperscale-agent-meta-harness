@@ -42,7 +42,7 @@ The probe is run by `crates/agentd/tests/sandbox_probe.rs` and `crates/agentd/te
 ## Verification
 
 ```bash
-scripts/cargo-slot.sh cargo nextest run -p agentd --test sandbox_probe --test sandbox_ipc_network
+scripts/cargo-slot.sh cargo nextest run -p agentd --test all --test sandbox_ipc_network -E 'binary(=sandbox_ipc_network) | (binary(=all) & test(/^sandbox_probe::/))'
 ```
 
 ## Child DOX Index

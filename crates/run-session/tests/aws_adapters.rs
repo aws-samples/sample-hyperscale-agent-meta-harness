@@ -5,7 +5,8 @@
 //! context, the headers; and what it made of each answer, including the errors.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use aws_credential_types::Credentials;
 use aws_credential_types::provider::error::CredentialsError;

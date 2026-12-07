@@ -3,7 +3,8 @@
 //! payload of a run that keeps the default is byte for byte the payload it was before the member.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::validator::{ThirdPartyMode, ValidateRequest};
 use harness_protocol::api::v1::StartDirectRunRequest;

@@ -6,7 +6,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod runname_common;
+#[allow(unused_imports)]
+use crate::runname_common;
 
 use ham_core::redact::redact_tokens;
 use ham_core::run_index::{RunIndexItem, prompt_head};

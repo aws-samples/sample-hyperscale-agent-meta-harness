@@ -4,7 +4,8 @@
 //! reads the words of release 5.34 in each of them.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

@@ -10,7 +10,8 @@
 //! refuses the start because it is being updated: the result panel says so in the words every other way to resume shows.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

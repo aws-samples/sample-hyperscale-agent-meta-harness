@@ -125,7 +125,7 @@ the workspace.
 ```bash
 scripts/cargo-slot.sh cargo nextest run -p pkgproxy
 # real npm (10 and 11), pnpm 12 (installed from the public registry) and Go clients in containers (Docker, --network host), and the case that runs as root in a container:
-scripts/cargo-slot.sh cargo nextest run -p pkgproxy --test clients --run-ignored ignored-only
+scripts/cargo-slot.sh cargo nextest run -p pkgproxy --test all clients:: --run-ignored ignored-only
 docker run --rm --user 0 -v <uid_split test binary>:/t:ro --tmpfs /tmp node:24-bookworm /t --ignored --nocapture
 ```
 

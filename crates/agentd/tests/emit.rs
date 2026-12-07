@@ -1,7 +1,8 @@
 //! Engine config emitters.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::emit::{
     EmitContext, acp_model_value, aws_env, emit_aws_config, emit_engine, emit_profile, render,

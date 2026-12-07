@@ -21,9 +21,12 @@
 //! the one millisecond that the test of the moment lets pass.
 #![allow(clippy::unwrap_used)]
 
-mod b854_support;
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::b854_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::recover;
 use agentd::direct::snapshot::{GiveUp, Snapshotter};

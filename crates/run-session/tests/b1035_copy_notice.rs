@@ -13,7 +13,8 @@
 //! does a run that is delivered from its final bundle.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{DirectOutcome, MAX_DIRECT_DETAIL_CHARS};

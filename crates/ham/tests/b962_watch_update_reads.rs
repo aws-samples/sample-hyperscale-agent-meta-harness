@@ -10,7 +10,8 @@
 //! list calls are counted where they arrive: at the stand-in stage, at the list server, or at the plane a test puts in front of either.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::IntoResponse;

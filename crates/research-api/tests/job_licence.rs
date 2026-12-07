@@ -3,7 +3,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-mod job_support;
+#[allow(unused_imports)]
+use crate::job_support;
 
 use job_support::{MIT_BODY, sha256_hex};
 use research_api::licence::{

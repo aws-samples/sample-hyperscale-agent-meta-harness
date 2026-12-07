@@ -3,7 +3,8 @@
 //! the count and the words about runs that wait; a selected run with no tags adds nothing.
 #![allow(clippy::unwrap_used)]
 
-mod tagsfx;
+#[allow(unused_imports)]
+use crate::tagsfx;
 
 use crossterm::event::KeyCode;
 use ham::tui::Screen;

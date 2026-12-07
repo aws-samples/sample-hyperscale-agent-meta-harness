@@ -3,7 +3,8 @@
 // (finalize), the move to blocked (mark-blocked) and the end of an execution the run did not finish (run-ended).
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::DirectOutcome;
 use harness_protocol::store::s3;

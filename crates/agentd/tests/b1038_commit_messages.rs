@@ -2,7 +2,8 @@
 //! `direct::flow::of_run`. The repositories are real and made here.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::workspace::{
     Worktree, WsError, commit_message, commit_messages_between, head, prepare_local,

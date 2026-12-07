@@ -5,8 +5,10 @@
 //! when the request allows third-party files), not pass.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod third_party_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::third_party_support;
 
 use common::*;
 use delivery::validator::{Rule, ThirdPartyMode, ValidateOutput, Violation};

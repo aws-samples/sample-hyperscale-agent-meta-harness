@@ -3,7 +3,8 @@
 //! other Ctrl keys. `App::take_repaint` hands the request to the event loop once.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::{Clock, press, ready, screen};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

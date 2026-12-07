@@ -5,8 +5,10 @@
 //! three hooks: written first, red until they exist. The windows are seconds, not the product's 30 minutes.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::config::Config;
 use direct_support::{Answer, CfgEdit, Direct, Opts, RUN};

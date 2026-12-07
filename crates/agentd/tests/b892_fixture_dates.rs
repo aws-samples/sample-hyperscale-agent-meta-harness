@@ -10,8 +10,10 @@
 //! until the clock shows the next second (one second at the most) between the two things it compares.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use common::{git, python_calc, scratch};
 use direct_support::{BUCKET, Direct, Opts, RUN, checkout_of_copy, needs_the_base};

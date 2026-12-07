@@ -4,7 +4,8 @@
 //! see the text that was pasted. The token is drawn in its own colour. A pasted draft is tainted as before.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::*;
 use crossterm::event::KeyCode;

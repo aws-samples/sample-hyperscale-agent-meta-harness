@@ -7,8 +7,10 @@
 //! lifecycle pack in the request (the starter is the user's file `references/dox-root.md`), and a hook that looks at the work tree at the first prompt.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::BoxFuture;
 use agentd::config::Config;

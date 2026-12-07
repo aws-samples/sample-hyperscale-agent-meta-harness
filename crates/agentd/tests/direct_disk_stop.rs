@@ -10,8 +10,10 @@
 #![allow(clippy::unwrap_used)]
 
 #[cfg(target_os = "linux")]
-mod b979_support;
-mod common;
+#[allow(unused_imports)]
+use crate::b979_support;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::acp::{AcpClient, Activity, Watched};

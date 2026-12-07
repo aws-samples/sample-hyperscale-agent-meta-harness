@@ -2,7 +2,8 @@
 //! request names none. The gateway parses exactly this payload.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use delivery::gateway::{GatewayRequest, StageRequest};
 use harness_protocol::direct::ReadRepo;

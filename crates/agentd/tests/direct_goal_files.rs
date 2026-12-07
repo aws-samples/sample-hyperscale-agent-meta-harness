@@ -3,7 +3,8 @@
 //! Real files in a scratch directory; no engine and no run.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::goal::files::place_plugins;
 use agentd::direct::goal::rounds::{RoundLine, RoundsReader, blocked_line, last_line, parse_line};

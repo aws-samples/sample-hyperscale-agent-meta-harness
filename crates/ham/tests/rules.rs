@@ -3,7 +3,8 @@
 //! network and no AWS credentials are needed, and nothing is written outside the HOME.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::rules::{DEFAULT_CONTINUE, DEFAULT_RULES};
 use serde_json::Value;

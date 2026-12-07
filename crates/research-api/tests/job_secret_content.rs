@@ -4,8 +4,10 @@
 //! and no content. The key block is built from pieces: no line of this file is a credential.
 #![allow(clippy::unwrap_used)]
 
-mod job_support;
-mod support;
+#[allow(unused_imports)]
+use crate::job_support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::research::{ItemManifest, JobState};
 use job_support::{archive_of, pem_block, read_output, text};

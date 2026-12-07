@@ -3,7 +3,8 @@
 //! note is the row that already says what the selected run waits for. The client's clock is not asked.
 #![allow(clippy::unwrap_used)]
 
-mod tagsfx;
+#[allow(unused_imports)]
+use crate::tagsfx;
 
 use crossterm::event::KeyCode;
 use ham::tui::{App, Screen};

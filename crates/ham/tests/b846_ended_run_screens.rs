@@ -12,7 +12,8 @@
 //!   knows that it is a zip-only run, which says "PR none: this run delivers a zip".
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use crossterm::event::KeyCode;

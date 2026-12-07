@@ -4,7 +4,8 @@
 //! composition of the grant, and the composition of the variables. `sandbox_tool_env.rs` runs the driver and reads the result back.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::config::Config;
 use agentd::sandbox::{Policy, SHARED_TMP, Sandbox, tool_env};

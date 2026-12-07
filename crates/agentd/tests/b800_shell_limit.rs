@@ -6,7 +6,8 @@
 //! what it says.
 #![allow(clippy::unwrap_used)]
 
-mod b790_support;
+#[allow(unused_imports)]
+use crate::b790_support;
 
 use agentd::direct::collector::DirectCollector;
 use agentd::direct::recorder::{CallVerdict, Recorder};

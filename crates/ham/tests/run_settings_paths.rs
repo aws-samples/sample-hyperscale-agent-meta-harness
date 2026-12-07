@@ -4,8 +4,10 @@
 //! research and no third-party choice, so a default of the file did not reach it.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::Api;
 use ham::http::{ControlPlane, Response, TransportError};

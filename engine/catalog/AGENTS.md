@@ -102,8 +102,8 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
 ## Verification
 
 ```bash
-scripts/cargo-slot.sh cargo nextest run -p ham-core --test models --test model_reasoning
-scripts/cargo-slot.sh cargo nextest run -p control-api --test direct_models --test direct
+scripts/cargo-slot.sh cargo nextest run -p ham-core --test all models:: model_reasoning::
+scripts/cargo-slot.sh cargo nextest run -p control-api --test all direct_models:: direct::
 ```
 
 ## Child DOX Index

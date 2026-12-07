@@ -4,7 +4,8 @@
 //! or of another run, gives the package's quote.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::git::Git;

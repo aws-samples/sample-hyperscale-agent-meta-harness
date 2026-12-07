@@ -5,8 +5,10 @@
 //! in-process runner of the message box (`ham::cli::run_captured`).
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::Api;
 use ham::cli::{ExecContext, run_captured};

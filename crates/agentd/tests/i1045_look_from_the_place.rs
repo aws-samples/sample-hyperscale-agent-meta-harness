@@ -3,7 +3,8 @@
 //! reaches the window after a restart is `i1045_open_round_after_a_restart.rs`; these tests hold the look on written logs.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use std::path::{Path, PathBuf};
 

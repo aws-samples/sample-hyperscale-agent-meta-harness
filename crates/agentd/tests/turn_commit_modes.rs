@@ -3,7 +3,8 @@
 //! index entry is 100755.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::workspace::{
     GitState, Worktree, commit_turn, hide_paths, prepare_local, restore_hidden,

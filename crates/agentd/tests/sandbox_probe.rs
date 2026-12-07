@@ -3,7 +3,8 @@
 //! where each of them has to hold. The text of the script follows the rules of its directory.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::{repo_root, scratch, unique_suffix};
 use serde_json::Value;

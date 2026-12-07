@@ -3,7 +3,8 @@
 //! selected run. A run without the member (an older stage, every other status) shows nothing new.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use ham::cli::runs_line;

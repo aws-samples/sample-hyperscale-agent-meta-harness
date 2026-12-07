@@ -9,8 +9,10 @@
 //! download into its own unique file. Nothing is left behind but the zip.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, Retry};
 use ham::http::{ControlPlane, Response, TransportError};

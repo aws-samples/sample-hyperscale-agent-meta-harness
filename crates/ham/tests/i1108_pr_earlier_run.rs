@@ -5,8 +5,10 @@
 //! The binary runs against the local `/v1` API, as in `b846_pr_words.rs`. The exit code stays 1 and nothing goes to standard output.
 #![allow(clippy::unwrap_used)]
 
-mod home;
-mod support;
+#[allow(unused_imports)]
+use crate::home;
+#[allow(unused_imports)]
+use crate::support;
 
 use home::{ham, home, new_run, text};
 use support::Fake;

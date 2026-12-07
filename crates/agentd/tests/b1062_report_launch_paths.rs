@@ -14,7 +14,8 @@
 //! Every command is harmless: `id`, `git config`, `touch` and `cat` in scratch folders. No AWS call is made.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::config::Config;
 use agentd::direct::report::plan::PlannedStep;

@@ -52,8 +52,8 @@ them; `crates/run-session` answers every Task they route.
 
 ```bash
 cd infra && ../scripts/node.sh pnpm test   # statemachines-direct.test.ts and statemachines-direct-run-ended.test.ts parse the definitions and check every route, retry and catch
-scripts/cargo-slot.sh cargo test -p run-session --test machine   # walks direct.asl.json over fakes: done with a pull request, --s3-only, a new repository, a lost session, a failed validation, push, packager and a retried start
-scripts/cargo-slot.sh cargo test -p run-session --test i1145_hold   # the hold's look: wait, start after the launch write, or a block when the named run did not deliver
+scripts/cargo-slot.sh cargo nextest run -p run-session -E 'binary(=all) & test(/^machine::/)'   # walks direct.asl.json over fakes: done with a pull request, --s3-only, a new repository, a lost session, a failed validation, push, packager and a retried start
+scripts/cargo-slot.sh cargo test -p run-session --test all i1145_hold::   # the hold's look: wait, start after the launch write, or a block when the named run did not deliver
 ```
 
 ## Child DOX Index

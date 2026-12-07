@@ -2,7 +2,7 @@
 //!
 //! They are measurements, not assertions about milliseconds: each prints its numbers with the noise beside them (the same arm run
 //! twice, in turn with the other), and asserts only what must hold on any host. Run them with
-//! `cargo nextest run -p agentd --test b881_cost --run-ignored only --no-capture`.
+//! `cargo nextest run -p agentd --test all b881_cost:: --run-ignored only --no-capture`.
 //!
 //! 1. The write of the copies' marker after each stored copy: as before the watch (`marker::write`) against through the watch
 //!    (`StorageWatch::marker_write_for`, which takes the watch's lock, makes the same write and applies its result). The copy task
@@ -15,8 +15,10 @@
 //!    with the watch (every marker write goes through it) against without one (both disk checks off: the marker is written as before).
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::BoxFuture;
 use agentd::acp::AcpHandler;

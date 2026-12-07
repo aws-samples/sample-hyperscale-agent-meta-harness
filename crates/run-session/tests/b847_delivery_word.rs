@@ -13,7 +13,8 @@
 //! target, as control-api writes them (`crates/control-api/tests/b850_delivery_note.rs`).
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{

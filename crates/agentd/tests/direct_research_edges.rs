@@ -4,8 +4,10 @@
 //! starts a process or opens a connection beyond the loopback server under test.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod research_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::research_support;
 
 use agentd::BoxFuture;
 use agentd::creds::CredStore;

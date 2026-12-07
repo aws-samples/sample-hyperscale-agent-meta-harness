@@ -11,7 +11,8 @@
 //! -> 44 (`opencode acp`) -> 55 (`opencode serve`) -> 104 (the command that fills the memory), and Cline 1 -> 8 -> 46 -> 111.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::config::Config as WorkerConfig;
 use agentd::direct::memory_guard::{

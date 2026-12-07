@@ -2,7 +2,8 @@
 //! GET/PUT, against a local server standing in for API Gateway and S3.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::creds::{CredStore, HttpRefresher, RefreshContext, Refresher};
 use agentd::events::{EventSink, HttpEventSink};

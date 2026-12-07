@@ -2,7 +2,8 @@
 //! its work is: in the retry panel, in the hint of its message box, and on the keys that need a zip.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use crossterm::event::KeyCode;

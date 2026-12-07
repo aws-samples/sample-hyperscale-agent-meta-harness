@@ -8,7 +8,8 @@
 //! notice closes `recovered` when a route answers again and is no question; the engine's second own stop asks with the counters of the stage.
 #![allow(clippy::unwrap_used, dead_code)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::acp::{AcpClient, Activity, Watched};
 use agentd::direct::classify::classify;

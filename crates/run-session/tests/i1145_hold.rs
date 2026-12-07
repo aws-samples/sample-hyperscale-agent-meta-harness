@@ -4,7 +4,8 @@
 //! run ends without delivering, the held run is blocked with the reason and never starts. `prepare` refuses a run that still waits.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::api::v1::StartWhen;
 use harness_protocol::common::parse_utc_unix;

@@ -7,7 +7,8 @@
 //! that depends on it says so with `Vary`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 
 const NPM_11: &str = "npm/11.19.0 node/v24.21.0 linux x64 workspaces/false";

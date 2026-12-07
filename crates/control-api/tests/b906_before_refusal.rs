@@ -6,7 +6,8 @@
 //! session of the notice, and signs that version there. What the later session stored at its own key meanwhile changes nothing.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::{ME, World, at, etag_of, post, progress, run_item, ulid};
 use control_api::handler::DOWNLOAD_URL_TTL;

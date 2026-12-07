@@ -9,7 +9,8 @@
 //! the bucket, used or not.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::lost_session::SessionLost;
 use harness_protocol::direct::s3;

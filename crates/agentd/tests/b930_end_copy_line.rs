@@ -9,8 +9,10 @@
 //! so every save of a turn is a copy of the end.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use direct_support::{Direct, Opts, RUN};
 use harness_protocol::direct::s3 as keys;

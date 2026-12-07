@@ -13,8 +13,10 @@
 //! from: the copies of sessions 2 and 3 leave out what it holds, and session 3 takes it first to restore the copy of the stop.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use direct_support::{BUCKET, Direct, Opts, RUN, needs_the_base};
 use harness_protocol::direct::{DirectSlice, s3 as keys, validate_direct_invocation};

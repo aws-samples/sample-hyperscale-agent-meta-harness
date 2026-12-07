@@ -8,8 +8,10 @@
 //! settings at the session's end (`App::settings_write`, as `b890_whole_run.rs` does), so that no write of the worker is taken.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::checked_write::FileCalls;
 use agentd::direct::git_settings::Repeat;

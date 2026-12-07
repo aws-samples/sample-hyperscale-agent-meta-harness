@@ -4,7 +4,8 @@
 //! has a file rendered from the request alone.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::*;
 use delivery::git::Git;

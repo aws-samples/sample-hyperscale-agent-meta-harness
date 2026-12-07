@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+autotests = false
 
 [lints]
 workspace = true
@@ -59,3 +60,11 @@ proptest.workspace = true
 # `test-util`: paused-clock tests whose order of answers and deadlines must not depend on the host's speed (issue 1042,
 # `tests/b584_backends.rs`). It adds no package to the lock.
 tokio = { workspace = true, features = ["test-util"] }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+[[test]]
+name = "b513_look"
+path = "tests/b513_look.rs"

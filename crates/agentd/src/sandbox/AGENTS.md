@@ -92,7 +92,7 @@ SysV shared memory, message queues and semaphores are outside Landlock and the I
 ## Verification
 
 ```bash
-cargo test -p agentd --test sandbox_mode --test sandbox_policy --test sandbox_launch --test sandbox_cli --test sandbox_dumpable --test sandbox_engine_argv --test sandbox_goal_probe --test sandbox_driver --test sandbox_probe --test sandbox_ipc --test sandbox_ipc_network --test sandbox_nobody --test sandbox_nobody_driver --test sandbox_creds_socket --test sandbox_shared_tmp --test sandbox_tool_env --test direct_messages_reap_sandboxed
+cargo nextest run -p agentd --test all --test sandbox_ipc --test sandbox_ipc_network --test direct_messages_reap_sandboxed -E 'binary(=sandbox_ipc) | binary(=sandbox_ipc_network) | binary(=direct_messages_reap_sandboxed) | (binary(=all) & (test(/^sandbox_mode::/) | test(/^sandbox_policy::/) | test(/^sandbox_launch::/) | test(/^sandbox_cli::/) | test(/^sandbox_dumpable::/) | test(/^sandbox_engine_argv::/) | test(/^sandbox_goal_probe::/) | test(/^sandbox_driver::/) | test(/^sandbox_probe::/) | test(/^sandbox_nobody::/) | test(/^sandbox_nobody_driver::/) | test(/^sandbox_creds_socket::/) | test(/^sandbox_shared_tmp::/) | test(/^sandbox_tool_env::/)))'
 ```
 
 Runs on an Instances session are separate from these tests: a real engine, git, node, cargo, a Maven sample and the package proxy inside the domain, and the isolation probe through the launcher with its door rows and its controls for `/tmp`, `/var/tmp` and `multiprocessing`.

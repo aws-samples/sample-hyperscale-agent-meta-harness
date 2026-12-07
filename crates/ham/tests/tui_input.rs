@@ -7,7 +7,8 @@
 //! 100x30; the keys, the effects and the messages are tested through `App`, which does no I/O.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ham::api::{Api, Retry};

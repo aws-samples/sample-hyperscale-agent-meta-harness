@@ -9,7 +9,8 @@
 //! text says what it needs in place of a command that would fail.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::api::{Api, ApiError};
 use ham::http::{ControlPlane, Response, TransportError};

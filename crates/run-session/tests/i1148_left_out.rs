@@ -2,7 +2,8 @@
 //! the label: how many, why, the rule, the first name and where the files are.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{DirectLeftOut, DirectObservation, DirectOutcome, s3};
 use run_session::error::RunSessionError;

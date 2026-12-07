@@ -20,9 +20,12 @@
 //! seconds of room, so that a host under load, where a thread may not run for hundreds of milliseconds, fails no test.
 #![allow(clippy::unwrap_used)]
 
-mod b860_support;
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::b860_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::s3::S3Objects;
 use b860_support::bucket::{Bucket, Plan};

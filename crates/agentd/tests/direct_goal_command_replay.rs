@@ -4,7 +4,8 @@
 //! The run of 2026-10-23 was ended by the brake because the probe read such a job as Idle in most samples. These tests say what it reads now.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::goal::command::{CommandProbe, ProcProbe};
 use agentd::direct::goal::watch::Command;

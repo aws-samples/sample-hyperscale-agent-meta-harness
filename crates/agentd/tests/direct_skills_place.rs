@@ -4,7 +4,8 @@
 //! top level. The wire rules (counts, names, paths, sizes) are `harness_protocol::direct::check_skills`, tested in `harness-protocol`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::skills::cwd::top_level;
 use agentd::direct::skills::home::clear_home_skills;

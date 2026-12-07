@@ -7,7 +7,8 @@
 //! session ended by `end_session`, the same function the reaper calls, and the op returns `Invalid`.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::store::AgentStatus;

@@ -4,7 +4,8 @@
 //! under the cost of a model call.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::creds::{CredStore, RefreshContext, Refresher};

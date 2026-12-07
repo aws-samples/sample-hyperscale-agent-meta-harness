@@ -5,7 +5,8 @@
 //! not follow a run.
 #![allow(clippy::unwrap_used)]
 
-mod chatfx;
+#[allow(unused_imports)]
+use crate::chatfx;
 
 use chatfx::*;
 use ham::tui::{App, Effect, Msg};

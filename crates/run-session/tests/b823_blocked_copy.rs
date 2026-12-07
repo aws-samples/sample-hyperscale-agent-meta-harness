@@ -3,7 +3,8 @@
 //! named with its time), or the fact that there is none. Nothing that judges or refuses a delivery writes the two snapshot objects.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{DirectOutcome, s3};

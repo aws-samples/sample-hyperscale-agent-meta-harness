@@ -4,7 +4,8 @@
 //! `direct_goal.rs` (`b824_the_run_usage_counts_the_failed_prompt_the_goal_loop_round_and_the_review_round`).
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::goal::rounds::{
     MAX_LINE, MAX_RUN_TOKENS, POLL_BYTES, RoundsReader, RunUsage, parse_usage, read_to_end,

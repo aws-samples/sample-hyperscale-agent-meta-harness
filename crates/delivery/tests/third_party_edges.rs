@@ -3,8 +3,10 @@
 //! cannot be read. Ordinary inputs only: a missing object, a text that is not JSON, a bundle with nothing in it.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod third_party_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::third_party_support;
 
 use common::*;
 use delivery::git::Git;

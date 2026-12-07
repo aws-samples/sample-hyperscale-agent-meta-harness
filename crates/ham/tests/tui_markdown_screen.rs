@@ -4,7 +4,8 @@
 //! changed words reversed. Escape sequences stay inert. Search marks and a selection work on the rows as drawn.
 #![allow(clippy::unwrap_used)]
 
-mod chat_support;
+#[allow(unused_imports)]
+use crate::chat_support;
 
 use chat_support::*;
 use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};

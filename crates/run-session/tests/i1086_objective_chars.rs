@@ -3,7 +3,8 @@
 //! which the packager reads for the mark of a cut.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::direct::{DirectOutcome, s3};
 use run_session::ops::{Op, handle};

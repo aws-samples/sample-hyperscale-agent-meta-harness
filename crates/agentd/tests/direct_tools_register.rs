@@ -10,10 +10,14 @@
 //! the engine planted, and the tests plant them.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
-mod hook_support;
-mod tools_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
+#[allow(unused_imports)]
+use crate::hook_support;
+#[allow(unused_imports)]
+use crate::tools_support;
 
 use agentd::direct::hooks::{EngineStop, SessionEnd};
 use agentd::direct::tools::ToolsHook;

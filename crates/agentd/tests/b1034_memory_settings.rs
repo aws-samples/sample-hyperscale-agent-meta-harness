@@ -3,8 +3,10 @@
 //! model call with a sentence. Nothing is moved to the nearest bound. The figures are scripted; no signal is sent.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::memory_guard::{Config, MemSource, Parts, PartsMaker, Unreadable};
 use agentd::direct::memory_procs::{Ended, Scanner, Signals, Table};

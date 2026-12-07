@@ -4,8 +4,8 @@
 //! exit 2; nothing secret reaches either stream.
 #![allow(clippy::unwrap_used)]
 
-#[path = "../../ham/tests/support/mod.rs"]
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use std::path::PathBuf;
 use std::process::Output;

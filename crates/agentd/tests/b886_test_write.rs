@@ -10,8 +10,10 @@
 #![allow(clippy::unwrap_used)]
 #![cfg(target_os = "linux")]
 
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::disk::{self, DiskProbe, HostDisk, TestWrite, WriteStep};
 use direct_support::{Direct, Opts, RUN};

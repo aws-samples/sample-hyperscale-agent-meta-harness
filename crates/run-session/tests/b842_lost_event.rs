@@ -4,7 +4,8 @@
 //! the same event and no second one. The client reads the payload with `ham_core::lost_session::SessionLost`.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham_core::lost_session::{
     CAUSE_NO_HEARTBEAT, CAUSE_NO_RESULT, FROM_COPY, FROM_START, KIND, SessionLost, THEN_END,

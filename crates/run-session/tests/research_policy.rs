@@ -2,7 +2,8 @@
 //! of the run's longest lifetime and the URLs of the prompt. A failure to write it never stops the run.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::research::{ResearchLimits, ResearchOptions, ResearchProvider};

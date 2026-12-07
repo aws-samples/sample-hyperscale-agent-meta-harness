@@ -6,7 +6,8 @@
 //! is one small loop for a few seconds.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::goal::command::{CommandProbe, ProcProbe, parse_stat};
 use agentd::direct::goal::watch::Command as Evidence;

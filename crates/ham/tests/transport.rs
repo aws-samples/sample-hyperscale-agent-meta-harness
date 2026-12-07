@@ -4,7 +4,8 @@
 //! token and the `Idempotency-Key`. Plain HTTP is refused except to a loopback host.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::http::{ControlPlane, TransportError, redact_url};
 use ham::https::HttpsPlane;

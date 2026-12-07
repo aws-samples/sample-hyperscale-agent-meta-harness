@@ -9,7 +9,8 @@
 //! The stage of another release here is the local `/v1` API with one switch: it serves a list this test makes from this build's own list.
 #![allow(clippy::unwrap_used)]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use ham::config_cmd::name_drift;
 use ham_core::models::{ModelList, ModelRow, builtin, builtin_catalog};

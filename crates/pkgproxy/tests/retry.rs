@@ -5,7 +5,8 @@
 //! through unchanged when the retries run out. The credential goes only to the upstream's own origin on every try, as before.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

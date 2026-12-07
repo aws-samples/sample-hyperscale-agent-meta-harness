@@ -66,8 +66,8 @@ validates profiles.
 ## Verification
 
 ```bash
-scripts/cargo-slot.sh cargo nextest run -p harness-core --test engine_profile --test real_profiles --test bundled_engines --test profile_mcp
-scripts/cargo-slot.sh cargo nextest run -p harness-protocol --test mcp_template --test engine_profile
+scripts/cargo-slot.sh cargo nextest run -p harness-core --test all engine_profile:: real_profiles:: bundled_engines:: profile_mcp::
+scripts/cargo-slot.sh cargo nextest run -p harness-protocol --test all mcp_template:: engine_profile::
 ```
 
 ## Child DOX Index

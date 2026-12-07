@@ -16,7 +16,8 @@
 //! The plan tests start no process. The step tests run stand-in programs made here through the module's own `run_planned`.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::report::plan::{Plan, PlannedStep, plan_with_notes};
 use agentd::direct::report::progress::Progress;

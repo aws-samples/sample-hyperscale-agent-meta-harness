@@ -2,7 +2,8 @@
 //! leaked.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 use bytes::Bytes;
 use common::*;
 use std::time::{Duration, Instant};

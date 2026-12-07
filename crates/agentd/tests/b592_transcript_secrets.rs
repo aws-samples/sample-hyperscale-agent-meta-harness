@@ -2,7 +2,8 @@
 //! writer's own 60 second window, or never one of the two values the writer's keeper reads) is hidden in the stored conversation.
 #![allow(clippy::unwrap_used)]
 
-mod direct_transcript_support;
+#[allow(unused_imports)]
+use crate::direct_transcript_support;
 
 use agentd::acp::Dir;
 use agentd::direct::transcript::settings::Settings;

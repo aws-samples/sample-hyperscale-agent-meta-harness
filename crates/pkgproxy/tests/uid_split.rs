@@ -8,7 +8,8 @@
 //! ```
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;

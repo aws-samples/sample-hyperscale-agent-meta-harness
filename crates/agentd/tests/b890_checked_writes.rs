@@ -11,7 +11,8 @@
 //! change of the file keeps its label, no link is followed, and the watch of the session's storage is told.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::BoxFuture;
 use agentd::checked_write::{self, FileCalls, Host};

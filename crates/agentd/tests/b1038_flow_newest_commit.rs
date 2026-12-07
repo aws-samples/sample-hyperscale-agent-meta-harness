@@ -9,7 +9,8 @@
 //! Every case here is a real small repository made by the test.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use agentd::direct::flow::of_run;
 use agentd::workspace::{Worktree, commit_message, head, prepare_local};

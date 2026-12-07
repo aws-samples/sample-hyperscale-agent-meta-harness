@@ -6,9 +6,12 @@
 //! is not there is one read with the sentence of one read. No test holds an upper bound of time.
 #![allow(clippy::unwrap_used)]
 
-mod b860_thin_support;
-mod common;
-mod direct_support;
+#[allow(unused_imports)]
+use crate::b860_thin_support;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
 use agentd::direct::UPLOAD_RETRIES;
 use b860_thin_support::{base_form, later_session, record_of, stored_copy, summary_of, whole_form};
