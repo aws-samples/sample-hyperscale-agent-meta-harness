@@ -410,6 +410,7 @@ async fn start_follow_up<P: ControlPlane>(
         continue_file: None,
         test_command_file: None,
         read: Vec::new(),
+        fetch_branches: Vec::new(),
         input_wait: None,
         skills: None,
         no_skills: false,

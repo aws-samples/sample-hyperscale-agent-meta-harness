@@ -75,6 +75,7 @@ fn stage_req(target: &str) -> StageRequest {
         from_run: None,
         container_signals: None,
         read_repos: Vec::new(),
+        fetch_branches: Vec::new(),
     }
 }
 

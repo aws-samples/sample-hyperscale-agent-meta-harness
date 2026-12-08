@@ -123,11 +123,15 @@ mod i1146_uploads;
 
 mod i1151_content_filter_switch;
 
-mod i1198_lower_effort_switch;
-
 mod i1164_repo_allowlist_start;
 
 mod i1176_waiting_uploads;
+
+mod i1193_fetch_branches;
+
+mod i1198_lower_effort_switch;
+
+mod i1217_fetch_base;
 
 mod input;
 

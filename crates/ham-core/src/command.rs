@@ -14,7 +14,10 @@
 //!   (`crate::push`).
 
 use crate::push::{check_branch, check_git_url, mask_userinfo};
-use harness_protocol::direct::{ComputeMode, MAX_SLICES, ReadRepo, check_read_repos};
+use harness_protocol::direct::{
+    ComputeMode, MAX_SLICES, ReadRepo, check_fetch_base, check_fetch_run, check_read_repos,
+    clone_base,
+};
 use harness_protocol::target::RepoTarget;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -238,6 +241,10 @@ pub struct DirectArgs {
     /// `--read cc:<name>[@<branch>]`, repeatable (issue 1082): repositories of the stage the run reads besides its own, in the order given and
     /// checked with `check_read_repos`. They become the request's `readRepos`; nothing of them is delivered.
     pub read: Vec<ReadRepo>,
+    /// `--fetch-branch <branch>`, repeatable (issue 1193): branches of the run's own repository (`--repo cc:<name>`) whose history the
+    /// session's clone gets as `origin/<branch>`, in the order given and checked with `check_fetch_run` (the target and the base branch). They become the request's
+    /// `fetchBranches`; nothing of them is delivered except what the coding agent merges into its own branch.
+    pub fetch_branches: Vec<String>,
     /// `--compute auto|microvm|instances`: the kind of machine the session runs on, for this run. `None` leaves `run.compute` of the file,
     /// then the stage's own policy.
     pub compute: Option<ComputeMode>,
@@ -672,6 +679,7 @@ fn parse_start_mode(
     let mut attach: Vec<String> = Vec::new();
     let mut keep_uploads = false;
     let mut read: Vec<ReadRepo> = Vec::new();
+    let mut fetch_branches: Vec<String> = Vec::new();
     let mut compute: Option<ComputeMode> = None;
     let mut container_signals: Option<Vec<String>> = None;
     let mut max_run_hours: Option<u32> = None;
@@ -757,6 +765,7 @@ fn parse_start_mode(
             "--attach" => attach.push(a.value("--attach")?),
             "--keep-uploads" => keep_uploads = true,
             "--read" => read.push(parse_read(&a.value("--read")?)?),
+            "--fetch-branch" => fetch_branches.push(a.value("--fetch-branch")?),
             "--compute" => {
                 let word = a.value("--compute")?;
                 let Some(mode) = ComputeMode::parse(&word) else {
@@ -863,6 +872,7 @@ fn parse_start_mode(
             (attached, "--attach"),
             (keep_uploads, "--keep-uploads"),
             (!read.is_empty(), "--read"),
+            (!fetch_branches.is_empty(), "--fetch-branch"),
             (model.is_some(), "--model"),
             (no_rules, "--no-rules"),
             (skills.is_some(), "--skills"),
@@ -902,6 +912,21 @@ fn parse_start_mode(
         return err("--stall-window-minutes needs the goal loop; drop --goal off");
     }
     check_read_repos(&read).map_err(|e| ParseError(e.to_string()))?;
+    // Issue 1193: the list's own check, and the target of a new run. A follow-up without a target flag takes its source run's target later,
+    // so its target is checked when the request is built (`request::direct_run_request`), and control-api checks both again. Issue 1217: the
+    // base branch the run names, `--base` for a new run and `main` for a follow-up; without `--base` the stage checks the default branch.
+    let fetch_base = clone_base(base.as_deref(), mode == StartMode::Continue);
+    if mode == StartMode::Continue && explicit_target.is_none() {
+        harness_protocol::direct::check_fetch_branches(&fetch_branches)
+            .and_then(|()| check_fetch_base(fetch_base, &fetch_branches))
+    } else {
+        check_fetch_run(
+            &crate::request::run_target(&target),
+            fetch_base,
+            &fetch_branches,
+        )
+    }
+    .map_err(|e| ParseError(e.to_string()))?;
     let args = DirectArgs {
         prompt,
         target,
@@ -925,6 +950,7 @@ fn parse_start_mode(
         attach,
         keep_uploads,
         read,
+        fetch_branches,
         compute,
         container_signals,
         max_run_hours,
@@ -1634,8 +1660,9 @@ fn update_command(s: &Sub) -> Result<Command, ParseError> {
 }
 
 /// Options of a new run that take a value (the target flags and `--prompt` are told apart in [`mistyped_command`]).
-const START_VALUE_OPTIONS: [&str; 16] = [
+const START_VALUE_OPTIONS: [&str; 17] = [
     "--read",
+    "--fetch-branch",
     "--test-command",
     "--base",
     "--model",
@@ -1719,8 +1746,9 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 24] = [
+pub const VALUE_OPTIONS: [&str; 25] = [
     "--read",
+    "--fetch-branch",
     "--test-command",
     "--prompt",
     "--repo",
@@ -1840,6 +1868,9 @@ fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs) {
     }
     for r in &d.read {
         push(&["--read", &read_word(r)]);
+    }
+    for b in &d.fetch_branches {
+        push(&["--fetch-branch", b]);
     }
     if let Some(c) = d.compute {
         push(&["--compute", c.word()]);

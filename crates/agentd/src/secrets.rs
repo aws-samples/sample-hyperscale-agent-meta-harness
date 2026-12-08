@@ -27,6 +27,12 @@ pub const MIN_FORM_CHARS: usize = 8;
 struct Forms {
     hidden: Arc<[String]>,
     matcher: ValueMatcher,
+    /// Issue 1183: each hidden form of [`MIN_FORM_CHARS`] or more in its loose view ([`loose_tail`]) with its prefix table, for
+    /// [`SecretSet::open_start`].
+    starts: Vec<(Vec<u8>, Vec<usize>)>,
+    /// The bytes of text [`SecretSet::open_start`] reads from the end: room for the longest form with an escaped `\r\n` (four bytes)
+    /// after every byte, as the matcher finds it.
+    reach: usize,
 }
 
 /// The values a set was given and every form it hides them in.
@@ -79,9 +85,27 @@ impl SecretSet {
                 .filter(|s| s.chars().count() >= MIN_FORM_CHARS)
                 .cloned()
                 .collect();
+            let starts: Vec<(Vec<u8>, Vec<usize>)> = kept
+                .iter()
+                .map(|form| loose_tail(form).0)
+                .filter(|loose| !loose.is_empty())
+                .map(|loose| {
+                    let table = prefix_table(&loose);
+                    (loose, table)
+                })
+                .collect();
+            let reach = kept
+                .iter()
+                .map(String::len)
+                .max()
+                .unwrap_or(0)
+                .saturating_mul(5)
+                .saturating_add(16);
             held.forms = Arc::new(Forms {
                 matcher: ValueMatcher::new(&kept),
                 hidden: hidden.into(),
+                starts,
+                reach,
             });
         }
     }
@@ -154,6 +178,115 @@ impl SecretSet {
     pub fn redact(&self, text: &str) -> String {
         redact_with(text, &self.forms().matcher)
     }
+
+    /// Issue 1183: where the end of `text` could start a text the set hides. The longest tail of `text` that is the start (not the
+    /// whole) of the value or of one of its [`encoded_forms`], as the set's matcher reads both: without line breaks (`\n`, `\r`, raw or
+    /// as the JSON escapes) and with the hex digits after each `%` in upper case; a `\` at the very end, which may begin such an escape,
+    /// goes with the tail, and counts with it only when it is the next byte of a form's start (the `\` of a `\/` form, issue 1218).
+    /// Returns the byte offset in `text` where that tail starts and how many bytes of the form it holds (line
+    /// breaks not counted; at least as many as its characters); `None` when no tail of `text` starts a form. Read `text` after [`SecretSet::redact`]: a form that stands
+    /// whole in it is hidden already. Streamed text is held back from that offset on until the next piece shows whether the form goes
+    /// on (`crate::direct::collector`, the progress line of the message).
+    ///
+    /// Cost: one pass per form over at most the last [`Forms::reach`] bytes of `text`, with prefix tables made when a value is added.
+    pub fn open_start(&self, text: &str) -> Option<(usize, usize)> {
+        let forms = self.forms();
+        if forms.starts.is_empty() || text.is_empty() {
+            return None;
+        }
+        let mut from = text.len().saturating_sub(forms.reach);
+        while !text.is_char_boundary(from) {
+            from -= 1;
+        }
+        let tail = &text[from..];
+        let (view, at) = loose_tail(tail);
+        let longest = |view: &[u8]| {
+            forms
+                .starts
+                .iter()
+                .map(|(form, table)| longest_open_prefix(view, form, table))
+                .max()
+                .unwrap_or(0)
+        };
+        let whole = longest(&view);
+        // A `\` at the very end may begin the JSON escape of a line break: it is read with the next piece, held with the tail and not
+        // counted. Issue 1218: when it is the next byte of a form's start (the `\` of a `\/` form), it counts with that start.
+        if tail.ends_with('\\') && view.last() == Some(&b'\\') {
+            let cut = view.len() - 1;
+            let open = longest(&view[..cut]);
+            if open >= whole {
+                return (open > 0).then(|| (from + at[cut - open], open));
+            }
+        }
+        (whole > 0).then(|| (from + at[view.len() - whole], whole))
+    }
+}
+
+/// `text` without its line breaks (the bytes `\r` and `\n`, and the two-character JSON escapes `\r` and `\n`) and with each hex digit
+/// that follows a `%` (one or two of them) in upper case, and for each byte of that view its offset in `text`: the view the set's
+/// matcher searches ([`harness_core::redact::value_ranges`]), where a `%` with one digit at the end of a piece is read as the start of
+/// its escape.
+fn loose_tail(text: &str) -> (Vec<u8>, Vec<usize>) {
+    let raw = text.as_bytes();
+    let mut bytes: Vec<u8> = Vec::with_capacity(raw.len());
+    let mut at: Vec<usize> = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        match raw[i] {
+            b'\r' | b'\n' => i += 1,
+            b'\\' if matches!(raw.get(i + 1), Some(b'r' | b'n')) => i += 2,
+            b => {
+                bytes.push(b);
+                at.push(i);
+                i += 1;
+            }
+        }
+    }
+    for i in 0..bytes.len() {
+        if bytes[i] == b'%' {
+            for d in bytes.iter_mut().skip(i + 1).take(2) {
+                if !d.is_ascii_hexdigit() {
+                    break;
+                }
+                *d = d.to_ascii_uppercase();
+            }
+        }
+    }
+    (bytes, at)
+}
+
+/// The prefix table of `p` (Knuth, Morris and Pratt): for each length `i + 1` the length of the longest proper prefix of `p[..=i]` that
+/// is also its suffix.
+fn prefix_table(p: &[u8]) -> Vec<usize> {
+    let mut table = vec![0usize; p.len()];
+    let mut k = 0;
+    for i in 1..p.len() {
+        while k > 0 && p[i] != p[k] {
+            k = table[k - 1];
+        }
+        if p[i] == p[k] {
+            k += 1;
+        }
+        table[i] = k;
+    }
+    table
+}
+
+/// The length of the longest proper prefix of `form` (shorter than the whole) that `text` ends with.
+fn longest_open_prefix(text: &[u8], form: &[u8], table: &[usize]) -> usize {
+    let mut k = 0;
+    for &c in text {
+        while k > 0 && form[k] != c {
+            k = table[k - 1];
+        }
+        if form[k] == c {
+            k += 1;
+        }
+        if k == form.len() {
+            k = table[k - 1];
+        }
+    }
+    k
 }
 
 /// `text` with every range `m` finds replaced by `<redacted>`, overlapping ranges as one.
@@ -311,5 +444,52 @@ mod tests {
         assert_eq!(set.len(), 2, "the count is of the values given");
         assert_eq!(set.hidden().len(), 1 + forms.len() + 1);
         assert_eq!(set.redact(&format!("a {standard} b")), "a <redacted> b");
+    }
+
+    #[test]
+    fn i1183_open_start_finds_the_start_of_a_value_or_a_form_at_the_end_of_a_text() {
+        // Made here from ordinary words, so the test holds no secret-shaped literal.
+        let value = format!("{}+{}/{}", "orchard", "river", "stone");
+        let set = SecretSet::new(vec![value.clone()]);
+        assert_eq!(set.open_start("nothing of it here"), None);
+        assert_eq!(set.open_start(""), None);
+        let text = format!("see {}", &value[..9]);
+        assert_eq!(set.open_start(&text), Some((4, 9)));
+        // A line break inside the start is read as the matcher reads it: left out (9 bytes of the form, `orchard+r`).
+        assert_eq!(set.open_start("see orch\nard+r"), Some((4, 9)));
+        // The percent form with lower-case hex, and a `%` whose digits have not all arrived.
+        assert_eq!(set.open_start("u=orchard%2briv"), Some((2, 13)));
+        assert_eq!(set.open_start("u=orchard%2"), Some((2, 9)));
+        // The base64 form.
+        let b64 = crate::s3::base64_encode(value.as_bytes());
+        assert_eq!(set.open_start(&format!("auth {}", &b64[..6])), Some((5, 6)));
+        // A whole value is no start (the redaction hides it); a text that went past it starts nothing.
+        assert_eq!(set.open_start(&format!("x {value}")), None);
+        assert_eq!(set.open_start(&format!("x {value}!")), None);
+        // A `\` at the end, which may begin an escaped line break, goes with the start.
+        assert_eq!(set.open_start("see orchard\\"), Some((4, 7)));
+        assert_eq!(SecretSet::default().open_start("orchard"), None);
+    }
+
+    #[test]
+    fn i1218_open_start_counts_a_trailing_backslash_only_when_it_goes_on_a_start() {
+        // Made here from ordinary words; the value holds a `/`, so its `\/` form has a `\` as its 4th byte.
+        let value = format!("{}/{}+{}", "orc", "hard", "river");
+        let set = SecretSet::new(vec![value]);
+        // `orc\` is the start of the `\/` form: the `\` counts with it (4 bytes from offset 4).
+        assert_eq!(set.open_start("see orc\\"), Some((4, 4)));
+        // A `\` that goes on no start is held with the start before it and not counted: `orc/h` of the value, 5 bytes from offset 4.
+        assert_eq!(set.open_start("see orc/h\\"), Some((4, 5)));
+        // A text whose end starts no form, a `\` or not, has no open start.
+        assert_eq!(set.open_start("see orchard\\"), None);
+        assert_eq!(set.open_start("C:\\"), None);
+        assert_eq!(set.open_start("\\"), None);
+        // A value that begins with four `\`: the text `x` and five `\` ends in that start with and without its last `\` (4 bytes
+        // either way); the tail is held from the earlier one, so no `\` of the start is shown.
+        let lead = SecretSet::new(vec![format!("{}{}", "\\".repeat(4), "abcdef12")]);
+        assert_eq!(
+            lead.open_start(&format!("x{}", "\\".repeat(5))),
+            Some((1, 4))
+        );
     }
 }

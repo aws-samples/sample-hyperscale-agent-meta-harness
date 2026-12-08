@@ -190,7 +190,15 @@ The supervisor runs inside a microVM for one AgentCore session. It serves the ru
   tool call (else the last words before it), tool calls become `tool.summary`, the latest message goes out as a `turn.progress` line at
   its first chunk, then at most every 5 s, and once more when the message ends with text no line carried yet,
   its tail cut at a line or word start in the first 500 of its
-  2,000 characters (`TAIL_START_WINDOW`), a permission request (none is expected with `--auto-approve true`) is allowed and recorded. No offline switch is set
+  2,000 characters (`TAIL_START_WINDOW`; every message line goes out through `message_line`), a permission request (none is expected with `--auto-approve true`) is allowed and recorded. Every field the collector
+  copies from the engine into an event passes the run's secret filter (`DirectCollector::clean` and `engine_field`, issue 1182): the
+  `toolCallId`, `title`, `kind` and `status` of `tool.summary`, the `toolCallId` and `status` of a call update's `turn.progress`, the
+  `toolCallId` and `title` of `permission.requested`, and the `text` of the message progress line; the ids it counts calls by stay the
+  engine's own (`tests/i1182_tool_call_id_secrets.rs`). The progress line holds back an ending that could start a hidden text (issue 1183;
+  `SecretSet::open_start`, on the matcher's view): an ending of more than `PROGRESS_SHOWN_START_CHARS` (3) characters of the start of a
+  value or of one of its encoded forms makes the line wait (a `\` at the very end counts with that start only when it is the start's next byte, the `\` of a `\/` form: issue 1218, `i1218_` tests), a later chunk updating the held line to the newer text without its ending; the next chunk sends the whole line at once when the ending turns out to be no
+  value or the value is whole and hidden; after `PROGRESS_HOLD_LIMIT` (10 s, a timer task and every chunk enforce it), when the message
+  ends (`message_ended`) and when the collector ends, the line goes out without that ending, and text after a release at the limit keeps the 5 s spacing and the message-end write (`tests/i1183_split_progress_secrets.rs`). No offline switch is set
   for the engine: it installs what its tests need, through the loopback proxy (`pkgproxy`; `Deps.proxy` is the seam). The only brakes
   are the deadline (`timeoutS` counted from the moment the invocation was accepted, so setup cost is inside it), the silence limit
   (`providerSilenceS`, default 900 s, counted only while no tool call is running), and a control Cancel (`ham stop`;

@@ -255,6 +255,15 @@ pub struct StartDirectRunRequest {
     /// a request from before 1.76.0. A stage that predates the member refuses a request that holds it, and keeps every upload anyway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_uploads: Option<bool>,
+    /// Protocol 1.80.0 (issue 1193): branches of the run's own repository whose history the session's clone gets (`ham ... --repo cc:<name>
+    /// --fetch-branch <branch>`), each as `refs/remotes/origin/<branch>` before the engine starts. The repo-gateway asks the repository for each
+    /// one before anything is written, and a branch it lacks blocks the run before a session starts. Nothing of these refs is delivered except
+    /// what the engine merges into its own branch. [`crate::direct::check_fetch_target`] is the one check of `ham`, control-api (400
+    /// `invalid-fetch-branches`), the repo-gateway and the worker: at most [`crate::direct::MAX_FETCH_BRANCHES`] branches, each by the branch rule
+    /// of `readRepos`, each once, and only beside a `repo` target. Empty (the default) is left out, so a request without it is byte for byte
+    /// a request of 1.79.0. A stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fetch_branches: Vec<String>,
 }
 
 /// Protocol 1.71.0 (issue 1145): when a held run starts. Exactly one member: `at`, a UTC time in the form of the Step Functions Wait

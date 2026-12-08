@@ -92,7 +92,7 @@ EARLIER_STAGES = ("live", "drill")
 # these words. One list, refused by every copy of the rule with RESERVED_STAGE_MESSAGE (infra/lib/config.ts, harness-protocol accounts.rs, setup.sh,
 # scripts/codebuild-run.sh, scripts/setup/runner-build.sh, scripts/setup/empty-bucket.sh); scripts/tests/fixtures/stage-name-cases.json is the table every
 # copy is tested with, and scripts/tests/test_stage_name_reserved.py finds the words in the repository's sources.
-RESERVED_STAGE_WORDS = ("a5", "a7", "attachments", "aws", "backend", "binfmt", "build", "cache", "completion", "creds", "dev", "disk", "e2e", "env", "fleet",
+RESERVED_STAGE_WORDS = ("a5", "a7", "attachments", "aws", "backend", "binfmt", "build", "cache", "completion", "creds", "dev", "disk", "e2e", "env", "fetch", "fleet",
                         "gates", "goal", "h2h", "host", "invlog", "p", "pr", "prcheck", "research", "sandbox", "scanner", "scorer", "semgrep", "setup",
                         "shell", "slot", "stage", "tag", "tui")
 RESERVED_STAGE_MESSAGE = ("the stage name {word} is reserved: names that begin hamh-{word}- or hamh_{word}_ belong to something that is not a stage; "

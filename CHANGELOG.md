@@ -6,6 +6,18 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.60] - 2026-12-08
+
+### Added
+
+- Added `--fetch-branch <branch>` to runs with `--repo cc:<name>` and to `ham continue`. Use it up to eight times to fetch branches from the run's own repository. The branches appear in the session clone as `refs/remotes/origin/<branch>` before the engine starts, ready to merge, diff or cherry-pick. A missing branch stops the run before a session starts. The client, service and stage give one-sentence errors for duplicates, `HEAD` or branches under `HEAD`, branches that nest with each other or the base branch, and use with `--s3-only` or `--new-repo`. Delivery includes fetched changes only if the engine merges them into its own branch. Older stages reject the option and point to `ham update`.
+
+### Changed
+
+- A run queued with `--after <runId>` starts only if the named run delivers with an engine-reported done outcome. If it delivers with another outcome, the queued run does not start. `ham runs`, `ham runs --json` and the Runs screen show which run it waited for and that run's outcome.
+- The 20-minute no-progress rule no longer ends a run if fewer than one in six tool calls in that window count as no progress. Repeated-call loops still end with the same message.
+- Reserved `fetch` as a stage name because the harness uses it in generated names. Setup, teardown and other scripts that take a stage name now reject it.
+
 ## [5.59] - 2026-12-07
 
 ### Added

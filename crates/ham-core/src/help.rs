@@ -196,6 +196,8 @@ const OPT_NO_RESEARCH: &str = "Turn off web research for this run.";
 const OPT_ALLOW_THIRD_PARTY: &str = "Allow identical downloaded third-party files, reported as findings; otherwise, matching files prevent zip delivery.";
 const OPT_READ: &str = "Give the coding agent a read-only copy of another CodeCommit repository of this stage, at its default branch or the \
      one after @; repeat --read for more. The copy sits beside the run's own repository and is never delivered; for a few files of your own use --attach.";
+const OPT_FETCH_BRANCH: &str = "Give the run's clone the history of another branch of its own repository (--repo cc:<name>) as origin/<branch>, so \
+     the coding agent can merge it; repeat it for up to 8 branches. Only what the agent merges into its own branch is delivered.";
 const OPT_ATTACH: &str = "Send your own files for the coding agent: text, or any other file such as a data file a test needs; repeat --attach for more. A file goes in the request while it fits there beside the prompt, the rules, the skills and the files before it; the request carries about 6 MiB (a file that is not text counts about a third more), and a larger file is uploaded before the run starts, up to 5 GiB each.";
 const OPT_KEEP_UPLOADS: &str = "Keep the files --attach uploaded for this run in the stage's bucket after the run ends; without it they are deleted when the run ends. A retry or a resume still cannot bring them to a new run: ham continue with the same --attach uploads them again.";
 const OPT_COMPUTE: &str = "Choose auto for service selection, microvm for the standard 2 vCPU session, or instances for EC2. The instances option uses one larger machine where your AWS service offers it.";
@@ -204,7 +206,7 @@ const OPT_ENGINE: &str = "Choose the coding engine for this run: one of {engines
 const OPT_MAX_RUN_HOURS: &str = "Set the most hours this run may take in all, from 1 to 720; the default is 24. A run that is not finished when its 8-hour session ends continues in a new session until this time is used up, then stops as paused and ham resume continues it.";
 const OPT_PROVIDER_SHARING: &str = "Agree with on, or refuse with off, that the prompts and answers of this run go to the provider of a model that needs provider data sharing; with on, ham also switches the account's Bedrock data retention mode for it when needed. The default is off.";
 const OPT_START_AT: &str = "Let the stage hold the run and start it at this time, with no call of this client then: a time like 2027-01-05T09:00:00Z or 2027-01-05T02:00-07:00. ham runs shows what the run waits for until it starts, and ham cancel ends it while it waits.";
-const OPT_AFTER: &str = "Let the stage hold the run and start it when the named run of yours has delivered. If that run ends without delivering, this run does not start, and ham runs says why.";
+const OPT_AFTER: &str = "Let the stage hold the run and start it when the named run of yours has delivered with the outcome that its engine reported done. If that run ends with another outcome or without delivering, this run does not start, and ham runs says why.";
 const OPT_NO_FOLLOW: &str = "Print the start line and return at once with the exit code of the run's state, without following the run or downloading its zip. Follow it later with ham watch <runId>.";
 const OPT_WATCH_NO_DOWNLOAD: &str = "Follow the run in lines until it ends and download nothing; the exit code is still the run's. ham pull <runId> downloads the zip later.";
 const OPT_WATCH_ONCE: &str = "Read the run once, print the line a follow prints first and return with the exit code of the run's state; nothing is downloaded. With --json the line is the run's state as JSON, with the time and number of its newest saved copy and the turns of each agent.";
@@ -305,7 +307,7 @@ const TARGETS: [(&str, &str); 3] = [
 ];
 
 /// The options of a run, as option rows. `ham continue` takes them except `--new-repo`, `--base` and `--direct`.
-const RUN_OPTIONS: [(&str, &str); 27] = [
+const RUN_OPTIONS: [(&str, &str); 28] = [
     ("--direct", OPT_DIRECT),
     ("--prompt <text>", OPT_PROMPT),
     ("--base <ref>", OPT_BASE),
@@ -324,6 +326,7 @@ const RUN_OPTIONS: [(&str, &str); 27] = [
     ("--attach <file>", OPT_ATTACH),
     ("--keep-uploads", OPT_KEEP_UPLOADS),
     ("--read cc:<name>[@<branch>]", OPT_READ),
+    ("--fetch-branch <branch>", OPT_FETCH_BRANCH),
     ("--compute auto|microvm|instances", OPT_COMPUTE),
     ("--container-signals <signals>", OPT_CONTAINER_SIGNALS),
     ("--max-run-hours <hours>", OPT_MAX_RUN_HOURS),

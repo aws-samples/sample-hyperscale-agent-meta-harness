@@ -277,6 +277,17 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
     if let Err(e) = check_read_repos(&r.read_repos) {
         return Some(error(400, "invalid-read-repos", &e.to_string()));
     }
+    // The branches of the run's own repository that the session's clone gets (protocol 1.80.0, issue 1193): the one check of `ham`, the
+    // repo-gateway and the worker, with the target (only a run of an existing repository has a repository to fetch from) and the base branch
+    // the request names (issue 1217; `main` for a follow-up). Whether each branch exists, and the default branch of a run without `baseRef`,
+    // are the repo-gateway's questions when it stages the run.
+    if let Err(e) = harness_protocol::direct::check_fetch_run(
+        &r.target,
+        harness_protocol::direct::clone_base(r.base_ref.as_deref(), r.continue_from.is_some()),
+        &r.fetch_branches,
+    ) {
+        return Some(error(400, "invalid-fetch-branches", &e.to_string()));
+    }
     // The files of `--attach` that do not fit in one request (protocol 1.74.0, issue 1146): the one check of `ham` and agentd, with the
     // attachments of the same request (a name used twice among both is refused), and the words of an attachment.
     if let Err(e) = harness_protocol::direct::check_uploads(&r.uploads, &r.attachments) {

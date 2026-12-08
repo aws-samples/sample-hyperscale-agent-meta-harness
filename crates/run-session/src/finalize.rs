@@ -1097,6 +1097,25 @@ where
     B: Blobs,
     P: PackageTokens,
 {
+    mark_blocked_as(deps, run_id, state, false).await
+}
+
+/// [`mark_blocked`]; with `keep_held_reason` a held run that never started keeps its reason on its item too (issue 1213: the run it
+/// waited for delivered without reporting done, which its condition alone does not say).
+pub(crate) async fn mark_blocked_as<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    state: &Value,
+    keep_held_reason: bool,
+) -> Res<Blocked>
+where
+    S: Store,
+    T: Tokens,
+    M: Minter,
+    R: Sessions,
+    B: Blobs,
+    P: PackageTokens,
+{
     let Some(mut run) = deps.store.get_run(run_id).await? else {
         return Err(RunSessionError::Invalid(format!(
             "run {run_id} has no Run item"
@@ -1176,8 +1195,9 @@ where
         // Issue 1107: the Run item keeps why the run is blocked, in the same write as the status, so the run listings can say it: the
         // reason of the event behind the code `blocked`, cut as the answer of this step is, and the resume mode `none` (the service
         // resumes no blocked run). A held run that never started keeps no reason (issue 1145): its condition stays on the item, and the
-        // run list says from it that the run did not start and what it waited for.
-        let moved = if run.start_when.is_some() {
+        // run list says from it that the run did not start and what it waited for. Issue 1213: a held run whose named run delivered
+        // without reporting done keeps its reason as well, because "waited for run <id>" alone would not say why it never started.
+        let moved = if run.start_when.is_some() && !keep_held_reason {
             deps.store
                 .set_run_status(&run, GoalStatus::Blocked, &event)
                 .await?

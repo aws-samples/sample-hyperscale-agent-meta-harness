@@ -533,7 +533,7 @@ esac
 [ "${#STAGE}" -le 11 ] || usage_die "--stage must be direct or another stage name: a lowercase letter and at most 10 lowercase letters or digits, not live or drill (got: $STAGE)"
 # The first words of names that are no stage's (scripts/lib/aws_target.py RESERVED_STAGE_WORDS, the same list and message).
 case $STAGE in
-  a5|a7|attachments|aws|backend|binfmt|build|cache|completion|creds|dev|disk|e2e|env|fleet|gates|goal|h2h|host|invlog|p|pr|prcheck|research|sandbox|scanner|scorer|semgrep|setup|shell|slot|stage|tag|tui) usage_die "--stage: the stage name $STAGE is reserved: names that begin hamh-$STAGE- or hamh_${STAGE}_ belong to something that is not a stage; choose another stage name" ;;
+  a5|a7|attachments|aws|backend|binfmt|build|cache|completion|creds|dev|disk|e2e|env|fetch|fleet|gates|goal|h2h|host|invlog|p|pr|prcheck|research|sandbox|scanner|scorer|semgrep|setup|shell|slot|stage|tag|tui) usage_die "--stage: the stage name $STAGE is reserved: names that begin hamh-$STAGE- or hamh_${STAGE}_ belong to something that is not a stage; choose another stage name" ;;
 esac
 case $AZS in 1) ;; *) usage_die "--azs must be 1, the number of zones the stage uses (got: $AZS)" ;; esac
 case $INV_LOGGING in read-only|enable-and-restore) ;; *) usage_die "--invocation-logging must be read-only or enable-and-restore (got: $INV_LOGGING)" ;; esac

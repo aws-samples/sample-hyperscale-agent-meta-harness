@@ -19,6 +19,7 @@ pub mod direct_compute;
 pub mod direct_continue;
 pub mod direct_delivery;
 pub mod direct_engine_config;
+pub mod direct_fetch_branches;
 pub mod direct_flow;
 pub mod direct_goal;
 pub mod direct_input;

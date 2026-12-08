@@ -33,7 +33,10 @@ use crate::follow_up::{
 use crate::git::{Git, Remote};
 use crate::ports::{Allowlist, Blobs, PutMeta};
 use crate::repo_names::RepoNames;
-use harness_protocol::direct::{ReadRepo, check_read_repos, read_branch};
+use harness_protocol::direct::{
+    ReadRepo, check_fetch_base, check_fetch_run, check_read_repos, clone_base, fetch_branch_name,
+    fetch_ref, read_branch,
+};
 use harness_protocol::store::{RepoAllowItem, s3};
 use harness_protocol::target::{E2E_ACCOUNT, E2E_REGION, RepoTarget, RunTarget};
 use serde::{Deserialize, Serialize};
@@ -199,6 +202,13 @@ pub struct StageRequest {
     /// Absent or empty: nothing else is staged and the output has no `readRepos`.
     #[serde(default)]
     pub read_repos: Vec<ReadRepo>,
+    /// Issue 1193 (protocol 1.80.0): the branches of the run's own repository that the session's clone gets, the request's `fetchBranches` as
+    /// run-session copies it. The list passes `check_fetch_run` with the target and the base branch before any call (a run without `baseRef` is
+    /// checked against the repository's default branch once it is read), each branch is asked of the repository
+    /// before anything is written, and each is staged as `runs/<run>/input/fetch/<i>.bundle`. Absent or empty: nothing else is staged and the
+    /// output has no `fetchBranches`.
+    #[serde(default)]
+    pub fetch_branches: Vec<String>,
 }
 
 /// The source of a follow-up run: the verified bundle of `run_id` must hold `head_sha` on `refs/heads/harness/<run_id>`.
@@ -370,6 +380,26 @@ pub struct StageOutput {
     /// Issue 1082: the copies written for the request's `readRepos`, in its order. Left out when the request named none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub read_repos: Vec<StagedRead>,
+    /// Issue 1193: the bundles written for the request's `fetchBranches`, in its order. Left out when the request named none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fetch_branches: Vec<StagedBranch>,
+}
+
+/// Issue 1193: one bundle that `stage` wrote for a branch of the request's `fetchBranches`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedBranch {
+    /// The branch as the session sees it under `refs/remotes/origin/` (the name without `refs/heads/`).
+    pub branch: String,
+    /// The full ref that was fetched (`refs/heads/<branch>`).
+    #[serde(rename = "ref")]
+    pub git_ref: String,
+    /// The commit of that ref.
+    pub sha: String,
+    /// `runs/<run>/input/fetch/<i>.bundle`; the bundle names the branch at `refs/hamh/fetch/<i>`.
+    pub key: String,
+    pub size_bytes: u64,
+    pub sha256: String,
 }
 
 /// Issue 1082: one copy that `stage` wrote for a repository of the request's `readRepos`.
@@ -413,6 +443,21 @@ fn read_ref(item: &ReadRepo, name: &str, meta: &RepoMeta) -> Result<String, Deli
                 "refused: --read cc:{name} has no default branch (an empty repository); name a branch with @<branch>"
             ))
         })?),
+    }
+}
+
+/// Issue 1193: the refusal of a branch of `fetchBranches` that the run's repository does not hold; `branch` as the user wrote it.
+fn missing_fetch_branch(name: &str, branch: &str) -> DeliveryError {
+    DeliveryError::invalid(format!(
+        "--fetch-branch {branch}: {branch} does not exist in cc:{name}"
+    ))
+}
+
+/// Issue 1193: the run target a stage request stands for, for the target check of `fetchBranches`.
+fn run_target_of(t: &StageTarget) -> RunTarget {
+    match t {
+        StageTarget::Repo(repo) => RunTarget::Repo { repo: repo.clone() },
+        StageTarget::Run(rt) => rt.clone(),
     }
 }
 
@@ -531,6 +576,15 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
         // Then each one's branch (the default branch when the item names none) is asked of the repository, before anything is written to
         // the bucket.
         check_read_repos(&r.read_repos).map_err(|e| DeliveryError::invalid(e.to_string()))?;
+        // Issue 1193: the branches of the run's own repository pass the protocol's one check with the target, before any call too; issue 1217:
+        // with the base branch the request names (`main` for a follow-up). A run without `baseRef` is checked against the repository's default
+        // branch once `GetRepository` names it ([`Self::check_fetch_branches`]).
+        check_fetch_run(
+            &run_target_of(&r.target),
+            clone_base(r.base_ref.as_deref(), r.from_run.is_some()),
+            &r.fetch_branches,
+        )
+        .map_err(|e| DeliveryError::invalid(e.to_string()))?;
         let mut resolved = Vec::with_capacity(r.read_repos.len());
         for item in &r.read_repos {
             let (name, meta) = self.resolve(&item.repo).await.map_err(for_read)?;
@@ -555,13 +609,18 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
                 reads.push((name, git_ref));
             }
         }
+        // Issue 1193: each branch to fetch is asked of the run's own repository, still before anything is written; a branch it lacks ends
+        // the stage here, so the run is blocked before a session starts.
+        let branches = self.check_fetch_branches(r).await?;
         let mut out = if let Some(from) = &r.from_run {
-            self.stage_from_run(r, from).await?
+            self.stage_from_run(r, from, &branches).await?
         } else {
             match &r.target {
                 StageTarget::Repo(t)
                 | StageTarget::Run(RunTarget::Repo { repo: t })
-                | StageTarget::Run(RunTarget::NewRepo { repo: t }) => self.stage_repo(r, t).await?,
+                | StageTarget::Run(RunTarget::NewRepo { repo: t }) => {
+                    self.stage_repo(r, t, &branches).await?
+                }
                 StageTarget::Run(RunTarget::S3Only) => self.stage_empty(r).await?,
             }
         };
@@ -583,6 +642,7 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
         &self,
         r: &StageRequest,
         from: &FromRun,
+        branches: &[(String, String)],
     ) -> Result<StageOutput, DeliveryError> {
         harness_ref(&from.run_id)?;
         if from.run_id == r.run_id {
@@ -592,6 +652,7 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
         }
         check_head_sha(&from.head_sha)?;
         let source_branch = format!("harness/{}", from.run_id);
+        let mut target_name = None;
         match &r.target {
             StageTarget::Run(RunTarget::S3Only) => {
                 if r.base_ref.is_some() {
@@ -614,7 +675,7 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
                     )));
                 }
                 // The scheme and prefix, the allowlist and the repository's ARN: the same checks as any stage, before the bucket is read.
-                self.resolve(t).await?;
+                target_name = Some(self.resolve(t).await?.0);
             }
         }
         let work = scratch(&self.work_root, "stage-")?;
@@ -632,15 +693,29 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
         self.git
             .update_ref(&loaded.repo, &base_ref, &from.head_sha)
             .await?;
-        self.publish_base(
-            &r.run_id,
-            work.path(),
-            &loaded.repo,
-            base_ref,
-            from.head_sha.clone(),
-            r.container_signals.as_deref(),
-        )
-        .await
+        let mut out = self
+            .publish_base(
+                &r.run_id,
+                work.path(),
+                &loaded.repo,
+                base_ref,
+                from.head_sha.clone(),
+                r.container_signals.as_deref(),
+            )
+            .await?;
+        if let Some(name) = target_name {
+            out.fetch_branches = self
+                .stage_branches(
+                    &r.run_id,
+                    work.path(),
+                    &loaded.repo,
+                    &name,
+                    &out.base_sha,
+                    branches,
+                )
+                .await?;
+        }
+        Ok(out)
     }
 
     /// `--s3-only`: one empty-tree root commit by the harness identity at a fixed time on `main`.
@@ -677,6 +752,7 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
         &self,
         r: &StageRequest,
         target: &RepoTarget,
+        branches: &[(String, String)],
     ) -> Result<StageOutput, DeliveryError> {
         let (name, meta) = self.resolve(target).await?;
         let base_ref = match &r.base_ref {
@@ -703,15 +779,27 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             self.git.rev_parse(&repo, &base_ref).await?.ok_or_else(|| {
                 DeliveryError::unavailable(format!("{base_ref} fetched but absent"))
             })?;
-        self.publish_base(
-            &r.run_id,
-            work.path(),
-            &repo,
-            base_ref,
-            base_sha,
-            r.container_signals.as_deref(),
-        )
-        .await
+        let mut out = self
+            .publish_base(
+                &r.run_id,
+                work.path(),
+                &repo,
+                base_ref,
+                base_sha,
+                r.container_signals.as_deref(),
+            )
+            .await?;
+        out.fetch_branches = self
+            .stage_branches(
+                &r.run_id,
+                work.path(),
+                &repo,
+                &name,
+                &out.base_sha,
+                branches,
+            )
+            .await?;
+        Ok(out)
     }
 
     /// Bundles `base_ref` with `HEAD` on it, then writes the bundle and the base tree listing (blobs
@@ -757,7 +845,126 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             sha256,
             container_check,
             read_repos: Vec::new(),
+            fetch_branches: Vec::new(),
         })
+    }
+
+    /// Issue 1193: the branches of `fetchBranches`, each asked of the run's own repository before anything is written: `(as the user wrote it,
+    /// full ref)` in the order of the request. A branch the repository lacks is [`missing_fetch_branch`]. Empty, nothing is asked. The target was
+    /// checked to be a repository by `check_fetch_run`, and a run without `baseRef` is checked here against the default branch (issue 1217); a follow-up's repository is the same one ([`Self::stage_from_run`]).
+    async fn check_fetch_branches(
+        &self,
+        r: &StageRequest,
+    ) -> Result<Vec<(String, String)>, DeliveryError> {
+        if r.fetch_branches.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (StageTarget::Repo(t) | StageTarget::Run(RunTarget::Repo { repo: t })) = &r.target
+        else {
+            // `check_fetch_run` refused every other target before this point.
+            return Err(DeliveryError::invalid(
+                "--fetch-branch brings in a branch of the run's own repository",
+            ));
+        };
+        let (name, meta) = self.resolve(t).await?;
+        // Issue 1217: a run without `baseRef` starts from the default branch, which only this read names; the list is checked against it
+        // before any fetch. A follow-up's base is `main`, which `stage` checked before any call.
+        if r.base_ref.is_none() && r.from_run.is_none() {
+            check_fetch_base(meta.default_branch.as_deref(), &r.fetch_branches)
+                .map_err(|e| DeliveryError::invalid(e.to_string()))?;
+        }
+        let check = scratch(&self.work_root, "fetch-check-")?;
+        let repo = check.path().join("repo.git");
+        self.git.init_bare(&repo).await?;
+        let remote = self.remotes.remote(&name).await?;
+        let mut out = Vec::with_capacity(r.fetch_branches.len());
+        for b in &r.fetch_branches {
+            let full = read_branch(b).ok_or_else(|| {
+                DeliveryError::invalid(format!("--fetch-branch {b}: {b:?} is not a branch name"))
+            })?;
+            if self.git.ls_remote(&repo, &remote, &full).await?.is_none() {
+                return Err(missing_fetch_branch(&name, b));
+            }
+            out.push((b.clone(), full));
+        }
+        Ok(out)
+    }
+
+    /// Issue 1193: the branches [`Self::check_fetch_branches`] found, fetched in one call into `repo`, the scratch repository the base bundle
+    /// was just written from (so no object is fetched or kept twice), each to [`fetch_ref`] of its place. Each is bundled alone: with what the
+    /// base reaches left out (`^<base>`), or, for a branch the base already reaches, with its tip's parents left out (`-1`; a root commit is
+    /// bundled whole), since git refuses a bundle with nothing in it. Each bundle is verified and written to
+    /// `runs/<run>/input/fetch/<i>.bundle` with its SHA-256 in the metadata. The bundles live in the stage's scratch, which goes with it.
+    async fn stage_branches(
+        &self,
+        run_id: &str,
+        work: &Path,
+        repo: &Path,
+        name: &str,
+        base_sha: &str,
+        branches: &[(String, String)],
+    ) -> Result<Vec<StagedBranch>, DeliveryError> {
+        if branches.is_empty() {
+            return Ok(Vec::new());
+        }
+        let remote = self.remotes.remote(name).await?;
+        let refspecs: Vec<String> = branches
+            .iter()
+            .enumerate()
+            .map(|(i, (_, full))| format!("+{full}:{}", fetch_ref(i)))
+            .collect();
+        let specs: Vec<&str> = refspecs.iter().map(String::as_str).collect();
+        if let Err(e) = self.git.fetch(repo, &remote, &specs).await {
+            // A branch that was deleted between the check and the fetch.
+            if e.to_string().contains("couldn't find remote ref") {
+                let gone = branches
+                    .iter()
+                    .find(|(b, _)| e.to_string().contains(b.trim_start_matches("refs/heads/")))
+                    .map_or("a branch", |(b, _)| b.as_str());
+                return Err(missing_fetch_branch(name, gone));
+            }
+            return Err(e);
+        }
+        let mut out = Vec::with_capacity(branches.len());
+        for (i, (b, full)) in branches.iter().enumerate() {
+            let at = fetch_ref(i);
+            let sha = self.git.rev_parse(repo, &at).await?.ok_or_else(|| {
+                DeliveryError::unavailable(format!("{full} of cc:{name} fetched but absent"))
+            })?;
+            let below = format!("^{base_sha}");
+            let left_out = if self.git.is_ancestor(repo, &sha, base_sha).await? {
+                "-1"
+            } else {
+                below.as_str()
+            };
+            let bundle = work.join(format!("fetch-{i}.bundle"));
+            self.git
+                .bundle_create(repo, &bundle, &[at.as_str(), left_out])
+                .await?;
+            self.git.bundle_verify(repo, &bundle).await?;
+            let (sha256, size_bytes) = sha256_file(&bundle)?;
+            let key = s3::fetch_bundle_key(run_id, i);
+            self.blobs
+                .put_file(
+                    &key,
+                    &bundle,
+                    &PutMeta {
+                        content_type: "application/octet-stream",
+                        sha256_hex: sha256.clone(),
+                    },
+                )
+                .await?;
+            let _ = std::fs::remove_file(&bundle);
+            out.push(StagedBranch {
+                branch: fetch_branch_name(b).unwrap_or_else(|| b.clone()),
+                git_ref: full.clone(),
+                sha,
+                key,
+                size_bytes,
+                sha256,
+            });
+        }
+        Ok(out)
     }
 
     /// Issue 1082: one repository of `readRepos`, which [`Self::resolve`] has checked and which holds `git_ref` ([`read_ref`]): that

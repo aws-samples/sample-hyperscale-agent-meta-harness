@@ -317,8 +317,6 @@ mod i1148_left_out_warns;
 
 mod i1151_content_filter_switch_key;
 
-mod i1198_content_filter_lower_effort_key;
-
 mod i1151_provider_stop_state;
 
 mod i1157_fit_request;
@@ -330,6 +328,12 @@ mod i1161_start_commit_row;
 mod i1165_container_signals_flag;
 
 mod i1176_keep_uploads_key;
+
+mod i1193_fetch_branch_option;
+
+mod i1198_content_filter_lower_effort_key;
+
+mod i1217_fetch_base_option;
 
 mod i883_cancel_words;
 

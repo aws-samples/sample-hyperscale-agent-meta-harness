@@ -117,7 +117,7 @@ pub fn is_deployable_stage_name(s: &str) -> bool {
 /// Issue 1168 review, finding 1: the first words of the names this repository creates for something that is not a stage.
 /// No stage takes one (`scripts/lib/aws_target.py` `RESERVED_STAGE_WORDS` is the
 /// same list; `scripts/tests/fixtures/stage-name-cases.json` is the table every copy is tested with).
-pub const RESERVED_STAGE_WORDS: [&str; 34] = [
+pub const RESERVED_STAGE_WORDS: [&str; 35] = [
     "a5",
     "a7",
     "attachments",
@@ -132,6 +132,7 @@ pub const RESERVED_STAGE_WORDS: [&str; 34] = [
     "disk",
     "e2e",
     "env",
+    "fetch",
     "fleet",
     "gates",
     "goal",

@@ -846,6 +846,7 @@ impl Mem {
             uploads: Vec::new(),
             test_command: None,
             keep_uploads: None,
+            fetch_branches: Vec::new(),
         };
         let body = serde_json::to_vec(&request).unwrap();
         self.0
@@ -1310,6 +1311,21 @@ impl Store for Mem {
                 Payload::Inline { value } => {
                     value.get("url").and_then(Value::as_str).map(str::to_string)
                 }
+                Payload::ClaimCheck { .. } => None,
+            }))
+    }
+    async fn run_completed(
+        &self,
+        run_id: &str,
+    ) -> Res<Option<harness_protocol::orchestration::RunCompletedPayload>> {
+        self.failing("run_completed")?;
+        let events = self.0.events.lock().unwrap();
+        Ok(events
+            .values()
+            .rev()
+            .find(|e| e.run_id == run_id && e.event_type == EventType::RunCompleted)
+            .and_then(|e| match &e.payload {
+                Payload::Inline { value } => serde_json::from_value(value.clone()).ok(),
                 Payload::ClaimCheck { .. } => None,
             }))
     }

@@ -20,6 +20,7 @@ use ham_core::runtag::vocab::VocabItem;
 use harness_protocol::direct::DIRECT_AGENT_ID;
 use harness_protocol::envelope::{Envelope, EventType, Payload};
 use harness_protocol::goal::{GoalPhase, GoalStatus};
+use harness_protocol::orchestration::RunCompletedPayload;
 use harness_protocol::store::{AgentItem, EventItem, GoalItem, Keyed, RunItem, TurnItem, keys};
 use message_ledger::dynamo::DynamoTable;
 use message_ledger::{CloseReason, Ledger};
@@ -363,6 +364,43 @@ impl Store for DynamoStore {
                     && let Some(url) = value.get("url").and_then(serde_json::Value::as_str)
                 {
                     return Ok(Some(url.to_string()));
+                }
+            }
+            match page.last_evaluated_key {
+                Some(key) => start = Some(key),
+                None => return Ok(None),
+            }
+        }
+    }
+
+    async fn run_completed(&self, run_id: &str) -> Res<Option<RunCompletedPayload>> {
+        // Issue 1213: harness events are on shard 0 and sort by their ULID; `run.completed` is among the last, so the newest come first.
+        let mut start: Option<HashMap<String, AttributeValue>> = None;
+        loop {
+            let page = self
+                .client
+                .query()
+                .table_name(&self.table)
+                .key_condition_expression("PK = :pk")
+                .expression_attribute_values(":pk", s(keys::event_pk(run_id, 0)))
+                .consistent_read(true)
+                .scan_index_forward(false)
+                .limit(50)
+                .set_exclusive_start_key(start.take())
+                .send()
+                .await
+                .map_err(|e| unavailable(context(e)))?;
+            for item in page.items.unwrap_or_default() {
+                let Ok(e) = serde_dynamo::from_item::<_, EventItem>(item) else {
+                    continue;
+                };
+                if e.envelope.event_type != EventType::RunCompleted {
+                    continue;
+                }
+                if let Payload::Inline { value } = e.envelope.payload
+                    && let Ok(payload) = serde_json::from_value::<RunCompletedPayload>(value)
+                {
+                    return Ok(Some(payload));
                 }
             }
             match page.last_evaluated_key {

@@ -25,6 +25,12 @@ pub trait Store: Send + Sync {
     /// The console link of the pull request the run opened: the `url` of its `delivery.pr` event, `None` when it opened none. A follow-up
     /// run hands it to the repo-gateway, which reads the pull request, aims the new one and links the two.
     fn delivery_pr_url(&self, run_id: &str) -> impl Future<Output = Res<Option<String>>> + Send;
+    /// Issue 1213: the payload of the newest `run.completed` the harness wrote for the run (its status, outcome, label and detail), `None`
+    /// when it has none yet. A held run that waits for the run reads the outcome here, never from a model's text.
+    fn run_completed(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Res<Option<harness_protocol::orchestration::RunCompletedPayload>>> + Send;
     fn get_agent(
         &self,
         run_id: &str,

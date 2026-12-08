@@ -239,7 +239,7 @@ fn i1174_a_reclassified_summary_has_no_goal_stop() {
         "timing": {"startedAt": "2026-12-06T00:00:00Z", "endedAt": "2026-12-06T00:00:01Z", "wallS": 1},
         "git": {"committedByHarness": false, "filesChanged": 0}, "snapshots": {"count": 0},
         "packages": {"enabled": false, "requests": 0, "bytes": 0, "byPrefix": {}, "statuses": {}},
-        "faultHint": null, "versions": {"agentd": "0.1.0", "protocol": "1.78.0"},
+        "faultHint": null, "versions": {"agentd": "0.1.0", "protocol": "1.80.0"},
         "goalStop": {"rule": "round-no-progress", "workFiles": 0}
     }))
     .unwrap();

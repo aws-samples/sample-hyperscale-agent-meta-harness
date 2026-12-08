@@ -4,7 +4,7 @@
   "malformed": ["QA", "2qa", "qa-2", "qa_2", "abcdefghijkl"],
   "earlier": ["live", "drill"],
   "reserved": ["a5", "a7", "attachments", "aws", "backend", "binfmt", "build", "cache", "completion", "creds", "dev", "disk", "e2e", "env",
-               "fleet", "gates", "goal", "h2h", "host", "invlog", "p", "pr", "prcheck", "research", "sandbox", "scanner", "scorer",
+               "fetch", "fleet", "gates", "goal", "h2h", "host", "invlog", "p", "pr", "prcheck", "research", "sandbox", "scanner", "scorer",
                "semgrep", "setup", "shell", "slot", "stage", "tag", "tui"],
   "message": "the stage name {word} is reserved: names that begin hamh-{word}- or hamh_{word}_ belong to something that is not a stage; choose another stage name"
 }

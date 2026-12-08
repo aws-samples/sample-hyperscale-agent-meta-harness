@@ -30,6 +30,7 @@ pub use crate::direct_compute::*;
 pub use crate::direct_continue::*;
 pub use crate::direct_delivery::*;
 pub use crate::direct_engine_config::*;
+pub use crate::direct_fetch_branches::*;
 pub use crate::direct_flow::*;
 pub use crate::direct_goal::*;
 pub use crate::direct_input::*;

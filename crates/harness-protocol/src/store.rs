@@ -122,6 +122,11 @@ pub mod s3 {
     pub fn read_bundle_key(run_id: &str, name: &str) -> String {
         format!("{}read/{name}.bundle", input_prefix(run_id))
     }
+    /// The bundle of the branch at place `i` of the request's `fetchBranches` (protocol 1.80.0, issue 1193): `runs/<run>/input/fetch/<i>.bundle`,
+    /// written by the repo-gateway only and read by the run's own worker sessions. The place names the key because a branch name may hold `/`.
+    pub fn fetch_bundle_key(run_id: &str, i: usize) -> String {
+        format!("{}fetch/{i}.bundle", input_prefix(run_id))
+    }
     /// The prefix of the files a run's request lists in `uploads` (protocol 1.74.0, issue 1146): `runs/<run>/input/upload/`.
     pub fn upload_prefix(run_id: &str) -> String {
         format!("{}upload/", input_prefix(run_id))

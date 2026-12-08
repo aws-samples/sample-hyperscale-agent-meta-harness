@@ -293,13 +293,17 @@ mod i1151_provider_stop_rows;
 
 mod i1151_provider_stop_watch;
 
-mod i1198_lower_effort_start;
-
 mod i1164_composer_words;
 
 mod i1164_refused_start;
 
 mod i1174_goal_stop_views;
+
+mod i1193_fetch_branch_start;
+
+mod i1198_lower_effort_start;
+
+mod i1213_after_reason;
 
 mod i883_old_client_cancel;
 

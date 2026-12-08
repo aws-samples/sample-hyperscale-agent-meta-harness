@@ -383,6 +383,50 @@ async fn the_link_search_follows_the_pages_and_reads_none_for_a_run_that_opened_
     );
 }
 
+/// Issue 1213: the end of a run a held run waits for is read from its newest `run.completed`, newest first, across pages; a run with none
+/// reads `None`, and a failed query is an error the hold's retry repeats.
+#[tokio::test]
+async fn i1213_the_end_of_a_run_is_read_from_its_newest_run_completed_event() {
+    use harness_protocol::direct::DirectOutcome;
+    let pk = format!("EVT#{RUN}#00");
+    let other = events::goal_active(RUN, 1_790_000_000_005);
+    let done = events::run_completed_as(
+        RUN,
+        1_790_000_000_000,
+        GoalStatus::Complete,
+        DirectOutcome::ReportedDone,
+        DirectOutcome::ReportedDone.label_for(None),
+        None,
+        Vec::new(),
+    );
+    let first = json!({"Items": [envelope_item(&other, &pk), {"PK": {"S": pk.clone()}, "SK": {"S": "garbage"}}], "LastEvaluatedKey": {"PK": {"S": pk.clone()}, "SK": {"S": other.event_id.clone()}}});
+    let second = json!({"Items": [envelope_item(&done, &pk)]});
+    let r = json10(vec![(200, &first.to_string()), (200, &second.to_string())]);
+    let end = ddb(&r).run_completed(RUN).await.unwrap().unwrap();
+    assert_eq!(end.outcome, Some(DirectOutcome::ReportedDone));
+    assert_eq!(end.status, Some(GoalStatus::Complete));
+    let b = &bodies(&r)[0];
+    assert_eq!(b["KeyConditionExpression"], "PK = :pk");
+    assert_eq!(b["ExpressionAttributeValues"][":pk"], json!({"S": pk}));
+    assert_eq!(b["ConsistentRead"], true);
+    assert_eq!(b["ScanIndexForward"], false, "the newest events first");
+    assert_eq!(
+        bodies(&r)[1]["ExclusiveStartKey"],
+        json!({"PK": {"S": pk}, "SK": {"S": other.event_id}}),
+        "the second page starts where the first ended"
+    );
+    let r = json10(vec![(
+        200,
+        &json!({"Items": [envelope_item(&other, &format!("EVT#{RUN}#00"))]}).to_string(),
+    )]);
+    assert_eq!(ddb(&r).run_completed(RUN).await.unwrap(), None);
+    let r = json10(vec![(500, DDB_500)]);
+    assert_eq!(
+        ddb(&r).run_completed(RUN).await.unwrap_err().error_type(),
+        "RunSessionUnavailable"
+    );
+}
+
 // ---- DynamoDB: the agent and the turn -------------------------------------------------------------------------------------
 
 #[tokio::test]

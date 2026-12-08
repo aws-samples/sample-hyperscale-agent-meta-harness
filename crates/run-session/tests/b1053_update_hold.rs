@@ -302,6 +302,22 @@ async fn b1053_a_run_after_another_that_delivered_during_an_update_waits_for_the
     a.status = GoalStatus::Complete;
     a.start_when = None;
     mem.0.runs.lock().unwrap().insert(A.to_string(), a);
+    // Issue 1213: run A delivered with the outcome that its engine reported done, as the harness's end event records it.
+    let done = harness_protocol::direct::DirectOutcome::ReportedDone;
+    let end = run_session::events::run_completed_as(
+        A,
+        1_000,
+        GoalStatus::Complete,
+        done,
+        done.label_for(None),
+        None,
+        Vec::new(),
+    );
+    mem.0
+        .events
+        .lock()
+        .unwrap()
+        .insert(end.event_id.clone(), end);
     close(&mem);
     let out = look(&mem, 0).await.unwrap();
     assert_eq!(out["state"], "wait", "{out}");

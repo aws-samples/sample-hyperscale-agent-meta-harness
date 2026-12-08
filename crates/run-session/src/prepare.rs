@@ -314,6 +314,10 @@ where
         if !request.read_repos.is_empty() {
             v["readRepos"] = json!(request.read_repos);
         }
+        // Issue 1193: the branches of the run's own repository that the session's clone gets; the gateway checks and stages each one.
+        if !request.fetch_branches.is_empty() {
+            v["fetchBranches"] = json!(request.fetch_branches);
+        }
         v
     };
     let to_json = |repo: &RepoTarget| {

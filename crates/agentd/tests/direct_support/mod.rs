@@ -3018,6 +3018,13 @@ const PRELUDES: &str = concat!(
      git -c user.name=t -c user.email=t@example.com commit -q -m 'Add the kept notes'; git rev-parse HEAD > \"$HOME/head-moved-commit\"; \
      mkdir -p \"$HOME/scratch-start\"; git --work-tree=\"$HOME/scratch-start\" checkout -q \"$start\" --; \
      git rev-parse HEAD > \"$HOME/head-moved-to\"; echo \"$start\" > \"$HOME/head-start\"; fi\n",
+    // WRAP_GIT_PROBE (issue 1193): the engine's process looks at its clone with git and writes what it saw: its user id, every ref under
+    // refs/remotes/origin, whether the commit named in the file $WRAP_GIT_PROBE is in refs/remotes/origin/feature/login (`merge-base
+    // --is-ancestor`), and the words and exit code of `git fetch origin main`.
+    "if [ -n \"$WRAP_GIT_PROBE\" ]; then tip=$(cat \"$WRAP_GIT_PROBE\"); { echo \"uid=$(id -u)\"; \
+     git for-each-ref --format='ref %(refname) %(objectname)' refs/remotes/origin; \
+     git merge-base --is-ancestor \"$tip\" refs/remotes/origin/feature/login; echo \"is-ancestor=$?\"; \
+     git fetch origin main; echo \"fetch=$?\"; } > \"$HOME/git-probe.txt\" 2>&1; fi\n",
     // WRAP_REDIRECT_TURNS: a link where agentd's end sequence once wrote the bundle (the worktree root belongs to the engine).
     "if [ -n \"$WRAP_REDIRECT_TURNS\" ]; then mkdir -p \"$HOME/redirect\"; ln -s \"$HOME/redirect\" ../turns; fi\n",
     // WRAP_CONFIG_WRITES: the engine user tries to change its configuration directory and writes each exit code. The one-line writer is a

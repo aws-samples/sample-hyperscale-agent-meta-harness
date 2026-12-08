@@ -161,9 +161,14 @@ mod i1173_wording_1_78_0;
 
 mod i1174_goal_stop_member;
 
+mod i1193_fetch_branches;
+
 mod i1198_effort_switch_member;
 
+mod i1217_fetch_base;
+
 mod i775_no_stand_in;
+
 mod i888_records_at_start;
 
 mod mcp_template;

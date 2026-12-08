@@ -650,11 +650,19 @@ mod i1167_redaction_cost;
 
 mod i1174_goal_stop;
 
+mod i1182_tool_call_id_secrets;
+
+mod i1183_split_progress_secrets;
+
+mod i1193_fetch_branches;
+
 mod i1194_large_listings;
 
 mod i1198_effort_step;
 
 mod i1198_effort_summary;
+
+mod i1215_window_share;
 
 mod i605_conflict_409;
 

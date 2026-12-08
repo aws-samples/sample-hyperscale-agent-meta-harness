@@ -42,6 +42,14 @@ pub const WAIT_STOP_HINT: &str = "wait-repeated";
 pub const MESSAGE_PROGRESS_CHARS: usize = 2_000;
 /// A tail cut inside a word looks for a line or a word start in this fraction of its first characters (a fourth: 500 of 2,000).
 pub const TAIL_START_WINDOW: usize = 4;
+/// Issue 1183: the most characters of the start of a text the run hides (a session value or one of its encoded forms,
+/// [`SecretSet::open_start`]) that a progress line shows at its end. A longer such ending holds the line back until the next piece of
+/// the message shows whether the value goes on; an ending this short goes out at once, as ordinary words end in such letters.
+pub const PROGRESS_SHOWN_START_CHARS: usize = 3;
+/// Issue 1183: the longest a held progress line waits for the next piece. At this limit (a timer, and the next chunk, check it) the line
+/// goes out without the ending it was held for, as it does when the message ends (a tool call, the prompt's answer, a new prompt) and
+/// when the collector ends; the ending is never shown unless a later piece shows it was no value.
+pub const PROGRESS_HOLD_LIMIT: Duration = Duration::from_secs(10);
 /// The tool call ids the attempt facts remember as resolved, to count a repeated terminal update once.
 const RESOLVED_REMEMBERED: usize = 64;
 
@@ -102,6 +110,44 @@ pub struct DirectCollector {
     limit_miss_told: bool,
     /// The watch of the session's storage ([`Self::with_storage_watch`]); `None` for a run that has none.
     storage: Option<crate::direct::storage_watch::StorageWatch>,
+    /// Issue 1183: the progress line that waits because its end could start a hidden text; `None` while none waits.
+    held: Option<HeldLine>,
+}
+
+/// Issue 1183: a progress line held back ([`PROGRESS_SHOWN_START_CHARS`], [`PROGRESS_HOLD_LIMIT`]). `slot` holds the line without the
+/// ending it waits for; whoever takes it out (the timer task at the limit, or the collector) records it, under the slot's lock, so the
+/// line goes out once and before any later line.
+struct HeldLine {
+    since: Instant,
+    slot: Arc<std::sync::Mutex<Option<String>>>,
+    timer: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for HeldLine {
+    /// The time only; the held text is never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeldLine")
+            .field("since", &self.since)
+            .finish()
+    }
+}
+
+/// The payload of the progress line of the message: its tail cut where a line or a word starts. Every
+/// message progress line goes out through here: the one written at once, the whole line after a hold, and a held line released.
+fn message_line(text: &str) -> Value {
+    json!({
+        "turn": DIRECT_TURN,
+        "kind": "message",
+        "text": tail_from_word(text, MESSAGE_PROGRESS_CHARS),
+    })
+}
+
+/// Records what `slot` still holds, under its lock.
+fn release_slot(rec: &EventRecorder, slot: &std::sync::Mutex<Option<String>>) {
+    let mut slot = slot.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(text) = slot.take() {
+        rec.record(EventType::TurnProgress, message_line(&text));
+    }
 }
 
 impl DirectCollector {
@@ -135,6 +181,7 @@ impl DirectCollector {
             wait_stops_forgiven: 0,
             limit_miss_told: false,
             storage: None,
+            held: None,
         }
     }
 
@@ -258,6 +305,18 @@ impl DirectCollector {
 
     fn clean(&self, text: &str) -> String {
         self.secrets.redact(&clean_message(text))
+    }
+
+    /// Issue 1182: a field the engine sent, as it goes into an event: a string through [`Self::clean`], any other value with every
+    /// string in it through the run's set ([`SecretSet::redact_json`]), and a field the engine left out as `null`. Every field the
+    /// collector copies from the engine into an event (a tool call's `toolCallId`, `title`, `kind` and `status`, a call update's
+    /// `toolCallId` and `status`, a permission request's `toolCallId` and `title`) passes here.
+    fn engine_field(&self, field: Option<&Value>) -> Value {
+        match field {
+            Some(Value::String(s)) => Value::String(self.clean(s)),
+            Some(other) => self.secrets.redact_json(other),
+            None => Value::Null,
+        }
     }
 
     /// The engine's final message: the text after its last tool call, else the last words before it; control characters removed.
@@ -471,7 +530,8 @@ impl DirectCollector {
     /// A new prompt starts (a resume, a nudge): the final message belongs to the last prompt, so what the earlier prompts said is
     /// dropped, and the facts of the attempt start over.
     pub fn begin_prompt(&mut self) {
-        // A prompt that ended without its answer (a watchdog, a cancel) did not write its last words yet.
+        // A prompt that ended without its answer (a watchdog, a cancel) did not write its last words yet, and a line still held goes
+        // out without the ending it waited for.
         self.message_ended();
         self.recorder.begin_prompt();
         self.prompts_sent = self.prompts_sent.saturating_add(1);
@@ -718,6 +778,10 @@ impl DirectCollector {
     }
 
     fn progress_if_due(&mut self) {
+        // Issue 1183: a line waits for this piece. A hold the timer already ended at the limit lets the piece go on to the spacing below.
+        if self.held.is_some() && self.progress_held() {
+            return;
+        }
         let due = self
             .last_progress
             .is_none_or(|t| t.elapsed() >= MESSAGE_PROGRESS_EVERY);
@@ -730,26 +794,125 @@ impl DirectCollector {
 
     /// The message ends: its prompt was answered, a tool call starts or the next prompt begins. Text that came after the
     /// last progress line goes out once more, so the last line of the message reaches its last words and not only its first chunk. A message whose
-    /// text was all written, and one with no text, write nothing.
+    /// text was all written, and one with no text, write nothing. A line held for the start of a hidden text (issue 1183) goes out
+    /// without the ending it waited for; it already carries the newest text, and a line this write would hold goes out the same way.
     pub fn message_ended(&mut self) {
-        if self.unwritten && !self.current.trim().is_empty() {
+        if self.held.is_some() {
+            self.release_held();
+        } else if self.unwritten && !self.current.trim().is_empty() {
             self.write_progress();
+            self.release_held();
         }
         self.unwritten = false;
     }
 
+    /// Writes the latest message as a progress line, or holds it when its end could start a hidden text (issue 1183).
     fn write_progress(&mut self) {
         self.last_progress = Some(Instant::now());
         self.unwritten = false;
         let text = self.clean(&self.current);
-        self.rec.record(
-            EventType::TurnProgress,
-            json!({
-                "turn": DIRECT_TURN,
-                "kind": "message",
-                "text": tail_from_word(&text, MESSAGE_PROGRESS_CHARS),
-            }),
-        );
+        match self.open_start(&text) {
+            Some(cut) => self.hold(text[..cut].to_string()),
+            None => self
+                .rec
+                .record(EventType::TurnProgress, message_line(&text)),
+        }
+    }
+
+    /// Issue 1183: where `text` (redacted) must be cut so that its end shows at most [`PROGRESS_SHOWN_START_CHARS`] of the start of a
+    /// text the run hides; `None` when nothing needs to wait.
+    fn open_start(&self, text: &str) -> Option<usize> {
+        self.secrets
+            .open_start(text)
+            .filter(|&(_, shown)| shown > PROGRESS_SHOWN_START_CHARS)
+            .map(|(at, _)| at)
+    }
+
+    /// Issue 1183: the line waits from now on, showing `shown` when the limit ends; a timer task records it then unless the collector
+    /// did before. Without a runtime (a plain test) no timer runs, and the next chunk, the message's end or the collector's end release it.
+    fn hold(&mut self, shown: String) {
+        let since = Instant::now();
+        let slot = Arc::new(std::sync::Mutex::new(Some(shown)));
+        let timer = tokio::runtime::Handle::try_current().ok().map(|rt| {
+            let (rec, slot) = (self.rec.clone(), slot.clone());
+            rt.spawn(async move {
+                tokio::time::sleep_until(since + PROGRESS_HOLD_LIMIT).await;
+                release_slot(&rec, &slot);
+            })
+        });
+        self.held = Some(HeldLine { since, slot, timer });
+    }
+
+    /// Issue 1183: a chunk arrived while a line waits. The whole line goes out at once when its end no longer starts a hidden text (it
+    /// was no value, or the value is now whole and hidden); at the limit the line goes out without the ending; else it waits on with
+    /// the newer text. Returns `false` when the timer had already released the line at the limit: the hold is over, that release is
+    /// the newest progress line, and the chunk takes the 5 s spacing from it like any other (so the message's end still writes it).
+    fn progress_held(&mut self) -> bool {
+        let Some((since, slot)) = self.held.as_ref().map(|h| (h.since, h.slot.clone())) else {
+            return false;
+        };
+        let text = self.clean(&self.current);
+        let open = self.open_start(&text);
+        let mut shown = slot.lock().unwrap_or_else(|p| p.into_inner());
+        if shown.is_none() {
+            drop(shown);
+            self.last_progress = Some(since + PROGRESS_HOLD_LIMIT);
+            self.held = None;
+            return false;
+        }
+        match open {
+            None => {
+                drop(shown);
+                if let Some(held) = self.held.take() {
+                    self.end_hold(held, Some(&text));
+                }
+            }
+            Some(cut) => {
+                *shown = Some(text[..cut].to_string());
+                drop(shown);
+                if since.elapsed() >= PROGRESS_HOLD_LIMIT {
+                    self.release_held();
+                }
+            }
+        }
+        true
+    }
+
+    /// Issue 1183: a held line goes out now without the ending it waited for (the message's end, the limit).
+    fn release_held(&mut self) {
+        if let Some(held) = self.held.take() {
+            self.end_hold(held, None);
+        }
+    }
+
+    /// Ends `held`: its timer stops, and `whole` (the line to show in place of the held one) or else what the slot holds is recorded,
+    /// under the slot's lock.
+    fn end_hold(&mut self, held: HeldLine, whole: Option<&str>) {
+        if let Some(timer) = &held.timer {
+            timer.abort();
+        }
+        let mut slot = held.slot.lock().unwrap_or_else(|p| p.into_inner());
+        let shown = slot.take();
+        match (whole, shown) {
+            (Some(text), _) => self.rec.record(EventType::TurnProgress, message_line(text)),
+            (None, Some(text)) => self
+                .rec
+                .record(EventType::TurnProgress, message_line(&text)),
+            (None, None) => {}
+        }
+        self.last_progress = Some(Instant::now());
+    }
+}
+
+impl Drop for DirectCollector {
+    /// Issue 1183: a line still held goes out without the ending it waited for.
+    fn drop(&mut self) {
+        if let Some(held) = self.held.take() {
+            if let Some(timer) = &held.timer {
+                timer.abort();
+            }
+            release_slot(&self.rec, &held.slot);
+        }
     }
 }
 
@@ -817,7 +980,8 @@ impl AcpHandler for DirectCollector {
                 }
             }
             "tool_call" => {
-                // The message before the call ends here: what the 5 s spacing held back goes out before the call's summary.
+                // The message before the call ends here: what the 5 s spacing held back goes out before the call's summary, and a line
+                // held for a value's start goes out without that ending (issue 1183).
                 self.message_ended();
                 self.tool_calls += 1;
                 self.start_call(update);
@@ -845,10 +1009,10 @@ impl AcpHandler for DirectCollector {
                 self.rec.record(
                     EventType::ToolSummary,
                     json!({
-                        "toolCallId": update.get("toolCallId"),
+                        "toolCallId": self.engine_field(update.get("toolCallId")),
                         "title": title,
-                        "kind": update.get("kind"),
-                        "status": update.get("status"),
+                        "kind": self.engine_field(update.get("kind")),
+                        "status": self.engine_field(update.get("status")),
                     }),
                 );
             }
@@ -879,8 +1043,8 @@ impl AcpHandler for DirectCollector {
                 self.rec.record(
                     EventType::TurnProgress,
                     json!({
-                        "toolCallId": update.get("toolCallId"),
-                        "status": update.get("status"),
+                        "toolCallId": self.engine_field(update.get("toolCallId")),
+                        "status": self.engine_field(update.get("status")),
                     }),
                 );
             }
@@ -899,7 +1063,7 @@ impl AcpHandler for DirectCollector {
         self.rec.record(
             EventType::PermissionRequested,
             json!({
-                "toolCallId": params.pointer("/toolCall/toolCallId").and_then(Value::as_str).unwrap_or_default(),
+                "toolCallId": self.clean(params.pointer("/toolCall/toolCallId").and_then(Value::as_str).unwrap_or_default()),
                 "allowed": true,
                 "auto": true,
                 "title": params

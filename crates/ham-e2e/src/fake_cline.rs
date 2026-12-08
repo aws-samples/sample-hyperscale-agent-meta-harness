@@ -363,7 +363,9 @@ fn record_pid(pidfile: Option<&Path>, pid: u32) {
 
 /// Leaves a `sleep` to init, the way a tool command that forks and exits does: a short-lived shell starts it in the background and
 /// ends at once. The shell text holds only the command, its duration and a `&`; no expansion is involved. The sleep's duration is unique
-/// (it carries the clock's nanoseconds), so its pid is found in the process list by its command line and recorded in `pidfile`.
+/// (it carries the clock's nanoseconds), so its pid is found in the process list by its command line ([`pid_of_sleep`]) and recorded in `pidfile`.
+/// The log says the length (`orphan-start length=<length> shell-ok=<bool>`) and whether the pid was found (`orphan-found`,
+/// `orphan-not-found`), so a test that times out can name the processes that hold the length.
 fn leave_orphan(sh: &Shared, secs: u64, pidfile: Option<&Path>) {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -380,21 +382,34 @@ fn leave_orphan(sh: &Shared, secs: u64, pidfile: Option<&Path>) {
         .status()
         .is_ok_and(|s| s.success());
     if !started {
+        sh.log(&format!("orphan-start length={length} shell-ok=false"));
         return;
     }
-    let end = Instant::now() + Duration::from_secs(3);
+    sh.log(&format!("orphan-start length={length} shell-ok=true"));
+    let end = Instant::now() + Duration::from_secs(ORPHAN_LOOKUP_S);
     while Instant::now() < end {
         if let Some(pid) = pid_of_sleep(&length) {
+            sh.log(&format!("orphan-found length={length} pid={pid}"));
             record_pid(pidfile, pid);
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    sh.log(&format!(
+        "orphan-not-found length={length} after {ORPHAN_LOOKUP_S} s"
+    ));
 }
 
-/// The pid of the process whose command line is `sleep <length>`.
+/// How long [`leave_orphan`] looks for the orphan's pid: as long as a test waits for it (10 s), since a loaded host can take
+/// seconds to start the shell and the program it starts.
+const ORPHAN_LOOKUP_S: u64 = 10;
+
+/// The pid of the sleep whose last argument is `length`, however the machine packages `sleep` (issue 1199). A plain binary started
+/// by the shell shows `sleep <length>`; a multi-call coreutils that runs `sleep` through an interpreter line shows
+/// `/usr/bin/coreutils --coreutils-prog-shebang=sleep /usr/bin/sleep <length>`. The process is the sleep when its last word is the
+/// length and a word before it is `sleep` or `--coreutils-prog-shebang=sleep`. The shell that starts it holds `sleep <length> &` as
+/// one word and is never taken for it; the length carries the clock's nanoseconds, so no other process is.
 fn pid_of_sleep(length: &str) -> Option<u32> {
-    let want = [b"sleep".as_slice(), length.as_bytes()];
     for entry in std::fs::read_dir("/proc").ok()?.filter_map(Result::ok) {
         let Some(pid) = entry
             .file_name()
@@ -410,11 +425,20 @@ fn pid_of_sleep(length: &str) -> Option<u32> {
             .split(|b| *b == 0)
             .filter(|w| !w.is_empty())
             .collect();
-        if words == want {
+        let Some((last, before)) = words.split_last() else {
+            continue;
+        };
+        if *last == length.as_bytes() && before.iter().any(|w| runs_sleep(w)) {
             return Some(pid);
         }
     }
     None
+}
+
+/// Whether one word of a command line names the program `sleep`: the word itself, or the program argument with which a multi-call
+/// coreutils runs it from an interpreter line.
+fn runs_sleep(word: &[u8]) -> bool {
+    word == b"sleep" || word == b"--coreutils-prog-shebang=sleep"
 }
 
 /// Starts the shell tool: a `sleep` of its own in a group of its own; its pid goes to `pidfile` from here. With `orphan` a second

@@ -243,7 +243,7 @@ phase_inputs() {
   { [[ $STAGE =~ $re_stage ]] && [ "$STAGE" != live ] && [ "$STAGE" != drill ]; } ||
     fail "SETUP_STAGE must be direct or another stage name (a lowercase letter and at most 10 lowercase letters or digits), not $STAGE"
   # The first words of names that are no stage's (scripts/lib/aws_target.py RESERVED_STAGE_WORDS, the same list and message).
-  case $STAGE in a5|a7|attachments|aws|backend|binfmt|build|cache|completion|creds|dev|disk|e2e|env|fleet|gates|goal|h2h|host|invlog|p|pr|prcheck|research|sandbox|scanner|scorer|semgrep|setup|shell|slot|stage|tag|tui) fail "SETUP_STAGE: the stage name $STAGE is reserved: names that begin hamh-$STAGE- or hamh_${STAGE}_ belong to something that is not a stage; choose another stage name" ;; esac
+  case $STAGE in a5|a7|attachments|aws|backend|binfmt|build|cache|completion|creds|dev|disk|e2e|env|fetch|fleet|gates|goal|h2h|host|invlog|p|pr|prcheck|research|sandbox|scanner|scorer|semgrep|setup|shell|slot|stage|tag|tui) fail "SETUP_STAGE: the stage name $STAGE is reserved: names that begin hamh-$STAGE- or hamh_${STAGE}_ belong to something that is not a stage; choose another stage name" ;; esac
   [ "$AZS" = 1 ] || fail "SETUP_AZS must be 1, not $AZS"
   [[ ${SETUP_SOURCE_KEY:-} =~ $re_src ]] || fail "SETUP_SOURCE_KEY must be source/<40 hex commit>.zip, not '${SETUP_SOURCE_KEY:-}'"
   [[ ${SETUP_CONFIG_KEY:-} =~ $re_cfg ]] || fail "SETUP_CONFIG_KEY must be config/accounts-<12 hex>.json, not '${SETUP_CONFIG_KEY:-}'"

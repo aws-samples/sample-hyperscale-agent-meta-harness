@@ -6,7 +6,8 @@
 //! - `calls` tool calls in a row with an unchanged tree and no new text from the model (a new text or a change of the tree starts the
 //!   count again);
 //! - `window` of wall-clock time since the tree last changed, with at least `min_calls` tool calls in it (a build or a test run that
-//!   takes the whole window is one or two calls, not a poll).
+//!   takes the whole window is one or two calls, not a poll) counted as no progress, and those at least one sixth of the window's calls
+//!   ([`WINDOW_SHARE`]; issue 1215: a review that made 65 calls of new work and 10 of no progress in 20 minutes is not stopped by the window).
 //!
 //! A third input: evidence that a command of the engine's user is running ([`Command`], sampled by the module every few seconds,
 //! see [`command`](super::command)). A model that starts a long test run in the background can only wait for it with calls (the shell tool
@@ -120,6 +121,11 @@ pub const MIN_NEW_LINES: usize = 3;
 /// The most distinct lines of one answer that are read; a longer answer is read as far as this.
 const MAX_LINES: usize = 5_000;
 
+/// The window stops only when the calls counted as no progress are at least one in this many of the window's calls (issue 1215): the counted
+/// calls times 6 reach the counted and the credited calls together. A read-only review ended at 10 of 75 (13 percent) goes on; the recorded runs
+/// without the hold (23 to 47 percent counted) and the live stop of 12 of 62 (19 percent) stop where they stopped.
+pub const WINDOW_SHARE: u32 = 6;
+
 /// The most CPU readings the watch keeps (a reading every few seconds over the window is a few hundred).
 const MAX_CPU_LOG: usize = 20_000;
 
@@ -221,6 +227,9 @@ pub struct Watch {
     new_budget: u32,
     /// The calls credited since the last change of the tree or boundary.
     new_used: u32,
+    /// The calls credited since the window began: the last change of the tree, boundary or busy stretch (issue 1215: the share of
+    /// [`WINDOW_SHARE`] is taken of the calls of the window, and a busy stretch starts the window's counts again).
+    window_new: u32,
     /// What the calls of the run asked ([`input_key`]) and the lines of what came back ([`output_key`]), for the whole run.
     seen_in: HashSet<u64>,
     seen_lines: HashSet<u64>,
@@ -289,6 +298,7 @@ impl Watch {
             busy_seen: false,
             new_budget: 0,
             new_used: 0,
+            window_new: 0,
             seen_in: HashSet::new(),
             seen_lines: HashSet::new(),
             open: HashMap::new(),
@@ -399,6 +409,7 @@ impl Watch {
     fn forgive(&mut self, now: Instant, pct: u32, span: Duration) {
         self.run_calls = 0;
         self.calls_since_change = 0;
+        self.window_new = 0;
         self.since = now;
         self.unfolded.clear();
         self.open.clear();
@@ -545,6 +556,7 @@ impl Watch {
             return;
         }
         self.new_used += 1;
+        self.window_new = self.window_new.saturating_add(1);
         if open.text_gen == self.text_gen {
             self.run_calls = self.run_calls.saturating_sub(1);
         }
@@ -745,6 +757,7 @@ impl Watch {
         self.unfolded.clear();
         self.open.clear();
         self.new_used = 0;
+        self.window_new = 0;
         self.protected = Duration::ZERO;
         self.last_eval = now;
     }
@@ -890,7 +903,14 @@ impl Watch {
         }
         // The time a command or a helper agent was seen running is paused, not forgiven: it is left out of the wait and the rest stays.
         let waited = elapsed.saturating_sub(self.protected);
-        if waited >= self.limits.window && self.calls_since_change >= self.limits.min_calls {
+        // Issue 1215: the window stops only when the calls counted as no progress are at least one sixth of its calls
+        // ([`WINDOW_SHARE`]); a window whose calls are nearly all new work is a run that reads and checks, not a poll.
+        let counted_share = u64::from(self.calls_since_change) * u64::from(WINDOW_SHARE);
+        let window_calls = u64::from(self.calls_since_change) + u64::from(self.window_new);
+        if waited >= self.limits.window
+            && self.calls_since_change >= self.limits.min_calls
+            && counted_share >= window_calls
+        {
             let view = self.cpu_view(self.limits.window);
             if let CpuView::Progress { pct, span } = view {
                 self.forgive(now, pct, span);

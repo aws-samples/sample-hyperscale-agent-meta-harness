@@ -113,6 +113,7 @@ fn req(reads: Vec<ReadRepo>) -> StageRequest {
         from_run: None,
         container_signals: None,
         read_repos: reads,
+        fetch_branches: Vec::new(),
     }
 }
 

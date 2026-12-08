@@ -14,9 +14,10 @@
 use crate::error::RunSessionError;
 use crate::ops::Deps;
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, StageLock, Store, Tokens};
-use harness_protocol::common::{parse_utc_unix, rfc3339_of_unix};
+use harness_protocol::common::{Engine, parse_utc_unix, rfc3339_of_unix};
 use harness_protocol::direct::{HOLD_LOOK_AGAIN_S, QUEUE_LOOK_AGAIN_S, next_update_look};
 use harness_protocol::goal::GoalStatus;
+use harness_protocol::orchestration::RunCompletedPayload;
 use harness_protocol::store::RunItem;
 use serde::Serialize;
 use serde_json::json;
@@ -44,6 +45,11 @@ pub enum Look {
     Start,
     /// The run never starts: the reason, which begins `did not start:`.
     Never(String),
+    /// Issue 1213: the run never starts because the run it waits for delivered with an outcome other than the one that its engine reported
+    /// done: the reason, which begins `did not start:` and names that run and its outcome label. The held run's item keeps it as its
+    /// `statusReason`, so the run list says why: its condition alone (`did not start (waited for run <id>)`) would hide that the run before
+    /// it delivered.
+    NotDone(String),
     /// The run no longer waits (cancelled, or ended): nothing to do.
     Nothing,
 }
@@ -90,9 +96,17 @@ fn waits_for_run(r: &RunItem) -> Option<&str> {
 
 /// The decision of the `look`th look; pure. `chain` is the run the held run waits for and, while a run of it waits for another run, the
 /// run that one waits for; the chain's head is its first run that waits for no run. A run that waits for another starts when that run has
-/// delivered (`GoalStatus::is_delivered`) and no cancel was recorded on it. While that run is `active` the held run looks again after
-/// [`pause_after_look_s`], or at the start time of the chain's head when the head waits for a later one: no run of the chain starts before.
-pub fn decide(held: &RunItem, chain: &[RunItem], now_s: i64, look: u32) -> Look {
+/// delivered (`GoalStatus::is_delivered`), no cancel was recorded on it, and (issue 1213) `end`, the newest `run.completed` the harness
+/// wrote for it ([`Store::run_completed`]), records the outcome that its engine reported done ([`after_delivery`]). While that run is
+/// `active` the held run looks again after [`pause_after_look_s`], or at the start time of the chain's head when the head waits for a
+/// later one: no run of the chain starts before.
+pub fn decide(
+    held: &RunItem,
+    chain: &[RunItem],
+    end: Option<&RunCompletedPayload>,
+    now_s: i64,
+    look: u32,
+) -> Look {
     if held.status != GoalStatus::Active {
         return Look::Nothing;
     }
@@ -134,7 +148,7 @@ pub fn decide(held: &RunItem, chain: &[RunItem], now_s: i64, look: u32) -> Look 
         ));
     }
     if named.status.is_delivered() {
-        return Look::Start;
+        return after_delivery(a, named, end, now_s, look);
     }
     let word = serde_json::to_value(named.status)
         .ok()
@@ -143,6 +157,39 @@ pub fn decide(held: &RunItem, chain: &[RunItem], now_s: i64, look: u32) -> Look 
     Look::Never(format!(
         "did not start: run {a} ended {word} without delivering"
     ))
+}
+
+/// Issue 1213: the decision for a run that waits for run `a`, which has delivered and has no cancel recorded on it. Only the outcome that
+/// its engine reported done (root invariant 1: the harness counted a changed file) starts the held run; the outcome is the one of `end`,
+/// the harness's own `run.completed` of that run, never a helper model's text. Any other outcome leaves the held run not started, and
+/// its reason names the run and the label of that outcome as the event recorded it ([`Look::NotDone`]). A delivered run whose end
+/// is not recorded yet (`finalize` moves the status first and writes `run.completed` after it) is looked at again after
+/// [`pause_after_look_s`].
+fn after_delivery(
+    a: &str,
+    named: &RunItem,
+    end: Option<&RunCompletedPayload>,
+    now_s: i64,
+    look: u32,
+) -> Look {
+    let Some(end) = end else {
+        return Look::Wait(now_s.saturating_add(pause_after_look_s(look)));
+    };
+    match end.outcome {
+        Some(o) if o.is_reported_done() => Look::Start,
+        Some(o) => {
+            let label = end.label.clone().unwrap_or_else(|| {
+                o.label_for_engine(Engine::or_default(named.engine), end.detail.as_deref())
+            });
+            Look::NotDone(format!(
+                "did not start: run {a} ended with the outcome {}",
+                label.trim()
+            ))
+        }
+        None => Look::NotDone(format!(
+            "did not start: run {a} ended without a recorded outcome"
+        )),
+    }
 }
 
 /// What a look found of the stage's deploy lock: control-api's judgement ([`control_api::admission::closes_the_stage`]).
@@ -276,8 +323,19 @@ where
         next = waits_for_run(&link).map(str::to_string);
         chain.push(link);
     }
+    // Issue 1213: the harness's record of how the named run ended, read only once that run has delivered.
+    let end = match chain.first() {
+        Some(named)
+            if held.status == GoalStatus::Active
+                && named.status.is_delivered()
+                && named.cancel_requested_at.is_none() =>
+        {
+            deps.store.run_completed(&named.run_id).await?
+        }
+        _ => None,
+    };
     let now_s = i64::try_from(deps.cfg.now_ms() / 1_000).unwrap_or(i64::MAX);
-    let own = decide(&held, &chain, now_s, checks);
+    let own = decide(&held, &chain, end.as_ref(), now_s, checks);
     // The lock is read only when the run would start now.
     let decision = if own == Look::Start {
         let stage = stage_at(&deps.sessions, now_s).await?;
@@ -296,6 +354,7 @@ where
     } else {
         own
     };
+    let keep = matches!(decision, Look::NotDone(_));
     match decision {
         Look::Nothing => Ok(answer("done", rfc3339_of_unix(now_s), checks, None)),
         Look::Wait(t) => Ok(answer("wait", rfc3339_of_unix(t), checks, None)),
@@ -314,13 +373,13 @@ where
             }
             Ok(answer("start", rfc3339_of_unix(now_s), checks, None))
         }
-        Look::Never(reason) => {
+        Look::Never(reason) | Look::NotDone(reason) => {
             // The frozen label of a run that ended before its prompt: `<engine> did not start`, with the reason as its detail.
             let state = json!({
                 "failure": {"Error": "HeldRunNotStarted", "Cause": reason},
                 "plan": {"result": {"outcome": "stopped_setup_failed", "detail": reason}},
             });
-            crate::finalize::mark_blocked(deps, run_id, &state).await?;
+            crate::finalize::mark_blocked_as(deps, run_id, &state, keep).await?;
             Ok(answer("done", rfc3339_of_unix(now_s), checks, Some(reason)))
         }
     }

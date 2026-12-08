@@ -114,6 +114,8 @@ pub fn direct_run_request(
         uploads: inputs.uploads.iter().map(|u| u.item.clone()).collect(),
         // Issue 1157: only the switch's `true` is sent; without it the stage deletes the uploads at the run's end.
         keep_uploads: args.keep_uploads.then_some(true),
+        // Issue 1193: the branches of the run's own repository that the session's clone gets, checked with the run's target.
+        fetch_branches: args.fetch_branches.clone(),
         test_command: inputs.test_command,
     })
 }

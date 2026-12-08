@@ -28,7 +28,8 @@
     { "id": "stage-bundle", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/input/repo.bundle", "roles": ["repo-gateway"], "producer": "store::s3::repo_bundle_key" },
     { "id": "stage-tree", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/input/tree.json", "roles": ["repo-gateway"], "producer": "store::s3::tree_key" },
     { "id": "stage-modes", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/input/repo-modes.yaml", "roles": ["repo-gateway"], "producer": "store::s3::repo_modes_key" },
-    { "id": "stage-read-copy", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/input/read/hamh-e2e-notes.bundle", "roles": ["repo-gateway"], "producer": "store::s3::read_bundle_key: a repository of readRepos, staged beside the run's base" }
+    { "id": "stage-read-copy", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/input/read/hamh-e2e-notes.bundle", "roles": ["repo-gateway"], "producer": "store::s3::read_bundle_key: a repository of readRepos, staged beside the run's base" },
+    { "id": "stage-fetch-branch", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/input/fetch/0.bundle", "roles": ["repo-gateway"], "producer": "store::s3::fetch_bundle_key: a branch of fetchBranches, staged beside the run's base" }
   ],
   "never": [
     { "id": "hidden-manifest", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/hidden/manifest.json", "roles": ["bundle-validator", "packager", "repo-gateway"], "producer": "store::s3::hidden_manifest_key: hidden tests are the verifier role's alone" },

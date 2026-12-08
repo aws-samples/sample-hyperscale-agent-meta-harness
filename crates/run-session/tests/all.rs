@@ -137,6 +137,10 @@ mod i1161_start_commit;
 
 mod i1174_goal_stop_stalled;
 
+mod i1193_prepare_fetch_branches;
+
+mod i1213_after_done;
+
 mod i906_detail_words;
 
 mod input_wait;

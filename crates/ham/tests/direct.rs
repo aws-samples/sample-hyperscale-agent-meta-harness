@@ -369,6 +369,7 @@ async fn the_servers_refusal_of_a_model_is_shown_verbatim_and_not_retried() {
         uploads: Vec::new(),
         test_command: None,
         keep_uploads: None,
+        fetch_branches: Vec::new(),
     };
     let e = api
         .start_direct_run(&request, "key-refused")

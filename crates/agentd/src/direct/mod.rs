@@ -29,6 +29,7 @@ pub mod earlier_records;
 pub mod engine_config;
 pub mod engine_stop;
 pub mod failover;
+pub mod fetch_branches;
 pub mod flow;
 pub mod fresh;
 pub mod git_settings;
@@ -1446,6 +1447,49 @@ async fn start_and_prompt(
         st.wt = None;
         return Err(e);
     }
+    // 4a'. Issue 1193: the branches of the run's own repository that the request names, which the repo-gateway staged under the run's own
+    // input, fetched into the clone as `refs/remotes/origin/<branch>`; then the clone's `origin` is sealed, so a fetch in the session says
+    // that it cannot fetch and how a branch comes in. Both before the start state of `.git/config` is read, so the end sequence keeps them.
+    if !start.fetch_branches.is_empty() {
+        // Issue 1217: with the base branch the request names (`main` for a follow-up), so a nesting is named before any download.
+        harness_protocol::direct::check_fetch_run(
+            &start.target,
+            harness_protocol::direct::clone_base(
+                start.base_ref.as_deref(),
+                start.continue_from.is_some(),
+            ),
+            &start.fetch_branches,
+        )
+        .map_err(|e| e.to_string())?;
+        let bucket = s3::split_uri(&req.request.uri)
+            .map(|(bucket, _)| bucket.to_string())
+            .ok_or_else(|| "branches to fetch: the request names no bucket".to_string())?;
+        mkdirs(&[&agent_data.join(fetch_branches::DIR)])?;
+        for (i, b) in start.fetch_branches.iter().enumerate() {
+            let uri = s3::uri(
+                &bucket,
+                &harness_protocol::store::s3::fetch_bundle_key(run, i),
+            );
+            start_read(
+                app,
+                &s3_objects,
+                "a branch to fetch",
+                &uri,
+                &creds,
+                &fetch_branches::bundle_path(&agent_data, i),
+            )
+            .await
+            .map_err(|e| fetch_branches::unplaced_words(b, &e))?;
+        }
+        fetch_branches::place(&wt, &agent_data, &start.fetch_branches).await?;
+        app.log.line(&format!(
+            "direct turn fetched branches: {} into the clone as origin/<branch>",
+            start.fetch_branches.len()
+        ));
+    }
+    fetch_branches::seal_origin(&wt)
+        .await
+        .map_err(|e| format!("worktree: {e}"))?;
     st.git_state = Some(GitState::snapshot(&wt).map_err(|e| format!("worktree: {e}"))?);
 
     // 4b. Issue 1082: the copies of the repositories the run reads, which the repo-gateway staged under the run's own input; the run's
@@ -1765,6 +1809,8 @@ async fn start_and_prompt(
         .with_optional_read_only(&agent_data.join(context::CONTEXT_DIR))
         .with_private(&agent_data.join("input"))
         .with_private(&agent_data.join("input.bundle"))
+        // Issue 1193: the branch bundles wait there for their fetch (`fetch_branches::DIR`).
+        .with_private(&agent_data.join(fetch_branches::DIR))
         // The rest of agentd's own state: the end sequence's files, its private repositories, and the credential socket's folder. None may
         // sit under a folder the engine is granted, the shared scratch directories included.
         .with_private(&agent_data.join("turns"))

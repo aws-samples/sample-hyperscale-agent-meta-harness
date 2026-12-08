@@ -288,6 +288,13 @@ pub fn predates_read_repos_words() -> String {
     "this stage predates repositories read by a run, so it cannot start a run with --read; start the run without it or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
 }
 
+/// What `ham` says when the stage predates the branches a run fetches into its clone (`--fetch-branch`, protocol 1.80.0, issue 1193): one
+/// sentence that names the option and `ham update`. Such a stage would start the run without the branches the prompt may count on, so the
+/// request is not sent again without the member.
+pub fn predates_fetch_branches_words() -> String {
+    "this stage predates branches fetched into a run, so it cannot start a run with --fetch-branch; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run without it".to_string()
+}
+
 /// What `ham` says when the stage predates files uploaded before a run starts (issue 1146, protocol 1.74.0): a file of `--attach` that does
 /// not fit in one request, and the two ways out. Such a stage would start the run without the file, so the request is not sent again without
 /// the member.
@@ -1128,6 +1135,23 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-read-repos".into(),
                         message: predates_read_repos_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // Issue 1193: the branches the session's clone gets, the `fetchBranches` member (protocol 1.80.0). The request is not sent again
+        // without the member: a stage that predates it would start the run without the branches the prompt may count on.
+        let result = match (result, !req.fetch_branches.is_empty()) {
+            (Err(ApiError::Http { status: 400, error }), true)
+                if names_member(&error, &body, "fetchBranches") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-fetch-branches".into(),
+                        message: predates_fetch_branches_words(),
                         request_id: error.request_id,
                     },
                 });

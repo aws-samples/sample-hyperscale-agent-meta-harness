@@ -1,7 +1,8 @@
 //! Issue 1145: one look of the stage's hold machine at a held run (`hold-check`). The op answers `wait` with the time of the next look,
 //! `start` after the one conditional write that takes the condition off the Run item (the machine then starts the run machine), or `done`.
-//! A run that waits for another starts when that run has delivered (complete, paused or stalled, with no cancel recorded on it); when that
-//! run ends without delivering, the held run is blocked with the reason and never starts. `prepare` refuses a run that still waits.
+//! A run that waits for another starts when that run has delivered (complete, paused or stalled, with no cancel recorded on it) with the
+//! outcome that its engine reported done (issue 1213, `tests/i1213_after_done.rs`); when that run ends without delivering, the held run is
+//! blocked with the reason and never starts. `prepare` refuses a run that still waits.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -61,7 +62,8 @@ fn after() -> StartWhen {
     }
 }
 
-/// Run A beside the held run, with `status`, `cancel` recorded or not, and its own condition.
+/// Run A beside the held run, with `status`, `cancel` recorded or not, and its own condition. A run A that delivered with no cancel also
+/// gets the harness's end event with the outcome that its engine reported done (issue 1213: only that outcome starts the held run).
 fn add_a(mem: &Mem, status: GoalStatus, cancel: bool, cond: Option<StartWhen>) {
     let mut a = mem.run();
     a.run_id = A.to_string();
@@ -69,6 +71,24 @@ fn add_a(mem: &Mem, status: GoalStatus, cancel: bool, cond: Option<StartWhen>) {
     a.start_when = cond.map(Box::new);
     a.cancel_requested_at = cancel.then(|| "2026-12-03T23:00:00Z".to_string());
     mem.0.runs.lock().unwrap().insert(A.to_string(), a);
+    if status.is_delivered() && !cancel {
+        reported_done(mem, A, status);
+    }
+}
+
+/// The harness's `run.completed` of run `id`: delivered with `status` and the outcome that its engine reported done (issue 1213).
+fn reported_done(mem: &Mem, id: &str, status: GoalStatus) {
+    let outcome = harness_protocol::direct::DirectOutcome::ReportedDone;
+    let e = run_session::events::run_completed_as(
+        id,
+        1_000,
+        status,
+        outcome,
+        outcome.label_for(None),
+        None,
+        Vec::new(),
+    );
+    mem.0.events.lock().unwrap().insert(e.event_id.clone(), e);
 }
 
 #[tokio::test]

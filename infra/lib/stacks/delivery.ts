@@ -168,10 +168,11 @@ export class DeliveryStack extends Stack {
       // ...and adds it to the listing item ham doctor reads (listing only, never authorization).
       { Sid: "AllowlistIndex", Effect: "Allow", Action: "dynamodb:UpdateItem", Resource: table,
         Condition: { "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["REPOALLOW#INDEX"] } } },
-      // The copies of the repositories a run reads (`readRepos`) go under the run's own input too, which only the run's worker sessions read.
+      // The copies of the repositories a run reads (`readRepos`) and the bundles of the branches of the run's own repository that its clone gets
+      // (`fetchBranches`, issue 1193) go under the run's own input too, which only the run's worker sessions read.
       { Sid: "StageInputs", Effect: "Allow", Action: "s3:PutObject",
         Resource: [`${bucket}/runs/*/input/repo.bundle`, `${bucket}/runs/*/input/tree.json`, `${bucket}/runs/*/input/repo-modes.yaml`,
-          `${bucket}/runs/*/input/read/*.bundle`] },
+          `${bucket}/runs/*/input/read/*.bundle`, `${bucket}/runs/*/input/fetch/*.bundle`] },
       { Sid: "ReadVerifiedBundle", Effect: "Allow", Action: "s3:GetObject", Resource: verifiedBundle },
       dataKey(["s3", "dynamodb"]),
     ];

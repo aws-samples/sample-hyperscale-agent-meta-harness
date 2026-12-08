@@ -95,6 +95,7 @@ fn stage_req(target: &str) -> StageRequest {
         from_run: None,
         container_signals: None,
         read_repos: Vec::new(),
+        fetch_branches: Vec::new(),
     }
 }
 
@@ -106,6 +107,7 @@ fn s3_only_req() -> StageRequest {
         from_run: None,
         container_signals: None,
         read_repos: Vec::new(),
+        fetch_branches: Vec::new(),
     }
 }
 

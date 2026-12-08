@@ -1035,6 +1035,16 @@ async fn cmd_continue(
             Err(msg) => return fail(msg),
         },
     };
+    // Issue 1193: a follow-up that took its source run's target checks the branches to fetch against that target before anything is sent;
+    // issue 1217: and against `main`, where its clone holds the delivered head.
+    if let Err(e) = harness_protocol::direct::check_fetch_run(
+        &ham_core::request::run_target(&args.target),
+        harness_protocol::direct::clone_base(args.base.as_deref(), true),
+        &args.fetch_branches,
+    ) {
+        eprintln!("usage: {e}");
+        return USAGE;
+    }
     let note = FollowNote {
         target: serde_json::to_value(ham_core::request::run_target(&args.target))
             .unwrap_or_default(),

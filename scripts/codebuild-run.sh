@@ -26,7 +26,7 @@ stage_ok() {
   case "$1" in live|drill|""|[!a-z]*|*[!a-z0-9]*) return 1 ;; esac
   [ "${#1}" -le 11 ] || return 1
   # The first words of names that are no stage's (scripts/lib/aws_target.py RESERVED_STAGE_WORDS, the same list and message).
-  case "$1" in a5|a7|attachments|aws|backend|binfmt|build|cache|completion|creds|dev|disk|e2e|env|fleet|gates|goal|h2h|host|invlog|p|pr|prcheck|research|sandbox|scanner|scorer|semgrep|setup|shell|slot|stage|tag|tui) echo "codebuild-run: the stage name $1 is reserved: names that begin hamh-$1- or hamh_$1_ belong to something that is not a stage; choose another stage name" >&2; return 1 ;; esac
+  case "$1" in a5|a7|attachments|aws|backend|binfmt|build|cache|completion|creds|dev|disk|e2e|env|fetch|fleet|gates|goal|h2h|host|invlog|p|pr|prcheck|research|sandbox|scanner|scorer|semgrep|setup|shell|slot|stage|tag|tui) echo "codebuild-run: the stage name $1 is reserved: names that begin hamh-$1- or hamh_$1_ belong to something that is not a stage; choose another stage name" >&2; return 1 ;; esac
 }
 
 here="$(cd "$(dirname "$0")" && pwd)"

@@ -59,6 +59,15 @@ builds the payloads of all three.
   branch (the default branch when none is named) into its own scratch, bundles it with `HEAD`, verifies it and writes
   `runs/<run>/input/read/<name>.bundle`; the output lists each copy as `readRepos` (repo, ref, sha, key, sizeBytes, sha256). Tests:
   `tests/i1082_gateway_reads.rs`.
+- `stage` and branches to fetch (issue 1193): with `fetchBranches` (`StageRequest.fetch_branches`) the list passes `check_fetch_run` with
+  the target and the base branch (`baseRef`, `main` for `fromRun`; issue 1217) before any call, then `check_fetch_branches` resolves the run's
+  repository, checks a run without `baseRef` against its default branch (`check_fetch_base`: a branch that nests with the base is `Invalid`,
+  both named) and asks it for each branch (`ls-remote`) before anything is written; a missing one is `Invalid` with `--fetch-branch <branch>: <branch> does not exist in cc:<name>`. After `publish_base`
+  (whose bundle keeps `HEAD` and the base branch only), `stage_branches` fetches every branch in one call into the same scratch repository to
+  `refs/hamh/fetch/<i>`, bundles each alone with `^<base>` (or `-1` when the base reaches the tip), verifies it and writes
+  `runs/<run>/input/fetch/<i>.bundle`; a follow-up of a repository run does the same in the repository it loaded. The output lists each as
+  `fetchBranches` (branch, ref, sha, key, sizeBytes, sha256). Tests: `tests/i1193_gateway_fetch_branches.rs`,
+  `tests/i1217_gateway_fetch_base.rs`.
 - `stage` takes a repository target string or the run target (`repo`/`new-repo` stage that
   repository; `s3-only` makes no CodeCommit call and no allowlist read and bundles one empty-tree
   root commit by `ham-harness` at 2020-01-01T00:00:00Z on `main`, byte-identical on a rerun; a `baseRef` other than `main` is `Invalid` there). With `fromRun`
