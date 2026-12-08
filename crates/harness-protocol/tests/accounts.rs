@@ -611,3 +611,17 @@ fn a_variable_that_is_not_text_is_refused_by_name() {
     let e = paired_variable("HAMH_AWS_PROFILE", Some(bad), "CAH_AWS_PROFILE", None).unwrap_err();
     assert!(e.contains("HAMH_AWS_PROFILE") && e.contains("UTF-8"), "{e}");
 }
+
+/// Issue 738: the notice switch of the build script takes the values of ham-core's `envnames::silenced_by_env`, and nothing else.
+#[test]
+fn the_notice_switch_takes_the_values_of_the_client() {
+    use harness_protocol::accounts::{NO_NOTICES_ENV, notices_silenced};
+    assert_eq!(NO_NOTICES_ENV, "HAMH_NO_DEPRECATION_NOTICES");
+    for on in ["1", "true", "TRUE", "yes", "Yes", "on", " on "] {
+        assert!(notices_silenced(Some(OsStr::new(on))), "{on:?}");
+    }
+    for off in ["", "0", "false", "off", "no", "2", "y"] {
+        assert!(!notices_silenced(Some(OsStr::new(off))), "{off:?}");
+    }
+    assert!(!notices_silenced(None));
+}

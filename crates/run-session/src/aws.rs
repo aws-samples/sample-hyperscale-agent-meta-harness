@@ -640,6 +640,39 @@ impl Store for DynamoStore {
         }
     }
 
+    async fn repin_runtime(&self, run_id: &str, from: &str, pin: &Pin) -> Res<Pin> {
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::META))
+            .update_expression("SET runtimeVersion = :v, runtimeEndpoint = :e")
+            .condition_expression("runtimeEndpoint = :from")
+            .expression_attribute_values(":v", s(&pin.version))
+            .expression_attribute_values(":e", s(&pin.endpoint))
+            .expression_attribute_values(":from", s(from))
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(pin.clone()),
+            Err(e) if conditional_failed(&e) => {
+                // Another attempt of the run replaced the pin first (or the run is gone).
+                let run = self.get_run(run_id).await?;
+                run.and_then(|r| {
+                    Some(Pin {
+                        endpoint: r.runtime_endpoint?,
+                        version: r.runtime_version.unwrap_or_default(),
+                    })
+                })
+                .ok_or_else(|| {
+                    RunSessionError::Invalid(format!("run {run_id} has no Run item to pin"))
+                })
+            }
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
     async fn claim_instances_slot(&self, run_id: &str, max: u32) -> Res<bool> {
         // One item holds the run ids of the active Instances sessions as a string set. The condition admits a run that is already in the set (a
         // repeat counts once) and any run while the set is smaller than `max`; two runs racing for the last slot cannot both pass it.
@@ -693,6 +726,28 @@ impl Store for DynamoStore {
             .await
             .map(|_| ())
             .map_err(|e| unavailable(context(e)))
+    }
+
+    async fn set_active_run_phase(&self, run_id: &str, phase: GoalPhase) -> Res<bool> {
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::META))
+            .update_expression("SET #phase = :p")
+            .condition_expression("#status = :active")
+            .expression_attribute_names("#phase", "phase")
+            .expression_attribute_names("#status", "status")
+            .expression_attribute_values(":p", phase_word(phase))
+            .expression_attribute_values(":active", status_word(GoalStatus::Active))
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(true),
+            Err(e) if conditional_failed(&e) => Ok(false),
+            Err(e) => Err(unavailable(context(e))),
+        }
     }
 
     async fn set_run_status(&self, run: &RunItem, to: GoalStatus, event: &Envelope) -> Res<bool> {

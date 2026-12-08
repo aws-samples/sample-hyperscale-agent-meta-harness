@@ -47,6 +47,21 @@ fn clean(text: &str) -> String {
     redact_tokens(&display_line(text))
 }
 
+/// The number in "<n> rounds in a row" of a stop sentence (agentd's `goal::machine` words: "3 rounds in a row had no tool call",
+/// "ended 2 rounds in a row with the same last line"), or `None` for a sentence without it.
+fn rounds_in_a_row(sentence: &str) -> Option<u64> {
+    let (before, _) = sentence.split_once(" rounds in a row")?;
+    let digits: String = before
+        .chars()
+        .rev()
+        .take_while(char::is_ascii_digit)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    digits.parse().ok()
+}
+
 fn inline(e: &Envelope) -> Option<&Value> {
     match &e.payload {
         Payload::Inline { value } => Some(value),
@@ -144,9 +159,16 @@ impl GoalBrakeCard {
         }
     }
 
-    /// The counter line, when the round events gave one.
+    /// The counter line, when the round events gave one. The worker writes a round event at most once in a few seconds, so the last one
+    /// can count fewer rounds than the stop sentence counts in a row; the line then
+    /// says the loop ran at least the rounds of the sentence, and the status of the last round is not known from the events.
     fn counter(&self) -> Option<String> {
         let n = self.rounds?;
+        if let Some(in_a_row) = rounds_in_a_row(&self.headline).filter(|r| *r > n) {
+            return Some(format!(
+                "The goal loop ran at least {in_a_row} rounds; the round events counted {n} when they were last written."
+            ));
+        }
         let noun = if n == 1 { "round" } else { "rounds" };
         let last = match self.status.as_deref() {
             Some(s @ ("completed" | "aborted" | "failed")) => format!("the last one {s}"),

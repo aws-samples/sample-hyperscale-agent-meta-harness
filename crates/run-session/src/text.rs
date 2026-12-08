@@ -337,13 +337,16 @@ pub struct StarterCommit<'a> {
 }
 
 /// Issue 1095: the harness's sentence on the starter commit. The pull request holds every change from the head the repository had, the
-/// starter's own files among them unless the engine took them out, and the reader learns which files those are from the commit.
+/// starter's own files among them unless the engine took them out, and the reader learns which files those are from the commit. Issue 888:
+/// a first request can instead start on the commit that took records that earlier runs wrote out of the work tree, and the summary does not
+/// say which of the two it is, so the sentence names both and says what `git show --stat` lists for either.
 fn starter_sentence(s: &StarterCommit<'_>) -> String {
     let short = |sha: &str| sha.chars().take(12).collect::<String>();
     let (commit, base) = (short(s.commit), short(s.base));
     format!(
-        "Before the first prompt the harness committed the DOX starter `{commit}` on top of the repository's head `{base}`. This pull \
-         request shows the net changes from `{base}`; `git show --stat {commit}` lists the files the starter wrote."
+        "Before the first prompt the harness committed `{commit}` on top of the repository's head `{base}`: the DOX starter, or the removal \
+         of lifecycle records that earlier runs wrote. This pull request shows the net changes from `{base}`; `git show --stat {commit}` lists \
+         the files that commit wrote or removed."
     )
 }
 

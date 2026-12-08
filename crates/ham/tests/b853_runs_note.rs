@@ -7,7 +7,7 @@
 use crate::tagsfx;
 
 use crossterm::event::KeyCode;
-use ham::tui::{App, Screen};
+use ham::tui::{App, MouseState, Screen};
 use harness_protocol::api::v1::RunSummary;
 use serde_json::{Value, json};
 use tagsfx::*;
@@ -60,6 +60,35 @@ fn b853_the_runs_note_says_what_the_service_says_about_the_selected_runs_session
         note(&app),
         "3 runs",
         "TRIGGER PRESENT: a run whose session answers adds nothing"
+    );
+}
+
+/// The first screen with the mouse hint says the note of the selected run as the usual note does, the count of the runs `R`
+/// resumes included, and the hint follows on the same row.
+#[test]
+fn b853_the_first_screen_with_the_mouse_hint_counts_the_runs_to_resume_before_the_cancel_note() {
+    const HINT: &str = "mouse is on: hold Shift to select text with the terminal \u{b7} /mouse off";
+    let mut paused = serde_json::to_value(active(1, json!({}))).unwrap();
+    paused["status"] = json!("paused");
+    paused["statusReason"] = json!("total_time: the run used the total time it was given");
+    paused["resumeMode"] = json!("follow_up");
+    let mut app = app_with(
+        vec![
+            active(3, json!({"cancelRequestedAt": "2026-10-21T07:06:40Z"})),
+            serde_json::from_value(paused).unwrap(),
+        ],
+        vec![entry(&id(3), Some(&[])), entry(&id(1), Some(&[]))],
+    );
+    app.set_mouse(
+        MouseState {
+            on: true,
+            forced_off: false,
+        },
+        Some(HINT.into()),
+    );
+    assert_eq!(
+        note(&app),
+        format!("2 runs \u{b7} 1 to resume (R) \u{b7} cancel recorded \u{b7} {HINT}")
     );
 }
 

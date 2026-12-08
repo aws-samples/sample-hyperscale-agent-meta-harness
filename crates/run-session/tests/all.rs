@@ -137,6 +137,8 @@ mod i1161_start_commit;
 
 mod i1174_goal_stop_stalled;
 
+mod i906_detail_words;
+
 mod input_wait;
 
 mod lambda_glue;

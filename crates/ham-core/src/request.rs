@@ -110,6 +110,7 @@ pub fn direct_run_request(
         read_repos: args.read.clone(),
         start_when: None,
         content_filter_switch: None,
+        content_filter_lower_effort: None,
         uploads: inputs.uploads.iter().map(|u| u.item.clone()).collect(),
         // Issue 1157: only the switch's `true` is sent; without it the stage deletes the uploads at the run's end.
         keep_uploads: args.keep_uploads.then_some(true),
@@ -308,9 +309,9 @@ pub struct ResolvedRun {
     /// no stopped session's storage back and does not act on the worker's notice of an end. Unset and on send no member, so the request
     /// is the one an older client sends and a stage of an older release starts it.
     pub recover_after_stop: Option<bool>,
-    /// `run.remove_earlier_records` of the file: only `false` reaches the request, as `removeEarlierRecords` and only in a
-    /// follow-up, and the worker then leaves the lifecycle records of the run the follow-up continues in the work tree. Unset and on
-    /// send no member, so the request is the one an older client sends, and the service decides from how the earlier run ended.
+    /// `run.remove_earlier_records` of the file: only `false` reaches the request, as `removeEarlierRecords`, and the
+    /// worker then leaves the lifecycle records of earlier runs in the work tree, in a follow-up and in a first request. Unset and on send
+    /// no member, so the request is the one an older client sends; in a follow-up the service decides from how the earlier run ended.
     pub remove_earlier_records: Option<bool>,
     /// Provider data sharing for this run: `--provider-sharing` over `run.provider_sharing` of the file, off when neither is set. Only `true` reaches the
     /// request, as `providerSharing`, so the request of a user who never turns it on is the one an older client sends.
@@ -328,6 +329,9 @@ pub struct ResolvedRun {
     /// Issue 1151: `run.content_filter_switch` of the file: only `false` reaches the request, as `contentFilterSwitch`; on, or nothing set,
     /// sends no member.
     pub content_filter_switch: Option<bool>,
+    /// Issue 1198: `run.content_filter_lower_effort` of the file: only `false` reaches the request, as `contentFilterLowerEffort`; on, or
+    /// nothing set, sends no member.
+    pub content_filter_lower_effort: Option<bool>,
     /// Issue 1114: `run.pr_into_base` of the file: only `false` reaches the request, as `prIntoBase`; on, or nothing set, sends no member.
     pub pr_into_base: Option<bool>,
     /// Issue 1176: `--keep-uploads` or `run.keep_uploads = true` of the file: the request carries `keepUploads: true`, so the stage keeps the
@@ -394,6 +398,7 @@ impl ResolvedRun {
             .map(|r| with_memory_guard_settings(r, &self.memory_guard))
             .map(|r| with_idle_timeout_retries_setting(r, self.idle_timeout_retries))
             .map(|r| with_content_filter_switch_setting(r, self.content_filter_switch))
+            .map(|r| with_content_filter_lower_effort_setting(r, self.content_filter_lower_effort))
             .map(|r| with_pr_into_base_setting(r, self.pr_into_base))
             .map(|r| with_keep_uploads_setting(r, self.keep_uploads))
             .map(|r| with_limits_setting(r, &self.limits))
@@ -819,6 +824,10 @@ fn resolve_run_settings_of(
         Key::RunContentFilterSwitch,
         layer(false, run.content_filter_switch.is_some()),
     ));
+    origins.push((
+        Key::RunContentFilterLowerEffort,
+        layer(false, run.content_filter_lower_effort.is_some()),
+    ));
     origins.push((Key::RunPrIntoBase, layer(false, run.pr_into_base.is_some())));
     // Issue 1176: `--keep-uploads` keeps the uploads of this run whatever the file says; without it the file's `run.keep_uploads` decides.
     origins.push((
@@ -871,6 +880,7 @@ fn resolve_run_settings_of(
             .idle_timeout_retries
             .filter(|n| *n != harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES),
         content_filter_switch: run.content_filter_switch.filter(|on| !on),
+        content_filter_lower_effort: run.content_filter_lower_effort.filter(|on| !on),
         pr_into_base: run.pr_into_base.filter(|on| !on),
         keep_uploads: args.keep_uploads || run.keep_uploads == Some(true),
         limits: RunLimits {
@@ -1054,16 +1064,16 @@ pub fn with_recover_after_stop_setting(
 }
 
 /// `request` with the user's `run.remove_earlier_records` setting: a follow-up of a run that reported done starts without that
-/// run's lifecycle records by default, so only `false` is sent (`removeEarlierRecords: false`); on, or no setting, leaves the member out
-/// and the request as it was. The member rides only in a request that carries `continueFrom`. It means nothing in a first request, and
-/// a stage that predates it refuses a request that holds it, so a first request is the one an older client sends whatever the key says.
+/// run's lifecycle records by default, and so does a first request whose tree holds records only runs wrote.
+/// So only `false` is sent (`removeEarlierRecords:
+/// false`), in a first request as in a follow-up; on, or no setting, leaves the member out and the request as it was. A stage that
+/// predates the member refuses a request that holds it (`Api::start_direct_run` names it).
 pub fn with_remove_earlier_records_setting(
     request: StartDirectRunRequest,
     remove_earlier_records: Option<bool>,
 ) -> StartDirectRunRequest {
     let mut request = request;
-    request.remove_earlier_records =
-        (request.continue_from.is_some() && remove_earlier_records == Some(false)).then_some(false);
+    request.remove_earlier_records = (remove_earlier_records == Some(false)).then_some(false);
     request
 }
 
@@ -1102,6 +1112,17 @@ pub fn with_build_settings(
 ) -> StartDirectRunRequest {
     let mut request = request;
     request.build = (!build.is_empty()).then_some(*build);
+    request
+}
+
+/// `request` with the user's `run.content_filter_lower_effort` (issue 1198): the one more try at `high` after a content filter at `xhigh`
+/// or `max` is on by default, so only `false` is sent (`contentFilterLowerEffort: false`); on, or no setting, leaves the member out.
+pub fn with_content_filter_lower_effort_setting(
+    request: StartDirectRunRequest,
+    on: Option<bool>,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    request.content_filter_lower_effort = (on == Some(false)).then_some(false);
     request
 }
 

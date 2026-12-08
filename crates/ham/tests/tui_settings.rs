@@ -44,11 +44,18 @@ impl World {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ham-settings-{label}-{}-{nanos}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
+        let root = loop {
+            let candidate = std::env::temp_dir().join(format!(
+                "ham-settings-{label}-{}-{nanos}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::SeqCst)
+            ));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", candidate.display()),
+            }
+        };
         std::fs::create_dir_all(root.join("cfg/ham")).unwrap();
         let w = World {
             root,
@@ -193,8 +200,8 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
 // Added one row, the earlier records.
 // Added one row, the prompt as the goal, and one more, prompt help.
 // Added three, the settings of the memory guard; issues 1130 and 1138 one, the idle retries; issue 1151 one, the content
-// filter switch; issue 1114 one, the pull request target one, the wait in the stage's queue; issue 1176 one, keeping the uploads.
-const WHOLE_LIST_ROWS: u16 = 77;
+// filter switch; issue 1114 one, the pull request target one, the wait in the stage's queue; issue 1176 one, keeping the uploads; issue 1198 one, the try at high after a content filter.
+const WHOLE_LIST_ROWS: u16 = 78;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -264,7 +271,7 @@ fn rows_are_generated_from_the_registry_and_the_locked_line_names_the_seven_clas
         ],
         "{text}"
     );
-    assert_eq!(ROWS.len(), 62);
+    assert_eq!(ROWS.len(), 63);
     // The groups of the registry head the rows.
     for g in ["Run", "Interface", "Paths", "Run limits", "Connection"] {
         assert!(

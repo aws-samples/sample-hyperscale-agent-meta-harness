@@ -200,8 +200,8 @@ fn signed_headers_scope_the_date_region_and_service() {
     assert!(signed_headers("GET", "not a url", "s3", "us-west-2", &c, b"", t).is_err());
 }
 
-/// An extra header given to the signer is part of the signature (S3 needs SigV4 for a conditional write and refuses an `x-amz-*`
-/// header that the signature does not cover), and the helper still returns only the headers SigV4 adds: the caller puts the extra header on the request once, so it is never sent twice.
+/// An extra header given to the signer is part of the signature (S3's guide says a conditional write must be signed with Signature
+/// Version 4, and agentd signs every `x-amz-*` header it sends), and the helper still returns only the headers SigV4 adds: the caller puts the extra header on the request once, so it is never sent twice.
 #[test]
 fn signed_headers_with_signs_the_extra_headers() {
     let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_312_400);

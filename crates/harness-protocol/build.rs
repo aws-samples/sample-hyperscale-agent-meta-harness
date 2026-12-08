@@ -10,14 +10,18 @@ use std::path::PathBuf;
 
 include!("src/accounts.rs");
 
-/// One variable under its two spellings, with a cargo warning for the earlier one; a conflict fails the build.
+/// One variable under its two spellings, with a cargo warning for the earlier one unless [`NO_NOTICES_ENV`] silences it; a conflict fails the
+/// build whatever the switch says.
 fn read_variable(new_name: &str, old_name: &str) -> String {
     let (new, old) = (std::env::var_os(new_name), std::env::var_os(old_name));
     println!("cargo:rerun-if-env-changed={new_name}");
     println!("cargo:rerun-if-env-changed={old_name}");
+    println!("cargo:rerun-if-env-changed={NO_NOTICES_ENV}");
     let (value, notice) = paired_variable(new_name, new.as_deref(), old_name, old.as_deref())
         .unwrap_or_else(|e| panic!("{e}"));
-    if let Some(notice) = notice {
+    if let Some(notice) = notice
+        && !notices_silenced(std::env::var_os(NO_NOTICES_ENV).as_deref())
+    {
         println!("cargo:warning={notice}");
     }
     value

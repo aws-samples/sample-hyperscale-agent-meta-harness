@@ -1170,16 +1170,22 @@ mod tests {
     #[test]
     fn a_bundle_entry_that_inflates_past_its_declared_size_is_cut_off_and_refused() {
         use std::io::{Cursor, Write};
-        // nosemgrep: temp-dir -- scratch directory of a unit test, named with the process id and the clock, it holds a generated test bundle only
-        let dir = std::env::temp_dir().join(format!(
-            "ham-unit-bomb-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = loop {
+            // nosemgrep: temp-dir -- scratch directory of a unit test, named with the process id and the clock and made new with create_dir, it holds a generated test bundle only
+            let candidate = std::env::temp_dir().join(format!(
+                "ham-unit-bomb-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", candidate.display()),
+            }
+        };
         let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);

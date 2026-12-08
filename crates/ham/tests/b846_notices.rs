@@ -971,14 +971,20 @@ fn prompt_answered(n: u64, tokens: u64) -> Value {
 /// stored conversation is read whole.
 #[test]
 fn b846_the_delivery_card_of_the_run_screen_shows_the_tokens_outside_the_answered_prompts() {
-    let dir = std::env::temp_dir().join(format!(
-        "b846-card-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "b846-card-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let path = dir.join("calc.zip");
     std::fs::write(&path, b"no zip: the card reads no test report from it").unwrap();
     let mut app = ready(finished_events());
@@ -1022,14 +1028,20 @@ fn b846_the_delivery_card_of_the_run_screen_shows_the_tokens_outside_the_answere
 /// its timer fires, and the row appears without a key.
 #[test]
 fn b846_the_run_screen_reads_the_whole_conversation_of_a_delivered_run_for_the_outside_row() {
-    let dir = std::env::temp_dir().join(format!(
-        "b846-whole-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "b846-whole-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let path = dir.join("calc.zip");
     std::fs::write(&path, b"no zip: the card reads no test report from it").unwrap();
     let mut app = ready(finished_events());
@@ -1140,14 +1152,20 @@ fn b846_the_run_screen_reads_no_older_chunks_in_the_background_without_a_card_th
     ));
     assert!(quiet(&mut app), "no card with a Tokens row");
     // A delivered run whose worker declared a loss: no sum is possible.
-    let dir = std::env::temp_dir().join(format!(
-        "b846-nowhole-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "b846-nowhole-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let path = dir.join("calc.zip");
     std::fs::write(&path, b"no zip: the card reads no test report from it").unwrap();
     let mut app = ready(finished_events());
@@ -1207,14 +1225,20 @@ fn b846_b842_the_json_view_of_ham_watch_keeps_its_other_members_beside_the_copy_
 /// held, and the sum would be too small.
 #[test]
 fn b855_outside_row_from_the_stored_sum() {
-    let dir = std::env::temp_dir().join(format!(
-        "b855-card-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "b855-card-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let path = dir.join("calc.zip");
     std::fs::write(&path, b"no zip: the card reads no test report from it").unwrap();
     let answered = |seq: u64, n: u64, inc: &str, t: &str, tokens: u64| {
@@ -1325,14 +1349,20 @@ fn b855_outside_row_for_two_sessions() {
     }
 
     // The run screen.
-    let dir = std::env::temp_dir().join(format!(
-        "b855-outside-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "b855-outside-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let path = dir.join("calc.zip");
     std::fs::write(&path, b"no zip: the card reads no test report from it").unwrap();
     let answered = |seq: u64, n: u64, inc: &str, t: &str, tokens: u64| {
@@ -1413,14 +1443,20 @@ fn b855_outside_row_for_two_sessions() {
 /// not read the older chunks of a long conversation in the background for it.
 #[test]
 fn b855_the_run_screen_reads_no_older_chunks_for_a_row_the_service_gave() {
-    let dir = std::env::temp_dir().join(format!(
-        "b855-older-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "b855-older-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let path = dir.join("calc.zip");
     std::fs::write(&path, b"no zip: the card reads no test report from it").unwrap();
     // The newest page of a long conversation that does not fit the screen: chunks 0 to 9 are older.

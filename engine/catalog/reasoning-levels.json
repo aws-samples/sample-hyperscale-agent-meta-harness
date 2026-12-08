@@ -9,8 +9,8 @@
  },
  "engine": "Cline 3.0.71 series with the 15 patches of engine/cline (tree bb25f432eac0)",
  "engineByModel": {
-  "sol": "Cline 3.0.71 series with the 16 patches of engine/cline (tree c75466739c34), linux-x64 development build 3ca4d8ed7548",
-  "astra": "Cline 3.0.71 series with the 16 patches of engine/cline (tree c75466739c34), linux-x64 development build 3ca4d8ed7548"
+  "sol": "Cline 3.0.71 series with the 16 patches of engine/cline (tree 62d51afae34a), linux-x64 development build 3ca4d8ed7548",
+  "astra": "Cline 3.0.71 series with the 16 patches of engine/cline (tree 62d51afae34a), linux-x64 development build 3ca4d8ed7548"
  },
  "idleLimitS": 360.4,
  "idleLimitSByModel": {

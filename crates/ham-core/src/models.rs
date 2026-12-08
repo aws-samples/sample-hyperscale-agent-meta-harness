@@ -1076,21 +1076,61 @@ fn alias_column(list: &ModelList) -> usize {
         .max(ALIAS_COLUMN_MIN)
 }
 
+/// The engine column of a list whose rows belong to more than one engine: its width, never less than the
+/// header word. `None` for a list of one engine, which prints without the column as it always did.
+fn engine_column(list: &ModelList) -> Option<usize> {
+    let engines: Vec<Engine> = list
+        .models
+        .iter()
+        .map(|m| Engine::or_default(m.engine))
+        .collect();
+    let first = *engines.first()?;
+    engines.iter().any(|e| *e != first).then(|| {
+        engines
+            .iter()
+            .map(|e| e.display_name().chars().count())
+            .max()
+            .unwrap_or(0)
+            .max("engine".len())
+    })
+}
+
 /// The text of `ham models`: one line per model with its alias, id, name, window and notes, the default marked, the model the
-/// next run uses marked with `*` (`selected` is its id and where the choice came from), and the ways to change the choice.
+/// next run uses marked with `*` (`selected` is its id and where the choice came from), and the ways to change the choice. A list whose rows
+/// belong to more than one engine (the list a stage serves) gets an engine column first and names the engine on each line under `Notes:`.
+/// The next run is one of the default engine; [`render_models_on`] names another.
 pub fn render_models(list: &ModelList, selected: Option<(&str, ModelSource)>) -> String {
+    render_models_on(list, selected, Engine::DEFAULT)
+}
+
+/// [`render_models`] for a next run on `engine`: the same model id can have one row for each engine, so the `*` and `next run` stand only on the
+/// row of `engine`.
+pub fn render_models_on(
+    list: &ModelList,
+    selected: Option<(&str, ModelSource)>,
+    engine: Engine,
+) -> String {
     let width = alias_column(list);
+    let engines = engine_column(list);
+    let lead = |row: &ModelRow| match engines {
+        Some(w) => format!("{:<w$} ", Engine::or_default(row.engine).display_name()),
+        None => String::new(),
+    };
+    let head = engines.map_or(String::new(), |w| format!("{:<w$} ", "engine"));
     let mut out = format!(
-        "  {:<width$} {:<35} {:<19} context  notes\n",
+        "  {head}{:<width$} {:<35} {:<19} context  notes\n",
         "alias", "model id", "name"
     );
+    let chosen = |m: &ModelRow| {
+        matches!(selected, Some((id, _)) if id == m.id) && Engine::or_default(m.engine) == engine
+    };
     for m in &list.models {
         let mut notes: Vec<String> = Vec::new();
         if m.default {
             notes.push("default".into());
         }
-        if let Some((id, source)) = selected
-            && id == m.id
+        if let Some((_, source)) = selected
+            && chosen(m)
         {
             notes.push(format!("next run ({})", source.label()));
         }
@@ -1100,12 +1140,10 @@ pub fn render_models(list: &ModelList, selected: Option<(&str, ModelSource)>) ->
         if !m.selectable {
             notes.push("pending: no passing smoke record, not selectable".into());
         }
-        let mark = match selected {
-            Some((id, _)) if id == m.id => '*',
-            _ => ' ',
-        };
+        let mark = if chosen(m) { '*' } else { ' ' };
         out.push_str(&format!(
-            "{mark} {:<width$} {:<35} {:<19} {:>8}  {}\n",
+            "{mark} {}{:<width$} {:<35} {:<19} {:>8}  {}\n",
+            lead(m),
             m.alias.as_deref().unwrap_or("-"),
             m.id,
             m.name,
@@ -1118,7 +1156,8 @@ pub fn render_models(list: &ModelList, selected: Option<(&str, ModelSource)>) ->
         out.push_str("\nNotes:\n");
         for m in noted {
             out.push_str(&format!(
-                "  {:<width$} {}\n",
+                "  {}{:<width$} {}\n",
+                lead(m),
                 m.alias.as_deref().unwrap_or(m.id.as_str()),
                 m.note.as_deref().unwrap_or_default()
             ));

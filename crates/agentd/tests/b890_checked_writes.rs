@@ -655,6 +655,111 @@ async fn b890_an_error_that_is_not_errno_28_is_not_repeated() {
     }
 }
 
+/// A storage that answers errno 28 at one step of every write, takes `slow` at that step of the first write, and counts the files
+/// it was asked to make.
+#[derive(Debug)]
+struct SlowFirstTry {
+    step: &'static str,
+    slow: Duration,
+    created: AtomicU32,
+}
+
+impl SlowFirstTry {
+    fn at(step: &'static str, slow: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            step,
+            slow,
+            created: AtomicU32::new(0),
+        })
+    }
+
+    fn answer(&self, step: &str) -> std::io::Result<()> {
+        if self.step != step {
+            return Ok(());
+        }
+        if self.created.load(Ordering::SeqCst) == 1 {
+            std::thread::sleep(self.slow);
+        }
+        Err(no_space())
+    }
+}
+
+impl FileCalls for SlowFirstTry {
+    fn create(&self, path: &Path, mode: u32) -> std::io::Result<File> {
+        self.created.fetch_add(1, Ordering::SeqCst);
+        self.answer("create")?;
+        Host.create(path, mode)
+    }
+
+    fn write(&self, file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
+        self.answer("write")?;
+        file.write_all(bytes)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.answer("rename")?;
+        std::fs::rename(from, to)
+    }
+}
+
+/// Why a repeat counted on the machine's clock made one try where the test of the steps wanted two: the bound counts
+/// from the start of the first try, so a first try that outlasts it is the only one. A loaded host can make that first try slow;
+/// here a stand-in makes it slower than the bound every time, so the one try is certain on any host. On the session's
+/// stopped clock the same slow try takes none of the bound, and every point of the grid up to the bound is tried, as in
+/// `b890_an_error_that_is_not_errno_28_is_not_repeated`.
+#[tokio::test]
+async fn b890_a_first_try_that_outlasts_the_bound_is_the_only_one_on_the_running_clock() {
+    let quick = Repeat {
+        every: Duration::from_millis(5),
+        for_at_most: Duration::from_millis(20),
+        answer_within: ANSWER_WITHIN,
+    };
+    let slow = Duration::from_millis(40);
+    for step in ["create", "write", "rename"] {
+        // The running clock: the first try alone outlasts the 20 ms of the bound.
+        let wt = checkout("b890-slow-first").await;
+        let state = GitState::snapshot(&wt).unwrap();
+        let storage = SlowFirstTry::at(step, slow);
+        let log = MemoryLog::new();
+        let began = std::time::Instant::now();
+        let put = put_back(&state, &wt, storage.clone(), quick, &sink(&log), None).await;
+        let took = began.elapsed();
+        let Err(NotPutBack::Refused { tries, last, .. }) = &put else {
+            panic!("{step}: {put:?}")
+        };
+        assert!(took >= slow, "{step}: {took:?}");
+        assert_eq!(*tries, 1, "{step}: {tries} tries in {took:?}");
+        assert_eq!(
+            last,
+            &format!("{step}: No space left on device (os error 28)")
+        );
+        assert_eq!(storage.created.load(Ordering::SeqCst), 1, "{step}");
+
+        // The session's stopped clock: the same slow first try, and a try at 0, 5, 10, 15 and 20 ms.
+        let wt = checkout("b890-slow-first-stopped").await;
+        let state = GitState::snapshot(&wt).unwrap();
+        let storage = SlowFirstTry::at(step, slow);
+        tokio::time::pause();
+        let began = tokio::time::Instant::now();
+        let put = put_back(&state, &wt, storage.clone(), quick, &sink(&log), None).await;
+        let waited = began.elapsed();
+        tokio::time::resume();
+        let Err(NotPutBack::Refused { tries, last, .. }) = &put else {
+            panic!("{step}: {put:?}")
+        };
+        assert_eq!(*tries, 5, "{step}: {tries} tries in {waited:?}");
+        assert!(
+            waited >= Duration::from_millis(20) && waited < Duration::from_millis(22),
+            "{step}: {waited:?}"
+        );
+        assert_eq!(
+            last,
+            &format!("{step}: No space left on device (os error 28)")
+        );
+        assert_eq!(storage.created.load(Ordering::SeqCst), 5, "{step}");
+    }
+}
+
 /// The link and ownership rules of the write are the ones it had: no link is followed, at the file's name or at the name beside it,
 /// a directory in the file's place goes, and the file agentd leaves is a new plain file of its own user, mode 0644.
 #[tokio::test]

@@ -173,6 +173,25 @@ async fn i1095_the_pull_request_names_the_starter_commit_and_the_head_it_was_mad
     }
 }
 
+/// Issue 888: a first request can also be measured from the harness's commit that took earlier runs' records out of the work tree (a run with
+/// no link to the earlier run), and the summary does not say which of the two commits it was. So the sentence of a first request names both,
+/// and the command that lists what the commit wrote or removed.
+#[tokio::test]
+async fn i888_the_pull_request_of_a_first_request_names_the_records_commit_too() {
+    let (mem, session) = run_ending_at(HEAD, Some(STARTER), 3);
+    let p = plan(&mem, session).await;
+    let d = p["pushPr"]["description"].as_str().unwrap();
+    for want in [
+        "the removal of lifecycle records that earlier runs wrote",
+        &format!(
+            "`git show --stat {}` lists the files that commit wrote or removed",
+            &STARTER[..12]
+        ),
+    ] {
+        assert!(d.contains(want), "{want} in: {d}");
+    }
+}
+
 /// A run measured from the head the repository had, or a summary with no base, has no starter to name.
 #[tokio::test]
 async fn i1095_a_run_measured_from_the_staged_base_names_no_starter() {

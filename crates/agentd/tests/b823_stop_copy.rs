@@ -4022,6 +4022,19 @@ async fn b823_a_stop_copy_that_fails_tells_the_run_that_the_session_was_asked_to
         vec![STOP_NOT_SAVED.to_string()],
         "TRIGGER PRESENT: the copy of a stop failed and the run was not told that the session was asked to end; log:\n{log}"
     );
+    // Issue 885: the notice names when the request came, which is before the copy failed; the event itself is written after it.
+    let notice = d
+        .aws
+        .progress("notify")
+        .into_iter()
+        .map(|(_, v)| v)
+        .find(|v| v["reason"] == "copy_not_saved")
+        .unwrap();
+    let asked_at = notice["askedAt"].as_str().unwrap_or_default().to_string();
+    assert!(
+        harness_protocol::common::is_utc_timestamp(&asked_at),
+        "the notice names the time of the request: {notice}"
+    );
     assert!(
         log.contains("direct turn session ending: no copy of the work could be saved"),
         "{log}"

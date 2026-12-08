@@ -28,13 +28,13 @@ CLINE_DIR = REPO / "engine" / "cline"
 LOCK = CLINE_DIR / "lock.toml"
 PATCHES = CLINE_DIR / "patches"
 
-# Pins of the Cline series (2026-11-17): cli-v3.0.71 plus 16 patches (0012 and 0013 are the Bedrock additions for GLM 5.3, 0014 keeps Bedrock tool-use inputs free of blank keys, 0015 raises the run_commands command limit from 30 s to 10 min, 0016 keeps a bounded wait that is sent again out of the loop guard). The numbering restarts at 0001 because the old
+# Pins of the Cline series (2026-12-07): cli-v3.0.71 plus 18 patches (0012 and 0013 are the Bedrock additions for GLM 5.3, 0014 keeps Bedrock tool-use inputs free of blank keys, 0015 raises the run_commands command limit from 30 s to 10 min, 0016 keeps a bounded wait that is sent again out of the loop guard, 0017 makes the Bedrock fetch idle timeout configurable, 0018 lets an ACP session change its reasoning effort). The numbering restarts at 0001 because the old
 # 0004 (harness system prompt) and 0010 (refusal reason) serve the old multi-agent roles and 0014 is upstream since cli-v3.0.66;
 # old -> new: 0001-0003 same, 0005-0009 -> 0004-0008, 0011-0013 -> 0009-0011. The values are computed from the rebased series by
 # engine/cline/lock.toml's generator (see engine/cline/AGENTS.md, "Rebase onto a new upstream CLI release").
 UPSTREAM_COMMIT = "1a5c3f84e0933268a9dba14a55a6383a6578414d"
 TAG_OBJECT = "7418804b1460929f3ff701bcccc8184fb69c8e26"
-SERIES_TREE = "c75466739c34f810ccc10e1c721210215dc0de68"
+SERIES_TREE = "8122a9c38fd7d3c63e6457c90267ae027e44a113"
 PATCH_SHA256 = {
     "0001-feat-llms-route-Bedrock-Mantle-models-through-SigV4-.patch":
         "607b134cd5964dd2a3c3a907aa567a06a9057c2bfa6dfaf3cf3b387cc9089960",
@@ -68,6 +68,10 @@ PATCH_SHA256 = {
         "831ab011cab700e5cb1ed0b4d96e37d3dc6f533d26397300e46591c05c93e50b",
     "0016-fix-core-do-not-count-a-wait-that-is-sent-again-as-a.patch":
         "225953116fa8af680e10e090431dda028e2b5d76d1fbafedd99f0d171fd754dd",
+    "0017-fix-llms-let-CLINE_MODEL_IDLE_TIMEOUT_MS-set-the-Bed.patch":
+        "9f051aa5b893d94696edba671115a4a4336e1c0cf5c50b22bc5a0ad60cb82904",
+    "0018-feat-acp-offer-a-per-session-effort-option-of-catego.patch":
+        "5e118767aa371e6fb6256fa844cc8fdabc93a02acd090d8b48326f7c068b88aa",
 }
 # Test-only patches: file -> (sha256, test-only commit, parent, tree after git am
 # onto the tag plus the preceding series patches).
@@ -142,6 +146,16 @@ TDD_PATCHES = {
         "c5f5335aea103a44f5055640aab1375ebca03c39",
         "9c2ac4f3094260e028c46aa1f06b2ccc5533868c",
         "d9727693b6920e9c0946c305248b1c96366f5ebb"),
+    "tdd/0017-test-only.patch": (
+        "21bb20fd1f5b3439a1630afef4cb4da6fc4fa691b27ce6fe79a303e7043cef78",
+        "a5c59fd95823bbf2c7cb37cb87d6d85cd74ae574",
+        "ef6b7ff6744b09123595c7e9ff35c92242e1f160",
+        "c1782c63ebf2c90f0feb8760f9cc8609eb49de63"),
+    "tdd/0018-test-only.patch": (
+        "f7af1408332214bba24e638503d07b460b6ea0c2c91d40576c99f44106dee47b",
+        "e6a4f498b26613273cb38ab4fe53fd063435f211",
+        "6225329bf1d933839c5f49c89bfa36bc4eb4a301",
+        "5cef86e46bb94de7d4ec24ad0a3fece591fb5335"),
 }
 
 EXIT_USAGE = 2
@@ -407,7 +421,7 @@ class GatedBuildRecord(Case):
                                  "--record-dir", str(rec_dir), "--image-digest", image, env_extra=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = result.stdout.strip().splitlines()
-        self.assertRegex(lines[-1], r"^FORK-BUILD PASS series=16 tree=c75466739c34 bin=[0-9a-f]{12} telemetry=off leaks=0$")
+        self.assertRegex(lines[-1], r"^FORK-BUILD PASS series=18 tree=8122a9c38fd7 bin=[0-9a-f]{12} telemetry=off leaks=0$")
         arch = target.split("-")[1]
         files = sorted(rec_dir.glob("*.json"))
         self.assertEqual(len(files), 1, files)

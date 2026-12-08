@@ -23,6 +23,7 @@ fn stage(tail: usize) -> Settings {
         budget: Duration::from_secs(60),
         step: Duration::from_secs(30),
         tail,
+        guess_build: None,
     }
 }
 

@@ -82,9 +82,12 @@ pub const MAX_LISTED: usize = 50;
 /// which is git's order. Past [`MAX_LISTED`] paths it names the first ones, then how many more went and how to list them all. It is a
 /// function of the paths alone, which are a function of the seed, so the same seed gives the same commit for the same worker. A worker
 /// before issue 1175 (releases 5.53 to 5.55) listed no path, so its commit for a seed is another commit; a later session finds it by [`made_before`].
-fn message(paths: &[&str]) -> String {
+///
+/// `intro` is the first paragraph: [`INTRO`] for a follow-up, [`INTRO_NO_LINK`] for a run with no link to the earlier run.
+/// The list of paths is the same in both.
+fn message(intro: &str, paths: &[&str]) -> String {
     let total = paths.len();
-    let mut text = format!("{SUBJECT}\n\n{INTRO}\n\n");
+    let mut text = format!("{SUBJECT}\n\n{intro}\n\n");
     text.push_str(&match total {
         1 => "The 1 file that went:\n".to_string(),
         n if n <= MAX_LISTED => format!("The {n} files that went:\n"),
@@ -136,6 +139,21 @@ fn listed(path: &str) -> String {
     }
 }
 
+/// Issue 888: the first paragraph of the message in a run with no link to the run that wrote the records (a branch into which an earlier
+/// run's pull request was merged, a start on `harness/<runId>`). It says what [`INTRO`] says without calling the run a follow-up, and that a
+/// file a person merged in a commit of their own (a squash merge) is that person's and stays. The list of paths follows it as in [`message`].
+const INTRO_NO_LINK: &str = "\
+The repository this run started on holds lifecycle records that earlier runs wrote. Before its first prompt the harness took them out of \
+the work tree, so that this request starts with records of its own: every file that only runs wrote in the lifecycle and research folders \
+of the records folder, among them the goal card, the run log, the red records, the research notes and any script a run kept there. \
+A file a person committed there stays, and so does one a person merged in a commit of their own, as a squash merge makes it. \
+Nothing is lost: they are in the parent of this commit. \
+`git show --name-only <this commit>` lists every file that went, and `git show <this commit>^:<path>` prints one. \
+`run.remove_earlier_records = false` in ham's config.toml leaves them in place for your runs.";
+
+/// The reason the step gives when the seed holds no record under the two folders; a run with no link does not log it.
+pub const NO_RECORDS: &str = "the seed holds no lifecycle records";
+
 /// The folders of the records folder whose entries go: the card, the log and the red records, and the research notes.
 pub const FOLDERS: [&str; 2] = ["lifecycle", "research"];
 
@@ -177,6 +195,9 @@ pub struct Request<'a> {
     pub folder: &'a str,
     /// The run's folder under agentd's private data directory (the private index is made there, never in the work tree).
     pub agent_data: &'a Path,
+    /// Issue 888: `true` for a follow-up (`continueFrom`), `false` for a run with no link to the run that wrote the records, whose seed is
+    /// the head the run started on. Only the first paragraph of the commit's message differs ([`INTRO`], [`INTRO_NO_LINK`]).
+    pub follow_up: bool,
 }
 
 /// The base commit of the run's own work with the line for agentd's log, and the commit the step computes for the seed.
@@ -296,7 +317,8 @@ async fn settle_untimed(
     if let Err(e) = workspace::check_git_dir(&wt.repo) {
         return Ok(kept(origin, &git_why(&e), None));
     }
-    let plan = match plan(wt, seed, req.agent_data).await {
+    let intro = if req.follow_up { INTRO } else { INTRO_NO_LINK };
+    let plan = match plan(wt, seed, req.agent_data, intro).await {
         Ok(p) => p,
         Err(why) => return Ok(kept(origin, &why, None)),
     };
@@ -525,13 +547,18 @@ fn read_walk(text: &str) -> Result<Vec<Touch>, WsError> {
 
 /// Lays what each commit changed into `touches`. `listing` is the output of `git diff-tree --stdin -r -m --root -z --no-renames
 /// --name-status`: the id of a commit, then `<status>`, `<path>` pairs, each ended by a NUL; a merge has one such block per parent that
-/// differs, and every block counts for the commit.
+/// differs. Issue 888: a merge commit changed a path only when the path is in the block of every parent, that is, it differs from each of
+/// them. A path the merge took unchanged from one parent (an earlier run's card that a person's merge of the run's branch carries) was
+/// written by the commits of that parent's side, which the walk holds; the person's merge wrote nothing of it. A squash merge has one
+/// parent, so what it holds is the person's.
 fn read_changes(listing: &[u8], touches: &mut [Touch]) -> Result<(), WsError> {
     let at: BTreeMap<String, usize> = touches
         .iter()
         .enumerate()
         .map(|(i, t)| (t.id.clone(), i))
         .collect();
+    // For each commit: how many blocks name each path, and the strongest status seen (an `A` in any block wins).
+    let mut seen: Vec<BTreeMap<String, (usize, char)>> = vec![BTreeMap::new(); touches.len()];
     let mut current: Option<usize> = None;
     let mut tokens = listing.split(|b| *b == 0).filter(|t| !t.is_empty());
     while let Some(token) = tokens.next() {
@@ -553,8 +580,18 @@ fn read_changes(listing: &[u8], touches: &mut [Touch]) -> Result<(), WsError> {
         let Some(i) = current else {
             return Err(unreadable("an entry comes before its commit"));
         };
-        if !touches[i].changed(path) || status == 'A' {
-            touches[i].changes.push((status, path.to_string()));
+        let slot = seen[i].entry(path.to_string()).or_insert((0, status));
+        slot.0 += 1;
+        if status == 'A' {
+            slot.1 = 'A';
+        }
+    }
+    for (touch, paths) in touches.iter_mut().zip(seen) {
+        let blocks = touch.parents.len().max(1);
+        for (path, (count, status)) in paths {
+            if count >= blocks {
+                touch.changes.push((status, path));
+            }
         }
     }
     Ok(())
@@ -763,7 +800,7 @@ impl Owners<'_> {
 }
 
 /// Part one: what the seed commit alone says. `Err` is the reason nothing is removed, for agentd's log.
-async fn plan(wt: &Worktree, seed: &str, agent_data: &Path) -> Result<Plan, String> {
+async fn plan(wt: &Worktree, seed: &str, agent_data: &Path, intro: &str) -> Result<Plan, String> {
     let repo = wt.repo.as_path();
     let present = format!("{seed}^{{commit}}");
     if !dox::git_ok(repo, &["cat-file", "-e", &present]).await {
@@ -810,7 +847,7 @@ async fn plan(wt: &Worktree, seed: &str, agent_data: &Path) -> Result<Plan, Stri
         .cloned()
         .collect();
     if all.is_empty() {
-        return Err("the seed holds no lifecycle records".to_string());
+        return Err(NO_RECORDS.to_string());
     }
     if all.len() > MAX_ENTRIES {
         return Err(format!(
@@ -860,7 +897,7 @@ async fn plan(wt: &Worktree, seed: &str, agent_data: &Path) -> Result<Plan, Stri
             ));
         }
     }
-    let (tree, commit) = build_commit(repo, agent_data, seed, &remove)
+    let (tree, commit) = build_commit(repo, agent_data, seed, &remove, intro)
         .await
         .map_err(|e| git_why(&e))?;
     Ok(Plan {
@@ -920,10 +957,11 @@ async fn build_commit(
     agent_data: &Path,
     seed: &str,
     remove: &[Entry],
+    intro: &str,
 ) -> Result<(String, String), WsError> {
     let index = dox::index_path(agent_data);
     let text = agent_data.join("earlier-records.message");
-    let result = build_commit_in(repo, &index, &text, seed, remove).await;
+    let result = build_commit_in(repo, &index, &text, seed, remove, intro).await;
     let _ = std::fs::remove_file(&index);
     let _ = std::fs::remove_file(&text);
     result
@@ -937,6 +975,7 @@ async fn build_commit_in(
     text: &Path,
     seed: &str,
     remove: &[Entry],
+    intro: &str,
 ) -> Result<(String, String), WsError> {
     let _ = std::fs::remove_file(index);
     dox::git_text(repo, &["read-tree", seed], &[], Some(index)).await?;
@@ -952,7 +991,7 @@ async fn build_commit_in(
         .ok_or_else(|| WsError::Git("cat-file: the seed has no committer time".to_string()))?;
     let date = format!("{when} +0000");
     let paths: Vec<&str> = remove.iter().map(|e| e.path.as_str()).collect();
-    std::fs::write(text, message(&paths))
+    std::fs::write(text, message(intro, &paths))
         .map_err(|e| WsError::Git(format!("the message cannot be written: {e}")))?;
     // The file goes to git as a path, whatever the name of the run's private folder is: it need not be UTF-8 text.
     let args: Vec<&std::ffi::OsStr> = [
@@ -1244,7 +1283,7 @@ mod tests {
 
     #[test]
     fn b866_the_subject_is_the_first_line_of_the_message_and_the_body_names_no_folder() {
-        let text = message(&[".ham/lifecycle/GOAL.md"]);
+        let text = message(INTRO, &[".ham/lifecycle/GOAL.md"]);
         assert_eq!(text.lines().next(), Some(SUBJECT));
         assert!(text.ends_with('\n'));
         // Issue 1175: the folder is named only by the paths of the list; the prose names none.
@@ -1260,12 +1299,36 @@ mod tests {
         assert!(INTRO.contains("git show <this commit>^:<path>"));
     }
 
+    // Issue 888 on the message of issue 1175: a run with no link to the earlier run gets its own first paragraph, which never calls the
+    // run a follow-up, and the same list of the paths that went as a follow-up gets.
+    #[test]
+    fn i888_a_run_with_no_link_lists_the_paths_under_its_own_first_paragraph() {
+        let paths = [".ham/lifecycle/GOAL.md", ".ham/research/01-notes.md"];
+        let text = message(INTRO_NO_LINK, &paths);
+        assert_eq!(text.lines().next(), Some(SUBJECT));
+        assert!(!text.contains("follow-up"), "{text}");
+        assert!(text.contains("as a squash merge makes it"), "{text}");
+        let follow_up = message(INTRO, &paths);
+        let list = |t: &str| {
+            t.split_once("\n\nThe 2 files that went:\n")
+                .map(|(_, l)| l.to_string())
+        };
+        assert_eq!(list(&text), list(&follow_up));
+        assert_eq!(
+            list(&text).as_deref(),
+            Some(".ham/lifecycle/GOAL.md\n.ham/research/01-notes.md\n")
+        );
+        for word in [".ham", ".cah", "lifecycle/", "research/"] {
+            assert!(!INTRO_NO_LINK.contains(word), "{word}");
+        }
+    }
+
     // Issue 1175: one path a line in the order given, the count, and past the limit the first ones, the rest and how to list them all.
     #[test]
     fn i1175_the_message_lists_the_paths_up_to_the_limit() {
         let few = [".ham/lifecycle/GOAL.md", ".ham/lifecycle/mutants.sh"];
         assert_eq!(
-            message(&few),
+            message(INTRO, &few),
             format!(
                 "{SUBJECT}\n\n{INTRO}\n\nThe 2 files that went:\n.ham/lifecycle/GOAL.md\n.ham/lifecycle/mutants.sh\n"
             )
@@ -1274,7 +1337,7 @@ mod tests {
             .map(|i| format!(".ham/lifecycle/red/{i:04}.txt"))
             .collect();
         let refs: Vec<&str> = many.iter().map(String::as_str).collect();
-        let text = message(&refs);
+        let text = message(INTRO, &refs);
         let (_, list) = text.split_once(&format!("{INTRO}\n\n")).unwrap();
         let lines: Vec<&str> = list.lines().collect();
         assert_eq!(
@@ -1294,14 +1357,17 @@ mod tests {
         );
         assert_eq!(lines.len(), MAX_LISTED + 2);
         // The same paths give the same text.
-        assert_eq!(message(&refs), text);
+        assert_eq!(message(INTRO, &refs), text);
     }
 
     // Issue 1175: a path that holds a line feed or another control character is listed quoted with the character escaped, so it stays on
     // its one line and every other line of the list is still a path.
     #[test]
     fn i1175_a_path_with_a_control_character_stays_on_its_line() {
-        let text = message(&[".ham/lifecycle/two\nlines.md", ".ham/lifecycle/GOAL.md"]);
+        let text = message(
+            INTRO,
+            &[".ham/lifecycle/two\nlines.md", ".ham/lifecycle/GOAL.md"],
+        );
         let (_, list) = text.split_once("The 2 files that went:\n").unwrap();
         assert_eq!(
             list.lines().take(2).collect::<Vec<_>>(),
@@ -1316,14 +1382,17 @@ mod tests {
     // read such a file; a message without one is as before, so its commit for a seed does not change.
     #[test]
     fn i1175_a_message_with_a_quoted_path_says_how_to_read_that_file() {
-        let text = message(&[".ham/lifecycle/two\nlines.md", ".ham/lifecycle/GOAL.md"]);
+        let text = message(
+            INTRO,
+            &[".ham/lifecycle/two\nlines.md", ".ham/lifecycle/GOAL.md"],
+        );
         let last = text.lines().last().unwrap();
         assert!(
             last.contains("`git show --name-only -z <this commit>`")
                 && last.contains("the real character"),
             "the last line says how to read a quoted path: {text}"
         );
-        let plain = message(&[".ham/lifecycle/GOAL.md"]);
+        let plain = message(INTRO, &[".ham/lifecycle/GOAL.md"]);
         assert!(!plain.contains("--name-only -z"), "{plain}");
         assert!(plain.ends_with(".ham/lifecycle/GOAL.md\n"), "{plain}");
     }
@@ -1338,7 +1407,7 @@ mod tests {
             .chain(['\u{2028}', '\u{2029}']);
         for mark in marks {
             let path = format!(".ham/lifecycle/a{mark}b.md");
-            let text = message(&[path.as_str()]);
+            let text = message(INTRO, &[path.as_str()]);
             let (_, list) = text.split_once("The 1 file that went:\n").unwrap();
             let first = list.lines().next().unwrap();
             assert_eq!(
@@ -1355,7 +1424,7 @@ mod tests {
             );
         }
         // A letter outside ASCII is no such character: the path is listed as it is.
-        let plain = message(&[".ham/lifecycle/caf\u{e9}.md"]);
+        let plain = message(INTRO, &[".ham/lifecycle/caf\u{e9}.md"]);
         assert!(plain.ends_with(".ham/lifecycle/caf\u{e9}.md\n"), "{plain}");
     }
 
@@ -1457,16 +1526,30 @@ mod tests {
              commit {C2}\nP {C3}\nA agent@harness.invalid\nC agent@harness.invalid\n"
         ))
         .unwrap();
-        // The merge has one block per parent that differs; both count for it.
+        // The merge has one block per parent that differs. Issue 888: a path counts for the merge only when every block names it (the merge
+        // differs from each parent there); a path in one block came unchanged from the other parent, whose own commits wrote it.
         let listing = format!(
-            "{C1}\0A\0.ham/lifecycle/SIDE.md\0{C1}\0D\0.ham/research/01-notes.md\0A\0.ham/research/03 again.md\0\
+            "{C1}\0A\0.ham/lifecycle/SIDE.md\0A\0.ham/research/03 again.md\0\
+             {C1}\0D\0.ham/research/01-notes.md\0M\0.ham/research/03 again.md\0\
              {C2}\0M\0.ham/lifecycle/GOAL.md\0A\0.ham/research/03 again.md\0"
         );
         read_changes(listing.as_bytes(), &mut walk).unwrap();
-        assert!(walk[0].added(".ham/lifecycle/SIDE.md"));
-        assert!(walk[0].changed(".ham/research/01-notes.md"));
-        assert!(!walk[0].added(".ham/research/01-notes.md"));
-        assert!(walk[0].added(".ham/research/03 again.md"));
+        assert!(
+            !walk[0].changed(".ham/lifecycle/SIDE.md"),
+            "taken from one parent as it was"
+        );
+        assert!(
+            !walk[0].changed(".ham/research/01-notes.md"),
+            "taken from one parent as it was"
+        );
+        assert!(
+            walk[0].changed(".ham/research/03 again.md"),
+            "differs from both parents"
+        );
+        assert!(
+            walk[0].added(".ham/research/03 again.md"),
+            "an A in any block is an add"
+        );
         assert!(
             walk[1].changed(".ham/lifecycle/GOAL.md") && !walk[1].added(".ham/lifecycle/GOAL.md")
         );
@@ -1530,15 +1613,21 @@ mod tests {
     /// as after the step took it out.
     fn removed_record(label: &str, path: &str, mode: &str, text: &str) -> (PathBuf, Entry) {
         let base = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("."), PathBuf::from);
-        let repo = base.join(format!(
-            "i1025-records-{label}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&repo).unwrap();
+        let repo = loop {
+            let candidate = base.join(format!(
+                "i1025-records-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", candidate.display()),
+            }
+        };
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
                 .args(args)

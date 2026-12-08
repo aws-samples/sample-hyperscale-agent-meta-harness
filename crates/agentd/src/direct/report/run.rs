@@ -21,9 +21,9 @@ use crate::engine::{LaunchSpec, command_argv};
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
     IN_PLACE_PREFIX, LEFT_OUT_PREFIX, LoggedRun, MAX_PLAN_LINE_COMMAND_CHARS, NEEDS_PREFIX,
-    NOT_AS_WRITTEN, NOT_RUN_MARK, NOT_RUN_PREFIX, PLAN_NOTE_COMMAND, PLAN_NOTE_PREFIX,
-    STAND_IN_PREFIX, TestCommandSource, TestCounts, TestStep, TestStepRole, plan_note_line,
-    skipped_for_setup_reason,
+    NO_STAND_IN_PREFIX, NOT_AS_WRITTEN, NOT_RUN_MARK, NOT_RUN_PREFIX, PLAN_NOTE_COMMAND,
+    PLAN_NOTE_PREFIX, STAND_IN_PREFIX, TestCommandSource, TestCounts, TestStep, TestStepRole,
+    plan_note_line, skipped_for_setup_reason,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -72,6 +72,16 @@ pub const RUNTIME_DOWN: &str = "the session's container runtime did not answer";
 pub const OUT_OF_DISK: &str = "ran out of disk";
 /// The reason of a step that was not started because an earlier one filled the disk: on a volume that is still full its result would say nothing.
 pub const SKIPPED_FOR_DISK: &str = "skipped: the session ran out of disk in an earlier command";
+
+/// The reason of a test command the harness guessed from the manifests of the tree, stopped after `after_s` seconds while its output still
+/// showed build work: it names both ways out, a narrower command the repository names in `.ham/test-command` and a longer limit
+/// for one command (`run.report_command_minutes`). It fits the 120 characters the summary keeps of a reason with the largest limit a step can
+/// have ([`harness_protocol::direct::MAX_REPORT_STEP_S`]).
+pub fn guess_still_building_reason(after_s: u32) -> String {
+    format!(
+        "still building after {after_s} s; name a narrower test command in .ham/test-command or raise run.report_command_minutes"
+    )
+}
 
 /// Whether a variable of the engine's environment reaches the steps. The report gets the environment of the engine's own session where it points
 /// at services of the session: the package tools' settings (the loopback package proxy; `MAVEN_ARGS` is replaced by [`step_env`] with the step's
@@ -373,8 +383,8 @@ pub fn set_plan_note(step: &mut TestStep, members: Option<u32>, cap: usize) {
 /// `<command>` ``. The log's own row says the last run of the command did not pass, and a later row ran the same suite and passed.
 /// [`not_again_line`] is the whole line. It starts like the plan note ([`PLAN_NOTE_PREFIX`]) and stands behind the lines of
 /// [`IN_PLACE_PREFIX`] and [`LEFT_OUT_PREFIX`], so the summary's reading of those lines ends in front of it and a reader that does not
-/// know it passes over it.
-pub const NOT_AGAIN_PREFIX: &str = "PLAN NOTE: not run again ";
+/// know it passes over it. The summary reads it as well: the prefix is the protocol's.
+pub use harness_protocol::direct::NOT_AGAIN_PREFIX;
 /// The most commands a report names in lines of [`NOT_AGAIN_PREFIX`]; a last line counts the others ([`not_again_more_line`]).
 pub const MAX_NOT_AGAIN_LINES: usize = 8;
 
@@ -479,6 +489,7 @@ fn is_head_line(line: &str) -> bool {
     line.starts_with(PLAN_NOTE_PREFIX)
         || line.starts_with(NEEDS_PREFIX)
         || line.starts_with(STAND_IN_PREFIX)
+        || line.starts_with(NO_STAND_IN_PREFIX)
 }
 
 /// Where the runtime block is in the output of `step`, as `(skip, lines)`: the number of head lines (the plan note and the like) between
@@ -893,7 +904,34 @@ pub async fn run_step_scanned(
     limit: Duration,
     tail_bytes: usize,
 ) -> (TestStep, Vec<u16>) {
-    run_step_files(&Host, env, step, cwd, limit, tail_bytes).await
+    let (step, refused, _) = run_step_files(&Host, env, step, cwd, limit, tail_bytes, None).await;
+    (step, refused)
+}
+
+/// What the scan of a step's whole output stream says about building: whether the command was stopped at its build allowance, and
+/// whether every line it printed is build work with no line of a test that began ([`OutputScan::only_building`]), read over the whole stream,
+/// so it holds also when the kept tail was cut.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BuildScan {
+    /// The command was stopped at the build allowance of [`run_step_scanned_building`].
+    pub at_allowance: bool,
+    /// The whole stream showed build lines and no line of a test that began.
+    pub only_building: bool,
+}
+
+/// [`run_step_scanned`] for a command that is also stopped once it has run for `build_allowance` while every line it printed so far is build
+/// work and none a line of a test that began: the report gives a test command it guessed only that
+/// long to build when the stage sets an allowance. The last member is what the scan of the whole stream says ([`BuildScan`]); a command
+/// stopped at the allowance reads as stopped at its limit. `None` gives the step limit alone.
+pub async fn run_step_scanned_building(
+    env: &RunEnv,
+    step: &PlannedStep,
+    cwd: &Path,
+    limit: Duration,
+    tail_bytes: usize,
+    build_allowance: Option<Duration>,
+) -> (TestStep, Vec<u16>, BuildScan) {
+    run_step_files(&Host, env, step, cwd, limit, tail_bytes, build_allowance).await
 }
 
 /// [`run_step`] with `calls` writing the files of the steps' home (test hook: a test answers one of the calls as the storage was seen to; every
@@ -907,10 +945,13 @@ pub async fn run_step_with_files(
     limit: Duration,
     tail_bytes: usize,
 ) -> TestStep {
-    run_step_files(calls, env, step, cwd, limit, tail_bytes)
+    run_step_files(calls, env, step, cwd, limit, tail_bytes, None)
         .await
         .0
 }
+
+/// How often a running command is looked at for the build allowance of [`run_step_scanned_building`].
+const BUILD_LOOK: Duration = Duration::from_secs(1);
 
 async fn run_step_files(
     calls: &dyn FileCalls,
@@ -919,7 +960,8 @@ async fn run_step_files(
     cwd: &Path,
     limit: Duration,
     tail_bytes: usize,
-) -> (TestStep, Vec<u16>) {
+    build_allowance: Option<Duration>,
+) -> (TestStep, Vec<u16>, BuildScan) {
     let started = Instant::now();
     let mut result = blank(step);
     // A command that starts a container tool in a session without a runtime is not started: it could only fail, and a failure the session
@@ -928,12 +970,19 @@ async fn run_step_files(
         return (
             TestStep::not_run(step.role, step.source, &result.command, why, step.logged),
             Vec::new(),
+            BuildScan::default(),
         );
     }
     // The command is read before anything is made or started: one that cannot be read is not run.
     let launch = match read_command(env, &step.command, cwd).await {
         Ok(l) => l,
-        Err(detail) => return (unreadable(step, &result.command, &detail), Vec::new()),
+        Err(detail) => {
+            return (
+                unreadable(step, &result.command, &detail),
+                Vec::new(),
+                BuildScan::default(),
+            );
+        }
     };
     let home = env.work.join("home");
     let tmp = env.work.join("tmp");
@@ -953,14 +1002,14 @@ async fn run_step_files(
         Ok(a) => a,
         Err(e) => {
             result.output_tail = format!("the command could not be started: {e}");
-            return (result, Vec::new());
+            return (result, Vec::new(), BuildScan::default());
         }
     };
     let joined = match std::env::join_paths(&spec.path) {
         Ok(j) => j,
         Err(e) => {
             result.output_tail = format!("the command could not be started: {e}");
-            return (result, Vec::new());
+            return (result, Vec::new(), BuildScan::default());
         }
     };
     let mut child = match Command::new(&argv[0])
@@ -979,7 +1028,7 @@ async fn run_step_files(
         Ok(c) => c,
         Err(e) => {
             result.output_tail = redact(&format!("the command could not be started: {e}"));
-            return (result, Vec::new());
+            return (result, Vec::new(), BuildScan::default());
         }
     };
     let pid = child.id();
@@ -994,6 +1043,12 @@ async fn run_step_files(
     let mut drain_until: Option<tokio::time::Instant> = None;
     let sleep = tokio::time::sleep(limit);
     tokio::pin!(sleep);
+    // The build allowance: a look every [`BUILD_LOOK`] once it has passed, while the command runs and is not stopped.
+    let mut look = tokio::time::interval_at(
+        tokio::time::Instant::now() + build_allowance.unwrap_or(limit),
+        BUILD_LOOK,
+    );
+    let mut stopped_building = false;
     loop {
         let drain_at = drain_until;
         let drain_over = async move {
@@ -1021,6 +1076,15 @@ async fn run_step_files(
                 let _ = child.start_kill();
                 drain_until.get_or_insert(tokio::time::Instant::now() + DRAIN);
             }
+            _ = look.tick(), if build_allowance.is_some() && !timed_out && status.is_none() => {
+                if scan.only_building() {
+                    timed_out = true;
+                    stopped_building = true;
+                    if let Some(p) = pid { kill_group_of(p).await; }
+                    let _ = child.start_kill();
+                    drain_until.get_or_insert(tokio::time::Instant::now() + DRAIN);
+                }
+            }
             () = drain_over => break,
         }
         if out.is_none() && err.is_none() && status.is_some() {
@@ -1042,6 +1106,7 @@ async fn run_step_files(
             s.code().or_else(|| s.signal().map(|sig| 128 + sig))
         });
     }
+    let only_building = scan.only_building();
     let scanned = scan.finish(&step.command);
     let missing_runtime = scanned.container_runtime_missing;
     let missing_program = scanned.missing_program.clone();
@@ -1111,5 +1176,12 @@ async fn run_step_files(
             tail_bytes,
         );
     }
-    (result, refused_ports)
+    (
+        result,
+        refused_ports,
+        BuildScan {
+            at_allowance: stopped_building,
+            only_building,
+        },
+    )
 }

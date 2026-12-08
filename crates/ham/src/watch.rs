@@ -225,8 +225,9 @@ pub fn view_json(v: &RunView) -> Value {
         if let Some(quiet) = v.silence() {
             o.insert("silentSince".into(), json!(quiet.since));
         }
-        // Only a run whose cancel the service recorded, and that has not ended, carries the time of that cancel.
-        if let Some(note) = v.cancel_recorded() {
+        // Issue 883: a run whose cancel the service recorded carries the time of that cancel, also after it ended: the last
+        // object of an ended run says when it was cancelled (a cancel during delivery left its time only in the line of `ham watch`).
+        if let Some(note) = &v.cancel {
             o.insert("cancelRequestedAt".into(), json!(note.requested_at));
         }
         // Only a run whose session said that it was asked to end carries the time of that word. A copy stored afterwards does not
@@ -262,6 +263,18 @@ pub fn view_json(v: &RunView) -> Value {
             .collect();
         o.insert("diskNotices".into(), Value::Array(notices));
     }
+    // Issue 876: only a view that holds a stop of the engine's own guards carries it: each with its time, the guard's word (`hint`,
+    // `loop-guard` for the repeat guard) and the sentence the run screen shows. Line mode prints these sentences.
+    if let (false, Some(o)) = (v.engine_stops.is_empty(), out.as_object_mut()) {
+        let stops: Vec<Value> = v
+            .engine_stops
+            .iter()
+            .map(|n| {
+                json!({"at": ham_core::sanitize::sanitize_line(&n.ts), "hint": n.hint, "text": n.text})
+            })
+            .collect();
+        o.insert("engineStops".into(), Value::Array(stops));
+    }
     // Only a view that holds what the run said about the memory of its session machine carries it: each notice with its time,
     // the worker's sentences as one text and one by one (`lines`). Line mode prints these sentences, each on a line of its own.
     if let (false, Some(o)) = (v.memory_notices.is_empty(), out.as_object_mut()) {
@@ -273,6 +286,20 @@ pub fn view_json(v: &RunView) -> Value {
             })
             .collect();
         o.insert("memoryNotices".into(), Value::Array(notices));
+    }
+    // Issue 885: only a view that holds what the run said about a message of the user carries it: each notice with its time, its
+    // reason (`message-not-interrupted`, `message-not-read`), the message's id and the worker's sentence. Line mode prints these
+    // sentences; a script that follows the JSON view had no way to learn that a `/now` message did not interrupt.
+    if let (false, Some(o)) = (v.message_notices.is_empty(), out.as_object_mut()) {
+        let notices: Vec<Value> = v
+            .message_notices
+            .iter()
+            .map(|n| {
+                json!({"at": ham_core::sanitize::sanitize_line(&n.ts), "reason": n.reason, "messageId": n.message_id,
+                       "text": n.text})
+            })
+            .collect();
+        o.insert("messageNotices".into(), Value::Array(notices));
     }
     // Only a view that holds a notice that the session's storage refused a write carries it: each of the newest notices the
     // view keeps, with its time, its id (which `ham pull <run> --before-refusal` takes when the notice names a copy), its number
@@ -563,6 +590,10 @@ impl InputMemo {
                         &v.run_id,
                         v.copies_failed_before_end_request(),
                     ));
+                    // Issue 885: the service's read of the stopped session's storage, when it makes one for this run.
+                    if v.reads_back {
+                        out.push(ham_core::saved_copy::READS_STORAGE_BACK.to_string());
+                    }
                     if v.input.waiting().is_some() {
                         out.push(ham_core::input::asked_by_ending_session(
                             v.lost_in_a_row,
@@ -582,12 +613,26 @@ impl InputMemo {
                 out.push(n.text.clone());
             }
         }
+        // Issue 876: a stop of the engine's own guards (its repeat guard, its mistake limit) is told once for each stop, in the sentence
+        // the run screen shows; line mode printed none of them.
+        for n in &v.engine_stops {
+            if self.shown.insert(format!("engine-stop:{}", n.event_id)) {
+                out.push(n.text.clone());
+            }
+        }
         // What the run said about the memory of its session machine (a command the memory guard ended, a crossing at which
         // it ended nothing, a guard that is off) is told once for each notice, in event order and in the worker's own sentences, each
         // on a line of its own, so that no sentence and no command is cut.
         for n in &v.memory_notices {
             if self.shown.insert(format!("memory:{}", n.event_id)) {
                 out.extend(n.lines.iter().cloned());
+            }
+        }
+        // Issue 885: what the run said about a message of the user (a `/now` message that could not interrupt, a message that was not
+        // read) is told once for each notice, in event order and in the worker's own sentence, as the run screen shows it.
+        for n in &v.message_notices {
+            if self.shown.insert(format!("message:{}", n.event_id)) {
+                out.push(n.text.clone());
             }
         }
         // What the run said about its session's storage refusing a write is told once for each notice, in the client's own

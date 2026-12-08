@@ -98,7 +98,10 @@ pub struct PurposeRecord {
 
 /// The `purposes` object of a row: one optional record per purpose word. An unknown word, a repeated word and anything but an object are
 /// refused (the derived reader of a struct would take an empty list for an empty object). `run-name` may be repeated here only as an exact
-/// copy of the row's top-level record (the TypeScript reader of the infra reads the top level only).
+/// copy of the row's top-level record, because the TypeScript readers of the infra (`infra/lib/config.ts`) split the records:
+/// `resolveUtilityModel`, the model reader, reads the top-level record (the run-name one) and each alternate route's record to admit the
+/// model, and `resolveUtilityPurposes`, the purposes reader, reads this object for the other records (`run-tags`, `prompt-help`) and counts
+/// `run-name` as served by the top-level record.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PurposeRecords {
     pub run_name: Option<PurposeRecord>,
@@ -345,7 +348,7 @@ fn check_purposes(m: &UtilityModel) -> Result<(), UtilityCatalogError> {
             && m.smoked_at.as_deref() == Some(copy.smoked_at.as_str());
         if !same {
             return invalid(
-                "purposes.run-name must repeat the top-level smokeRecordId and smokedAt exactly, and the row needs them (the infra reads the top level only)"
+                "purposes.run-name must repeat the top-level smokeRecordId and smokedAt exactly, and the row needs them (in infra/lib/config.ts, resolveUtilityModel admits the model by the top-level record and resolveUtilityPurposes counts run-name as served by it)"
                     .to_string(),
             );
         }

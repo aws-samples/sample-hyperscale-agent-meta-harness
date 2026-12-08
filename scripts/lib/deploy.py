@@ -191,6 +191,10 @@ HAMH_STAGE_KIND, else the kind the settings record keeps (`stated_kind`). The li
 is not kept: a deploy without the word hands the CDK app none, so the runtime it asks for has no variable. A word other than a live worker runtime's makes a new
 runtime version: `test_switch_state` compares the word with every live worker runtime, a `deploy:` line names each one that differs, and the deploy guard is asked
 before the Lambda build. The deploy record keeps the state as `inputs.testStorageRefusal`.
+The session limit. HAMH_SLICE_DEADLINE_S is a row that no record keeps: it shortens the prompt deadline of every session of every run of the stage. Right
+after the settings are resolved, one line `deploy: session limit <seconds> s (...)` or `deploy: session limit full (...)` names what this deploy gives and what the live
+run-session function has (SHORTENS, CHANGES, does not change, REMOVES); a deploy that leaves the limit shortened says so once more before the pass line. The deploy record
+keeps `inputs.sliceDeadlineS` {setting, seconds, previous, change, stageKind} (`slice_deadline_state`).
 Consent (C12): a change of class replace, decrease (a lower value) or remove (to no value or off) whose source is not explicit (a kept value that differs from
 the live stage) is refused (`consent`); so is a synthesized capacity provider whose
 name differs from the live one while no Instances machine setting (INSTANCES_SETTINGS) is consented to. A new code default that would need consent is not taken:
@@ -397,6 +401,8 @@ TOOLS_MODE_VAR = "AGENTD_TOOLS_MODE"
 # carries, with the value 1, while the switch is on (infra/lib/config.ts TEST_STORAGE_REFUSAL_VAR).
 TEST_SWITCH_SETTING = "HAMH_TEST_STORAGE_REFUSAL"
 TEST_SWITCH_VAR = "AGENTD_TEST_STORAGE_REFUSAL"
+# Issue 781: the stage's shortened session limit, a row of the registry that no settings record keeps (the variable of the run-session function has the same name).
+SLICE_SETTING = "HAMH_SLICE_DEADLINE_S"
 # The Instances compute type's stage setting: infra/lib/config.ts COMPUTE_INSTANCES_MODES and DEFAULT_COMPUTE_INSTANCES, pinned together with the words of
 # infra/test/fixtures/compute-instances.json by scripts/tests/test_deploy_direct.py. It trims the same ASCII whitespace as the tool layer's setting.
 COMPUTE_INSTANCES_MODES = ("off", "on")
@@ -1623,6 +1629,47 @@ class Deployer:
                      else "the stage has no live runtime yet")
             say(f"test switch on ({how}); {after}")
 
+    def slice_deadline_state(self) -> dict:
+        """Issue 781: the stage's session limit (HAMH_SLICE_DEADLINE_S, not kept) against the live run-session function, after the settings are resolved.
+        `setting`: the word this deploy was given (None: not set); `seconds`: the limit it gives every session (None: the full limit); `previous`: the
+        function's live value (None: none, or not known); `change`: the deploy gives another limit than the function's (False when the live value is not
+        known). The deploy record keeps it as `inputs.sliceDeadlineS`."""
+        got = self.settings_state.get(SLICE_SETTING) or {}
+        new, old, live = got.get("new"), got.get("old"), got.get("live")
+        return {"setting": self.explicit.get(SLICE_SETTING), "seconds": int(new) if new else None, "previous": int(live) if live else None,
+                "change": old is not None and old != new, "stageKind": self.stage_kind(), "known": old is not None}
+
+    def say_slice_deadline(self, st: dict) -> None:
+        """One line: the limit this deploy gives every session, the live function's value and what the deploy does to it."""
+        setting = st["setting"]
+        how = f"{SLICE_SETTING}={setting}" if setting is not None else f"{SLICE_SETTING} not set"
+        if not st["known"]:
+            had = ("the stage has no run-session function yet" if getattr(self, "settled_exists", None) is False
+                   else "the live value of the run-session function is not known")
+        elif st["previous"] is None:
+            had = f"the live run-session function has {'no ' + SLICE_SETTING if st['seconds'] else 'none'}"
+        else:
+            had = f"the live run-session function has {SLICE_SETTING}={st['previous']}"
+        if st["seconds"]:
+            s = st["seconds"]
+            line = f"session limit {s} s ({how}): every session of every run of the stage ends its prompt after {s} s, not the full limit; {had}"
+            if st["change"]:
+                line += ", so this deploy " + ("SHORTENS it" if st["previous"] is None else "CHANGES it")
+            elif st["known"]:
+                line += ", so this deploy does not change it"
+            line += f" (the stage does not keep it: a deploy without {SLICE_SETTING} returns the full limit)"
+        else:
+            line = f"session limit full ({how}); {had}"
+            if st["change"]:
+                line += ", so this deploy REMOVES the shortened limit"
+        say(line)
+
+    def say_slice_reminder(self, st: dict) -> None:
+        """Before the pass line of a deploy that leaves the stage's sessions shortened: the release gate and the 8-hour resume proof need the full limit."""
+        if st["seconds"]:
+            say(f"stage {self.stage} runs a shortened session limit of {st['seconds']} s ({SLICE_SETTING}={st['seconds']}); deploy without {SLICE_SETTING} to "
+                "return to the full limit before the release gate or the 8-hour resume proof")
+
     def provider_replacement(self) -> tuple[str, str] | None:
         """(live name, synthesized name) of the Instances capacity provider when they differ, else None. The provider's name ends in a hash of its configuration
         (infra/lib/config.ts `instancesProviderShape`), and AgentCore edits nothing of a provider but its description, so a different name is a replacement:
@@ -2292,6 +2339,8 @@ class Deployer:
         On a stage with a record the record decides (A4.2), and a live value that cannot be read or is ambiguous is said and compared with nothing."""
         self.record = self.read_settings_record()
         exists = self.stage_exists()
+        # Issue 781: the line of the session limit says whether the stage had a function to read, without another AWS call.
+        self.settled_exists = exists
         sets = (self.record or {}).get("sets") or {}
         state: dict[str, dict] = {}
         unknown: list[tuple[str, str]] = []
@@ -2980,6 +3029,9 @@ class Deployer:
             consent = self.settle_settings()
             # The test switch of the storage notice is for a test stage; on at any other stage is refused here, before the guard and before anything is built.
             self.refuse_test_switch()
+            # Issue 781: the session limit of every session of the stage, said once with the live function's value; the record keeps it.
+            self.slice_deadline = self.slice_deadline_state()
+            self.say_slice_deadline(self.slice_deadline)
             # The Instances part is never removed by a deploy. Said and refused first, before the guard and before anything is built: waiting for the runs to end would not help.
             self.instances_state = self.compute_instances_state()
             self.say_compute_instances(self.instances_state)
@@ -3084,6 +3136,7 @@ class Deployer:
                 "result": "pass", "inputs": {"target": self.target.core(), "stacks": order, "imageTag": tag, "image": image,
                                              "workerRevision": self.revision, "toolsMode": self.tools_state, "computeInstances": self.instances_state, "isolationWords": self.isolation,
                                              "testStorageRefusal": self.test_switch,
+                                             "sliceDeadlineS": {k: v for k, v in self.slice_deadline.items() if k != "known"},
                                              "stageSettings": {n: {k: v for k, v in st.items() if k != "live"} for n, st in self.settings_state.items()},
                                              "deliveryImageTag": delivery_tag, "deliveryImage": self.delivery_image},
                 "measurements": {"runtimes": checks, "versionEndpoints": endpoints, "templateHashes": hashes, "aslVersions": asl,
@@ -3095,6 +3148,7 @@ class Deployer:
             self.write_settings_record("deployed")
             # The deploy is done and recorded, so the stage starts runs again while the caller still holds its lock (the build of setup's runner makes the client)
             self.open_caller_lock()
+            self.say_slice_reminder(self.slice_deadline)
             say(f"endpoint V1ApiUrl ready stage={self.stage} region={self.region}. Read it from stack {self.prefix}-control.")
             return f"DEPLOY-PASS stage={self.stage} digest={digest[:12]} sourceTree={tree[:12]}"
 

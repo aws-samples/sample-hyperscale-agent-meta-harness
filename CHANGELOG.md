@@ -6,6 +6,50 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.59] - 2026-12-07
+
+### Added
+
+- A turn blocked by the provider's content filter at `xhigh` or `max` now tries the same model once at `high` before moving to the vendor's next model, with Cline as with OpenCode: the pinned Cline build offers the session's reasoning effort as a setting. The run card's `Detail` line and the live notice show the retry. `run.content_filter_lower_effort = false` turns it off; an older stage that does not support the setting refuses it and names the key.
+- The clean-checkout test report now lists each Compose service with an image for which it starts no local server, such as `redis`, `mysql`, or a second `postgres`. Each gets a `NO STAND-IN` line on its first step, up to 8 and then a count; `EVIDENCE.md` names up to 3 and counts the rest, and the summary sentence counts them all. Exit codes and counts stay as the commands gave them.
+- `./setup.sh --status` and `./setup.sh --doctor` now report the stage's research provider. With no Tavily key stored, they say that search uses AgentCore Web Search and page fetch is off, and name the command that stores a key. The doctor reports this as a `WARN` without changing its exit code.
+- A deploy now prints the stage's `HAMH_SLICE_DEADLINE_S` in a `deploy: session limit` line and keeps the value in its record. While the limit is shortened, it repeats the reminder before `DEPLOY-PASS`.
+
+### Changed
+
+- The lifecycle rules and the `lifecycle-check` skill now run the self-check by one exact path, `python3 "${HAMH_ENGINE_CONFIG_ROOT:-.agents}/skills/lifecycle-check/scripts/<script>"`, and never a copy found elsewhere in the repository. When the run's skills include `lifecycle-check`, the first prompt starts with a line that names the placed script's full path.
+- The worker's end-of-run uploads for the bundle, `summary.json`, the test report, and a recovered bundle now get 120 seconds plus one second per MiB, up to one hour, so a large bundle on a slow path is not cut off and sent again. `AGENTD_DIRECT_UPLOAD_MAX_S` sets that ceiling from 120 to 86400 seconds; other uploads keep their fixed limit. The turn's error names a bundle or summary conflict only once.
+- `ham watch` now prints each notice about your messages once, and `ham watch --json` lists them as `messageNotices`. During goal-loop follow-up rounds, a message row reads `waits for this round to end`. The worker log now says `1 round ended`.
+- After a stop, `ham watch` gives the request time and says when the service reads back the session's storage. `ham watch --json` reports the stop request time as `endRequestedAt` and keeps `cancelRequestedAt` in the last object after the run ends.
+- `ham pull <runId> --read-back <n>` prints only a notice if the session was not read back. The run card's `Saved` row says when `ham pull <runId> --snapshot` downloads newer files that the service read back.
+- The run card's `Tokens` row says how many sessions reported no usage and were left out of the total. The first `Runs` screen shows the selected run's cancel or silence note before the mouse hint.
+- A run now reuses a tech tag from your tag list only when the prompt names it, so a prompt that names only JavaScript does not get `tech:shell`. A dotted name such as `Node.js` matches `tech:nodejs`. Once you have 50 runs, the tag list leaves out tags held by 30 percent or more of them.
+- `run.remove_earlier_records` now also covers a new run on a branch that has merged an earlier run's pull request, or one started with `--base harness/<runId>`. Before the first prompt, it removes files written only by runs under `.ham/lifecycle` and `.ham/research` from the work tree in a separate commit named in the pull request; squash-merged files and files you committed stay. With the setting off, the first request now sends `removeEarlierRecords: false` too, which older stages refuse.
+- When no test command is set and the report tries `cargo test`, a timeout while it is still building counts as `NOT RUN`, not a pass or fail, even if only the end of the output was kept. The command gets the full step limit by default; `AGENTD_REPORT_GUESS_BUILD_S` (1 to 27900 seconds) sets an earlier stop. The notice suggests a narrower command in `.ham/test-command` or `ham config set run.report_command_minutes <minutes>`, with the advised minutes filled in by `ham pull`, `ham watch`, and the terminal app.
+- When the stage lists models from more than one engine, `ham models --server` starts with an engine column and names each row's engine under `Notes:`. The `*` marks only the row for the engine used when a run names no engine. `ham models` is unchanged.
+- The default rules point the engine to `ham-research fetch <url>` because its own web fetch cannot reach the web, and explain that web requests outside the package proxy and `ham-research` time out. They also explain that `aarch64` sessions cannot run `x86-64` binaries and have no browser, so tests use stand-ins. `ham rules init` replaces an unedited copy of the earlier rules.
+- The live check of test-first order now reads the stored conversation if the zip has no recorder file. A test run that sends output to a file counts as no code change. If a conversation read is refused, the record names the refused part and the recorder's verdict stands.
+- `PRECHECK_UPSTREAM_TIMEOUT` sets how long the pins check waits for the engine's upstream.
+- `scripts/cargo-slot.sh` keeps its lock folder under `HAMH_TOOLS/locks` when `HAMH_TOOLS` is set and under `$TMPDIR/cargo-slots` otherwise. It no longer creates anything under the home folder.
+
+### Fixed
+
+- The worker now delivers runs whose engine left `HEAD` detached or on another branch. It puts `HEAD` back on the run's branch before the end commit and logs that once, so the commit is in the delivered bundle.
+- A skills or rules listing larger than 128 KiB no longer stops a run before the engine starts. The worker reads each listing in full and, if it is not the expected list, reports how many bytes it read and whether the listing ended partway through.
+- A run discarded just as its session starts no longer stays marked as running with its session left on. A retry that moves an Instances run to the microVM now uses the microVM runtime's own version.
+- A start line typed in the chat box now keeps `--skills <dir>` and `--no-skills` in the `New run` form. The `Options` box accepts both words of `--skills <dir>`.
+- The run's status line and message updates now reach the last words of a message. The worker sends the message again when it ends at a tool call or the answer to the prompt. A shortened message starts at a line or word boundary.
+- `ham watch` now prints each stop by the engine's own guard, and `ham watch --json` includes them as `engineStops`. The goal-loop stop card no longer shows fewer rounds than the stop sentence.
+- After `R` resumes a run, the app no longer offers that run to `R` again, and the result panel shows the exit code, including `exit 0`. `ham resume <runId> --dry-run` skips a run the service would refuse and gives the service's reason.
+- `PgUp` and `PgDn` keep a retry offer that fits the screen. A shortened message box title ends with an ellipsis, and a question offering two routes of one model names them by ID.
+- For a zip-only run that is still working, `ham pr` says it opens no pull request by design. `ham pull --artifact evidence` shows the evidence archive's own SHA-256 and size.
+- A run's end detail no longer shows `.;` after a sentence or `?.` or `!.` before the saved-copy sentence. Long detail is cut at a word boundary to make room for the zip notice.
+- The `ham-e2e` release-gate driver now reports `failed:needs-container` only when a failed project tier outputs a container error, such as a missing Docker daemon. A different failure, such as a Maven wrapper checksum error, reports `failed:clean-room` even if the engine said no container was available.
+- The stranger end-to-end check now ends with `E2E-STRANGER-NOT-RUN` when a scenario cannot run all its legs, matching exit code 3.
+- `EVIDENCE.md` names a failed lifecycle-log command that the report did not rerun because a later run of the same suite passed.
+- Outside a Git checkout, `scripts/node.sh` mounts the tree that contains it, so a command run from `infra/` can read `../accounts.json`.
+- Building the client no longer prints the Zig linker line `ignoring deprecated linker optimization setting` as a warning. `HAMH_NO_DEPRECATION_NOTICES` now also silences the build notice about the old account variable names.
+
 ## [5.58] - 2026-12-07
 
 ### Added

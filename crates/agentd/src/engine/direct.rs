@@ -192,9 +192,10 @@ pub struct ListedRule {
 }
 
 /// Reads the rules listing: a JSON array of `{name, instructions, path}`. A line of text before the array (a notice the CLI printed)
-/// is skipped. The error names the shape that was expected and quotes none of the output.
-pub fn parse_rules_listing(stdout: &str) -> Result<Vec<ListedRule>, String> {
-    parse_listing(stdout, "rules")
+/// is skipped. The error names the shape that was expected, the bytes read and whether the output ends partway through the list, and quotes
+/// none of the output.
+pub fn parse_rules_listing(stdout: impl AsRef<[u8]>) -> Result<Vec<ListedRule>, String> {
+    parse_listing(stdout.as_ref(), "rules")
 }
 
 /// The command that lists the skills the engine will load for its current directory and its HOME, as JSON. Like the rules listing it takes
@@ -228,27 +229,41 @@ pub struct ListedSkill {
 }
 
 /// Reads the skills listing: a JSON array of [`ListedSkill`], with an optional line of text before it. The error names the shape that was
-/// expected and quotes none of the output.
-pub fn parse_skills_listing(stdout: &str) -> Result<Vec<ListedSkill>, String> {
-    parse_listing(stdout, "skills")
+/// expected, the bytes read and whether the output ends partway through the list, and quotes none of the output.
+pub fn parse_skills_listing(stdout: impl AsRef<[u8]>) -> Result<Vec<ListedSkill>, String> {
+    parse_listing(stdout.as_ref(), "skills")
 }
 
-/// A listing is a JSON array; `what` names it in the error ("rules", "skills").
+/// A listing is a JSON array; `what` names it in the error ("rules", "skills"). The output is read as text with each byte that is not UTF-8
+/// replaced, as it always was. The error says how many bytes of output were read and whether the output ends partway through the list
+/// (issue 1194: a listing cut off at 131,072 bytes stopped a run with no word of the cut). It quotes none of the output.
 fn parse_listing<T: serde::de::DeserializeOwned>(
-    stdout: &str,
+    stdout: &[u8],
     what: &str,
 ) -> Result<Vec<T>, String> {
-    let bad = || format!("the {what} listing is not a JSON array of {{name, instructions, path}}");
-    let trimmed = stdout.trim();
-    if let Ok(rows) = serde_json::from_str::<Vec<T>>(trimmed) {
+    let text = String::from_utf8_lossy(stdout);
+    let trimmed = text.trim().as_bytes();
+    if let Ok(rows) = serde_json::from_slice::<Vec<T>>(trimmed) {
         return Ok(rows);
     }
-    let start = trimmed
-        .match_indices('[')
-        .map(|(i, _)| i)
-        .find(|i| *i == 0 || trimmed.as_bytes()[*i - 1] == b'\n')
-        .ok_or_else(bad)?;
-    serde_json::from_str::<Vec<T>>(&trimmed[start..]).map_err(|_| bad())
+    let start =
+        (0..trimmed.len()).find(|&i| trimmed[i] == b'[' && (i == 0 || trimmed[i - 1] == b'\n'));
+    if let Some(rows) = start.and_then(|i| serde_json::from_slice::<Vec<T>>(&trimmed[i..]).ok()) {
+        return Ok(rows);
+    }
+    let how = if trimmed.is_empty() {
+        "the output is empty"
+    } else if serde_json::from_slice::<Value>(&trimmed[start.unwrap_or(0)..])
+        .is_err_and(|e| e.is_eof())
+    {
+        "the output ends partway through the list"
+    } else {
+        "the output is not cut off"
+    };
+    Err(format!(
+        "the {what} listing is not a JSON array of {{name, instructions, path}} ({} bytes read; {how})",
+        stdout.len()
+    ))
 }
 
 /// The directory (inside the config directory) that holds the launch settings the engine user cannot rewrite.

@@ -1461,15 +1461,21 @@ async fn b857_a_log_of_runs_too_long_to_read_at_once_does_not_settle_a_message()
 #[tokio::test]
 async fn b857_a_delivered_message_joins_the_record_of_the_run_and_no_other_prompt_does() {
     use agentd::direct::messages::earlier::{self, Earlier, Said};
-    let agent_data = std::env::temp_dir().join(format!(
-        "b857-said-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&agent_data).unwrap();
+    let agent_data = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "b857-said-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let store = MemoryStore::new();
     let hook = MessagesHook::new(store.clone(), Settings::for_tests());
     let log = MemoryLog::new();
@@ -1595,15 +1601,21 @@ async fn b857_a_delivered_message_joins_the_record_of_the_run_and_no_other_promp
 async fn b857_the_record_holds_a_delivery_when_the_prompt_goes_out_not_when_the_worker_gets_to_it()
 {
     use agentd::direct::messages::earlier::{self, Earlier};
-    let agent_data = std::env::temp_dir().join(format!(
-        "b857-said-now-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&agent_data).unwrap();
+    let agent_data = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "b857-said-now-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let store = MemoryStore::new();
     let hook = MessagesHook::new(store.clone(), Settings::for_tests());
     let log = MemoryLog::new();

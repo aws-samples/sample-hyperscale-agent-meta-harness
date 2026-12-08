@@ -1,12 +1,12 @@
 {
  "engine": "opencode",
- "engineBinarySha256": "50503d24577fa4117a7c95ee85b2cd679606a87eacf20ca54ed5db5c9e1cf895",
+ "engineBinarySha256": "ce4f5e7502b6e32ccd8b05654410e8e8607b9660737222b0b1279621bcea2b03",
  "engineVersion": "2.2.6",
  "fixture": null,
  "kind": "engine-smoke",
  "model": {
   "acpValue": "amazon-bedrock/us.openai.gpt-6.1-sol",
-  "alias": "sol",
+  "alias": "sol-6.1",
   "id": "us.openai.gpt-6.1-sol"
  },
  "result": "pass",
@@ -15,14 +15,19 @@
   "region": "us-east-1"
  },
  "schemaVersion": 1,
- "smokeRecordId": "smoke-opencode:2.2.6:us.openai.gpt-6.1-sol:us-east-1:converse:20261108",
- "smokedAt": "2026-11-08T14:20:12Z",
+ "smokeRecordId": "smoke-opencode:2.2.6:us.openai.gpt-6.1-sol:us-east-1:converse:20261207",
+ "smokedAt": "2026-12-07T05:54:28Z",
  "turn": {
   "cachedReadTokens": [
-   14032,
-   14389
+   9142,
+   14134
   ],
+  "declaredLimit": {
+   "context": 1000000,
+   "output": 131072
+  },
   "fileOk": true,
+  "modelConfirmed": "amazon-bedrock/us.openai.gpt-6.1-sol",
   "turns": [
    {
     "finalMessage": "It printed `hello-from-the-recording`.",
@@ -34,10 +39,11 @@
      "execute"
     ],
     "usage": {
-     "cachedReadTokens": 14032,
+     "cachedReadTokens": 9142,
+     "cachedWriteTokens": 4635,
      "inputTokens": 6,
-     "outputTokens": 70,
-     "totalTokens": 14108
+     "outputTokens": 67,
+     "totalTokens": 13850
     }
    },
    {
@@ -50,11 +56,11 @@
      "execute"
     ],
     "usage": {
-     "cachedReadTokens": 14389,
+     "cachedReadTokens": 14134,
      "cachedWriteTokens": 186,
      "inputTokens": 6,
-     "outputTokens": 92,
-     "totalTokens": 14673
+     "outputTokens": 89,
+     "totalTokens": 14415
     }
    }
   ]

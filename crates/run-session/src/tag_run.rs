@@ -460,8 +460,13 @@ async fn flow<S: Store>(
                         match read_reply(&reply.stop_reason, &reply.text) {
                             Err(reason) => no_answer = reason.as_str(),
                             Ok(proposed) => {
-                                let judged =
-                                    judge_reply(&reply.stop_reason, &reply.text, &vocab, &off);
+                                let judged = judge_reply(
+                                    &reply.stop_reason,
+                                    &reply.text,
+                                    &vocab,
+                                    &off,
+                                    &excerpt.escaped,
+                                );
                                 let reused = judged
                                     .kept
                                     .iter()

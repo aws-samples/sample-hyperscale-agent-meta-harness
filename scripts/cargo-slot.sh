@@ -2,7 +2,7 @@
 # Run a command while holding one of CARGO_SLOTS (default 2) flock slots, so at most that many
 # cargo builds run at once on one machine across worktrees and builders.
 # usage: scripts/cargo-slot.sh <command> [args...]    exit code: the command's; usage errors exit 2
-# Slots are lock files <CARGO_SLOT_DIR>/cargo-<n>.lock (default HAMH_TOOLS/locks, else $TMPDIR/cargo-slots when that cannot be made). A free slot is
+# Slots are lock files <CARGO_SLOT_DIR>/cargo-<n>.lock (default HAMH_TOOLS/locks when HAMH_TOOLS is set and that can be made, else $TMPDIR/cargo-slots). A free slot is
 # taken at once; with none free the script polls every slot until one frees. The command runs
 # without the lock fd, so a daemon it starts (the sccache server) cannot keep the slot held.
 # CARGO_SLOT_PRIORITY=high (the deploy's builds) registers <dir>/priority/<pid> while waiting; a
@@ -26,14 +26,16 @@ if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${
   echo "cargo-slot.sh: bash ($BASH_VERSION) is older than 4.1, which build locks require. Your command runs immediately without a build slot." >&2
   exec "$@"
 fi
-# A folder named with CARGO_SLOT_DIR is the caller's choice: if it cannot be made that is an error. The default folder is under the build host's
-# tools folder; a ham session cannot make it, and its slots then live under $TMPDIR/cargo-slots (nothing else of the machine builds there).
+# A folder named with CARGO_SLOT_DIR is the caller's choice: if it cannot be made that is an error. A build host's env.sh exports HAMH_TOOLS, and
+# its slots live in HAMH_TOOLS/locks, shared by every worktree of the host. With no HAMH_TOOLS, or when that folder
+# cannot be made, the slots live under $TMPDIR/cargo-slots (/tmp/cargo-slots with no TMPDIR): the script makes no folder under HOME.
 if [ -n "${CARGO_SLOT_DIR:-}" ]; then
   dir="$CARGO_SLOT_DIR"
   mkdir -p "$dir/priority" 2>/dev/null || { echo "cargo-slot.sh: cannot create $dir" >&2; exit 2; }
 else
-  dir="${HAMH_TOOLS:-${XDG_CACHE_HOME:-${HOME:-/nonexistent}/.cache}/ham}/locks"
-  if ! mkdir -p "$dir/priority" 2>/dev/null; then
+  dir=""
+  if [ -n "${HAMH_TOOLS:-}" ] && mkdir -p "$HAMH_TOOLS/locks/priority" 2>/dev/null; then dir="$HAMH_TOOLS/locks"; fi
+  if [ -z "$dir" ]; then
     dir="${TMPDIR:-/tmp}/cargo-slots"
     mkdir -p "$dir/priority" 2>/dev/null || { echo "cargo-slot.sh: cannot create $dir" >&2; exit 2; }
   fi

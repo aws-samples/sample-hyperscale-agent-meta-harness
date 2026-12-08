@@ -134,6 +134,24 @@ pub fn card_line(c: &SavedCopy, engine: &Engine, over: bool, run_id: &str) -> St
     )
 }
 
+/// Issue 883: the `Saved` line of the card of a run whose newest copy is the files the service read back from the storage of session
+/// `read_back` (`SessionLost::read_back_in_use`), which no later session's saved copy replaced: `ham pull <runId> --snapshot`
+/// downloads those files, not the saved copy the line dates.
+pub fn card_line_read_back(
+    c: &SavedCopy,
+    engine: &Engine,
+    over: bool,
+    run_id: &str,
+    read_back: u32,
+) -> String {
+    let time = utc_minute(&c.at);
+    let w = what(c, engine, over, None).map_or_else(String::new, |w| format!(", {w}"));
+    format!(
+        "Saved     {time}{w}; ham pull {} --snapshot downloads the newer files the service read back from session {read_back}'s storage",
+        sanitize_line(run_id)
+    )
+}
+
 /// What is true about the copies of a run right after its word that the session was asked to end and no copy could be saved
 /// (`crate::notice::is_end_request`): the last saved copy is from before that request, or the run had saved none. The view empties its
 /// notices about copies when a copy is stored, so a copy it holds beside such a notice is older than the notice.
@@ -155,6 +173,11 @@ pub fn before_end_request(copy: Option<&SavedCopy>, run_id: &str, copies_failed:
             .to_string(),
     }
 }
+
+/// Issue 885: what is true while a session that was asked to end has no copy of its last changes, when the service said at the start of
+/// the run that it reads a stopped session's storage back (`RunView::reads_back`): the files the copy lacks may be kept there, and the
+/// service goes on from them only when its checks leave no doubt.
+pub const READS_STORAGE_BACK: &str = "The service reads the session's storage back; it uses those files only when its checks leave no doubt.";
 
 /// A copy the run stored after its word that the session was asked to end. The worker tries the copy of a request to end
 /// again every few seconds while its process runs on, so the copy the view holds can be newer than that word

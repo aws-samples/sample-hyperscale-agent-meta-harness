@@ -1,5 +1,6 @@
 //! The collector of the direct driver: it records what Cline does and never decides. Message
-//! chunks become the final message, tool calls become `tool.summary` events, a progress line goes out at most once per 5 s,
+//! chunks become the final message, tool calls become `tool.summary` events, a progress line goes out at most once per 5 s and once
+//! more when the message ends, its tail cut at a word or line start,
 //! and a permission request (none is expected with `--auto-approve true`) is answered allow, never refused.
 #![allow(clippy::unwrap_used)]
 
@@ -147,6 +148,196 @@ async fn the_progress_text_is_the_last_2000_characters() {
     let text = ev[0].1["text"].as_str().unwrap();
     assert_eq!(text.chars().count(), 2_000);
     assert!(text.chars().all(|ch| ch == 'b'));
+}
+
+fn message_texts(ev: &[(EventType, Value)]) -> Vec<String> {
+    ev.iter()
+        .filter(|(t, v)| *t == EventType::TurnProgress && v["kind"] == "message")
+        .map(|(_, v)| v["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_is_written_once_more_when_a_tool_call_starts() {
+    // Issue 846: the first chunk went out at once ("Al"), the rest came inside 5 s, and the tool call moved the text aside unwritten.
+    let (mut c, rec) = collector();
+    c.on_notification("session/update", &chunk("Al"));
+    c.on_notification("session/update", &chunk("l tests pass; "));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    c.on_notification("session/update", &chunk("now I commit."));
+    c.on_notification("session/update", &tool_call("t1", "git commit"));
+    let ev = events(&rec);
+    assert_eq!(
+        message_texts(&ev),
+        ["Al", "All tests pass; now I commit."],
+        "the whole message is written before the tool call"
+    );
+    let progress = ev
+        .iter()
+        .position(|(t, v)| {
+            *t == EventType::TurnProgress && v["text"] == "All tests pass; now I commit."
+        })
+        .unwrap();
+    let summary = ev
+        .iter()
+        .position(|(t, _)| *t == EventType::ToolSummary)
+        .unwrap();
+    assert!(
+        progress < summary,
+        "the message comes before the tool call it ends"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_already_written_whole_is_not_written_again_at_a_tool_call() {
+    let (mut c, rec) = collector();
+    c.on_notification("session/update", &chunk("Running the tests."));
+    c.on_notification("session/update", &tool_call("t1", "Run tests"));
+    // A tool call with no text before it writes no message either.
+    c.on_notification("session/update", &tool_call("t2", "Run tests again"));
+    assert_eq!(message_texts(&events(&rec)), ["Running the tests."]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_message_after_a_tool_call_is_its_own_text() {
+    let (mut c, rec) = collector();
+    c.on_notification("session/update", &chunk("First"));
+    c.on_notification("session/update", &chunk(" step."));
+    c.on_notification("session/update", &tool_call("t1", "Edit src/calc.py"));
+    tokio::time::advance(Duration::from_secs(6)).await;
+    c.on_notification("session/update", &chunk("Second"));
+    c.on_notification("session/update", &chunk(" step."));
+    c.on_notification("session/update", &tool_call("t2", "Run tests"));
+    assert_eq!(
+        message_texts(&events(&rec)),
+        ["First", "First step.", "Second", "Second step."]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cut_tail_starts_at_a_word() {
+    // Issue 846: a 2,000-character tail began inside a word.
+    let (mut c, rec) = collector();
+    let long = format!("{}{}", "x".repeat(10), " alpha".repeat(400));
+    c.on_notification("session/update", &chunk(&long));
+    let texts = message_texts(&events(&rec));
+    let text = &texts[0];
+    assert!(text.chars().count() <= 2_000);
+    assert!(
+        long.ends_with(text.as_str()),
+        "the tail is the end of the message"
+    );
+    assert!(
+        text.starts_with("alpha"),
+        "starts inside a word: {:?}",
+        &text[..12]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cut_tail_starts_at_the_next_line_when_one_starts_near_the_cut() {
+    let (mut c, rec) = collector();
+    // 30 lines of 98 characters: the last 2,000 characters start inside a word of line 10, 40 characters before line 11; the tail
+    // starts at line 11, not at the next word of line 10.
+    let line = format!("{}c\n", "ab ".repeat(32));
+    let long = line.repeat(30);
+    c.on_notification("session/update", &chunk(&long));
+    let texts = message_texts(&events(&rec));
+    let text = &texts[0];
+    assert_eq!(text.chars().count(), 20 * 98);
+    assert!(long.ends_with(text.as_str()));
+    assert!(
+        text.starts_with(&line),
+        "starts at a line: {:?}",
+        &text[..12]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tail_cut_where_a_word_starts_keeps_that_word() {
+    let (mut c, rec) = collector();
+    // The 2,000 characters from the end start exactly at "word".
+    let long = format!("{} {}", "z".repeat(50), "word".repeat(500));
+    c.on_notification("session/update", &chunk(&long));
+    let texts = message_texts(&events(&rec));
+    assert_eq!(texts[0], "word".repeat(500));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tail_cut_at_a_word_start_with_more_words_after_it_keeps_that_first_word() {
+    // The 2,000 characters from the end start exactly at "one": the cut is already at a word, so no word is skipped.
+    let (mut c, rec) = collector();
+    let long = format!("{} {}", "z".repeat(50), "one two ".repeat(250));
+    c.on_notification("session/update", &chunk(&long));
+    let texts = message_texts(&events(&rec));
+    assert_eq!(texts[0], "one two ".repeat(250));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tail_that_starts_at_a_line_keeps_the_line_s_indentation() {
+    // Indented lines (code, a list) of 96 characters: the last 2,000 characters start inside "abcd" of line 9, so the tail starts at
+    // line 10 with its leading spaces kept.
+    let (mut c, rec) = collector();
+    let line = format!("    {}x\n", "abcd ".repeat(18));
+    let long = line.repeat(30);
+    c.on_notification("session/update", &chunk(&long));
+    let texts = message_texts(&events(&rec));
+    assert_eq!(texts[0], line.repeat(20), "the line lost its start");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_word_start_further_in_than_a_fourth_of_the_tail_keeps_the_plain_cut() {
+    // The cut falls inside a 600-character word: no word or line starts in the first 500 characters, so the tail is not shortened.
+    let (mut c, rec) = collector();
+    let long = format!("{} {}", "w".repeat(2_000), "end ".repeat(350));
+    c.on_notification("session/update", &chunk(&long));
+    let texts = message_texts(&events(&rec));
+    assert_eq!(texts[0].chars().count(), 2_000);
+    assert!(texts[0].starts_with(&"w".repeat(599)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tail_of_only_white_space_after_the_cut_keeps_the_plain_cut() {
+    let (mut c, rec) = collector();
+    let long = format!("{}ab{}", "q".repeat(10), " ".repeat(2_000));
+    c.on_notification("session/update", &chunk(&long));
+    let texts = message_texts(&events(&rec));
+    assert_eq!(texts[0], " ".repeat(2_000));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_the_timer_wrote_after_its_last_chunk_is_not_written_again_at_a_tool_call() {
+    let (mut c, rec) = collector();
+    c.on_notification("session/update", &chunk("One"));
+    c.on_notification("session/update", &chunk(" two"));
+    tokio::time::advance(Duration::from_secs(6)).await;
+    c.on_notification("session/update", &chunk(" three."));
+    c.on_notification("session/update", &tool_call("t1", "Run tests"));
+    assert_eq!(
+        message_texts(&events(&rec)),
+        ["One", "One two three."],
+        "the timer's line already held the whole message"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn blank_text_after_the_last_line_writes_nothing_at_a_tool_call() {
+    let (mut c, rec) = collector();
+    c.on_notification("session/update", &chunk(" "));
+    c.on_notification("session/update", &chunk("\n"));
+    c.on_notification("session/update", &tool_call("t1", "Run tests"));
+    assert_eq!(message_texts(&events(&rec)), [" "]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_prompt_first_writes_the_message_the_last_prompt_left_unwritten() {
+    // A prompt can end without its answer (a watchdog, a cancel): the next prompt writes the last words before it forgets them.
+    let (mut c, rec) = collector();
+    c.on_notification("session/update", &chunk("Al"));
+    c.on_notification("session/update", &chunk("l done."));
+    c.begin_prompt();
+    c.begin_prompt();
+    assert_eq!(message_texts(&events(&rec)), ["Al", "All done."]);
 }
 
 #[tokio::test(start_paused = true)]

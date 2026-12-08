@@ -40,11 +40,18 @@ impl World {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "ham-settings-{label}-{}-{nanos}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
+        let root = loop {
+            let candidate = std::env::temp_dir().join(format!(
+                "ham-settings-{label}-{}-{nanos}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::SeqCst)
+            ));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", candidate.display()),
+            }
+        };
         std::fs::create_dir_all(root.join("cfg/ham")).unwrap();
         let w = World {
             root,
@@ -191,8 +198,8 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
 // Added one row, the delivery note one, reading a stopped session's storage back one, the update notice.
 // Added one row, the earlier records.
 // Added one row, the prompt as the goal, and one more, prompt help.
-// Added three, the settings of the memory guard one, the wait in the stage's queue; issue 1176 one, keeping the uploads.
-const WHOLE_LIST_ROWS: u16 = 77;
+// Added three, the settings of the memory guard one, the wait in the stage's queue; issue 1176 one, keeping the uploads; issue 1198 one, the try at high after a content filter.
+const WHOLE_LIST_ROWS: u16 = 78;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -506,7 +513,7 @@ fn the_locked_line_text_equals_the_harness_protocol_table() {
         assert_eq!((client.label, client.reason), (table.label, table.reason));
     }
     // The screen's registry rows are untouched by the new group.
-    assert_eq!(ROWS.len(), 62);
+    assert_eq!(ROWS.len(), 63);
 }
 
 // ---- the OpenCode group -------------------------------------------------------------------------------------------------------

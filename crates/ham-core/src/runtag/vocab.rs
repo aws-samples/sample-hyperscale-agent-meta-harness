@@ -5,7 +5,7 @@
 //! a hint), and only tags that pass the grammar as they are read, because these lines go into a prompt. Spellings of one comparison key
 //! are one line, counted over the runs of all its spellings and written with the spelling most runs hold among those the model may
 //! write (a key that only has spellings the model may not write, such as a generic word the person typed, is not a line and not in the
-//! key map). At most 24 topic and 16 tech lines, ranked by runs, then recency, then text. A tag held by more than 30% of a window of 50
+//! key map). At most 24 topic and 16 tech lines, ranked by runs, then recency, then text. A tag held by 30% or more of a window of 50
 //! or more runs says nothing about any one run and is left out of the lines; it stays in the key map so a model tag still snaps to its
 //! spelling. A line with an instruction-like word (matched with its endings: `ignored`, `prompts`) is left out as well.
 
@@ -19,7 +19,7 @@ pub const MAX_TOPIC_LINES: usize = 24;
 pub const MAX_TECH_LINES: usize = 16;
 /// The shown window must have this many runs before the share cap applies.
 pub const TOP_SHARE_MIN_RUNS: usize = 50;
-/// A tag held by more than this percent of the window is left out of the lines.
+/// A tag held by this percent of the window or more is left out of the lines.
 pub const TOP_SHARE_MAX_PERCENT: usize = 30;
 /// Words that make a vocabulary line look like an order to the model. A line is left out of the prompt when a word of its value, folded
 /// like a comparison key token ([`fold_token`]), equals one of these folded (`ignored`, `system-prompts` and `overrides` are caught;
@@ -157,7 +157,7 @@ impl Vocabulary {
             .max()
             .map_or(0, |m| (u64::from(m) * 10_000 / window.max(1) as u64) as u32);
         let capped = |e: &Entry| {
-            window >= TOP_SHARE_MIN_RUNS && e.runs as usize * 100 > TOP_SHARE_MAX_PERCENT * window
+            window >= TOP_SHARE_MIN_RUNS && e.runs as usize * 100 >= TOP_SHARE_MAX_PERCENT * window
         };
         let mut shown: Vec<&Entry> = entries
             .iter()

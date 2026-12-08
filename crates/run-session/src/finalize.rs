@@ -368,8 +368,8 @@ fn push_part(lead: &mut String, part: &str, own: bool) {
 }
 
 /// `parts` joined by the rule of [`push_part`], none of them a fragment of the harness's own: one space after a part that
-/// ends a sentence, "; " after any other. For a text that was joined with "; " throughout (the error of a turn, which agentd joins
-/// that way), `join_parts(text.split("; "))` is the same text with no sentence end followed by a semicolon.
+/// ends a sentence, "; " after any other. For a text that was joined with "; " throughout,
+/// `join_parts(text.split("; "))` is the same text with no sentence end followed by a semicolon.
 pub(crate) fn join_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     let mut joined = String::new();
     for part in parts {
@@ -382,6 +382,23 @@ pub(crate) fn join_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -> String
 /// [`HARNESS_STOP_PREFIX`], when more text follows it: the rule ends the reason at a period followed by a space.
 fn first_sentence_ends(stop: &str) -> bool {
     stop.ends_with('.') || stop.contains(". ")
+}
+
+/// The first `n` characters of `s`, cut at a word: when the cut would fall inside a word (a letter or digit on both sides of
+/// it), the head ends at the last white space before that word, and a comma, semicolon or colon left at its end is dropped. A head with
+/// no white space to fall back on is cut at the character, as [`head_chars`] cuts.
+fn head_at_word(s: &str, n: usize) -> &str {
+    let head = head_chars(s, n);
+    let next = s[head.len()..].chars().next();
+    let inside = next.is_some_and(char::is_alphanumeric)
+        && head.chars().next_back().is_some_and(char::is_alphanumeric);
+    if !inside {
+        return head;
+    }
+    match head.rfind(char::is_whitespace) {
+        Some(i) => head[..i].trim_end_matches([',', ';', ':', ' ']),
+        None => head,
+    }
 }
 
 /// What the packager found when it compared a delivered copy of the work tree with the engine's last commit, read from the
@@ -539,7 +556,7 @@ fn detail_parts(input: &FinalizeInput<'_>, copy: Option<&str>) -> DetailParts {
                 .flatten()
                 .map(|t| t.chars().count() + 2)
                 .sum();
-            let stop = head_chars(stop, MAX_DIRECT_DETAIL_CHARS.saturating_sub(kept)).trim_end();
+            let stop = head_at_word(stop, MAX_DIRECT_DETAIL_CHARS.saturating_sub(kept)).trim_end();
             lead.push_str(stop);
             let more = note.is_some()
                 || sessions.is_some()
@@ -586,11 +603,11 @@ fn fit_detail(parts: DetailParts) -> Option<String> {
                 .to_string()
         });
     };
-    // The notice is the harness's own sentence about the delivery and is kept whole: the text before it gives way. It comes last, because
-    // the label reads the start of the detail.
+    // The notice is the harness's own sentence about the delivery and is kept whole: the text before it gives way, at a word. It comes
+    // last, because the label reads the start of the detail.
     let room = MAX_DIRECT_DETAIL_CHARS.saturating_sub(notice.chars().count() + 2);
     let lead = lead
-        .map(|l| head_chars(&l, room).trim_end().to_string())
+        .map(|l| head_at_word(&l, room).trim_end().to_string())
         .filter(|l| !l.is_empty());
     let whole = match lead {
         Some(l) if l.ends_with(['.', '!', '?']) => format!("{l} {notice}"),

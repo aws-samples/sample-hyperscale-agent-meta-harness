@@ -354,11 +354,20 @@ pub struct RunView {
     /// `notice::MAX_DISK_NOTICES`. They are in `notices` too. The run screen shows them in the conversation; `ham watch` prints
     /// these, each once by its event, and its JSON view carries them as `diskNotices`.
     pub disk_notices: Vec<crate::notice::DiskNotice>,
+    /// Issue 876: the stops of the engine's own guards (its repeat guard against the same tool call, its mistake limit), in event order
+    /// and in the client's sentence, the newest `notice::MAX_ENGINE_STOPS`. They are in `notices` too. The run screen shows them in the
+    /// conversation; `ham watch` prints these, each once by its event, and its JSON view carries them as `engineStops`.
+    pub engine_stops: Vec<crate::notice::EngineStopNotice>,
     /// What the run said about the memory of its session machine, in event order and in the worker's own sentences: a
     /// command of the engine that the memory guard ended, a crossing at which it ended nothing, a guard that is off. The newest
     /// `notice::MAX_MEMORY_NOTICES`. They are in `notices` too. The run screen shows them in the conversation; `ham watch` prints
     /// these, each once by its event, and its JSON view carries them as `memoryNotices`.
     pub memory_notices: Vec<crate::notice::MemoryNotice>,
+    /// Issue 885: what the run said about a message of the user, in event order and in the worker's own sentences: a `/now` message
+    /// that could not interrupt and goes out after the turn, and a message the engine took and did not read. The newest
+    /// `notice::MAX_MESSAGE_NOTICES`. They are in `notices` too. The run screen shows them in the conversation; `ham watch` prints
+    /// these, each once by its event, and its JSON view carries them as `messageNotices`.
+    pub message_notices: Vec<crate::notice::MessageNotice>,
     /// The route in use and a retry or wait in progress.
     pub route: RouteStatus,
     /// The card of a goal-loop brake: which stopping rule ended the run, how far the loop got and the follow-up command.
@@ -368,6 +377,10 @@ pub struct RunView {
     /// is harness-written). Each event counts once, whatever order it arrived in. It is a count of events the client read, not a
     /// verified count of sends; the first prompt, a person's message and the engine's own goal rounds are not in it.
     pub harness_prompts: u32,
+    /// Issue 885: the goal loop's follow-up rounds are under way: a `goal-loop` event of phase `round` was read and none of phase `done`,
+    /// `off`, `brake` or `stop` after it. The engine then works through its own rounds and no turn of the service is open, so a message waits
+    /// for the round, not for the turn.
+    pub goal_rounds_running: bool,
     /// The skills the run was given: names, digests, sizes and whether the engine's own list showed them, from the `skills`
     /// event of the direct agent; `None` for a run that carried none.
     pub skills: Option<crate::skills_card::SkillsCard>,
@@ -568,6 +581,11 @@ impl RunView {
             "The session was asked to end at {}. {copies}",
             crate::saved_copy::utc_minute(at)
         );
+        // Issue 885: the service's read of the stopped session's storage, when it makes one for this run.
+        if self.reads_back {
+            note.push(' ');
+            note.push_str(crate::saved_copy::READS_STORAGE_BACK);
+        }
         if self.input.waiting().is_some() {
             note.push(' ');
             note.push_str(&crate::input::asked_by_ending_session(
@@ -896,10 +914,13 @@ impl RunState {
             notices: Vec::new(),
             copy_notices: Vec::new(),
             disk_notices: Vec::new(),
+            engine_stops: Vec::new(),
             memory_notices: Vec::new(),
+            message_notices: Vec::new(),
             route: RouteStatus::default(),
             goal_brake: None,
             harness_prompts: 0,
+            goal_rounds_running: false,
             skills: None,
             engine_config: None,
             report: None,
@@ -1079,6 +1100,16 @@ fn fold_progress(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                 .map(sanitize_line)
                 .filter(|m| !m.is_empty());
         }
+        // Issue 885: whether the loop's follow-up rounds are under way.
+        NoticeKind::GoalRound => v.goal_rounds_running = true,
+        NoticeKind::GoalLoop
+            if matches!(
+                payload.and_then(|p| p.get("phase")).and_then(Value::as_str),
+                Some("done" | "off" | "brake" | "stop")
+            ) =>
+        {
+            v.goal_rounds_running = false;
+        }
         NoticeKind::GoalLoop
             if payload.and_then(|p| p.get("phase")).and_then(Value::as_str) == Some("kick") =>
         {
@@ -1111,6 +1142,18 @@ fn fold_progress(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                 text: n.text.clone(),
             });
         }
+        // Issue 876: a stop of the engine's own guards is kept apart as well, for `ham watch`.
+        if let Some(hint) = crate::notice::engine_stop_hint(e) {
+            if v.engine_stops.len() >= crate::notice::MAX_ENGINE_STOPS {
+                v.engine_stops.remove(0);
+            }
+            v.engine_stops.push(crate::notice::EngineStopNotice {
+                event_id: n.event_id.clone(),
+                ts: n.ts.clone(),
+                hint,
+                text: n.text.clone(),
+            });
+        }
         // What the run said about the memory of its session machine is kept apart as well, for `ham watch`.
         if crate::notice::is_memory_notice(e) {
             if v.memory_notices.len() >= crate::notice::MAX_MEMORY_NOTICES {
@@ -1122,14 +1165,31 @@ fn fold_progress(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                 lines: crate::notice::memory_lines(e).unwrap_or_else(|| vec![n.text.clone()]),
             });
         }
+        // Issue 885: what the run said about a message of the user is kept apart as well, for `ham watch`.
+        if let Some(reason) = crate::notice::message_reason(e) {
+            if v.message_notices.len() >= crate::notice::MAX_MESSAGE_NOTICES {
+                v.message_notices.remove(0);
+            }
+            v.message_notices.push(crate::notice::MessageNotice {
+                event_id: n.event_id.clone(),
+                ts: n.ts.clone(),
+                reason,
+                message_id: crate::notice::message_id_of(e),
+                text: n.text.clone(),
+            });
+        }
         if crate::notice::is_copy_notice(e) {
             if v.copy_notices.len() >= crate::notice::MAX_COPY_NOTICES {
                 v.copy_notices.remove(0);
             }
             v.copy_notices.push(n.clone());
-            // The worker's word that its session was asked to end. The copy the view holds is from before it.
+            // The worker's word that its session was asked to end. The copy the view holds is from before it. Issue 885: the
+            // time is the request's, which the worker names (`askedAt`), and the time of the notice for a worker that names none.
             if crate::notice::is_end_request(&n.text) {
-                v.end_asked = Some(sanitize_line(&e.ts));
+                let asked = str_field(e, "askedAt")
+                    .filter(|t| harness_protocol::common::is_utc_timestamp(t))
+                    .unwrap_or_else(|| e.ts.clone());
+                v.end_asked = Some(sanitize_line(&asked));
                 v.saved_after_end_asked = false;
             }
         }

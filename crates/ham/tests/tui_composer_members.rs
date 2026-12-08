@@ -379,6 +379,21 @@ fn i1165_the_container_signals_option_makes_the_command_lines_request() {
 }
 
 #[test]
+fn i654_a_skills_option_with_no_value_names_the_value_and_starts_nothing() {
+    for typed in ["--skills", "--skills --no-rules"] {
+        let mut app = at_options();
+        type_text(&mut app, typed);
+        let effects = ctrl_s(&mut app);
+        assert!(effects.is_empty(), "{typed:?} started a run: {effects:?}");
+        let text = draw(&app, 200, 40);
+        assert!(
+            text.contains("--skills needs a value: a directory of skill folders"),
+            "{typed:?}:\n{text}"
+        );
+    }
+}
+
+#[test]
 fn i1165_a_container_signals_option_with_no_value_names_the_value_and_starts_nothing() {
     for typed in ["--container-signals", "--container-signals --goal on"] {
         let mut app = at_options();

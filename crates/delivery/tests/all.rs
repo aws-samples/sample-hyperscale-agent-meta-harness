@@ -75,6 +75,8 @@ mod i1122_read_back_row;
 
 mod i1129_copy_failures;
 
+mod i683_build_stop_evidence;
+
 mod lambda_glue;
 
 mod packager;

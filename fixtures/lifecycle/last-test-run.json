@@ -14,6 +14,14 @@
    "test_run": false
   },
   {
+   "command": "python3 \"${HAMH_ENGINE_CONFIG_ROOT:-.agents}/skills/lifecycle-check/scripts/scanner_kit.py\" --base abc1234",
+   "test_run": false
+  },
+  {
+   "command": "python3 \"${HAMH_ENGINE_CONFIG_ROOT:-.agents}/skills/lifecycle-check/scripts/lifecycle_check.py\"",
+   "test_run": false
+  },
+  {
    "command": "python3 .agents/skills/lifecycle-check/scripts/lifecycle_check.py",
    "test_run": false
   },

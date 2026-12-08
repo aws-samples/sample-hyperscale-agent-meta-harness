@@ -34,6 +34,10 @@ pub struct DirectConfig {
     /// `AGENTD_DIRECT_FINAL_COPY_BUDGET_MS`: the longest the copy of a session's end may take, the wait for a copy
     /// in flight included. A copy that is not stored by then is given up, so that it never holds back the delivery that follows it.
     pub final_copy_budget: Duration,
+    /// `AGENTD_DIRECT_UPLOAD_MAX_S`: the ceiling of the whole-time limit of one upload of the end of a run (the
+    /// bundle, `summary.json`, the test report, a recovered bundle). The limit is 120 s and one second more for each MiB of the file
+    /// (`http::UploadTime`). Seconds; below 120 is 120, above 86400 is 86400, a value that is not a whole number is the default.
+    pub upload_ceiling: Duration,
     /// `AGENTD_DIRECT_COPY_LATE_MS`: replaces `snapshot::COPY_LATE_AFTER`, how long a look of the copy task may run before
     /// the run is told that the copy is late.
     pub copy_late: Option<Duration>,
@@ -249,6 +253,12 @@ impl DirectConfig {
                 .filter(|v| *v > 0)
                 .map(Duration::from_millis),
             final_copy_budget: ms("AGENTD_DIRECT_FINAL_COPY_BUDGET_MS", 120_000),
+            upload_ceiling: get("AGENTD_DIRECT_UPLOAD_MAX_S")
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map_or(crate::http::UPLOAD_CEILING, |n| {
+                    Duration::from_secs(n)
+                        .clamp(crate::http::UPLOAD_FLOOR, crate::http::UPLOAD_CEILING_MAX)
+                }),
             copy_late: test_ms("AGENTD_DIRECT_COPY_LATE_MS"),
             copy_git_limit: test_ms("AGENTD_DIRECT_COPY_GIT_LIMIT_MS"),
             copy_store_limit: test_ms("AGENTD_DIRECT_COPY_STORE_LIMIT_MS"),
@@ -348,6 +358,11 @@ impl DirectConfig {
                 None => Some(PathBuf::from(crate::leave_out::DEFAULT_GITLEAKS_BIN)),
             },
         }
+    }
+
+    /// Issue 605: the whole-time limit of an upload of the end of a run: the default floor and rate under [`Self::upload_ceiling`].
+    pub fn upload_time(&self) -> crate::http::UploadTime {
+        crate::http::UploadTime::with_ceiling(self.upload_ceiling)
     }
 }
 

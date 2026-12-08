@@ -396,6 +396,8 @@ impl Card {
 pub enum PendingStatus {
     Sending,
     WaitingForTurn,
+    /// Issue 885: the goal loop's follow-up rounds are under way, so no turn of the service is open; the message goes out after the round.
+    WaitingForRound,
     Delivered {
         turn: u32,
     },
@@ -416,6 +418,7 @@ impl PendingRow {
         match &self.status {
             PendingStatus::Sending => "sending".to_string(),
             PendingStatus::WaitingForTurn => "waits for this turn to end".to_string(),
+            PendingStatus::WaitingForRound => "waits for this round to end".to_string(),
             PendingStatus::Delivered { turn } => format!("delivered in turn {turn}"),
             PendingStatus::Failed(why) => format!("not delivered: {}", safe(why)),
             PendingStatus::Words(words) => safe(words),
@@ -838,7 +841,10 @@ impl ChatView {
             f.render_widget(Paragraph::new(row.line(width)).style(dim), r);
         }
         if a.input.height > 0 {
-            let title = safe(facts.box_title);
+            // Issue 876: a title wider than the box's top border ends with an ellipsis, never cut without a mark: the border keeps its
+            // two corners and the title its leading space (the trailing space is the first column the border gives up).
+            let room = usize::from(a.input.width).saturating_sub(3);
+            let title = cut_cols(&safe(facts.box_title), room);
             let emphasis = if facts.focused {
                 Style::default().add_modifier(Modifier::BOLD)
             } else {

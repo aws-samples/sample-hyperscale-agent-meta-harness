@@ -63,6 +63,7 @@ async fn report_of(label: &str, budget_s: u64, step_s: u64, spent_s: u64) -> Tes
         budget: Duration::from_secs(budget_s),
         step: Duration::from_secs(step_s),
         tail: 4096,
+        guess_build: None,
     };
     let progress = Progress::new(EventRecorder::new("R1", "direct"));
     let started = Instant::now()

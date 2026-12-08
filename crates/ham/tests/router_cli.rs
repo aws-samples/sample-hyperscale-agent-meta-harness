@@ -6,7 +6,9 @@
 //! two sides are two calls; a download link keeps its URL out of the panel; doctor compares check names and levels. The answer of
 //! a cancel has a comparison of its own (`same_cancel`): the two sides cancel two runs, so the second in which the service
 //! recorded the cancel is not compared between them; each side is checked against the stand-in's record of its own run, which it
-//! names once on standard output and never on standard error (`names_its_own_record`).
+//! names once on standard output and never on standard error (`names_its_own_record`). The cancel test forces a second boundary
+//! between its two calls, so every run compares two texts that name two seconds. The other
+//! comparisons carry no clock of a call besides the presigned link's: `/runs` shows the creation time of one run on both sides.
 //!
 #![allow(clippy::unwrap_used)]
 
@@ -579,6 +581,23 @@ fn recorded_second(fake: &Fake, run: &str) -> String {
     format!("{} UTC", at.replace('T', " ").trim_end_matches('Z'))
 }
 
+/// Waits until the service's clock (the stand-in's, which is the clock of this process) is past the second in which it recorded the
+/// cancel of `run`, so the next call is recorded in a later second. Gives up after five seconds.
+async fn past_the_second_recorded_for(fake: &Fake, run: &str) {
+    let at = fake.mem.inner.lock().unwrap().runs[run]
+        .cancel_requested_at
+        .clone()
+        .expect("the stand-in recorded the cancel");
+    let start = std::time::Instant::now();
+    while control_api::ids::now_rfc3339() <= at {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "the clock did not pass {at}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 /// The words that stand before the second in which the service recorded a cancel: `The cancel is recorded (2026-11-16 07:05:22 UTC).`
 const CANCEL_RECORD: &str = "The cancel is recorded (";
 
@@ -764,8 +783,10 @@ async fn cancel_asks_for_a_second_enter_and_then_prints_the_shell_text() {
         "a preview sends nothing to the stand-in"
     );
     assert!(fake.mem.controls_of(&r_panel).is_empty());
-    // The second Enter runs it.
+    // The second Enter runs it. A second boundary is forced between the two calls, so every run compares two texts whose
+    // records name two seconds.
     let s = shell(&sh, &["cancel", &r_shell]).await;
+    past_the_second_recorded_for(&fake, &r_shell).await;
     let (_, p) = through_the_box(&fake, &pn, "/cancel", &ctx).await;
     let p = p.expect("the command ran after the second Enter");
     same_cancel("cancel", &s, &p, &[&sh, &pn], &[&r_shell, &r_panel]);
@@ -775,11 +796,18 @@ async fn cancel_asks_for_a_second_enter_and_then_prints_the_shell_text() {
         recorded_second(&fake, &r_shell),
         recorded_second(&fake, &r_panel),
     );
-    if at_shell != at_panel {
-        println!(
-            "TRIGGER PRESENT: the two cancels were recorded in two seconds ({at_shell}, {at_panel})"
-        );
-    }
+    assert_ne!(
+        at_shell, at_panel,
+        "the second boundary between the two calls is forced, so the two cancels are recorded in two seconds"
+    );
+    // The boundary shows in the text: the comparison every other command uses tells the two apart.
+    let sides = [&sh, &pn];
+    let runs = [r_shell.as_str(), r_panel.as_str()];
+    assert_ne!(
+        norm(&s.out, &sides, &runs),
+        norm(&p.out, &sides, &runs),
+        "the two texts name two seconds"
+    );
     for (printed, at) in [(&s, &at_shell), (&p, &at_panel)] {
         names_its_own_record(printed, at);
     }

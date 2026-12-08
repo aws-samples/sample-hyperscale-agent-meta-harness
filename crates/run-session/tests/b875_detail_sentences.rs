@@ -701,8 +701,6 @@ async fn b875_violations_without_a_sentence_end_keep_the_semicolon_between_them(
 
 // ---- a turn that left no summary: the error agentd joined ---------------------------------------------------------------------------
 
-/// The error of a turn whose summary was not stored, as agentd joins it (`compose_error`): the stop's detail, the upload that failed and
-/// what the end of the session could not do, with "; " between them.
 const TURN_ERROR: &str = "The harness ended the run: 5 rounds in a row changed no file.; summary.json was not uploaded: AccessDenied; the checkout was not tidied";
 
 /// The plan of a run whose session left a turn-complete with `error` and a bundle, and no `summary.json`.

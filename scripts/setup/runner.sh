@@ -638,16 +638,18 @@ rn_bootstrap() {
 # rn_fail_stack <headline>: a stack that could not be made ends the run with exit 5 and the AWS text.
 rn_fail_stack() {
   local why="$1: ${AWS_ERR:-no answer}" hint
+  local -a extra=()
   hint=$(rn_aws_hint)
+  [ -z "$hint" ] || extra=("$hint")
   log_line "$why"
   trap - INT TERM
   rn_lease_release
   if [ "${FULL_ACTION:-full}" = update ]; then
-    setup_exit 5 "$why" ${hint:+"$hint"} \
+    setup_exit 5 "$why" ${extra[@]+"${extra[@]}"} \
       "Creating a stack with IAM roles needs credentials that may create IAM roles, S3 buckets and ECR repositories (normally an administrator)." \
       "The stage is unchanged: no build was started." "Run $(rn_retry_command) again when the cause is fixed."
   fi
-  setup_exit 5 "$why" ${hint:+"$hint"} \
+  setup_exit 5 "$why" ${extra[@]+"${extra[@]}"} \
     "Creating a stack with IAM roles needs credentials that may create IAM roles, S3 buckets and ECR repositories (normally an administrator)." \
     "Nothing else was created after this step. Run setup.sh again when the cause is fixed."
 }
@@ -1931,7 +1933,8 @@ rn_stage_runs_words() {
 
 # rn_start [nolease]: starts the build of RN_ACTION. The build of the bootstrap template takes no lease: it is repeatable and writes one object named by its hash.
 rn_start() {
-  local over nolease=${1:-} hint
+  local over nolease=${1:-} hint _over
+  local -a extra=()
   local -a source_args
   RN_TEMPLATE_STARTING=0
   # The project's source is the placeholder object of the template: the build reads the archive setup.sh uploaded only when it is named here.
@@ -1958,13 +1961,16 @@ rn_start() {
   [ -n "$nolease" ] || RN_STARTING=1
   # the build that prints the bootstrap template: a run that is stopped from here until rn_follow has its handler says that this build may be running
   [ -z "$nolease" ] || RN_TEMPLATE_STARTING=1
+  # $_over is the list of the environment overrides, one name=...,value=...,type=PLAINTEXT word each, split on purpose
+  _over=$over
   # shellcheck disable=SC2086
-  if ! aws_run codebuild start-build --project-name "$RN_PROJECT" "${source_args[@]}" --environment-variables-override $over --query build.id --output text; then
+  if ! aws_run codebuild start-build --project-name "$RN_PROJECT" "${source_args[@]}" --environment-variables-override $_over --query build.id --output text; then
     RN_STARTING=0
     RN_TEMPLATE_STARTING=0
     [ -n "$nolease" ] || rn_fail_before_build "could not start the build"
     hint=$(rn_aws_hint)
-    setup_exit 5 "could not start the build: ${AWS_ERR:-no answer}" ${hint:+"$hint"}
+    [ -z "$hint" ] || extra=("$hint")
+    setup_exit 5 "could not start the build: ${AWS_ERR:-no answer}" ${extra[@]+"${extra[@]}"}
   fi
   RN_BUILD_ID=$AWS_OUT
   # RN_STARTING stays 1 until the build of the lock is noted (RN_LOCK_BUILD): a run that ends in between leaves the lock to the build that has started (rn_lock_on_exit)
@@ -2607,7 +2613,7 @@ rn_bucket_exists() {
 # bucket), or a build of the runner's project is running (the ten newest builds are looked at; a build that prints the CDK bootstrap template takes no lock). A look
 # that fails counts as blocked: the runner is never removed on a guess. 1 when nothing uses the runner.
 rn_remove_blocked() {
-  local ids id n=0 some=""
+  local ids id n=0 some="" _some
   RN_BLOCKED_WHY=""
   RN_BLOCKED_FAILED=0
   RN_BLOCKED_SHARED=0
@@ -2641,8 +2647,10 @@ rn_remove_blocked() {
     some="$some $id"
   done
   [ -n "$some" ] || return 1
+  # $_some is the list of the build ids, each one a safe word, split on purpose
+  _some=$some
   # shellcheck disable=SC2086
-  if ! aws_run codebuild batch-get-builds --ids $some --query "builds[?buildStatus=='IN_PROGRESS'].id" --output text; then
+  if ! aws_run codebuild batch-get-builds --ids $_some --query "builds[?buildStatus=='IN_PROGRESS'].id" --output text; then
     RN_BLOCKED_FAILED=1
     RN_BLOCKED_WHY="the builds of the runner project $RN_PROJECT could not be looked at (${AWS_ERR:-no answer})"
     return 0

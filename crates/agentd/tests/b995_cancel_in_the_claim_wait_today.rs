@@ -635,6 +635,8 @@ struct Seen {
     /// The events a client reads after the engine's last message, in order. A copy of the work that is not the final one is left
     /// out: whether the timer saves one while the run is held depends on the clock.
     after_the_message: Vec<String>,
+    /// Every event a client reads, in the words of [`in_words`] (the same filter as `after_the_message`).
+    events: Vec<String>,
     /// The copy of the end is stored as the final one, and it holds the engine's work.
     copy_is_final: bool,
     copy_holds_the_work: bool,
@@ -803,6 +805,7 @@ async fn run_of(setup: Setup, at: At, claim_wait_ms: &str, name: &str) -> Seen {
             .find(|(_, v)| v["phase"] == "off")
             .map(|(_, v)| v["text"].as_str().unwrap_or_default().to_string()),
         after_the_message: events[message_at..].to_vec(),
+        events: events.clone(),
         copy_is_final,
         copy_holds_the_work,
         engine_log: log,
@@ -827,6 +830,7 @@ async fn run_of(setup: Setup, at: At, claim_wait_ms: &str, name: &str) -> Seen {
         "what a client reads after the engine's message: {:?}",
         seen.after_the_message
     );
+    println!("what a client reads: {:?}", seen.events);
     println!(
         "prompts {}, the second prompt begins {:?}, the review round's record {}, questions about an open round {}, the user's message handed out at ask {}, messages claimed {}, the goal module's waits that said the engine works {}",
         seen.prompts,
@@ -1088,6 +1092,37 @@ async fn b995_today_a_cancel_read_at_the_last_question_after_the_claim_wait_keep
 /// TRIGGER PRESENT for the instant after the review round: the engine ended its first turn itself with changed files, never
 /// started a round of its own, got the review round as its second prompt and answered it; the cancel was delivered inside the
 /// event of that answer, and no module was asked anything after it; the copy of the end holds the engine's work.
+/// What a client reads from the engine's first message on, when the cancel came right after the review round's answer. Issue 846:
+/// the answer of the review round is written as a message of its own when the prompt is answered, so the client's last words are
+/// that answer (before, it came inside 5 s of the first message and no progress line carried it).
+fn the_review_rounds_answer_is_the_last_message(s: &Seen) {
+    let first = s
+        .events
+        .iter()
+        .position(|e| e.starts_with("message: "))
+        .unwrap_or(s.events.len());
+    assert_eq!(
+        s.events[first..],
+        [
+            format!("message: {FIRST_MESSAGE}"),
+            "goal loop: off".into(),
+            "progress: review-round".into(),
+            format!("message: {SECOND_MESSAGE}"),
+            "progress: review-round".into(),
+            "saved copy (final)".into(),
+            THE_ENGINES_OUTCOME.turn_ended.into(),
+        ]
+    );
+    assert_eq!(
+        s.after_the_message,
+        [
+            "progress: review-round",
+            "saved copy (final)",
+            THE_ENGINES_OUTCOME.turn_ended
+        ]
+    );
+}
+
 fn the_cancel_came_right_after_the_review_rounds_answer(s: &Seen) {
     assert_eq!(
         s.answered.as_deref(),
@@ -1173,16 +1208,7 @@ async fn b995_a_cancel_read_right_after_the_review_rounds_answer_keeps_the_engin
     );
     reads_today(&s, &THE_ENGINES_OUTCOME);
     the_goal_module_never_said_that_the_engine_works(&s);
-    assert_eq!(
-        s.after_the_message,
-        [
-            "goal loop: off",
-            "progress: review-round",
-            "progress: review-round",
-            "saved copy (final)",
-            THE_ENGINES_OUTCOME.turn_ended
-        ]
-    );
+    the_review_rounds_answer_is_the_last_message(&s);
 }
 
 /// The control of the fourth instant: the same run and the same cancel with a claim wait of 0, so the goal module goes off at
@@ -1205,16 +1231,7 @@ async fn b995_today_the_same_cancel_keeps_the_engines_outcome_when_the_first_sto
         "the goal module did not say that it gave up the wait: {off:?}"
     );
     reads_today(&s, &THE_ENGINES_OUTCOME);
-    assert_eq!(
-        s.after_the_message,
-        [
-            "goal loop: off",
-            "progress: review-round",
-            "progress: review-round",
-            "saved copy (final)",
-            THE_ENGINES_OUTCOME.turn_ended
-        ]
-    );
+    the_review_rounds_answer_is_the_last_message(&s);
 }
 
 /// A ROUND OPEN AT THE STOP AFTER THE HELD STOP. The run of the fourth instant, and a module that says

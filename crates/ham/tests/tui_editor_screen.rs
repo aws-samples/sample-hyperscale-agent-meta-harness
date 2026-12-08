@@ -186,15 +186,20 @@ fn an_error_goes_to_the_notice_row_and_the_box_is_left_alone() {
 // ---- running the edit -----------------------------------------------------------------------------------------------------------
 
 fn scratch(label: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ham-editor-screen-{label}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "ham-editor-screen-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    }
 }
 
 #[test]

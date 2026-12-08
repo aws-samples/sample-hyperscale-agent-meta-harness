@@ -287,6 +287,41 @@ fn b846_the_keys_of_the_offer_are_its_last_row_where_the_whole_offer_fits() {
     }
 }
 
+/// Issue 876: at 120x30, where the whole offer fits, PgDn withdrew the offer of the retry; at 80x24 it scrolls the offer and keeps it.
+/// A page key never withdraws the offer: with nothing to scroll it changes nothing, and the offer's own key still starts the retry.
+#[test]
+fn i876_a_page_key_keeps_an_offer_that_fits() {
+    for (w, h) in [(120, 30), (120, 40)] {
+        for way in WAYS {
+            let what = format!("{way} {w}x{h}");
+            let mut app = blocked();
+            let mut clock = Clock::new();
+            offer(&mut app, &mut clock, way);
+            screen(&app, w, h);
+            for key in [KeyCode::PageDown, KeyCode::PageUp] {
+                let effects = press(&mut app, &mut clock, key, 400);
+                assert!(effects.is_empty(), "{what}: {effects:?}");
+                let text = screen(&app, w, h);
+                assert!(
+                    text.contains("Retry blocked run?"),
+                    "{what}: {key:?} withdrew the offer:\n{text}"
+                );
+            }
+            let confirm = if way == "r" {
+                KeyCode::Char('r')
+            } else {
+                KeyCode::Enter
+            };
+            let effects = press(&mut app, &mut clock, confirm, 400);
+            assert_eq!(
+                retry_jobs(&effects),
+                vec![RUN.to_string()],
+                "{what}: {effects:?}"
+            );
+        }
+    }
+}
+
 // ---- 2: the typing key line of a blocked run is whole at 80 columns ------------------------------------------------------------------
 
 /// The key line: the last row of the screen with text.
@@ -1273,4 +1308,23 @@ fn b961_R_on_a_runs_own_screen_names_no_count_while_the_list_is_not_whole() {
         text.contains("press R again to resume 1 paused or stalled run"),
         "{text}"
     );
+}
+
+/// Issue 876: at 80 columns the title of the message box of a complete run was cut without a mark, while 120 columns showed it whole.
+/// A title that does not fit ends with an ellipsis inside the border, so a reader sees that words are missing.
+#[test]
+fn i876_a_box_title_cut_at_80_columns_ends_with_a_mark() {
+    let app = ready(finished_events());
+    let wide = title_row(&screen(&app, 120, 30));
+    assert!(wide.contains("new billable run"), "{wide}");
+    let narrow = title_row(&screen(&app, 80, 30));
+    assert!(
+        !narrow.contains("new billable run"),
+        "the title fits at 80: {narrow}"
+    );
+    let inside = narrow
+        .trim_end()
+        .trim_end_matches(['\u{2500}', '\u{2510}'])
+        .trim_end();
+    assert!(inside.ends_with('\u{2026}'), "cut without a mark: {narrow}");
 }

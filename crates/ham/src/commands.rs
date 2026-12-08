@@ -113,7 +113,8 @@ pub async fn cmd_cancel<P: ControlPlane>(
 /// (issue 1075: it changed no file, or the push failed): the line says so, then how the run ended and the run's own detail, which names
 /// the reason. When the run's target cannot be read, the line claims no design and still says how the run ended. A run that ended
 /// blocked or was cleared delivered nothing and opens none: the line says so and where the saved copy of its work is, and, for a run that
-/// started from another run (a follow-up or a retry, issue 1108), where that run's work is, by its status. Any other run may still get one.
+/// started from another run (a follow-up or a retry, issue 1108), where that run's work is, by its status. A zip-only run that still works has
+/// none by design either. Any other run may still get one.
 async fn no_pr_text<P: ControlPlane>(
     api: &Api<P>,
     v: &RunView,
@@ -134,6 +135,15 @@ async fn no_pr_text<P: ControlPlane>(
         };
     }
     if !v.status.is_some_and(GoalStatus::is_delivered) {
+        // Issue 876: a zip-only run never opens a pull request, so "yet" is untrue while it works.
+        if matches!(
+            api.get_run(run_id).await.map(|d| d.summary.target),
+            Ok(RunTarget::S3Only)
+        ) {
+            return format!(
+                "run {run_id} has no PR by design (status {status}): this run delivers the zip and a local git repository, with no pull request; once it has delivered, get the code with `ham pull {run_id}` (the zip) or `ham clone {run_id}` (a git repository on this machine)"
+            );
+        }
         return format!("run {run_id} has no PR yet (status {status})");
     }
     let get_code = format!(

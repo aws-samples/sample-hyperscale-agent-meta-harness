@@ -23,9 +23,8 @@
 //! The row `run.recover_after_stop` is the switch of reading a stopped session's storage back before the next session starts, and of acting on the worker's notice
 //! that its session is being ended. It is on unless the file says `false`, which is the only value that reaches a request (the `recoverAfterStop` member).
 //!
-//! The row `run.remove_earlier_records` is the switch of taking the lifecycle records of the run a follow-up continues out of the work tree before the first
-//! prompt. It is on unless the file says `false`, which is the only value that reaches a request (the `removeEarlierRecords` member), and only the request of a
-//! follow-up. The key can only keep the records: whether they go is the service's decision, from how the earlier run ended.
+//! The row `run.remove_earlier_records` is the switch of taking the lifecycle records of the run a follow-up continues out of the work tree before the first prompt.
+//! In a follow-up the key can only keep the records: whether they go is the service's decision, from how the earlier run ended.
 //!
 //! The row `run.prompt_as_goal` is the switch of the goal text: on, the worker makes the engine's goal from the run's own first prompt. It is on unless the
 //! file says `false`, which is the only value that reaches a request (`promptAsGoal` in the `goal` member); the engine then gets the fixed goal text, the goal
@@ -47,6 +46,10 @@
 //! The row `run.content_filter_switch` (issue 1151) is the switch of the move to another model of the same vendor after the model provider's
 //! content filter blocked a response. It is on unless the file says `false`, which is the only value that reaches a request (the
 //! `contentFilterSwitch` member).
+//!
+//! The row `run.content_filter_lower_effort` (issue 1198) is the switch of the one more try on the same model at the reasoning effort `high`
+//! after the model provider's content filter blocked a response at `xhigh` or `max`. It is on unless the file says `false`, which is the
+//! only value that reaches a request (the `contentFilterLowerEffort` member).
 //!
 //! The row `run.pr_into_base` (issue 1114) is the switch of where the pull request of a run that started from another branch than `main`
 //! points. It is on (the pull request targets that branch) unless the file says `false`, which is the only value that reaches a request (the
@@ -156,6 +159,7 @@ pub enum Key {
     RunMemoryGuardEveryMs,
     RunIdleTimeoutRetries,
     RunContentFilterSwitch,
+    RunContentFilterLowerEffort,
     RunPrIntoBase,
     RunWaitForStageUpdate,
     RunKeepUploads,
@@ -163,7 +167,7 @@ pub enum Key {
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 62] = [
+    pub const ALL: [Key; 63] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -223,6 +227,7 @@ impl Key {
         Key::RunMemoryGuardEveryMs,
         Key::RunIdleTimeoutRetries,
         Key::RunContentFilterSwitch,
+        Key::RunContentFilterLowerEffort,
         Key::RunPrIntoBase,
         Key::RunWaitForStageUpdate,
         Key::RunKeepUploads,
@@ -447,6 +452,12 @@ impl Key {
                     .run
                     .get_or_insert_with(RunTable::default)
                     .content_filter_switch,
+            ),
+            Key::RunContentFilterLowerEffort => Slot::Bool(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .content_filter_lower_effort,
             ),
             Key::RunPrIntoBase => {
                 Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).pr_into_base)
@@ -788,7 +799,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 62] = [
+pub static ROWS: [Row; 63] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1650,7 +1661,7 @@ pub static ROWS: [Row; 62] = [
             "run.remove_earlier_records",
             Kind::Bool,
             "Earlier records",
-            "On, a follow-up of a run that reported done (ham continue, or a follow-up typed on a finished run) starts without the lifecycle records of that run: before the first prompt the harness takes every file that only runs wrote under .ham/lifecycle and .ham/research (the goal card, the run log, the red records, the research notes and any script a run kept there) out of the work tree in a commit of its own. They stay in the history of the code and in the earlier run's zip. Off, they stay where they are and the engine may take them for its own. A follow-up of a run that did not report done, ham resume, a records folder that .ham/records names and a file you committed yourself always keep them.",
+            "On, a follow-up of a run that reported done (ham continue, or a follow-up typed on a finished run) starts without the lifecycle records of that run: before the first prompt the harness takes every file that only runs wrote under .ham/lifecycle and .ham/research (the goal card, the run log, the red records, the research notes and any script a run kept there) out of the work tree in a commit of its own. They stay in the history of the code and in the earlier run's zip. Off, they stay where they are and the engine may take them for its own. A follow-up of a run that did not report done, ham resume, a records folder that .ham/records names and a file you committed yourself always keep them. The same holds for a run on a branch into which such a run's pull request was merged, or on harness/<runId>, which has no link to that run; a squash merge is a commit of the person who made it, so what it holds stays.",
         )
     },
     Row {
@@ -1767,6 +1778,21 @@ pub static ROWS: [Row; 62] = [
             Kind::Bool,
             "Filter switch",
             "On, when the model provider's content filter blocks a response, the run moves to the next model of the same vendor that the run may use (Claude Opus 5.5 moves to Claude Sonnet 5.5), and the blocked model is not tried again in that session. Off, the run ends on the model provider: it is stalled, and its card shows the provider's text.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(true),
+        default_text: "on",
+        wire: Some("contentFilterLowerEffort"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunContentFilterLowerEffort,
+            ("run", "content_filter_lower_effort"),
+            "run.content_filter_lower_effort",
+            Kind::Bool,
+            "Filter at high",
+            "On, when the model provider's content filter blocks a response while the run reasons at xhigh or max, the run tries the same model once more at high, the default level, before it moves to another model. Off, the run moves at once as the filter switch says. A run at high or lower, or on an engine that cannot change its level during a session, gets no such try.",
         )
     },
     Row {

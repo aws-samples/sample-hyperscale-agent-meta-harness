@@ -40,6 +40,10 @@
 //! that a copy comes at all while the keep's git is held without end. The other needs the copy task to take a wake that
 //! is pending before it turns to the keep, which the runtime chooses one time in two: it runs turns until one shows that, and a
 //! turn that does not is left, never failed.
+//!
+//! Issue 975: a look of a short timer may be in flight when a test commits; its head is the one before the commit. So a test that
+//! commits and has the bucket refuse the first look of the new head does both while the stand-in holds the next look before it
+//! reads the tree (`Run::commit_and_refuse_the_first_look`), and asserts that the refused look read the new head.
 #![allow(clippy::unwrap_used)]
 
 mod b860_kept_support;
@@ -571,11 +575,12 @@ async fn b860_kept_a_look_that_is_due_ends_the_keep_and_its_copy_is_not_later() 
             .await
             .is_some()
     );
-    run.commit(1);
     // The look that first finds a new head stores no copy here (the bucket refuses it), so that no keep at once is
     // counted on a crowded machine. The tick that tries the copy again is the timer's: the second look of the same head.
+    // Issue 975: the commit and the refusal wait for a look held before it reads the tree, so that no look in flight with the
+    // head before the commit takes the refusal.
     let from = run.bundles().len();
-    run.first_look_of_a_head_stores_nothing("a.txt", "second\n")
+    run.commit_and_refuse_the_first_look(1, "a.txt", "second\n")
         .await;
     let second = run
         .wait_copy(from, "a.txt", "second\n", LONG)
@@ -672,9 +677,8 @@ async fn b860_kept_a_look_that_is_due_ends_the_keep_and_its_copy_is_not_later() 
 
     // A keep that git fails: the head moves and comes to rest, the stand-in fails the keep's pack-objects, and the log says why.
     std::fs::write(run.dir.join("keep-fail"), "").unwrap();
-    run.commit(2);
     let from = run.bundles().len();
-    run.first_look_of_a_head_stores_nothing("a.txt", "sixth\n")
+    run.commit_and_refuse_the_first_look(2, "a.txt", "sixth\n")
         .await;
     assert!(
         run.wait_copy(from, "a.txt", "sixth\n", LONG)
@@ -785,6 +789,63 @@ async fn b860_kept_a_look_that_is_due_ends_the_keep_and_its_copy_is_not_later() 
         run.log()
     );
 }
+
+/// Issue 975: a look that is in flight when the engine's head moves does not take the refusal of the bucket that is meant for the
+/// look that first finds the new head. The look of the trigger read the engine's head and a change of the tree, and the stand-in
+/// holds it in its bundle step while the engine commits; it is let go a moment later. The copy the bucket refuses is the copy of
+/// a look that read the new head (`engine=moved`), and the tick that tries it again stores the work written after the commit.
+/// Before, the look in flight took the refusal, the look of the new head stored its copy, and a test that counted the keeps of
+/// the head counted one more than it asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn issue975_a_look_in_flight_when_the_head_moves_does_not_take_the_refusal() {
+    let run = Run::start("issue975-in-flight", DUE_EVERY_MS, Vec::new()).await;
+    run.behind_a_look("a.txt").await;
+    let in_flight = "written for the look that is in flight when the head moves\n";
+    let from = run.bundles().len();
+    run.hold_the_bundle();
+    run.write("a.txt", in_flight);
+    assert!(
+        wait_for(LONG, || run.dir.join("bundle-running").exists()).await,
+        "TRIGGER PRESENT is not shown: no look reached its bundle step after the write; log:\n{}",
+        run.log()
+    );
+    println!(
+        "TRIGGER PRESENT: a look has read the engine's head and is held in its bundle step when the engine commits"
+    );
+    let let_go = async {
+        tokio::time::sleep(IN_FLIGHT_HELD).await;
+        run.let_the_bundle_go();
+    };
+    tokio::join!(
+        run.commit_and_refuse_the_first_look(1, "a.txt", "second\n"),
+        let_go
+    );
+    let held = run
+        .wait_copy(from, "a.txt", in_flight, LONG)
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "the look that was in flight stores its copy; log:\n{}",
+                run.log()
+            )
+        });
+    assert_eq!(
+        field(&run.line_when_stored(held).await, "engine"),
+        Some("same"),
+        "TRIGGER PRESENT is not shown: the look that was held read the engine's new head; lines:\n{}",
+        run.look_lines().join("\n")
+    );
+    assert!(
+        run.wait_copy(held + 1, "a.txt", "second\n", LONG)
+            .await
+            .is_some(),
+        "the tick that tries the refused copy again stores it; log:\n{}",
+        run.log()
+    );
+}
+
+/// Issue 975: how long the test of a look in flight holds the bundle step of that look after the engine's head was asked to move.
+const IN_FLIGHT_HELD: Duration = Duration::from_millis(500);
 
 /// A tool call that ends while the keep's git runs ends that keep: the copy its wake asks for holds what was written then, and the
 /// look that stored it was the tool call's. The keep that a tool call cut is tried again: the next look by the timer of the same
@@ -1833,6 +1894,64 @@ impl Run {
             wait_for(LONG, || self.d.aws.put_attempts(&key) >= attempts + 4).await,
             "TRIGGER PRESENT is not shown: the bucket did not refuse the copy of the look that found the write; log:\n{}",
             self.log()
+        );
+    }
+
+    /// Issue 975: the engine commits round `round`, and the look that first finds the new head stores no copy
+    /// ([`Self::first_look_of_a_head_stores_nothing`]): `content` is written into `file` and the bucket refuses the copy of
+    /// that look at every try. The line of the look whose copy was refused says `engine=moved`: it read the new head.
+    ///
+    /// A look reads the tree (`git add`) before the engine's head. So the stand-in holds the `git add` of the next look, and the
+    /// commit, the refusal and the write are made once that look is held there: a look that was in flight then has ended, and
+    /// the held look reads the head after the commit. Before, the commit and the refusal came while a look of the timer could
+    /// be in flight with the head before the commit: that look took the refusal, and the look that found the new head stored
+    /// its copy. The `git add` is held only for the moments those steps take, so the spacing after the look is as before.
+    async fn commit_and_refuse_the_first_look(&self, round: u32, file: &str, content: &str) {
+        let refused = self.store_failures();
+        self.hold_the_add();
+        assert!(
+            wait_for(LONG, || self.dir.join("add-running").exists()).await,
+            "TRIGGER PRESENT is not shown: no look read the tree before the commit; log:\n{}",
+            self.log()
+        );
+        self.commit(round);
+        let key = keys::snapshot_bundle_key(RUN);
+        let attempts = self.d.aws.put_attempts(&key);
+        self.d.aws.fail_puts("snapshot.bundle", 4);
+        self.write(file, content);
+        self.let_the_add_go();
+        assert!(
+            wait_for(LONG, || self.d.aws.put_attempts(&key) >= attempts + 4).await,
+            "TRIGGER PRESENT is not shown: the bucket did not refuse the copy of the look that found the new head; log:\n{}",
+            self.log()
+        );
+        self.the_refused_look_found_the_new_head(refused).await;
+    }
+
+    /// Issue 975: the lines of the looks whose store failed.
+    fn store_failures(&self) -> Vec<String> {
+        self.look_lines()
+            .into_iter()
+            .filter(|l| l.contains(" failed ") && field(l, "why") == Some("store"))
+            .collect()
+    }
+
+    /// Issue 975: the look whose store failed after the `before` failures so far read the engine's new head: its line says
+    /// `engine=moved`. A look that read the head before the commit says `engine=same`, and the bucket's refusal that was meant
+    /// for the look that first finds the new head was spent on it.
+    async fn the_refused_look_found_the_new_head(&self, before: Vec<String>) {
+        assert!(
+            wait_for(LONG, || self.store_failures().len() > before.len()).await,
+            "the look whose copy the bucket refused has its line; lines:\n{}",
+            self.look_lines().join("\n")
+        );
+        let line = self.store_failures()[before.len()].clone();
+        assert_eq!(
+            field(&line, "engine"),
+            Some("moved"),
+            "TRIGGER PRESENT: the copy the bucket refused was not the copy of the look that first found the new head, but of \
+             a look that read the head before the commit: {line}; lines:\n{}",
+            self.look_lines().join("\n")
         );
     }
 

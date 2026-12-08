@@ -120,14 +120,21 @@ fn the_shape_check_refuses_everything_else_naming_the_value() {
 /// Compiles `build.rs` on its own into a fresh directory under the target tmp dir (no delete: every run has its own name) and returns the
 /// directory (`<dir>/crates/control-api` is the manifest dir the script is run with, `<dir>/VERSION` the file it reads) and the binary.
 fn compile_build_script(name: &str) -> (PathBuf, PathBuf) {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "version-build-{name}-{}-{nanos}",
-        std::process::id()
-    ));
+    let dir = loop {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let candidate = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "version-build-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     std::fs::create_dir_all(dir.join("crates/control-api")).unwrap();
     let bin = dir.join("build_script");
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());

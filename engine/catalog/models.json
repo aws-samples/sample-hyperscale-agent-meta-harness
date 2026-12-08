@@ -266,8 +266,8 @@
       "region": "us-east-1",
       "contextTokens": 1000000,
       "maxOutputTokens": 128000,
-      "smokeRecordId": "smoke-opencode:2.2.6:us.anthropic.claude-opus-5-5:us-east-1:converse:20261108",
-      "smokedAt": "2026-11-08T14:20:15Z"
+      "smokeRecordId": "smoke-opencode:2.2.6:us.anthropic.claude-opus-5-5:us-east-1:converse:20261207",
+      "smokedAt": "2026-12-07T05:54:11Z"
     },
     {
       "id": "global.anthropic.claude-sonnet-5-5",
@@ -281,8 +281,8 @@
       "region": "us-east-1",
       "contextTokens": 1000000,
       "maxOutputTokens": 128000,
-      "smokeRecordId": "smoke-opencode:2.2.6:global.anthropic.claude-sonnet-5-5:us-east-1:converse:20261108",
-      "smokedAt": "2026-11-08T14:20:12Z"
+      "smokeRecordId": "smoke-opencode:2.2.6:global.anthropic.claude-sonnet-5-5:us-east-1:converse:20261207",
+      "smokedAt": "2026-12-07T05:54:28Z"
     },
     {
       "id": "us.openai.gpt-6.1-sol",
@@ -295,8 +295,8 @@
       "region": "us-east-1",
       "contextTokens": 1000000,
       "maxOutputTokens": 131072,
-      "smokeRecordId": "smoke-opencode:2.2.6:us.openai.gpt-6.1-sol:us-east-1:converse:20261108",
-      "smokedAt": "2026-11-08T14:20:12Z"
+      "smokeRecordId": "smoke-opencode:2.2.6:us.openai.gpt-6.1-sol:us-east-1:converse:20261207",
+      "smokedAt": "2026-12-07T05:54:28Z"
     },
     {
       "id": "us.openai.gpt-6-astra",
@@ -309,8 +309,8 @@
       "region": "us-east-1",
       "contextTokens": 1050000,
       "maxOutputTokens": 128000,
-      "smokeRecordId": "smoke-opencode:2.2.6:us.openai.gpt-6-astra:us-east-1:converse:20261108",
-      "smokedAt": "2026-11-08T14:20:12Z"
+      "smokeRecordId": "smoke-opencode:2.2.6:us.openai.gpt-6-astra:us-east-1:converse:20261207",
+      "smokedAt": "2026-12-07T05:54:29Z"
     },
     {
       "id": "global.anthropic.claude-fable-5-2",

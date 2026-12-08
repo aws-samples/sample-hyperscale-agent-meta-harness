@@ -137,17 +137,23 @@ fn load_profiles_reads_every_profile_and_unions_hidden_paths() {
 
 #[test]
 fn load_profile_checks_the_file_stem_and_reports_io_errors() {
-    let dir = PathBuf::from(
-        std::env::var("TMPDIR").unwrap_or_else(|_| env!("CARGO_TARGET_TMPDIR").to_string()),
-    )
-    .join(format!(
-        "engine-profile-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = loop {
+        let candidate = PathBuf::from(
+            std::env::var("TMPDIR").unwrap_or_else(|_| env!("CARGO_TARGET_TMPDIR").to_string()),
+        )
+        .join(format!(
+            "engine-profile-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let wrong = dir.join("other.toml");
     std::fs::write(&wrong, MINIMAL).unwrap();
     assert_eq!(

@@ -57,7 +57,7 @@ class CargoSlotCase(unittest.TestCase):
                               env=dict(os.environ, CARGO_SLOT_DIR=str(self.tmp / "locks")), timeout=60)
         self.assertEqual(proc.returncode, 7)
 
-    # The default lock folder is under the build host's tools folder. A ham session cannot make it; the slots then live under
+    # A default lock folder that cannot be made (a HAMH_TOOLS a ham session cannot write) falls back to
     # $TMPDIR/cargo-slots (a session has no other cargo user on its machine). A folder named with CARGO_SLOT_DIR is the caller's choice and is not replaced.
 
     def test_a_default_lock_folder_that_cannot_be_made_falls_back_to_tmpdir(self) -> None:
@@ -71,6 +71,58 @@ class CargoSlotCase(unittest.TestCase):
         self.assertEqual(proc.returncode, 7, proc.stdout + proc.stderr)
         self.assertTrue((tmpdir / "cargo-slots" / "priority").is_dir())
         self.assertTrue((tmpdir / "cargo-slots" / "cargo-0.lock").exists())
+
+    # Issue 820: a ham session sets TMPDIR and no tools folder. The default lock folder is then $TMPDIR/cargo-slots, and the script makes no folder of
+    # a build host's layout under HOME. A build host keeps its folder through HAMH_TOOLS, which its env.sh exports.
+
+    def session_env(self, home: Path, tmpdir: Path) -> dict:
+        env = {k: v for k, v in os.environ.items() if k not in ("CARGO_SLOTS", "CARGO_SLOT_DIR", "CARGO_SLOT_PRIORITY", "HAMH_TOOLS", "CAH_TOOLS")}
+        env.update(HOME=str(home), TMPDIR=str(tmpdir))
+        return env
+
+    @staticmethod
+    def run_slot(env: dict) -> "subprocess.CompletedProcess[str]":
+        return subprocess.run([BASH, str(SCRIPT), "bash", "-c", "exit 0"], capture_output=True, text=True, env=env, timeout=60)  # nosec B603: argument list, no shell, program under test is a repository script  # nosemgrep: dangerous-subprocess-use-audit -- argv is a list built here, never a shell string
+
+    def test_b802_a_session_without_a_tools_folder_keeps_its_slots_under_tmpdir(self) -> None:
+        home, tmpdir = self.tmp / "home", self.tmp / "session-tmp"
+        home.mkdir()
+        tmpdir.mkdir()
+        proc = self.run_slot(self.session_env(home, tmpdir))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue((tmpdir / "cargo-slots" / "cargo-0.lock").exists(), "the slots are not under $TMPDIR/cargo-slots")
+        self.assertEqual(sorted(p.name for p in home.iterdir()), [], "the script made a folder under HOME: %s" % sorted(str(p) for p in home.rglob("*")))
+
+    def test_b802_a_tools_folder_that_cannot_be_made_makes_nothing_under_home(self) -> None:
+        # The no-TMPDIR branch would write the machine's shared /tmp, so this case keeps TMPDIR and covers the other way the old default
+        # reached HOME: a HAMH_TOOLS that cannot be made falls back to $TMPDIR/cargo-slots, never to a folder of its own under HOME.
+        home, tmpdir = self.tmp / "home2", self.tmp / "tmp2"
+        home.mkdir()
+        tmpdir.mkdir()
+        closed = self.tmp / "tools-file"
+        closed.write_text("closed", encoding="utf-8")
+        env = self.session_env(home, tmpdir)
+        env.update(HAMH_TOOLS=str(closed))
+        proc = self.run_slot(env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue((tmpdir / "cargo-slots" / "cargo-0.lock").exists())
+        self.assertEqual(sorted(p.name for p in home.iterdir()), [])
+
+    def test_b802_a_build_host_keeps_its_lock_folder_through_hamh_tools(self) -> None:
+        home, tmpdir, tools = self.tmp / "home3", self.tmp / "tmp3", self.tmp / "host-tools"
+        home.mkdir()
+        tmpdir.mkdir()
+        env = self.session_env(home, tmpdir)
+        env.update(HAMH_TOOLS=str(tools))
+        proc = self.run_slot(env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue((tools / "locks" / "cargo-0.lock").exists())
+        self.assertFalse((tmpdir / "cargo-slots").exists())
+
+    def test_b802_the_script_names_no_folder_of_a_build_host_layout(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        for needle in ("/work" + "place", "cline-agentcore-" + "harness"):
+            self.assertNotIn(needle, text, "scripts/cargo-slot.sh names %s" % needle)
 
     # COMPAT-CAH (ends at VERSION 6.00): a host whose env.sh still exports CAH_TOOLS keeps one slot folder: the old name is read when the new one is unset.
 

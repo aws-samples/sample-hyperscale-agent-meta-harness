@@ -1,7 +1,8 @@
 """Tests for scripts/setup/build-client.sh, the client build and publish step of the in-account runner.
 
 `build-client.sh <out-dir> <bucket> <build-id>` cross-builds the terminal client and the operator tool beside it for every platform of the table in
-`scripts/setup/names.sh` with `cargo zigbuild --release --locked --target <target> -p <client> --bin <client> -p <admin> --bin <admin>`, checks every
+`scripts/setup/names.sh` with `cargo zigbuild --release --locked --target <target> --config <the target's linker-messages allow> -p <client> --bin <client>
+-p <admin> --bin <admin>`, checks every
 binary (`client_check.py`), writes `<out-dir>/<platform>/<client>`, `<out-dir>/<platform>/<admin>` and `<out-dir>/SHA256SUMS`, uploads them with `aws s3 cp` to
 `s3://<bucket>/client/<build-id>/...` and prints ONE JSON object on stdout, `{"<platform>": {"key": ..., "sha256": ..., "bytes": ..., "admin": {"key": ...,
 "sha256": ..., "bytes": ...}}, ...}`. Everything else goes to stderr. It uploads only after every binary of every platform was built and passed its check,
@@ -180,10 +181,23 @@ class BuildClientCase(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         calls = self.cargo_calls()
         self.assertEqual([c["args"] for c in calls],
-                         [["zigbuild", "--release", "--locked", "--target", t, "-p", "ham", "--bin", "ham", "-p", "ham-admin", "--bin", "ham-admin"] for t in TARGETS.values()])
+                         [["zigbuild", "--release", "--locked", "--target", t, "--config", f'target.{t}.rustflags=["-A","linker-messages"]',
+                           "-p", "ham", "--bin", "ham", "-p", "ham-admin", "--bin", "ham-admin"] for t in TARGETS.values()])
         for c in calls:
             self.assertEqual(c["cwd"], str(REPO))
             self.assertEqual(c["target_dir"], str(self.tmp / "target"))
+
+    def test_the_linker_messages_lint_is_allowed_for_the_built_target_only(self) -> None:
+        """Issue 738: zig's linker can print `ignoring deprecated linker optimization setting '1'`, which rustc shows as the lint
+        `linker_messages`. Each cargo run allows that lint for its own target through `--config`, so the environment still reaches cargo unchanged."""
+        p = self.run_default()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        calls = self.cargo_calls()
+        self.assertEqual(len(calls), len(TARGETS))
+        for c, t in zip(calls, TARGETS.values()):
+            args = c["args"]
+            self.assertIn("--config", args)
+            self.assertEqual(args[args.index("--config") + 1], f'target.{t}.rustflags=["-A","linker-messages"]')
 
     def test_the_environment_reaches_cargo_unchanged_so_a_generated_account_file_selects_the_account(self) -> None:
         accounts = self.tmp / "accounts-generated.json"

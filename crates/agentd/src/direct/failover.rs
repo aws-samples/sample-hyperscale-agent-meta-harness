@@ -29,6 +29,13 @@
 //!   still on one (every move after the block was refused or unanswered, or no model of the vendor was left), the loop first moves the
 //!   session by the same rule ([`Ladder::leave_blocked`]) and, when no route takes it, sends nothing and ends the call with the
 //!   provider's answer that blocked the model ([`FailoverRecord::block_error`]).
+//! * Issue 1198: a content filter at the reasoning effort `xhigh` or `max` ([`EFFORT_STEP_FROM`]) first gets one more try on the SAME
+//!   model at [`EFFORT_STEP_TO`] (`high`, the default level), before the move to the vendor's next model above: [`Next::Effort`]. The
+//!   bridge between the blocked prompt and the next is the session's own effort option, an option of the category `thought_level`
+//!   ([`SessionEffort`]); an engine whose level is fixed at its launch (an engine release without that option) offers none and gets no step. With one route too. Not on hold, not when the request switched it off ([`LadderPolicy::lower_effort`], the
+//!   user's `run.content_filter_lower_effort`), not at `high` or lower, and not when the session has no way to change its level: then the
+//!   block is answered as issue 1151 says. A step the engine refuses ([`Ladder::effort_refused`]) is answered the same way. After the
+//!   step the session is at `high`, so a second block gets the move to the vendor's next model.
 //! * A stop the engine chose itself never reaches the ladder's decisions: it switches nothing,
 //!   excludes nothing and counts toward nothing ([`Ladder::engine_stopped`] only clears the mark of a fresh route).
 //! * The bound on prompts that achieve nothing: [`FRUITLESS_PROMPTS_MAX`] provider-failed prompts in a row
@@ -60,6 +67,23 @@ pub const FRUITLESS_MAX: usize = 9;
 pub const FRUITLESS_PROMPTS_MAX: u32 = 12;
 /// After this many seconds with every route down the run raises its outage notice once and goes on waiting (the recovery ladder's R5).
 pub const OUTAGE_NOTICE_AFTER_S: u64 = 1_800;
+/// Issue 1198: the reasoning levels at which a content filter first gets one more try on the same model at [`EFFORT_STEP_TO`].
+pub const EFFORT_STEP_FROM: [&str; 2] = ["xhigh", "max"];
+/// Issue 1198: the level of that try, the default level of the models whose blocks the issue measured.
+pub const EFFORT_STEP_TO: &str = "high";
+
+/// Issue 1198: whether a content filter at `level` gets the one more try at [`EFFORT_STEP_TO`].
+pub fn effort_steps_down(level: &str) -> bool {
+    EFFORT_STEP_FROM.contains(&level)
+}
+
+/// Issue 1198: the session's reasoning level and the session option that changes it between two prompts (an option of the category
+/// `thought_level`, set with `session/set_config_option` and this `configId`). `None` in the record: the session offers no such option.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionEffort {
+    pub level: String,
+    pub config_id: String,
+}
 
 /// Prefixes of cross-Region inference profile ids (`dispatcher::policy::GEO_PREFIXES`).
 const GEO_PREFIXES: [&str; 8] = ["us", "us-gov", "eu", "apac", "jp", "au", "ca", "global"];
@@ -144,10 +168,14 @@ pub struct LadderPolicy {
     /// Issue 1151: a response the provider's content filter blocked moves the session to another model of the same vendor. `false` (the
     /// request's `contentFilterSwitch: false`, the user's `run.content_filter_switch`) stops the ladder on it, as before.
     pub content_filter_switch: bool,
+    /// Issue 1198: a content filter at `xhigh` or `max` first gets one more try on the same model at `high`. `false` (the request's
+    /// `contentFilterLowerEffort: false`, the user's `run.content_filter_lower_effort`) answers it as issue 1151 says at once.
+    pub lower_effort: bool,
 }
 
 impl LadderPolicy {
     pub fn new(preferred: RetryPolicy) -> Self {
+        let lower_effort = preferred.lower_effort();
         Self {
             preferred,
             fallback_transient_retries: 1,
@@ -158,6 +186,7 @@ impl LadderPolicy {
             wait_cap: Duration::from_secs(300),
             idle_timeout_retries: harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES,
             content_filter_switch: true,
+            lower_effort,
         }
     }
 }
@@ -195,6 +224,11 @@ pub enum Next {
     AllDown {
         wait: Duration,
         pass: u32,
+    },
+    /// Issue 1198: set the session's reasoning level to `level` on the same model, then send the resume sentence. The loop confirms
+    /// with [`Ladder::effort_lowered`] or reports [`Ladder::effort_refused`].
+    Effort {
+        level: &'static str,
     },
     Stop(StopWhy),
 }
@@ -244,6 +278,8 @@ pub struct Ladder {
     filter_skip: Vec<usize>,
     /// Issue 1151: the models the content filter blocked in this engine session, one route id of each ([`Ladder::blocked`]).
     blocked: Vec<String>,
+    /// Issue 1198: the session's reasoning level when it can be changed ([`Ladder::set_effort`]); `None`: no step at a content filter.
+    effort: Option<String>,
 }
 
 fn class_word(c: RetryClass) -> &'static str {
@@ -304,6 +340,7 @@ impl Ladder {
             filter_vendor: None,
             filter_skip: Vec::new(),
             blocked: Vec::new(),
+            effort: None,
         }
     }
 
@@ -450,6 +487,9 @@ impl Ladder {
     pub fn failed(&mut self, class: RetryClass, err: &AcpError, now: Instant) -> Next {
         self.last_class = class_word(class);
         if class == RetryClass::ContentFilter {
+            if let Some(level) = self.effort_step(now) {
+                return Next::Effort { level };
+            }
             return self.after_content_filter(now);
         }
         // An engine stop and an unusable history are no failure of the route: nothing to retry here, nothing to switch to.
@@ -499,6 +539,37 @@ impl Ladder {
             };
         }
         self.pick_next(now)
+    }
+
+    /// Issue 1198: the session's reasoning level, when it can be changed between two prompts; `None` when it cannot or is not known.
+    pub fn set_effort(&mut self, level: Option<&str>) {
+        self.effort = level.map(str::to_string);
+    }
+
+    /// Issue 1198: the one more try at [`EFFORT_STEP_TO`] after a content filter at [`EFFORT_STEP_FROM`], when it is due (see the module notes).
+    fn effort_step(&mut self, now: Instant) -> Option<&'static str> {
+        let due = self.policy.lower_effort
+            && !self.hold
+            && self.effort.as_deref().is_some_and(effort_steps_down);
+        if !due {
+            return None;
+        }
+        self.slots[self.cur].last_failed = Some(now);
+        self.fresh = false;
+        Some(EFFORT_STEP_TO)
+    }
+
+    /// Issue 1198: the session runs at `level` now. The next try is the step's first attempt (the fruitless bound counts it like a
+    /// switch's), with the resumes of the route as they were.
+    pub fn effort_lowered(&mut self, level: &str) {
+        self.effort = Some(level.to_string());
+        self.awaiting_first = true;
+    }
+
+    /// Issue 1198: the session could not change its level: no step again in this ladder, and the block is answered as issue 1151 says.
+    pub fn effort_refused(&mut self, now: Instant) -> Next {
+        self.effort = None;
+        self.after_content_filter(now)
     }
 
     /// Issue 1151: the provider's content filter blocked the response on the current route (see the module notes).
@@ -807,6 +878,9 @@ pub struct FailoverRecord {
     /// Issue 1151: the provider's answer that blocked the latest of them. A later prompt that cannot leave a blocked model is not sent
     /// and its call ends with this answer, as the block ended. It is read only while a block is kept; the next block replaces it.
     pub block_error: Option<AcpError>,
+    /// Issue 1198: the engine session's reasoning level and how it can be changed; `None` when it is not known or cannot change. The
+    /// driver sets it when a session starts; a step to `high` updates its level, and a step the engine refused clears it.
+    pub effort: Option<SessionEffort>,
     pub passes: u32,
     pub probes: u32,
     pub waited_s: u64,

@@ -270,6 +270,7 @@ fn report_settings() -> Settings {
         budget: Duration::from_secs(60),
         step: Duration::from_secs(30),
         tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+        guess_build: None,
     }
 }
 

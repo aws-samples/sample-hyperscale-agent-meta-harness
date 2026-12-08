@@ -117,6 +117,7 @@ async fn run_session(scenario: &'static str, runtime_up: bool) -> Direct {
         budget: Duration::from_secs(60),
         step: Duration::from_secs(30),
         tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+        guess_build: None,
     })) as Arc<dyn DirectHook>]);
     let deps = Deps {
         proxy: Arc::new(FakeProxy),

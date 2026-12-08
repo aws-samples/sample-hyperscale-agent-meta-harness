@@ -924,6 +924,21 @@ const FROZEN: &[(&str, &str)] = &[
         "1.78.0",
         "e8a753e6dd5b0dd255f5da863eea4e00d8761d4e956dd92825d94db22fb9cd80",
     ),
+    // 1.79.0 joins two changes. The first is a wording edit: the description of `StartDirectRunRequest.removeEarlierRecords`
+    // (openapi-v1.json) says what the member does in a request without `continueFrom`: the worker takes the records only runs wrote out
+    // of the head a run with no link to the earlier run started on unless the member is `false`, and control-api stores the user's
+    // `false` there too. That edit changes no member or type. Issue 888 was first pinned as a second 1.78.0 on a branch cut from release
+    // 5.55; release 5.56 published another 1.78.0, so the change is this version and the line above keeps its published hash.
+    // The second is the one more try on the same model at the reasoning effort `high` after a content filter at `xhigh` or `max`
+    // (issue 1198). `DirectSwitchKind` gains the word `effort` (runtime.schema.json): the switch record of that try, whose `from` and
+    // `to` name the same model; a reader of 1.78.0 does not know the word. `StartDirectRunRequest` gains the optional
+    // `contentFilterLowerEffort` (openapi-v1.json): only `false` is sent, and it switches the try off. A request without it is byte for
+    // byte the request of 1.78.0, and a service or a worker of 1.78.0 refuses a request that holds it.
+    // Both OpenAPI documents change their info.version. The wire format of every other member is unchanged.
+    (
+        "1.79.0",
+        "f18c2b8aa2078e08f7d4c06538a20b032f8506ac3d3425a56cec3d5d1106dd6c",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -2155,7 +2170,7 @@ fn b1053_frozen_1_77_0_is_a_new_line_and_the_1_76_0_line_did_not_move() {
 }
 
 /// 1.78.0 (issue 1173, wording only: the version the byte-for-byte claim of `StartDirectRunRequest.prIntoBase` holds for) follows the
-/// 1.77.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+/// 1.77.0 line: that line keeps its hash, the new line differs from it, and it was the newest until 1.79.0 followed it.
 #[test]
 fn i1173_frozen_1_78_0_is_a_new_line_and_the_1_77_0_line_did_not_move() {
     let v177: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.77.0").collect();
@@ -2170,11 +2185,12 @@ fn i1173_frozen_1_78_0_is_a_new_line_and_the_1_77_0_line_did_not_move() {
         "1643867779a0d0ca68d7ac61fc06d8d6f8aa649f8bb19d2a5571cf564282e4fb"
     );
     assert_ne!(v177[0].1, v178[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.78.0"));
+    // 1.79.0 followed it: the line after it is that one's.
+    assert_eq!(next_line_after("1.78.0"), Some("1.79.0"));
 }
 
 /// 1.78.0 (the goal loop's stop in the session summary: `DirectSummary.goalStop`, issue 1174) follows the 1.77.0 line: that line keeps
-/// its hash, the new line differs from it, and it is the newest.
+/// its hash, the new line differs from it, and it was the newest until 1.79.0 followed it.
 #[test]
 fn i1174_frozen_1_78_0_is_a_new_line_and_the_1_77_0_line_did_not_move() {
     let v177: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.77.0").collect();
@@ -2189,11 +2205,12 @@ fn i1174_frozen_1_78_0_is_a_new_line_and_the_1_77_0_line_did_not_move() {
         "1643867779a0d0ca68d7ac61fc06d8d6f8aa649f8bb19d2a5571cf564282e4fb"
     );
     assert_ne!(v177[0].1, v178[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.78.0"));
+    // 1.79.0 followed it: the line after it is that one's.
+    assert_eq!(next_line_after("1.78.0"), Some("1.79.0"));
 }
 
 /// 1.78.0 (issue 1163: the word `stop_message` of `DirectReview.reason`) follows the 1.77.0 line: that line keeps its hash, the new
-/// line differs from it, and it is the newest.
+/// line differs from it, and it was the newest until 1.79.0 followed it.
 #[test]
 fn i1163_frozen_1_78_0_is_a_new_line_and_the_1_77_0_line_did_not_move() {
     let v177: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.77.0").collect();
@@ -2208,7 +2225,48 @@ fn i1163_frozen_1_78_0_is_a_new_line_and_the_1_77_0_line_did_not_move() {
         "1643867779a0d0ca68d7ac61fc06d8d6f8aa649f8bb19d2a5571cf564282e4fb"
     );
     assert_ne!(v177[0].1, v178[0].1);
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.78.0"));
+    // 1.79.0 followed it: the line after it is that one's.
+    assert_eq!(next_line_after("1.78.0"), Some("1.79.0"));
+}
+
+/// 1.79.0 follows the 1.78.0 line, which
+/// release 5.56 published: that line keeps its hash, the new line differs from it, and it is the newest. Issue 888 was first pinned as a
+/// second 1.78.0 on a branch cut from release 5.55; one version number names one protocol, so the change is the next version.
+#[test]
+fn i888_frozen_1_79_0_is_a_new_line_and_the_released_1_78_0_line_did_not_move() {
+    let v178: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.78.0").collect();
+    let v179: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.79.0").collect();
+    assert_eq!(
+        (v178.len(), v179.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v178[0].1,
+        "e8a753e6dd5b0dd255f5da863eea4e00d8761d4e956dd92825d94db22fb9cd80"
+    );
+    assert_ne!(v178[0].1, v179[0].1);
+    assert_eq!(next_line_after("1.78.0"), Some("1.79.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.79.0"));
+}
+
+/// 1.79.0 (the one more try at `high` after a content filter: `DirectSwitchKind::Effort` and `StartDirectRunRequest.contentFilterLowerEffort`,
+/// issue 1198) follows the 1.78.0 line: that line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1198_frozen_1_79_0_is_a_new_line_and_the_1_78_0_line_did_not_move() {
+    let v178: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.78.0").collect();
+    let v179: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.79.0").collect();
+    assert_eq!(
+        (v178.len(), v179.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v178[0].1,
+        "e8a753e6dd5b0dd255f5da863eea4e00d8761d4e956dd92825d94db22fb9cd80"
+    );
+    assert_ne!(v178[0].1, v179[0].1);
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.79.0"));
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.

@@ -113,6 +113,8 @@ const OLD_CHECK_1_22_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.22.0-lifecycle_check.py.txt");
 const OLD_CHECK_SKILL_1_22_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.22.0-lifecycle-check-SKILL.md.txt");
+const OLD_CHECK_SKILL_1_23_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.23.0-lifecycle-check-SKILL.md.txt");
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -928,8 +930,8 @@ fn b766_the_starter_tells_when_to_fill_the_project_part_and_still_holds_no_build
 }
 
 #[test]
-fn the_pack_is_version_1_23_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
-    assert_eq!(pack::version(), "1.23.0");
+fn the_pack_is_version_1_24_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
+    assert_eq!(pack::version(), "1.24.0");
     assert!(pack::CONTRACT.contains(".ham/lifecycle/GOAL.md"));
     assert!(!pack::CONTRACT.contains("docs/lifecycle"));
 }
@@ -1587,4 +1589,35 @@ fn i1171_the_history_names_the_1_22_0_check_texts_and_an_install_replaces_them()
             "{pack_path}"
         );
     }
+}
+
+// Pack 1.24.0 changed the check skill: it runs the self-check and the scanner kit by the exact path of the placed scripts. A machine that
+// holds an unedited 1.23.0 text gets the new one from `ham rules init`, and an edited copy is kept.
+#[test]
+fn issue_619_the_history_names_the_1_23_0_check_skill_and_an_install_replaces_it() {
+    let pack_path = ".agents/skills/lifecycle-check/SKILL.md";
+    assert_eq!(
+        History::pack().earlier_version(pack_path, OLD_CHECK_SKILL_1_23_0.as_bytes()),
+        Some("1.23.0")
+    );
+    assert_ne!(OLD_CHECK_SKILL_1_23_0, pack_text(pack_path));
+    assert!(pack_text(pack_path).contains(
+        "python3 \"${HAMH_ENGINE_CONFIG_ROOT:-.agents}/skills/lifecycle-check/scripts/lifecycle_check.py\""
+    ));
+    let skills = scratch("issue-619-lifecycle-check-skill");
+    let file = skills.join("lifecycle-check").join("SKILL.md");
+    write(&file, OLD_CHECK_SKILL_1_23_0);
+    assert_eq!(
+        pack::install_skill_file(&skills, "lifecycle-check", "SKILL.md", pack_text(pack_path))
+            .unwrap(),
+        Installed::Updated {
+            was: "1.23.0".to_string()
+        }
+    );
+    write(&file, &format!("{OLD_CHECK_SKILL_1_23_0}\n# my own line\n"));
+    assert_eq!(
+        pack::install_skill_file(&skills, "lifecycle-check", "SKILL.md", pack_text(pack_path))
+            .unwrap(),
+        Installed::KeptEdited
+    );
 }

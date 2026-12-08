@@ -1058,6 +1058,14 @@ impl App {
                     continue;
                 }
                 let status = match (m.state, m.mode) {
+                    // Issue 885: while the goal loop's follow-up rounds run no turn of the service is open: the message waits for the round.
+                    (MessageState::Pending, MessageMode::Next)
+                        if self
+                            .view()
+                            .is_some_and(|v| v.goal_rounds_running && !v.has_ended()) =>
+                    {
+                        PendingStatus::WaitingForRound
+                    }
                     (MessageState::Pending, MessageMode::Next) => PendingStatus::WaitingForTurn,
                     // A message on its way that is not waiting for the turn to end starts with the word `sending` (the battery reads the
                     // status of a pending row from a fixed vocabulary), and the words after it say what is happening.
@@ -1826,7 +1834,7 @@ impl App {
         if self.runs.is_empty() || self.runs_behind_view() || !self.runs_whole() {
             return Some((word, None));
         }
-        let plan = ham_core::resume::plan(&self.runs);
+        let plan = self.resume_plan();
         plan.resume
             .contains(&v.run_id)
             .then_some((word, Some(plan.resume.len())))
@@ -1959,8 +1967,9 @@ impl App {
 
     /// A key while the offer waits. Enter (either mode) or `r` (browse mode) 300 ms or more after the offer started the retry; an earlier one
     /// is ignored and the offer stays. Esc withdraws it and the text stays. Any other key withdraws it and is the screen's own, except the
-    /// keys that scroll a panel while the offer is longer than its panel: the offer wraps its sentences, so a short screen shows a
-    /// part of it, and PgUp and PgDn (in browse mode the arrow keys too; in typing mode they are the box's) bring the rest into view.
+    /// keys that scroll a panel: the offer wraps its sentences, so a short screen shows a part of it, and PgUp and PgDn (in browse
+    /// mode the arrow keys too; in typing mode they are the box's) bring the rest into view. Where the whole offer fits they do nothing and
+    /// the offer stays.
     fn retry_confirm_key(
         &mut self,
         key: &KeyEvent,
@@ -1972,9 +1981,11 @@ impl App {
             KeyCode::Up | KeyCode::Down => browse,
             _ => false,
         };
-        if scrolls && key.modifiers.is_empty() && self.panel.as_ref().is_some_and(Panel::overflows)
-        {
-            return self.panel_key(key);
+        if scrolls && key.modifiers.is_empty() {
+            if self.panel.as_ref().is_some_and(Panel::overflows) {
+                return self.panel_key(key);
+            }
+            return Some(vec![]);
         }
         // A billable start needs the plain Enter: Shift-Enter (a new line) and Alt-Enter (the literal send) are keys of the box. In browse mode
         // Esc and `r` arriving together read as Alt-`r`, which is `r`.

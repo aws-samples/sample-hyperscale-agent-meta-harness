@@ -25,6 +25,7 @@ fn settings(budget_s: u64, step_s: u64) -> Settings {
         budget: Duration::from_secs(budget_s),
         step: Duration::from_secs(step_s),
         tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+        guess_build: None,
     }
 }
 

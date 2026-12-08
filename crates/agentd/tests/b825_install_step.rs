@@ -398,6 +398,7 @@ async fn report_of(root: &Path, bin: &Path) -> TestReport {
         budget: Duration::from_secs(60),
         step: Duration::from_secs(30),
         tail: 4096,
+        guess_build: None,
     };
     let progress = Progress::new(EventRecorder::new("R1", "direct"));
     let (done, status, reason) = run_steps(

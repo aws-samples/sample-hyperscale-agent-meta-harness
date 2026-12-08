@@ -895,6 +895,7 @@ fn b846_the_card_has_a_row_for_the_tokens_outside_the_answered_prompts() {
     let usage = Some(CardUsage {
         tokens: 1_941_678,
         usd: Some(2.320885),
+        unreported_sessions: 0,
     });
     let with = final_card(
         &v,

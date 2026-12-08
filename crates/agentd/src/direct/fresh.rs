@@ -122,6 +122,8 @@ where
         .and_then(Value::as_str)
         .ok_or_else(|| could_not_start("session/new", "no sessionId in the answer"))?
         .to_string();
+    // Issue 1198: the new session's own reasoning level, as the engine reports it.
+    inner.failover.effort = crate::direct::driver::session_effort(&new);
     let got = model_option(&new).flatten();
     let wanted = acp_model_value(&plan.engine, &plan.model);
     if got.as_deref() != Some(wanted.as_str()) {

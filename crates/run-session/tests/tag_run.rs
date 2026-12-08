@@ -444,6 +444,39 @@ async fn the_vocabulary_snaps_a_new_spelling_to_the_persons_own() {
     assert_eq!(line["new"], 1);
 }
 
+#[tokio::test]
+async fn i847_a_reused_tech_tag_the_request_does_not_name_is_refused() {
+    // Issue 847: the model copied the person's frequent tags. A reused tech tag needs its value in the request; a new tech tag and a
+    // reused tech tag that the request names are kept.
+    let prompt = "Build a market terminal in JavaScript with CSS and HTML that shows live quotes";
+    let (mem, _client) = tagged(
+        prompt,
+        vec![Scripted::tags(&[
+            "tech:shell",
+            "tech:javascript",
+            "tech:css",
+            "topic:market-terminal",
+        ])],
+    );
+    for (i, at) in ["10", "11", "12"].iter().enumerate() {
+        mem.seed_other_item(
+            OWNER,
+            &format!("2026-10-12T{at}:00:00Z"),
+            &format!("01M4X3Q7R9S0V1W2X3Y4Z5A6A{}", i + 1),
+            item_with(&["tech:shell", "topic:progress-log", "tech:css"]),
+        );
+    }
+    op(&mem).await.unwrap();
+    assert_eq!(
+        mem.tag_item().unwrap().auto,
+        strings(&["tech:javascript", "tech:css", "topic:market-terminal"]),
+        "tech:shell is in the vocabulary and not in the request"
+    );
+    let line = tag_line(&mem);
+    assert_eq!(line["rejected"], json!({"not_in_request": 1}));
+    assert_eq!(line["reused"], 1);
+}
+
 // ---- failures of the model side ------------------------------------------------------------------------------------------------------
 
 #[tokio::test]
@@ -1409,7 +1442,8 @@ async fn the_op_writes_only_the_listed_tag_attributes() {
 
 #[tokio::test]
 async fn log_has_counts_only() {
-    let prompt = "Build zebracanary parser module with unit tests and docs";
+    // The request names zebra lang: the reused tech:zebra-lang needs that evidence.
+    let prompt = "Build zebracanary parser module in zebra lang with unit tests and docs";
     let (mem, _client) = tagged(
         prompt,
         vec![Scripted::tags(&[
@@ -1613,8 +1647,9 @@ fn has_hex_run(s: &str, n: usize) -> bool {
 // Issue 1099: the automatic write of a follow-up stores which of its tags it carries from the parent, beside the list.
 #[tokio::test]
 async fn i1099_a_follow_up_stores_the_tags_it_carries_from_its_parent() {
+    // The request names DynamoDB: the model's tech:dynamodb is in the vocabulary (the parent's run) and needs that evidence.
     let (mem, _client) = tagged(
-        FOLLOW_UP,
+        "also add a unit test for the DynamoDB backfill job",
         vec![Scripted::tags(&["topic:unit-tests", "tech:dynamodb"])],
     );
     mem.seed_parent(

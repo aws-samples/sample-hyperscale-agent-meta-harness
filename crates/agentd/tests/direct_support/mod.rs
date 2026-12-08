@@ -75,6 +75,9 @@ pub enum PutFailure {
     ResetBody,
     /// The answer never comes (the client's own time limit ends the request).
     Hang,
+    /// Issue 605: a 409 `ConditionalRequestConflict`, S3's answer to a conditional write that a concurrent delete of the key got ahead
+    /// of. S3's guide says a `PutObject` may be retried after it.
+    Conflict409,
 }
 
 /// How a fake S3 GET that is made to fail ends (`FakeAws::fail_gets_as`).
@@ -920,6 +923,11 @@ async fn failure_response(how: PutFailure) -> axum::response::Response {
             tokio::time::sleep(Duration::from_secs(3600)).await;
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
+        PutFailure::Conflict409 => (
+            StatusCode::CONFLICT,
+            "<Error><Code>ConditionalRequestConflict</Code><Message>A conflicting operation occurred</Message></Error>",
+        )
+            .into_response(),
     }
 }
 
@@ -1504,6 +1512,19 @@ impl FakeAws {
             left: times,
             how,
             after_store: true,
+            only_unconditional: false,
+            overwrite_after_store: None,
+        });
+    }
+
+    /// Issue 605: the next `times` PUTs whose bucket/key contains `substring` store nothing and end as `how` (a concurrent delete that
+    /// got ahead of the write: [`PutFailure::Conflict409`]).
+    pub fn fail_puts_before_store(&self, substring: &str, times: u32, how: PutFailure) {
+        self.state.put_faults.lock().unwrap().push(PutFault {
+            substring: substring.to_string(),
+            left: times,
+            how,
+            after_store: false,
             only_unconditional: false,
             overwrite_after_store: None,
         });
@@ -2859,22 +2880,27 @@ const CREDS_SOCKET: &str = "creds.sock";
 /// run of the rig ended before its engine started.
 fn short_runtime_dir() -> PathBuf {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let name = format!("dd{}-{n}-{}", std::process::id(), unique_suffix());
-    let tmp = std::env::temp_dir();
-    let base = [tmp.as_path(), Path::new("/tmp")]
-        .into_iter()
-        .find(|base| base.join(&name).join(CREDS_SOCKET).as_os_str().len() <= SOCKET_PATH_MAX)
-        .unwrap_or_else(|| {
-            panic!(
-                "no folder for the rig's credential socket: {}/{name}/{CREDS_SOCKET} is longer than {SOCKET_PATH_MAX} bytes",
-                tmp.display()
-            )
-        });
-    let d = base.join(&name);
-    std::fs::create_dir_all(&d)
-        .unwrap_or_else(|e| panic!("the rig's runtime folder {}: {e}", d.display()));
-    d
+    loop {
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let name = format!("dd{}-{n}-{}", std::process::id(), unique_suffix());
+        let tmp = std::env::temp_dir();
+        let base = [tmp.as_path(), Path::new("/tmp")]
+            .into_iter()
+            .find(|base| base.join(&name).join(CREDS_SOCKET).as_os_str().len() <= SOCKET_PATH_MAX)
+            .unwrap_or_else(|| {
+                panic!(
+                    "no folder for the rig's credential socket: {}/{name}/{CREDS_SOCKET} is longer than {SOCKET_PATH_MAX} bytes",
+                    tmp.display()
+                )
+            });
+        // `create_dir` refuses a name that is there: a folder an earlier process with this id left is passed over.
+        let d = base.join(&name);
+        match std::fs::create_dir(&d) {
+            Ok(()) => break d,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("the rig's runtime folder {}: {e}", d.display()),
+        }
+    }
 }
 
 /// The real `cline` profile with its launch swapped for the fake engine: same environment, hidden paths, rows and model pin. The `[mcp]` table
@@ -2985,6 +3011,13 @@ const PRELUDES: &str = concat!(
     // review round commits its repairs above the work commit.
     "if [ -n \"$WRAP_LATER_COMMIT_MESSAGE\" ]; then echo later > LATER.md; git add LATER.md; \
      git -c user.name=t -c user.email=t@example.com commit -q -m \"$WRAP_LATER_COMMIT_MESSAGE\"; fi\n",
+    // WRAP_HEAD_BACK_TO_BASE: the engine commits one new file, then checks the commit it started on out into a scratch folder
+    // with the main checkout's git (`git --work-tree=<scratch> checkout -q <start> --`), as a review round did on a test stage. HEAD moves
+    // back to that commit, detached, and the commit's changes read as uncommitted. The commit and where HEAD went are left in HOME.
+    "if [ -n \"$WRAP_HEAD_BACK_TO_BASE\" ]; then start=$(git rev-parse HEAD); echo kept > KEPT.md; git add KEPT.md; \
+     git -c user.name=t -c user.email=t@example.com commit -q -m 'Add the kept notes'; git rev-parse HEAD > \"$HOME/head-moved-commit\"; \
+     mkdir -p \"$HOME/scratch-start\"; git --work-tree=\"$HOME/scratch-start\" checkout -q \"$start\" --; \
+     git rev-parse HEAD > \"$HOME/head-moved-to\"; echo \"$start\" > \"$HOME/head-start\"; fi\n",
     // WRAP_REDIRECT_TURNS: a link where agentd's end sequence once wrote the bundle (the worktree root belongs to the engine).
     "if [ -n \"$WRAP_REDIRECT_TURNS\" ]; then mkdir -p \"$HOME/redirect\"; ln -s \"$HOME/redirect\" ../turns; fi\n",
     // WRAP_CONFIG_WRITES: the engine user tries to change its configuration directory and writes each exit code. The one-line writer is a

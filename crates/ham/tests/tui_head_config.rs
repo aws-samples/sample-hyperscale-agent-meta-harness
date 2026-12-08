@@ -133,14 +133,21 @@ struct World {
 impl World {
     fn new(content: &str) -> World {
         static N: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "ham-mascot-settings-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
+        let root = loop {
+            let candidate = std::env::temp_dir().join(format!(
+                "ham-mascot-settings-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos()),
+                N.fetch_add(1, Ordering::SeqCst)
+            ));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", candidate.display()),
+            }
+        };
         std::fs::create_dir_all(root.join("cfg/ham")).unwrap();
         std::fs::write(root.join("cfg/ham/config.toml"), content).unwrap();
         World { root }

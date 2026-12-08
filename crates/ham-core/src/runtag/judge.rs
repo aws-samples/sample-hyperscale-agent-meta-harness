@@ -9,7 +9,9 @@
 //! [`read_reply`]).
 
 use super::MAX_AUTO;
-use super::grammar::{Origin, Reason, check_stored, cosmetic, key_of, kind_of, raw_checks};
+use super::grammar::{
+    Origin, Reason, check_stored, cosmetic, fold_token, key_of, kind_of, raw_checks,
+};
 use super::vocab::Vocabulary;
 use crate::utility::{GuardReason, guard_chars};
 use serde_json::{Value, json};
@@ -153,8 +155,10 @@ fn stop_reason(stop: &str) -> Reason {
 ///
 /// Per tag, in order: the raw string checks, the cosmetic fixes, the model grammar (including the rule that the model writes no
 /// project and the policy words), the off list by key, the snap to the vocabulary spelling of the same key (kept only if the snapped
-/// spelling passes the model grammar too), then duplicates by key and the quotas.
-pub fn judge(stop: &str, text: &str, vocab: &Vocabulary, off: &[String]) -> Judged {
+/// spelling passes the model grammar too), the request evidence of a reused tech tag,
+/// then duplicates by key and the quotas. `request` is the excerpt the call
+/// sent (escaped as in the prompt).
+pub fn judge(stop: &str, text: &str, vocab: &Vocabulary, off: &[String], request: &str) -> Judged {
     let mut out = Judged::default();
     if stop != "stop_sequence" {
         out.rejects.push(stop_reason(stop));
@@ -191,6 +195,13 @@ pub fn judge(stop: &str, text: &str, vocab: &Vocabulary, off: &[String]) -> Judg
         {
             tag = spelling.clone();
         }
+        if kind_of(&tag) == Some("tech")
+            && vocab.keys.contains_key(&key)
+            && !named_in_request(&tag, request)
+        {
+            out.rejects.push(Reason::NotInRequest);
+            continue;
+        }
         if !seen.insert(key) {
             continue;
         }
@@ -216,14 +227,50 @@ pub fn judge(stop: &str, text: &str, vocab: &Vocabulary, off: &[String]) -> Judg
 /// invisible characters and credential shapes anywhere in the text), and only then [`judge`] tag by tag. A reply that fails the first part
 /// keeps nothing and gives its reason alone, and nothing of it is cleaned. A caller that holds the text of a Converse answer calls this
 /// function and not [`judge`] alone, so no reply is read before its whole text has been checked.
-pub fn judge_reply(stop: &str, text: &str, vocab: &Vocabulary, off: &[String]) -> Judged {
+pub fn judge_reply(
+    stop: &str,
+    text: &str,
+    vocab: &Vocabulary,
+    off: &[String],
+    request: &str,
+) -> Judged {
     match read_reply(stop, text) {
-        Ok(_) => judge(stop, text, vocab, off),
+        Ok(_) => judge(stop, text, vocab, off, request),
         Err(reason) => Judged {
             kept: Vec::new(),
             rejects: vec![reason],
         },
     }
+}
+
+/// Whether `request` names the value of `tag`: every token of the tag's comparison key ([`key_of`]: stop words and, for a tech
+/// tag, a leading vendor name dropped, each token folded) is a token of the request, folded the same way. A token of the request is a run of
+/// ASCII letters and digits in lower case, read after the escapes of the excerpt (`&amp;`, `&lt;`, `&gt;`) are undone. `tech:aws-s3` rests
+/// on `s3`, `tech:node-js` on `node` and `js`; `tech:shell` is not named by a request that only says `JavaScript`. A name written with dots
+/// (`Node.js`, `ASP.NET`) is also a token with the dots left out, so it names `tech:nodejs` and `tech:aspnet` too.
+pub fn named_in_request(tag: &str, request: &str) -> bool {
+    let key = key_of(tag);
+    let value = key.split_once(':').map_or(key.as_str(), |(_, v)| v);
+    let text = request
+        .replace("&lt;", " ")
+        .replace("&gt;", " ")
+        .replace("&amp;", " ")
+        .to_ascii_lowercase();
+    let parts = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string);
+    let joined = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+        .filter(|w| w.contains('.'))
+        .map(|w| w.replace('.', ""));
+    let words: HashSet<String> = parts
+        .chain(joined)
+        .filter(|w| !w.is_empty())
+        .map(|w| fold_token(&w))
+        .collect();
+    let mut tokens = value.split('-').filter(|t| !t.is_empty()).peekable();
+    tokens.peek().is_some() && tokens.all(|t| words.contains(t))
 }
 
 /// The automatic list to store: the model's kept tags first, then the parent's automatic tags that are not already there (by key), not

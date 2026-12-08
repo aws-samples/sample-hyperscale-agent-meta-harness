@@ -171,16 +171,22 @@ mod tests {
     fn note(log: &str, exit: &Exit) -> Option<String> {
         // The folder `TMPDIR` names (every run of this project's tests sets it), else the working directory: agentd's sources make no file
         // in a directory that other processes share, and its unit tests keep to that (`tests/sandbox_shared_tmp.rs`).
-        let dir = std::env::var_os("TMPDIR")
-            .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from)
-            .join(format!(
-                "b800-turn-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos())
-            ));
-        std::fs::create_dir_all(&dir).expect("scratch folder");
+        let dir = loop {
+            let candidate = std::env::var_os("TMPDIR")
+                .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from)
+                .join(format!(
+                    "b800-turn-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos())
+                ));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", candidate.display()),
+            }
+        };
         let path = dir.join("engine-stderr.log");
         std::fs::write(&path, log).expect("log");
         closed_note(exit, &capture_of(&path).expect("handle"))

@@ -74,20 +74,68 @@ pub fn plan(runs: &[RunSummary]) -> ResumePlan {
     plan
 }
 
-/// The plan of `ham resume <run_id>`: the named run is sent as it stands, because the service decides (any status), except a run whose row
-/// says it was started with files `ham` uploaded (issue 1157): the service refuses that resume, so the plan leaves it with the same words as
-/// [`plan`]. `row` is the run's row when it was read; without it the run is sent.
+/// The code and the sentence of the service's refusal of the resume of a run in `status` (`POST /v1/runs/{runId}/resume`), or `None` for
+/// `paused` and `stalled`, the stops a resume continues. The service answers with these words (HTTP 409), and the dry run of a named run
+/// leaves such a run with the same sentence, so the plan says what the real call would.
+pub fn status_refusal(run_id: &str, status: GoalStatus) -> Option<(&'static str, String)> {
+    Some(match status {
+        GoalStatus::Paused | GoalStatus::Stalled => return None,
+        GoalStatus::Active => (
+            "run-active",
+            format!("run {run_id} has not ended; there is nothing to resume yet"),
+        ),
+        // A blocked run delivered no zip and its work is kept; the refusal says where.
+        GoalStatus::Blocked => (
+            "run-not-resumable",
+            format!(
+                "run {run_id} is blocked and delivered no zip; a retry starts it again, and `ham pull {run_id} --snapshot` downloads the latest saved copy of its work"
+            ),
+        ),
+        GoalStatus::Complete => (
+            "run-not-resumable",
+            format!(
+                "run {run_id} is complete: the engine stopped it, and its label says how; a follow-up with a prompt of your own continues from the code it delivered"
+            ),
+        ),
+        GoalStatus::Cleared => (
+            "run-not-resumable",
+            format!(
+                "run {run_id} was cleared; it cannot be resumed. `ham pull {run_id} --snapshot` downloads the latest saved copy of its work"
+            ),
+        ),
+        other @ (GoalStatus::UsageLimited | GoalStatus::BudgetLimited) => (
+            "run-not-resumable",
+            format!(
+                "run {run_id} is {}; the limit that stopped it still holds, and a new run would meet it again",
+                serde_json::to_value(other)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default()
+            ),
+        ),
+    })
+}
+
+/// The plan of `ham resume <run_id>`: the named run is sent as it stands when its row could not be read, because the service decides. A
+/// row that was read leaves the run, with the service's own sentence, when its status is one the service refuses
+/// or when it says the run was started with files `ham` uploaded (issue 1157), with the same words as [`plan`].
 pub fn named(run_id: &str, row: Option<&RunSummary>) -> ResumePlan {
     let id = sanitize_line(run_id);
-    match row {
-        Some(r) if r.run_id == run_id && r.uploads.is_some_and(|n| n > 0) => ResumePlan {
+    let why = row.filter(|r| r.run_id == run_id).and_then(|r| {
+        status_refusal(&id, r.status)
+            .map(|(_, text)| text)
+            .or_else(|| {
+                r.uploads
+                    .is_some_and(|n| n > 0)
+                    .then(|| crate::attachments::uploads_skip_reason(&id))
+            })
+    });
+    match why {
+        Some(why) => ResumePlan {
             resume: Vec::new(),
-            skipped: vec![Skipped {
-                why: crate::attachments::uploads_skip_reason(&id),
-                run_id: id,
-            }],
+            skipped: vec![Skipped { why, run_id: id }],
         },
-        _ => ResumePlan {
+        None => ResumePlan {
             resume: vec![run_id.to_string()],
             skipped: Vec::new(),
         },

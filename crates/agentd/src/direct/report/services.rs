@@ -11,15 +11,20 @@
 //! The report never says a step passed or failed because of a server: a step keeps its exit code, its counts and its output. When a step exits
 //! with a code other than 0, its output says it could not connect to a declared service's port on this machine, and the server was not reachable
 //! (it did not start, or it no longer answered after the step), the step gets a `NEEDS:` head line ([`harness_protocol::direct::NEEDS_PREFIX`]).
+//!
+//! A service of the Compose file that names another image (`redis`, `mysql`), or a second service of a kind whose server already stands in for
+//! the first, gets no server and no step. The report lists each such service on its first step, as a `NO STAND-IN:` head line
+//! that says it was not started and why; the steps keep their results.
 
 use crate::direct::report::plan::PlannedStep;
 use crate::direct::report::run::{
-    RunEnv, block_that_fits, capture, mark_not_run, run_step_scanned, runtime_block_span,
+    RUNTIME_PREFIX, RunEnv, block_that_fits, capture, mark_not_run, run_step_scanned,
+    runtime_block_span,
 };
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
-    NOT_RUN_PREFIX, PLAN_NOTE_PREFIX, SERVICE_COMMAND_PREFIX, STAND_IN_PREFIX, TestCommandSource,
-    TestStep, TestStepRole,
+    MAX_NO_STAND_IN_LINES, NEEDS_PREFIX, NO_STAND_IN_PREFIX, NOT_RUN_PREFIX, PLAN_NOTE_PREFIX,
+    SERVICE_COMMAND_PREFIX, STAND_IN_PREFIX, TestCommandSource, TestStep, TestStepRole,
 };
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -182,11 +187,10 @@ pub fn parse_compose(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The services the repository's Compose file declares that have a local server, the first of each kind.
-pub fn declared(root: &Path) -> Vec<Declared> {
-    let Ok(root) = root.canonicalize() else {
-        return Vec::new();
-    };
+/// The Compose file of the tree and its `(service, image)` pairs: the first of [`COMPOSE_FILES`] that exists inside the tree. `None` when there
+/// is none or it cannot be read.
+fn compose_services(root: &Path) -> Option<(&'static str, Vec<(String, String)>)> {
+    let root = root.canonicalize().ok()?;
     for file in COMPOSE_FILES {
         let Ok(real) = root.join(file).canonicalize() else {
             continue;
@@ -195,28 +199,191 @@ pub fn declared(root: &Path) -> Vec<Declared> {
             continue;
         }
         let mut buf = Vec::new();
-        if std::fs::File::open(&real)
+        std::fs::File::open(&real)
             .and_then(|f| f.take(MAX_COMPOSE_BYTES).read_to_end(&mut buf))
-            .is_err()
-        {
-            return Vec::new();
-        }
-        let mut out: Vec<Declared> = Vec::new();
-        for (service, image) in parse_compose(&String::from_utf8_lossy(&buf)) {
-            if let Some(kind) = kind_of_image(&image)
-                && !out.iter().any(|d| d.kind == kind)
-            {
-                out.push(Declared {
-                    service,
-                    image,
-                    file: file.to_string(),
-                    kind,
-                });
-            }
-        }
-        return out;
+            .ok()?;
+        return Some((file, parse_compose(&String::from_utf8_lossy(&buf))));
     }
-    Vec::new()
+    None
+}
+
+/// The services the repository's Compose file declares that have a local server, the first of each kind.
+pub fn declared(root: &Path) -> Vec<Declared> {
+    let Some((file, pairs)) = compose_services(root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Declared> = Vec::new();
+    for (service, image) in pairs {
+        if let Some(kind) = kind_of_image(&image)
+            && !out.iter().any(|d| d.kind == kind)
+        {
+            out.push(Declared {
+                service,
+                image,
+                file: file.to_string(),
+                kind,
+            });
+        }
+    }
+    out
+}
+
+/// A service of the repository's Compose file, with an image, for which the report starts no server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoStandIn {
+    /// The key of the service in the Compose file (`cache`).
+    pub service: String,
+    /// The image it names (`redis:7`).
+    pub image: String,
+    /// The Compose file it comes from.
+    pub file: String,
+    /// Why the report starts no server for it.
+    pub why: String,
+}
+
+/// The most characters of a service key or an image that a line of [`NO_STAND_IN_PREFIX`] quotes.
+const MAX_NAME_CHARS: usize = 80;
+
+/// The name of an image without its registry, tag and digest (`redis` for `docker.io/library/redis:7`).
+fn image_name(image: &str) -> &str {
+    let base = image.rsplit('/').next().unwrap_or(image);
+    base.split(['@', ':']).next().unwrap_or(base)
+}
+
+fn cut(s: &str) -> String {
+    s.chars().take(MAX_NAME_CHARS).collect()
+}
+
+/// The services of the repository's Compose file that name an image and get no service step, in the order of the file: an image
+/// the worker has no local server for (`redis`, `mysql`, anything but `postgres` and `rabbitmq`), and a second service of a kind whose local
+/// server already stands in for the first ([`declared`]). A service with no image (`build:` only) is the repository's own code and is not
+/// listed. A service that [`declared`] gives is not listed either: its step says what the report did for it.
+pub fn without_stand_in(root: &Path) -> Vec<NoStandIn> {
+    let Some((file, pairs)) = compose_services(root) else {
+        return Vec::new();
+    };
+    let standing = declared(root);
+    pairs
+        .into_iter()
+        .filter(|(service, image)| {
+            !standing
+                .iter()
+                .any(|d| &d.service == service && &d.image == image)
+        })
+        .map(|(service, image)| {
+            let why =
+                match kind_of_image(&image).and_then(|k| standing.iter().find(|d| d.kind == k)) {
+                    Some(d) => format!(
+                        "the local {} server stands in for compose service {} only",
+                        d.kind.product(),
+                        cut(&d.service)
+                    ),
+                    None => format!(
+                        "the worker image has no local server for {}",
+                        cut(image_name(&image))
+                    ),
+                };
+            NoStandIn {
+                service,
+                image,
+                file: file.to_string(),
+                why,
+            }
+        })
+        .collect()
+}
+
+/// The lines of [`NO_STAND_IN_PREFIX`] for `services`: one for each of the first [`MAX_NO_STAND_IN_LINES`], then one that counts
+/// the others. Names and images are redacted and cut to [`MAX_NAME_CHARS`] characters.
+pub fn no_stand_in_lines(services: &[NoStandIn]) -> Vec<String> {
+    let mut lines: Vec<String> = services
+        .iter()
+        .take(MAX_NO_STAND_IN_LINES)
+        .map(|s| {
+            format!(
+                "{NO_STAND_IN_PREFIX}compose service {} ({} in {}) was not started: {}; the Compose container does not run",
+                redact(&cut(&s.service)),
+                redact(&cut(&s.image)),
+                s.file,
+                redact(&s.why)
+            )
+        })
+        .collect();
+    match services.len().saturating_sub(MAX_NO_STAND_IN_LINES) {
+        0 => {}
+        1 => lines.push(format!(
+            "{NO_STAND_IN_PREFIX}1 more compose service was not started"
+        )),
+        n => lines.push(format!(
+            "{NO_STAND_IN_PREFIX}{n} more compose services were not started"
+        )),
+    }
+    lines
+}
+
+/// Puts `lines` ([`no_stand_in_lines`]) at the head of the output of `step`, the first step of the report: behind the `NOT RUN:`
+/// line and every other head line agentd wrote (the plan lines, `NEEDS:`, `STAND-IN:`), in front of the runtime block of a step not run for
+/// want of a runtime, which stays whole. A line of [`NO_STAND_IN_PREFIX`] that the command printed at that place is removed first, also when
+/// there is none to write, so only agentd's lines are read there. The output gives way from its front, so the whole stays within `cap`
+/// bytes. A step with no such line and none to write is left as it is, byte for byte.
+pub fn set_no_stand_in_lines(step: &mut TestStep, lines: &[String], cap: usize) {
+    let tail = std::mem::take(&mut step.output_tail);
+    let mut all: Vec<&str> = tail.lines().collect();
+    let mut at = usize::from(
+        step.is_not_run() && all.first().is_some_and(|l| l.starts_with(NOT_RUN_PREFIX)),
+    );
+    while all.get(at).is_some_and(|l| {
+        l.starts_with(PLAN_NOTE_PREFIX)
+            || l.starts_with(NEEDS_PREFIX)
+            || l.starts_with(STAND_IN_PREFIX)
+    }) {
+        at += 1;
+    }
+    let before = all.len();
+    while all
+        .get(at)
+        .is_some_and(|l| l.starts_with(NO_STAND_IN_PREFIX))
+    {
+        all.remove(at);
+    }
+    if lines.is_empty() && all.len() == before {
+        step.output_tail = tail;
+        return;
+    }
+    // The runtime block behind the head lines stays whole.
+    let block = all[at..]
+        .iter()
+        .take_while(|l| l.starts_with(RUNTIME_PREFIX))
+        .count();
+    let fixed: Vec<&str> = all[..at]
+        .iter()
+        .copied()
+        .chain(lines.iter().map(String::as_str))
+        .chain(all[at..at + block].iter().copied())
+        .collect();
+    let used: usize = fixed.iter().map(|l| l.len() + 1).sum();
+    let (output, cut) = crate::direct::report::parse::last_bytes(
+        &all[at + block..].join("\n"),
+        cap.saturating_sub(used),
+    );
+    // A cut may bring a line of this form that the command printed further down right behind agentd's lines.
+    let mut output = output.as_str();
+    if block == 0 {
+        while output
+            .lines()
+            .next()
+            .is_some_and(|l| l.starts_with(NO_STAND_IN_PREFIX))
+        {
+            output = output.split_once('\n').map_or("", |(_, rest)| rest);
+        }
+    }
+    let head = fixed.join("\n");
+    step.output_tail = match (head.is_empty(), output.is_empty()) {
+        (_, true) => head,
+        (true, false) => output.to_string(),
+        (false, false) => format!("{head}\n{output}"),
+    };
+    step.output_truncated |= cut;
 }
 
 /// Whether a text file of the tree holds `name` as a word: the repository's own code reads that variable. Bounded in files and bytes; a link that

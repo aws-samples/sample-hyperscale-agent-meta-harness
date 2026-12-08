@@ -68,6 +68,7 @@ ham · Settings · config.toml (no file yet)
    Memory interval      100 ms                                                                   default  next run
    Idle retries         1 retry                                                                  default  next run
    Filter switch        on                                                                       default  next run
+   Filter at high       on                                                                       default  next run
    PR into base         on                                                                       default  next run
  Connection
    Service address      none                                                                     default  restart

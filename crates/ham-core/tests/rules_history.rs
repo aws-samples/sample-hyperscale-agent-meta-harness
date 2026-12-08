@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// SHA-256 of the current `assets/default-rules.md`. A change to that file fails the test below until the text it replaces is in
 /// `fixtures/rules/default-earlier/` and its hash is in the history; then this value moves to the new text.
-const CURRENT_SHA256: &str = "b5c948688df808ea031a9d0f0acca599a2423f8e3189eea20dfd53408613eeba";
+const CURRENT_SHA256: &str = "f47a1ec80105e2d4c0a347afcc40422e723c2b79f1e6349c00ed303898dac097";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -1227,4 +1227,24 @@ fn i1126_the_default_of_c770eb6dc_is_an_earlier_text_dated_2026_11_17() {
         sha(&bytes),
         "the default rules are no longer the text of c770eb6dc"
     );
+}
+
+// Issue 1189: the text the default rules had from 5959afa47 (2026-12-04) is an earlier text, so `ham rules init` replaces an unedited copy
+// of it with the text whose research bullet sends a page read to `ham-research fetch`.
+#[test]
+fn i1189_the_default_of_5959afa47_is_an_earlier_text_dated_2026_12_04() {
+    let bytes = std::fs::read(
+        repo().join("fixtures/rules/default-earlier/2026-12-04-5959afa47-00-my-rules.md.txt"),
+    )
+    .unwrap();
+    assert_eq!(
+        sha(&bytes),
+        "b5c948688df808ea031a9d0f0acca599a2423f8e3189eea20dfd53408613eeba"
+    );
+    assert_eq!(
+        History::default_rules().earlier_version(DEFAULT_RULES_NAME, &bytes),
+        Some("2026-12-04")
+    );
+    assert!(!String::from_utf8_lossy(&bytes).contains("`ham-research fetch <url>`"));
+    assert!(DEFAULT_RULES.contains("`ham-research fetch <url>`"));
 }

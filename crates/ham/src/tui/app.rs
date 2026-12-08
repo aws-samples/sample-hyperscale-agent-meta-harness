@@ -456,7 +456,7 @@ pub enum Field {
     Target,
     Repo,
     Base,
-    /// The start options of the command line that the other fields lack: `--rules`, `--no-rules`, `--continue`, `--input-wait`.
+    /// The start options of the command line that the other fields lack (see [`OPTIONS_TAKE`]).
     Options,
     /// The backend of the run, drawn only while the client holds two backends or more.
     Backend,
@@ -998,6 +998,12 @@ pub struct App {
     /// Why a retry, a follow-up or a resume did not start, keyed by the run it was started from. The run screen keeps it as a card of that
     /// run, wrapped to the width, because the notice row holds one row; a later start from the run that succeeds takes it away.
     pub(crate) start_refusals: HashMap<String, Refusal>,
+    /// Issue 876: the runs whose resume this app started, each with the run that continues it when the answer named it (empty when it
+    /// came from the report of `ham resume`). Until a read of the list shows the later run, the held list still has such a run as paused
+    /// or stalled with no later run, so without this `R` would offer it again (the live proof saw the offer for over a minute); once the
+    /// list shows it, the plan of the list leaves the run out by itself. Kept in memory only, until the app closes, like
+    /// [`App::start_refusals`].
+    pub(crate) resumed_here: HashMap<String, String>,
     /// The first look at a sent line.
     sink: CommandSink,
     /// The preview waiting for its second Enter.
@@ -1203,6 +1209,7 @@ impl App {
             help_line: None,
             help_room: std::cell::Cell::new((0, 0)),
             start_refusals: HashMap::new(),
+            resumed_here: HashMap::new(),
             sink: pass_sink,
             armed: None,
             panel: None,
@@ -3039,7 +3046,7 @@ impl App {
             self.runs_notice = Some(R_PART.now(loading).to_string());
             return vec![];
         }
-        let plan = ham_core::resume::plan(&self.runs);
+        let plan = self.resume_plan();
         match ham_core::resume::confirm_line(&plan) {
             None => {
                 self.runs_notice = Some("no paused or stalled run to resume".to_string());
@@ -3105,6 +3112,7 @@ impl App {
             match &o.result {
                 Ok(new) => {
                     self.start_refusals.remove(&o.run_id);
+                    self.resumed_here.insert(o.run_id.clone(), new.clone());
                     parts.push(format!("{id} -> {}", short_id(new)));
                 }
                 Err(why) => {
@@ -3370,7 +3378,7 @@ impl App {
     /// the preview names no count and nothing is refused: the command reads the
     /// list itself.
     fn resume_key(&mut self) -> Vec<Effect> {
-        let plan = ham_core::resume::plan(&self.runs);
+        let plan = self.resume_plan();
         let uncounted = self.runs.is_empty() || self.runs_behind_view() || !self.runs_whole();
         if plan.resume.is_empty() && !uncounted {
             self.say("no paused or stalled run to resume");
@@ -3389,6 +3397,27 @@ impl App {
         let gesture = Gesture { key: 'R', line };
         self.armed = Armed::hotkey(&outcome, self.key_ms, (self.config_rev)(), gesture);
         vec![]
+    }
+
+    /// The plan of `R` for the list held ([`ham_core::resume::plan`]), less the runs whose resume this app started:
+    /// each is left with the words of a run that a later run continues.
+    pub(crate) fn resume_plan(&self) -> ham_core::resume::ResumePlan {
+        let mut plan = ham_core::resume::plan(&self.runs);
+        if self.resumed_here.is_empty() {
+            return plan;
+        }
+        let (left, kept): (Vec<String>, Vec<String>) = std::mem::take(&mut plan.resume)
+            .into_iter()
+            .partition(|id| self.resumed_here.contains_key(id));
+        plan.resume = kept;
+        plan.skipped.extend(left.into_iter().map(|id| {
+            let why = match self.resumed_here.get(&id).filter(|n| !n.is_empty()) {
+                Some(new) => format!("already continued by run {}", sanitize_line(new)),
+                None => "already resumed from this app".to_string(),
+            };
+            ham_core::resume::Skipped { run_id: id, why }
+        }));
+        plan
     }
 
     /// `c`: the same prepared command as `/cancel` for the focused run, shown as the preview of that command; the same key again, 300 ms or
@@ -5707,9 +5736,16 @@ impl App {
             Msg::CommandDone { argv, out } => {
                 // A resume that started by the command (`/resume <id>`, `/resume --all`, `R` on a run's screen) takes the card of a resume of
                 // that run that did not start away, as one that started from the Runs screen does.
+                // Issue 876: the runs it resumed are left out of every later plan of `R`, and the list is read again so it shows the new runs.
+                let mut effects = Vec::new();
                 if argv.first().is_some_and(|w| w == "resume") {
-                    for id in ham_core::resume::started_run_ids(&out.lines()) {
-                        self.start_refusals.remove(&id);
+                    let started = ham_core::resume::started_run_ids(&out.lines());
+                    for id in &started {
+                        self.start_refusals.remove(id);
+                        self.resumed_here.entry(id.clone()).or_default();
+                    }
+                    if !started.is_empty() {
+                        effects.push(Effect::LoadRuns);
                     }
                 }
                 // The editor `e` opened on the Settings screen came back: the screen reads the file again; its panel is not for this screen.
@@ -5717,7 +5753,7 @@ impl App {
                     return effects;
                 }
                 self.panel = Some(Panel::done(&argv, &out));
-                vec![]
+                effects
             }
             Msg::Ext(done) => self.ext_done(done),
             Msg::Settings(done) => self.settings_done(done),
@@ -6621,7 +6657,7 @@ fn initial_pick(d: &Direct, stage: Option<&str>) -> DirectPick {
 }
 
 /// What the Options box takes, for its error lines and its empty-box hint.
-const OPTIONS_TAKE: &str = "--rules <dir>, --no-rules, --continue <file>, --input-wait <minutes>, --goal on|off, --research, --no-research, --allow-third-party, --compute auto|microvm|instances, --container-signals <signals>, --max-run-hours <hours>, --stall-window-minutes <minutes>, --provider-sharing on|off, --attach <file>, --keep-uploads and --customer-content";
+const OPTIONS_TAKE: &str = "--rules <dir>, --no-rules, --skills <dir>, --no-skills, --continue <file>, --input-wait <minutes>, --goal on|off, --research, --no-research, --allow-third-party, --compute auto|microvm|instances, --container-signals <signals>, --max-run-hours <hours>, --stall-window-minutes <minutes>, --provider-sharing on|off, --attach <file>, --keep-uploads and --customer-content";
 
 /// The words of the Options box, split as a shell would split them for quotes (single and double quotes keep a word with a space whole;
 /// there are no escapes). An option the box does not take, a word that belongs to no option, and an option that is missing its value
@@ -6663,6 +6699,13 @@ fn option_text(args: &DirectArgs) -> String {
     }
     if args.no_rules {
         words.push("--no-rules".to_string());
+    }
+    // Issue 654: the skills choice of a typed start line, which the form lost as it once lost `--compute`.
+    if let Some(d) = &args.skills {
+        words.extend(["--skills".to_string(), quote(d)]);
+    }
+    if args.no_skills {
+        words.push("--no-skills".to_string());
     }
     if let Some(c) = &args.continue_file {
         words.extend(["--continue".to_string(), quote(c)]);
@@ -6762,12 +6805,14 @@ fn option_words(text: &str) -> Result<Vec<String>, String> {
         }
         match w.as_str() {
             "--no-rules"
+            | "--no-skills"
             | "--research"
             | "--no-research"
             | "--allow-third-party"
             | "--keep-uploads"
             | CUSTOMER_CONTENT_FLAG => {}
             "--rules" => wants_value = Some("--rules"),
+            "--skills" => wants_value = Some("--skills"),
             "--continue" => wants_value = Some("--continue"),
             "--input-wait" => wants_value = Some("--input-wait"),
             "--goal" => wants_value = Some("--goal"),
@@ -6794,6 +6839,7 @@ fn option_words(text: &str) -> Result<Vec<String>, String> {
 fn value_hint(flag: &str) -> &'static str {
     match flag {
         "--rules" => "a directory or a .md file",
+        "--skills" => "a directory of skill folders",
         "--continue" | "--attach" => "a file",
         "--goal" | "--provider-sharing" => "on or off",
         "--compute" => "auto, microvm or instances",

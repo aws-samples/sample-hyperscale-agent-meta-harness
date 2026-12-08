@@ -183,6 +183,31 @@ fn comments_on(w: &World, id: &str) -> Vec<NewComment> {
         .collect()
 }
 
+/// The note on a pull request that targets another branch than main: it says why no check is attached and claims nothing
+/// about the work (root invariant 1), and it is a legal, short comment.
+fn not_main_note(content: &str) {
+    for part in [
+        "No pull request check is attached.",
+        "does not target main",
+        "hamh-prcheck-required",
+        "does not block merging",
+        "Review the changes yourself",
+    ] {
+        assert!(content.contains(part), "{part}: {content}");
+    }
+    assert_eq!(harness_protocol::direct::banned_claim_word(content), None);
+    delivery::checks::check_comment(content).unwrap();
+    assert!(content.len() < 600, "a short note: {}", content.len());
+}
+
+/// The no-check note of the pull request `id`, if it has one.
+fn no_check_note_of(w: &World, id: &str) -> Option<String> {
+    comments_on(w, id)
+        .into_iter()
+        .find(|c| c.client_request_token == format!("hamh-pr-{RUN}-nocheck"))
+        .map(|c| c.content)
+}
+
 fn opened(out: &PushPrOutput) -> &FollowUpOpened {
     out.follow_up
         .as_ref()
@@ -268,8 +293,33 @@ async fn while_the_old_branch_holds_the_delivered_commit_the_new_pull_request_ta
             old_pull_request_linked: true,
         }
     );
-    // The check rule is on the new pull request as on every one.
-    assert_eq!(out.approval_rules, ["hamh-prcheck-required"]);
+    // Issue 610: the PR check of the delivery stack starts only for a pull request into main (its event rule matches the destination
+    // refs/heads/main), so a rule on a pull request into the old run's branch could never be met. None is attached, and the note says why.
+    assert!(out.approval_rules.is_empty(), "{:?}", out.approval_rules);
+    assert!(
+        !w.gw
+            .codecommit
+            .rules
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|(id, _)| id == &out.pull_request_id),
+        "no rule on the new pull request"
+    );
+    let notes: Vec<NewComment> = comments_on(&w, &out.pull_request_id)
+        .into_iter()
+        .filter(|c| c.client_request_token == format!("hamh-pr-{RUN}-nocheck"))
+        .collect();
+    assert_eq!(notes.len(), 1, "one note on the new pull request");
+    not_main_note(&notes[0].content);
+    // The old pull request into main keeps its rule.
+    assert!(
+        w.gw.codecommit
+            .rules
+            .lock()
+            .unwrap()
+            .contains_key(&("1".to_string(), "hamh-prcheck-required".to_string()))
+    );
 }
 
 #[tokio::test]
@@ -515,15 +565,20 @@ async fn the_two_pull_requests_link_to_each_other() {
         w.gw.push_pr(&request(RUN, &d.new_head, Some(follow(&d))))
             .await
             .unwrap();
-    // New pull request: the table comment, then a comment that names the old pull request, the branch it targets and why.
+    // New pull request: the table comment, the note that no check is attached, then a comment that names
+    // the old pull request, the branch it targets and why.
     let on_new = comments_on(&w, &out.pull_request_id);
-    assert_eq!(on_new.len(), 2, "{on_new:?}");
+    assert_eq!(on_new.len(), 3, "{on_new:?}");
     assert_eq!(on_new[0].content, "| table |");
     assert_eq!(
         on_new[0].before_commit_id, d.old_head,
         "the table starts at the delivered commit"
     );
-    let note = &on_new[1].content;
+    assert_eq!(
+        on_new[1].client_request_token,
+        format!("hamh-pr-{RUN}-nocheck")
+    );
+    let note = &on_new[2].content;
     for want in [
         d.old_url.as_str(),
         OLD,
@@ -1131,11 +1186,16 @@ async fn i1114_a_run_started_from_a_branch_opens_its_pull_request_into_that_bran
     );
     assert!(out.follow_up.is_none());
     assert!(!notes_of(&w, &out.pull_request_id).contains("targets `main`"));
-    // Without the member the pull request targets main, as before.
+    // Issue 610: the PR check starts only for a pull request into main, so this one gets no rule and the note.
+    assert!(out.approval_rules.is_empty(), "{:?}", out.approval_rules);
+    not_main_note(&no_check_note_of(&w, &out.pull_request_id).expect("the note"));
+    // Without the member the pull request targets main, as before, and carries the rule.
     let w = world();
     let d = after_first_delivery(&w).await;
-    w.gw.push_pr(&based(&d.new_head, None)).await.unwrap();
+    let out = w.gw.push_pr(&based(&d.new_head, None)).await.unwrap();
     assert_eq!(pr_of_new_run(&w).0.destination_ref, "refs/heads/main");
+    assert_eq!(out.approval_rules, ["hamh-prcheck-required"]);
+    assert_eq!(no_check_note_of(&w, &out.pull_request_id), None);
 }
 
 #[tokio::test]

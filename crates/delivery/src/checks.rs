@@ -29,6 +29,10 @@ pub const BUILD_FILE: &str = "buildspec.yml";
 /// The comment (token `hamh-pr-<runId>-nocheck`) on a pull request that has no check rule because its source commit has no [`BUILD_FILE`].
 /// It states what was not attached and claims nothing about the work, either way (root invariant 1).
 pub const NO_CHECK_NOTE: &str = "No pull request check is attached. The source commit has no file named buildspec.yml at its root, so the harness did not add the approval rule hamh-prcheck-required. The harness does not block merging this pull request, and it does not say the changes passed a check. Review the changes yourself before you merge.";
+/// The comment (token `hamh-pr-<runId>-nocheck`) on a pull request whose source commit has a [`BUILD_FILE`] but whose destination is not
+/// [`DESTINATION_REF`] (a follow-up into an earlier run's branch, a run started from another branch). The PR check of the delivery stack starts
+/// only for a pull request into main (its event rule matches that destination), so a rule here could never be met.
+pub const NOT_MAIN_NOTE: &str = "No pull request check is attached. This pull request does not target main, and the pull request check runs only for pull requests into main, so the harness did not add the approval rule hamh-prcheck-required. The harness does not block merging this pull request, and it does not say the changes passed a check. Review the changes yourself before you merge.";
 
 /// Whether a root tree entry is the build file the PR check can run: a regular file (mode 100644 or 100755) named exactly
 /// [`BUILD_FILE`]. A link, a folder, a submodule, a nested file and another spelling are not: CodeBuild would not read them as the

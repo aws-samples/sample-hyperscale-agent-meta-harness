@@ -226,14 +226,21 @@ fn env_for(
     sharing_on: bool,
 ) -> impl Fn(&str) -> Option<String> + Sync + use<> {
     static N: AtomicU64 = AtomicU64::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "ham-test-fix515-{label}-{}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
+    let root = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "ham-test-fix515-{label}-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     std::fs::create_dir_all(root.join("config/ham")).unwrap();
     let sharing = if sharing_on {
         "provider_sharing = true\n"

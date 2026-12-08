@@ -30,6 +30,7 @@ fn settings() -> Settings {
         budget: Duration::from_secs(60),
         step: Duration::from_secs(30),
         tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+        guess_build: None,
     }
 }
 
@@ -383,6 +384,7 @@ async fn a_command_that_runs_past_the_time_limit_is_stopped_and_the_run_still_en
             budget: Duration::from_secs(4),
             step: Duration::from_secs(2),
             tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+            guess_build: None,
         },
     )
     .await;
@@ -427,6 +429,7 @@ async fn a_step_that_takes_longer_than_the_finalize_limit_still_produces_a_repor
             budget: Duration::from_secs(40),
             step: Duration::from_secs(18),
             tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+            guess_build: None,
         },
     )
     .await;
@@ -506,6 +509,7 @@ async fn a_step_is_bounded_by_what_is_left_of_the_overall_budget() {
             budget: Duration::from_secs(6),
             step: Duration::from_secs(300),
             tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+            guess_build: None,
         },
     )
     .await;
@@ -768,6 +772,7 @@ fn the_settings_come_from_the_environment_with_the_documented_defaults() {
             budget: Duration::from_secs(480),
             step: Duration::from_secs(300),
             tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+            guess_build: None,
         }
     );
     let get = |k: &str| match k {
@@ -783,6 +788,7 @@ fn the_settings_come_from_the_environment_with_the_documented_defaults() {
             budget: Duration::from_secs(90),
             step: Duration::from_secs(45),
             tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+            guess_build: None,
         }
     );
     for off in ["0", "off", "false", "no", "OFF", "False"] {

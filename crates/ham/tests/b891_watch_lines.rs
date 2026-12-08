@@ -127,3 +127,36 @@ fn b891_the_json_view_carries_the_disk_notices_and_only_a_view_that_has_them() {
     assert_eq!(v["copyNotices"].as_array().map(Vec::len), Some(1));
     assert_eq!(v["diskNotices"].as_array().map(Vec::len), Some(3));
 }
+
+fn engine_stop(n: u32, hint: &str) -> Envelope {
+    serde_json::from_value(json!({
+        "schemaVersion": 1, "eventId": id(n), "runId": RUN, "agentId": "direct", "seq": n,
+        "ts": format!("2026-11-21T08:00:{:02}Z", n), "type": "turn.progress", "authority": "agent",
+        "payload": {"kind": "inline", "value": {"turn": 1, "kind": "engine-stop", "hint": hint, "attempt": 1, "of": 1, "backoffS": 5}}
+    }))
+    .unwrap()
+}
+
+/// Issue 876: a stop of the engine's own guard against a repeated tool call (the repeat guard) was named on the run screen only:
+/// `ham watch` printed no word of it in line mode or in its JSON view. Line mode prints the notice once, and the JSON view carries
+/// it as `engineStops`, with the guard's word.
+#[test]
+fn i876_ham_watch_names_the_stop_of_the_engine_s_repeat_guard() {
+    const STOP: &str = "The engine stopped its own prompt (repeated the same tool call): try 1 of 1 follows in 5 s.";
+    let mut s = RunState::new(RUN);
+    s.apply(engine_stop(7, "loop-guard"));
+    let mut memo = LineMemo::new();
+    assert_eq!(memo.lines(&s.view(), 0), vec![STOP.to_string()]);
+    assert!(memo.lines(&s.view(), 1).is_empty(), "told once");
+    let v = view_json(&s.view());
+    assert_eq!(
+        v["engineStops"],
+        json!([{"at": "2026-11-21T08:00:07Z", "hint": "loop-guard", "text": STOP}]),
+        "{v}"
+    );
+    assert!(
+        view_json(&RunState::new(RUN).view())
+            .get("engineStops")
+            .is_none()
+    );
+}

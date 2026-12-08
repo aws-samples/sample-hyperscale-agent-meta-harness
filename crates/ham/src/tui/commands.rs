@@ -206,8 +206,9 @@ impl Panel {
     fn title_text(&self) -> String {
         match self.state {
             State::Running => format!(" {} · running… ", self.title),
-            State::Done(0) | State::Info => format!(" {} ", self.title),
+            // Every command that ended names its exit code, 0 included.
             State::Done(code) => format!(" {} · exit {code} ", self.title),
+            State::Info => format!(" {} ", self.title),
             State::NotRun => format!(" {} ", self.title),
         }
     }

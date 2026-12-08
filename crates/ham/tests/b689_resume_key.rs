@@ -312,3 +312,35 @@ fn b689_r_on_the_screen_of_a_run_says_so_when_the_list_holds_nothing_to_resume()
         "{second:?}"
     );
 }
+
+/// Issue 876: a run that `R` on the Runs screen resumed is not offered to `R` again while the list read before the resume still shows it
+/// paused with no later run: the note line no longer counts it, and a second `R` names nothing to resume.
+#[test]
+fn i876_a_run_resumed_from_the_runs_screen_is_not_offered_again_before_the_list_shows_its_follow_up()
+ {
+    use ham::tui::ext::Done;
+    use ham_core::resume::Outcome;
+    let mut app = runs_app(vec![paused(A)]);
+    assert!(
+        flat(&screen(&app, 200, 30)).contains("1 to resume (R)"),
+        "{}",
+        flat(&screen(&app, 200, 30))
+    );
+    let mut clock = Clock::new();
+    press(&mut app, &mut clock, KeyCode::Char('R'), 50);
+    assert_eq!(
+        resumed(&enter(&mut app, &mut clock, 400)),
+        vec![vec![A.to_string()]]
+    );
+    app.update(Msg::Ext(Done::Resumed {
+        outcomes: vec![Outcome {
+            run_id: A.to_string(),
+            result: Ok("01K6E0000000000000000000E5".to_string()),
+        }],
+    }));
+    let text = flat(&screen(&app, 200, 30));
+    assert!(!text.contains("to resume (R)"), "{text}");
+    press(&mut app, &mut clock, KeyCode::Char('R'), 400);
+    let effects = enter(&mut app, &mut clock, 400);
+    assert!(resumed(&effects).is_empty(), "{effects:?}");
+}

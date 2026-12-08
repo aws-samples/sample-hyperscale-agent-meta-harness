@@ -4,7 +4,8 @@
 # needs glibc 2.28 and an older Linux machine has 2.26, so this is the way Node runs there.
 # usage: scripts/node.sh <node|npm|npx|pnpm|cdk> [args...]    exit code: the wrapped command's
 #
-# - Runs as the host uid:gid, unprivileged, with the git top-level mounted at its host path.
+# - Runs as the host uid:gid, unprivileged, with the git top-level mounted at its host path (outside a git checkout: the tree that
+#   holds this script when the working directory is in it, else the working directory alone).
 # - Caches and HOME live under <workspace tmp>/node-sh; pnpm and aws-cdk install once, at the
 #   tools.lock versions and integrity, into HAMH_TOOLS/node.
 # - AWS access: a mounted credential_process shim reads credentials.json from a 0700 per-invocation
@@ -189,7 +190,13 @@ trap cleanup EXIT
 # The checkout is mounted at its physical path, so every path that is compared with it or mounted next to it is resolved first (lib/path-canon.sh). A string test on
 # the path as written took `<checkout>/../hamh-setup-work/account/accounts.json` for a file of the checkout (the setup runner names its work folder that way):
 # no mount was added and the CDK app found no file. The working directory is the physical one for the same reason.
-root=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || pwd -P)
+root=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || true)
+if [ -z "$root" ]; then
+  # Issue 654: a tree without .git (an exported or unzipped copy). The tree that holds this script is the checkout when the working directory is inside it,
+  # so a command run from infra/ still reads ../accounts.json and other sibling paths in the container; anywhere else the working directory is mounted alone.
+  root=$(pwd -P)
+  if ham_path_is_under "$repo" "$root" || [ "$(ham_canon_path "$repo")" = "$(ham_canon_path "$root")" ]; then root=$repo; fi
+fi
 root=$(ham_canon_path "$root") || { echo "node.sh: cannot resolve the path of the checkout ($root)" >&2; exit 2; }
 workdir=$(pwd -P)
 accounts_mount=()

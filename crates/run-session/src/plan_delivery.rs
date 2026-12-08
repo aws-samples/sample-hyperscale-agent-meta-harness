@@ -244,14 +244,21 @@ fn snapshot_sentence(at: Option<&str>) -> String {
     }
 }
 
-/// `detail` (the cause) cut so that the snapshot sentence fits whole in [`MAX_DIRECT_DETAIL_CHARS`], then the sentence.
+/// `detail` (the cause) cut so that the snapshot sentence fits whole in [`MAX_DIRECT_DETAIL_CHARS`], then the sentence. A cause that ends
+/// with a question mark or an exclamation mark keeps it and is followed by one space; any other is closed with a period.
 fn with_snapshot_sentence(detail: Option<&str>, sentence: &str) -> String {
     let room = MAX_DIRECT_DETAIL_CHARS.saturating_sub(sentence.chars().count() + 2);
     match detail.map(str::trim).filter(|d| !d.is_empty()) {
-        Some(d) => format!(
-            "{}. {sentence}",
-            head_chars(d, room).trim_end_matches(['.', ' '])
-        ),
+        Some(d) => {
+            let head = head_chars(d, room).trim_end();
+            // A stop by the harness whose only sentence has no period keeps the period: the label rule ends its reason at ". ".
+            let label_needs_period = head.starts_with(HARNESS_STOP_PREFIX) && !head.contains(". ");
+            if head.ends_with(['?', '!']) && !label_needs_period {
+                format!("{head} {sentence}")
+            } else {
+                format!("{}. {sentence}", head.trim_end_matches(['.', ' ']))
+            }
+        }
         None => sentence.to_string(),
     }
 }
@@ -413,9 +420,8 @@ fn outcome_without_summary(
             DirectOutcome::StoppedSessionLost,
             Some(match turn {
                 Some(t) => {
-                    // Agentd joins the parts of the turn's error with "; " (the stop's detail, the summary that was not
-                    // uploaded, what the end of the session could not do), and a part may end a sentence. The parts are joined
-                    // again by the rule of every detail, so no sentence end is followed by a semicolon.
+                    // The parts are joined again by that rule, which leaves agentd's own join as it is, so no sentence end is
+                    // followed by a semicolon.
                     let error = t.error.as_deref().map(|e| join_parts(e.split("; ")));
                     cut(&format!(
                         "the session wrote no summary ({})",

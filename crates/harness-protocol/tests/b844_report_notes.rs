@@ -433,3 +433,37 @@ fn b844_the_lines_stay_inside_the_bounds_of_the_details() {
         many.details
     );
 }
+
+/// The line agentd writes behind the notes of the plan for a whole-suite command it did not run again (
+/// `agentd::direct::report::run::not_again_line`): the log recorded the command as failed and a later run of the same suite passed.
+const NOT_AGAIN: &str = "PLAN NOTE: not run again `python3 -m pytest`; logged exit 1, 2 failed; passed later as `python3 -m pytest -q`";
+
+/// Issue 876: the command of the lifecycle log that failed and that the report did not run again was named only in
+/// `evidence/test-report.json`: EVIDENCE.md and the card, which read the summary, said nothing of it. The summary's details now name
+/// it, with what the log recorded and the later command that passed, and the card's sentence counts it.
+#[test]
+fn i876_the_summary_names_the_failed_command_the_report_did_not_run_again() {
+    let s = report(vec![with_head(
+        logged("python3 -m pytest -q", 0, Some((45, 0))),
+        NOT_AGAIN,
+    )])
+    .summary();
+    assert!(
+        s.details.iter().any(|d| d.contains("`python3 -m pytest`")
+            && d.contains("was not run again")
+            && d.contains("exit 1, 2 failed")
+            && d.contains("`python3 -m pytest -q`")),
+        "{:?}",
+        s.details
+    );
+    assert!(
+        s.details.iter().all(|d| !d.contains("PLAN NOTE")),
+        "no machine line: {:?}",
+        s.details
+    );
+    let sentence = s.sentence();
+    assert!(
+        sentence.contains("did not run again 1 failed command of the lifecycle log"),
+        "{sentence}"
+    );
+}

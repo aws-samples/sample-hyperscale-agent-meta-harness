@@ -1760,6 +1760,108 @@ pub async fn head(wt: &Worktree) -> Result<String, WsError> {
     git(&wt.repo, &["rev-parse", "HEAD"]).await
 }
 
+/// Where the end of a run found HEAD, as [`reattach_head`] answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeadPlace {
+    /// HEAD named the run's branch, as the run left it: nothing was changed.
+    OnBranch,
+    /// HEAD was elsewhere and now names the run's branch again.
+    Moved {
+        /// Where HEAD was: `a detached HEAD` or `branch <name>`.
+        left_on: String,
+        /// The commit HEAD was at.
+        at: String,
+        /// The commit of the run's branch after the step.
+        branch_at: String,
+        /// True when the branch was moved forward to `at` (the commit HEAD was at descends from the branch, or the branch was gone);
+        /// false when the branch kept its commit and `at` is in no ref of the run's branch.
+        carried: bool,
+    },
+}
+
+/// The words of the reflog entries [`reattach_head`] writes.
+const REATTACH_REASON: &str = "harness: HEAD back on the run's branch";
+
+/// Issue 879: puts HEAD back on the run's branch before the end of a run commits and bundles it.
+///
+/// The bundle holds the run's branch ([`write_bundle`]) and the end commit is made on HEAD ([`commit_turn_as`]). An engine that left HEAD
+/// detached (`git --work-tree=<scratch> checkout <base> --` in the main checkout moves HEAD to `<base>`, detached, and sets the index to
+/// that tree, while the files stay as they were) or on another branch made the end commit move only HEAD: the head the summary names was
+/// in no ref of the bundle, and the delivery refused the run.
+///
+/// HEAD is made to name the run's branch again. When the commit HEAD was at descends from the branch's commit (or the branch is gone),
+/// the branch is moved forward to it first, so commits the engine made away from the branch stay in its history. Otherwise the branch
+/// keeps its commit, which holds the engine's earlier commits; HEAD's commit is named in the answer, and the index is set to the branch's
+/// tree (`read-tree`), so a file the engine committed does not read as never added to git. The work tree is not touched: the end commit
+/// then stages and records the tree the engine left, on top of the branch.
+pub async fn reattach_head(wt: &Worktree) -> Result<HeadPlace, WsError> {
+    check_git_dir(&wt.repo)?;
+    let branch = format!("refs/heads/{}", wt.branch);
+    // `symbolic-ref -q` exits 1 on a detached HEAD.
+    let named = git(&wt.repo, &["symbolic-ref", "-q", "HEAD"]).await.ok();
+    if named.as_deref() == Some(branch.as_str()) {
+        return Ok(HeadPlace::OnBranch);
+    }
+    let at = git(&wt.repo, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).await?;
+    let tip = git(
+        &wt.repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("{branch}^{{commit}}"),
+        ],
+    )
+    .await
+    .ok();
+    let carried = match &tip {
+        None => true,
+        Some(t) => {
+            *t == at
+                || git(&wt.repo, &["merge-base", "--is-ancestor", t, &at])
+                    .await
+                    .is_ok()
+        }
+    };
+    if carried {
+        let mut args = vec![
+            "update-ref",
+            "-m",
+            REATTACH_REASON,
+            branch.as_str(),
+            at.as_str(),
+        ];
+        // A compare-and-swap on the commit read above.
+        if let Some(t) = &tip {
+            args.push(t);
+        }
+        git(&wt.repo, &args).await?;
+    } else if let Some(t) = &tip {
+        // The index holds the tree of the commit HEAD was at (the move set it so). On the branch, a file the engine committed would
+        // then read as never added to git, and the end commit's scan of such files (issue 1148) could leave it out of the commit. The
+        // index takes the branch's tree; `read-tree` writes no file of the work tree and runs no filter.
+        git(&wt.repo, &["read-tree", t]).await?;
+    }
+    git(
+        &wt.repo,
+        &["symbolic-ref", "-m", REATTACH_REASON, "HEAD", &branch],
+    )
+    .await?;
+    let branch_at = git(&wt.repo, &["rev-parse", "HEAD"]).await?;
+    Ok(HeadPlace::Moved {
+        left_on: match named {
+            Some(r) => format!(
+                "branch {}",
+                r.strip_prefix("refs/heads/").unwrap_or(r.as_str())
+            ),
+            None => "a detached HEAD".to_string(),
+        },
+        at,
+        branch_at,
+        carried,
+    })
+}
+
 /// Whether `sha` is a full commit id: 40 (SHA-1) or 64 (SHA-256) lower-case hexadecimal digits.
 fn full_commit_id(sha: &str) -> bool {
     matches!(sha.len(), 40 | 64)

@@ -123,6 +123,7 @@ async fn report_of(root: &Path, bin: &Path, step_s: u64, tail: usize) -> TestRep
         budget: Duration::from_secs(60),
         step: Duration::from_secs(step_s),
         tail,
+        guess_build: None,
     };
     let progress = Progress::new(EventRecorder::new("R1", "direct"));
     let (done, status, reason) = run_planned(

@@ -1,4 +1,5 @@
-# Cline fork: tag cli-v3.0.71 plus patches 0001-0016, built once per promotion on
+# Cline fork: tag cli-v3.0.71 plus patches 0001-0018 (the series of engine/cline/lock.toml; the binary
+# pinned below is the promoted build of that series), built once per promotion on
 # CodeBuild ARM and installed at /opt/harness/bin/cline in every worker image. Transport A
 # (ACP) only for now; transport B is added with its agentd support.
 # Rows follow; classes agree with harness-core policy::GATING_ROWS (QG-C).
@@ -11,7 +12,7 @@ envRemove = ["AWS_BEARER_TOKEN_BEDROCK", "CLINE_API_KEY"]
 [binary]
 path = "/opt/harness/bin/cline"
 # The promoted linux-arm64 artifact (engine/lock.toml [cline].binarySha256).
-sha256 = "6cb5fad761a0def661c1b95169f7682699b75ab7bc8902060d6c7af46db18a39"
+sha256 = "4f11152fefdd6bc3ad8ba2d581c3d7aab0e8133dcf896947323dcd73a88d9613"
 
 # The hardened environment as amended.
 [env]

@@ -632,10 +632,11 @@ async fn b866_r2_a_follow_up_without_the_member_keeps_every_record_and_gets_no_c
     );
 }
 
-/// The member means nothing without `continueFrom`: a first request whose stored request says `true` starts as any first request, on a
-/// tree that holds records. The service never stores that request; the worker does nothing with it.
+/// Issue 888: without `continueFrom` the member is the user's switch for a run with no link to the run that wrote the records. A first
+/// request whose stored request says `false` (`run.remove_earlier_records = false`) starts on a tree that holds the records, as every
+/// first request did before; the same tree with no member or with `true` gets the commit.
 #[tokio::test(flavor = "multi_thread")]
-async fn b866_r2_true_without_continue_from_takes_nothing_out() {
+async fn i888_a_first_request_that_says_false_keeps_the_records() {
     let mut d = Direct::start(opts("end_turn_done")).await;
     let repo = source_repo(&d);
     let mut files = records_under(".ham");
@@ -652,14 +653,14 @@ async fn b866_r2_true_without_continue_from_takes_nothing_out() {
         &repo,
         &["bundle", "create", "-q", file.to_str().unwrap(), "--all"],
     );
-    d.aws
-        .put(&keys::repo_bundle_key(RUN), std::fs::read(&file).unwrap());
+    let bundle = std::fs::read(&file).unwrap();
+    d.aws.put(&keys::repo_bundle_key(RUN), bundle.clone());
     let head = git(&repo, &["rev-parse", "HEAD"]);
-    with_members(&mut d, &json!({ "removeEarlierRecords": true }));
+    with_members(&mut d, &json!({ "removeEarlierRecords": false }));
     let stored: Value = serde_json::from_slice(&d.request_json).unwrap();
     assert!(
-        stored.get("continueFrom").is_none() && stored["removeEarlierRecords"] == json!(true),
-        "TRIGGER: a first request that says true: {stored}"
+        stored.get("continueFrom").is_none() && stored["removeEarlierRecords"] == json!(false),
+        "TRIGGER: a first request that says false: {stored}"
     );
     let seen = started(&d).await;
     for path in paths(&files) {
@@ -676,11 +677,22 @@ async fn b866_r2_true_without_continue_from_takes_nothing_out() {
         git(&wt, &["merge-base", "--is-ancestor", &head, "HEAD"]).is_empty(),
         "the run works on the repository it was given"
     );
+    let lines = step_lines(&d);
     assert!(
-        step_lines(&d).is_empty(),
-        "the step is not asked for a first request: {:?}",
-        step_lines(&d)
+        lines
+            .iter()
+            .any(|l| l.contains("not removed:") && l.contains("removeEarlierRecords is not true")),
+        "{lines:?}"
     );
+    // TRIGGER: the same tree with `true`, and with no member, does get the commit.
+    for member in [json!({ "removeEarlierRecords": true }), json!({})] {
+        let mut on = Direct::start(opts("end_turn_done")).await;
+        on.aws.put(&keys::repo_bundle_key(RUN), bundle.clone());
+        if !member.as_object().unwrap().is_empty() {
+            with_members(&mut on, &member);
+        }
+        assert_eq!(started(&on).await.subject, SUBJECT, "{member}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1543,6 +1555,212 @@ async fn b866_an_unsafe_checkout_is_left_as_it_was() {
     assert!(
         lines[0].starts_with("direct turn earlier records: not removed:")
             && lines[0].contains("submodule"),
+        "{lines:?}"
+    );
+}
+
+/// A first request (no `continueFrom`) whose repository holds the records runs of the product committed, staged as its `repo.bundle`, with
+/// `extra` members in the stored request. Returns the run and the head the run starts on.
+async fn first_request_with_records(scenario: &'static str, extra: &Value) -> (Direct, String) {
+    let mut d = Direct::start(opts(scenario)).await;
+    let repo = source_repo(&d);
+    let mut files = records_under(".ham");
+    files.extend(kept_under(".ham"));
+    commit(&repo, &files, ENGINE, ENGINE, "the earlier run");
+    let file = d.dir.join("seed.bundle");
+    git(
+        &repo,
+        &["bundle", "create", "-q", file.to_str().unwrap(), "--all"],
+    );
+    d.aws
+        .put(&keys::repo_bundle_key(RUN), std::fs::read(&file).unwrap());
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    if !extra.as_object().unwrap().is_empty() {
+        with_members(&mut d, extra);
+    }
+    (d, head)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i888_a_run_with_no_link_starts_with_the_earlier_card_out_of_the_work_tree() {
+    let (d, head) = first_request_with_records("writes_files", &json!({})).await;
+    let stored: Value = serde_json::from_slice(&d.request_json).unwrap();
+    assert!(
+        stored.get("continueFrom").is_none() && stored.get("removeEarlierRecords").is_none(),
+        "TRIGGER: a run with no link to the earlier run: {stored}"
+    );
+    assert_eq!(
+        git(
+            &source_repo(&d),
+            &["show", &format!("{head}:.ham/lifecycle/GOAL.md")]
+        ),
+        CARD.trim(),
+        "TRIGGER: the head holds an earlier run's card"
+    );
+    let (resp, seen) = run(&d).await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let seen = seen.expect("the engine got a first prompt");
+    assert_eq!(seen.subject, SUBJECT, "the harness commit is the head");
+    assert_eq!(
+        seen.parents, head,
+        "the head the run started on is its only parent"
+    );
+    for path in paths(&records_under(".ham")) {
+        assert!(
+            !seen.files.contains(&path),
+            "{path} is in the work tree: {:?}",
+            seen.files
+        );
+        assert!(!seen.tracked.contains(&path), "{path} is in the head");
+    }
+    assert_eq!(seen.files, paths(&kept_under(".ham")));
+    assert_eq!(seen.status, "");
+    let wt = d.worktree();
+    assert_eq!(
+        changed(&wt, &head, &seen.head),
+        paths(&records_under(".ham"))
+    );
+    // Nothing is lost: the card is in the parent of the commit, byte for byte.
+    assert_eq!(
+        git(
+            &wt,
+            &["show", &format!("{}^:.ham/lifecycle/GOAL.md", seen.head)]
+        ),
+        CARD.trim()
+    );
+    // The message speaks of a run with no link, not of a follow-up.
+    let body = git(&wt, &["log", "-1", "--format=%b", &seen.head]);
+    assert!(!body.contains("follow-up"), "{body}");
+    // The merge onto issue 1175: the message lists each path that went, one a line, as a follow-up's does.
+    let mut went = paths(&records_under(".ham"));
+    went.sort();
+    let listed = format!("The {} files that went:\n{}", went.len(), went.join("\n"));
+    assert!(body.contains(&listed), "{body}");
+    assert_eq!(d.prompts_received(), [PROMPT]);
+    let s = d.summary();
+    assert_eq!(s.git.base_sha.as_deref(), Some(seen.head.as_str()));
+    assert_eq!(s.git.run_base_sha.as_deref(), Some(head.as_str()));
+}
+
+/// The earlier run's branch, merged by a person with a merge commit (as a pull request's merge makes it) into a `main` that moved on: the
+/// merge commit carries the card from the run's branch as it was and adds nothing of the person's to it, so the card is still a file only
+/// runs wrote and goes. A file the person changed while merging stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn i888_a_card_a_person_merged_with_a_merge_commit_goes() {
+    let d = Direct::start(opts("end_turn_done")).await;
+    let repo = source_repo(&d);
+    git(
+        &repo,
+        &["checkout", "-q", "-b", "harness/01M4XEARLIERRUN00000000001"],
+    );
+    let mut files = records_under(".ham");
+    files.push((".ham/research/02-merged.md".to_string(), "# Merged\n"));
+    commit(&repo, &files, ENGINE, ENGINE, "the earlier run");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit(
+        &repo,
+        &[("README.md", "# Calc\n")],
+        PERSON,
+        PERSON,
+        "main moved on",
+    );
+    commit(
+        &repo,
+        &[(".ham/research/02-merged.md", "# Mine\n")],
+        PERSON,
+        PERSON,
+        "a note of the person's at the same path",
+    );
+    // The merge: the person resolves the note, and the card comes from the run's branch unchanged.
+    let _ = std::process::Command::new("git")
+        .args([
+            "merge",
+            "-q",
+            "--no-ff",
+            "harness/01M4XEARLIERRUN00000000001",
+            "-m",
+            "Merge the run",
+        ])
+        .current_dir(&repo)
+        .env("GIT_AUTHOR_NAME", PERSON.0)
+        .env("GIT_AUTHOR_EMAIL", PERSON.1)
+        .env("GIT_COMMITTER_NAME", PERSON.0)
+        .env("GIT_COMMITTER_EMAIL", PERSON.1)
+        .output()
+        .unwrap();
+    write_files(&repo, &[(".ham/research/02-merged.md", "# Both\n")]);
+    git_as(&repo, PERSON, PERSON, &["add", "-A"]);
+    git_as(&repo, PERSON, PERSON, &["commit", "-q", "--no-edit"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%P %ae", &head])
+            .split(' ')
+            .count(),
+        3,
+        "TRIGGER: the head is a person's merge commit with two parents"
+    );
+    assert_eq!(
+        git(&repo, &["show", &format!("{head}:.ham/lifecycle/GOAL.md")]),
+        CARD.trim(),
+        "TRIGGER: the merge carries the earlier run's card"
+    );
+    let file = d.dir.join("seed.bundle");
+    git(
+        &repo,
+        &["bundle", "create", "-q", file.to_str().unwrap(), "main"],
+    );
+    d.aws
+        .put(&keys::repo_bundle_key(RUN), std::fs::read(&file).unwrap());
+    let seen = started(&d).await;
+    assert_eq!(seen.subject, SUBJECT, "{:?}", step_lines(&d));
+    assert_eq!(seen.parents, head);
+    assert_eq!(
+        seen.files,
+        [".ham/research/02-merged.md"],
+        "the card and the run's records go; the note the person resolved stays"
+    );
+    assert_eq!(
+        changed(&d.worktree(), &head, &seen.head),
+        paths(&records_under(".ham"))
+    );
+}
+
+/// A squash merge is a commit of the person's own: the card it holds counts as the person's file, and the harness changes only files it
+/// wrote, so the card stays and the run starts on the head as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn i888_a_card_a_person_squash_merged_stays() {
+    let d = Direct::start(opts("end_turn_done")).await;
+    let repo = source_repo(&d);
+    let files = records_under(".ham");
+    commit(&repo, &files, PERSON, PERSON, "Add split_words (#12)");
+    let file = d.dir.join("seed.bundle");
+    git(
+        &repo,
+        &["bundle", "create", "-q", file.to_str().unwrap(), "--all"],
+    );
+    d.aws
+        .put(&keys::repo_bundle_key(RUN), std::fs::read(&file).unwrap());
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git(
+            &repo,
+            &["log", "--format=%ae %ce", "--", ".ham/lifecycle/GOAL.md"]
+        ),
+        format!("{0} {0}", PERSON.1),
+        "TRIGGER: the card's one commit is the person's squash merge"
+    );
+    let seen = started(&d).await;
+    assert_untouched(&seen, &head, &paths(&files));
+    assert_eq!(
+        std::fs::read_to_string(d.worktree().join(".ham/lifecycle/GOAL.md")).unwrap(),
+        CARD
+    );
+    assert_eq!(harness_commits(&d.worktree()), 0);
+    let lines = step_lines(&d);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("not removed:") && l.contains("by runs of the product alone")),
         "{lines:?}"
     );
 }

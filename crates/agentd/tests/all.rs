@@ -650,6 +650,24 @@ mod i1167_redaction_cost;
 
 mod i1174_goal_stop;
 
+mod i1194_large_listings;
+
+mod i1198_effort_step;
+
+mod i1198_effort_summary;
+
+mod i605_conflict_409;
+
+mod i605_conflict_once;
+
+mod i605_upload_time;
+
+mod i683_guess_build;
+
+mod i775_compose_no_stand_in;
+
+mod i879_head_moved_back;
+
 mod i917_process_handle;
 
 mod i921_settings_write;

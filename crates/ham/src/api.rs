@@ -232,6 +232,12 @@ pub fn predates_content_filter_switch_words() -> String {
     "this stage predates the switch of the move to the same vendor's next model after a content filter, so it cannot start a run with run.content_filter_switch = false; run `ham config unset run.content_filter_switch` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
 }
 
+/// What `ham` says when the stage predates the switch of the one more try at `high` after a content filter (issue 1198): the key that put
+/// the member into the request, with its value, and the two ways out. The request is not sent again without the member.
+pub fn predates_content_filter_lower_effort_words() -> String {
+    "this stage predates the switch of the one more try at high after a content filter, so it cannot start a run with run.content_filter_lower_effort = false; run `ham config unset run.content_filter_lower_effort` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
+}
+
 /// What `ham` says when the stage predates the switch of where the pull request of a run started from another branch points (issue 1114): the
 /// key that put the member into the request, with its value, and the two ways out. The request is not sent again without the member, because the
 /// run must not look as if it had taken the setting.
@@ -932,8 +938,8 @@ impl<P: ControlPlane> Api<P> {
             }
             (other, _) => other,
         };
-        // The switch for the earlier run's records, the `removeEarlierRecords` member of `run.remove_earlier_records = false`. Only
-        // a follow-up carries it, so a first request never meets this refusal.
+        // Issue 888: the switch for the earlier run's records, the `removeEarlierRecords` member of `run.remove_earlier_records =
+        // false`. A follow-up and a first request carry it; a user who keeps the default sends neither and never meets this refusal.
         let result = match (result, req.remove_earlier_records) {
             (Err(ApiError::Http { status: 400, error }), Some(false))
                 if names_member(&error, &body, "removeEarlierRecords") =>
@@ -1031,6 +1037,23 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-content-filter-switch".into(),
                         message: predates_content_filter_switch_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // Issue 1198: the switch of the one more try at `high` after a content filter, the `contentFilterLowerEffort` member of
+        // `run.content_filter_lower_effort = false`. The request is not sent again without the member.
+        let result = match (result, req.content_filter_lower_effort) {
+            (Err(ApiError::Http { status: 400, error }), Some(false))
+                if names_member(&error, &body, "contentFilterLowerEffort") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-content-filter-lower-effort".into(),
+                        message: predates_content_filter_lower_effort_words(),
                         request_id: error.request_id,
                     },
                 });

@@ -4,11 +4,11 @@ description: Check your own lifecycle records with the bundled script before you
 ---
 # Self-check
 
-1. From the repository root run the first of these commands whose script exists. The first folder is there when the repository installed the pack. The second is where
-   a run places its skills: next to your home folder, outside the repository.
-     python3 .agents/skills/lifecycle-check/scripts/lifecycle_check.py
-     python3 "$HOME/../config/skills/lifecycle-check/scripts/lifecycle_check.py"
-   Do not search the disk for the script: a run cannot list /. If neither exists, write "Not run: script not found" and check the list below by hand.
+1. From the repository root run the script by its exact path. A run sets HAMH_ENGINE_CONFIG_ROOT to the folder it placed your skills in, outside the
+   repository; without it the path is the pack installed in the repository (.agents):
+     python3 "${HAMH_ENGINE_CONFIG_ROOT:-.agents}/skills/lifecycle-check/scripts/lifecycle_check.py"
+   A copy of the script anywhere else, also one inside the repository, is not this run's: do not search the disk for it. If the file does not exist, write
+   "Not run: script not found" and check the list below by hand.
    --repo DIR names the repository to check, and --base REF names the commit your work started from (the "Base commit:" at the start of the goal card's ACHIEVABLE
    line does the same). If you cannot run it, log NOT RUN | lifecycle_check.py | <reason>.
 2. It prints one line per check and a last line LIFECYCLE-CHECK PASS or FAIL, exits 1 on a failure, and writes nothing. When .ham/records names a folder it
@@ -32,9 +32,8 @@ description: Check your own lifecycle records with the bundled script before you
 
 # Scanner kit
 
-7. If the folder of the script you ran in step 1 also holds scanner_kit.py, run it the same way before your last commit:
-     python3 .agents/skills/lifecycle-check/scripts/scanner_kit.py
-     python3 "$HOME/../config/skills/lifecycle-check/scripts/scanner_kit.py"
+7. Before your last commit run the scanner kit beside it, by its exact path too:
+     python3 "${HAMH_ENGINE_CONFIG_ROOT:-.agents}/skills/lifecycle-check/scripts/scanner_kit.py"
    It scans the python and shell files changed since your work started: the Base commit of the goal card, else the commit your clone had before your first commit,
    plus uncommitted files (--base REF or PATH arguments name other files). Its second line, KIT-SCOPE, names that commit and its source; via=all means no base was
    found and every file is scanned. The first call installs semgrep, the pinned rules and bandit and takes minutes: start it in the background and wait for

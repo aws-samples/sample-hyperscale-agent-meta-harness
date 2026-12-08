@@ -234,14 +234,20 @@ async fn a_set_the_validator_refuses_stops_the_run_before_any_model_call_and_nam
 // ---- placing, without a run ------------------------------------------------------------------------------------------------------------
 
 fn context(tag: &str) -> (ContextDir, PathBuf) {
-    let root = std::env::temp_dir().join(format!(
-        "attach-{}-{}-{tag}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "attach-{}-{}-{tag}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     (ContextDir::create(&root).unwrap(), root)
 }
 

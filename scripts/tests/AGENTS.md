@@ -374,6 +374,9 @@ control stack). `test_setup_two_stages.py` runs `setup.sh --teardown --stage qa2
   shared by a fake `aws` and a fake CDK CLI; its `cdk destroy` fails the way CloudFormation does.
   Class `ListedMember` pins `listed` of `scripts/lib/teardown.py`, the reader of the member of a `list-*` answer.
 
+- `test_deploy_session_limit.py` holds the deploy engine's line and record of the session limit `HAMH_SLICE_DEADLINE_S`, on the fakes of `test_deploy.py` through `SettingsBase` of
+  `test_setup_deploy_settings.py`: the `deploy: session limit` line for a shortened, changed, unchanged and removed limit, the reminder before `DEPLOY-PASS`, and
+  `inputs.sliceDeadlineS` {setting, seconds, previous, change, stageKind}.
 - `test_build_macos_driver.py` runs `build-macos-driver.sh` with a fake `cargo` (writes the binaries
   with a chosen header), fake `cargo-zigbuild`, `zig` and `rustc`, and the real `cargo-slot.sh` on a
   temporary lock directory; nothing is built, and no rustup proxy installs a toolchain into the

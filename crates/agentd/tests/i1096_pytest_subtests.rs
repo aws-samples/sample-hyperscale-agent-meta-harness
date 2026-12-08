@@ -142,6 +142,7 @@ async fn i1096_passing_pytest_steps_with_subtests_keep_their_counts_and_the_clai
         budget: Duration::from_secs(60),
         step: Duration::from_secs(30),
         tail: 4096,
+        guess_build: None,
     };
     let progress = Progress::new(EventRecorder::new("R1", "direct"));
     let (done, status, reason) = run_steps(

@@ -144,6 +144,7 @@ fn switch(v: &Value) -> String {
     let n = number(v, "n").unwrap_or(1);
     let from = clean(string(v, "from").unwrap_or("?"));
     let to = clean(string(v, "to").unwrap_or("?"));
+    let to_name = model_name(&to);
     // Two routes of one model have the same name: show the ids then.
     let (a, b) = {
         let (na, nb) = (model_name(&from), model_name(&to));
@@ -165,6 +166,10 @@ fn switch(v: &Value) -> String {
         "route" => format!("Switched route (switch {n}): {a} to {b}{cause}."),
         "model" => format!("Switched to another model (switch {n}): {a} to {b}{cause}."),
         "return" => format!("Back on the model you chose (switch {n}): {a} to {b}."),
+        // Issue 1198: the same model once more at `high` after a content filter at `xhigh` or `max`.
+        "effort" => format!(
+            "Lowered the reasoning effort to high (switch {n}): {to_name} tries again{cause}."
+        ),
         _ => format!("Switched (switch {n}): {a} to {b}{cause}."),
     }
 }
@@ -190,6 +195,57 @@ fn engine_stop(v: &Value) -> String {
 
 /// The most notices about copies the run view keeps ([`is_copy_notice`]): the newest ones since the newest stored copy.
 pub const MAX_COPY_NOTICES: usize = 32;
+
+/// Issue 885: the reason of the worker's notice that a `/now` message could not interrupt and goes out after the turn
+/// (`agentd::direct::messages`: "could not interrupt; delivered after this turn").
+pub const MESSAGE_NOT_INTERRUPTED: &str = "message-not-interrupted";
+/// Issue 885: the reason of the worker's notice that the engine took a message behind its round and did not read it
+/// (`agentd::direct::messages`: "not read; the run ended before this message was reached").
+pub const MESSAGE_NOT_READ: &str = "message-not-read";
+/// The most notices about the user's messages the run view keeps ([`message_reason`]): the newest ones.
+pub const MAX_MESSAGE_NOTICES: usize = 32;
+
+/// Issue 885: one thing the run said about a message of the user, in the worker's own sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageNotice {
+    pub event_id: String,
+    pub ts: String,
+    /// [`MESSAGE_NOT_INTERRUPTED`] or [`MESSAGE_NOT_READ`].
+    pub reason: &'static str,
+    /// The id of the message the notice is about, terminal safe; empty when the event names none.
+    pub message_id: String,
+    pub text: String,
+}
+
+/// Issue 885: the reason of `e` when it is the worker's word about a message of the user: a `turn.progress` event of kind `notify`
+/// with the reason [`MESSAGE_NOT_INTERRUPTED`] or [`MESSAGE_NOT_READ`]. The run view keeps these apart (`RunView::message_notices`)
+/// for `ham watch`, which has no conversation to show them in.
+pub fn message_reason(e: &Envelope) -> Option<&'static str> {
+    if e.event_type != EventType::TurnProgress {
+        return None;
+    }
+    let Payload::Inline { value } = &e.payload else {
+        return None;
+    };
+    if string(value, "kind") != Some("notify") {
+        return None;
+    }
+    match string(value, "reason") {
+        Some(MESSAGE_NOT_INTERRUPTED) => Some(MESSAGE_NOT_INTERRUPTED),
+        Some(MESSAGE_NOT_READ) => Some(MESSAGE_NOT_READ),
+        _ => None,
+    }
+}
+
+/// The message id of a notice about a message ([`message_reason`]), cleaned; empty when it has none.
+pub fn message_id_of(e: &Envelope) -> String {
+    match &e.payload {
+        Payload::Inline { value } => string(value, "messageId")
+            .map(|id| cut(&clean(id), 64))
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
 
 /// Whether `e` is the worker's word about a copy of the run's work: a `turn.progress` event of kind `notify` with the reason
 /// `copy_not_saved` (a copy that is late, one that could not be saved, the copy of a stop or of the end that failed, a session that
@@ -231,6 +287,33 @@ pub struct DiskNotice {
     /// [`DISK_LOW`], [`DISK_NOTE`] or [`NO_SPACE_NAMED`].
     pub reason: &'static str,
     pub text: String,
+}
+
+/// Issue 876: the most stops of the engine's own guards that the run view keeps apart ([`EngineStopNotice`]), the newest.
+pub const MAX_ENGINE_STOPS: usize = 32;
+
+/// Issue 876: one stop of the engine's own guards (`turn.progress` of kind `engine-stop`): its repeat guard against the same tool call,
+/// its mistake limit, or a stop with no cause found, in the client's sentence ([`notice_of`]). The run screen shows these in the
+/// conversation; `ham watch` printed no word of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineStopNotice {
+    pub event_id: String,
+    pub ts: String,
+    /// The worker's word for the guard (`loop-guard`, `wait-repeated`, `mistake-limit`, `unexplained`), cleaned; empty when it named none.
+    pub hint: String,
+    pub text: String,
+}
+
+/// Issue 876: the hint of `e` when it is a stop of the engine's own guards: a `turn.progress` event of kind `engine-stop`.
+pub fn engine_stop_hint(e: &Envelope) -> Option<String> {
+    if e.event_type != EventType::TurnProgress {
+        return None;
+    }
+    let Payload::Inline { value } = &e.payload else {
+        return None;
+    };
+    (string(value, "kind") == Some("engine-stop"))
+        .then(|| string(value, "hint").map(clean).unwrap_or_default())
 }
 
 /// The reason of `e` when it is the worker's word about the disks of its session: a `turn.progress` event of kind `notify`
@@ -379,6 +462,11 @@ fn notify(v: &Value) -> String {
             .into_iter()
             .next()
             .unwrap_or_else(|| own_detail(v, MEMORY_GUARD_FALLBACK)),
+        // Issue 885: the worker's own sentence about a message of the user; the reason word is a wire word and is not printed.
+        MESSAGE_NOT_INTERRUPTED => own_detail(v, "could not interrupt; delivered after this turn"),
+        MESSAGE_NOT_READ => {
+            own_detail(v, "not read; the run ended before this message was reached")
+        }
         other => with_detail(
             format!("Notice from the run ({})", clean(other)),
             string(v, "detail"),

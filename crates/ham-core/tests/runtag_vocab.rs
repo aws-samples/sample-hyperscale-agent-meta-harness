@@ -172,18 +172,48 @@ fn top_share_cap_applies_from_fifty_runs() {
             .collect();
         Vocabulary::from_items(&items)
     };
-    // 19 of 60 runs is 31.7%: left out of the lines, kept in the key map; 18 of 60 is exactly 30% and stays.
-    let v = build(60, 19, 18);
-    assert_eq!(lines(&v), ["tech:warm-spot (18)"]);
+    // 19 of 60 runs is 31.7%: left out of the lines, kept in the key map; 17 of 60 is 28.3% and stays.
+    let v = build(60, 19, 17);
+    assert_eq!(lines(&v), ["tech:warm-spot (17)"]);
     assert!(v.keys.contains_key(&key_of("topic:hot-spot")));
     assert_eq!(v.top_share_bp, 19 * 10_000 / 60);
-    // Exactly 50 runs: 16 is 32% (out), 15 is 30% (in).
+    // Exactly 50 runs: 16 is 32% (out), 14 is 28% (in).
     assert_eq!(lines(&build(50, 16, 0)), Vec::<String>::new());
-    assert_eq!(lines(&build(50, 15, 0)), ["topic:hot-spot (15)"]);
+    assert_eq!(lines(&build(50, 14, 0)), ["topic:hot-spot (14)"]);
     // The same share in a 20-run window and in a 49-run window stays.
     assert_eq!(lines(&build(20, 7, 0)), ["topic:hot-spot (7)"]);
     assert_eq!(lines(&build(49, 40, 0)), ["topic:hot-spot (40)"]);
     assert_eq!(build(20, 7, 0).top_share_bp, 3500);
+}
+
+/// Issue 847: a line held by exactly 30% of a window of 50 or more runs is left out too, so the cap is "at or above".
+#[test]
+fn i847_a_line_exactly_at_the_cap_is_left_out() {
+    let build = |runs: usize, hot: usize, warm: usize| -> Vocabulary {
+        let items: Vec<VocabItem> = (0..runs)
+            .map(|i| {
+                let mut tags = Vec::new();
+                if i < hot {
+                    tags.push("tech:shell");
+                }
+                if i >= runs - warm {
+                    tags.push("topic:progress-log");
+                }
+                item(&tags, &[], &[])
+            })
+            .collect();
+        Vocabulary::from_items(&items)
+    };
+    // 60 of 200 runs is exactly 30%: out of the lines, still in the key map; 59 of 200 (29.5%) stays.
+    let v = build(200, 60, 59);
+    assert_eq!(lines(&v), ["topic:progress-log (59)"]);
+    assert!(v.keys.contains_key(&key_of("tech:shell")));
+    assert_eq!(v.top_share_bp, 3000);
+    // 18 of 60 and 15 of 50 are exactly 30%: out.
+    assert_eq!(lines(&build(60, 18, 0)), Vec::<String>::new());
+    assert_eq!(lines(&build(50, 15, 0)), Vec::<String>::new());
+    // Below 50 runs the cap does not apply, at 30% or above.
+    assert_eq!(lines(&build(40, 12, 0)), ["tech:shell (12)"]);
 }
 
 #[test]

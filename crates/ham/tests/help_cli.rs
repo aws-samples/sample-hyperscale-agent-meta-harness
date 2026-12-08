@@ -9,14 +9,21 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 fn scratch(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ham-help-{label}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let dir = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "ham-help-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     std::fs::create_dir_all(dir.join("config/ham")).unwrap();
     // A config file nobody can parse: a command that reads it fails with exit 1.
     std::fs::write(

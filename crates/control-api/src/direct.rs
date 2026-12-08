@@ -896,6 +896,11 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
     if request.content_filter_switch == Some(true) {
         request.content_filter_switch = None;
     }
+    // Issue 1198: the one more try at `high` after a content filter at `xhigh` or `max` follows the same rule: `true` is stored as no
+    // member, `false` as sent.
+    if request.content_filter_lower_effort == Some(true) {
+        request.content_filter_lower_effort = None;
+    }
     // The worker's memory guard is on with its defaults unless the request says otherwise. What a request says that is the
     // default (`enabled: true`, the default floor, the default interval) is stored as no member, so the stored request of a default run
     // is the one of the protocol version before, which a worker image that predates the member reads. What differs is stored as sent.
@@ -916,11 +921,10 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
     // did, and a worker image that predates the member still reads such a request. So nothing a client or an earlier stored request says
     // is copied but the user's own `false` (`run.remove_earlier_records = false`), which is kept for a follow-up so that the choice
     // survives a retry of the run. A `true` that came in is dropped here: the rule below decides afresh, also at a retry. A resume holds
-    // no member, whatever the stopped run's request held, and neither does a request without `continueFrom`, where the member means
-    // nothing.
-    let users_false = route == Route::Start
-        && request.continue_from.is_some()
-        && request.remove_earlier_records == Some(false);
+    // no member, whatever the stopped run's request held.
+    // Issue 888: the user's `false` is kept in a first request too, where it keeps the records of a run with no link to it (a merged pull
+    // request, `--base harness/<runId>`) that the worker otherwise takes out.
+    let users_false = route == Route::Start && request.remove_earlier_records == Some(false);
     request.remove_earlier_records = users_false.then_some(false);
     let mut notes: Vec<String> = Vec::new();
     // The follow-up's source is read before anything is written; the stored request carries the head resolved here.

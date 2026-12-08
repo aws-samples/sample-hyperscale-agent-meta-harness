@@ -15,9 +15,11 @@ Owned by `fixtures/AGENTS.md`.
 - The RECORD DIRECTORY is everything a judge reads; a judge makes no call:
   ```
   <dir>/record.json            schema hamh-research-record/1: mode offline|live, run, model, client, stage {account, region, deployment, provider,
-                               firewallDomainsSha256, firewallExpectedSha256, secretHasCurrentVersion}, expectProvider, arms {on, off} each with
+                               firewallDomainsSha256, firewallExpectedSha256, secretHasCurrentVersion}, expectProvider, engine (optional: the engine the
+                               row expects, `cline` or `opencode`; absent means cline), arms {on, off} each with
                                runId, outcome, zipMembers[], toolLog[{kind, title, at}] (the on arm of a composed record also toolLogSource "composed"; the
-                               off arm also researchAnswer), and the live-only
+                               on arm of a live record also engine, the `summary.engine.name` of its delivered evidence/direct.json, which E2 holds to the
+                               engine expected; the off arm also researchAnswer), and the live-only
                                members a7 {hostsDropped[], verdict}, a5 {unlistedAllowedFlows}, curlOutcome {command, failed, text}, gate
                                {blockedReason, smallPassed} (a hand-supplied `--gate-result` has these two; the gate probe adds the validator's answers `big` and
                                `small`, each a `ValidateOutput` {pass, violations[{rule, path, detail}]}, and `probeRun`; `problem` is a validator that answered with an error,

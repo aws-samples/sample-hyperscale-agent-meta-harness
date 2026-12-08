@@ -45,6 +45,21 @@ pub const ACCOUNTS_FILE_ENV: &str = "HAMH_ACCOUNTS_FILE";
 /// The earlier spelling of [`ACCOUNTS_FILE_ENV`] (COMPAT-CAH).
 pub const ACCOUNTS_FILE_ENV_EARLIER: &str = "CAH_ACCOUNTS_FILE";
 
+/// The switch that silences every notice about an earlier name. `build.rs` cannot use ham-core's `envnames`, so the name is
+/// repeated here; it accepts the values of ham-core's `envnames::silenced_by_env` ([`notices_silenced`]).
+pub const NO_NOTICES_ENV: &str = "HAMH_NO_DEPRECATION_NOTICES";
+
+/// Whether a value of [`NO_NOTICES_ENV`] silences the notices: `1`, `true`, `yes` or `on`, in any case and with blanks around it trimmed. Unset,
+/// empty, non-UTF-8 and every other value leave them on. The switch never hides the error of [`paired_variable`].
+pub fn notices_silenced(value: Option<&std::ffi::OsStr>) -> bool {
+    value.and_then(|v| v.to_str()).is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
 /// The value of a variable that has two spellings, as `(value, notice)`. The new name wins; the earlier name is read when the new one is unset
 /// or empty, and then `notice` says to use the new name (the caller prints it once). An empty value counts as unset, so the result is empty
 /// when neither is set. Two different non-empty values are an error that names both: a variable that selects an account is never ignored and

@@ -561,9 +561,20 @@ impl App {
             _ if self.runs_notice.is_some() => {
                 self.runs_notice.as_deref().map(s).unwrap_or_default()
             }
-            // The first screen of a session that asks for the mouse says how to select text with the terminal itself.
+            // The first screen of a session that asks for the mouse says how to select text with the terminal itself. What the service
+            // says about the selected run's session (a recorded cancel, a silent session) is not held back until a key: the
+            // usual note says it first and the hint follows on the same row. The list cannot be narrowed yet: narrowing takes a key,
+            // and the first key takes the hint away.
             _ if self.mouse_hint.is_some() && self.backend_banners().is_empty() => {
-                self.mouse_hint.as_deref().map(s).unwrap_or_default()
+                let hint = self.mouse_hint.as_deref().map(s).unwrap_or_default();
+                if runs_note_session(selected_run).is_empty() {
+                    hint
+                } else {
+                    format!(
+                        "{} · {hint}",
+                        runs_note(&self.runs, self.selected, self.resume_plan().resume.len())
+                    )
+                }
             }
             // Said only once the service has answered, and not while older runs are being loaded: the newest page can hold no run of
             // the person.
@@ -580,7 +591,7 @@ impl App {
                 note + &tags_part + &link_part + &hidden + &detail_part
             }
             (None, false) => {
-                runs_note(&self.runs, self.selected)
+                runs_note(&self.runs, self.selected, self.resume_plan().resume.len())
                     + &tags_part
                     + &link_part
                     + &hidden
@@ -2483,15 +2494,18 @@ fn runs_note_session(selected: Option<&harness_protocol::api::v1::RunSummary>) -
 
 /// The Runs screen's note line: the count, how many runs wait for an answer, what the selected one waits for, and what the service
 /// says about its session.
-fn runs_note(runs: &[harness_protocol::api::v1::RunSummary], selected: usize) -> String {
+fn runs_note(
+    runs: &[harness_protocol::api::v1::RunSummary],
+    selected: usize,
+    resumable: usize,
+) -> String {
     let mut note = format!("{} runs", runs.len());
     let waiting = runs.iter().filter(|r| r.needs_input.is_some()).count();
     if waiting > 0 {
         let verb = if waiting == 1 { "needs" } else { "need" };
         note.push_str(&format!(" · {waiting} {verb} input"));
     }
-    // The runs `R` resumes: paused at their total time or stalled after they lost their progress.
-    let resumable = ham_core::resume::plan(runs).resume.len();
+    // The runs `R` resumes: paused at their total time or stalled after they lost their progress, less those this app resumed.
     if resumable > 0 {
         note.push_str(&format!(" · {resumable} to resume (R)"));
     }

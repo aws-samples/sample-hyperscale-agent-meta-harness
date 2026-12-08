@@ -51,8 +51,8 @@ Full-setup options:
                        (Claude Sonnet 5.5). An update keeps the stage's setting unless you give this option.
 
 Later life of the system (they read or change this deployment only; --profile, --region and --account-id select it):
-  --status        what is deployed, which build runs, what the last setup did, whether the client fits the stage
-  --doctor        PASS, WARN and FAIL checks of the AWS CLI, the stage, the endpoint, a runner left behind and the client's own doctor
+  --status        what is deployed, which build runs, what the last setup did, whether the client fits the stage, the research provider
+  --doctor        PASS, WARN and FAIL checks of the AWS CLI, the stage, the endpoint, research, a runner left behind and the client's own doctor
   --update        build and deploy a revision of this clone (HEAD, or the full commit id of --revision).
                   Active runs stop ./setup.sh --update with exit 7 before anything is installed or built.
                   --allow-active-runs skips that check; the build then refuses only an update that changes the worker runtime.

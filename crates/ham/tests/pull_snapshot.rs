@@ -258,12 +258,13 @@ async fn b854_pull_read_back_downloads_the_files_read_back_from_the_named_sessio
     assert_eq!(v["snapshot"]["readBackSession"], 1);
     assert!(v["snapshot"].get("count").is_none(), "{v}");
 
-    // A session whose storage was not read back: exit 1 with the service's sentence, and nothing is written.
+    // A session whose storage was not read back: exit 1 with the service's sentence, and nothing is written. Issue 885: the line is the
+    // sentence alone, as the guide gives it, without the status and the code of the answer.
     let none = shell(&h, &["pull", &run, "--read-back", "2"]).await;
     assert_eq!(none.code, 1, "{} {}", none.out, none.err);
-    assert!(
-        none.err
-            .contains("no files were read back from the storage of session 2 of this run"),
+    assert_eq!(
+        none.err.trim_end(),
+        "ham: no files were read back from the storage of session 2 of this run",
         "{}",
         none.err
     );

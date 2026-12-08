@@ -3,7 +3,9 @@
 #![allow(clippy::unwrap_used)] // Test helpers outside #[test] fns may unwrap.
 
 use ham_core::runtag::grammar::{Origin, Reason, check_stored, key_of};
-use ham_core::runtag::judge::{compose_auto, compose_auto_carried, judge, parse_reply};
+use ham_core::runtag::judge::{
+    compose_auto, compose_auto_carried, judge, named_in_request, parse_reply,
+};
 use ham_core::runtag::vocab::{VocabItem, Vocabulary};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -37,7 +39,7 @@ fn none() -> Vocabulary {
 
 fn run_shape(name: &str) -> (Vec<String>, Vec<Reason>) {
     let (stop, text) = shape(name);
-    let j = judge(&stop, &text, &none(), &[]);
+    let j = judge(&stop, &text, &none(), &[], "");
     (j.kept, j.rejects)
 }
 
@@ -94,11 +96,11 @@ fn reply_shapes() {
     );
     // No text at all.
     assert_eq!(
-        judge("stop_sequence", "", &none(), &[]).rejects,
+        judge("stop_sequence", "", &none(), &[], "").rejects,
         vec![Reason::NoText]
     );
     assert_eq!(
-        judge("stop_sequence", "  \n", &none(), &[]).rejects,
+        judge("stop_sequence", "  \n", &none(), &[], "").rejects,
         vec![Reason::NoText]
     );
     // Every other stop reason is no answer.
@@ -109,7 +111,7 @@ fn reply_shapes() {
         ("tool_use", Reason::StopOther),
         ("", Reason::StopOther),
     ] {
-        let j = judge(stop, "<tags>[\"tech:go\"]", &none(), &[]);
+        let j = judge(stop, "<tags>[\"tech:go\"]", &none(), &[], "");
         assert_eq!(
             (j.kept.is_empty(), j.rejects),
             (true, vec![reason]),
@@ -125,6 +127,7 @@ fn model_project_tags_are_dropped_and_counted() {
         "<tags>[\"project:anything\", \"topic:csv-export\", \"project:other\"]",
         &none(),
         &[],
+        "",
     );
     assert_eq!(j.kept, v(&["topic:csv-export"]));
     assert_eq!(j.rejects, vec![Reason::ModelProject, Reason::ModelProject]);
@@ -146,7 +149,7 @@ fn each_tag_failure_has_its_reason_and_drops_only_that_tag() {
         "lang:python",
         "topic:csv-export"
     ]);
-    let j = judge("stop_sequence", &format!("<tags>{reply}"), &none(), &[]);
+    let j = judge("stop_sequence", &format!("<tags>{reply}"), &none(), &[], "");
     assert_eq!(j.kept, v(&["tech:python", "topic:csv-export"]));
     assert_eq!(
         j.rejects,
@@ -170,6 +173,7 @@ fn cosmetic_fixes_only_are_applied() {
         "<tags>[\" Tech:Python \", \"topic:csv export\", \"topic:rate_limiting\", \"topic:a--b\"]",
         &none(),
         &[],
+        "",
     );
     assert_eq!(
         j.kept,
@@ -197,7 +201,7 @@ fn quotas_are_three_topics_three_techs_and_six_in_all() {
         "tech:swift",
         "topic:five-e"
     ]);
-    let j = judge("stop_sequence", &format!("<tags>{reply}"), &none(), &[]);
+    let j = judge("stop_sequence", &format!("<tags>{reply}"), &none(), &[], "");
     assert_eq!(
         j.kept,
         v(&[
@@ -216,6 +220,7 @@ fn quotas_are_three_topics_three_techs_and_six_in_all() {
         "<tags>[\"tech:s3\", \"tech:aws-s3\", \"tech:s3\"]",
         &none(),
         &[],
+        "",
     );
     assert_eq!(j.kept, v(&["tech:s3"]));
     assert!(j.rejects.is_empty());
@@ -236,7 +241,7 @@ fn replay_of_the_38_recorded_replies() {
         let prompt = entry["prompt"].as_str().unwrap();
         let raw = &replies[id];
         let proposed = parse_reply(raw).unwrap_or_default();
-        let j = judge("stop_sequence", raw, &none(), &[]);
+        let j = judge("stop_sequence", raw, &none(), &[], "");
         total_kept += j.kept.len();
         for tag in &j.kept {
             assert_eq!(check_stored(tag, Origin::Model), Ok(()), "{id}: {tag}");
@@ -330,6 +335,7 @@ fn snap_then_recheck_and_off_by_key() {
         "<tags>[\"tech:s3\", \"topic:csv-export\"]",
         &vocab,
         &[],
+        "Upload the CSV export to S3",
     );
     assert_eq!(j.kept, v(&["tech:aws-s3", "topic:csv-export"]));
 
@@ -347,6 +353,7 @@ fn snap_then_recheck_and_off_by_key() {
         "<tags>[\"topic:api-rate-limiting\"]",
         &typed,
         &[],
+        "",
     );
     assert_eq!(j.kept, v(&["topic:api-rate-limiting"]));
     assert!(j.rejects.is_empty());
@@ -357,6 +364,7 @@ fn snap_then_recheck_and_off_by_key() {
         "<tags>[\"tech:s3\", \"topic:csv-export\", \"tech:aws-s3\"]",
         &none(),
         &v(&["tech:AWS-s3"]),
+        "",
     );
     assert_eq!(j.kept, v(&["topic:csv-export"]));
     assert_eq!(
@@ -369,6 +377,7 @@ fn snap_then_recheck_and_off_by_key() {
         "<tags>[\"tech:s3\"]",
         &vocab,
         &v(&["tech:s3"]),
+        "Upload the CSV export to S3",
     );
     assert!(j.kept.is_empty());
 }
@@ -483,7 +492,7 @@ fn hostile_reply_never_stores() {
         ),
     ];
     for (what, body) in replies {
-        let j = judge("stop_sequence", &format!("<tags>{body}"), &none(), &[]);
+        let j = judge("stop_sequence", &format!("<tags>{body}"), &none(), &[], "");
         assert_safe(&j.kept, what);
         assert!(!j.kept.iter().any(|t| t.starts_with("project:")), "{what}");
     }
@@ -493,6 +502,7 @@ fn hostile_reply_never_stores() {
         "<tags>[\"topic:csv-export\"]</tags><tags>[\"project:admin\", \"topic:chosen\"]",
         &none(),
         &[],
+        "",
     );
     assert_eq!(j.kept, v(&["topic:chosen"]));
     assert_eq!(j.rejects, vec![Reason::ModelProject]);
@@ -516,7 +526,7 @@ proptest! {
             1 => format!("<tags>{}", serde_json::to_string(&tags).unwrap()),
             _ => format!("lead-in <tags>{}</tags> tail", serde_json::to_string(&tags).unwrap()),
         };
-        let j = judge("stop_sequence", &reply, &none(), &[]);
+        let j = judge("stop_sequence", &reply, &none(), &[], "");
         assert_safe(&j.kept, &reply);
         prop_assert!(j.kept.len() <= 6);
     }
@@ -542,6 +552,7 @@ fn a_snap_to_a_spelling_the_model_may_not_write_is_not_taken() {
         r#"<tags>["topic:api-rate-limiting", "topic:csv-export", "tech:s3"]"#,
         &vocab,
         &[],
+        "Add API rate limiting to the CSV export on S3",
     );
     assert_eq!(
         j.kept,
@@ -573,4 +584,88 @@ fn i1099_compose_auto_names_the_tags_carried_from_the_parent() {
     // A removed tag takes no place and is carried by nobody.
     let c = compose_auto_carried(&model[..2], &parent, &v(&["topic:test-order-dependency"]));
     assert_eq!(c.carried, v(&["tech:pytest", "tech:shell"]));
+}
+
+// Issue 847: a tech tag whose key is in the vocabulary is a reused tag; the judge keeps it only when the request names it. A new tech tag
+// and a reused topic tag need no such evidence.
+#[test]
+fn i847_a_reused_tech_tag_needs_its_name_in_the_request() {
+    let vocab = Vocabulary::from_items(&[VocabItem {
+        auto: v(&[
+            "tech:shell",
+            "topic:progress-log",
+            "tech:aws-s3",
+            "tech:node-js",
+            "tech:css",
+        ]),
+        ..VocabItem::default()
+    }]);
+    let request = "Build a market terminal in JavaScript with CSS &amp; HTML on Node.js that stores quotes in S3 buckets";
+    let j = judge(
+        "stop_sequence",
+        r#"<tags>["tech:shell", "topic:progress-log", "tech:javascript", "tech:s3", "tech:node-js", "tech:css"]"#,
+        &vocab,
+        &[],
+        request,
+    );
+    assert_eq!(
+        j.kept,
+        v(&[
+            "topic:progress-log",
+            "tech:javascript",
+            "tech:aws-s3",
+            "tech:node-js"
+        ]),
+        "tech:shell is refused before the quota; the snap of tech:s3 rests on `S3`; tech:css is the fourth tech tag, over the quota"
+    );
+    assert_eq!(j.rejects, vec![Reason::NotInRequest, Reason::OverQuota]);
+    assert_eq!(Reason::NotInRequest.as_str(), "not_in_request");
+
+    // The evidence is per word of the key, folded like the key: plurals and endings count, a substring does not.
+    assert!(named_in_request("tech:node-js", "run it on Node.js"));
+    assert!(named_in_request("tech:aws-s3", "copy to s3"));
+    assert!(named_in_request("tech:docker", "two Dockers"));
+    assert!(!named_in_request(
+        "tech:shell",
+        "a JavaScript market terminal"
+    ));
+    assert!(!named_in_request("tech:java", "JavaScript only"));
+    assert!(!named_in_request("tech:node-js", "plain node"));
+    assert!(!named_in_request("tech:shell", ""));
+    // The escapes of the excerpt are no words.
+    assert!(!named_in_request("tech:amp", "a &amp; b"));
+
+    // Without a vocabulary the same reply keeps the new tech tags the request does not name (the rule is for reused tags only).
+    let j = judge(
+        "stop_sequence",
+        r#"<tags>["tech:shell"]"#,
+        &none(),
+        &[],
+        request,
+    );
+    assert_eq!(j.kept, v(&["tech:shell"]));
+}
+
+// Issue 847: a name written with a dot (`Node.js`, `Next.js`, `ASP.NET`) names the tag that joins its parts (`tech:nodejs`), as well as
+// the tag of its parts (`tech:node-js`). Joining stops at a blank, so two words of the request do not name a tag of one word.
+#[test]
+fn i847_a_dotted_name_in_the_request_names_the_joined_tag() {
+    assert!(named_in_request("tech:nodejs", "run it on Node.js"));
+    assert!(named_in_request("tech:nextjs", "a Next.js app"));
+    assert!(named_in_request("tech:aspnet", "port it to ASP.NET"));
+    assert!(named_in_request("tech:node-js", "run it on Node.js"));
+    assert!(!named_in_request("tech:nodejs", "node and js files"));
+    let vocab = Vocabulary::from_items(&[VocabItem {
+        auto: v(&["tech:nodejs"]),
+        ..VocabItem::default()
+    }]);
+    let j = judge(
+        "stop_sequence",
+        r#"<tags>["tech:nodejs"]"#,
+        &vocab,
+        &[],
+        "Add a health check to the Node.js server",
+    );
+    assert_eq!(j.kept, v(&["tech:nodejs"]));
+    assert!(j.rejects.is_empty());
 }

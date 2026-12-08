@@ -430,7 +430,8 @@ async fn read(
                 return Err(REASON_TREE_UNREADABLE);
             }
         };
-    let objects = S3Objects::new(req.region.clone(), cfg.s3_endpoint.clone());
+    let objects = S3Objects::new(req.region.clone(), cfg.s3_endpoint.clone())
+        .with_upload_time(cfg.direct.upload_time());
     let version_id = match objects
         .put_file_new_retrying_receipt(
             &req.object,

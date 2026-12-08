@@ -1,7 +1,9 @@
 //! The collector of the direct driver. It implements [`AcpHandler`]: it records what the engine
 //! does and decides nothing. Message chunks become the final message; a tool call becomes a `tool.summary` event and a tool
-//! call update becomes `turn.progress`; the latest message goes out as a progress line at most once per 5 s (the TUI shows it
-//! as the agent's last words); a permission request, which `--auto-approve true` makes rare, is allowed and recorded.
+//! call update becomes `turn.progress`; the latest message goes out as a progress line at its first chunk, then at most once per 5 s,
+//! and once more when the message ends (a tool call starts, the prompt is answered, the next prompt begins) if text came after the
+//! last line; a tail cut to 2,000 characters starts at a line or word start;
+//! a permission request, which `--auto-approve true` makes rare, is allowed and recorded.
 
 use crate::acp::{AcpHandler, read_usage};
 use crate::direct::classify::clean_message;
@@ -36,8 +38,10 @@ pub const MAX_WAIT_THRESHOLD: Duration = Duration::from_secs(50);
 pub const MAX_WAIT_STOPS_FORGIVEN: u32 = 3;
 /// The hint word of an engine stop that was forgiven as a wait.
 pub const WAIT_STOP_HINT: &str = "wait-repeated";
-/// The progress line carries the last this-many characters of the message.
+/// The progress line carries the last this-many characters of the message, cut where a line or a word starts.
 pub const MESSAGE_PROGRESS_CHARS: usize = 2_000;
+/// A tail cut inside a word looks for a line or a word start in this fraction of its first characters (a fourth: 500 of 2,000).
+pub const TAIL_START_WINDOW: usize = 4;
 /// The tool call ids the attempt facts remember as resolved, to count a repeated terminal update once.
 const RESOLVED_REMEMBERED: usize = 64;
 
@@ -57,6 +61,8 @@ pub struct DirectCollector {
     resolved: VecDeque<String>,
     usage: Option<Usage>,
     last_progress: Option<Instant>,
+    /// The message being written has text that no progress line carried yet: the boundary of the message writes it.
+    unwritten: bool,
     /// Exact secret values that must not appear in the message or an event: the run's set, read at every redaction, so a secret the
     /// credential store adds after a refresh is replaced like the invocation's own.
     secrets: SecretSet,
@@ -110,6 +116,7 @@ impl DirectCollector {
             resolved: VecDeque::new(),
             usage: None,
             last_progress: None,
+            unwritten: false,
             secrets: SecretSet::default(),
             recorder: Recorder::default(),
             prompts_sent: 0,
@@ -464,6 +471,8 @@ impl DirectCollector {
     /// A new prompt starts (a resume, a nudge): the final message belongs to the last prompt, so what the earlier prompts said is
     /// dropped, and the facts of the attempt start over.
     pub fn begin_prompt(&mut self) {
+        // A prompt that ended without its answer (a watchdog, a cancel) did not write its last words yet.
+        self.message_ended();
         self.recorder.begin_prompt();
         self.prompts_sent = self.prompts_sent.saturating_add(1);
         self.current.clear();
@@ -712,20 +721,61 @@ impl DirectCollector {
         let due = self
             .last_progress
             .is_none_or(|t| t.elapsed() >= MESSAGE_PROGRESS_EVERY);
-        if !due {
-            return;
+        if due {
+            self.write_progress();
+        } else {
+            self.unwritten = true;
         }
+    }
+
+    /// The message ends: its prompt was answered, a tool call starts or the next prompt begins. Text that came after the
+    /// last progress line goes out once more, so the last line of the message reaches its last words and not only its first chunk. A message whose
+    /// text was all written, and one with no text, write nothing.
+    pub fn message_ended(&mut self) {
+        if self.unwritten && !self.current.trim().is_empty() {
+            self.write_progress();
+        }
+        self.unwritten = false;
+    }
+
+    fn write_progress(&mut self) {
         self.last_progress = Some(Instant::now());
+        self.unwritten = false;
         let text = self.clean(&self.current);
         self.rec.record(
             EventType::TurnProgress,
             json!({
                 "turn": DIRECT_TURN,
                 "kind": "message",
-                "text": tail_chars(&text, MESSAGE_PROGRESS_CHARS),
+                "text": tail_from_word(&text, MESSAGE_PROGRESS_CHARS),
             }),
         );
     }
+}
+
+/// The last `n` characters of `text`, cut where a line or a word starts: a cut inside a word moves on to the first line
+/// start in the first [`TAIL_START_WINDOW`]th of the tail, else to the first word start there. A tail with neither keeps the plain cut.
+fn tail_from_word(text: &str, n: usize) -> &str {
+    let tail = tail_chars(text, n);
+    let cut = text.len() - tail.len();
+    if cut == 0 || text[..cut].ends_with(char::is_whitespace) {
+        return tail;
+    }
+    let window = tail
+        .char_indices()
+        .nth(n / TAIL_START_WINDOW)
+        .map_or(tail.len(), |(i, _)| i);
+    let head = &tail[..window];
+    let start = match head.find('\n') {
+        // A line keeps its indentation.
+        Some(i) if i + 1 < tail.len() => return &tail[i + 1..],
+        _ => match head.find(char::is_whitespace) {
+            Some(i) => i,
+            None => return tail,
+        },
+    };
+    let word = tail[start..].trim_start();
+    if word.is_empty() { tail } else { word }
 }
 
 /// The payload cut to the inline event limit (`NEEDS_INPUT_PAYLOAD_BUDGET`) as a JSON value.
@@ -767,6 +817,8 @@ impl AcpHandler for DirectCollector {
                 }
             }
             "tool_call" => {
+                // The message before the call ends here: what the 5 s spacing held back goes out before the call's summary.
+                self.message_ended();
                 self.tool_calls += 1;
                 self.start_call(update);
                 if !self.current.trim().is_empty() {

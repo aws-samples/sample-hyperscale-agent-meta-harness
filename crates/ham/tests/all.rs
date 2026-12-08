@@ -293,11 +293,27 @@ mod i1151_provider_stop_rows;
 
 mod i1151_provider_stop_watch;
 
+mod i1198_lower_effort_start;
+
 mod i1164_composer_words;
 
 mod i1164_refused_start;
 
 mod i1174_goal_stop_views;
+
+mod i883_old_client_cancel;
+
+mod i883_runs_note_first_screen;
+
+mod i883_tokens_unreported;
+
+mod i883_watch_cancel_time;
+
+mod i885_end_request_reads_back;
+
+mod i885_message_notices_watch;
+
+mod i892_server_engines;
 
 mod i923_emptied;
 

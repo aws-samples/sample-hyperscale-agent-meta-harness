@@ -19,13 +19,19 @@ static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// A fresh scratch folder under the test temp directory.
 pub fn scratch(label: &str) -> PathBuf {
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let d = std::env::temp_dir().join(format!("b790-{}-{nanos}-{n}-{label}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    loop {
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let candidate =
+            std::env::temp_dir().join(format!("b790-{}-{nanos}-{n}-{label}", std::process::id()));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    }
 }
 
 pub fn repo_root() -> PathBuf {

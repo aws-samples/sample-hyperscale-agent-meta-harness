@@ -7,20 +7,29 @@ use harness_protocol::goal::{GoalPhase, GoalStatus};
 use std::time::Duration;
 
 /// What a run used, as the stage reported it (client polish 2).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CardUsage {
     pub tokens: u64,
     /// The price of the tokens; `None` when the stage could not price them (a model with no row in its price table), shown as
     /// "unknown" and never as 0.00.
     pub usd: Option<f64>,
+    /// Issue 883: the sessions of the run that reported no usage (`RunCost.turnsWithoutUsage`: one Turn item per session of a
+    /// direct run), whose tokens are not in [`CardUsage::tokens`]. A session that was stopped from outside cannot complete its turn,
+    /// so it reports none. 0 for a run whose every session reported.
+    pub unreported_sessions: u32,
 }
 
 impl CardUsage {
-    /// `Tokens    <n>  USD <x.xx>` (or `USD unknown`).
+    /// `Tokens    <n>  USD <x.xx>` (or `USD unknown`), and how many sessions are not in the total when one reported no usage.
     pub fn line(&self) -> String {
-        match self.usd {
+        let head = match self.usd {
             Some(usd) => format!("Tokens    {}  USD {usd:.2}", self.tokens),
             None => format!("Tokens    {}  USD unknown", self.tokens),
+        };
+        match self.unreported_sessions {
+            0 => head,
+            1 => format!("{head}; 1 session reported no usage and is not in this total"),
+            n => format!("{head}; {n} sessions reported no usage and are not in this total"),
         }
     }
 }
@@ -518,13 +527,21 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
         lines.push(format!("{PUSH_LABEL}ham push {} <git-url>", v.run_id));
     }
     // Where the latest saved copy of the work is, whatever the run delivered: a blocked run has no zip and still has its work.
+    // Issue 883: when the files the service read back are newer than that copy, the command downloads them, and the row says so.
     if let Some(copy) = &v.saved {
-        lines.push(crate::saved_copy::card_line(
-            copy,
-            crate::engines::of_view(v),
-            v.has_ended(),
-            &v.run_id,
-        ));
+        let engine = crate::engines::of_view(v);
+        // The newest lost session decides: a later one that went on from a saved copy leaves the files read back behind.
+        let read_back = v
+            .lost
+            .last()
+            .and_then(crate::lost_session::SessionLost::read_back_in_use)
+            .filter(|k| copy.session <= *k);
+        lines.push(match read_back {
+            Some(k) => {
+                crate::saved_copy::card_line_read_back(copy, engine, v.has_ended(), &v.run_id, k)
+            }
+            None => crate::saved_copy::card_line(copy, engine, v.has_ended(), &v.run_id),
+        });
     }
     if let Some(u) = card.usage {
         lines.push(u.line());

@@ -407,6 +407,8 @@ export class DeliveryStack extends Stack {
         detail: {
           event: ["pullRequestCreated", "pullRequestSourceBranchUpdated"],
           pullRequestStatus: ["Open"],
+          // Only main: repo-gateway attaches hamh-prcheck-required only to a pull request into main, so a wider destination here
+          // changes crates/delivery/src/gateway.rs push_pr in the same change.
           destinationReference: ["refs/heads/main"],
           sourceReference: [{ prefix: "refs/heads/harness/" }],
         },

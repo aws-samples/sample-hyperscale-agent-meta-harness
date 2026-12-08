@@ -51,8 +51,8 @@ Records. A first prompt line naming the records folder replaces .ham below. Read
    test evidence. End its message with a blank line and then, as its very last line, `Flow: full`. Commit everything, the log included, before your last message; whatever is left is
    committed for you as harness: turn N. Your last message lists the NOT DONE lines, then each check as PASS or FAIL with its command and counts.
    With a card, each message that ends a prompt also says "Estimate <N> cycles; the work took <M>." Skill: lifecycle-delivery (LC-7).
-8. Self-check. Run the script of lifecycle-check (it is in the skills folder, not in the repository: find / -name lifecycle_check.py -not -path '/proc/*') and fix what it
-   names before your last message. If you cannot run it, log NOT RUN | lifecycle_check.py | <reason>. Skill: lifecycle-check (LC-8).
+8. Self-check. Run python3 "${HAMH_ENGINE_CONFIG_ROOT:-.agents}/skills/lifecycle-check/scripts/lifecycle_check.py" (never a copy found elsewhere) and fix
+   what it names before your last message. If you cannot run it, log NOT RUN | lifecycle_check.py | <reason>. Skill: lifecycle-check (LC-8).
 
 Outside this checkout. An item that needs another repository, a deployment, credentials or a person is not a blocker. Do not search for it and change nothing
 outside the repository but scratch files in /tmp; do every part you can here, then write one line per item in your last message: "NOT DONE: <item> - <why>; <what someone must do>". A check you did not

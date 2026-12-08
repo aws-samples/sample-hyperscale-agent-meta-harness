@@ -2144,6 +2144,11 @@
           "const": "return",
           "description": "Back to the model the user chose, after it had failed and the wait since its failure passed.",
           "type": "string"
+        },
+        {
+          "const": "effort",
+          "description": "Protocol 1.79.0 (issue 1198): the same model at a lower reasoning effort (`high`), after the provider's content filter blocked a\nresponse at `xhigh` or `max`; `from` and `to` name the same model. A reader of 1.78.0 does not know the word.",
+          "type": "string"
         }
       ]
     },

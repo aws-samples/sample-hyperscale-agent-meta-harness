@@ -1860,8 +1860,10 @@ impl GoalHook {
             .last_end()
             .map_or("unknown", |e| e.status.as_str())
             .to_string();
+        // Issue 885: one round in the singular, as the run screen says it.
+        let noun = if ends == 1 { "round" } else { "rounds" };
         Some((
-            format!("Goal loop: {ends} rounds ended, the last one {status}."),
+            format!("Goal loop: {ends} {noun} ended, the last one {status}."),
             ends,
             status,
         ))

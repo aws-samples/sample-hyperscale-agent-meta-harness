@@ -117,12 +117,21 @@ const OLD_FULL_1_20_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.20.0-AGENTS-full.md.txt");
 const OLD_QUICK_1_20_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.20.0-AGENTS-quick.md.txt");
+// The `auto` and `full` texts of packs 1.21.0 to 1.23.0, before step 8 gave the one command of the placed self-check script in place of a search of
+// `/`: the pack lists `auto`, and `lock.py --earlier` lists `full`. The `quick` text did not change.
+const OLD_AUTO_1_23_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.23.0-AGENTS.md.txt");
+const OLD_FULL_1_23_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.23.0-AGENTS-full.md.txt");
+// The check skill of pack 1.23.0, before it named the run's skills through HAMH_ENGINE_CONFIG_ROOT in place of a path from the home folder.
+const OLD_CHECK_SKILL_1_23_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.23.0-lifecycle-check-SKILL.md.txt");
 
 const PINS: [(LifecycleFlow, usize, &str); 3] = [
     (
         LifecycleFlow::Full,
-        9628,
-        "7e8eba531ac05514d2695aed9bd81ea429a10e86f6a466ea92e3b87c57e49e5f",
+        9619,
+        "e76e54736726cf8c1bc00ac461e99593e6f9bc026a812ce32ae50bac08ff0e39",
     ),
     (
         LifecycleFlow::Quick,
@@ -131,8 +140,8 @@ const PINS: [(LifecycleFlow, usize, &str); 3] = [
     ),
     (
         LifecycleFlow::Auto,
-        12296,
-        "0916a39c13ccbc1fa75144f35965679b538a04702398c59b5efe57a2c7ef69a8",
+        12287,
+        "013a79d860c2da60d3dcd8debda7daa10b6f4b4aa5983aa6fa1f95d5791bce8a",
     ),
 ];
 
@@ -147,18 +156,31 @@ fn sha(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// The counter in the names of this process's test folders.
+static N: AtomicU64 = AtomicU64::new(0);
+
+/// The name of a test folder: the label, the process id and a counter. The id is unique among the processes that run now, not over time:
+/// the kernel hands an id out again and nextest starts one process for each test, so a later run can ask for a name that an earlier run used.
+fn folder_name(label: &str, n: u64) -> String {
+    format!("ham-lifecycle-flow-{label}-{}-{n}", std::process::id())
+}
+
+/// A new, empty folder for one test. `create_dir` refuses a folder that exists, so a folder that an earlier process with this process id
+/// left behind (the other tests of this file remove nothing) is passed over and never handed to a test with its old content.
 fn scratch(label: &str) -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "ham-lifecycle-flow-{label}-{}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    std::fs::create_dir_all(std::env::temp_dir()).unwrap();
+    loop {
+        let dir = std::env::temp_dir().join(folder_name(label, N.fetch_add(1, Ordering::SeqCst)));
+        let made = std::fs::create_dir(&dir);
+        if made
+            .as_ref()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
+        {
+            continue;
+        }
+        made.unwrap();
+        return dir;
+    }
 }
 
 fn with(word: &str) -> Config {
@@ -169,9 +191,9 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_final_message_row() {
-    assert_eq!(Key::ALL.len(), 62);
-    assert_eq!(ROWS.len(), 62);
-    assert_eq!(KEYS.len(), 62);
+    assert_eq!(Key::ALL.len(), 63);
+    assert_eq!(ROWS.len(), 63);
+    assert_eq!(KEYS.len(), 63);
     assert_eq!(Key::ALL[21], Key::RunFinalMessage);
     assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
     let row = Key::RunLifecycleFlow.row();
@@ -470,6 +492,47 @@ fn an_unedited_text_of_another_flow_is_replaced_and_an_edited_one_is_kept() {
 }
 
 #[test]
+fn a_test_folder_is_new_even_when_an_earlier_process_with_this_id_left_one() {
+    // What a reused process id finds: the installer test above leaves its folder with an edited contract rule in it, and a later
+    // process that the kernel gives the same id asks for the same names. Such folders are planted under the names this process takes next,
+    // with a label no other test uses, so no other test of this binary is handed one; the other tests take far fewer names while this runs.
+    let label = "reused";
+    let next = N.load(Ordering::SeqCst);
+    let planted: Vec<PathBuf> = (next..next + 1024)
+        .map(|n| std::env::temp_dir().join(folder_name(label, n)))
+        .collect();
+    let edited = format!(
+        "{}\nMy own rule.\n",
+        pack::contract_text(LifecycleFlow::Full)
+    );
+    for dir in &planted {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(pack::CONTRACT_RULE), &edited).unwrap();
+    }
+    let dir = scratch(label);
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    // The installer case of this file in the folder the test is handed: a new rule is created, never a leftover kept.
+    let first = pack::install_rule(
+        &dir,
+        pack::CONTRACT_RULE,
+        pack::contract_text(LifecycleFlow::Auto),
+    )
+    .unwrap();
+    for planted in &planted {
+        std::fs::remove_dir_all(planted).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        left.is_empty(),
+        "a test was handed a folder with an earlier run's content: {left:?}"
+    );
+    assert_eq!(first, Installed::Created);
+}
+
+#[test]
 fn a_link_to_a_text_of_the_pack_is_the_users_and_is_kept() {
     let dir = scratch("link");
     let target = dir.join("elsewhere.md");
@@ -530,8 +593,8 @@ fn the_history_names_the_1_2_0_contract_and_an_install_of_any_flow_replaces_it()
 }
 
 #[test]
-fn the_pack_is_version_1_23_0_and_its_contract_is_the_auto_text() {
-    assert_eq!(pack::version(), "1.23.0");
+fn the_pack_is_version_1_24_0_and_its_contract_is_the_auto_text() {
+    assert_eq!(pack::version(), "1.24.0");
     let lock: serde_json::Value = serde_json::from_str(pack::LOCK).unwrap();
     assert_eq!(
         lock["files"]["AGENTS.md"].as_str(),
@@ -1256,5 +1319,95 @@ fn i1106_the_history_names_the_three_1_20_0_texts_and_an_install_of_any_flow_rep
     assert!(
         pack::contract_text(LifecycleFlow::Auto)
             .contains("On the quick path only, each message that ends a prompt also says")
+    );
+}
+
+#[test]
+fn i700_the_history_names_the_1_23_0_texts_and_an_install_of_any_flow_replaces_them() {
+    // Pack 1.24.0 gives step 8 one command, the exact path of the placed self-check script, because a session cannot list `/` and a search
+    // found a copy inside the repository. A machine that holds an unedited 1.23.0 `auto` or `full` text gets the new one from `ham rules init`,
+    // whichever flow it asks for, and an edited copy is kept.
+    for (label, old) in [("auto", OLD_AUTO_1_23_0), ("full", OLD_FULL_1_23_0)] {
+        assert_eq!(
+            History::pack().earlier_version("AGENTS.md", old.as_bytes()),
+            Some("1.23.0"),
+            "{label}"
+        );
+        assert!(old.contains("find / -name lifecycle_check.py"), "{label}");
+        for flow in LifecycleFlow::ALL {
+            let rule = scratch(&format!("rule-1-23-0-{label}-{}", flow.word()));
+            std::fs::write(rule.join(pack::CONTRACT_RULE), old).unwrap();
+            assert_eq!(
+                pack::install_rule(&rule, pack::CONTRACT_RULE, pack::contract_text(flow)).unwrap(),
+                Installed::Updated {
+                    was: "1.23.0".to_string()
+                },
+                "{label} to {}",
+                flow.word()
+            );
+            let now = std::fs::read_to_string(rule.join(pack::CONTRACT_RULE)).unwrap();
+            assert_eq!(now, pack::contract_text(flow));
+            assert!(!now.contains("find /"), "{label} to {}", flow.word());
+            if flow != LifecycleFlow::Quick {
+                assert!(
+                    now.contains(
+                        "8. Self-check. Run python3 \"${HAMH_ENGINE_CONFIG_ROOT:-.agents}/skills/lifecycle-check/scripts/lifecycle_check.py\" (never a copy found elsewhere)"
+                    ),
+                    "{label} to {}",
+                    flow.word()
+                );
+                assert!(
+                    !now.contains("if it holds it"),
+                    "{label} to {}",
+                    flow.word()
+                );
+            }
+            let edited = format!("{old}\n- my own line\n");
+            std::fs::write(rule.join(pack::CONTRACT_RULE), &edited).unwrap();
+            assert_eq!(
+                pack::install_rule(&rule, pack::CONTRACT_RULE, pack::contract_text(flow)).unwrap(),
+                Installed::KeptEdited,
+                "{label} to {}",
+                flow.word()
+            );
+        }
+    }
+}
+
+#[test]
+fn i700_the_history_names_the_1_23_0_check_skill_and_an_install_replaces_it() {
+    let path = ".agents/skills/lifecycle-check/SKILL.md";
+    let old = OLD_CHECK_SKILL_1_23_0;
+    assert_eq!(
+        History::pack().earlier_version(path, old.as_bytes()),
+        Some("1.23.0")
+    );
+    assert!(old.contains("$HOME/../config/skills"));
+    let current = pack::files().iter().find(|f| f.path == path).unwrap();
+    for script in ["lifecycle_check.py", "scanner_kit.py"] {
+        assert!(current.content.contains(&format!(
+            "python3 \"${{HAMH_ENGINE_CONFIG_ROOT:-.agents}}/skills/lifecycle-check/scripts/{script}\""
+        )));
+        assert!(!current.content.contains(&format!(
+            "python3 .agents/skills/lifecycle-check/scripts/{script}"
+        )));
+        assert!(!current.content.contains(&format!(
+            "\"$HAMH_ENGINE_CONFIG_ROOT/skills/lifecycle-check/scripts/{script}\""
+        )));
+    }
+    let skills = scratch("i700-check-skill");
+    let file = skills.join("lifecycle-check").join("SKILL.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, old).unwrap();
+    assert_eq!(
+        pack::install_skill_file(&skills, "lifecycle-check", "SKILL.md", current.content).unwrap(),
+        Installed::Updated {
+            was: "1.23.0".to_string()
+        }
+    );
+    std::fs::write(&file, format!("{old}\n# my own line\n")).unwrap();
+    assert_eq!(
+        pack::install_skill_file(&skills, "lifecycle-check", "SKILL.md", current.content).unwrap(),
+        Installed::KeptEdited
     );
 }

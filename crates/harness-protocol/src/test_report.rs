@@ -67,6 +67,18 @@ pub const NEEDS_PREFIX: &str = "NEEDS: ";
 pub const STAND_IN_PREFIX: &str = "STAND-IN: ";
 /// The start of the command of a service step: the image's helper that starts a local PostgreSQL or RabbitMQ in the session.
 pub const SERVICE_COMMAND_PREFIX: &str = "ham-services ";
+/// The start of a head line of the first step of a report that names a service of the repository's Compose file for which the report started
+/// no server: `NO STAND-IN: compose service <service> (<image> in <file>) was not started: <why>; the Compose container does not
+/// run`, or, behind [`MAX_NO_STAND_IN_LINES`] such lines, `NO STAND-IN: <n> more compose services were not started`. agentd writes these
+/// lines behind its other head lines (the plan lines, `NEEDS:`, `STAND-IN:`) and removes a line of this form that the command printed at that
+/// place, so the output of a command cannot add one. The line is a fact about the report's setup: the step keeps its exit code, its counts and
+/// its output. [`TestStep::no_stand_ins`] reads the lines, and the summary turns them into detail lines and a sentence.
+pub const NO_STAND_IN_PREFIX: &str = "NO STAND-IN: ";
+/// The most services that the lines of [`NO_STAND_IN_PREFIX`] name one by one; one more line counts the others.
+pub const MAX_NO_STAND_IN_LINES: usize = 8;
+/// The most of those services that the details of a summary name one by one; one more detail line counts the others, so the
+/// lines of the commands keep their room within [`MAX_SUMMARY_DETAILS`].
+pub const MAX_NO_STAND_IN_DETAILS: usize = 3;
 /// The most lines `TestReportSummary.details` holds.
 pub const MAX_SUMMARY_DETAILS: usize = 16;
 /// The most characters of one line of `TestReportSummary.details`.
@@ -106,7 +118,8 @@ pub const MAX_REPORT_REASON_CHARS: usize = 1_000;
 /// tail first, until it fits.
 pub const MAX_REPORT_BYTES: usize = 16 * 1024 * 1024;
 /// The `reason` of the `not_run` report agentd writes when too little time is left before the run's deadline. run-session puts it in the detail
-/// of `run.completed` word for word, so a skipped report is said in the run's events.
+/// of `run.completed`, so a skipped report is said in the run's events; the detail begins it with a capital letter when a sentence stands
+/// before it there.
 pub const REPORT_SKIPPED_NO_TIME: &str =
     "test report skipped: not enough time before the run deadline";
 /// Characters of the runner name in `countsFrom`.
@@ -219,6 +232,27 @@ pub struct LeftOutNote<'a> {
     /// What the lifecycle log said of the last run of `command`, when that run did not pass: the exit code and the number of failed
     /// tests, as far as the log gave them. The command was not run in the clean checkout, so this is the log's word alone.
     pub logged: Option<LoggedRun>,
+}
+
+/// The start of the head line agentd writes on the first step of a report for a whole-suite command of the lifecycle log that the plan
+/// did not run again (`agentd::direct::report::run::not_again_line`): ``PLAN NOTE: not run again `<command>`; logged exit <code>,
+/// <n> failed; passed later as `<command>` ``, and ``PLAN NOTE: not run again <n> more`` behind the first eight. The lines stand behind the
+/// lines of [`IN_PLACE_PREFIX`] and [`LEFT_OUT_PREFIX`]; [`TestStep::not_again_notes`] reads them.
+pub const NOT_AGAIN_PREFIX: &str = "PLAN NOTE: not run again ";
+
+/// What a line of [`NOT_AGAIN_PREFIX`] says: a whole-suite command of the lifecycle log that failed there and that the report
+/// did not run again, because a later row of the log ran the same suite and passed; or the number of other such commands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotAgainNote<'a> {
+    Command {
+        command: &'a str,
+        /// What the log recorded for the command's last run, as the line gives it (`exit 1, 2 failed`, `exit 2`, `a failed run`).
+        recorded: &'a str,
+        /// The later command of the log that ran the same suite and passed.
+        passed_as: &'a str,
+    },
+    /// The line behind the first eight: the number of the others.
+    More(usize),
 }
 
 /// Whether `name` is a file name a line about the plan may carry: at most [`MAX_PLAN_LINE_FILE_CHARS`] characters, each a letter, a digit
@@ -443,6 +477,28 @@ impl TestStep {
             .find_map(|l| l.strip_prefix(STAND_IN_PREFIX))
     }
 
+    /// The services of the repository's Compose file for which the report started no server: the text of the lines
+    /// [`NO_STAND_IN_PREFIX`] behind agentd's other head lines (the `NOT RUN:` line, the plan lines, `NEEDS:` and `STAND-IN:` lines). The
+    /// reading ends at the first line of another form, so a line of this form further down in the output is the command's and is not read.
+    /// The summary reads them on the first step of a report only.
+    pub fn no_stand_ins(&self) -> Vec<&str> {
+        let mut lines = self.output_tail.lines().peekable();
+        if self.is_not_run() && lines.peek().is_some_and(|l| l.starts_with(NOT_RUN_PREFIX)) {
+            lines.next();
+        }
+        while lines.peek().is_some_and(|l| {
+            l.starts_with(PLAN_NOTE_PREFIX)
+                || l.starts_with(NEEDS_PREFIX)
+                || l.starts_with(STAND_IN_PREFIX)
+        }) {
+            lines.next();
+        }
+        lines
+            .map_while(|l| l.strip_prefix(NO_STAND_IN_PREFIX))
+            .filter(|rest| !rest.trim().is_empty())
+            .collect()
+    }
+
     /// The lines of the output from the place where agentd writes its lines about the plan: after the `NOT RUN:` line of a step it
     /// marked as not run and after the note of a Cargo workspace ([`TestStep::plan_note_members`]).
     fn plan_lines(&self) -> impl Iterator<Item = &str> {
@@ -488,6 +544,24 @@ impl TestStep {
         self.left_out_notes().first().map(|n| (n.command, n.more))
     }
 
+    /// The whole-suite commands of the lifecycle log that the plan did not run again: the lines of
+    /// [`NOT_AGAIN_PREFIX`] at the head of the output, behind the lines of [`TestStep::in_place_of`] and [`TestStep::left_out_notes`].
+    /// agentd writes them on the first step of a report and removes a line of that form that the repository printed at that place. The
+    /// reading ends at the first line that is not wholly in the form agentd writes. A service step has none.
+    pub fn not_again_notes(&self) -> Vec<NotAgainNote<'_>> {
+        if self.command.starts_with(SERVICE_COMMAND_PREFIX) {
+            return Vec::new();
+        }
+        let mut lines = self.plan_lines().peekable();
+        if lines.peek().is_some_and(|l| l.starts_with(IN_PLACE_PREFIX)) {
+            lines.next();
+        }
+        while lines.peek().is_some_and(|l| left_out_parts(l).is_some()) {
+            lines.next();
+        }
+        lines.map_while(not_again_parts).collect()
+    }
+
     /// A step that was not run: no exit code, no counts, and `NOT RUN: <reason>` in the output.
     pub fn not_run(
         role: TestStepRole,
@@ -515,6 +589,13 @@ impl TestStep {
     /// Whether agentd marked this step as not run ([`NOT_RUN_MARK`]). Such a step is neither a pass nor a failure.
     pub fn is_not_run(&self) -> bool {
         !self.timed_out && self.counts_from.as_deref() == Some(NOT_RUN_MARK)
+    }
+
+    /// The step was stopped at its limit while the end of its output showed build work and no test that began:
+    /// it gave no test result, so its line in the summary's details says so in place of "timed out". The members that count
+    /// steps (`failedCommand`, `testCommandOutcomes`) keep their published meaning and count it as stopped.
+    pub fn stopped_building(&self) -> bool {
+        self.timed_out && stopped_while_building(&self.output_tail)
     }
 
     /// The reason of a step that was not run: the first line of its output after [`NOT_RUN_PREFIX`].
@@ -623,8 +704,9 @@ const TEST_LINE_STARTS: &[&str] = &[
 const MAVEN_LEVELS: [&str; 3] = ["[INFO] ", "[WARNING] ", "[ERROR] "];
 
 /// Whether `l`, a line without its leading spaces, is one a runner prints once its tests begin: a start of [`TEST_LINE_STARTS`] (after Maven's
-/// level, when the line has one), pytest's `test session starts`, or the start of a Gradle test task of any project (`> Task :app:test`).
-fn is_test_line(l: &str) -> bool {
+/// level, when the line has one), pytest's `test session starts`, or the start of a Gradle test task of any project (`> Task:app:test`). agentd
+/// reads the lines of a running command with it.
+pub fn is_test_line(l: &str) -> bool {
     let core = MAVEN_LEVELS
         .iter()
         .find_map(|level| l.strip_prefix(level))
@@ -635,8 +717,8 @@ fn is_test_line(l: &str) -> bool {
 }
 
 /// Whether `l`, a line without its leading spaces, is one a build or a package download prints: a start of [`BUILD_LINE_STARTS`], or the start of
-/// a Gradle compile task of any project (`> Task :app:compileJava`).
-fn is_build_line(l: &str) -> bool {
+/// a Gradle compile task of any project (`> Task:app:compileJava`). agentd reads the lines of a running command with it.
+pub fn is_build_line(l: &str) -> bool {
     BUILD_LINE_STARTS.iter().any(|p| l.starts_with(p))
         || (l.starts_with("> Task :") && l.contains(":compile"))
 }
@@ -1037,7 +1119,7 @@ impl TestReport {
     fn step_details(&self) -> Vec<String> {
         // Each line with whether it is about the plan.
         let mut lines: Vec<(String, bool)> = Vec::new();
-        for s in &self.steps {
+        for (i, s) in self.steps.iter().enumerate() {
             let left_out: Vec<String> = s.left_out_notes().iter().map(left_out_detail).collect();
             let line = if let Some(sentence) = s.stand_in() {
                 Some(match (s.is_not_run(), s.exit_code) {
@@ -1089,6 +1171,16 @@ impl TestReport {
                         "not run ({})",
                         cut_chars(s.not_run_reason().unwrap_or("it was not run"), reason_room)
                     )
+                } else if s.stopped_building() {
+                    // No test result: the line says what the output showed, not that the tests took too long.
+                    let after = s.limit_s.unwrap_or(0).max(1);
+                    if announces_tests(&s.command) && !s.output_truncated {
+                        format!("stopped after {after} s while still building, no test result")
+                    } else {
+                        format!(
+                            "stopped after {after} s while its output showed build work, no test result"
+                        )
+                    }
                 } else if s.timed_out {
                     format!("timed out after {} s", s.limit_s.unwrap_or(0).max(1))
                 } else {
@@ -1133,6 +1225,39 @@ impl TestReport {
             let in_place = s.role == TestStepRole::Test && s.in_place_of().is_some();
             lines.extend(line.map(|l| (l, in_place)));
             lines.extend(left_out.into_iter().map(|l| (l, true)));
+            // Issue 876: the failed commands of the log the plan did not run again, which only the report's own file named.
+            lines.extend(
+                s.not_again_notes()
+                    .iter()
+                    .map(|n| (not_again_detail(n), true)),
+            );
+            // The Compose services the report started no server for, read on the first step only. They are kept whatever
+            // their place, like the lines about the plan, because the sentence reads them; at most `MAX_NO_STAND_IN_DETAILS` of them
+            // name a service and one more counts the others, so they never take the lines of the commands.
+            if i == 0 {
+                let rests = s.no_stand_ins();
+                let named: Vec<&str> = rests
+                    .iter()
+                    .copied()
+                    .filter(|r| no_stand_in_more(&format!("{r}.")).is_none())
+                    .collect();
+                let more: usize = rests
+                    .iter()
+                    .filter_map(|r| no_stand_in_more(&format!("{r}.")))
+                    .sum::<usize>()
+                    + named.len().saturating_sub(MAX_NO_STAND_IN_DETAILS);
+                lines.extend(
+                    named
+                        .iter()
+                        .take(MAX_NO_STAND_IN_DETAILS)
+                        .map(|rest| (format!("{}.", rest.trim_end_matches('.')), true)),
+                );
+                match more {
+                    0 => {}
+                    1 => lines.push(("1 more compose service was not started.".into(), true)),
+                    n => lines.push((format!("{n} more compose services were not started."), true)),
+                }
+            }
         }
         let about_plan = lines.iter().filter(|(_, plan)| *plan).count();
         let mut plan_room = MAX_SUMMARY_DETAILS;
@@ -1618,12 +1743,38 @@ fn tail_bytes(s: &str, max: usize) -> (String, bool) {
     (s[start..].to_string(), true)
 }
 
-/// `tail`, the end of an output whose front was cut off, without the lines of the forms [`IN_PLACE_PREFIX`] and [`LEFT_OUT_PREFIX`] at
-/// its head. agentd writes those lines at the head of the whole output, so a line of that form that leads what a cut left is one
+/// The service and the image of a detail line that names a Compose service the report started no server for: the words
+/// [`TestReport::summary`] writes from a line of [`NO_STAND_IN_PREFIX`], `compose service <service> (<image> in <file>) was not started:...`.
+/// A service key holds no space and an image no whitespace, as the reading of the Compose file keeps them. `None` for any other line.
+fn no_stand_in_parts(line: &str) -> Option<(&str, &str)> {
+    let rest = line.strip_prefix("compose service ")?;
+    let (service, rest) = rest.split_once(" (")?;
+    let (image, rest) = rest.split_once(" in ")?;
+    let (_, rest) = rest.split_once(')')?;
+    (rest.starts_with(" was not started: ") && !service.contains(' ') && !image.contains(' '))
+        .then_some((service, image))
+}
+
+/// The number of a detail line that counts the other Compose services the report started no server for: `<n> more compose
+/// services were not started.` `None` for any other line.
+fn no_stand_in_more(line: &str) -> Option<usize> {
+    let n = line
+        .strip_suffix(" more compose services were not started.")
+        .or_else(|| line.strip_suffix(" more compose service was not started."))?;
+    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| n.parse().ok())
+        .flatten()
+}
+
+/// `tail`, the end of an output whose front was cut off, without the lines of the forms [`IN_PLACE_PREFIX`], [`LEFT_OUT_PREFIX`] and
+/// [`NO_STAND_IN_PREFIX`] at its head. agentd writes those lines at the head of the whole output, so a line of that form that leads what a cut left is one
 /// the repository printed, and nothing may read it as agentd's.
 fn without_plan_lines(tail: String) -> String {
     let mut rest = tail.as_str();
-    while rest.starts_with(IN_PLACE_PREFIX) || rest.starts_with(LEFT_OUT_PREFIX) {
+    while rest.starts_with(IN_PLACE_PREFIX)
+        || rest.starts_with(LEFT_OUT_PREFIX)
+        || rest.starts_with(NO_STAND_IN_PREFIX)
+    {
         rest = rest.split_once('\n').map_or("", |(_, after)| after);
     }
     if rest.len() == tail.len() {
@@ -1829,6 +1980,71 @@ fn left_out_parts(line: &str) -> Option<LeftOutNote<'_>> {
         why,
         logged,
     })
+}
+
+/// What a line of [`NOT_AGAIN_PREFIX`] says, when the whole line is in the form agentd writes: ``not run again `<command>`;
+/// logged <words>; passed later as `<command>` `` or ``not run again <n> more``. A command inside backticks holds no backtick of its own.
+fn not_again_parts(line: &str) -> Option<NotAgainNote<'_>> {
+    let rest = line.strip_prefix(NOT_AGAIN_PREFIX)?;
+    if let Some(count) = rest.strip_suffix(" more") {
+        return (!count.is_empty() && count.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| count.parse().ok())
+            .flatten()
+            .map(NotAgainNote::More);
+    }
+    let (command, rest) = rest.strip_prefix('`')?.split_once('`')?;
+    let (recorded, rest) = rest
+        .strip_prefix("; logged ")?
+        .split_once("; passed later as `")?;
+    let passed_as = rest.strip_suffix('`')?;
+    (!command.is_empty()
+        && !recorded.is_empty()
+        && !passed_as.is_empty()
+        && !passed_as.contains('`')
+        && !recorded.contains('`'))
+    .then_some(NotAgainNote::Command {
+        command,
+        recorded,
+        passed_as,
+    })
+}
+
+/// The detail line of a command the plan did not run again, for EVIDENCE.md and the card: which, what the log recorded and
+/// the later command of the log that passed. [`not_again_count`] reads it back.
+fn not_again_detail(note: &NotAgainNote<'_>) -> String {
+    match note {
+        NotAgainNote::Command {
+            command,
+            recorded,
+            passed_as,
+        } => format!(
+            "`{command}`{OF_THE_LOG} {NOT_RUN_AGAIN}: the log recorded {recorded} for it, and a later run of the same suite passed as `{passed_as}`."
+        ),
+        NotAgainNote::More(n) => {
+            format!("{n} more failed commands{OF_THE_LOG} {WERE_NOT_RUN_AGAIN}.")
+        }
+    }
+}
+
+/// The words of a detail line of [`not_again_detail`].
+const NOT_RUN_AGAIN: &str = "was not run again";
+const WERE_NOT_RUN_AGAIN: &str = "were not run again";
+
+/// The number of failed commands of the lifecycle log that a detail line says were not run again: a line
+/// [`not_again_detail`] wrote. `None` for any other line.
+fn not_again_count(line: &str) -> Option<usize> {
+    if let Some(rest) = line.strip_prefix('`') {
+        let (_, rest) = rest.split_once('`')?;
+        return rest
+            .strip_prefix(OF_THE_LOG)?
+            .strip_prefix(' ')?
+            .starts_with(&format!("{NOT_RUN_AGAIN}: "))
+            .then_some(1);
+    }
+    let (n, rest) = line.split_once(" more failed commands")?;
+    (rest == format!("{OF_THE_LOG} {WERE_NOT_RUN_AGAIN}.") && n.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| n.parse().ok())
+        .flatten()
 }
 
 /// The words of a detail line between the result of a step and the commands of the lifecycle log it ran in place of.
@@ -2140,11 +2356,54 @@ impl TestReportSummary {
     /// commands of the lifecycle log, or left some out, a second sentence says so and where the details are.
     /// The claim keeps its words.
     pub fn sentence(&self) -> String {
-        let sentence = self.steps_sentence();
-        match self.plan_sentence() {
-            Some(plan) => format!("{sentence} {plan}"),
-            None => sentence,
+        let mut sentence = self.steps_sentence();
+        if let Some(plan) = self.plan_sentence() {
+            sentence = format!("{sentence} {plan}");
         }
+        if let Some(services) = self.no_stand_in_sentence() {
+            sentence = format!("{sentence} {services}");
+        }
+        sentence
+    }
+
+    /// The Compose services the repository declares that the report started no server for, as a sentence for the card, read
+    /// from the detail lines [`TestReport::summary`] wrote ([`no_stand_in_parts`], [`no_stand_in_more`]), so every reader of a summary gives
+    /// the same words. It says what the report did not start and nothing about why a step failed; the exit codes and counts stay in the
+    /// sentence before it. `None` for a report that lists no such service.
+    fn no_stand_in_sentence(&self) -> Option<String> {
+        let named: Vec<String> = self
+            .details
+            .iter()
+            .filter_map(|l| no_stand_in_parts(l))
+            .map(|(service, image)| format!("{service} ({image})"))
+            .collect();
+        let more: usize = self
+            .details
+            .iter()
+            .filter_map(|l| no_stand_in_more(l))
+            .sum();
+        let total = named.len() + more;
+        if total == 0 {
+            return None;
+        }
+        let list = match named.len() {
+            0 => String::new(),
+            1 => format!(": {}", named[0]),
+            n => format!(": {} and {}", named[..n - 1].join(", "), named[n - 1]),
+        };
+        let list = if more > 0 && !named.is_empty() {
+            format!("{list}, and {more} more")
+        } else {
+            list
+        };
+        let services = if total == 1 {
+            "1 Compose service".to_string()
+        } else {
+            format!("{total} Compose services")
+        };
+        Some(format!(
+            "The report started no local server for {services} the repository declares{list}; details are in EVIDENCE.md."
+        ))
     }
 
     /// What the plan did with test commands of the lifecycle log that name a part of a suite, as a sentence for the card: the report
@@ -2152,14 +2411,31 @@ impl TestReportSummary {
     /// commands. The numbers are read from the detail lines [`TestReport::summary`] wrote ([`in_place_count`], [`left_out_count`]), so the
     /// summary has no member for them and every reader of a summary gives the same words. `None` for a report whose plan left nothing out.
     fn plan_sentence(&self) -> Option<String> {
-        let (mut chosen, mut replaced, mut left_out) = (0usize, 0usize, 0usize);
+        let (mut chosen, mut replaced, mut left_out, mut not_again) =
+            (0usize, 0usize, 0usize, 0usize);
         for line in &self.details {
             if let Some(commands) = in_place_count(line) {
                 chosen += 1;
                 replaced = replaced.saturating_add(commands);
             }
             left_out = left_out.saturating_add(left_out_count(line).unwrap_or(0));
+            not_again = not_again.saturating_add(not_again_count(line).unwrap_or(0));
         }
+        // Issue 876: the failed commands of the log the report did not run again, in a sentence of their own after the others.
+        let again = match not_again {
+            0 => None,
+            1 => Some("The report did not run again 1 failed command of the lifecycle log, because a later run of the same suite passed; details are in EVIDENCE.md.".to_string()),
+            n => Some(format!("The report did not run again {n} failed commands of the lifecycle log, because later runs of the same suites passed; details are in EVIDENCE.md.")),
+        };
+        let plan = self.plan_words(chosen, replaced, left_out);
+        match (plan, again) {
+            (Some(p), Some(a)) => Some(format!("{p} {a}")),
+            (p, a) => p.or(a),
+        }
+    }
+
+    /// The sentence of [`Self::plan_sentence`] about the commands the plan chose in place of logged ones and left out.
+    fn plan_words(&self, chosen: usize, replaced: usize, left_out: usize) -> Option<String> {
         let commands = |n: usize| match n {
             1 => "1 command of the lifecycle log that names part of a suite".to_string(),
             n => format!("{n} commands of the lifecycle log that name parts of a suite"),
@@ -2242,10 +2518,11 @@ impl TestReportSummary {
         }
         if self.status == TestReportStatus::TimedOut {
             return match &self.timed_out {
-                // The output shows build work and no test that began: the sentence says so and claims nothing about the tests. A command
-                // that had only what was left of the report's overall time says that the shared time ran out (issue 1132).
+                // The output shows build work and no test that began: the sentence says so and claims nothing about the tests, and names
+                // both ways out: a narrower command in `.ham/test-command`, or a longer limit for one command. A command that had only
+                // what was left of the report's overall time says that the shared time ran out (issue 1132).
                 Some(t) if self.stopped_while_building() => format!(
-                    "`{}` was stopped {} while it was still building: its output shows build work and no test that began, so this report says nothing about the tests.",
+                    "`{}` was stopped {} while it was still building: its output shows build work and no test that began, so this report says nothing about the tests. A narrower command in `.ham/test-command`, or a longer limit with `ham config set {REPORT_LIMIT_SETTING} <minutes>`, lets the tests run.",
                     quoted(&t.command),
                     if self.stopped_at_rest_of_time() {
                         format!("after {} s, when the report's overall time ran out,", t.after_s)

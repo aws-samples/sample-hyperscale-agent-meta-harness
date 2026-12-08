@@ -468,11 +468,12 @@ async fn b866_r2_only_the_service_writes_true_and_the_users_false_is_kept() {
     let id = start(&w, "k-1", &off).await;
     assert_eq!(stored(&w, &id)["removeEarlierRecords"], json!(false));
     assert_eq!(evidence_reads(&w), 0);
-    // Without `continueFrom` the member means nothing and is never stored, whatever the client sent.
+    // Issue 888: without `continueFrom` only the user's `false` is stored (the switch of a run with no link to the run that wrote the
+    // records); a client's `true` is not.
     let mut plain = body();
     plain["removeEarlierRecords"] = json!(false);
     let id = start(&w, "k-2", &plain).await;
-    assert!(stored(&w, &id).get("removeEarlierRecords").is_none());
+    assert_eq!(stored(&w, &id)["removeEarlierRecords"], json!(false));
     plain["removeEarlierRecords"] = json!(true);
     let id = start(&w, "k-3", &plain).await;
     assert!(stored(&w, &id).get("removeEarlierRecords").is_none());

@@ -69,13 +69,18 @@ pub fn scratch(label: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "ham-test-{label}-{}-{nanos}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "ham-test-{label}-{}-{nanos}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    }
 }
 
 /// One request as the server saw it (names lowercase; no body kept except for `POST /v1/runs`).
@@ -1561,6 +1566,10 @@ pub struct Faults {
     /// every token as a number of rows and refuses none. A 400 is not asked again, so the client's read of the older runs fails with
     /// that one call. Read after the gate; the call counts in both lists.
     pub runs_token_refused: std::sync::atomic::AtomicBool,
+    /// The list of runs, only a call that carries a page token: the k-th such call to arrive (counted in `runs_tokens_in`, from 1) and
+    /// every later one is answered 500 `internal` (0 = never). The battery's own reads of the list and its client's are the same calls,
+    /// so a test sets k past the calls of the reads it lets pass. A 500 is asked again, and each try is one more call. Read after the gate.
+    pub runs_token_fail_from: AtomicU32,
     /// The transcript route (`GET /v1/runs/{id}/transcript`, every page): wait this many milliseconds before the answer (0 = answer at once). On the
     /// stage the route answers in about 0.65 s, after the run screen has drawn its progress feed.
     pub transcript_delay_ms: AtomicU64,
@@ -1813,11 +1822,11 @@ impl Fake {
             && v1_path == "/v1/runs"
             && let Some(token) = q.get("nextToken")
         {
-            self.faults
-                .runs_tokens_in
-                .lock()
-                .unwrap()
-                .push(token.clone());
+            let arrived = {
+                let mut seen = self.faults.runs_tokens_in.lock().unwrap();
+                seen.push(token.clone());
+                seen.len()
+            };
             while self.faults.runs_gate.load(Ordering::SeqCst) {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
@@ -1828,6 +1837,10 @@ impl Fake {
                 .push(token.clone());
             if self.faults.runs_token_refused.load(Ordering::SeqCst) {
                 return api_error(400, "bad-request", "nextToken is not valid");
+            }
+            let from = self.faults.runs_token_fail_from.load(Ordering::SeqCst);
+            if from > 0 && u64::try_from(arrived).unwrap_or(u64::MAX) >= u64::from(from) {
+                return api_error(500, "internal", "the page of runs could not be read");
             }
         }
         let message_route = method == Method::POST

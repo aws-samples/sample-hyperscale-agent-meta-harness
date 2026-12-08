@@ -121,6 +121,12 @@ pub fn content_filter_switch(start: &StartDirectRunRequest) -> bool {
     start.content_filter_switch != Some(false)
 }
 
+/// The `contentFilterLowerEffort` member of the stored request (issue 1198): whether a content filter at the reasoning effort `xhigh` or
+/// `max` first gets one more try on the same model at `high` (`RetryPolicy::with_lower_effort`). Absent and `true` are on; only `false` is off.
+pub fn content_filter_lower_effort(start: &StartDirectRunRequest) -> bool {
+    start.content_filter_lower_effort != Some(false)
+}
+
 /// The `idleTimeoutRetries` member of the stored request (issues 1130 and 1138), checked again with the one check `ham` and control-api
 /// call (`harness_protocol::direct::idle_timeout_retries_ok`): the resumes on the chosen route after the engine's own idle timeout that
 /// the failover plan gets (`FailoverPlan::idle_timeout_retries`); absent means the default. The message names the member, the count and

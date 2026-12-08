@@ -681,6 +681,8 @@ struct State {
     records_folder: Option<&'static str>,
     /// The first line of the first prompt, when the run works in the earlier records folder.
     records_line: Option<String>,
+    /// Issue 619: the line of the first prompt that names the exact path of the self-check script the run's skills placed.
+    checker_line: Option<String>,
     /// The block on how the run delivers that was put before the first prompt of this session, as written, for the summary; `None`
     /// when the engine was told nothing about the delivery, which includes a session that ended before its first prompt was written.
     delivery_note: Option<String>,
@@ -987,6 +989,7 @@ async fn settle_base(
                 ),
                 folder,
                 agent_data,
+                follow_up: true,
             },
             origin,
             fresh,
@@ -998,6 +1001,40 @@ async fn settle_base(
                 .line(&format!("direct turn earlier records: {note}"));
         }
         return Ok((outcome.settled.base, outcome.commit, None));
+    }
+    // Issue 888: a run with no link to the run that wrote the records (a branch into which an earlier run's pull request was merged, a
+    // start on `harness/<runId>`) finds that run's goal card at the path the goal text names, as a follow-up does. The same step takes the
+    // records only runs of the product committed out of the work tree, with the head the run started on as its seed; a file a person
+    // committed, a squash merge among them, stays. The DOX starter is then settled on the base the step leaves.
+    let records = earlier_records::settle(
+        wt,
+        &earlier_records::Request {
+            head_sha: Some(origin),
+            remove: harness_protocol::direct::removes_records_at_start(
+                None,
+                start.remove_earlier_records,
+            ),
+            folder,
+            agent_data,
+            follow_up: false,
+        },
+        origin,
+        fresh,
+    )
+    .await
+    .map_err(|e| format!("worktree: {e}"))?;
+    if let Some(note) = &records.settled.note
+        && !note.starts_with(&format!("not removed: {}", earlier_records::NO_RECORDS))
+    {
+        app.log
+            .line(&format!("direct turn earlier records: {note}"));
+    }
+    // As in a follow-up, the commit that took the records out takes the place of the DOX starter: the earlier runs' tree holds their docs.
+    if records.settled.base != origin {
+        app.log.line(
+            "direct turn DOX starter: not written: the run starts on the commit that took the earlier records out",
+        );
+        return Ok((records.settled.base, records.commit, None));
     }
     let starter = dox::settle(
         wt,
@@ -1113,6 +1150,7 @@ async fn start_and_prompt(
     let idle_retries = request::idle_timeout_retries(&start)?;
     // Issue 1151: the move to another model of the same vendor after a content filter, unless the request switched it off.
     let filter_switch = request::content_filter_switch(&start);
+    let lower_effort = request::content_filter_lower_effort(&start);
     st.request_sha = req.request.sha256.clone();
     st.prompt_bytes = start.prompt.len() as u64;
     st.nudge_max = start.nudge.as_ref().map(|n| n.max_nudges);
@@ -1846,6 +1884,9 @@ async fn start_and_prompt(
             hooks.startup(&mut ctx).await?;
             loop_runs = ctx.nudge_off;
         }
+        // Issue 619: the exact path of the self-check script the skills module placed, for the first prompt.
+        st.checker_line =
+            skills::placed_checker(&layout.skills).map(|p| skills::checker_line(&p));
         // The engine's last word on its environment, now that the modules added theirs and the stage's kill switches are known. A refusal is a
         // line and the run goes on without what it would have added (as a tools module that cannot register goes on without tools).
         if let Err(e) = crate::engine::config::finalize_env(
@@ -2109,10 +2150,11 @@ async fn start_and_prompt(
                 delivery.as_ref(),
                 st.starter.as_ref(),
                 pushed.as_ref(),
-                &match &st.records_line {
-                    Some(line) => format!("{line}\n\n{first}"),
-                    None => first.to_string(),
-                },
+                &[st.records_line.as_deref(), st.checker_line.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .fold(first.to_string(), |text, line| format!("{line}\n\n{text}")),
             ),
             nudge,
             cancel: Some(controls.subscribe()),
@@ -2124,7 +2166,8 @@ async fn start_and_prompt(
                     cfg.direct.provider_retries,
                     cfg.direct.provider_retry_pause,
                 )
-                .with_log(app.log.clone());
+                .with_log(app.log.clone())
+                .with_lower_effort(lower_effort);
                 let retry = match &disk_check {
                     Some(check) => retry.with_disk(check.clone()),
                     None => retry,
@@ -3116,6 +3159,9 @@ struct Stop {
     n: u64,
     /// When the time its copy has in a process that ends after the copy is over.
     at: Instant,
+    /// Issue 885: when the request came, in Unix seconds. The notice of a stop copy that failed names it (`askedAt`): the notice
+    /// itself is written when the copy has failed, up to the copy's budget later.
+    asked_unix: i64,
 }
 
 /// What a look at the tree did.
@@ -4043,16 +4089,26 @@ impl Copies {
 
     /// One notice about the copies of the work (`reason` `copy_not_saved`).
     fn notify(&self, sentence: &str) {
-        self.rec.record(
-            EventType::TurnProgress,
-            serde_json::json!({
-                "turn": DIRECT_TURN,
-                "kind": "notify",
-                "reason": "copy_not_saved",
-                "outageMinutes": null,
-                "detail": sentence,
-            }),
-        );
+        self.notify_with(sentence, None);
+    }
+
+    /// Issue 885: [`Self::notify`] for the notice of a request to end, which names when the request came (`askedAt`, RFC 3339 UTC).
+    fn notify_asked(&self, sentence: &str, asked_unix: i64) {
+        self.notify_with(sentence, Some(format_rfc3339(asked_unix)));
+    }
+
+    fn notify_with(&self, sentence: &str, asked_at: Option<String>) {
+        let mut payload = serde_json::json!({
+            "turn": DIRECT_TURN,
+            "kind": "notify",
+            "reason": "copy_not_saved",
+            "outageMinutes": null,
+            "detail": sentence,
+        });
+        if let (Some(at), Some(o)) = (asked_at, payload.as_object_mut()) {
+            o.insert("askedAt".into(), serde_json::json!(at));
+        }
+        self.rec.record(EventType::TurnProgress, payload);
     }
 
     /// One look of the copy task: a copy when the tree changed since the last one, or when the engine's head is another commit
@@ -4236,7 +4292,11 @@ impl Copies {
         self.log
             .line("direct turn session ending: a copy of the work is saved at once");
         bound.asked_to_end(self.ends_after_copy.then_some(at));
-        Stop { n, at }
+        Stop {
+            n,
+            at,
+            asked_unix: now_unix(),
+        }
     }
 
     /// The worker's log line of a look that stored its copy. When a keep follows the look, the line waits for what
@@ -4354,7 +4414,7 @@ impl Copies {
 
     /// What the copy that a request to end asked for came to: logged, and when no copy could be saved the run is told
     /// ([`STOP_COPY_NOT_SAVED`]), once for the request and whatever was said before; no later failure of the streak is said after it.
-    fn stop_done(&self, looked: &Looked) {
+    fn stop_done(&self, looked: &Looked, asked: &Stop) {
         self.log.line(match looked {
             Looked::Stored { .. } => "direct turn session ending: a copy of the work was stored",
             Looked::Same => {
@@ -4365,7 +4425,7 @@ impl Copies {
         if matches!(looked, Looked::Failed) {
             self.failing
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            self.notify(STOP_COPY_NOT_SAVED);
+            self.notify_asked(STOP_COPY_NOT_SAVED, asked.asked_unix);
         }
     }
 
@@ -4827,7 +4887,7 @@ fn start_snapshots(
                 }
             }
             if let Some(asked) = stop {
-                copies.stop_done(&looked);
+                copies.stop_done(&looked, &asked);
                 ending.saved(asked.n);
                 // A process that ends after the copy tries nothing more; the first process of its machine runs on.
                 trying_again |= !copies.ends_after_copy && matches!(looked, Looked::Failed);
@@ -4996,6 +5056,22 @@ impl<'a> EndCreds<'a> {
 /// How the end sequence's error starts when the git settings were not put back (`git_settings::put_back`).
 const SETTINGS_NOT_BACK: &str = "restore git settings: ";
 
+/// Issue 605: the upload error of an end-of-run object that agentd could not write over the foreign one: `upload: <object>: agentd's own
+/// object could not be written over it: <why>`. The conflict's own sentence is the classification's detail and is not repeated here.
+fn not_replaced_upload(object: &str, why: &str) -> String {
+    format!("upload: {object}: {}", not_replaced_text(why))
+}
+
+/// Issue 605: the upload error after a bundle conflict once a summary conflict takes the detail: the bundle's conflict sentence, then
+/// what the upload error said already (why the bundle was not replaced), so each conflict is said once in the final error.
+fn bundle_conflict_kept(earlier: Option<String>) -> String {
+    let bundle = format!("upload: {}", upload_conflict_text(BUNDLE_OBJECT));
+    match earlier {
+        Some(e) => format!("{bundle}; {}", e.trim_start_matches("upload: ")),
+        None => bundle,
+    }
+}
+
 /// The turn's `error`: the stop's detail (a stop that is not "reported done"), the upload failure and what the end sequence could
 /// not do, on one scrubbed line without the session's secrets; `None` when there is nothing to say.
 fn compose_error(
@@ -5012,7 +5088,24 @@ fn compose_error(
     }
     parts.extend(upload_error.clone());
     parts.extend(errors.iter().cloned());
-    (!parts.is_empty()).then(|| scrub_detail(&secrets.redact(&parts.join("; "))))
+    (!parts.is_empty()).then(|| scrub_detail(&secrets.redact(&join_error_parts(&parts))))
+}
+
+/// The parts of a turn's error joined as run-session joins the parts of a detail: one space after a part that ends a
+/// sentence (a period, an exclamation mark or a question mark), "; " after any other. A sentence end is never followed by a semicolon.
+fn join_error_parts(parts: &[String]) -> String {
+    let mut joined = String::new();
+    for part in parts {
+        if !joined.is_empty() {
+            joined.push_str(if joined.ends_with(['.', '!', '?']) {
+                " "
+            } else {
+                "; "
+            });
+        }
+        joined.push_str(part);
+    }
+    joined
 }
 
 fn outcome_word(o: TurnOutcome) -> &'static str {
@@ -5032,6 +5125,36 @@ pub fn report_step_applies(outcome: DirectOutcome) -> bool {
         outcome,
         DirectOutcome::StoppedByUser | DirectOutcome::StoppedTimeout
     )
+}
+
+/// The words that begin every line the end sequence writes about [`workspace::reattach_head`].
+pub const HEAD_BACK: &str = "direct turn head back on the run's branch: ";
+
+/// Issue 879: [`workspace::reattach_head`] at the end of a run, with one log line when HEAD was elsewhere. A failure is logged and the end
+/// sequence goes on as before: the end commit is made on HEAD as it is, and the saved copy holds the tree either way.
+async fn reattach_head(app: &App, wt: &workspace::Worktree) {
+    match workspace::reattach_head(wt).await {
+        Ok(workspace::HeadPlace::OnBranch) => {}
+        Ok(workspace::HeadPlace::Moved {
+            left_on,
+            at,
+            branch_at,
+            carried,
+        }) => app.log.line(&if carried {
+            format!(
+                "{HEAD_BACK}the engine left {left_on} at {at}, which descends from the run's branch; the branch now stands there"
+            )
+        } else {
+            format!(
+                "{HEAD_BACK}the engine left {left_on} at {at}; the branch keeps {branch_at}, and the end commit records the tree the \
+                 engine left on top of it"
+            )
+        }),
+        Err(e) => app.log.line(&format!(
+            "{HEAD_BACK}not done: {}; the end commit is made where HEAD stands",
+            scrub_detail(&e.to_string())
+        )),
+    }
 }
 
 /// The words that begin every line the end sequence writes about [`workspace::commit_missed_edits`] (issue 1119).
@@ -5397,12 +5520,16 @@ async fn finish(
     let mut summary_pin: Option<OutputPin> = None;
     // The one take of the end sequence; an upload asks again only after a refresh that may be answered a moment later.
     let mut end_creds = EndCreds::take(app).await;
-    let s3_objects = S3Objects::new(req.region.clone(), app.cfg.s3_endpoint.clone());
+    // Issue 605: an upload of the end has 120 s and one second more for each MiB of its file, up to the stage's ceiling.
+    let s3_objects = S3Objects::new(req.region.clone(), app.cfg.s3_endpoint.clone())
+        .with_upload_time(app.cfg.direct.upload_time());
     let bucket = s3::split_uri(&req.request.uri)
         .map(|(b, _)| b.to_string())
         .unwrap_or_default();
     let pause = app.cfg.direct.upload_retry_pause;
     if let Some(wt) = st.wt.as_ref().filter(|_| no_git.is_none()) {
+        // Issue 879: HEAD back on the run's branch before anything reads it, so the end commit lands on the branch the bundle holds.
+        reattach_head(app, wt).await;
         let before = workspace::head(wt).await.ok();
         // Read before the harness makes its own commit below: `before` is the commit the engine left last, the newest of the run's own.
         flow = Some(flow::of_run(wt, before.as_deref(), st.base.as_deref(), &raw.message).await);
@@ -5556,10 +5683,11 @@ async fn finish(
                     // Another writer's object is under the one key worker-api accepts. agentd records the conflict, then writes its
                     // own bundle over it (the versioned bucket keeps the foreign object as an earlier version). The run stays a
                     // conflict; the head is delivered only when agentd's own bundle is the object under the key.
+                    // Issue 605: the conflict's sentence is the detail of `classify::upload_conflict` below, so the upload error does not
+                    // say it again; it says only why agentd's own bundle could not be written over the foreign one.
                     Ok((PutNew::Exists, _)) => {
                         conflict = Some(BUNDLE_OBJECT);
                         let text = upload_conflict_text(BUNDLE_OBJECT);
-                        upload_error = Some(format!("upload: {text}"));
                         rec.record(
                             EventType::TurnProgress,
                             upload_conflict_payload(BUNDLE_OBJECT),
@@ -5585,8 +5713,7 @@ async fn finish(
                                     "direct turn bundle not replaced: {}",
                                     scrub_detail(&e)
                                 ));
-                                upload_error =
-                                    Some(format!("upload: {text}; {}", not_replaced_text(&e)));
+                                upload_error = Some(not_replaced_upload(BUNDLE_OBJECT, &e));
                             }
                         }
                     }
@@ -5827,16 +5954,18 @@ async fn finish(
                 // (turn.ended, turn-complete, `result.json`, the log), the conflict is recorded, and agentd writes its own summary over
                 // the foreign one, reclassified the same way so that what run-session reads names the conflict. The versioned bucket
                 // keeps the foreign object as an earlier version.
+                // Issue 605: the detail of `classify::upload_conflict` says the summary's conflict, so the upload error does not. A
+                // bundle conflict before it was said by the detail until now: its sentence moves to the upload error, once.
                 Ok((PutNew::Exists, _)) => {
+                    if conflict == Some(BUNDLE_OBJECT) {
+                        upload_error = Some(bundle_conflict_kept(upload_error.take()));
+                    }
                     conflict = Some(SUMMARY_OBJECT);
                     classified = classify::upload_conflict(SUMMARY_OBJECT);
                     rec.record(
                         EventType::TurnProgress,
                         upload_conflict_payload(SUMMARY_OBJECT),
                     );
-                    upload_error.get_or_insert_with(|| {
-                        format!("upload: {}", upload_conflict_text(SUMMARY_OBJECT))
-                    });
                     app.log.line(&format!(
                         "direct turn summary upload conflict: {}",
                         upload_conflict_text(SUMMARY_OBJECT)
@@ -5871,9 +6000,14 @@ async fn finish(
                                 "direct turn summary not replaced: {}",
                                 scrub_detail(&e)
                             ));
-                            let text = upload_conflict_text(SUMMARY_OBJECT);
-                            upload_error =
-                                Some(format!("upload: {text}; {}", not_replaced_text(&e)));
+                            let not_replaced = not_replaced_upload(SUMMARY_OBJECT, &e);
+                            upload_error = Some(match upload_error.take() {
+                                Some(earlier) => format!(
+                                    "{earlier}; {}",
+                                    not_replaced.trim_start_matches("upload: ")
+                                ),
+                                None => not_replaced,
+                            });
                         }
                     }
                 }
@@ -6034,4 +6168,51 @@ async fn finish(
     }
     hooks.event(&Event::RunEnded);
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stopped(detail: &str) -> Classified {
+        Classified {
+            outcome: DirectOutcome::StoppedOther,
+            turn_outcome: TurnOutcome::Failed,
+            detail: Some(detail.to_string()),
+            fault_hint: None,
+        }
+    }
+
+    // Issue 906: a part that ends a sentence is followed by one space, never by "; ".
+    #[test]
+    fn compose_error_puts_no_semicolon_after_a_sentence_end() {
+        let secrets = SecretSet::default();
+        let upload = Some("summary.json was not uploaded: AccessDenied".to_string());
+        let errors = vec!["the checkout was not tidied".to_string()];
+        assert_eq!(
+            compose_error(
+                &stopped("The harness ended the run: 5 rounds in a row changed no file."),
+                &upload,
+                &errors,
+                &secrets,
+            )
+            .as_deref(),
+            Some(
+                "The harness ended the run: 5 rounds in a row changed no file. summary.json was not uploaded: AccessDenied; the checkout was not tidied"
+            )
+        );
+        assert_eq!(
+            compose_error(&stopped("Which database?"), &None, &errors, &secrets).as_deref(),
+            Some("Which database? the checkout was not tidied")
+        );
+        assert_eq!(
+            compose_error(&stopped("It gave up!"), &None, &errors, &secrets).as_deref(),
+            Some("It gave up! the checkout was not tidied")
+        );
+        // A part with no sentence end keeps the joiner.
+        assert_eq!(
+            compose_error(&stopped("exit status 3"), &upload, &[], &secrets).as_deref(),
+            Some("exit status 3; summary.json was not uploaded: AccessDenied")
+        );
+    }
 }

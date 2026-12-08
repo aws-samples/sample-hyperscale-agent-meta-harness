@@ -10,7 +10,8 @@
 //!   it with `CreateBranch`, which cannot move an existing branch.
 //! - `push-pr` (P15, C5): push the verified bundle's head to `refs/heads/harness/<runId>` only,
 //!   open one pull request to `main` and attach `hamh-prcheck-required` when the head has a root `buildspec.yml` for
-//!   the check to run, then post the table comments, except on a
+//!   the check to run and the pull request targets `main`, the one destination the check starts for,
+//!   then post the table comments, except on a
 //!   pull request with no commits, which CodeCommit opens but takes no comment on.
 //!
 //! Target checks come first, in this order and before any repository read or push: scheme and
@@ -18,10 +19,10 @@
 
 use crate::bundle::load_verified;
 use crate::checks::{
-    BUILD_FILE, DESTINATION_BRANCH, DESTINATION_REF, HarnessRef, NO_CHECK_NOTE, PRCHECK_RULE,
-    check_allowlisted, check_comment, check_head_sha, check_new_repo_name, check_pr_text,
-    check_repository_arn, codecommit_name_in, harness_ref, is_build_file, normalize_base_ref,
-    pr_console_url, prcheck_rule_content, pull_request_id_in, push_ref,
+    BUILD_FILE, DESTINATION_BRANCH, DESTINATION_REF, HarnessRef, NO_CHECK_NOTE, NOT_MAIN_NOTE,
+    PRCHECK_RULE, check_allowlisted, check_comment, check_head_sha, check_new_repo_name,
+    check_pr_text, check_repository_arn, codecommit_name_in, harness_ref, is_build_file,
+    normalize_base_ref, pr_console_url, prcheck_rule_content, pull_request_id_in, push_ref,
 };
 use crate::credential::rfc3339;
 use crate::error::DeliveryError;
@@ -442,7 +443,8 @@ pub struct PushPrOutput {
     pub revision_id: String,
     pub source_ref: String,
     pub head_sha: String,
-    /// The check rule the pull request carries: `hamh-prcheck-required`, or none when the head has no root `buildspec.yml`.
+    /// The check rule the pull request carries: `hamh-prcheck-required`, or none when the head has no root `buildspec.yml` or the pull
+    /// request targets another branch than `main`.
     pub approval_rules: Vec<String>,
     /// The comments posted, the no-check note included: 0 on a pull request with no commits.
     pub comments: usize,
@@ -1055,9 +1057,17 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
                 pr.pull_request_id, pr.source_commit, r.head_sha
             )));
         }
-        // Without a build file no rule is attached: nothing could satisfy it. A rule that an earlier delivery of this pull request attached
-        // (an older gateway, a retry) is never taken away, so it is kept and reported.
-        let checked = has_build_file || self.has_check_rule(&pr.pull_request_id).await?;
+        // Without a build file no rule is attached: nothing could satisfy it. Nor into another branch than main: the PR check
+        // starts only for a pull request into main. A rule that an earlier delivery of this pull request attached (an older gateway, a
+        // retry) is never taken away, so it is kept and reported.
+        let into_main = destination_ref == DESTINATION_REF;
+        let checked =
+            (has_build_file && into_main) || self.has_check_rule(&pr.pull_request_id).await?;
+        let no_check_note = if has_build_file {
+            NOT_MAIN_NOTE
+        } else {
+            NO_CHECK_NOTE
+        };
         let rules: Vec<(&str, String)> = if checked {
             vec![(PRCHECK_RULE, prcheck_rule_content(&self.stage))]
         } else {
@@ -1120,7 +1130,7 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             self.post(
                 &name,
                 &pr,
-                NO_CHECK_NOTE,
+                no_check_note,
                 format!("hamh-pr-{}-nocheck", r.run_id),
             )
             .await?;

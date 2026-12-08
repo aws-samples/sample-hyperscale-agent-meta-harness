@@ -438,6 +438,50 @@ fn the_commands_listed_are_the_offered_actions() {
     assert_eq!(q.commands(RUN).len(), 2);
 }
 
+/// Issue 876: a question that offers two routes (inference profiles) of one model printed the model's alias twice in the switch line
+/// (`switch model (opus, opus)`), so the line did not say which route a choice takes. Each choice is named once, and a route that shares
+/// its alias with another offered route is named by its id, which `ham try-model` takes as typed.
+#[test]
+fn i876_the_switch_choices_name_each_offered_route_once() {
+    let v = view_of(vec![question(
+        10,
+        "engine_died",
+        json!({
+            "options": ["try_model"], "canContinue": true,
+            "models": [
+                {"id": "us.anthropic.claude-opus-5-5", "name": "Claude Opus 5.5", "contextTokens": 200000},
+                {"id": "global.anthropic.claude-opus-5-5", "name": "Claude Opus 5.5", "contextTokens": 200000},
+                {"id": "global.anthropic.claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "contextTokens": 200000}
+            ]
+        }),
+    )]);
+    let q = v.input.open.unwrap();
+    let cmds = q.commands(RUN);
+    let line = cmds
+        .iter()
+        .find(|c| c.starts_with("ham try-model"))
+        .unwrap();
+    let inside = line
+        .rsplit_once('(')
+        .and_then(|(_, r)| r.strip_suffix(')'))
+        .unwrap();
+    let names: Vec<&str> = inside.split(", ").collect();
+    assert_eq!(names.len(), 3, "{line}");
+    let mut unique = names.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len(), "an alias repeats: {line}");
+    assert!(names.contains(&"sonnet"), "{line}");
+    for id in [
+        "us.anthropic.claude-opus-5-5",
+        "global.anthropic.claude-opus-5-5",
+    ] {
+        assert!(names.contains(&id), "{line}");
+        let m = ham_core::input::resolve_offered(id, &q.models).unwrap();
+        assert_eq!(m.id, id);
+    }
+}
+
 #[test]
 fn a_typed_model_is_matched_to_a_route_the_question_offers() {
     let q = request_with(&["try_model", "finish"], true);

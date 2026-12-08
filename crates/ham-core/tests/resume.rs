@@ -432,3 +432,29 @@ fn i1157_a_run_whose_files_were_uploaded_is_left_and_says_why() {
     assert!(why.contains(&format!("ham continue {A}")), "{why}");
     assert!(why.contains("--attach"), "{why}");
 }
+
+// Issue 876: the dry run of a named run that ended `complete` (or any status the service refuses) said "would start a follow-up run";
+// the real command is refused. The plan leaves such a run with the service's own reason, so the dry run says what the real call would.
+#[test]
+fn i876_a_named_run_the_service_would_refuse_is_left_with_its_reason() {
+    for (status, word) in [
+        ("complete", "is complete"),
+        ("active", "has not ended"),
+        ("blocked", "is blocked"),
+        ("cleared", "was cleared"),
+        ("budget_limited", "is budget_limited"),
+    ] {
+        let row = run(A, status, None, None);
+        let plan = resume::named(A, Some(&row));
+        assert!(plan.resume.is_empty(), "{status}: {plan:?}");
+        assert_eq!(plan.skipped.len(), 1, "{status}: {plan:?}");
+        let why = &plan.skipped[0].why;
+        assert!(why.contains(word), "{status}: {why}");
+    }
+    for status in ["paused", "stalled"] {
+        let row = run(A, status, Some("follow_up"), None);
+        assert_eq!(resume::named(A, Some(&row)).resume, [A], "{status}");
+    }
+    // No row read: the run is sent, and the service decides.
+    assert_eq!(resume::named(A, None).resume, [A]);
+}

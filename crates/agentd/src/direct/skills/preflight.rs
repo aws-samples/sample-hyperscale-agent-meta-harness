@@ -229,35 +229,29 @@ pub fn check_placed_listing_in(
     Ok(())
 }
 
-/// Runs the listing command as launched (`spec`), cut off after `limit`, and returns its rows.
+/// Runs the listing command as launched (`spec`), cut off after `limit`, and returns its rows, read in full from a file
+/// (`crate::direct::preflight::run_listing_command`, issue 1194).
 pub async fn run_skills_listing(
     spec: &LaunchSpec,
     limit: Duration,
 ) -> Result<Vec<ListedSkill>, String> {
-    let argv = crate::engine::command_argv(spec).map_err(|e| format!("skills preflight: {e}"))?;
-    let joined = std::env::join_paths(&spec.path).map_err(|e| format!("skills preflight: {e}"))?;
-    let mut cmd = tokio::process::Command::new(&argv[0]);
-    cmd.args(&argv[1..])
-        .env_clear()
-        .env("PATH", joined)
-        .env("LANG", "C.UTF-8")
-        .env("TERM", "dumb")
-        .envs(&spec.env)
-        .current_dir(&spec.cwd)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
+    use crate::direct::preflight::{ListingFailure, run_listing_command};
     let secs = limit.as_secs();
-    let out = tokio::time::timeout(limit, cmd.output())
+    let out = run_listing_command(spec, limit, false)
         .await
-        .map_err(|_| format!("skills preflight: the listing did not finish in {secs} s"))?
-        .map_err(|e| format!("skills preflight: the listing did not start: {e}"))?;
+        .map_err(|e| match e {
+            ListingFailure::TimedOut => {
+                format!("skills preflight: the listing did not finish in {secs} s")
+            }
+            ListingFailure::NotStarted(e) => {
+                format!("skills preflight: the listing did not start: {e}")
+            }
+        })?;
     if !out.status.success() {
         return Err(format!(
             "skills preflight: the listing exited with {}",
             out.status
         ));
     }
-    parse_skills_listing(&String::from_utf8_lossy(&out.stdout))
-        .map_err(|e| format!("skills preflight: {e}"))
+    parse_skills_listing(&out.stdout).map_err(|e| format!("skills preflight: {e}"))
 }

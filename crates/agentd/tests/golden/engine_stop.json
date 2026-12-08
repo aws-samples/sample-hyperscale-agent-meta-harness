@@ -296,6 +296,14 @@
     },
     {
       "payload": {
+        "kind": "message",
+        "text": "Still polling.",
+        "turn": 1
+      },
+      "type": "turn.progress"
+    },
+    {
+      "payload": {
         "savedCopy": {
           "at": "<time>",
           "count": 1,
@@ -424,7 +432,7 @@
     "usage": null,
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.78.0"
+      "protocol": "1.79.0"
     }
   },
   "wire": [

@@ -12,6 +12,8 @@
 //!   client at all. `doom_loop` is `deny`: the third identical call is refused by a rule, the model reads the error and changes course (a rule
 //!   denial does not end the loop; only a user's rejection does). `external_directory` is `allow`: the operating system's sandbox, not the
 //!   engine's own ask, is the boundary of the tree. `question`, `plan_enter` and `plan_exit` are `deny`: they are the tools that wait for a person.
+//!   `websearch` is `deny`: the session has no general web egress, so the engine's own search cannot reach the web; web research goes through
+//!   `ham-research` (agentd's research module and the stage's research route), as for every engine.
 //! - `instructions` and `skills.paths` name the placed rules and skills, which the engine-neutral layer puts in a folder the engine cannot write.
 //! - `plugins`: one entry, the folder `plugins/hamh-shell-limit` under the harness's root by its absolute path, with
 //!   `options.timeoutMs`, the run's command time limit. The pinned engine reads no variable and no configuration key for the limit of its shell
@@ -122,6 +124,9 @@ fn permission(line: Line) -> Value {
         "question": "deny",
         "plan_enter": "deny",
         "plan_exit": "deny",
+        // The engine's own web search stays off: the session has no general web egress (the VPC allowlist drops every other host), so the
+        // tool cannot reach the web. Web research goes through `ham-research`, agentd's loopback research API and the stage's research route,
+        // the same path for every engine (issue 1189).
         "websearch": "deny",
     });
     // v2 has no `doom_loop` action.

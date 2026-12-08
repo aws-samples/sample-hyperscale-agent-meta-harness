@@ -52,6 +52,9 @@ research-api = { path = "crates/research-api" }
 # The one-pass matcher of the run's secret values (harness-core `redact::ValueMatcher`, issue 1167): the version Cargo.lock already
 # holds through regex, so the lock gains no crate.
 aho-corasick = "=1.1.5"
+# The counting allocator of the client's allocation test: a dev-dependency only, so no
+# crate gives up `unsafe_code = "forbid"` for an allocator of its own; it replaces the global allocator of the one test program that uses it.
+allocation-counter = "=0.8.1"
 aws-config = { version = "=1.12.0", default-features = false, features = ["rt-tokio", "behavior-version-latest", "default-https-client", "credentials-process"] }
 # aws-config for ham: no default HTTPS client, whose native root store links Security.framework and
 # does not link for aarch64-apple-darwin under zig (S11); ham reads profile credentials only.

@@ -1,0 +1,684 @@
+From 2e249ab81f2e9084f1bcdfcfa39a492d58bd8c54 Mon Sep 17 00:00:00 2001
+From: ham agent <agent@harness.invalid>
+Date: Mon, 7 Dec 2026 17:36:30 +0000
+Subject: [PATCH] feat(acp): offer a per-session effort option of category
+ thought_level
+
+Issue 1198: Bedrock content-filters some Claude prompts at xhigh
+(output_config effort "max"); the harness then lowers the same session
+to high through session/set_config_option and retries once. Cline
+listed no such option and read the effort once from --thinking.
+
+- session/new and session/load list "effort" (category thought_level,
+  values low, medium, high, xhigh) with the level the launch resolved;
+  a launch without a --thinking level lists none.
+- setSessionConfigOption accepts "effort", stores it on that ACP session
+  only, and answers with the full configOptions; an unknown value, or
+  any value on a session without reasoning, is refused with
+  invalidParams.
+- A live session gets the level through ClineCore
+  updateSessionConnection (thinking true + reasoningEffort), which
+  updates the session config the runtime rebuilds its model and model
+  options from on every run: same session, same model, history kept.
+  buildConfig reads the session level for a session started later.
+
+Test: bun run --cwd apps/cli test:unit src/acp/acpAgent.effort.test.ts
+exits 0, 4 passed (red at the previous commit: 3 failed, "Unknown
+config option: effort"). All src/acp tests: 91 passed with the
+session CLINE_*/AWS_* variables unset (5 compaction tests fail with
+them set, also at the base).
+
+Flow: full
+---
+ AGENTS.md                                |   2 +
+ apps/cli/README.md                       |   2 +-
+ apps/cli/src/acp/acpAgent.effort.test.ts | 419 +++++++++++++++++++++++
+ apps/cli/src/acp/acpAgent.ts             |  63 +++-
+ apps/cli/src/acp/effort.ts               |  49 +++
+ 5 files changed, 532 insertions(+), 3 deletions(-)
+ create mode 100644 apps/cli/src/acp/acpAgent.effort.test.ts
+ create mode 100644 apps/cli/src/acp/effort.ts
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 49cfa3b..3ebdab7 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -13,6 +13,8 @@ Don't add `.changeset/` files or other per-PR changelog entries; changesets aren
+ - SDK packages (`@cline/shared|llms|agents|core|sdk`) resolve each other through compiled `dist/` (their `exports` point only at `dist/`, with no `development` source condition). You **must** run `bun run build:sdk` after changing SDK dependencies/source before running the CLI or SDK tests, otherwise imports fail with missing `@cline/*` / missing `dist/` errors. Running processes do **not** hot-reload SDK source changes — rebuild and restart.\
+ - Known cloud-env test artifact: `@cline/core` test `src/services/workspace/workspace-manifest.test.ts > readGitWorkspaceState > prefers origin and returns the current branch` fails because cloud VMs configure git `insteadOf` rules that rewrite GitHub remotes to `https://x-access-token:...@github.com/...`. This is an environment artifact, not a code bug.
+ - Some `@cline/cli` e2e assertions (`bun -F @cline/cli test:e2e`) may fail on exact tool-listing string formats; treat as pre-existing test drift, not an environment problem.
++- A shell that a Cline/ACP host started inherits its `CLINE_*`/`AWS_*` variables (for example `CLINE_PROVIDER_SETTINGS_PATH`, `CLINE_SESSION_BACKEND_MODE`). They override the temp settings unit tests write, so `bun run --cwd apps/cli test` then fails in the `acpAgent.compaction` and `run-zen` tests. Run the unit suites with those variables unset (`env | grep -oE '^(CLINE|AWS)_[A-Z0-9_]+'` lists them). (2026-12-07 17:48 UTC)
++- ACP sessions started with `--thinking` at a level other than `none` list an `effort` config option (category `thought_level`). `setSessionConfigOption` changes it for that session only, through `ClineCore.updateSessionConnection`; the runtime rebuilds the model from the session config on every run. The wire test is `apps/cli/src/acp/acpAgent.effort.test.ts`. (2026-12-07 17:48 UTC)
+ 
+ ### GUI display
+ - A virtual X display is live at **`DISPLAY=:1`** (the same desktop used for screenshots). GUI apps (VS Code, the Tauri desktop window) launched with `DISPLAY=:1` render there and can be screenshotted — no need to start your own `xvfb`. Prefer starting long-running GUI/dev processes in a `tmux` session (see the tmux guidance) so they survive.
+diff --git a/apps/cli/README.md b/apps/cli/README.md
+index 2feead9..54ecc5c 100644
+--- a/apps/cli/README.md
++++ b/apps/cli/README.md
+@@ -257,7 +257,7 @@ Schedules can route results back to chat surfaces with `--delivery-adapter`, `--
+ | `-c, --cwd <path>` | Working directory for tools |
+ | `--config <path>` | Configuration directory (used for CLI home resolution) |
+ | `--hooks-dir <path>` | Additional hooks directory hint for runtime hook injection |
+-| `--acp` | ACP (Agent Client Protocol) mode |
++| `--acp` | ACP (Agent Client Protocol) mode. With `--thinking` set to a level other than `none`, each ACP session also lists an `effort` config option (category `thought_level`: `low`, `medium`, `high`, `xhigh`) that `session/set_config_option` changes for that session's next model request; with `--thinking none` or no `--thinking` no such option is listed |
+ | `--thinking [none\|low\|medium\|high\|xhigh]` | Model thinking level when supported. Defaults to `medium` when the flag is provided without a level. Without the flag, the CLI uses the level you last chose with `/model`, or the provider default. |
+ | `--compaction <agentic\|basic\|off>` | Context compaction mode. Defaults to `agentic`; use `basic` for local truncation or `off` to disable. |
+ | `--retries <count>` | Maximum consecutive mistakes (retries) before halting (default: `3`) |
+diff --git a/apps/cli/src/acp/acpAgent.effort.test.ts b/apps/cli/src/acp/acpAgent.effort.test.ts
+new file mode 100644
+index 0000000..7c5dcea
+--- /dev/null
++++ b/apps/cli/src/acp/acpAgent.effort.test.ts
+@@ -0,0 +1,419 @@
++import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { crc32 } from "node:zlib";
++import type {
++	AgentSideConnection,
++	SessionConfigOption,
++} from "@agentclientprotocol/sdk";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++vi.mock("../runtime/prompt", () => ({
++	resolveSystemPrompt: vi.fn(async () => "PROMPT"),
++}));
++vi.mock("@cline/core", async (importOriginal) => {
++	const actual = await importOriginal<typeof import("@cline/core")>();
++	return {
++		...actual,
++		Llms: {
++			...actual.Llms,
++			getModelsForProvider: vi.fn(async () => ({
++				"us.anthropic.claude-sonnet-5": { name: "Claude Sonnet 5" },
++			})),
++			getProvider: vi.fn(async (id: string) => ({
++				id,
++				name: id,
++				defaultModelId: "us.anthropic.claude-sonnet-5",
++			})),
++		},
++	};
++});
++
++import { AcpAgent } from "./acpAgent";
++
++const MODEL = "us.anthropic.claude-sonnet-5";
++
++/** One Converse request the stand-in Bedrock transport received. */
++interface ConverseCall {
++	/** The model id from the request path `/model/<id>/converse-stream`. */
++	modelId: string;
++	body: {
++		messages?: Array<{ role: string; content: Array<{ text?: string }> }>;
++		additionalModelRequestFields?: {
++			output_config?: { effort?: string };
++			thinking?: unknown;
++		};
++	};
++}
++
++const conn = {
++	sessionUpdate: vi.fn(async () => {}),
++} as unknown as AgentSideConnection;
++
++function bodyText(body: unknown): string {
++	if (typeof body === "string") return body;
++	if (body instanceof Uint8Array) return new TextDecoder().decode(body);
++	if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
++	return "{}";
++}
++
++/** An AWS event-stream frame (the ConverseStream wire format). */
++function frame(headers: Record<string, string>, payload: string): Uint8Array {
++	const enc = new TextEncoder();
++	const headerBytes: number[] = [];
++	for (const [name, value] of Object.entries(headers)) {
++		const n = enc.encode(name);
++		const v = enc.encode(value);
++		headerBytes.push(n.length, ...n, 7, v.length >> 8, v.length & 255, ...v);
++	}
++	const body = enc.encode(payload);
++	const total = 12 + headerBytes.length + body.length + 4;
++	const out = new Uint8Array(total);
++	const view = new DataView(out.buffer);
++	view.setUint32(0, total);
++	view.setUint32(4, headerBytes.length);
++	view.setUint32(8, crc32(out.subarray(0, 8)));
++	out.set(headerBytes, 12);
++	out.set(body, 12 + headerBytes.length);
++	view.setUint32(total - 4, crc32(out.subarray(0, total - 4)));
++	return out;
++}
++
++function event(type: string, payload: unknown): Uint8Array {
++	return frame(
++		{
++			":message-type": "event",
++			":event-type": type,
++			":content-type": "application/json",
++		},
++		JSON.stringify(payload),
++	);
++}
++
++/** A complete ConverseStream answer: one text block, then end_turn. */
++function converseAnswer(text: string): Response {
++	const frames = [
++		event("messageStart", { role: "assistant" }),
++		event("contentBlockDelta", { contentBlockIndex: 0, delta: { text } }),
++		event("contentBlockStop", { contentBlockIndex: 0 }),
++		event("messageStop", { stopReason: "end_turn" }),
++		event("metadata", {
++			usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
++			metrics: { latencyMs: 1 },
++		}),
++	];
++	return new Response(
++		new ReadableStream({
++			start(controller) {
++				for (const f of frames) controller.enqueue(f);
++				controller.close();
++			},
++		}),
++		{
++			status: 200,
++			headers: { "content-type": "application/vnd.amazon.eventstream" },
++		},
++	);
++}
++
++/** Stand-in Bedrock transport: records every Converse body and answers it. */
++function stubBedrock(): ConverseCall[] {
++	const calls: ConverseCall[] = [];
++	vi.stubGlobal(
++		"fetch",
++		vi.fn(async (input: unknown, init?: RequestInit) => {
++			const url =
++				typeof input === "string"
++					? input
++					: input instanceof URL
++						? input.href
++						: (input as Request).url;
++			if (!url.includes("bedrock-runtime")) {
++				return new Response("{}", { status: 404 });
++			}
++			const path = decodeURIComponent(new URL(url).pathname);
++			const modelId = path.replace(/^\/model\//, "").replace(/\/[^/]+$/, "");
++			calls.push({ modelId, body: JSON.parse(bodyText(init?.body)) });
++			return converseAnswer(`answer ${calls.length}`);
++		}),
++	);
++	return calls;
++}
++
++function effortOption(
++	options: SessionConfigOption[] | null | undefined,
++): SessionConfigOption | undefined {
++	return options?.find((o) => o.id === "effort");
++}
++
++function effortOf(call: ConverseCall | undefined): string | undefined {
++	return call?.body.additionalModelRequestFields?.output_config?.effort;
++}
++
++function texts(call: ConverseCall | undefined): string[] {
++	return (call?.body.messages ?? []).flatMap((m) =>
++		m.content.map((c) => c.text ?? ""),
++	);
++}
++
++async function prompt(agent: AcpAgent, sessionId: string, text: string) {
++	return agent.prompt({ sessionId, prompt: [{ type: "text", text }] });
++}
++
++// Issue 1198: an ACP client lowers a session's reasoning effort (xhigh ->
++// high) on the same model through an option of category thought_level, and
++// the next model request of that session carries the new level.
++describe("ACP session effort option", () => {
++	const saved = { ...process.env };
++	let dir: string;
++
++	beforeEach(() => {
++		dir = mkdtempSync(join(tmpdir(), "acp-effort-"));
++		process.env = { ...saved };
++		// A shell started by a Cline/ACP host carries its CLINE_*/AWS_* paths
++		// (CLINE_SESSION_DATA_DIR, CLINE_DB_DATA_DIR, ...); they would send this
++		// test's sessions into the host's own data dir.
++		for (const key of Object.keys(process.env)) {
++			if (/^(CLINE|AWS)_/.test(key)) delete process.env[key];
++		}
++		process.env.HOME = join(dir, "home");
++		process.env.CLINE_DATA_DIR = join(dir, "data");
++		process.env.CLINE_PROVIDER = "bedrock";
++		process.env.CLINE_MODEL = MODEL;
++		process.env.CLINE_SESSION_BACKEND_MODE = "local";
++		process.env.AWS_ACCESS_KEY_ID = "ASIA-test-1198";
++		process.env.AWS_SECRET_ACCESS_KEY = "role-secret-1198";
++		process.env.AWS_SESSION_TOKEN = "role-session-token-1198";
++		process.env.AWS_REGION = "us-west-2";
++		process.env.AWS_CONFIG_FILE = join(dir, "no-aws-config");
++		process.env.AWS_SHARED_CREDENTIALS_FILE = join(dir, "no-aws-credentials");
++		process.env.AWS_EC2_METADATA_DISABLED = "true";
++		delete process.env.AWS_PROFILE;
++		delete process.env.AWS_BEARER_TOKEN_BEDROCK;
++		delete process.env.CLINE_API_KEY;
++		const settingsDir = join(dir, "data", "settings");
++		mkdirSync(settingsDir, { recursive: true });
++		const path = join(settingsDir, "providers.json");
++		writeFileSync(
++			path,
++			JSON.stringify({
++				version: 1,
++				lastUsedProvider: "bedrock",
++				modes: {},
++				providers: {
++					bedrock: {
++						settings: {
++							provider: "bedrock",
++							model: MODEL,
++							aws: { region: "us-west-2", authentication: "iam" },
++						},
++						updatedAt: "2026-12-07T00:00:00.000Z",
++						tokenSource: "manual",
++					},
++				},
++			}),
++		);
++		process.env.CLINE_PROVIDER_SETTINGS_PATH = path;
++	});
++
++	afterEach(() => {
++		process.env = { ...saved };
++		vi.unstubAllGlobals();
++	});
++
++	function xhighAgent(): AcpAgent {
++		return new AcpAgent(conn, {
++			localBackend: true,
++			reasoning: { thinking: true, reasoningEffort: "xhigh" },
++		});
++	}
++
++	it("lowers the next Converse request from max to high on the same model, keeping the conversation", async () => {
++		const calls = stubBedrock();
++		const agent = xhighAgent();
++		const created = await agent.newSession({ cwd: dir, mcpServers: [] });
++
++		const first = await prompt(agent, created.sessionId, "first question");
++		expect(first.stopReason).toBe("end_turn");
++		// The session is persisted under this test's own data dir, never in a
++		// data dir the shell inherited from its host.
++		expect(readdirSync(join(dir, "data", "sessions")).length).toBeGreaterThan(
++			0,
++		);
++		expect(calls).toHaveLength(1);
++		expect(calls[0]?.modelId).toBe(MODEL);
++		expect(effortOf(calls[0])).toBe("max");
++
++		const changed = await agent.setSessionConfigOption({
++			sessionId: created.sessionId,
++			configId: "effort",
++			value: "high",
++		});
++
++		// session/new listed the option with the level the launch resolved.
++		const listed = effortOption(created.configOptions);
++		expect(listed).toMatchObject({
++			type: "select",
++			id: "effort",
++			category: "thought_level",
++			currentValue: "xhigh",
++		});
++		expect(
++			(listed as { options?: Array<{ value: string }> }).options?.map(
++				(o) => o.value,
++			),
++		).toEqual(["low", "medium", "high", "xhigh"]);
++
++		expect(effortOption(changed.configOptions)).toMatchObject({
++			id: "effort",
++			category: "thought_level",
++			currentValue: "high",
++		});
++		// The answer carries the full set of options, not only the changed one.
++		expect(changed.configOptions.map((o) => o.id)).toEqual(
++			expect.arrayContaining(["provider", "model", "mode", "effort"]),
++		);
++
++		await prompt(agent, created.sessionId, "second question");
++		expect(calls).toHaveLength(2);
++		const next = calls[1];
++		expect(next?.modelId).toBe(MODEL);
++		expect(effortOf(next)).toBe("high");
++		expect(next?.body.additionalModelRequestFields?.thinking).toEqual(
++			calls[0]?.body.additionalModelRequestFields?.thinking,
++		);
++		// The same session: the earlier turn is still in the request.
++		expect(texts(next)).toEqual(
++			expect.arrayContaining(["first question", "answer 1", "second question"]),
++		);
++
++		// session/load of the live session reports the stored level.
++		const loaded = await agent.loadSession({
++			sessionId: created.sessionId,
++			cwd: dir,
++			mcpServers: [],
++		});
++		expect(effortOption(loaded.configOptions)).toMatchObject({
++			category: "thought_level",
++			currentValue: "high",
++		});
++		await agent.shutdown();
++	}, 60_000);
++
++	it("keeps the launch level in a second session of the same process", async () => {
++		const calls = stubBedrock();
++		const agent = xhighAgent();
++		const a = await agent.newSession({ cwd: dir, mcpServers: [] });
++		const b = await agent.newSession({ cwd: dir, mcpServers: [] });
++
++		await agent.setSessionConfigOption({
++			sessionId: a.sessionId,
++			configId: "effort",
++			value: "high",
++		});
++		await prompt(agent, a.sessionId, "question for a");
++		await prompt(agent, b.sessionId, "question for b");
++
++		expect(calls).toHaveLength(2);
++		expect(texts(calls[0])).toContain("question for a");
++		expect(effortOf(calls[0])).toBe("high");
++		expect(texts(calls[1])).toContain("question for b");
++		expect(effortOf(calls[1])).toBe("max");
++
++		// Listing b again (its mode is set) still reports the launch level.
++		const bOptions = await agent.setSessionConfigOption({
++			sessionId: b.sessionId,
++			configId: "mode",
++			value: "act",
++		});
++		expect(effortOption(bOptions.configOptions)?.currentValue).toBe("xhigh");
++		await agent.shutdown();
++	}, 60_000);
++
++	it("refuses an unknown effort value with invalidParams and keeps the level", async () => {
++		const agent = xhighAgent();
++		const created = await agent.newSession({ cwd: dir, mcpServers: [] });
++		for (const value of ["max", "none", "bogus"]) {
++			await expect(
++				agent.setSessionConfigOption({
++					sessionId: created.sessionId,
++					configId: "effort",
++					value,
++				}),
++			).rejects.toMatchObject({
++				code: -32602,
++				message: expect.stringContaining(value),
++			});
++		}
++		const listed = await agent.setSessionConfigOption({
++			sessionId: created.sessionId,
++			configId: "mode",
++			value: "act",
++		});
++		expect(effortOption(listed.configOptions)?.currentValue).toBe("xhigh");
++	});
++
++	it("lists the launch level when a fresh connection loads a stored session", async () => {
++		stubBedrock();
++		const first = xhighAgent();
++		const created = await first.newSession({ cwd: dir, mcpServers: [] });
++		await first.setSessionConfigOption({
++			sessionId: created.sessionId,
++			configId: "effort",
++			value: "high",
++		});
++		await prompt(first, created.sessionId, "stored question");
++		await first.shutdown();
++
++		// A new process loads the persisted session: the per-session level is
++		// not persisted, so it starts again from this process's launch level.
++		const second = xhighAgent();
++		const loaded = await second.loadSession({
++			sessionId: created.sessionId,
++			cwd: dir,
++			mcpServers: [],
++		});
++		expect(effortOption(loaded.configOptions)).toMatchObject({
++			category: "thought_level",
++			currentValue: "xhigh",
++		});
++		await second.shutdown();
++	}, 60_000);
++
++	it("lists no effort option when the launch turns thinking off", async () => {
++		const agent = new AcpAgent(conn, {
++			localBackend: true,
++			reasoning: { thinking: false, reasoningEffort: "high" },
++		});
++		const created = await agent.newSession({ cwd: dir, mcpServers: [] });
++		expect(effortOption(created.configOptions)).toBeUndefined();
++	});
++
++	it("lists no effort option when the launch runs without reasoning", async () => {
++		const calls = stubBedrock();
++		const agent = new AcpAgent(conn, { localBackend: true });
++		const created = await agent.newSession({ cwd: dir, mcpServers: [] });
++		expect(effortOption(created.configOptions)).toBeUndefined();
++
++		const listed = await agent.setSessionConfigOption({
++			sessionId: created.sessionId,
++			configId: "mode",
++			value: "act",
++		});
++		expect(effortOption(listed.configOptions)).toBeUndefined();
++
++		// The option is not offered, so it cannot be set either.
++		await expect(
++			agent.setSessionConfigOption({
++				sessionId: created.sessionId,
++				configId: "effort",
++				value: "high",
++			}),
++		).rejects.toMatchObject({ code: -32602 });
++
++		await prompt(agent, created.sessionId, "no reasoning");
++		expect(calls).toHaveLength(1);
++		expect(calls[0]?.body.additionalModelRequestFields).toBeUndefined();
++		await agent.shutdown();
++	}, 60_000);
++});
+diff --git a/apps/cli/src/acp/acpAgent.ts b/apps/cli/src/acp/acpAgent.ts
+index 7a9a6f1..51cfc29 100644
+--- a/apps/cli/src/acp/acpAgent.ts
++++ b/apps/cli/src/acp/acpAgent.ts
+@@ -26,6 +26,7 @@ import type {
+ import { PROTOCOL_VERSION, RequestError } from "@agentclientprotocol/sdk";
+ import {
+ 	type AgentEvent,
++	buildConnectionUpdate,
+ 	type ClineCore,
+ 	Llms,
+ 	ProviderSettingsManager,
+@@ -64,6 +65,14 @@ import {
+ 	readCompactionRecord,
+ 	resolveAcpCompaction,
+ } from "./compaction";
++import {
++	type AcpEffort,
++	buildEffortConfigOption,
++	EFFORT_CONFIG_ID,
++	EFFORT_VALUES,
++	isAcpEffort,
++	launchEffort,
++} from "./effort";
+ import {
+ 	buildOrganizationConfigOption,
+ 	fetchClineOrganizations,
+@@ -100,6 +109,12 @@ interface SessionState {
+ 	currentModelId: string;
+ 	/** When true, all tool calls are approved without asking the client. */
+ 	autoApproveTools: boolean;
++	/**
++	 * Reasoning effort of this session (issue 1198): starts at the level the
++	 * launch resolved and changes only through the `effort` config option.
++	 * Undefined when the launch runs without reasoning; no option is offered.
++	 */
++	effort?: AcpEffort;
+ 	/** Active session manager for the running agent, if any. */
+ 	sessionManager?: ClineCore;
+ 	/** Internal session id within the session manager. */
+@@ -251,6 +266,7 @@ export class AcpAgent implements Agent {
+ 			currentProviderId: providerId,
+ 			currentModelId: defaultModelId,
+ 			autoApproveTools: this.defaultAutoApproveTools,
++			effort: launchEffort(this.reasoning),
+ 			compactions: [],
+ 		});
+ 
+@@ -287,6 +303,7 @@ export class AcpAgent implements Agent {
+ 				buildModelConfigOption(defaultModelId, providerModels),
+ 				buildModeConfigOption(defaultMode),
+ 				buildAutoApproveConfigOption(this.defaultAutoApproveTools),
++				...effortConfigOptions(launchEffort(this.reasoning)),
+ 				...(organizationOption ? [organizationOption] : []),
+ 			],
+ 		};
+@@ -330,6 +347,7 @@ export class AcpAgent implements Agent {
+ 						providerModels,
+ 					),
+ 					autoApproveTools: this.defaultAutoApproveTools,
++					effort: launchEffort(this.reasoning),
+ 					compactions: [],
+ 				};
+ 				this.sessions.set(params.sessionId, session);
+@@ -658,6 +676,38 @@ export class AcpAgent implements Agent {
+ 				break;
+ 			}
+ 
++			case EFFORT_CONFIG_ID: {
++				// Offered only when the launch runs with reasoning: a session never
++				// reports or switches to a level the process does not send.
++				if (session.effort === undefined) {
++					throw RequestError.invalidParams(
++						undefined,
++						"Cannot set effort: this session runs without reasoning (no --thinking level)",
++					);
++				}
++				if (!isAcpEffort(params.value)) {
++					throw RequestError.invalidParams(
++						undefined,
++						`Invalid effort: ${String(params.value)} (must be one of ${EFFORT_VALUES.join(", ")})`,
++					);
++				}
++				session.effort = params.value;
++				// A live session keeps its runtime and history: the runtime builds
++				// the model and its options from the session config on every run,
++				// so updating that config moves the next request to the new level.
++				// Without a live session, buildConfig() reads session.effort.
++				if (session.sessionManager && session.activeSessionId) {
++					await session.sessionManager.updateSessionConnection(
++						session.activeSessionId,
++						buildConnectionUpdate({
++							thinking: true,
++							reasoningEffort: params.value,
++						}),
++					);
++				}
++				break;
++			}
++
+ 			default:
+ 				throw RequestError.invalidParams(
+ 					undefined,
+@@ -983,9 +1033,10 @@ export class AcpAgent implements Agent {
+ 			verbose: false,
+ 			sandbox: this.localBackend,
+ 			// From `--thinking`; without the flag ACP sessions keep running without
+-			// reasoning, as before.
++			// reasoning, as before. The effort is the session's own (issue 1198):
++			// the launch level until the client sets the `effort` option.
+ 			thinking: this.reasoning.thinking ?? false,
+-			reasoningEffort: this.reasoning.reasoningEffort,
++			reasoningEffort: session.effort ?? this.reasoning.reasoningEffort,
+ 			outputMode: "text",
+ 			mode: session.currentMode,
+ 			defaultToolAutoApprove: false,
+@@ -1226,9 +1277,17 @@ async function buildAllConfigOptions(
+ 		buildModelConfigOption(session.currentModelId, providerModels),
+ 		buildModeConfigOption(session.currentMode),
+ 		buildAutoApproveConfigOption(session.autoApproveTools),
++		...effortConfigOptions(session.effort),
+ 	];
+ }
+ 
++/** The `effort` option, listed only when the session runs with reasoning. */
++function effortConfigOptions(
++	effort: AcpEffort | undefined,
++): SessionConfigOption[] {
++	return effort === undefined ? [] : [buildEffortConfigOption(effort)];
++}
++
+ function extractTextFromContentBlocks(blocks: ContentBlock[]): string {
+ 	return blocks
+ 		.filter((b): b is ContentBlock & { type: "text" } => b.type === "text")
+diff --git a/apps/cli/src/acp/effort.ts b/apps/cli/src/acp/effort.ts
+new file mode 100644
+index 0000000..15711d3
+--- /dev/null
++++ b/apps/cli/src/acp/effort.ts
+@@ -0,0 +1,49 @@
++import type { SessionConfigOption } from "@agentclientprotocol/sdk";
++import type { ResolvedCliReasoning } from "../utils/reasoning";
++
++/**
++ * The per-session reasoning effort option (issue 1198). A client lowers a
++ * session's effort (for example xhigh -> high after a content-filter block)
++ * through `session/set_config_option`; the next model request of that session
++ * sends the new level for both thinking and reasoningEffort.
++ */
++export const EFFORT_CONFIG_ID = "effort";
++
++export const EFFORT_VALUES = ["low", "medium", "high", "xhigh"] as const;
++
++export type AcpEffort = (typeof EFFORT_VALUES)[number];
++
++export function isAcpEffort(value: unknown): value is AcpEffort {
++	return (
++		typeof value === "string" &&
++		(EFFORT_VALUES as readonly string[]).includes(value)
++	);
++}
++
++/**
++ * The effort a session starts with: the level the launch resolved from
++ * `--thinking`, or undefined when the launch runs without reasoning or with
++ * no explicit level. Undefined means no effort option is offered, so a session
++ * never reports a level the process does not send.
++ */
++export function launchEffort(
++	reasoning: ResolvedCliReasoning,
++): AcpEffort | undefined {
++	return reasoning.thinking === true && isAcpEffort(reasoning.reasoningEffort)
++		? reasoning.reasoningEffort
++		: undefined;
++}
++
++export function buildEffortConfigOption(
++	currentValue: AcpEffort,
++): SessionConfigOption {
++	return {
++		type: "select",
++		id: EFFORT_CONFIG_ID,
++		name: "Reasoning effort",
++		description: "How much the model reasons before it answers",
++		category: "thought_level",
++		currentValue,
++		options: EFFORT_VALUES.map((value) => ({ value, name: value })),
++	};
++}
+-- 
+2.47.3
+

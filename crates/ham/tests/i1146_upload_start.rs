@@ -110,14 +110,20 @@ impl ControlPlane for Stage {
 }
 
 fn file(tag: &str, bytes: &[u8]) -> (PathBuf, LocalUpload) {
-    let dir = std::env::temp_dir().join(format!(
-        "i1146-start-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "i1146-start-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let path = dir.join("launch.tgz");
     std::fs::write(&path, bytes).unwrap();
     let sha: String = Sha256::digest(bytes)

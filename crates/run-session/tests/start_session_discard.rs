@@ -10,7 +10,7 @@
 #[allow(unused_imports)]
 use crate::support;
 
-use harness_protocol::goal::GoalStatus;
+use harness_protocol::goal::{GoalPhase, GoalStatus};
 use harness_protocol::store::AgentStatus;
 use run_session::compute::ComputePolicy;
 use run_session::error::RunSessionError;
@@ -168,6 +168,57 @@ async fn a_discard_during_an_invoke_that_then_fails_or_answers_nonsense_still_en
                 assert_eq!(mem.provider_deletes().len(), 1, "{label}");
                 assert!(mem.slot_holders().is_empty(), "{label}");
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_discard_right_after_the_last_read_does_not_mark_the_cleared_run_green() {
+    // Issue 654: the op reads the run a last time after the invoke; the writes after that read (the phase `green` and the events that announce
+    // the session) were unconditional, so a discard that landed right after the read left a cleared run marked green with its session running.
+    // The count of reads of an undisturbed start places the discard right after its last read.
+    for instances in [false, true] {
+        let quiet = seeded(instances);
+        start(&quiet).await.unwrap();
+        let reads = u32::try_from(
+            quiet
+                .0
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| *c == "get_run")
+                .count(),
+        )
+        .unwrap();
+        assert!(reads >= 2, "instances={instances}: {reads} reads");
+
+        let mem = seeded(instances);
+        mem.flip_run_after_reads(reads, GoalStatus::Cleared);
+        let e = start(&mem).await.unwrap_err();
+        assert!(
+            matches!(e, RunSessionError::Invalid(_)) && e.to_string().contains("no longer active"),
+            "instances={instances}: {e:?}"
+        );
+        let run = mem.run();
+        assert_eq!(run.status, GoalStatus::Cleared, "instances={instances}");
+        assert_ne!(
+            run.phase,
+            GoalPhase::Green,
+            "instances={instances}: a cleared run is not marked green"
+        );
+        assert!(
+            mem.ending().contains(&"stop".to_string()),
+            "instances={instances}: the session the invoke started is stopped: {:?}",
+            mem.ending()
+        );
+        assert_eq!(
+            mem.agent().unwrap().status,
+            AgentStatus::Stopped,
+            "instances={instances}"
+        );
+        if instances {
+            assert!(mem.slot_holders().is_empty(), "the slot is free again");
         }
     }
 }

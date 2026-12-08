@@ -148,8 +148,8 @@ fn b787_each_opencode_row_stands_on_its_record_file() {
 }
 
 /// The names move with a model update: an earlier model gets a name that carries its version, and its short name goes to the new model.
-/// A committed record is evidence and is never edited, so it keeps the name the model had on the day of the record. The id binds a row to its
-/// record, whatever the row is called.
+/// A committed record is evidence and is never edited, so it keeps the name the model had on the day of the record (a model smoked again gets a new
+/// file). The id binds a row to its record, whatever the row is called.
 #[test]
 fn b862_an_opencode_row_binds_to_its_record_by_the_id() {
     let version = pinned_version();
@@ -166,7 +166,7 @@ fn b862_an_opencode_row_binds_to_its_record_by_the_id() {
     let renamed = Catalog::parse(&doc.to_string()).unwrap();
     let rows = renamed.for_engine(Engine::OPENCODE).unwrap().models();
     let records = smoke_records();
-    let mut renamed_rows = 0;
+    assert!(records.len() >= 2, "{}", records.len());
     for (name, record) in &records {
         let id = record["model"]["id"].as_str().unwrap();
         let row = rows
@@ -174,14 +174,19 @@ fn b862_an_opencode_row_binds_to_its_record_by_the_id() {
             .find(|m| m.id == id)
             .unwrap_or_else(|| panic!("{name} has no row"));
         stands_on(row, record, &version).unwrap();
-        if row.alias.as_deref() != record["model"]["alias"].as_str() {
-            renamed_rows += 1;
-        }
+        // A record made under a name the row no longer carries binds as well (a record smoked again after a rename carries the new name, so
+        // an earlier name is given to it here).
+        let mut earlier_name = record.clone();
+        earlier_name["model"]["alias"] = json!(format!(
+            "{}-earlier",
+            row.alias.as_deref().unwrap_or("model")
+        ));
+        assert_ne!(
+            row.alias.as_deref(),
+            earlier_name["model"]["alias"].as_str()
+        );
+        stands_on(row, &earlier_name, &version).unwrap();
     }
-    assert!(
-        renamed_rows >= 2,
-        "the two renamed rows carry another name than their records: {renamed_rows}"
-    );
     // What does bind: the record of another model, or a record of another day, is refused with the part named.
     let row_of = |id: &str| rows.iter().find(|m| m.id == id).unwrap();
     let record_of = |id: &str| {

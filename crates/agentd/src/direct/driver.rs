@@ -381,6 +381,20 @@ pub(crate) fn model_option(result: &Value) -> Option<Option<String>> {
         })
 }
 
+/// Issue 1198: the session's reasoning level from the answer of `session/new`: the current value of its option of the category
+/// `thought_level` (ACP's category for a reasoning level), with that option as the way to change it. `None` without such an option.
+pub fn session_effort(result: &Value) -> Option<crate::direct::failover::SessionEffort> {
+    let option = result
+        .get("configOptions")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|o| o.get("category").and_then(Value::as_str) == Some("thought_level"))?;
+    Some(crate::direct::failover::SessionEffort {
+        level: option.get("currentValue")?.as_str()?.to_string(),
+        config_id: option.get("id")?.as_str()?.to_string(),
+    })
+}
+
 /// True when `message` says DONE as a word.
 pub fn says_done(message: &str) -> bool {
     message
@@ -1539,6 +1553,8 @@ where
             collector,
         )
         .await;
+    // The prompt is answered (or failed): the message ends, and what the 5 s spacing held back goes out.
+    collector.message_ended();
     if !hooks.is_empty() {
         hooks.event(&Event::PromptReplied(PromptReplied {
             no,
@@ -2680,6 +2696,7 @@ where
         })?
         .to_string();
     inner.session_id = Some(session_id.clone());
+    inner.failover.effort = session_effort(&new);
     // Events of any other session (an abandoned one) are dropped from here on.
     client.set_session(&session_id);
     let got = model_option(&new).flatten();

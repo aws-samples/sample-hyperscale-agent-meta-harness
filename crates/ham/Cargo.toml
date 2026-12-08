@@ -49,6 +49,8 @@ tokio = { workspace = true, features = ["signal"] }
 zip.workspace = true
 
 [dev-dependencies]
+# `tests/i972_draw_allocations.rs` counts what a draw allocates; only that test program uses it, so only its allocator is replaced.
+allocation-counter.workspace = true
 axum.workspace = true
 control-api.workspace = true
 message-ledger.workspace = true
@@ -60,6 +62,10 @@ proptest.workspace = true
 # `test-util`: paused-clock tests whose order of answers and deadlines must not depend on the host's speed (issue 1042,
 # `tests/b584_backends.rs`). It adds no package to the lock.
 tokio = { workspace = true, features = ["test-util"] }
+
+[[test]]
+name = "i972_draw_allocations"
+path = "tests/i972_draw_allocations.rs"
 
 [[test]]
 name = "all"

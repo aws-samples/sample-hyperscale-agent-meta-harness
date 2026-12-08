@@ -317,6 +317,8 @@ mod i1148_left_out_warns;
 
 mod i1151_content_filter_switch_key;
 
+mod i1198_content_filter_lower_effort_key;
+
 mod i1151_provider_stop_state;
 
 mod i1157_fit_request;
@@ -328,6 +330,12 @@ mod i1161_start_commit_row;
 mod i1165_container_signals_flag;
 
 mod i1176_keep_uploads_key;
+
+mod i883_cancel_words;
+
+mod i883_saved_row_read_back;
+
+mod i892_engine_rows;
 
 mod i967_no_space_named;
 
@@ -452,6 +460,8 @@ mod sanitize_display;
 mod sanitize_stream;
 
 mod search;
+
+mod session_limits_rules;
 
 mod settings_docs;
 

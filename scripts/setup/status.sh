@@ -3,12 +3,12 @@
 # Sourced by setup.sh (never run on its own): `setup.sh --status` and `setup.sh --doctor`. Both only read: they make no change
 # in the account, write no file and ask no question.
 #
-#   run_status   what is deployed, which build runs, what the last setup did, whether the client fits the stage and whether the operator tool is installed. First line:
+#   run_status   what is deployed, which build runs, what the last setup did, whether the client fits the stage, the research provider (status_research) and whether the operator tool is installed. First line:
 #                  STATUS stage=direct state=<not-deployed|partial|deployed|broken|deploying|failed|retained|legacy|legacy-retained> account=<id> region=<region>
 #                Exit 0 (nothing wrong), 5 (the last build failed or the stage is broken), 6 (a build is running), 7 (the stage was deployed under the previous names: state legacy),
 #                8 (resources were retained: state retained or legacy-retained).
 #                state=legacy and state=legacy-retained come from pf_legacy (LEGACY-TOMBSTONE): a stage of the previous names is never reported as not-deployed.
-#   run_doctor   PASS, WARN and FAIL lines for the AWS CLI, the identity, the stage, the endpoint, the operator tool, a runner that was left behind, and the client's own
+#   run_doctor   PASS, WARN and FAIL lines for the AWS CLI, the identity, the stage, the endpoint, research (status_research), the operator tool, a runner that was left behind, and the client's own
 #                doctor. Exit 0, or 3 when a check failed (the same code as setup.sh gives when the client's doctor finds a problem).
 # The runner's line of both is rn_runner_words of runner.sh: the standing sentence for a runner that is installed, and for a runner stack that an interrupted deploy
 # left in REVIEW_IN_PROGRESS its state and what it holds. Both are reads: a stack they cannot read is named on that line, and the other lines and the exit code follow.
@@ -72,7 +72,9 @@ status_admin_advice() {
 # "id<TAB>status<TAB>phase", or nothing. A lock that names no build yet is not listed here.
 status_lease_build() {
   rn_lock_build_line || return 0
-  case $RN_LOCK_LINE in ''|none"$TAB"*) return 0 ;; esac
+  case $RN_LOCK_LINE in
+    ''|none"$TAB"*) return 0 ;;
+  esac
   printf '%s\n' "$RN_LOCK_LINE"
 }
 
@@ -93,9 +95,10 @@ status_left() {
 # the suffix), and one for each that setup could not read from the deployed templates (pf_unkept_read: unknown, with the reason). A setting the stage does not run has no
 # line. Only a stage that has stacks is read.
 status_unkept() {
-  local name state line
+  local name state line names
   [ "$STAGE_STATE" != none ] || return 0
   pf_unkept_read
+  names="$(pf_unkept_names)"
   while IFS= read -r name; do
     state=$(pf_unkept_get "$name" state)
     line=""
@@ -105,9 +108,67 @@ status_unkept() {
       line=$(printf '%s%s: setup could not tell whether the stage runs it (%s)' "$1" "$name" "$(pf_unkept_get "$name" why)")
     fi
     [ -z "$line" ] || say "$line"
-  done <<EOF
-$(pf_unkept_names)
-EOF
+  done <<<"$names"
+}
+
+# status_research: the research provider of the stage and whether a Tavily key is stored (issue 1189). One question to the stage's research function, the operator's
+# key-state question (fixtures/research/key-state-event.json; `aws lambda invoke`, which needs lambda:InvokeFunction on the function): its answer names the provider a
+# search would use now and, only when a key is held, the Secrets Manager version id of that key, never the key. The id is not kept or printed. The stage's settings record
+# says whether HAMH_RESEARCH_PROVIDER pins a provider (no record or no line: the default auto); a record that cannot be read counts as the default. A stage without its
+# control stack asks nothing. Sets STATUS_RESEARCH_LEVEL (PASS, WARN or nothing) and STATUS_RESEARCH_WORDS. A read that fails is named on the line and changes no exit code.
+STATUS_RESEARCH_LEVEL=""
+STATUS_RESEARCH_WORDS=""
+status_research() {
+  local fn="hamh-$STAGE-research-api" store="python3 scripts/research-key-put.py --stage $STAGE" choice=auto code body provider version
+  local zeros event k=/internal/research/key-state
+  # the event's accountId is twelve zeros (no account: the question carries no caller), built here so that no account-shaped number is written into the helper
+  zeros=$(printf '%012d' 0)
+  event=$(printf '{"resource": "%s", "path": "%s", "httpMethod": "POST", "headers": {"content-type": "application/json"}, "multiValueHeaders": {"content-type": ["application/json"]}, "queryStringParameters": null, "multiValueQueryStringParameters": null, "pathParameters": null, "stageVariables": null, "isBase64Encoded": false, "body": "{}", "requestContext": {"accountId": "%s", "resourceId": "operator", "stage": "direct", "requestId": "operator-key-state", "resourcePath": "%s", "httpMethod": "POST", "apiId": "operator", "path": "%s", "identity": {}}}' "$k" "$k" "$zeros" "$k" "$k")
+  STATUS_RESEARCH_LEVEL=""
+  STATUS_RESEARCH_WORDS=""
+  [ -n "$STAGE_ENDPOINT" ] || return 0
+  if aws_run ssm get-parameter --name "/hamh/$STAGE/settings" --query Parameter.Value --output text; then
+    choice=$(printf '%s\n' "$AWS_OUT" | awk 'index($0, "set.HAMH_RESEARCH_PROVIDER=") == 1 { print substr($0, 28); exit }')
+    [ -n "$choice" ] || choice=auto
+  fi
+  STATUS_RESEARCH_LEVEL=WARN
+  if ! aws_run lambda invoke --function-name "$fn" --cli-binary-format raw-in-base64-out --payload "$event" --output json /dev/stdout; then
+    code=$(aws_error_code)
+    STATUS_RESEARCH_WORDS="could not ask the research route which provider it uses (${code:-no answer}); $store --check says whether a key is stored"
+    return 0
+  fi
+  code=$(printf '%s' "$AWS_OUT" | json_value statusCode)
+  if [ "$code" = 404 ]; then
+    STATUS_RESEARCH_WORDS="the research route of the stage does not answer the key-state question (an earlier release); $store --check says whether a key is stored"
+    return 0
+  fi
+  body=$(printf '%s' "$AWS_OUT" | json_value body)
+  body=$(printf '%b' "$body")
+  provider=$(printf '%s' "$body" | json_value provider 2>/dev/null)
+  version=$(printf '%s' "$body" | json_value versionId 2>/dev/null)
+  if [ "$code" != 200 ] || [ -z "$provider" ]; then
+    STATUS_RESEARCH_WORDS="the research route answered status ${code:-none} and named no provider; $store --check says whether a key is stored"
+    return 0
+  fi
+  case $provider in
+    tavily)
+      if [ -n "$version" ]; then
+        STATUS_RESEARCH_LEVEL=PASS
+        STATUS_RESEARCH_WORDS="Tavily (provider $choice): a Tavily key is stored, so search goes to Tavily and page fetch is on"
+      else
+        STATUS_RESEARCH_WORDS="Tavily (provider $choice), but no Tavily key is stored: every search and page fetch answers no_key. Store one: $store"
+      fi ;;
+    agentcore)
+      if [ "$choice" = agentcore ]; then
+        STATUS_RESEARCH_LEVEL=PASS
+        STATUS_RESEARCH_WORDS="AgentCore Web Search (HAMH_RESEARCH_PROVIDER=agentcore pins it): search goes to AgentCore Web Search and page fetch is off"
+      else
+        STATUS_RESEARCH_WORDS="AgentCore Web Search (provider $choice): no Tavily key is stored, so search goes to AgentCore Web Search and page fetch is off (ham-research fetch answers disabled). To search and fetch with Tavily, store a key: $store"
+      fi ;;
+    tavily-keyless) STATUS_RESEARCH_LEVEL=PASS; STATUS_RESEARCH_WORDS="Tavily without a key (HAMH_RESEARCH_PROVIDER=tavily-keyless)" ;;
+    fixture) STATUS_RESEARCH_LEVEL=PASS; STATUS_RESEARCH_WORDS="fixture: canned answers of a test stage, no web search" ;;
+    *) STATUS_RESEARCH_WORDS="the research route named a provider this setup does not know; $store --check says whether a key is stored" ;;
+  esac
 }
 
 run_status() {
@@ -165,6 +226,8 @@ run_status() {
   pf_legacy_runner_left
   status_left "  left:     " "$running"
   [ -z "$STAGE_ENDPOINT" ] || say "  endpoint: $STAGE_ENDPOINT"
+  status_research
+  [ -z "$STATUS_RESEARCH_WORDS" ] || say "  research: $STATUS_RESEARCH_WORDS"
   if [ "$LEGACY_STATE" != none ]; then
     [ "$STAGE_STATE" = none ] || say "  previous: $(pf_legacy_head)"
     [ -z "$LEGACY_ENDPOINT" ] || say "  previous endpoint: $LEGACY_ENDPOINT"
@@ -257,6 +320,8 @@ run_doctor() {
     say "FAIL previous-stage $(pf_legacy_head)"
     bad=1
   fi
+  status_research
+  [ -z "$STATUS_RESEARCH_WORDS" ] || say "$STATUS_RESEARCH_LEVEL research $STATUS_RESEARCH_WORDS"
   status_client
   case $STATUS_CLIENT_STATE in
     missing) say "FAIL client is not installed on this machine"; bad=1 ;;

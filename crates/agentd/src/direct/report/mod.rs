@@ -41,15 +41,15 @@ use harness_core::refusal::redact;
 use harness_protocol::direct::{
     DEFAULT_REPORT_BUDGET_S, DEFAULT_REPORT_STEP_S, DEFAULT_REPORT_TAIL_BYTES, DirectOutcome,
     MAX_REPORT_BYTES, MAX_REPORT_STEP_S, MAX_REPORT_TAIL_BYTES, NEEDS_PREFIX, NO_TIME_FOR_CHOICE,
-    REPORT_SKIPPED_NO_TIME, REST_OF_TIME_REASON, STOPPED_CHOICE, TestReport, TestReportStatus,
-    TestStep, TestStepRole, check_test_command, in_place_line, left_out_line_of, report_step_s_ok,
-    s3,
+    REPORT_SKIPPED_NO_TIME, REST_OF_TIME_REASON, STOPPED_CHOICE, TestCommandSource, TestReport,
+    TestReportStatus, TestStep, TestStepRole, announces_tests, check_test_command, in_place_line,
+    left_out_line_of, report_step_s_ok, s3,
 };
 use harness_protocol::envelope::EventType;
 use harness_protocol::output_pins::OutputPin;
 use plan::{Install, NotAgain, Plan, PlanNotes, PlannedStep};
 use progress::Progress;
-use run::{RunEnv, SKIPPED_FOR_DISK, checkout, ran_out_of_disk, run_step_scanned};
+use run::{RunEnv, SKIPPED_FOR_DISK, checkout, ran_out_of_disk, run_step_scanned_building};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -95,6 +95,12 @@ pub struct Settings {
     pub step: Duration,
     /// `AGENTD_REPORT_TAIL_KIB` (default 256, 4 to 4096): the bytes of the end of a step's output that the report keeps, as bytes.
     pub tail: usize,
+    /// `AGENTD_REPORT_GUESS_BUILD_S` (off unless set; 1 to 27,900 turns it on): how long a test command the report guessed from the manifests
+    /// of the tree may build before a test begins. A guess whose runner announces its tests (`cargo`) and whose every line so far
+    /// is build work is stopped then and listed as not run; a command the repository names keeps the step limit. `None` (unset, blank, `0`,
+    /// `off`, `false`, `no` or any other value) gives every command the step limit. No measurement backs a default: a Rust repository whose
+    /// clean build and tests take 2 to 5 minutes gets real counts from the guess within the step limit, and a default stop would remove them.
+    pub guess_build: Option<Duration>,
 }
 
 impl Settings {
@@ -121,6 +127,7 @@ impl Settings {
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .filter(|k| (4..=MAX_REPORT_TAIL_BYTES / 1024).contains(k))
                 .map_or(DEFAULT_REPORT_TAIL_BYTES, |k| k * 1024),
+            guess_build: guess_build_of(get("AGENTD_REPORT_GUESS_BUILD_S").as_deref()),
         }
     }
 
@@ -140,6 +147,17 @@ impl Settings {
             ..self
         }
     }
+}
+
+/// The build allowance a value of `AGENTD_REPORT_GUESS_BUILD_S` means: a number in `1..=MAX_REPORT_STEP_S` turns it on for that many seconds;
+/// unset, blank, `0`, `off`, `false`, `no` and any other value leave it off, so a guess keeps the whole step limit.
+fn guess_build_of(value: Option<&str>) -> Option<Duration> {
+    value?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|s| (1..=u64::from(MAX_REPORT_STEP_S)).contains(s))
+        .map(Duration::from_secs)
 }
 
 /// What `on_startup` keeps for the work at the end.
@@ -419,6 +437,17 @@ async fn make_report(
         service_steps.append(&mut done);
         done = service_steps;
     }
+    // The services of the Compose file the report started no server for are listed on the first step, whatever it is. A line of
+    // that form the command printed there is removed, also when there is none to write.
+    let unstarted = services::without_stand_in(&checkout_dir);
+    if let Some(first) = done.first_mut() {
+        services::set_no_stand_in_lines(
+            first,
+            &services::no_stand_in_lines(&unstarted),
+            settings.tail,
+        );
+        services::scrub(first, &secrets);
+    }
     TestReport {
         schema_version: harness_protocol::direct::TEST_REPORT_SCHEMA_VERSION,
         run_id: run_id.to_string(),
@@ -464,6 +493,29 @@ pub fn note_needs(
     }
     // Written one after the other at the head, the last first: each insert goes in front of the earlier lines of its kind.
     services::put_head_line(step, NEEDS_PREFIX, &lines.join("\n"), tail);
+}
+
+/// Whether `step`, the result of `planned`, is a test command the harness guessed from the manifests of the tree (plan source 4: no test command
+/// was named) that was still building when it was stopped, at the build allowance or at its step limit. Its runner prints a line
+/// this reading knows before its first test runs ([`announces_tests`]), and the scan of its whole output stream ([`run::BuildScan`]) saw
+/// build work and no test that began, so a kept tail that was cut still counts. A guess of another runner, or one whose tests began, keeps its
+/// timed-out report.
+fn guess_still_building(
+    planned: &PlannedStep,
+    step: Option<&TestStep>,
+    building: run::BuildScan,
+) -> bool {
+    guessed_cargo(planned)
+        && step.is_some_and(|s| s.timed_out)
+        && (building.at_allowance || building.only_building)
+}
+
+/// A test command the report guessed from the manifests of the tree (plan source 4, no command named) whose runner prints a line before its first
+/// test runs ([`announces_tests`]), so its output tells while it runs whether a test began.
+fn guessed_cargo(planned: &PlannedStep) -> bool {
+    planned.role == TestStepRole::Test
+        && planned.source == TestCommandSource::Detected
+        && announces_tests(&planned.command)
 }
 
 fn elapsed_ms(since: Instant) -> u64 {
@@ -572,7 +624,16 @@ async fn run_steps_from(
         let rest_of_time = left < settings.step;
         // The screen hears which command starts and with how long to run; the report records the same limit on the command.
         let limit_s = progress.running(i + 1, steps.len(), &planned.command, limit);
-        let (mut step, refused) = run_step_scanned(env, planned, cwd, limit, settings.tail).await;
+        // Issue 683: a test command the report guessed may build for the allowance only (the step limit still bounds it).
+        let allowance = settings.guess_build.filter(|_| guessed_cargo(planned));
+        let (mut step, refused, building) =
+            run_step_scanned_building(env, planned, cwd, limit, settings.tail, allowance).await;
+        let stopped_building = building.at_allowance;
+        // A guess stopped at the allowance was given the allowance: its reason names that time, not the step limit.
+        let limit_s = match allowance {
+            Some(a) if stopped_building => u32::try_from(a.as_secs()).unwrap_or(limit_s).max(1),
+            _ => limit_s,
+        };
         run::set_plan_note(&mut step, members, settings.tail);
         services::scrub(&mut step, secrets);
         note_needs(
@@ -606,6 +667,21 @@ async fn run_steps_from(
                 (planned.role, planned.install, failed_setup)
             {
                 failed_installs.push((install, why));
+            }
+            continue;
+        }
+        // A guess stopped while still building needs no second reading: the scan saw only build lines in the whole stream, at the allowance
+        // or at the step limit, also when the kept tail is cut.
+        if timed_out && guess_still_building(planned, done.last(), building) {
+            // Issue 683: nothing named a test command and the harness's guess was still building when it was stopped. That is no test
+            // result: the step is listed as not run with the reason, a step not run is neither passed nor failed, and the report stays `ran`.
+            if let Some(stopped) = done.last_mut() {
+                stopped.timed_out = false;
+                run::mark_not_run(
+                    stopped,
+                    &run::guess_still_building_reason(limit_s),
+                    settings.tail,
+                );
             }
             continue;
         }
@@ -786,7 +862,8 @@ async fn upload_into(
             return None;
         }
     };
-    let objects = S3Objects::new(env.region.clone(), env.s3_endpoint.clone());
+    let objects = S3Objects::new(env.region.clone(), env.s3_endpoint.clone())
+        .with_upload_time(env.cfg.direct.upload_time());
     let uri = s3::uri(&env.bucket, &s3::test_report_key_t(&env.run_id, env.turn));
     let pause = env.cfg.direct.upload_retry_pause;
     // Create-only (`If-None-Match: *`), three tries. A 412 after a try whose answer was lost is checked against the checksum agentd sent:

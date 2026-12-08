@@ -23,11 +23,11 @@ const COMPACT: &str = r#"<tags>["topic:billing-export","topic:timeout-fix","tech
 const SPACED: &str = r#"<tags>["topic:billing-export", "topic:timeout-fix", "tech:aws-lambda", "tech:s3", "topic:multipart-upload"]"#;
 
 fn kept(text: &str) -> Vec<String> {
-    judge_reply("stop_sequence", text, &Vocabulary::default(), &[]).kept
+    judge_reply("stop_sequence", text, &Vocabulary::default(), &[], "").kept
 }
 
 fn rejects(text: &str) -> Vec<Reason> {
-    judge_reply("stop_sequence", text, &Vocabulary::default(), &[]).rejects
+    judge_reply("stop_sequence", text, &Vocabulary::default(), &[], "").rejects
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn the_judge_refuses_a_reply_whose_whole_text_is_unsafe_and_says_why() {
             Reason::ControlChars,
         ),
     ] {
-        let judged = judge_reply("stop_sequence", text, &Vocabulary::default(), &[]);
+        let judged = judge_reply("stop_sequence", text, &Vocabulary::default(), &[], "");
         assert!(
             judged.kept.is_empty(),
             "{label}: the reply is refused and never cleaned"
@@ -164,7 +164,7 @@ fn a_long_word_outside_the_list_is_not_a_reason_to_refuse_and_is_never_read() {
         "{} <tags>[\"topic:csv-export\",\"tech:s3\"]",
         rep('a', 5000)
     );
-    let judged = judge_reply("stop_sequence", &text, &Vocabulary::default(), &[]);
+    let judged = judge_reply("stop_sequence", &text, &Vocabulary::default(), &[], "");
     assert_eq!(judged.kept, vec!["topic:csv-export", "tech:s3"]);
     assert!(judged.rejects.is_empty(), "{:?}", judged.rejects);
 }
@@ -175,7 +175,7 @@ fn a_long_element_drops_only_that_tag() {
         "<tags>[\"topic:csv-export\",\"topic:{}\",\"tech:s3\"]",
         rep('a', 70)
     );
-    let judged = judge_reply("stop_sequence", &text, &Vocabulary::default(), &[]);
+    let judged = judge_reply("stop_sequence", &text, &Vocabulary::default(), &[], "");
     assert_eq!(judged.kept, vec!["topic:csv-export", "tech:s3"]);
     assert_eq!(judged.rejects, vec![Reason::RawShape]);
 }
@@ -184,7 +184,7 @@ fn a_long_element_drops_only_that_tag() {
 fn a_control_character_written_as_a_json_escape_drops_only_that_tag() {
     // The whole-text guard sees the six characters backslash, u, 0, 0, 1, b; the decoded string holds the escape byte.
     let text = r#"<tags>["topic:csv-export","topic:a\u001bb","tech:s3"]"#;
-    let judged = judge_reply("stop_sequence", text, &Vocabulary::default(), &[]);
+    let judged = judge_reply("stop_sequence", text, &Vocabulary::default(), &[], "");
     assert_eq!(judged.kept, vec!["topic:csv-export", "tech:s3"]);
     assert_eq!(judged.rejects, vec![Reason::ControlChars]);
 }
@@ -197,7 +197,7 @@ fn an_oversized_reply_is_refused_before_it_is_read() {
     assert_eq!(at_limit.len(), MAX_REPLY_BYTES);
     assert_eq!(kept(&at_limit), vec!["topic:csv-export"]);
     let over = format!("{}{list}", " ".repeat(MAX_REPLY_BYTES - list.len() + 1));
-    let judged = judge_reply("stop_sequence", &over, &Vocabulary::default(), &[]);
+    let judged = judge_reply("stop_sequence", &over, &Vocabulary::default(), &[], "");
     assert!(judged.kept.is_empty());
     assert_eq!(judged.rejects, vec![Reason::RawShape]);
     assert_eq!(read_reply("stop_sequence", &over), Err(Reason::RawShape));
@@ -206,7 +206,7 @@ fn an_oversized_reply_is_refused_before_it_is_read() {
 #[test]
 fn the_stop_reason_decides_before_the_text() {
     let esc = format!("{}<tags>[\"topic:csv-export\"]", '\u{1b}');
-    let judged = judge_reply("max_tokens", &esc, &Vocabulary::default(), &[]);
+    let judged = judge_reply("max_tokens", &esc, &Vocabulary::default(), &[], "");
     assert_eq!(judged.rejects, vec![Reason::StopMaxTokens]);
     assert_eq!(read_reply("refusal", &esc), Err(Reason::StopRefusal));
 }

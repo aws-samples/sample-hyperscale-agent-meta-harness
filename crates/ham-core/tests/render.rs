@@ -64,6 +64,7 @@ fn card() -> FinalCard {
         usage: Some(CardUsage {
             tokens: 123_456,
             usd: Some(1.25),
+            unreported_sessions: 0,
         }),
         label_missing_after: None,
         tests: None,

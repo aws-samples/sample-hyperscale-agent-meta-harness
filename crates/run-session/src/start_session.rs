@@ -352,12 +352,28 @@ where
     // session). The run's first event of the service says so, and the client's notice of a silent session promises the read only then.
     let reads_back =
         matches!(compute, Compute::Microvm) && request.recover_after_stop != Some(false);
-    let pin = match run.runtime_endpoint.as_deref() {
+    // Issue 654: only an Instances runtime with no `live` endpoint is pinned to `DEFAULT` (a microVM runtime without one is refused below), so a
+    // `DEFAULT` pin on a microVM run is the pin of an Instances attempt that failed before it wrote the Agent item, after which this attempt
+    // chose the microVM. That pin names the other runtime's endpoint: the microVM run is pinned to its own runtime's endpoint in its place.
+    let stale_default = compute == Compute::Microvm
+        && run.runtime_endpoint.as_deref() == Some(compute::QUALIFIER_DEFAULT);
+    let pin = match run.runtime_endpoint.as_deref().filter(|_| !stale_default) {
         Some(e) => Pin {
             version: run.runtime_version.clone().unwrap_or_default(),
             endpoint: e.to_string(),
         },
         None => match (deps.sessions.endpoint(arn, LIVE).await?, compute) {
+            (Some(live), _) if stale_default => {
+                let versioned = match live.live_version.as_deref().and_then(version_endpoint) {
+                    Some(name) => deps.sessions.endpoint(arn, &name).await?,
+                    None => None,
+                };
+                let choice =
+                    choose_pin(&live, versioned.as_ref()).map_err(RunSessionError::Unavailable)?;
+                deps.store
+                    .repin_runtime(run_id, compute::QUALIFIER_DEFAULT, &choice.pin)
+                    .await?
+            }
             (Some(live), _) => {
                 let versioned = match live.live_version.as_deref().and_then(version_endpoint) {
                     Some(name) => deps.sessions.endpoint(arn, &name).await?,
@@ -682,8 +698,15 @@ where
     end_if_discarded(deps, run_id).await?;
     let already_running = invoked?;
 
-    // 7. recorded: invoked, working, announced
+    // 7. recorded: invoked, working, announced. Issue 654: the phase is written only while the run is active, the first write after the last
+    // read above: a discard that landed after that read is not marked green, and the session it would leave running is ended here.
     twice(|| deps.store.mark_turn_invoked(run_id, DIRECT_AGENT_ID, n)).await?;
+    if !twice(|| deps.store.set_active_run_phase(run_id, GoalPhase::Green)).await? {
+        twice(|| end_session(deps, run_id)).await?;
+        return Err(RunSessionError::Invalid(format!(
+            "run {run_id} is no longer active; the session this attempt started was ended"
+        )));
+    }
     if n == 1 {
         twice(|| {
             announce(
@@ -697,10 +720,8 @@ where
             )
         })
         .await?;
-    } else {
-        // A renewed session announces itself through agentd's own new-session event; the run is working again.
-        twice(|| deps.store.set_run_phase(run_id, GoalPhase::Green)).await?;
     }
+    // A renewed session announces itself through agentd's own new-session event; the phase above says the run is working again.
     Ok(StartAck {
         runtime_session_id: session,
         qualifier,
@@ -785,7 +806,7 @@ where
     }
 }
 
-/// Rows 2 and 3 of the event table, and the Run item's phase: Cline is working.
+/// Rows 2 and 3 of the event table: Cline is working (the caller has set the Run item's phase).
 async fn announce<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     run_id: &str,
@@ -798,7 +819,6 @@ async fn announce<S, T, M, R, B, P>(
 where
     S: Store,
 {
-    deps.store.set_run_phase(run_id, GoalPhase::Green).await?;
     deps.store
         .put_event(&events::goal_active(run_id, started_ms))
         .await?;

@@ -65,10 +65,10 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   `hardRuns` (one long no-tool prompt at xhigh and high, with the longest silent stretch against `idleLimitS`) and `earlierRuns` (an earlier sample). It names no
   account, profile or host. `crates/ham-core/tests/model_reasoning.rs` holds the rows of `models.json` to it.
 - Engine facts behind the defaults. agentd launches the engine with `--thinking <level>` per run; the levels per model are in `engine/catalog/models.json` (`reasoning`) and the live table behind them in `engine/catalog/reasoning-levels.json`. The engine ends a turn after about 360 s without a stream event ("The operation timed out."); a Claude route sends no event while it thinks at the wire word `max` (what `--thinking xhigh` sends), which is why the two Claude models default to `high`. A direct streaming probe of the two Claude models showed that a `thinking` block with `display: "summarized"` streams reasoning text continuously (gaps of a few seconds), while the block the engine sends today can stay silent for the whole idle limit at native xhigh. A fork change that sends `display: "summarized"` for Claude is therefore the lever for a Claude xhigh default; it moves the fork series and the worker image (not built).
-- `smoke-opencode-<model id>.json` is the smoke record of one model on the OpenCode engine (a model is offered on an engine only with a passing record for that engine). A record is `pass` when
-  two prompts in one session both end `end_turn`, complete a tool call and end with a message, and the file they edit holds the two asked lines. Present for Claude Opus 5.5, Claude Sonnet 5.5,
-  GPT-6.1 Sol, GPT-6 Astra and Claude Fable 5.2 on the pinned release. GLM 5.3 has none: Bedrock answered every call to it with a throttling error (`Too many tokens`) in all test accounts and
-  routes at the time of the run, so it is not offered on OpenCode until a record passes.
+- `smoke-opencode-<model id>.json` is the smoke record of one model on the OpenCode engine (a model is offered on an engine only with a passing record for that engine). A record is `pass` when two prompts in one session
+  both end `end_turn`, complete a tool call and end with a message, and the file they edit holds the two asked lines. Present for Claude Opus 5.5, Claude Sonnet 5.5, GPT-6.1 Sol, GPT-6 Astra and Claude Fable 5.2 on the
+  pinned release. GLM 5.3 has none: Bedrock answered every call to it with a throttling error (`Too many tokens`) in all test accounts and routes at the time of the run, so it is not offered on OpenCode until a record
+  passes.
 - `models.json` lists a row with `"engine": "opencode"` for each of those seven records, after the Cline rows: the route facts of the Cline row of the same model, the
   `smokeRecordId`, `smokedAt` and Region of the record file, no `alternateRoutes` and no `reasoning` (OpenCode has smoked no second route and has no reasoning record). The Claude Sonnet 5.5 row is `default` for OpenCode, as it is for the default engine: the default is per engine and the live drivers read the default of the engine they run.
   GLM 5.3 has no OpenCode row. The start check reads these rows: a pair without one is 422 `model-not-smoked` with the pair named.
@@ -86,7 +86,11 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   prompt and writes `fail` unless `modelConfirmed` is `amazon-bedrock/<the asked id>`: an engine that refuses a pick answers with its own default model,
   and such a run says nothing about the model of the record. Record a model that the engine's own list lacks with `--context-tokens` and
   `--max-output-tokens` set to the values its row will carry; the engine asks that many output tokens, so the smoke also proves the row's output limit.
-  The members outside `turn` are unchanged, and the earlier record files are not rewritten.
+  The members outside `turn` are unchanged, and a record file is never edited: a model is smoked again and the new file replaces the old one.
+- The records of Claude Opus 5.5, Claude Sonnet 5.5, GPT-6.1 Sol and GPT-6 Astra are records of that recorder, with the row's window and output limit declared: each names
+  its own model in `modelConfirmed` and passes, and the turns ran on the linux-arm64 binary of the pin (the binary of the worker image) in place of the build host's
+  linux-x64 binary, so `engineBinarySha256` is one of the two `member_sha256` values of `engine/sources/opencode.toml`. The Claude Fable 5.2 record still predates the check
+  and names no model: that session could not call the model.
 - To add a route, copy a passing row and its smoke id; do not invent either.
 - This directory is outside the worker image key (`scripts/lib/digests.py` `IMAGE_EXCLUDED`): the image never reads it.
 

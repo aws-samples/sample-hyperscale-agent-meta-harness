@@ -208,13 +208,20 @@ impl ControlPlane for Scripted {
 }
 
 fn env_with_rules(label: &str) -> impl Fn(&str) -> Option<String> {
-    let root = std::env::temp_dir().join(format!(
-        "ham-followup-repo-{label}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
+    let root = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "ham-followup-repo-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let rules = root.join("config/ham/rules");
     std::fs::create_dir_all(&rules).unwrap();
     std::fs::write(rules.join("10-tdd.md"), "Write the test first.\n").unwrap();

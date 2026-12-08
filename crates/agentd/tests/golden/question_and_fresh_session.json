@@ -299,6 +299,14 @@
     },
     {
       "payload": {
+        "kind": "message",
+        "text": "Still polling the build.",
+        "turn": 1
+      },
+      "type": "turn.progress"
+    },
+    {
+      "payload": {
         "blocking": true,
         "canContinue": true,
         "evidence": {
@@ -436,6 +444,14 @@
       "payload": {
         "status": "completed",
         "toolCallId": "fresh1-edit-2"
+      },
+      "type": "turn.progress"
+    },
+    {
+      "payload": {
+        "kind": "message",
+        "text": "Picked up from the notes; the function and its tests are written.",
+        "turn": 1
       },
       "type": "turn.progress"
     },
@@ -608,7 +624,7 @@
     },
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.78.0"
+      "protocol": "1.79.0"
     }
   },
   "wire": [

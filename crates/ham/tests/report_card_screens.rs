@@ -492,3 +492,105 @@ fn the_tests_line_made_from_a_summary_is_safe_for_a_screen() {
     assert!(!tests.chars().any(char::is_control), "{tests:?}");
     assert!(!tests.contains('\u{202e}'), "{tests:?}");
 }
+
+// ---- a named command stopped while it was still building --------------------------------------------------
+
+/// A test step of `.ham/test-command` that ran `command` to its end with `exit` and `counts`, or (with `exit` `None`) that was stopped at its
+/// limit of 300 s while its output showed only build lines.
+fn named_step(
+    command: &str,
+    exit: Option<i32>,
+    counts: Option<(u32, u32)>,
+) -> harness_protocol::direct::TestStep {
+    use harness_protocol::direct::{TestCommandSource, TestCounts, TestStep, TestStepRole};
+    let stopped = exit.is_none();
+    TestStep {
+        role: TestStepRole::Test,
+        source: TestCommandSource::TestCommandFile,
+        command: command.into(),
+        exit_code: exit,
+        timed_out: stopped,
+        duration_ms: if stopped { 300_000 } else { 2_000 },
+        limit_s: Some(300),
+        counts: counts.map(|(passed, failed)| TestCounts {
+            passed,
+            failed,
+            skipped: 0,
+        }),
+        counts_from: counts.map(|_| "cargo".into()),
+        output_tail: if stopped {
+            "   Compiling proc-macro2 v1.0.89\n   Compiling harness-core v0.1.0 (/w/crates/harness-core)\n".into()
+        } else {
+            "test result: ok. 4 passed; 0 failed; 0 ignored\n".into()
+        },
+        output_truncated: false,
+        logged: None,
+    }
+}
+
+fn timed_out_report(
+    steps: Vec<harness_protocol::direct::TestStep>,
+) -> harness_protocol::direct::TestReport {
+    harness_protocol::direct::TestReport {
+        schema_version: 1,
+        run_id: RUN.into(),
+        head_sha: "a".repeat(40),
+        status: harness_protocol::direct::TestReportStatus::TimedOut,
+        reason: Some("a command was stopped at the report time limit".into()),
+        started_at: None,
+        duration_ms: 302_000,
+        steps,
+        summary: None,
+    }
+}
+
+/// The card's `Tests` line for a report, as the delivery card shows it: the summary is recomputed from the steps, as `ham` reads a zip.
+fn card_tests(report: &harness_protocol::direct::TestReport) -> String {
+    let card = ham::report::with_summary(
+        ham_core::render::FinalCard::default(),
+        Some(&report.summary()),
+    );
+    card.tests.expect("the report has a line")
+}
+
+#[test]
+fn i683_the_card_counts_a_named_command_stopped_while_building_as_neither_failed_nor_passed() {
+    // One named command, stopped at its limit with only build lines: the line says it was still building and claims nothing.
+    let alone = timed_out_report(vec![named_step("cargo test --workspace", None, None)]);
+    let line = card_tests(&alone);
+    assert!(
+        line.contains(
+            "`cargo test --workspace` was stopped at its limit of 300 s while it was still building"
+        ),
+        "{line}"
+    );
+    assert!(line.contains("says nothing about the tests"), "{line}");
+    // Neither failed nor passed: no failed count, no exit code, no claim that the tests failed or timed out.
+    for word in ["failed", "exited", "timed out", " passed"] {
+        assert!(!line.contains(word), "{word:?} in {line}");
+    }
+    assert_eq!(banned_claim_word(&line), None, "{line}");
+    // The way out the client adds: the setting that lengthens the limit, with the number it advises, named once. The sentence already
+    // names the setting, so the client fills in its number there and adds no second advice.
+    assert!(
+        line.contains("ham config set run.report_command_minutes 10"),
+        "{line}"
+    );
+    assert_eq!(
+        line.matches("run.report_command_minutes").count(),
+        1,
+        "{line}"
+    );
+    assert!(!line.contains("<minutes>"), "{line}");
+
+    // A named command that passed, then a named command stopped while building: the stopped one is no failed command on the card.
+    let after_one = timed_out_report(vec![
+        named_step("cargo test -p a", Some(0), Some((4, 0))),
+        named_step("cargo test --workspace", None, None),
+    ]);
+    let line = card_tests(&after_one);
+    assert!(line.contains("while it was still building"), "{line}");
+    for word in ["failed", "exited", "timed out", "1 of 2"] {
+        assert!(!line.contains(word), "{word:?} in {line}");
+    }
+}

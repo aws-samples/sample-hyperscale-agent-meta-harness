@@ -343,6 +343,10 @@ pub enum SnapshotFetchError {
         "the copy is at {copy}; the repository the run started from could not be downloaded ({reason}); run the command again"
     )]
     Base { copy: String, reason: String },
+    /// Issue 885: the service's own sentence about the run, printed alone (a session whose storage was not read back,
+    /// 404 `no-read-back`): the answer's status and code are no part of what the user reads.
+    #[error("{0}")]
+    Said(String),
 }
 
 /// A snapshot written to disk.
@@ -543,7 +547,15 @@ pub async fn fetch_read_back<P: ControlPlane>(
     session: u32,
     dir: &Path,
 ) -> Result<SnapshotFetched, SnapshotFetchError> {
-    fetch_copy_with(api, run_id, Which::ReadBack(session), dir, CHUNK_BYTES).await
+    match fetch_copy_with(api, run_id, Which::ReadBack(session), dir, CHUNK_BYTES).await {
+        // Issue 885: the service's sentence alone, as the user guide gives it.
+        Err(SnapshotFetchError::Api(ApiError::Http { status: 404, error }))
+            if error.code == "no-read-back" =>
+        {
+            Err(SnapshotFetchError::Said(error.message))
+        }
+        other => other,
+    }
 }
 
 /// Downloads the copy that the notice `notice_id` of the run names (the last copy its session had saved before `ham` first

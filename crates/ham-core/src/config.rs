@@ -292,6 +292,10 @@ pub struct RunTable {
     /// the request carries only `false`, as `contentFilterSwitch`. Unset and `true` leave it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_filter_switch: Option<bool>,
+    /// Issue 1198: the switch of the one more try on the same model at the reasoning effort `high` after a content filter at `xhigh` or
+    /// `max`; the request carries only `false`, as `contentFilterLowerEffort`. Unset and `true` leave it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_filter_lower_effort: Option<bool>,
     /// Issue 1114: the switch of where the pull request of a run started from another branch than `main` points; the request carries only
     /// `false`, as `prIntoBase`. Unset and `true` aim it at the branch the run started from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -466,7 +470,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 62] = [
+pub const KEYS: [(&str, &str); 63] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -526,6 +530,10 @@ pub const KEYS: [(&str, &str); 62] = [
     ("run.memory_guard_every_ms", "run.memory_guard_every_ms"),
     ("run.idle_timeout_retries", "run.idle_timeout_retries"),
     ("run.content_filter_switch", "run.content_filter_switch"),
+    (
+        "run.content_filter_lower_effort",
+        "run.content_filter_lower_effort",
+    ),
     ("run.pr_into_base", "run.pr_into_base"),
     ("run.wait_for_stage_update", "run.wait_for_stage_update"),
     ("run.keep_uploads", "run.keep_uploads"),

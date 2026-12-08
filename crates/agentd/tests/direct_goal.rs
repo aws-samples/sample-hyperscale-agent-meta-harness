@@ -208,6 +208,43 @@ async fn the_loop_runs_until_the_engine_completes_the_goal_and_the_run_ends_with
     assert_eq!(done["summary"], "all done", "{done}");
 }
 
+/// Issue 885: the round counter's sentence in the worker's log and in the event says "1 round ended" for one round, as the run screen
+/// does, and "N rounds ended" for more. The module writes one event for the rounds one look reads (`round_note`), so the scenario must let
+/// each end line be read alone: `goal_loop_counts_changed_files` keeps 400 ms of silence after each start of the engine's own rounds, far
+/// longer than the 20 ms between two looks (issue 1110). In `goal_helper_returns` the second round ended 20 ms after the first, and a look
+/// that came later than that (a loaded machine) read both and wrote one event of 2 rounds and none of 1.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_round_counter_says_one_round_in_the_singular_and_more_rounds_in_the_plural() {
+    let d = start("goal_loop_counts_changed_files").await;
+    let _ = run_goal(&d, settings(&[]), vec![]).await;
+    let rounds_seen: Vec<_> = d
+        .aws
+        .progress("goal-loop")
+        .into_iter()
+        .map(|(_, v)| v)
+        .filter(|v| v["phase"] == "round")
+        .collect();
+    assert!(
+        rounds_seen.iter().any(|v| v["rounds"] == 1),
+        "{rounds_seen:?}"
+    );
+    assert!(
+        rounds_seen
+            .iter()
+            .any(|v| v["rounds"].as_u64().is_some_and(|n| n > 1)),
+        "{rounds_seen:?}"
+    );
+    for v in &rounds_seen {
+        let n = v["rounds"].as_u64().unwrap();
+        let noun = if n == 1 { "round" } else { "rounds" };
+        let want = format!(
+            "Goal loop: {n} {noun} ended, the last one {}.",
+            v["status"].as_str().unwrap()
+        );
+        assert_eq!(v["text"], want.as_str(), "{v}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_plugin_and_the_observer_are_placed_read_only_with_the_plugin_mode_set_and_the_goal_written_before_the_first_prompt()
  {

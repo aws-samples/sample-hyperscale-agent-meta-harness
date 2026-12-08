@@ -579,8 +579,10 @@ SUITE_STEPS=" llms core shared agents cli types "
 PASSED_baseline=""
 PASSED_patched=""
 run_gate() { # <label> <tree dir>
-  local label=$1 dir=$2 step name cmd log tests IFS='|'
-  for step in $GATE_STEPS; do
+  local label=$1 dir=$2 step name cmd log tests
+  local -a steps
+  IFS='|' read -r -a steps <<<"$GATE_STEPS"
+  for step in "${steps[@]}"; do
     name=${step%%:*}
     cmd=${step#*:}
     log="$OUT_DIR/gate/$label-$name.log"

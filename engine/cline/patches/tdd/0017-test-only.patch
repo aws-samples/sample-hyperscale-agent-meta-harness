@@ -1,0 +1,428 @@
+From a5c59fd95823bbf2c7cb37cb87d6d85cd74ae574 Mon Sep 17 00:00:00 2001
+From: cline-fork-rebase <cline-fork-rebase@localhost>
+Date: Mon, 7 Dec 2026 09:00:00 +0000
+X-Harness-Test-Only: commit=a5c59fd95823bbf2c7cb37cb87d6d85cd74ae574 parent=ef6b7ff6744b09123595c7e9ff35c92242e1f160 tree=c1782c63ebf2c90f0feb8760f9cc8609eb49de63
+Subject: [PATCH] test(llms): the Bedrock idle limit is settable
+
+Test files only: the failing tests of the fork patch that lets CLINE_MODEL_IDLE_TIMEOUT_MS set the idle limit of Bedrock model requests (Bun's per-request fetch timeout). Without the patch they fail.
+---
+ .../src/providers/model-idle-timeout.test.ts  | 213 ++++++++++++++++++
+ .../vendors/bedrock-idle-timeout.wire.test.ts | 186 +++++++++++++++
+ 2 files changed, 399 insertions(+)
+ create mode 100644 sdk/packages/llms/src/providers/model-idle-timeout.test.ts
+ create mode 100644 sdk/packages/llms/src/providers/vendors/bedrock-idle-timeout.wire.test.ts
+
+diff --git a/sdk/packages/llms/src/providers/model-idle-timeout.test.ts b/sdk/packages/llms/src/providers/model-idle-timeout.test.ts
+new file mode 100644
+index 0000000..5409df2
+--- /dev/null
++++ b/sdk/packages/llms/src/providers/model-idle-timeout.test.ts
+@@ -0,0 +1,213 @@
++import { describe, expect, it, vi } from "vitest";
++import {
++	MAX_MODEL_IDLE_TIMEOUT_MS,
++	MIN_MODEL_IDLE_TIMEOUT_MS,
++	MODEL_IDLE_TIMEOUT_ENV,
++	reportModelIdleTimeoutWarning,
++	resolveModelIdleTimeout,
++	withModelIdleTimeout,
++} from "./model-idle-timeout";
++
++const unset = { timeoutMs: undefined };
++
++function expectRangeWarning(
++	out: { timeoutMs?: number; warning?: string },
++	label: string,
++): void {
++	expect(out.timeoutMs, label).toBeUndefined();
++	expect(out.warning, label).toContain(MODEL_IDLE_TIMEOUT_ENV);
++	expect(out.warning).toContain("60000");
++	expect(out.warning).toContain("3600000");
++}
++
++describe("model idle timeout limits", () => {
++	it("pins the variable name, the floor at 1 minute and the ceiling at 1 hour", () => {
++		expect(MODEL_IDLE_TIMEOUT_ENV).toBe("CLINE_MODEL_IDLE_TIMEOUT_MS");
++		expect(MIN_MODEL_IDLE_TIMEOUT_MS).toBe(60_000);
++		expect(MAX_MODEL_IDLE_TIMEOUT_MS).toBe(3_600_000);
++	});
++});
++
++describe("resolveModelIdleTimeout", () => {
++	it("unset or blank: sets no limit and warns about nothing (the runtime's default stays)", () => {
++		for (const env of [
++			{},
++			{ [MODEL_IDLE_TIMEOUT_ENV]: "" },
++			{ [MODEL_IDLE_TIMEOUT_ENV]: "   " },
++		]) {
++			expect(resolveModelIdleTimeout(env)).toEqual(unset);
++		}
++	});
++
++	it("valid value: uses a whole number of milliseconds from 60000 to 3600000", () => {
++		for (const [raw, ms] of [
++			["60000", 60_000],
++			["900000", 900_000],
++			[" 1200000 ", 1_200_000],
++			["3600000", 3_600_000],
++			["0000600000", 600_000],
++		] as const) {
++			expect(
++				resolveModelIdleTimeout({ [MODEL_IDLE_TIMEOUT_ENV]: raw }),
++			).toEqual({ timeoutMs: ms });
++		}
++	});
++
++	it("too small: keeps the old behaviour and says so, naming the variable and the range", () => {
++		for (const bad of ["0", "1", "360", "59999"]) {
++			expectRangeWarning(
++				resolveModelIdleTimeout({ [MODEL_IDLE_TIMEOUT_ENV]: bad }),
++				bad,
++			);
++		}
++	});
++
++	it("too large: keeps the old behaviour and says so, naming the variable and the range", () => {
++		for (const bad of ["3600001", "99999999999", "9".repeat(400)]) {
++			expectRangeWarning(
++				resolveModelIdleTimeout({ [MODEL_IDLE_TIMEOUT_ENV]: bad }),
++				bad.slice(0, 20),
++			);
++		}
++	});
++
++	it("not a number: keeps the old behaviour and says so, naming the variable and the range", () => {
++		for (const bad of [
++			"abc",
++			"ten minutes",
++			"600000ms",
++			"10m",
++			"-600000",
++			"+600000",
++			"600000.5",
++			"6e5",
++			"0x927C0",
++			"NaN",
++			"Infinity",
++			"false",
++			"true",
++		]) {
++			expectRangeWarning(
++				resolveModelIdleTimeout({ [MODEL_IDLE_TIMEOUT_ENV]: bad }),
++				bad,
++			);
++		}
++	});
++
++	it("shows at most a short piece of an odd value in the warning", () => {
++		const out = resolveModelIdleTimeout({
++			[MODEL_IDLE_TIMEOUT_ENV]: `x${"y".repeat(5000)}`,
++		});
++		expect(out.warning?.length).toBeLessThan(400);
++	});
++
++	it("reads process.env when no environment is passed", () => {
++		const before = process.env[MODEL_IDLE_TIMEOUT_ENV];
++		try {
++			process.env[MODEL_IDLE_TIMEOUT_ENV] = "700000";
++			expect(resolveModelIdleTimeout().timeoutMs).toBe(700_000);
++			delete process.env[MODEL_IDLE_TIMEOUT_ENV];
++			expect(resolveModelIdleTimeout()).toEqual(unset);
++		} finally {
++			if (before === undefined) delete process.env[MODEL_IDLE_TIMEOUT_ENV];
++			else process.env[MODEL_IDLE_TIMEOUT_ENV] = before;
++		}
++	});
++});
++
++describe("reportModelIdleTimeoutWarning", () => {
++	it("writes nothing for no warning", () => {
++		const write = vi.fn();
++		reportModelIdleTimeoutWarning(undefined, write);
++		expect(write).not.toHaveBeenCalled();
++	});
++
++	it("writes one line, once per distinct warning", () => {
++		const write = vi.fn();
++		reportModelIdleTimeoutWarning("idle-test warning A", write);
++		reportModelIdleTimeoutWarning("idle-test warning A", write);
++		reportModelIdleTimeoutWarning("idle-test warning B", write);
++		expect(write.mock.calls).toEqual([
++			["idle-test warning A\n"],
++			["idle-test warning B\n"],
++		]);
++	});
++
++	it("writes to stderr, never stdout, by default (stdout carries the ACP protocol)", () => {
++		const err = vi
++			.spyOn(process.stderr, "write")
++			.mockImplementation(() => true);
++		const out = vi
++			.spyOn(process.stdout, "write")
++			.mockImplementation(() => true);
++		try {
++			reportModelIdleTimeoutWarning("idle-test default sink");
++			expect(err).toHaveBeenCalledWith("idle-test default sink\n");
++			expect(out).not.toHaveBeenCalled();
++		} finally {
++			err.mockRestore();
++			out.mockRestore();
++		}
++	});
++});
++
++type RecordedInit = RequestInit & { timeout?: unknown };
++
++function recorder() {
++	const calls: Array<[unknown, RecordedInit | undefined]> = [];
++	const fetchStub = (async (input, init) => {
++		calls.push([input, init as RecordedInit | undefined]);
++		return new Response("ok");
++	}) as typeof fetch;
++	return { fetchStub, calls };
++}
++
++describe("withModelIdleTimeout", () => {
++	it("no limit: returns the given fetch itself, so requests go out exactly as before", () => {
++		const { fetchStub } = recorder();
++		expect(withModelIdleTimeout(fetchStub, undefined)).toBe(fetchStub);
++		expect(withModelIdleTimeout(undefined, undefined)).toBeUndefined();
++	});
++
++	it("a limit: passes it as the per-request timeout and keeps the other init fields", async () => {
++		const { fetchStub, calls } = recorder();
++		const signal = new AbortController().signal;
++		await withModelIdleTimeout(fetchStub, 900_000)?.(
++			"https://example.invalid/x",
++			{ method: "POST", body: "{}", signal },
++		);
++		expect(calls).toHaveLength(1);
++		expect(calls[0]?.[0]).toBe("https://example.invalid/x");
++		expect(calls[0]?.[1]).toMatchObject({
++			method: "POST",
++			body: "{}",
++			timeout: 900_000,
++		});
++		expect(calls[0]?.[1]?.signal).toBe(signal);
++	});
++
++	it("a limit: overrides a timeout the caller passed, so no caller can switch it off", async () => {
++		const { fetchStub, calls } = recorder();
++		await withModelIdleTimeout(fetchStub, 600_000)?.(
++			"https://example.invalid",
++			{
++				timeout: false,
++			} as RequestInit,
++		);
++		expect(calls[0]?.[1]?.timeout).toBe(600_000);
++	});
++
++	it("a limit and no fetch given: wraps the runtime's global fetch at call time", async () => {
++		const { fetchStub, calls } = recorder();
++		vi.stubGlobal("fetch", fetchStub);
++		try {
++			await withModelIdleTimeout(
++				undefined,
++				120_000,
++			)?.("https://example.invalid");
++			expect(calls[0]?.[1]?.timeout).toBe(120_000);
++		} finally {
++			vi.unstubAllGlobals();
++		}
++	});
++});
+diff --git a/sdk/packages/llms/src/providers/vendors/bedrock-idle-timeout.wire.test.ts b/sdk/packages/llms/src/providers/vendors/bedrock-idle-timeout.wire.test.ts
+new file mode 100644
+index 0000000..707953f
+--- /dev/null
++++ b/sdk/packages/llms/src/providers/vendors/bedrock-idle-timeout.wire.test.ts
+@@ -0,0 +1,186 @@
++// Wire-contract tests for the idle limit of Bedrock model requests, exercised
++// through the *real* `@ai-sdk/amazon-bedrock` adapters (Converse and Mantle).
++//
++// The released engine is a Bun-compiled binary and the Bedrock vendor hands
++// the runtime's fetch to the adapter. Bun's fetch ends a request whose
++// connection stays silent for its idle default (5 minutes; measured: a stream
++// that sends headers and then nothing ends after 360.3 s with TimeoutError
++// "The operation timed out."). Bun reads a per-request `timeout` field in
++// milliseconds (bun-types `BunFetchRequestInit.timeout`). These tests pin
++// that CLINE_MODEL_IDLE_TIMEOUT_MS reaches that field on every Bedrock
++// request, and that without a usable value the request is sent as before.
++import type { LanguageModelV4 } from "@ai-sdk/provider";
++import type { GatewayResolvedProviderConfig } from "@cline/shared";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { createBedrockProviderModule } from "./bedrock";
++
++const ENV = "CLINE_MODEL_IDLE_TIMEOUT_MS";
++
++const ROLE_CREDENTIALS = {
++	accessKeyId: "ASIAEXAMPLEROLEKEY",
++	secretAccessKey: "role-secret-access-key",
++	sessionToken: "role-session-token",
++};
++
++const CONVERSE = {
++	modelId: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
++	options: { region: "us-east-1", authentication: "apikey" },
++	apiKey: "test-bearer-key",
++};
++
++const MANTLE = {
++	modelId: "aws-mantle/qwen.qwen3-coder-next",
++	options: {
++		authentication: "iam",
++		region: "us-west-2",
++		credentialProvider: async () => ROLE_CREDENTIALS,
++	},
++};
++
++type RecordedInit = RequestInit & { timeout?: unknown };
++
++/** A fetch that records the init of each call and answers 400. */
++function recordingFetch(): { fetch: typeof fetch; inits: RecordedInit[] } {
++	const inits: RecordedInit[] = [];
++	const stub = (async (_input, init) => {
++		inits.push({ ...(init ?? {}) } as RecordedInit);
++		return new Response(JSON.stringify({ message: "stub" }), {
++			status: 400,
++			headers: { "content-type": "application/json" },
++		});
++	}) as typeof fetch;
++	return { fetch: stub, inits };
++}
++
++async function sendOne(input: {
++	modelId: string;
++	options: Record<string, unknown>;
++	apiKey?: string;
++	fetch?: typeof fetch;
++}): Promise<void> {
++	const config: GatewayResolvedProviderConfig = {
++		providerId: "bedrock",
++		apiKey: input.apiKey,
++		options: input.options,
++		...(input.fetch ? { fetch: input.fetch } : {}),
++	};
++	const module = await createBedrockProviderModule(config);
++	const model = module.operations.language(input.modelId) as LanguageModelV4;
++	try {
++		const { stream } = await model.doStream({
++			prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
++		});
++		const reader = stream.getReader();
++		for (;;) {
++			const { done } = await reader.read();
++			if (done) break;
++		}
++	} catch {
++		// The stub answers 400: only the request is under test.
++	}
++}
++
++const ORIGINAL_ENV = { ...process.env };
++
++describe("Bedrock idle limit of model requests (CLINE_MODEL_IDLE_TIMEOUT_MS)", () => {
++	beforeEach(() => {
++		process.env = { ...ORIGINAL_ENV };
++		delete process.env[ENV];
++		delete process.env.AWS_REGION;
++		delete process.env.AWS_DEFAULT_REGION;
++		delete process.env.AWS_ACCESS_KEY_ID;
++		delete process.env.AWS_SECRET_ACCESS_KEY;
++		delete process.env.AWS_SESSION_TOKEN;
++		delete process.env.AWS_BEARER_TOKEN_BEDROCK;
++	});
++
++	afterEach(() => {
++		process.env = { ...ORIGINAL_ENV };
++		vi.unstubAllGlobals();
++		vi.restoreAllMocks();
++	});
++
++	it("unset: sends the Converse request without an idle limit, as before", async () => {
++		const { fetch, inits } = recordingFetch();
++		await sendOne({ ...CONVERSE, fetch });
++		expect(inits.length).toBeGreaterThan(0);
++		for (const init of inits) {
++			expect(init).not.toHaveProperty("timeout");
++		}
++	});
++
++	it("valid value: gives the Converse request that idle limit in milliseconds", async () => {
++		process.env[ENV] = "900000";
++		const { fetch, inits } = recordingFetch();
++		await sendOne({ ...CONVERSE, fetch });
++		expect(inits.length).toBeGreaterThan(0);
++		for (const init of inits) {
++			expect(init.timeout).toBe(900_000);
++		}
++	});
++
++	it("valid value: gives the SigV4-signed (IAM) Converse request that idle limit", async () => {
++		process.env[ENV] = "900000";
++		const { fetch, inits } = recordingFetch();
++		await sendOne({
++			modelId: CONVERSE.modelId,
++			options: {
++				authentication: "iam",
++				region: "us-east-1",
++				credentialProvider: async () => ROLE_CREDENTIALS,
++			},
++			fetch,
++		});
++		expect(inits.length).toBeGreaterThan(0);
++		for (const init of inits) {
++			expect(new Headers(init.headers).get("authorization") ?? "").toMatch(
++				/^AWS4-HMAC-SHA256 /,
++			);
++			expect(init.timeout).toBe(900_000);
++		}
++	});
++
++	it("valid value: gives the Mantle request that idle limit too", async () => {
++		process.env[ENV] = "1200000";
++		const { fetch, inits } = recordingFetch();
++		await sendOne({ ...MANTLE, fetch });
++		expect(inits.length).toBeGreaterThan(0);
++		for (const init of inits) {
++			expect(init.timeout).toBe(1_200_000);
++		}
++	});
++
++	it("valid value: reaches the runtime's global fetch when the config passes none (the engine's path)", async () => {
++		process.env[ENV] = "600000";
++		const { fetch, inits } = recordingFetch();
++		vi.stubGlobal("fetch", fetch);
++		await sendOne({ ...CONVERSE });
++		expect(inits.length).toBeGreaterThan(0);
++		for (const init of inits) {
++			expect(init.timeout).toBe(600_000);
++		}
++	});
++
++	it("unusable value: sends the request without an idle limit, as before, and writes one stderr line", async () => {
++		const stderr = vi
++			.spyOn(process.stderr, "write")
++			.mockImplementation(() => true);
++		for (const bad of ["1000", "3600001", "ten minutes"]) {
++			stderr.mockClear();
++			process.env[ENV] = bad;
++			const { fetch, inits } = recordingFetch();
++			await sendOne({ ...CONVERSE, fetch });
++			expect(inits.length, bad).toBeGreaterThan(0);
++			for (const init of inits) {
++				expect(init, bad).not.toHaveProperty("timeout");
++			}
++			const lines = stderr.mock.calls.map(([chunk]) => String(chunk));
++			expect(lines, bad).toHaveLength(1);
++			expect(lines[0]).toContain(ENV);
++			expect(lines[0]).toContain(bad);
++			expect(lines[0]).toContain("60000");
++			expect(lines[0]).toContain("3600000");
++			expect(lines[0]?.endsWith("\n")).toBe(true);
++		}
++	});
++});
+-- 
+2.47.3
+

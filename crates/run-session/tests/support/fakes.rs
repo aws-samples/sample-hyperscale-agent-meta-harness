@@ -842,6 +842,7 @@ impl Mem {
             read_repos: Vec::new(),
             start_when: None,
             content_filter_switch: None,
+            content_filter_lower_effort: None,
             uploads: Vec::new(),
             test_command: None,
             keep_uploads: None,
@@ -1494,10 +1495,33 @@ impl Store for Mem {
         run.runtime_endpoint = Some(pin.endpoint.clone());
         Ok(pin.clone())
     }
+    async fn repin_runtime(&self, run_id: &str, from: &str, pin: &Pin) -> Res<Pin> {
+        let mut runs = self.0.runs.lock().unwrap();
+        let run = runs.get_mut(run_id).unwrap();
+        if run.runtime_endpoint.as_deref() == Some(from) {
+            run.runtime_version = Some(pin.version.clone());
+            run.runtime_endpoint = Some(pin.endpoint.clone());
+            return Ok(pin.clone());
+        }
+        Ok(Pin {
+            version: run.runtime_version.clone().unwrap_or_default(),
+            endpoint: run.runtime_endpoint.clone().unwrap_or_default(),
+        })
+    }
     async fn set_run_phase(&self, run_id: &str, phase: GoalPhase) -> Res<()> {
         self.failing("set_run_phase")?;
         self.0.runs.lock().unwrap().get_mut(run_id).unwrap().phase = phase;
         Ok(())
+    }
+    async fn set_active_run_phase(&self, run_id: &str, phase: GoalPhase) -> Res<bool> {
+        self.failing("set_run_phase")?;
+        let mut runs = self.0.runs.lock().unwrap();
+        let run = runs.get_mut(run_id).unwrap();
+        if run.status != GoalStatus::Active {
+            return Ok(false);
+        }
+        run.phase = phase;
+        Ok(true)
     }
     async fn mark_update_wait(&self, run: &RunItem, since: &str) -> Res<bool> {
         self.failing("mark_update_wait")?;

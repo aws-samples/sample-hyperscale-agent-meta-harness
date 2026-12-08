@@ -10,10 +10,11 @@ use harness_protocol::direct::{
     DIRECT_AGENT_ID, DIRECT_TURN, DirectAttempt, DirectFailoverNote, DirectFreshSession, DirectGit,
     DirectIntervention, DirectModelSpec, DirectNudge, DirectObservation, DirectPackages,
     DirectRequestRef, DirectRuleRef, DirectRulesPreflight, DirectSnapshots, DirectSummary,
-    DirectSummaryEngine, DirectSummaryModel, DirectSwitch, DirectTiming, DirectVersions,
-    HARNESS_STOP_PREFIX, MAX_CLINE_MESSAGE_CHARS, MAX_DIRECT_ATTEMPTS, MAX_DIRECT_DETAIL_CHARS,
-    MAX_DIRECT_INTERVENTIONS, MAX_DIRECT_OBSERVATIONS, MAX_DIRECT_SUMMARY_BYTES,
-    MAX_DIRECT_SWITCHES, SUMMARY_SCHEMA_VERSION, head_chars, json_len, tail_chars,
+    DirectSummaryEngine, DirectSummaryModel, DirectSwitch, DirectSwitchKind, DirectTiming,
+    DirectVersions, HARNESS_STOP_PREFIX, MAX_CLINE_MESSAGE_CHARS, MAX_DIRECT_ATTEMPTS,
+    MAX_DIRECT_DETAIL_CHARS, MAX_DIRECT_INTERVENTIONS, MAX_DIRECT_OBSERVATIONS,
+    MAX_DIRECT_SUMMARY_BYTES, MAX_DIRECT_SWITCHES, SUMMARY_SCHEMA_VERSION, head_chars, json_len,
+    tail_chars,
 };
 
 /// Everything `summary.json` records.
@@ -194,6 +195,11 @@ pub struct SummaryExtras {
 }
 
 /// The sentence the card shows when the run switched: `Ran on <model> after <n> switch(es).` It leads the detail of the outcome.
+/// Issue 1198: the sentence of the detail of a run whose content filter got the one more try on the same model at `high` (a switch of the
+/// kind `effort`). It follows the `Ran on` sentence; the run card shows both on its Detail line.
+pub const EFFORT_SENTENCE: &str =
+    "Lowered the reasoning effort to high after a content filter block.";
+
 pub fn ran_on_sentence(final_model: &str, switches: usize) -> String {
     format!(
         "Ran on {final_model} after {switches} switch{}.",
@@ -246,15 +252,24 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
     let outcome = i.classified.outcome;
     // The label is the sentence of the engine that ran; the name comes from the run's own request.
     let engine = Engine::new(&i.engine_name).unwrap_or(Engine::DEFAULT);
-    let switched = match (&i.final_model, i.switches.len()) {
+    // Issue 1198: a run whose switches all kept the model (the try at `high`) ran on the model it started on.
+    let switched = match (
+        i.final_model.as_deref().or(Some(i.model.id.as_str())),
+        i.switches.len(),
+    ) {
         (Some(model), n) if n > 0 => Some(ran_on_sentence(model, n)),
         _ => None,
     };
+    let lowered = i
+        .switches
+        .iter()
+        .any(|w| w.kind == DirectSwitchKind::Effort)
+        .then(|| EFFORT_SENTENCE.to_string());
     let down = i
         .outage_s
         .map(|s| format!("Every route was down for the last {s} s."));
     let waited = extra.input_notes.iter().map(input_sentence);
-    let mut detail = [switched, down]
+    let mut detail = [switched, lowered, down]
         .into_iter()
         .flatten()
         .chain(waited)

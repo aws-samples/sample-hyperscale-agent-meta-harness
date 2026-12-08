@@ -49,7 +49,7 @@ fn summary(command: &str, tail: &str) -> TestReportSummary {
 
 fn still_building(command: &str) -> String {
     format!(
-        "`{command}` was stopped at its limit of 300 s while it was still building: its output shows build work and no test that began, so this report says nothing about the tests."
+        "`{command}` was stopped at its limit of 300 s while it was still building: its output shows build work and no test that began, so this report says nothing about the tests. A narrower command in `.ham/test-command`, or a longer limit with `ham config set run.report_command_minutes <minutes>`, lets the tests run."
     )
 }
 

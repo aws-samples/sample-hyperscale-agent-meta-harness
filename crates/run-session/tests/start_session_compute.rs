@@ -175,6 +175,40 @@ async fn a_retry_keeps_the_first_choice_whatever_the_policy_says_now() {
 }
 
 #[tokio::test]
+async fn a_retry_that_moves_to_the_microvm_does_not_reuse_the_default_pin_of_the_instances_runtime()
+{
+    // Issue 654: the first attempt chose Instances and pinned the run to the Instances runtime's `DEFAULT` endpoint (step 2), then failed before
+    // it wrote the Agent item that records the choice (step 5). The retry finds no Agent item and chooses again under the policy of a later
+    // deploy (tests/finalize_slots.rs holds that it may), so it runs on the microVM; it invoked the microVM runtime at `DEFAULT`, the pin of the
+    // other runtime, past the microVM's `live` endpoint. The retry pins the microVM run to the microVM runtime's own endpoint.
+    let mem = seeded(None);
+    mem.instances_stage(ComputePolicy::Instances, None);
+    mem.fail(
+        "encrypt",
+        RunSessionError::Unavailable("KMS throttled".into()),
+    );
+    start(&mem).await.unwrap_err();
+    assert_eq!(mem.run().runtime_endpoint.as_deref(), Some("DEFAULT"));
+    assert!(
+        mem.agent().is_none(),
+        "the attempt failed before the Agent item"
+    );
+    assert!(mem.invoke_targets().is_empty());
+    mem.instances_stage(ComputePolicy::Microvm, None);
+    start(&mem).await.unwrap();
+    let targets = mem.invoke_targets();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(
+        (targets[0].0.as_str(), targets[0].1.as_str()),
+        (RUNTIME, "v7"),
+        "the microVM run is invoked at the microVM runtime's own pin"
+    );
+    assert_eq!(mem.agent().unwrap().compute.as_deref(), Some("microvm"));
+    assert_eq!(mem.agent().unwrap().runtime_endpoint.as_deref(), Some("v7"));
+    assert_eq!(mem.run().runtime_endpoint.as_deref(), Some("v7"));
+}
+
+#[tokio::test]
 async fn an_instances_runtime_with_a_live_endpoint_is_pinned_like_the_microvm_one() {
     let mem = seeded(Some(json!({"mode": "instances"})));
     mem.instances_stage(ComputePolicy::Microvm, None);

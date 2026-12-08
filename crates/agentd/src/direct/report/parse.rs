@@ -13,7 +13,7 @@
 //! gotestsum prints a `DONE 80 tests, 2 skipped, 1 failure in 1.065s` line at the end of a run and no such line in its default format, which is read
 //! by [`gotestsum_line`]. When both are in one stream the gotestsum line wins, because it counts subtests and the other lines do not.
 
-use harness_protocol::direct::{TestCounts, collection_stop_line};
+use harness_protocol::direct::{TestCounts, collection_stop_line, is_build_line, is_test_line};
 
 /// The longest line the scanner reads; the rest of a longer line is dropped.
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
@@ -416,6 +416,10 @@ pub struct OutputScan {
     runtime_bytes: usize,
     /// Lines after a runtime line that may still be its cause: an exception head. Counts down; a stack frame does not count.
     runtime_follow: u8,
+    /// A line of the stream is one a build or a package download prints.
+    build_seen: bool,
+    /// A line of the stream is one a runner prints once its tests begin.
+    test_seen: bool,
 }
 
 impl OutputScan {
@@ -448,7 +452,15 @@ impl OutputScan {
             runtime_lines: Vec::new(),
             runtime_bytes: 0,
             runtime_follow: 0,
+            build_seen: false,
+            test_seen: false,
         }
+    }
+
+    /// The lines read so far show build work and no test that began: the summary's reading of a stopped command, over the whole stream, so a line cut off
+    /// from the tail still counts. A line not yet ended is not read.
+    pub fn only_building(&self) -> bool {
+        self.build_seen && !self.test_seen
     }
 
     /// Reads the next bytes of the stream.
@@ -520,6 +532,11 @@ impl OutputScan {
     }
 
     fn on_line(&mut self, raw: &str, line: &str) {
+        if is_test_line(line) {
+            self.test_seen = true;
+        } else if is_build_line(line) {
+            self.build_seen = true;
+        }
         if !self.container_runtime_missing && says_no_container_runtime(line) {
             self.container_runtime_missing = true;
         }

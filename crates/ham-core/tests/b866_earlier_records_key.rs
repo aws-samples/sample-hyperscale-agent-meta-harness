@@ -1,10 +1,9 @@
 //! The client key `run.remove_earlier_records`. On (the default), a follow-up of a run that reported done starts without the
 //! lifecycle records of that run: before the first prompt the harness takes them out of the work tree in a commit of its own, and they
 //! stay in the history of the code and in the earlier run's zip. Off, the request of a follow-up carries `removeEarlierRecords: false`
-//! and the records stay where they are. Only `false` reaches a request, and only a request that carries `continueFrom`: the member
-//! means nothing in a first request, so a first request is the one an older client sends whatever the key says, and a stage of an
-//! older release starts it. A user who keeps the default, or sets the key to on, sends the request an older client sends in a
-//! follow-up too. The key can only keep the records: whether they go is decided by the service, from how the earlier run ended.
+//! and the records stay where they are. Only `false` reaches a request, in a follow-up and in a first request, where it keeps
+//! the records of a run with no link to the earlier run. A user who keeps the default, or sets the key to on, sends the request an older
+//! client sends, in a first request and in a follow-up. The key can only keep the records: whether they go is decided by the service, from how the earlier run ended.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::command::{Command, parse};
@@ -77,20 +76,20 @@ fn b866_the_key_reaches_the_request_only_as_false() {
 }
 
 #[test]
-fn b866_r2_a_first_request_never_carries_the_member() {
-    // The member means nothing without `continueFrom`, and a stage that predates it refuses a request that holds it. So a first request
-    // is the same request whatever the key says, and it starts on every stage.
+fn i888_a_first_request_carries_the_users_false_and_nothing_else() {
+    // Issue 888: a first request can start on a tree that holds an earlier run's records with no link to that run (a merged pull
+    // request, `--base harness/<runId>`), and the worker takes them out unless the user's key is off. So the key's `false` reaches a first
+    // request as it reaches a follow-up. Unset and on send no member: the request is the one an older client sends.
     let plain = serde_json::to_vec(&request(PLAIN)).unwrap();
-    for config in [OFF, ON] {
-        let first = request(config);
-        assert!(
-            first.continue_from.is_none(),
-            "TRIGGER PRESENT: a first request"
-        );
-        assert_eq!(first.remove_earlier_records, None, "{config:?}");
-        assert_eq!(serde_json::to_vec(&first).unwrap(), plain, "{config:?}");
-    }
-    // TRIGGER PRESENT: the same file puts the member into a follow-up.
+    let off = request(OFF);
+    assert!(
+        off.continue_from.is_none(),
+        "TRIGGER PRESENT: a first request"
+    );
+    assert_eq!(off.remove_earlier_records, Some(false));
+    let on = request(ON);
+    assert_eq!(on.remove_earlier_records, None);
+    assert_eq!(serde_json::to_vec(&on).unwrap(), plain);
     assert_eq!(follow_up(OFF).remove_earlier_records, Some(false));
 }
 
@@ -128,14 +127,14 @@ fn b866_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
     // The row is the sixth from the end,
     // after the row
     // of the update notice, which follows the switch of reading a stopped session's storage back.
-    assert_eq!(Key::ALL.len(), 62);
-    assert_eq!(ROWS.len(), 62);
-    assert_eq!(KEYS.len(), 62);
-    assert_eq!(Key::ALL[Key::ALL.len() - 11], Key::RunRemoveEarlierRecords);
-    assert_eq!(Key::ALL[Key::ALL.len() - 12], Key::UiUpdateNotice);
-    assert_eq!(Key::ALL[Key::ALL.len() - 13], Key::RunRecoverAfterStop);
+    assert_eq!(Key::ALL.len(), 63);
+    assert_eq!(ROWS.len(), 63);
+    assert_eq!(KEYS.len(), 63);
+    assert_eq!(Key::ALL[Key::ALL.len() - 12], Key::RunRemoveEarlierRecords);
+    assert_eq!(Key::ALL[Key::ALL.len() - 13], Key::UiUpdateNotice);
+    assert_eq!(Key::ALL[Key::ALL.len() - 14], Key::RunRecoverAfterStop);
     assert_eq!(
-        KEYS[KEYS.len() - 11],
+        KEYS[KEYS.len() - 12],
         ("run.remove_earlier_records", "run.remove_earlier_records")
     );
 }

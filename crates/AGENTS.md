@@ -67,10 +67,11 @@ Owned by the root contract. Each crate's `AGENTS.md` owns its local rules.
 - A test makes its folder with `create_dir` and passes over a name that exists; it never takes an existing folder with `create_dir_all`. A name built
   from the process id is new among the processes that run now, not over time: the kernel hands an id out again, nextest starts one process for each
   test, and the tests leave their folders in the scratch directory, so a later run can be handed a folder that holds another test's files and fail on
-  them. `tmp()` of `ham-core/tests/skills_namespace.rs` is the pattern, beside the test that plants such folders. A scratch name under the temp folder
-  that holds the process id also holds what tells this process from an earlier one with the same id: the clock in the same `format!` call (the
-  nanoseconds since the epoch; `common::unique_suffix` in the worker's tests; `ham_e2e::process_stamp::get()` in the tests of `ham-e2e`, the id and the
-  time of the process's first call, the same for every call of one process), or a folder made with `create_dir` as above (issue 1022).
+  them. `tmp` of `ham-core/tests/skills_namespace.rs` is the pattern, beside the test that plants such folders; `scratch` of
+  `ham-core/tests/lifecycle_flow.rs` follows it. A scratch name under the temp folder that holds the process id also holds what tells this process from
+  an earlier one with the same id: the clock in the same `format!` call (the nanoseconds since the epoch; `common::unique_suffix` in the worker's
+  tests; `ham_e2e::process_stamp::get()` in the tests of `ham-e2e`, the id and the time of the process's first call, the same for every call of one
+  process), or a folder made with `create_dir` as above (issue 1022).
 - A test that runs its work as several processes side by side gets a row in `.config/nextest.toml` with one test thread of the run for each of them
   (`threads-required = <n>`, no priority): nextest counts a test as one thread otherwise and starts as many other tests beside the processes as beside
   one.

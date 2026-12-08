@@ -123,15 +123,21 @@ fn a_parse_error_prints_line_and_column_and_never_the_source_line() {
     }
 
     // The same text behind a symbolic link: the reader sees the target's bytes and prints the same.
-    let dir = std::env::temp_dir().join(format!(
-        "ham-hostile-{}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-        line!()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "ham-hostile-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+            line!()
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let target = dir.join("credentials");
     std::fs::write(&target, &text).unwrap();
     let link = dir.join("config.toml");

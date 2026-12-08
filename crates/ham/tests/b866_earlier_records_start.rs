@@ -1,10 +1,8 @@
-//! The switch of the earlier run's records against a stage of an older release. `run.remove_earlier_records = false` reaches the
-//! request of a follow-up (`ham continue`) as `removeEarlierRecords: false`, and a stage that predates the member refuses the whole request: its strict request
-//! type answers `400 bad-request` with the fixed phrase "the body has a member this API does not know (line 1, column N)", which names
-//! the place of the member and not its name. `ham` reads the place in the body it sent, finds the member there, and says in words that
-//! such a stage leaves the earlier records in place anyway, with the two ways out. The request is never sent again without the member.
-//! A user who keeps the default sends no member, and that request starts on such a stage. A first request never carries the member,
-//! whatever the key says, so it starts on such a stage too.
+//! The switch of the earlier run's records against a stage of an older release. `run.remove_earlier_records = false` reaches the request of a follow-up (`ham
+//! continue`) as `removeEarlierRecords: false`, and a stage that predates the member refuses the whole request: its strict request type answers `400
+//! bad-request` with the fixed phrase "the body has a member this API does not know (line 1, column N)", which names the place of the member and not its name.
+//! `ham` reads the place in the body it sent, finds the member there, and says in words that such a stage leaves the earlier records in place anyway, with the
+//! two ways out. The request is never sent again without the member. A user who keeps the default sends no member, and that request starts on such a stage.
 //!
 //! The older stage here is a plane that reads the body as the stage would: it parses the bytes with the strict request type of the protocol
 //! after the member's name is replaced by a name of the same length that the type does not know, so the line and the column of its answer
@@ -205,24 +203,36 @@ async fn b866_a_user_who_keeps_the_default_starts_on_a_stage_that_predates_the_s
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b866_r2_a_first_request_with_the_switch_off_starts_on_a_stage_that_predates_it() {
-    // TRIGGER PRESENT: the same file makes a follow-up carry the member, which such a stage refuses.
-    assert_eq!(request(OFF).remove_earlier_records, Some(false));
+async fn i888_a_first_request_with_the_switch_off_is_named_on_a_stage_that_predates_it() {
+    // Issue 888: the switch keeps an earlier run's records in a first request too, so a first request with the key off carries the member,
+    // and a stage that predates it is named in the same words as for a follow-up.
+    let first = first_request(OFF);
+    assert!(
+        first.continue_from.is_none(),
+        "TRIGGER PRESENT: a first request"
+    );
     let stage = Stage::older();
     let api = Api::new(stage.clone());
-    let first = first_request(OFF);
-    assert!(first.continue_from.is_none());
-    let started = start_direct(&api, &first, "n5").await.unwrap_or_else(|e| {
-        panic!("a first request starts on a stage that predates the switch: {e}")
-    });
-    assert_eq!(started.run_id, RUN);
+    let e = start_direct(&api, &first, "n5").await.unwrap_err();
     let bodies = stage.bodies();
-    assert_eq!(bodies.len(), 1);
-    assert!(
-        bodies[0].get("removeEarlierRecords").is_none(),
-        "the member means nothing in a first request and is not sent: {}",
-        bodies[0]
+    assert_eq!(
+        bodies.len(),
+        1,
+        "the request is not sent again without the member"
     );
+    assert_eq!(bodies[0]["removeEarlierRecords"], false, "{}", bodies[0]);
+    assert!(
+        matches!(&e, ApiError::Http { status: 400, error } if error.code == "stage-predates-remove-earlier-records"),
+        "{e:?}"
+    );
+    // A first request that keeps the default carries no member and starts there.
+    let stage = Stage::older();
+    let api = Api::new(stage.clone());
+    let started = start_direct(&api, &first_request("configVersion = 1\n"), "n6")
+        .await
+        .unwrap_or_else(|e| panic!("a first request with the default starts on such a stage: {e}"));
+    assert_eq!(started.run_id, RUN);
+    assert!(stage.bodies()[0].get("removeEarlierRecords").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

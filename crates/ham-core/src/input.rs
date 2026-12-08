@@ -551,7 +551,12 @@ impl InputRequest {
             ));
         }
         if self.offers(InstructAction::TryModel) && !self.models.is_empty() {
-            let names: Vec<String> = self.models.iter().map(|m| model_handle(&m.id)).collect();
+            let mut names: Vec<String> = Vec::new();
+            for n in offered_handles(&self.models) {
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
             out.push(format!(
                 "ham try-model {run_id} <model> ['<message>']  switch model ({})",
                 names.join(", ")
@@ -573,6 +578,24 @@ pub fn model_handle(id: &str) -> String {
         .or_else(|| list.find_route(id))
         .and_then(|m| m.alias.clone())
         .unwrap_or_else(|| id.to_string())
+}
+
+/// The name of each route a question offers, one per route and in its order: a route whose alias ([`model_handle`]) no
+/// other offered route shares is named by the alias, and routes of one model (two inference profiles) are named by their ids, which
+/// [`resolve_offered`] takes as typed, so no two routes read the same.
+pub fn offered_handles(offered: &[NeedsInputModel]) -> Vec<String> {
+    let handles: Vec<String> = offered.iter().map(|m| model_handle(&m.id)).collect();
+    offered
+        .iter()
+        .zip(&handles)
+        .map(|(m, h)| {
+            let shared = offered
+                .iter()
+                .zip(&handles)
+                .any(|(o, oh)| oh == h && o.id != m.id);
+            if shared { m.id.clone() } else { h.clone() }
+        })
+        .collect()
 }
 
 /// `about 27 min left to answer`.
@@ -663,9 +686,10 @@ pub fn resolve_offered<'a>(
 ) -> Result<&'a NeedsInputModel, String> {
     let t = typed.trim();
     let choices = || {
-        offered
-            .iter()
-            .map(|m| format!("{} ({})", model_handle(&m.id), m.name))
+        offered_handles(offered)
+            .into_iter()
+            .zip(offered)
+            .map(|(h, m)| format!("{h} ({})", m.name))
             .collect::<Vec<_>>()
             .join(", ")
     };

@@ -56,7 +56,8 @@ fn the_tokens_of_a_direct_run_are_the_sum_of_the_usage_its_cost_lines_carry() {
         card(Some(&d), None).usage,
         Some(CardUsage {
             tokens: 1_200_000,
-            usd: Some(1.54)
+            usd: Some(1.54),
+            unreported_sessions: 0
         })
     );
     // Two models: the lines add up, including the cache write tokens.
@@ -75,7 +76,8 @@ fn the_tokens_of_a_direct_run_are_the_sum_of_the_usage_its_cost_lines_carry() {
         card(Some(&d), None).usage,
         Some(CardUsage {
             tokens: 110,
-            usd: Some(0.75)
+            usd: Some(0.75),
+            unreported_sessions: 0
         })
     );
 }
@@ -105,7 +107,8 @@ fn a_model_with_no_price_row_gives_tokens_and_an_unknown_cost() {
         card(Some(&d), None).usage,
         Some(CardUsage {
             tokens: 100,
-            usd: None
+            usd: None,
+            unreported_sessions: 0
         })
     );
 }

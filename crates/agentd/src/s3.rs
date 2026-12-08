@@ -2,7 +2,9 @@
 //! virtual-hosted (`https://<bucket>.s3.<region>.amazonaws.com/<key>`, routed through the S3
 //! gateway endpoint); a configured endpoint uses path style (tests).
 
-use crate::http::{FilePut, HttpError, HttpResponse, Limits, SignedHttp, SignedRequest};
+use crate::http::{
+    FilePut, HttpError, HttpResponse, Limits, SignedHttp, SignedRequest, UploadTime,
+};
 use harness_protocol::api::internal::ProcessCredentials;
 use harness_protocol::output_pins::OutputPin;
 use sha2::{Digest, Sha256};
@@ -190,6 +192,8 @@ pub struct S3Objects {
     endpoint: Option<String>,
     /// [`NO_PROGRESS`], or what a test set ([`Self::with_no_progress`]).
     no_progress: Duration,
+    /// Issue 605: the whole-time limit of an upload, from the size of its file ([`Self::with_upload_time`]).
+    upload: UploadTime,
 }
 
 /// What a HEAD of an object told (`x-amz-checksum-mode: ENABLED`).
@@ -222,14 +226,29 @@ impl S3Objects {
             region,
             endpoint,
             no_progress: NO_PROGRESS,
+            // Issue 605: an upload keeps the limit of a request unless the caller scales it (the end of a run).
+            upload: UploadTime::fixed(crate::http::UPLOAD_FLOOR),
         }
     }
 
     /// The same client with another limit for one request. The product keeps the default; a test uses this to end a request whose
     /// answer never comes within a moment.
     #[must_use]
+    ///
+    /// Issue 605: the limit holds for an upload too, whatever the size of its file ([`UploadTime::fixed`]): a caller that sets it keeps
+    /// a budget of its own (the store of a copy of the work). [`Self::with_upload_time`] after it sets the uploads apart.
     pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
         self.http = self.http.with_timeout(timeout);
+        self.upload = UploadTime::fixed(timeout);
+        self
+    }
+
+    /// Issue 605: the same client with another whole-time limit for its uploads. Without it an upload has the fixed 120 s of a request
+    /// ([`UploadTime::fixed`]); the uploads of the end of a run pass 120 s and one second more for each MiB of the file under the
+    /// stage's ceiling (`DirectConfig::upload_time`).
+    #[must_use]
+    pub fn with_upload_time(mut self, upload: UploadTime) -> Self {
+        self.upload = upload;
         self
     }
 
@@ -238,6 +257,11 @@ impl S3Objects {
     pub fn with_no_progress(mut self, no_progress: Duration) -> Self {
         self.no_progress = no_progress;
         self
+    }
+
+    /// Issue 605: the whole-time limit this client gives an upload ([`Self::with_upload_time`]).
+    pub fn upload_time(&self) -> UploadTime {
+        self.upload
     }
 
     /// The limits of one streamed request of this client: its whole-time limit and its no-progress limit.
@@ -466,7 +490,10 @@ impl S3Objects {
                     digest,
                     extra,
                 },
-                self.limits(),
+                Limits {
+                    total: self.upload.for_bytes(digest.bytes),
+                    no_progress: self.no_progress,
+                },
             )
             .await
     }
@@ -627,10 +654,14 @@ impl S3Objects {
     }
 
     /// One create-only attempt: PUTs the file `src` to `uri` only when the key holds no object. The request carries `If-None-Match: *`
-    /// and `x-amz-checksum-sha256` for the body, both signed (S3 needs SigV4 for a conditional write and refuses an `x-amz-*` header that
-    /// the signature does not cover). S3 checks the checksum
+    /// and `x-amz-checksum-sha256` for the body, and the signature covers both. S3's guide to conditional writes says such a request
+    /// must be signed with Signature Version 4; it does not say what S3 does with a condition the signature leaves out, so agentd signs
+    /// it rather than rely on that. S3 checks the checksum
     /// against the bytes it received, so an object stored with this value holds exactly these bytes; it answers 412 `PreconditionFailed`
-    /// when the key is taken. The body is streamed from the file, whose hash and size are `digest`.
+    /// when the key is taken. Every other answer (a 409 `ConditionalRequestConflict` after a concurrent delete of the key, which S3's
+    /// guide says a `PutObject` may retry, a 5xx) is a failure that left agentd: the caller tries again, and a 412 after it is checked
+    /// against the checksum ([`put_file_new_retrying`](Self::put_file_new_retrying)). The body is streamed from the file, whose
+    /// hash and size are `digest`.
     async fn put_new_once(
         &self,
         uri: &str,
@@ -672,8 +703,9 @@ impl S3Objects {
         }
     }
 
-    /// PUTs `src` to `uri` once, only when the key holds no object (see [`put_new_once`](Self::put_new_once) for the request). The end
-    /// sequence writes the bundle, `summary.json` and `test-report.json` this way, through
+    /// PUTs `src` to `uri` once, only when the key holds no object (see [`put_new_once`](Self::put_new_once) for the request: an
+    /// `If-None-Match: *` that the request's Signature Version 4 signature covers, as S3's guide requires for a conditional write). The
+    /// end sequence writes the bundle, `summary.json` and `test-report.json` this way, through
     /// [`put_file_new_retrying`](Self::put_file_new_retrying). Any status but 200 and 412, and a transport failure, is an error
     /// ([`s3_error`]: the status and S3's code and message, never a credential).
     pub async fn put_file_new(

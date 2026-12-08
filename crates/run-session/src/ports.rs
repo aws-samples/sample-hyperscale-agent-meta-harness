@@ -112,9 +112,24 @@ pub trait Store: Send + Sync {
     ) -> impl Future<Output = Res<()>> + Send;
     /// Sets the Run item's python runtime pin unless it has an endpoint; returns the stored pin.
     fn pin_runtime(&self, run_id: &str, pin: &Pin) -> impl Future<Output = Res<Pin>> + Send;
+    /// Replaces the Run item's pin while it is still `from`;
+    /// returns the stored pin, another attempt's when it replaced `from` first.
+    fn repin_runtime(
+        &self,
+        run_id: &str,
+        from: &str,
+        pin: &Pin,
+    ) -> impl Future<Output = Res<Pin>> + Send;
     /// Sets the Run item's `phase` (no version change, as the dispatcher's pin).
     fn set_run_phase(&self, run_id: &str, phase: GoalPhase)
     -> impl Future<Output = Res<()>> + Send;
+    /// Sets the Run item's `phase` only while the run is `active` (no version change); `false` when it is not, a discard that landed after the
+    /// caller's last read included.
+    fn set_active_run_phase(
+        &self,
+        run_id: &str,
+        phase: GoalPhase,
+    ) -> impl Future<Output = Res<bool>> + Send;
     /// Moves the Run item and the root Goal from `run.status` to `to` and publishes `event`, together; `false` when
     /// the run no longer shows `run.status` or the event id exists.
     fn set_run_status(

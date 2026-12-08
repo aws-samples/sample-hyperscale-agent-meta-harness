@@ -1395,6 +1395,46 @@ fn a_start_line_with_a_machine_choice_fills_the_options_box_and_the_form_sends_i
 }
 
 #[test]
+fn a_start_line_with_a_skills_choice_fills_the_options_box_and_the_form_sends_it() {
+    // Issue 654: the typed line `--skills <dir>` or `--no-skills` opened the form without the word, so Ctrl-S sent the default skills.
+    let mut app = ready(false);
+    let mut clock = Clock::new();
+    let effects = send(
+        &mut app,
+        &mut clock,
+        "ham \"build x\" --s3-only --direct --skills \"my skills\"",
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(app.screen(), Screen::Composer);
+    let text = screen(&app, 140, 40);
+    assert!(text.contains("--skills \"my skills\""), "{text}");
+    let effects = app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    let [Effect::SubmitDirect { args, .. }] = effects.as_slice() else {
+        panic!("expected a submit from the form, got {effects:?}");
+    };
+    assert_eq!(args.skills.as_deref(), Some("my skills"));
+    assert!(!args.no_skills);
+
+    let mut app = ready(false);
+    let mut clock = Clock::new();
+    let effects = send(
+        &mut app,
+        &mut clock,
+        "ham \"build x\" --s3-only --direct --no-skills",
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(app.screen(), Screen::Composer);
+    let text = screen(&app, 140, 40);
+    assert!(text.contains("--no-skills"), "{text}");
+    let effects = app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    let [Effect::SubmitDirect { args, .. }] = effects.as_slice() else {
+        panic!("expected a submit from the form, got {effects:?}");
+    };
+    assert!(args.no_skills);
+    assert_eq!(args.skills, None);
+}
+
+#[test]
 fn a_start_line_with_a_model_that_does_not_exist_says_so_in_the_form() {
     let mut app = ready(false);
     let mut clock = Clock::new();

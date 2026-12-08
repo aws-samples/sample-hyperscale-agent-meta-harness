@@ -179,12 +179,15 @@ pub struct StartDirectRunRequest {
     /// the product wrote in the lifecycle and research folders of `.ham` (the goal card, the run log, the red records, the research notes
     /// and any script a run kept there) out of the work tree in a commit of its own; they stay in the history of the code and in the
     /// earlier run's zip. `false` keeps them: a client sends it for
-    /// the user's `run.remove_earlier_records = false`. Without `continueFrom` the member means nothing
-    /// ([`crate::direct::removes_earlier_records`] is the one rule the worker reads). Two values are ever stored. control-api is the
+    /// the user's `run.remove_earlier_records = false`. In a request without `continueFrom` the worker
+    /// takes the same files out of the head the run started on unless the member is `false`: that head can hold an earlier run's card
+    /// with no link to that run, on a branch into which an earlier run's pull request was merged or on `harness/<runId>`; a file a person
+    /// committed stays, a squash merge among them ([`crate::direct::removes_records_at_start`] is the one rule the worker reads). Two
+    /// values are ever stored. control-api is the
     /// only writer of `true`: it stores it for the start of a follow-up of a run that reported done, by its own rule, and never copies a
-    /// client's `true`. The user's `false` is stored as sent. Every other request is stored without the member: a resume, a follow-up of
-    /// a run that did not report done, a request without `continueFrom`. A worker image that predates the member refuses a stored
-    /// request that holds it.
+    /// client's `true`. The user's `false` is stored as sent, in a follow-up and in a first request. Every other request is stored without
+    /// the member: a resume, a follow-up of a run that did not report done, a first request that keeps the default. A worker image that
+    /// predates the member refuses a stored request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remove_earlier_records: Option<bool>,
     /// Protocol 1.68.0: the user's settings of the worker's memory guard, which ends the command of the engine that holds
@@ -226,6 +229,13 @@ pub struct StartDirectRunRequest {
     /// predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_filter_switch: Option<bool>,
+    /// Protocol 1.79.0 (issue 1198): `false` switches off the one more try on the same model at the reasoning effort `high` after the
+    /// provider's content filter blocked a response at `xhigh` or `max`, from the user's `run.content_filter_lower_effort`. Otherwise
+    /// the worker tries the blocked model once more at `high` before it moves to another model of the same vendor
+    /// (`contentFilterSwitch`). Absent (the default) and `true` leave the step on; only `false` is ever sent or stored, so a request that
+    /// keeps the default is byte for byte the request of protocol 1.78.0. A stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_filter_lower_effort: Option<bool>,
     /// Protocol 1.74.0: the files of `--attach` that do not fit in one request (issue 1146). `ham` puts each one at
     /// [`crate::store::s3::upload_key`] before the run starts, and the stage starts the run only when every one is there with its size; agentd
     /// checks each SHA-256 and places the files read-only with the attachments. [`crate::direct::check_uploads`] is the one check of `ham`,

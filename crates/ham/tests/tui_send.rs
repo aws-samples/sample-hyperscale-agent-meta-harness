@@ -1861,3 +1861,54 @@ fn the_now_preview_tells_the_person_to_restate_what_the_message_refers_to() {
         "{text}"
     );
 }
+
+fn goal_event(seq: u64, phase: &str, extra: Value) -> harness_protocol::envelope::Envelope {
+    use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};
+    let mut value = json!({"turn": 1, "kind": "goal-loop", "phase": phase, "text": "Goal loop"});
+    if let (Some(o), Some(e)) = (value.as_object_mut(), extra.as_object()) {
+        o.extend(e.clone());
+    }
+    Envelope {
+        schema_version: SCHEMA_VERSION,
+        event_id: format!("01M5A2R7K3C9XJ4D8E6FG{seq:05}"),
+        run_id: RUN.into(),
+        task_id: None,
+        agent_id: Some("direct".into()),
+        seq,
+        ts: T0.into(),
+        event_type: EventType::TurnProgress,
+        authority: Authority::Agent,
+        payload: Payload::Inline { value },
+    }
+}
+
+fn row_of_a_message_sent_to(mut app: App) -> String {
+    let mut clock = Clock::new();
+    let reqs = sends(&send(&mut app, &mut clock, "please also add a README"));
+    let id = reqs[0].message_id.clone();
+    app.update(sent_ok(json!({"messageId": id, "seq": 1, "mode": "next", "state": "pending", "text": "please also add a README",
+                              "epoch": "s-1", "epochNo": 1, "acceptedAt": T0, "updatedAt": T0})));
+    pending_row(&screen(&app, 120, 40), "please also add a README").to_string()
+}
+
+#[test]
+fn a_message_waits_for_the_round_not_the_turn_while_the_goal_loop_runs_its_follow_up_rounds() {
+    // No loop: the row says what it always said.
+    assert!(row_of_a_message_sent_to(working()).contains("waits for this turn to end"));
+    // The loop's first round ended: Cline works through follow-up rounds and no turn of the service is open.
+    let mut events = base_events();
+    events.push(capability_event(4, record()));
+    events.push(goal_event(5, "on", json!({})));
+    events.push(goal_event(
+        6,
+        "round",
+        json!({"rounds": 1, "status": "completed"}),
+    ));
+    let row = row_of_a_message_sent_to(ready(events.clone()));
+    assert!(row.contains("waits for this round to end"), "{row}");
+    assert!(!row.contains("this turn"), "{row}");
+    // The loop is over (Cline called its goal-complete tool): the turn is the unit again.
+    events.push(goal_event(7, "done", json!({})));
+    let row = row_of_a_message_sent_to(ready(events));
+    assert!(row.contains("waits for this turn to end"), "{row}");
+}

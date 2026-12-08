@@ -77,6 +77,20 @@ pub fn removes_earlier_records(continue_from: Option<&ContinueFrom>, member: Opt
     continue_from.is_some() && member == Some(true)
 }
 
+/// Whether the worker takes the lifecycle records that runs of the product committed out of the work tree before the first prompt, in any
+/// start. A follow-up (`continueFrom`) follows [`removes_earlier_records`]: only the service's `true`. A run with no link to the
+/// run that wrote the records (a branch into which an earlier run's pull request was merged, a start on `harness/<runId>`) takes them out
+/// unless the member is `false`, which a client sends for the user's `run.remove_earlier_records = false`.
+pub fn removes_records_at_start(
+    continue_from: Option<&ContinueFrom>,
+    member: Option<bool>,
+) -> bool {
+    match continue_from {
+        Some(_) => removes_earlier_records(continue_from, member),
+        None => member != Some(false),
+    }
+}
+
 /// The length of a run id (a ULID).
 pub const RUN_ID_LEN: usize = 26;
 

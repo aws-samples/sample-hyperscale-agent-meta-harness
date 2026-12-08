@@ -304,6 +304,20 @@ impl SessionLost {
         })
     }
 
+    /// Issue 883: the session whose storage the files were read back from that the run goes on from (the next session starts from
+    /// them) or ends with (the run delivers them). `ham pull <runId> --snapshot` downloads those files while no later session has
+    /// saved a copy of its own (control-api `snapshot.rs`). `None` when the run goes on from, or ends with, a saved copy or nothing.
+    pub fn read_back_in_use(&self) -> Option<u32> {
+        if self.restart().is_some() {
+            return (self.from.as_deref() == Some(FROM_RECOVERED))
+                .then(|| self.read_back_session.unwrap_or(self.session));
+        }
+        if self.delivers.as_deref() != Some(DELIVERS_COPY) {
+            return None;
+        }
+        self.delivered_read_back()
+    }
+
     /// What the notice says of the files the next session `m` starts from (`verb`: `starts` or `started`), when they are files
     /// read back.
     fn start_from_the_files_read_back(&self, m: u32, verb: &str) -> String {

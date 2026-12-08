@@ -18,15 +18,20 @@ use std::process::{Command, Stdio};
 fn scratch(label: &str) -> PathBuf {
     let base = std::env::var_os("TMPDIR")
         .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);
-    let d = base.join(format!(
-        "fake-skills-{label}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |t| t.subsec_nanos())
-    ));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    loop {
+        let candidate = base.join(format!(
+            "fake-skills-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |t| t.subsec_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    }
 }
 
 fn put(root: &Path, rel: &str, text: &str) {

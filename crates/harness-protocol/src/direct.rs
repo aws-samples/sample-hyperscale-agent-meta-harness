@@ -1424,6 +1424,9 @@ pub enum DirectSwitchKind {
     Model,
     /// Back to the model the user chose, after it had failed and the wait since its failure passed.
     Return,
+    /// Protocol 1.79.0 (issue 1198): the same model at a lower reasoning effort (`high`), after the provider's content filter blocked a
+    /// response at `xhigh` or `max`; `from` and `to` name the same model. A reader of 1.78.0 does not know the word.
+    Effort,
 }
 
 /// One change of route in a run with failover (`DirectSummary.switches`). Only a switch the engine confirmed counts.

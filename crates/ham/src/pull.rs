@@ -17,6 +17,7 @@ use ham_core::download::{
     CHUNK_BYTES, DownloadError, etag_path, lock_path, part_path, plan_ranges, resume_from,
 };
 use ham_core::render::{CardUsage, FinalCard};
+use ham_core::state::RunView;
 use harness_protocol::api::v1::{ArtifactView, DownloadUrlResponse, RunDetail};
 use harness_protocol::store::ArtifactKind;
 use sha2::{Digest, Sha256};
@@ -805,6 +806,8 @@ pub fn run_usage(d: &RunDetail) -> Option<CardUsage> {
     Some(CardUsage {
         tokens,
         usd: cost.unpriced_models.is_empty().then_some(d.cost_usd),
+        // Issue 883: a session that was stopped reported no usage; the row says that its tokens are not in the total.
+        unreported_sessions: cost.turns_without_usage,
     })
 }
 
@@ -817,6 +820,28 @@ pub fn outside_prompts(d: &RunDetail) -> Option<u64> {
     let total = run_usage(d)?.tokens;
     let answered = d.cost.as_ref()?.answered_tokens?;
     total.checked_sub(answered).filter(|n| *n > 0)
+}
+
+/// The view whose `Zip` row describes the file `ham pull` saved: when the pulled artifact is not the zip the run's delivery
+/// events name (`--artifact evidence`, `--artifact partial`), the row carries that artifact's own SHA-256 and size, never the run zip's.
+/// A view that names no zip is left as it is, so the card of a run that delivered none gains no clone or push hint.
+pub fn view_of_pulled(view: &RunView, pulled: &Pulled) -> RunView {
+    let a = &pulled.artifact;
+    if view
+        .zip
+        .as_ref()
+        .is_none_or(|z| z.artifact_id == a.artifact_id)
+    {
+        return view.clone();
+    }
+    RunView {
+        zip: Some(ham_core::state::ZipLink {
+            artifact_id: a.artifact_id.clone(),
+            sha256: a.sha256.clone(),
+            size_bytes: a.size_bytes,
+        }),
+        ..view.clone()
+    }
 }
 
 /// The client facts of the final card: local path, presigned URL and expiry, tokens, USD, and the tokens outside the

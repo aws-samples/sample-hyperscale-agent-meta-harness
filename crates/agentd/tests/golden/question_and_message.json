@@ -217,6 +217,14 @@
     },
     {
       "payload": {
+        "kind": "message",
+        "text": "Understood; added percent_change and its tests.",
+        "turn": 1
+      },
+      "type": "turn.progress"
+    },
+    {
+      "payload": {
         "savedCopy": {
           "at": "<time>",
           "count": 1,
@@ -358,7 +366,7 @@
     },
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.78.0"
+      "protocol": "1.79.0"
     }
   },
   "wire": [

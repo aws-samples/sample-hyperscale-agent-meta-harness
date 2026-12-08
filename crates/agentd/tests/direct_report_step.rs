@@ -18,6 +18,7 @@ fn stage(budget: u64, step: u64) -> Settings {
         budget: s(budget),
         step: s(step),
         tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+        guess_build: None,
     }
 }
 

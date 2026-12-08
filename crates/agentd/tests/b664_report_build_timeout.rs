@@ -24,6 +24,7 @@ fn settings(budget_s: u64, step_s: u64) -> Settings {
         budget: Duration::from_secs(budget_s),
         step: Duration::from_secs(step_s),
         tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+        guess_build: None,
     }
 }
 
@@ -126,6 +127,6 @@ async fn fix515_b664_a_cargo_command_stopped_in_its_build_says_no_test_had_begun
     assert!(s.stopped_while_building(), "{s:?}");
     assert_eq!(
         s.sentence(),
-        "`cargo test` was stopped at its limit of 2 s while it was still building: its output shows build work and no test that began, so this report says nothing about the tests."
+        "`cargo test` was stopped at its limit of 2 s while it was still building: its output shows build work and no test that began, so this report says nothing about the tests. A narrower command in `.ham/test-command`, or a longer limit with `ham config set run.report_command_minutes <minutes>`, lets the tests run."
     );
 }

@@ -132,6 +132,7 @@ async fn i1113_a_step_of_several_unittest_runs_counts_them_all_and_its_skipped_t
         budget: Duration::from_secs(60),
         step: Duration::from_secs(30),
         tail: 4096,
+        guess_build: None,
     };
     let progress = Progress::new(EventRecorder::new("R1", "direct"));
     let (done, status, reason) = run_steps(

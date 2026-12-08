@@ -357,3 +357,36 @@ fn b790_a_broken_template_is_an_error_the_launch_can_log_and_the_environment_sta
     );
     assert_eq!(env, before);
 }
+
+/// Issue 1189: OpenCode's own `websearch` stays denied on both lines, in the file and in the inline layer, and the source says why beside the
+/// setting. A session has no general web egress, so the engine's own search cannot reach the web; web research goes through `ham-research`
+/// (agentd's loopback research API and the stage's research route), the same path for every engine.
+#[test]
+fn i1189_websearch_is_denied_on_both_lines_with_its_reason_beside_the_setting() {
+    for line in [Line::V1, Line::V2] {
+        let c = ctx(MODEL);
+        let out = opencode::emit(&c, line).unwrap();
+        assert_eq!(main_file(&c)["permission"]["websearch"], "deny", "{line:?}");
+        assert_eq!(content(&out)["permission"]["websearch"], "deny", "{line:?}");
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = std::fs::read_to_string(root.join("src/engine/opencode.rs")).unwrap();
+    let lines: Vec<&str> = src.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.trim() == "\"websearch\": \"deny\",")
+        .expect("the websearch setting");
+    // The comment lines right above the setting.
+    let reason: String = lines[..at]
+        .iter()
+        .rev()
+        .take_while(|l| l.trim_start().starts_with("//"))
+        .map(|l| l.trim_start().trim_start_matches('/').trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    // The reason names the egress limit and the command research goes through; its wording is free.
+    assert!(
+        reason.contains("egress") && reason.contains("ham-research"),
+        "the reason beside `websearch` names no egress limit or no `ham-research`: {reason:?}"
+    );
+}

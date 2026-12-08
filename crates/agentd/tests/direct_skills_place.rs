@@ -10,7 +10,7 @@ use crate::common;
 use agentd::direct::skills::cwd::top_level;
 use agentd::direct::skills::home::clear_home_skills;
 use agentd::direct::skills::place::{MARKER, place_skills, retire_placed, skill_document};
-use agentd::direct::skills::{Settings, skill_refs, skills_event};
+use agentd::direct::skills::{Settings, placed_checker, skill_refs, skills_event};
 use agentd::engine::direct::user_skills_dir;
 use harness_protocol::direct::{Skill, SkillFile, skill_sha256};
 use sha2::{Digest, Sha256};
@@ -123,6 +123,47 @@ fn skills_are_written_byte_for_byte_read_only_in_read_only_directories() {
                 && f.bytes == script.len() as u64)
     );
     assert_eq!(placed[1].digest, skill_sha256(&b));
+}
+
+/// Issue 619: the first prompt names only a self-check script that agentd placed. A `lifecycle-check` folder without the marker (one another
+/// module or a person left there) and a script that is a link are not the run's, so they give no path.
+#[test]
+fn issue_619_the_placed_checker_is_only_a_regular_script_in_a_folder_agentd_placed() {
+    let config = common::scratch("skills-placed-checker");
+    let _unlock = Unlock(config.clone());
+    let dir = user_skills_dir(&config);
+
+    // A folder of the name that agentd did not place: no marker.
+    let foreign = dir.join("lifecycle-check/scripts");
+    std::fs::create_dir_all(&foreign).unwrap();
+    std::fs::write(foreign.join("lifecycle_check.py"), "print(1)\n").unwrap();
+    assert_eq!(placed_checker(&dir), None, "a folder without the marker");
+    std::fs::remove_dir_all(dir.join("lifecycle-check")).unwrap();
+
+    // The folder agentd placed: the script's exact path.
+    let a = skill(
+        "lifecycle-check",
+        &[("scripts/lifecycle_check.py", "print('ok')\n")],
+    );
+    place_skills(&dir, &[a]).unwrap();
+    let script = dir.join("lifecycle-check/scripts/lifecycle_check.py");
+    assert_eq!(placed_checker(&dir), Some(script.clone()));
+
+    // A link where the script belongs is not a regular file.
+    let scripts = dir.join("lifecycle-check/scripts");
+    std::fs::set_permissions(&scripts, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_file(&script).unwrap();
+    let elsewhere = config.join("elsewhere.py");
+    std::fs::write(&elsewhere, "print(2)\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &script).unwrap();
+    assert_eq!(placed_checker(&dir), None, "a link in place of the script");
+
+    // A skill set without the checker gives no path.
+    let other = common::scratch("skills-no-checker");
+    let _unlock_other = Unlock(other.clone());
+    let other_dir = user_skills_dir(&other);
+    place_skills(&other_dir, &[skill("lifecycle-loop", &[])]).unwrap();
+    assert_eq!(placed_checker(&other_dir), None);
 }
 
 #[test]

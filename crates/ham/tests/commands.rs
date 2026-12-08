@@ -99,7 +99,12 @@ async fn pr_shows_the_harness_pr_link_or_says_there_is_none() {
     let h = home(&fake, "pr");
     let o = ham(&h, &["pr", &run]).await;
     assert_eq!(o.status.code(), Some(1));
-    assert!(text(&o.stderr).contains("no PR yet"), "{}", text(&o.stderr));
+    // Issue 876: a zip-only run that still works opens no pull request at any time.
+    assert!(
+        text(&o.stderr).contains("no PR by design (status active)"),
+        "{}",
+        text(&o.stderr)
+    );
     // A PR link written by an agent is not shown (invariant 4).
     fake.mem.agent(
         &run,
@@ -119,7 +124,7 @@ async fn pr_shows_the_harness_pr_link_or_says_there_is_none() {
 }
 
 /// A complete `--s3-only` run has no PR by design, so `ham pr`
-/// says that and names the two commands that get the code; a run that has not delivered yet still says "no PR yet".
+/// says that and names the two commands that get the code; so does a run that has not delivered yet.
 #[tokio::test]
 async fn pr_on_an_s3_only_run_says_there_is_no_pr_by_design() {
     let fake = Fake::start().await;
@@ -127,7 +132,11 @@ async fn pr_on_an_s3_only_run_says_there_is_no_pr_by_design() {
     let h = home(&fake, "pr-s3");
     let o = ham(&h, &["pr", &run]).await;
     assert_eq!(o.status.code(), Some(1));
-    assert!(text(&o.stderr).contains("no PR yet"), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stderr).contains("no PR by design (status active)"),
+        "{}",
+        text(&o.stderr)
+    );
     fake.mem.inner.lock().unwrap().no_pr = true;
     fake.mem.complete_run(&run, true);
     for args in [vec!["pr", run.as_str()], vec!["pr", run.as_str(), "--json"]] {
@@ -325,6 +334,30 @@ async fn pull_fetches_the_evidence_zip() {
         "{}",
         text(&o.stderr)
     );
+}
+
+/// Issue 876: `ham pull <run> --artifact evidence` printed the run zip's SHA-256 and size beside the evidence archive's path. The `Zip`
+/// row names the file the command saved, with that file's own SHA-256 and size.
+#[tokio::test]
+async fn i876_pull_of_the_evidence_names_the_evidence_archive_s_own_sha_and_size() {
+    let fake = Fake::start().await;
+    let run = new_run(&fake, "evidence-card").await;
+    let (_, zip_sha) = fake.mem.complete_run(&run, true).unwrap();
+    let (_, ev_sha) = fake.mem.evidence_zip(&run);
+    let h = home(&fake, "evidence-card");
+    let o = ham(&h, &["pull", &run, "--artifact", "evidence"]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let out = text(&o.stdout);
+    let row = out
+        .lines()
+        .find(|l| l.starts_with("Zip "))
+        .unwrap_or_else(|| panic!("no Zip row:\n{out}"));
+    assert!(row.contains("evidence.zip"), "{row}");
+    assert!(
+        row.contains(&format!("(sha256 {}, 1500 bytes)", &ev_sha[..12])),
+        "{row}"
+    );
+    assert!(!row.contains(&zip_sha[..12]), "{row}");
 }
 
 #[tokio::test]

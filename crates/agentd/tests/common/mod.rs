@@ -32,19 +32,24 @@ pub fn unique_suffix() -> String {
 
 /// A fresh directory under TMPDIR (env.sh points it at the workspace tmp).
 pub fn scratch(label: &str) -> PathBuf {
-    let n = SEQ.fetch_add(1, Ordering::SeqCst);
     // The process id alone is not unique over a host's days: nextest starts one process per test, ids are reused, and a run
     // leaves read-only directories (the rules and locked settings) that `remove_dir_all` cannot clear, so a reused id found the
-    // earlier run's repository and rules and failed tests that assume a fresh tree. The time makes the name new. The prefix is
-    // short because the credential socket tests put a unix socket in the directory (107 bytes for the whole path).
-    let d = std::env::temp_dir().join(format!(
-        "at-{}-{}-{n}-{label}",
-        std::process::id(),
-        unique_suffix()
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    // earlier run's repository and rules and failed tests that assume a fresh tree. The time makes the name new, and `create_dir`
+    // refuses a name that is there, so a folder an earlier process left is passed over and never handed to a test. The
+    // prefix is short because the credential socket tests put a unix socket in the directory (107 bytes for the whole path).
+    loop {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        let candidate = std::env::temp_dir().join(format!(
+            "at-{}-{}-{n}-{label}",
+            std::process::id(),
+            unique_suffix()
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    }
 }
 
 pub fn creds(expiration: &str) -> ProcessCredentials {

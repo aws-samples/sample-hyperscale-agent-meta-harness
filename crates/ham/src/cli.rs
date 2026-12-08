@@ -1475,6 +1475,7 @@ async fn cmd_pull<P: ControlPlane>(
             presigned_url: c.presigned_url.as_deref().map(redact_url),
             ..c.clone()
         };
+        let view = crate::pull::view_of_pulled(&view, &pulled);
         out.out_bearer_line(&final_card(&view, &c), &final_card(&view, &shown), &secret);
     }
     0

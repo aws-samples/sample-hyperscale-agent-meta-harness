@@ -3,7 +3,7 @@
 //! A worker that is asked to end says so in one notice when its copy of that moment could not be saved. The view keeps the time of that
 //! word (`RunView::end_asked`). The JSON view had no member for it: a script saw the notice only in `copyNotices`, which a stored copy
 //! empties. `endRequestedAt` is that time, and it stays until the service calls the session lost (the fact is then in `lostSessions`) or
-//! a later session starts. `cancelRequestedAt` is the time of a cancel that the service recorded, while the run goes on.
+//! a later session starts. `cancelRequestedAt` is the time of a cancel that the service recorded; the view keeps it after the run ended.
 #![allow(clippy::unwrap_used)]
 
 use ham::watch::view_json;
@@ -142,6 +142,30 @@ fn b846_the_view_keeps_a_request_to_end() {
 }
 
 #[test]
+fn i885_end_requested_at_is_the_time_of_the_request_that_the_worker_names() {
+    // Issue 885: the worker writes its notice when the copy of the request has failed, up to the copy's budget after the request. The
+    // notice names when the request came (`askedAt`), and that is the time of the member; a notice without it keeps the event's time.
+    let mut events = begun();
+    events.push(a(
+        4,
+        598,
+        EventType::TurnProgress,
+        json!({"turn": 1, "kind": "notify", "reason": "copy_not_saved", "outageMinutes": null, "detail": STOP, "askedAt": at(593)}),
+    ));
+    let v = json_of(events);
+    assert_eq!(v["endRequestedAt"], json!(at(593)), "{v}");
+    // A time that is no UTC time is not taken.
+    let mut odd = begun();
+    odd.push(a(
+        4,
+        598,
+        EventType::TurnProgress,
+        json!({"turn": 1, "kind": "notify", "reason": "copy_not_saved", "detail": STOP, "askedAt": "soon"}),
+    ));
+    assert_eq!(json_of(odd)["endRequestedAt"], json!(at(598)));
+}
+
+#[test]
 fn b853_the_view_carries_the_time_of_a_recorded_cancel() {
     let mut events = begun();
     events.push(h(
@@ -159,12 +183,12 @@ fn b853_the_view_carries_the_time_of_a_recorded_cancel() {
         v.get("lostSessions").is_none(),
         "the cancel event is no lost session: {v}"
     );
-    // Once the run has ended the record is history.
+    // Once the run has ended the record is history, and the view keeps its time: the last object says when it was cancelled.
     events.push(h(
         5,
         400,
         EventType::GoalStatus,
         json!({"status": "complete", "phase": "delivering"}),
     ));
-    assert!(json_of(events).get("cancelRequestedAt").is_none());
+    assert_eq!(json_of(events)["cancelRequestedAt"], json!(at(322)));
 }

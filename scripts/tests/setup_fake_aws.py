@@ -1529,7 +1529,7 @@ class Cli:
              "--log-group-name-prefix", "--path", "--key-id", "--secret-id", "--export-name", "--subnet-id", "--group-id", "--vpc-id", "--network-interface-id",
              "--max-keys", "--page-size", "--starting-token", "--prefix", "--resource-arn", "--association-id", "--function-name", "--recovery-window-in-days",
              "--capacity-provider-id", "--session-id", "--event-bus-name", "--route-table-id", "--internet-gateway-id", "--function-version", "--role-arn",
-             "--logging-config", "--value", "--type", "--resource-type", "--resource-id"}
+             "--logging-config", "--value", "--type", "--resource-type", "--resource-id", "--payload", "--cli-binary-format"}
     FLAGS = {"--no-fail-on-empty-changeset", "--no-cli-pager", "--start-from-head", "--no-paginate", "--no-sign-request", "--recursive", "--quiet", "--only-show-errors",
              "--with-decryption", "--no-verify-ssl", "--debug", "--no-start-from-head", "--bypass-governance-retention", "--include-planned-deletion", "--generate-cli-skeleton", "--force-delete-without-recovery",
              "--include-managed-resources", "--no-include-managed-resources", "--overwrite", "--no-overwrite"}
@@ -2494,6 +2494,35 @@ class Cli:
             for n, groups in sorted(self.world.w.get("lambda_versions", {}).items()):
                 rows += [{"FunctionName": n, "Version": str(i + 1), "LoggingConfig": {"LogGroup": g}} for i, g in enumerate(groups)]
         self.emit({"Functions": rows})
+
+    def lambda__invoke(self, *rest) -> None:
+        """Issue 1189: the operator's key-state question to the stage's research function (fixtures/research/key-state-event.json), the one invoke the wizard
+        makes. The payload goes to the out file (the wizard names /dev/stdout, so the payload comes first and the CLI's own metadata after it, as the real
+        CLI prints them). Scenario `research_key_state`: absent, the function does not exist; "not_found", a route that predates the question (404); a dict,
+        the answer body ({"provider": <word>, "versionId": <id>}). Any other function, payload or format is refused."""
+        name = self.opts.get("--function-name")
+        if len(rest) != 1:
+            raise Refuse("lambda invoke needs one out file")
+        if self.opts.get("--cli-binary-format") != "raw-in-base64-out":
+            raise Refuse("lambda invoke without --cli-binary-format raw-in-base64-out")
+        event = json.loads((REPO / "fixtures" / "research" / "key-state-event.json").read_text())
+        if json.loads(self.opts.get("--payload") or "null") != event:
+            raise Refuse("lambda invoke with a payload other than the key-state event")
+        state = self.world.scenario.get("research_key_state")
+        if name != "hamh-direct-research-api" or state is None:
+            raise AwsError(f"An error occurred (ResourceNotFoundException) when calling the Invoke operation: Function not found: "
+                           f"arn:aws:lambda:{self.world.region()}:{self.world.account()}:function:{name}", 254)
+        if state == "not_found":
+            payload = {"statusCode": 404, "headers": {}, "multiValueHeaders": {}, "isBase64Encoded": False,
+                       "body": json.dumps({"error": {"code": "not_found", "message": "no such route"}})}
+        else:
+            payload = {"statusCode": 200, "headers": {}, "multiValueHeaders": {}, "isBase64Encoded": False, "body": json.dumps(state)}
+        text = json.dumps(payload)
+        if rest[0] == "/dev/stdout":
+            self.out.write(text)
+        else:
+            Path(rest[0]).write_text(text)
+        self.out.write(json.dumps({"StatusCode": 200, "ExecutedVersion": "$LATEST"}, indent=4) + "\n")
 
     def codebuild__list_projects(self) -> None:
         self.emit({"projects": sorted(self.world.w.get("projects", []))})

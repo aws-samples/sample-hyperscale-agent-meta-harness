@@ -990,6 +990,39 @@ async fn a_timeout_ending_the_prompt_is_retried_on_the_same_session_with_the_res
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_whole_message_is_written_once_more_when_the_prompt_is_answered() {
+    // Issue 846: the first chunk went out at once and the rest came inside 5 s, so the status line kept "Al" after the turn ended.
+    let script = Script {
+        prompts: vec![vec![
+            chunk("Al"),
+            chunk("l done: "),
+            chunk("tests pass."),
+            Step::Finish("end_turn", None),
+        ]],
+        ..Script::default()
+    };
+    let run = drive(
+        script,
+        plan(1000, 900),
+        &agentd::direct::driver::NoProbe,
+        None,
+    )
+    .await;
+    let texts: Vec<String> = run
+        .rec
+        .drain()
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            harness_protocol::envelope::Payload::Inline { value } if value["kind"] == "message" => {
+                value["text"].as_str().map(str::to_string)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["Al", "All done: tests pass."]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn each_retry_is_one_turn_progress_event_and_the_first_prompt_sends_none() {
     let script = Script {
         prompts: vec![vec![Step::Error(-32603, TIMEOUT_TEXT)], reply("Done.")],

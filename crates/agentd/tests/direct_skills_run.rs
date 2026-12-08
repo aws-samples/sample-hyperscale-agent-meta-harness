@@ -587,6 +587,102 @@ async fn a_skill_another_module_placed_beside_the_run_skills_survives_and_does_n
     assert_eq!(skills_events(&d)[0]["skills"].as_array().unwrap().len(), 1);
 }
 
+/// Where the lifecycle pack sits in a repository that ships the pack itself: its own copy of the self-check script, which reads its own
+/// record folders.
+const REPO_CHECKER: &str =
+    "lifecycle/pack/.agents/skills/lifecycle-check/scripts/lifecycle_check.py";
+
+fn checker_skill() -> Skill {
+    Skill {
+        name: "lifecycle-check".into(),
+        files: vec![
+            file(
+                "SKILL.md",
+                "---\nname: lifecycle-check\ndescription: Check your own lifecycle records with the bundled script.\n---\n# Self-check\n\nRun the script.\n",
+            ),
+            file(
+                "scripts/lifecycle_check.py",
+                "print('the placed checker')\n",
+            ),
+        ],
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn issue_619_a_repository_with_its_own_checker_still_gets_the_exact_path_of_the_placed_one() {
+    let mut d = Direct::start(Opts {
+        repo_files: vec![(REPO_CHECKER, "print('the repository copy')\n")],
+        ..Opts::default()
+    })
+    .await;
+    with_skills(&mut d, &[checker_skill()]);
+    let resp = run(&d, vec![skills_module()]).await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    assert!(
+        d.worktree().join(REPO_CHECKER).is_file(),
+        "the trigger: the repository holds a checker of its own"
+    );
+    let placed = d
+        .agent_data()
+        .join("config/skills/lifecycle-check/scripts/lifecycle_check.py");
+    assert!(placed.is_file(), "the harness placed the run's checker");
+    let prompts = d.prompts_received();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    let first = &prompts[0];
+    let lines: Vec<&str> = first
+        .lines()
+        .filter(|l| l.contains("lifecycle_check.py"))
+        .collect();
+    assert_eq!(lines.len(), 1, "one line names the self-check: {first}");
+    assert!(
+        lines[0].contains(&format!("python3 \"{}\"", placed.display())),
+        "the line gives the exact path of the placed script: {first}"
+    );
+    assert!(!first.contains(REPO_CHECKER), "{first}");
+    assert!(
+        first.ends_with(PROMPT),
+        "the user's text follows as typed: {first}"
+    );
+    println!(
+        "ISSUE-619 TRIGGER PRESENT repository-checker=yes first-prompt-line={}",
+        lines[0]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn issue_619_in_a_run_in_the_earlier_records_folder_the_checker_line_follows_the_records_line()
+ {
+    // The earlier records folder by its constant, and the log's path built from it, as `b791_goal_run.rs` does.
+    use agentd::direct::records::{EARLIER_BASE, prompt_line};
+    let log: &'static str = Box::leak(format!("{EARLIER_BASE}/lifecycle/LOG.md").into_boxed_str());
+    let mut d = Direct::start(Opts {
+        repo_files: vec![(log, "# log\n")],
+        ..Opts::default()
+    })
+    .await;
+    with_skills(&mut d, &[checker_skill()]);
+    let resp = run(&d, vec![skills_module()]).await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let placed = d
+        .agent_data()
+        .join("config/skills/lifecycle-check/scripts/lifecycle_check.py");
+    let want = format!(
+        "{}\n\nSelf-check script of this run: python3 \"{}\" (the copy the harness placed for this run; a copy in the repository is not this run's).\n\n{PROMPT}",
+        prompt_line(EARLIER_BASE).unwrap(),
+        placed.display()
+    );
+    assert_eq!(d.prompts_received(), [want]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn issue_619_a_run_without_the_checker_gets_no_line() {
+    let mut d = Direct::start(Opts::default()).await;
+    with_skills(&mut d, &[canary()]);
+    let resp = run(&d, vec![skills_module()]).await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    assert_eq!(d.prompts_received(), [PROMPT]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_skill_with_the_description_on_the_next_line_is_placed_listed_and_called() {
     // Valid YAML that agentd's hand-written reader used to refuse after provisioning ("has no description").

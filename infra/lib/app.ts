@@ -24,7 +24,10 @@ export interface BuildOptions {
   workerRevision?: number;
   /** `<repo>@sha256:<digest>` of the delivery image; without it only the ECR repository and roles deploy. */
   deliveryImage?: string;
-  /** The research route's search provider; default `tavily`. */
+  /**
+   * The research route's search provider; default `auto` (`DEFAULT_RESEARCH_PROVIDER` of lib/config.ts: Tavily when a key is stored, else
+   * AgentCore Web Search).
+   */
   researchProvider?: ResearchProvider;
   /** `HAMH_TAVILY_ALARMS`: `on` (default) or `off`; the four alarms on the stored Tavily key exist only on a `tavily` stage with `on`. */
   tavilyAlarms?: string;

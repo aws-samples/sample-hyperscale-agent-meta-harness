@@ -145,6 +145,7 @@ pub enum Reason {
     Generic,
     RemovedByUser,
     OverQuota,
+    NotInRequest,
     UnescapedExcerpt,
     NoText,
     BadJson,
@@ -186,6 +187,7 @@ impl Reason {
             Reason::Generic => "generic",
             Reason::RemovedByUser => "removed_by_user",
             Reason::OverQuota => "over_quota",
+            Reason::NotInRequest => "not_in_request",
             Reason::UnescapedExcerpt => "unescaped_excerpt",
             Reason::NoText => "no_text",
             Reason::BadJson => "bad_json",
@@ -245,6 +247,9 @@ impl Reason {
             Reason::Generic => "a generic word such as testing or app is not an automatic tag",
             Reason::RemovedByUser => "you removed this tag from the run",
             Reason::OverQuota => "at most 3 topic tags, 3 tech tags and 6 tags in all",
+            Reason::NotInRequest => {
+                "a tech tag reused from your earlier runs needs its name in the request"
+            }
             Reason::UnescapedExcerpt => {
                 "the request text must be escaped before it enters the prompt"
             }

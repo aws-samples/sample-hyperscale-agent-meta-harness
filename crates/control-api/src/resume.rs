@@ -60,48 +60,10 @@ fn claim_hash(stopped: &str, canonical: &[u8]) -> String {
     sha256_hex(&tagged)
 }
 
-fn word(s: GoalStatus) -> String {
-    serde_json::to_value(s)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
-}
-
-/// The refusal for a status that is not a stop the run made delivered, or `None` for `paused` and `stalled`.
+/// The refusal for a status that is not a stop the run made delivered, or `None` for `paused` and `stalled`. The words are the client's
+/// (`ham_core::resume::status_refusal`), so the dry run of `ham resume <runId>` says what this route answers.
 fn status_refusal(run_id: &str, status: GoalStatus) -> Option<Reply> {
-    let (code, text) = match status {
-        GoalStatus::Paused | GoalStatus::Stalled => return None,
-        GoalStatus::Active => (
-            "run-active",
-            format!("run {run_id} has not ended; there is nothing to resume yet"),
-        ),
-        GoalStatus::Blocked => (
-            "run-not-resumable",
-            // A blocked run delivered no zip and its work is kept; the refusal says where.
-            format!(
-                "run {run_id} is blocked and delivered no zip; a retry starts it again, and `ham pull {run_id} --snapshot` downloads the latest saved copy of its work"
-            ),
-        ),
-        GoalStatus::Complete => (
-            "run-not-resumable",
-            format!(
-                "run {run_id} is complete: the engine stopped it, and its label says how; a follow-up with a prompt of your own continues from the code it delivered"
-            ),
-        ),
-        GoalStatus::Cleared => (
-            "run-not-resumable",
-            format!(
-                "run {run_id} was cleared; it cannot be resumed. `ham pull {run_id} --snapshot` downloads the latest saved copy of its work"
-            ),
-        ),
-        other @ (GoalStatus::UsageLimited | GoalStatus::BudgetLimited) => (
-            "run-not-resumable",
-            format!(
-                "run {run_id} is {}; the limit that stopped it still holds, and a new run would meet it again",
-                word(other)
-            ),
-        ),
-    };
+    let (code, text) = ham_core::resume::status_refusal(run_id, status)?;
     Some(error(409, code, &text))
 }
 

@@ -4,7 +4,7 @@
 //! - a zip-only run that delivered has none by design, whatever status it ended with (`complete`, `paused`, `stalled`);
 //! - a repository run that delivered a zip and no pull request says that none was opened, how it ended and why;
 //! - a run that ended blocked or was cleared delivered nothing and opens none, and the line says where its saved work is;
-//! - a run that still works may get one: "no PR yet".
+//! - a repository run that still works may get one: "no PR yet"; a zip-only run that still works has none by design.
 //!
 //! The binary runs against the local `/v1` API, as in `commands.rs`. The exit code stays 1 and nothing goes to standard output.
 #![allow(clippy::unwrap_used)]
@@ -119,14 +119,33 @@ async fn b846_pr_of_a_cleared_run_says_it_opens_none() {
 
 #[tokio::test]
 async fn b846_pr_of_a_run_that_still_works_says_no_pr_yet() {
+    // A repository run that still works may get a pull request.
     let fake = Fake::start().await;
-    let run = new_run(&fake, "pr-working").await;
+    let run = new_repo_run(&fake, "pr-working").await;
     let h = home(&fake, "pr-working");
     for err in no_pr_lines(&h, &run).await {
         assert!(
             err.contains(&format!("run {run} has no PR yet (status active)")),
             "{err}"
         );
+    }
+}
+
+/// Issue 876: `ham pr` said "has no PR yet (status active)" for a zip-only run that still works, while its screen says the run delivers a
+/// zip. Such a run opens no pull request at any time: the line says so and names the commands that get its code once it has delivered.
+#[tokio::test]
+async fn i876_pr_of_a_zip_only_run_that_still_works_says_it_opens_none() {
+    let fake = Fake::start().await;
+    let run = new_run(&fake, "pr-working-zip").await;
+    let h = home(&fake, "pr-working-zip");
+    for err in no_pr_lines(&h, &run).await {
+        assert!(!err.contains("no PR yet"), "{err}");
+        assert!(
+            err.contains(&format!("run {run} has no PR by design (status active)")),
+            "{err}"
+        );
+        assert!(err.contains("delivers the zip"), "{err}");
+        assert!(err.contains(&format!("ham pull {run}")), "{err}");
     }
 }
 

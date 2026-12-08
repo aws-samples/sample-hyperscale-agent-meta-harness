@@ -31,7 +31,8 @@ use crate::logging::LogSink;
 use crate::time::{format_rfc3339, now_unix};
 use harness_protocol::common::Usage;
 use harness_protocol::direct::{
-    DirectAttempt, DirectAttemptKind, DirectAttemptResult, DirectSwitch, MAX_DIRECT_SWITCHES,
+    DirectAttempt, DirectAttemptKind, DirectAttemptResult, DirectSwitch, DirectSwitchKind,
+    MAX_DIRECT_SWITCHES,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -133,6 +134,9 @@ pub struct RetryPolicy {
     disk: Option<DiskCheck>,
     /// The watch of the session's storage; `None` makes no test write of its own.
     storage: Option<StorageWatch>,
+    /// Issue 1198: a content filter at the reasoning effort `xhigh` or `max` first gets one more try on the same model at `high`
+    /// ([`crate::direct::failover::LadderPolicy::lower_effort`]); `false` from the request's `contentFilterLowerEffort: false`.
+    lower_effort: bool,
 }
 
 impl RetryPolicy {
@@ -151,6 +155,7 @@ impl RetryPolicy {
             log: None,
             disk: None,
             storage: None,
+            lower_effort: true,
         }
     }
 
@@ -181,6 +186,17 @@ impl RetryPolicy {
     pub fn with_storage(mut self, watch: StorageWatch) -> Self {
         self.storage = Some(watch);
         self
+    }
+
+    /// Issue 1198: the one more try at `high` after a content filter at `xhigh` or `max`, on (the default) or off.
+    pub fn with_lower_effort(mut self, on: bool) -> Self {
+        self.lower_effort = on;
+        self
+    }
+
+    /// Issue 1198: whether a content filter at `xhigh` or `max` first gets one more try on the same model at `high`.
+    pub fn lower_effort(&self) -> bool {
+        self.lower_effort
     }
 
     /// The worker's own test write beside a fresh measurement: whether the storage refused it. `false` without a watch.
@@ -504,6 +520,51 @@ where
     }
 }
 
+/// Issue 1198: asks the engine to run the next prompt of the session at the reasoning level `level` (`session/set_config_option` with the
+/// session's own effort option `config_id`, an option of the category `thought_level`) and checks what it reports back, as
+/// [`set_model`] does for a model.
+pub(crate) async fn set_effort<R, W>(
+    client: &mut AcpClient<R, W>,
+    collector: &mut DirectCollector,
+    session_id: &str,
+    config_id: &str,
+    level: &str,
+    timeout: Duration,
+) -> Result<(), String>
+where
+    R: AsyncRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
+{
+    let answer = tokio::time::timeout(
+        timeout,
+        client.request(
+            "session/set_config_option",
+            json!({ "sessionId": session_id, "configId": config_id, "value": level }),
+            collector,
+        ),
+    )
+    .await
+    .map_err(|_| format!("no answer within {} s", timeout.as_secs()))?
+    .map_err(|e| scrub_detail(&e.to_string()))?;
+    let reported = answer
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .and_then(|opts| {
+            opts.iter()
+                .find(|o| o.get("id").and_then(Value::as_str) == Some(config_id))
+        })
+        .and_then(|o| o.get("currentValue"))
+        .and_then(Value::as_str);
+    if reported == Some(level) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the engine reported the level {} instead of the level asked for",
+            reported.unwrap_or("none")
+        ))
+    }
+}
+
 /// Issue 1151: no prompt goes to a model the provider's content filter blocked earlier in the engine session. The engine can still be
 /// on such a model when the move after the block could not be made (every target was refused or did not answer its small test request,
 /// or no model of the vendor was left). Before the first send of a call the session then moves first, by the ladder's own rule
@@ -767,6 +828,8 @@ where
             LadderPolicy::new(policy.clone()),
         ),
     };
+    // Issue 1198: the level of the session, when its own option can change it between two prompts.
+    ladder.set_effort(record.effort.as_ref().map(|e| e.level.as_str()));
     let mut sending = text.to_string();
     // The numbers continue those of the earlier calls of the run.
     let mut n = u32::try_from(attempts.len()).unwrap_or(u32::MAX);
@@ -1107,6 +1170,53 @@ where
         'decide: loop {
             match decision {
                 Next::Stop(_) => return result,
+                Next::Effort { level } => {
+                    let now = tokio::time::Instant::now().into_std();
+                    let Some(config_id) = record.effort.as_ref().map(|e| e.config_id.clone())
+                    else {
+                        decision = ladder.effort_refused(now);
+                        continue 'decide;
+                    };
+                    let timeout = failover.map_or(Duration::from_secs(30), |f| f.switch_timeout);
+                    match set_effort(client, collector, session_id, &config_id, level, timeout)
+                        .await
+                    {
+                        Ok(()) => {
+                            let switch = DirectSwitch {
+                                n: u32::try_from(record.switches.len() + 1).unwrap_or(u32::MAX),
+                                at: format_rfc3339(now_unix()),
+                                from: model_now.clone(),
+                                to: model_now.clone(),
+                                kind: DirectSwitchKind::Effort,
+                                class: ladder.last_class().to_string(),
+                                detail: Some(detail.clone()).filter(|d| !d.is_empty()),
+                            };
+                            ladder.effort_lowered(level);
+                            if let Some(e) = record.effort.as_mut() {
+                                e.level = level.to_string();
+                            }
+                            collector.record_provider_switch(&switch);
+                            if let Some(log) = &policy.log {
+                                log.line(&format!(
+                                    "direct turn provider switch {}: {} at reasoning effort {level} (Effort, {}); the content filter blocked a response at a higher level",
+                                    switch.n, switch.to, switch.class
+                                ));
+                            }
+                            record.switches.push(switch);
+                            break 'decide;
+                        }
+                        Err(why) => {
+                            if let Some(log) = &policy.log {
+                                log.line(&format!(
+                                    "direct turn reasoning effort {level} refused: {why}"
+                                ));
+                            }
+                            record.effort = None;
+                            decision = ladder.effort_refused(now);
+                            continue 'decide;
+                        }
+                    }
+                }
                 Next::Retry { wait } => {
                     let wait = policy.jittered(wait);
                     if let Some(a) = attempts.last_mut() {

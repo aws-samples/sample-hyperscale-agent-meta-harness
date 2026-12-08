@@ -49,7 +49,7 @@ fn b664_a_command_stopped_while_it_was_still_building_says_no_test_had_started()
     assert_eq!(s.timed_out.clone().unwrap().after_s, 300);
     assert_eq!(
         s.sentence(),
-        "`cargo test` was stopped at its limit of 300 s while it was still building: its output shows build work and no test that began, so this report says nothing about the tests."
+        "`cargo test` was stopped at its limit of 300 s while it was still building: its output shows build work and no test that began, so this report says nothing about the tests. A narrower command in `.ham/test-command`, or a longer limit with `ham config set run.report_command_minutes <minutes>`, lets the tests run."
     );
     // Neither passed nor failed: no claim, no counts, not all exit zero.
     assert_eq!(s.claim(), None);
@@ -152,7 +152,7 @@ fn i1132_a_command_given_the_rest_while_still_building_keeps_both_facts() {
     assert!(!s.stopped_in_build_work(), "{s:?}");
     assert_eq!(
         s.sentence(),
-        "`cargo test` was stopped after 95 s, when the report's overall time ran out, while it was still building: its output shows build work and no test that began, so this report says nothing about the tests."
+        "`cargo test` was stopped after 95 s, when the report's overall time ran out, while it was still building: its output shows build work and no test that began, so this report says nothing about the tests. A narrower command in `.ham/test-command`, or a longer limit with `ham config set run.report_command_minutes <minutes>`, lets the tests run."
     );
     assert!(
         s.limit_note().unwrap().starts_with(REST_NOTE_START),

@@ -326,3 +326,27 @@ fn a_lead_sentence_without_a_cause_gets_no_extra_sentence_and_a_cause_gets_its_e
         );
     }
 }
+
+// Issue 1198: a run whose content filter got the one more try on the same model at `high` lists a switch of the kind `effort`, and
+// agentd writes its sentence after the `Ran on` sentence. The card's Detail line shows both; the model stays the one the run asked for.
+const I1198_DETAIL: &str = "Ran on global.anthropic.claude-sonnet-5-5 after 1 switch. Lowered the reasoning effort to high after a content filter block.";
+
+#[test]
+fn i1198_the_detail_line_shows_the_effort_switch() {
+    let text = final_card(
+        &view(DirectOutcome::ReportedDone, I1198_DETAIL),
+        &FinalCard {
+            local_path: "/downloads/s3-only-R1.zip".into(),
+            ..FinalCard::default()
+        },
+    );
+    assert!(
+        text.lines().any(|l| l
+            == "Detail    Ran on Claude Sonnet 5.5 after 1 switch. Lowered the reasoning effort to high after a content filter block."),
+        "{text}"
+    );
+    assert!(
+        !text.lines().any(|l| l.starts_with("Ran on  ")),
+        "the run ended on the model it asked for:\n{text}"
+    );
+}

@@ -10,7 +10,7 @@ commit = "1a5c3f84e0933268a9dba14a55a6383a6578414d"
 
 [series]
 # `git rev-parse HEAD^{tree}` after `git am` of every patch below onto the commit.
-tree = "c75466739c34f810ccc10e1c721210215dc0de68"
+tree = "8122a9c38fd7d3c63e6457c90267ae027e44a113"
 
 [[patches]]
 file = "0001-feat-llms-route-Bedrock-Mantle-models-through-SigV4-.patch"
@@ -75,6 +75,14 @@ sha256 = "831ab011cab700e5cb1ed0b4d96e37d3dc6f533d26397300e46591c05c93e50b"
 [[patches]]
 file = "0016-fix-core-do-not-count-a-wait-that-is-sent-again-as-a.patch"
 sha256 = "225953116fa8af680e10e090431dda028e2b5d76d1fbafedd99f0d171fd754dd"
+
+[[patches]]
+file = "0017-fix-llms-let-CLINE_MODEL_IDLE_TIMEOUT_MS-set-the-Bed.patch"
+sha256 = "9f051aa5b893d94696edba671115a4a4336e1c0cf5c50b22bc5a0ad60cb82904"
+
+[[patches]]
+file = "0018-feat-acp-offer-a-per-session-effort-option-of-catego.patch"
+sha256 = "5e118767aa371e6fb6256fa844cc8fdabc93a02acd090d8b48326f7c068b88aa"
 
 # Test-only patches: the failing-test commit of each built patch,
 # exported from the fork checkout's harness/series branch. `tree` is HEAD^{tree} after
@@ -177,6 +185,18 @@ sha256 = "d0a66d2a94f6f631eab3e838756f09c834446707d609509d53d2dda768f637a5"
 commit = "c5f5335aea103a44f5055640aab1375ebca03c39"
 parent = "9c2ac4f3094260e028c46aa1f06b2ccc5533868c"
 tree = "d9727693b6920e9c0946c305248b1c96366f5ebb"
+[[tdd]]
+file = "tdd/0017-test-only.patch"
+sha256 = "21bb20fd1f5b3439a1630afef4cb4da6fc4fa691b27ce6fe79a303e7043cef78"
+commit = "a5c59fd95823bbf2c7cb37cb87d6d85cd74ae574"
+parent = "ef6b7ff6744b09123595c7e9ff35c92242e1f160"
+tree = "c1782c63ebf2c90f0feb8760f9cc8609eb49de63"
+[[tdd]]
+file = "tdd/0018-test-only.patch"
+sha256 = "f7af1408332214bba24e638503d07b460b6ea0c2c91d40576c99f44106dee47b"
+commit = "e6a4f498b26613273cb38ab4fe53fd063435f211"
+parent = "6225329bf1d933839c5f49c89bfa36bc4eb4a301"
+tree = "5cef86e46bb94de7d4ec24ad0a3fece591fb5335"
 
 [toolchain]
 # Release zips from https://github.com/oven-sh/bun/releases/tag/bun-v1.4.2 (SHASUMS256.txt); upstream cli-v3.0.71 declares packageManager bun@1.4.2.

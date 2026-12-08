@@ -414,14 +414,20 @@ fn the_result_of_an_export_shows_in_the_notice_row() {
 
 #[test]
 fn run_export_writes_the_content_unchanged_in_the_download_directory_and_never_replaces() {
-    let dir = std::env::temp_dir().join(format!(
-        "ham-export-screen-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "ham-export-screen-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", candidate.display()),
+        }
+    };
     let content = "# chat\n\n> hello\n";
     let first = ham::tui::run_export(&dir, None, RUN, "20261016T213000Z", content, 1).unwrap();
     assert!(first.contains("Exported 1 block"), "{first}");

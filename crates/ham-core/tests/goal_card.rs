@@ -304,3 +304,41 @@ fn only_the_last_brake_counts() {
     ]);
     assert_eq!(v.goal_brake.unwrap().rule, "dead-loop");
 }
+
+/// Issue 876: the stop sentence counted "3 rounds in a row" while the counter of the card said "The goal loop ran 1 round": the counter
+/// is read from the round events, which the worker writes at most once in a few seconds, so the last one can be older than the rounds
+/// the rule counted. A card whose counter is below the rounds the stop sentence counts in a row says no smaller number than that one.
+#[test]
+fn i876_the_counter_never_says_fewer_rounds_than_the_stop_sentence_counts_in_a_row() {
+    let v = view_of(vec![
+        goal(1, "on", json!({})),
+        round(2, 1, "completed"),
+        brake(
+            3,
+            "text-only-stall",
+            "The harness ended the run: 3 rounds in a row had no tool call and changed no file.",
+        ),
+    ]);
+    let c = v.goal_brake.unwrap();
+    let lines = c.lines(RUN, 120).join("\n");
+    assert!(lines.contains("3 rounds in a row"), "{lines}");
+    assert!(!lines.contains("ran 1 round;"), "{lines}");
+    assert!(
+        lines.contains("The goal loop ran at least 3 rounds"),
+        "{lines}"
+    );
+    // A counter at or above the sentence's count is left as the round events give it.
+    let v = view_of(vec![
+        round(2, 6, "completed"),
+        brake(
+            3,
+            "text-only-stall",
+            "The harness ended the run: 3 rounds in a row had no tool call and changed no file.",
+        ),
+    ]);
+    let lines = v.goal_brake.unwrap().lines(RUN, 120).join("\n");
+    assert!(
+        lines.contains("The goal loop ran 6 rounds; the last one completed."),
+        "{lines}"
+    );
+}

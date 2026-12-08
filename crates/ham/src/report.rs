@@ -56,7 +56,8 @@ pub const LIMIT_KEY: &str = "run.report_command_minutes";
 /// with twice the larger of the limit the command had and the stage's own limit ([`DEFAULT_REPORT_STEP_S`]), in whole minutes, at most the
 /// largest the setting takes. A command is given the step limit or what is left of the report's budget, whichever is less, so one stopped
 /// when the budget ran out records only that rest (6 s, 65 s and 143 s were seen); a number based on it would lower the step limit and the
-/// same stop would come again. A limit already at the largest gets no advice.
+/// same stop would come again. A limit already at the largest gets no advice. A sentence that names the setting with `<minutes>` (a command
+/// stopped while still building) gets that number in its place in place of a second advice.
 pub fn tests_text(summary: &TestReportSummary) -> String {
     let sentence = summary.sentence();
     let Some(t) = &summary.timed_out else {
@@ -70,6 +71,15 @@ pub fn tests_text(summary: &TestReportSummary) -> String {
         .saturating_mul(2)
         .div_ceil(60)
         .min(MAX_REPORT_STEP_S / 60);
+    // A sentence that already names the setting gets the number in its place, so the
+    // line names the setting once.
+    let placeholder = format!("`ham config set {LIMIT_KEY} <minutes>`");
+    if sentence.contains(&placeholder) {
+        return sentence.replace(
+            &placeholder,
+            &format!("`ham config set {LIMIT_KEY} {suggested}`"),
+        );
+    }
     format!("{sentence} Raise the limit with `ham config set {LIMIT_KEY} {suggested}`.")
 }
 

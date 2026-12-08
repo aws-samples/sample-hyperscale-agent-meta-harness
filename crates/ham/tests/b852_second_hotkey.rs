@@ -455,3 +455,68 @@ async fn b852_the_second_r_ends_in_the_panel_with_the_reason_while_the_stage_is_
         );
     }
 }
+
+/// The paused run on screen after the second `R` ran `ham resume --all` and the command reported that the run's follow-up `NEW` started,
+/// with exit code 0.
+fn resumed_by_the_second_r() -> App {
+    const NEW: &str = "01K6A0000000000000000000N1";
+    let (mut app, mut clock) = paused_run_in_browse_mode();
+    assert!(words(&app).contains("R resume"), "{}", words(&app));
+    let shift = KeyModifiers::SHIFT;
+    key_at(&mut app, &mut clock, KeyCode::Char('R'), shift, 50);
+    let second = key_at(&mut app, &mut clock, KeyCode::Char('R'), shift, 400);
+    assert_eq!(commands(&second), resume_all());
+    let plan = ham_core::resume::ResumePlan {
+        resume: vec![RUN.into()],
+        skipped: vec![],
+    };
+    let outcomes = [ham_core::resume::Outcome {
+        run_id: RUN.into(),
+        result: Ok(NEW.into()),
+    }];
+    let out = ham::output::CmdOutput {
+        chunks: vec![ham::output::Chunk {
+            stream: ham::output::Stream::Out,
+            text: format!(
+                "{}\n",
+                ham_core::resume::report_lines(&plan, &outcomes).join("\n")
+            ),
+        }],
+        code: 0,
+        bearer: None,
+    };
+    app.update(Msg::CommandDone {
+        argv: vec!["resume".into(), "--all".into()],
+        out,
+    });
+    app
+}
+
+/// Issue 876: the result panel of a second `R` that succeeded showed no exit code (its title read "ham resume --all"), where a failed one
+/// reads "ham resume --all · exit 1". Every command that ended says its exit code.
+#[test]
+fn i876_the_panel_of_a_second_r_that_succeeded_says_exit_0() {
+    let app = resumed_by_the_second_r();
+    for (w, h) in [(80, 30), (120, 30)] {
+        let text = flat(&screen(&app, w, h));
+        assert!(
+            text.contains("ham resume --all · exit 0"),
+            "{w}x{h}: no exit code: {text}"
+        );
+    }
+}
+
+/// Issue 876: after the second `R` resumed the run, the same screen kept offering `R` for at least a minute: the held list still had the
+/// run as paused and no later run. Once the command reports that the run's follow-up started, the screen no longer says that `R`
+/// resumes it.
+#[test]
+fn i876_after_the_second_r_resumed_the_run_the_screen_offers_r_no_more() {
+    let app = resumed_by_the_second_r();
+    for (w, h) in [(80, 30), (120, 30)] {
+        let text = flat(&screen(&app, w, h));
+        assert!(
+            !text.contains("R resume") && !text.contains("then R resumes"),
+            "{w}x{h}: R is still offered after the run was resumed: {text}"
+        );
+    }
+}

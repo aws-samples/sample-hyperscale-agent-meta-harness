@@ -673,8 +673,9 @@ impl ChatModel {
     }
 }
 
-/// `acc` with the newer message tail `tail` joined on. The collector sends the last 500 characters of the message so far at most once
-/// every 5 seconds, so a tail either repeats what is held, extends it, overlaps its end, or (when the engine wrote more than a tail
+/// `acc` with the newer message tail `tail` joined on. The collector sends the tail of the message so far at its first chunk, then at
+/// most once every 5 seconds, and once more when the message ends, so a tail either repeats what is held, extends it, overlaps its
+/// end, or (when the engine wrote more than a tail
 /// between two progress events) leaves a gap, which is marked `…`.
 pub fn stitch_tail(acc: &str, tail: &str) -> String {
     if acc.is_empty() || tail.starts_with(acc) {

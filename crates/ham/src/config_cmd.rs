@@ -20,7 +20,7 @@ use ham_core::config_write::{Plan, PlanError, door_note, plan_set, plan_unset};
 use ham_core::envnames::answered_by;
 use ham_core::exit::ERROR;
 use ham_core::models::{
-    DEFAULT_MODEL_ID, ModelError, ModelList, ModelPrefs, ModelSource, builtin, render_models,
+    DEFAULT_MODEL_ID, ModelError, ModelList, ModelPrefs, ModelSource, builtin, render_models_on,
     resolve,
 };
 use ham_core::request::Origin;
@@ -823,7 +823,14 @@ pub fn print_models(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    print_models_choosing(list, selected(env, cfg), json_out, out, err)
+    print_models_choosing(
+        list,
+        selected(env, cfg),
+        harness_protocol::common::Engine::DEFAULT,
+        json_out,
+        out,
+        err,
+    )
 }
 
 /// [`print_models`] for the list a stage serves (`ham models --server`): the selection takes the stage's own default model as the layer after
@@ -858,7 +865,14 @@ pub fn print_stage_models(
         &stage,
     )
     .map(|r| (r.model.id.clone(), r.source));
-    let code = print_models_choosing(list, choice, json_out, out, err);
+    let code = print_models_choosing(
+        list,
+        choice,
+        run_engine.unwrap_or(harness_protocol::common::Engine::DEFAULT),
+        json_out,
+        out,
+        err,
+    );
     if !json_out && let Some(line) = stage_engine_line(list, cfg) {
         let _ = writeln!(out, "\n{line}");
     }
@@ -890,6 +904,7 @@ pub fn stage_engine_line(list: &ModelList, cfg: &Config) -> Option<String> {
 fn print_models_choosing(
     list: &ModelList,
     choice: Result<(String, ModelSource), ModelError>,
+    engine: harness_protocol::common::Engine,
     json_out: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -911,7 +926,8 @@ fn print_models_choosing(
         }
         let _ = writeln!(out, "{v}");
     } else {
-        let _ = write!(out, "{}", render_models(list, sel));
+        // Issue 892: the stage's list holds a row of the same model for each engine; the mark goes on the row of the next run's engine.
+        let _ = write!(out, "{}", render_models_on(list, sel, engine));
     }
     match choice {
         Ok(_) => 0,

@@ -10,7 +10,8 @@
 #   <bucket>    the setup bucket (hamh-setup-<account>-<region>); an S3 bucket name
 #   <build-id>  the CodeBuild build id of the runner (it may hold a colon) or any id of letters, digits, colon, dot, underscore and dash
 #
-# For each platform, in table order: `cargo zigbuild --release --locked --target <target> -p <client> --bin <client> -p <admin> --bin <admin>` through
+# For each platform, in table order: `cargo zigbuild --release --locked --target <target> --config 'target.<target>.rustflags=["-A","linker-messages"]'
+# -p <client> --bin <client> -p <admin> --bin <admin>` through
 # cargo-slot.sh (<client> is $HAMH_CLIENT_BIN and <admin> is $HAMH_ADMIN_BIN from names.sh; one cargo run builds both, so the shared crates are compiled
 # once; CARGO_TARGET_DIR defaults to <repo>/target; the environment, HAMH_ACCOUNTS_FILE among it, reaches cargo unchanged), then client_check.py on each
 # file: a signed thin arm64 Mach-O for darwin-arm64 (Apple Silicon refuses an unsigned one), a static ELF of the right machine for the Linux rows. Only when
@@ -34,6 +35,10 @@ repo="$(cd "$here/../.." && pwd)"
 export AWS_PAGER=""
 
 fail() { echo "BUILD-CLIENT FAIL $*" >&2; exit 1; }
+# The zig linker can print "ignoring deprecated linker optimization setting '1'", which rustc shows as the warning lint linker_messages.
+# Each build allows that lint for its own target as a cargo setting, so the environment (RUSTFLAGS among it) still reaches cargo unchanged; a RUSTFLAGS the
+# caller sets replaces target rustflags, by cargo's rule, and then the line shows again.
+linker_quiet() { printf 'target.%s.rustflags=["-A","linker-messages"]' "$1"; }
 usage() {
   echo "usage: build-client.sh <out-dir> <bucket> <build-id>${1:+ ($1)}" >&2
   exit 2
@@ -99,7 +104,7 @@ for platform in "${platforms[@]}"; do
   kind=$(ham_client_kind "$platform") || fail "$platform table"
   log="$out/$platform.build.log"
   start=$(date +%s)
-  (cd "$repo" && "$slot" cargo zigbuild --release --locked --target "$target" -p "$HAMH_CLIENT_BIN" --bin "$HAMH_CLIENT_BIN" -p "$HAMH_ADMIN_BIN" --bin "$HAMH_ADMIN_BIN") >"$log" 2>&1
+  (cd "$repo" && "$slot" cargo zigbuild --release --locked --target "$target" --config "$(linker_quiet "$target")" -p "$HAMH_CLIENT_BIN" --bin "$HAMH_CLIENT_BIN" -p "$HAMH_ADMIN_BIN" --bin "$HAMH_ADMIN_BIN") >"$log" 2>&1
   rc=$?
   now=$(date +%s)
   secs=$((now - start))

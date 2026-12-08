@@ -2372,6 +2372,13 @@ expression: value
             ],
             "description": "Protocol 1.45.0: the user's choice of machine for the session, `microvm` or `instances`. Absent means the stage's own policy\n(what `auto` means too); `ham` sends the member only for the two explicit words, so a user who never sets `run.compute` sends the request\nof an older client. The request type refuses an unknown word before anything is stored. The choice made at session start is recorded on\nthe Agent item and does not change for the run."
           },
+          "contentFilterLowerEffort": {
+            "description": "Protocol 1.79.0 (issue 1198): `false` switches off the one more try on the same model at the reasoning effort `high` after the\nprovider's content filter blocked a response at `xhigh` or `max`, from the user's `run.content_filter_lower_effort`. Otherwise\nthe worker tries the blocked model once more at `high` before it moves to another model of the same vendor\n(`contentFilterSwitch`). Absent (the default) and `true` leave the step on; only `false` is ever sent or stored, so a request that\nkeeps the default is byte for byte the request of protocol 1.78.0. A stage that predates the member refuses a request that holds it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "contentFilterSwitch": {
             "description": "Protocol 1.73.0 (issue 1151): `false` switches off the move to another model of the same vendor after the provider's content filter\nblocked a response, from the user's `run.content_filter_switch`. Otherwise the worker answers such a block with no resume on the\nblocked model and switches the session to the first failover route, in the request's order, of another model of the same vendor.\nWith `false` the run ends on the provider, as in the releases before. Absent (the default) and `true` leave the switch on; only\n`false` is ever sent or stored, so a request that keeps the default is byte for byte the request of protocol 1.70.0. A stage that\npredates the member refuses a request that holds it.",
             "type": [
@@ -2534,7 +2541,7 @@ expression: value
             ]
           },
           "removeEarlierRecords": {
-            "description": "Protocol 1.64.0: whether the worker takes the lifecycle records of the run a follow-up continues out of the work tree\nbefore the first prompt. Absent (the default), the worker keeps them, as the releases before did, so a request without the member\nis byte for byte the request of protocol 1.63.0. `true`, in a request that holds `continueFrom`, takes every file that only runs of\nthe product wrote in the lifecycle and research folders of `.ham` (the goal card, the run log, the red records, the research notes\nand any script a run kept there) out of the work tree in a commit of its own; they stay in the history of the code and in the\nearlier run's zip. `false` keeps them: a client sends it for\nthe user's `run.remove_earlier_records = false`. Without `continueFrom` the member means nothing\n([`crate::direct::removes_earlier_records`] is the one rule the worker reads). Two values are ever stored. control-api is the\nonly writer of `true`: it stores it for the start of a follow-up of a run that reported done, by its own rule, and never copies a\nclient's `true`. The user's `false` is stored as sent. Every other request is stored without the member: a resume, a follow-up of\na run that did not report done, a request without `continueFrom`. A worker image that predates the member refuses a stored\nrequest that holds it.",
+            "description": "Protocol 1.64.0: whether the worker takes the lifecycle records of the run a follow-up continues out of the work tree\nbefore the first prompt. Absent (the default), the worker keeps them, as the releases before did, so a request without the member\nis byte for byte the request of protocol 1.63.0. `true`, in a request that holds `continueFrom`, takes every file that only runs of\nthe product wrote in the lifecycle and research folders of `.ham` (the goal card, the run log, the red records, the research notes\nand any script a run kept there) out of the work tree in a commit of its own; they stay in the history of the code and in the\nearlier run's zip. `false` keeps them: a client sends it for\nthe user's `run.remove_earlier_records = false`. In a request without `continueFrom` the worker\ntakes the same files out of the head the run started on unless the member is `false`: that head can hold an earlier run's card\nwith no link to that run, on a branch into which an earlier run's pull request was merged or on `harness/<runId>`; a file a person\ncommitted stays, a squash merge among them ([`crate::direct::removes_records_at_start`] is the one rule the worker reads). Two\nvalues are ever stored. control-api is the\nonly writer of `true`: it stores it for the start of a follow-up of a run that reported done, by its own rule, and never copies a\nclient's `true`. The user's `false` is stored as sent, in a follow-up and in a first request. Every other request is stored without\nthe member: a resume, a follow-up of a run that did not report done, a first request that keeps the default. A worker image that\npredates the member refuses a stored request that holds it.",
             "type": [
               "boolean",
               "null"
@@ -2892,7 +2899,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.78.0"
+    "version": "1.79.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

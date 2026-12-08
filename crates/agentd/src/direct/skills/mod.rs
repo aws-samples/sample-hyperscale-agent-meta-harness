@@ -81,6 +81,31 @@ impl Settings {
     }
 }
 
+/// The skill of the lifecycle pack that holds the self-check script, and the script's path inside it.
+pub const CHECK_SKILL: &str = "lifecycle-check";
+pub const CHECK_SCRIPT: &str = "scripts/lifecycle_check.py";
+
+/// The self-check script this run's skills placed, by its exact path: `<skills dir>/lifecycle-check/scripts/lifecycle_check.py` when that
+/// folder is one agentd placed (it holds [`place::MARKER`]) and the script is a regular file in it; `None` otherwise. A repository can hold a
+/// copy of its own (a repository that ships the pack, or an older checker that reads other record folders); naming only the file name led a
+/// session to run that copy, so the first prompt names this path ([`checker_line`]).
+pub fn placed_checker(skills_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let dir = skills_dir.join(CHECK_SKILL);
+    let regular =
+        |p: &std::path::Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file());
+    let script = dir.join(CHECK_SCRIPT);
+    (regular(&dir.join(place::MARKER)) && regular(&script)).then_some(script)
+}
+
+/// The line the first prompt carries when the run's skills placed the self-check script: the exact command, quoted for a shell,
+/// and that a copy in the repository is not the run's.
+pub fn checker_line(script: &std::path::Path) -> String {
+    format!(
+        "Self-check script of this run: python3 \"{}\" (the copy the harness placed for this run; a copy in the repository is not this run's).",
+        script.display()
+    )
+}
+
 /// What `summary.json` lists for the placed skills: name, digest, file count and total bytes. Never content.
 pub fn skill_refs(placed: &[PlacedSkill]) -> Vec<DirectSkillRef> {
     placed

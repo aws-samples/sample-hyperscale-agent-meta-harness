@@ -1,6 +1,6 @@
 {
  "engine": "opencode",
- "engineBinarySha256": "50503d24577fa4117a7c95ee85b2cd679606a87eacf20ca54ed5db5c9e1cf895",
+ "engineBinarySha256": "ce4f5e7502b6e32ccd8b05654410e8e8607b9660737222b0b1279621bcea2b03",
  "engineVersion": "2.2.6",
  "fixture": null,
  "kind": "engine-smoke",
@@ -15,17 +15,22 @@
   "region": "us-east-1"
  },
  "schemaVersion": 1,
- "smokeRecordId": "smoke-opencode:2.2.6:us.anthropic.claude-opus-5-5:us-east-1:converse:20261108",
- "smokedAt": "2026-11-08T14:20:15Z",
+ "smokeRecordId": "smoke-opencode:2.2.6:us.anthropic.claude-opus-5-5:us-east-1:converse:20261207",
+ "smokedAt": "2026-12-07T05:54:11Z",
  "turn": {
   "cachedReadTokens": [
-   16485,
-   25456
+   16226,
+   25128
   ],
+  "declaredLimit": {
+   "context": 1000000,
+   "output": 128000
+  },
   "fileOk": true,
+  "modelConfirmed": "amazon-bedrock/us.anthropic.claude-opus-5-5",
   "turns": [
    {
-    "finalMessage": "Running `cat hello.txt` printed `hello-from-the-recording`.",
+    "finalMessage": "I created `hello.txt`, and `cat hello.txt` printed `hello-from-the-recording`.",
     "stopReason": "end_turn",
     "toolCallsCompleted": 2,
     "toolCallsFailed": 0,
@@ -34,15 +39,15 @@
      "execute"
     ],
     "usage": {
-     "cachedReadTokens": 16485,
-     "cachedWriteTokens": 8357,
+     "cachedReadTokens": 16226,
+     "cachedWriteTokens": 8236,
      "inputTokens": 8,
-     "outputTokens": 157,
-     "totalTokens": 25007
+     "outputTokens": 183,
+     "totalTokens": 24653
     }
    },
    {
-    "finalMessage": "Running `cat hello.txt` printed two lines: `hello-from-the-recording` and then `second-turn-edit`.",
+    "finalMessage": "I edited `hello.txt`, and `cat hello.txt` printed two lines: `hello-from-the-recording` and then `second-turn-edit`.",
     "stopReason": "end_turn",
     "toolCallsCompleted": 2,
     "toolCallsFailed": 0,
@@ -51,11 +56,11 @@
      "execute"
     ],
     "usage": {
-     "cachedReadTokens": 25456,
-     "cachedWriteTokens": 337,
+     "cachedReadTokens": 25128,
+     "cachedWriteTokens": 363,
      "inputTokens": 8,
-     "outputTokens": 213,
-     "totalTokens": 26014
+     "outputTokens": 256,
+     "totalTokens": 25755
     }
    }
   ]

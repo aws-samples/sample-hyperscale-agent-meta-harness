@@ -48,6 +48,69 @@ pub fn body_time(bytes: u64) -> Duration {
     BODY_TIME + Duration::from_secs(bytes / BODY_BYTES_PER_S)
 }
 
+/// Issue 605: the whole-time limit of an upload of a small file, and the least any upload has: the limit of every other request.
+pub const UPLOAD_FLOOR: Duration = REQUEST_TIMEOUT;
+/// Issue 605: the slowest upload a file is given time for: 1 MiB a second on average. An upload has [`UPLOAD_FLOOR`] and one second
+/// more for each this many bytes of its file, up to its ceiling ([`UploadTime::for_bytes`]).
+pub const UPLOAD_BYTES_PER_S: u64 = 1024 * 1024;
+/// Issue 605: the ceiling of an upload's whole-time limit unless the stage says otherwise (`AGENTD_DIRECT_UPLOAD_MAX_S`): one hour,
+/// which holds a bundle of 2 GiB, the most the delivery takes, at 1 MiB a second (2,168 s).
+pub const UPLOAD_CEILING: Duration = Duration::from_secs(3_600);
+/// Issue 605: the highest ceiling the stage setting takes: one day.
+pub const UPLOAD_CEILING_MAX: Duration = Duration::from_secs(86_400);
+
+/// Issue 605: how long one streamed upload may take as a whole, from the size of its file. A bundle of 2 GiB that moves at a few
+/// MiB a second needs far more than the 120 s of a request; with a fixed limit such an upload is cut and tried again, and every try
+/// is cut the same way. What ends an upload that hangs stays the no-progress limit ([`Limits::no_progress`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UploadTime {
+    /// The least an upload has, whatever the size of its file.
+    pub floor: Duration,
+    /// One second more for each this many bytes of the file (0 adds nothing).
+    pub bytes_per_s: u64,
+    /// The most an upload has, whatever the size of its file. A ceiling below the floor is the floor.
+    pub ceiling: Duration,
+}
+
+impl Default for UploadTime {
+    fn default() -> Self {
+        Self {
+            floor: UPLOAD_FLOOR,
+            bytes_per_s: UPLOAD_BYTES_PER_S,
+            ceiling: UPLOAD_CEILING,
+        }
+    }
+}
+
+impl UploadTime {
+    /// One limit for every upload, whatever its size (a caller that keeps a budget of its own: the copies of the work, tests).
+    pub const fn fixed(limit: Duration) -> Self {
+        Self {
+            floor: limit,
+            bytes_per_s: 0,
+            ceiling: limit,
+        }
+    }
+
+    /// The default floor and rate under the ceiling `ceiling` (the stage setting).
+    pub fn with_ceiling(ceiling: Duration) -> Self {
+        Self {
+            ceiling,
+            ..Self::default()
+        }
+    }
+
+    /// The whole-time limit of the upload of a file of `bytes` bytes: the floor and one second for each whole `bytes_per_s` bytes, at
+    /// most the ceiling and never less than the floor.
+    pub fn for_bytes(&self, bytes: u64) -> Duration {
+        let more = bytes.checked_div(self.bytes_per_s).unwrap_or(0);
+        self.floor
+            .saturating_add(Duration::from_secs(more))
+            .min(self.ceiling)
+            .max(self.floor)
+    }
+}
+
 /// The two limits of one streamed request ([`SignedHttp::put_file`], [`SignedHttp::get_to_file`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -115,9 +178,9 @@ pub fn signed_headers(
     signed_headers_with(method, url, service, region, creds, &[], body, time)
 }
 
-/// [`signed_headers`] with `extra` request headers put into the signature (S3 needs SigV4 for a conditional write such as
-/// `if-none-match`, and refuses an `x-amz-*` header that the signature does not cover). The result is still only the headers SigV4
-/// adds: the caller puts `extra` on the request itself, once.
+/// [`signed_headers`] with `extra` request headers put into the signature (S3's guide says a conditional write such as
+/// `if-none-match` must be signed with Signature Version 4; agentd signs the condition and the `x-amz-*` headers it sends). The result
+/// is still only the headers SigV4 adds: the caller puts `extra` on the request itself, once.
 #[allow(clippy::too_many_arguments)]
 pub fn signed_headers_with(
     method: &str,

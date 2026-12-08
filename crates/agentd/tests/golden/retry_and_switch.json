@@ -135,6 +135,14 @@
     },
     {
       "payload": {
+        "kind": "message",
+        "text": "The provider failed.",
+        "turn": 1
+      },
+      "type": "turn.progress"
+    },
+    {
+      "payload": {
         "attempt": 3,
         "backoffS": "<n>",
         "class": "transient",
@@ -147,12 +155,28 @@
     },
     {
       "payload": {
+        "kind": "message",
+        "text": "The provider failed.",
+        "turn": 1
+      },
+      "type": "turn.progress"
+    },
+    {
+      "payload": {
         "attempt": 4,
         "backoffS": "<n>",
         "class": "transient",
         "detail": "engine error -32603: Internal error: Service unavailable",
         "kind": "provider-retry",
         "of": 4,
+        "turn": 1
+      },
+      "type": "turn.progress"
+    },
+    {
+      "payload": {
+        "kind": "message",
+        "text": "The provider failed.",
         "turn": 1
       },
       "type": "turn.progress"
@@ -199,6 +223,14 @@
       "payload": {
         "status": "completed",
         "toolCallId": "fake-call-2"
+      },
+      "type": "turn.progress"
+    },
+    {
+      "payload": {
+        "kind": "message",
+        "text": "Finished on the other route.",
+        "turn": 1
       },
       "type": "turn.progress"
     },
@@ -385,7 +417,7 @@
     "usage": null,
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.78.0"
+      "protocol": "1.79.0"
     }
   },
   "wire": [
