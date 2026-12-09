@@ -287,6 +287,37 @@ fn answer(state: &'static str, next: String, checks: u32, reason: Option<String>
     }
 }
 
+/// The decision once [`decide`] answered `own` for `held` at its `look`th look: the deploy lock is read only when the run would
+/// start now. While a deploy holds the stage, a run whose own condition came true gets `updateWait` (one write, once), so the listing
+/// says why it waits.
+async fn gated<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    held: &RunItem,
+    own: Look,
+    now_s: i64,
+    look: u32,
+) -> Res<Look>
+where
+    S: Store,
+    R: Sessions,
+{
+    if own != Look::Start {
+        return Ok(own);
+    }
+    let stage = stage_at(&deps.sessions, now_s).await?;
+    if stage == Stage::Closed && held.start_when.is_some() && held.update_wait.is_none() {
+        deps.store
+            .mark_update_wait(held, &rfc3339_of_unix(now_s))
+            .await?;
+    }
+    let ahead = if stage == Stage::Open && queued_for_update(held) {
+        ahead_of(&deps.store, held).await?
+    } else {
+        Ahead::None
+    };
+    Ok(gate(own, now_s, look, stage, ahead))
+}
+
 /// The op: one look at `run_id`, the `checks`th look before this one.
 pub async fn hold_check<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
@@ -336,24 +367,7 @@ where
     };
     let now_s = i64::try_from(deps.cfg.now_ms() / 1_000).unwrap_or(i64::MAX);
     let own = decide(&held, &chain, end.as_ref(), now_s, checks);
-    // The lock is read only when the run would start now.
-    let decision = if own == Look::Start {
-        let stage = stage_at(&deps.sessions, now_s).await?;
-        if stage == Stage::Closed && held.start_when.is_some() && held.update_wait.is_none() {
-            // The run's own condition came true while a deploy holds the stage: the listing says why it waits (one write, once).
-            deps.store
-                .mark_update_wait(&held, &rfc3339_of_unix(now_s))
-                .await?;
-        }
-        let ahead = if stage == Stage::Open && queued_for_update(&held) {
-            ahead_of(&deps.store, &held).await?
-        } else {
-            Ahead::None
-        };
-        gate(own, now_s, checks, stage, ahead)
-    } else {
-        own
-    };
+    let decision = gated(deps, &held, own, now_s, checks).await?;
     let keep = matches!(decision, Look::NotDone(_));
     match decision {
         Look::Nothing => Ok(answer("done", rfc3339_of_unix(now_s), checks, None)),
@@ -441,4 +455,110 @@ where
         run_id: end.run_id.clone(),
         blocked: true,
     })
+}
+
+/// Issue 1205: the pages of GSI1 the wake reads at most for one delivered run ([`Store::waiting_for`]), and the items DynamoDB reads per
+/// page (its `Limit`, counted before the filter). A waiter past the bound, one of more than 1,000 runs that its caller created after the
+/// delivered run, is started by its hold's look.
+pub const WAKE_PAGES_MAX: usize = 10;
+pub const WAKE_PAGE_LIMIT: i32 = 100;
+
+/// Issue 1205: the start of the runs that wait for `named`, which `finalize` has just moved to a delivered status and whose
+/// `run.completed` it has just written (`end`). Each waiter gets the look of its hold at once: the same [`decide`] (with `named` as the
+/// one run of its chain), the same deploy-lock gate, the same conditional write ([`Store::launch_held`]) before the start of the run
+/// machine's execution named after it with the input `{"runId": <id>}` (the name and input of the hold machine's `Launch`, so either start
+/// meets the other's execution), and the same block for a run whose named run delivered with another outcome. A waiter that is not
+/// started here (an error, the deploy lock, a run past the query's bound) is left to its hold, whose looks do not change: every error is
+/// one log line and none reaches the caller. A repeat finds no waiter or fails the write, so it starts nothing twice.
+pub async fn wake_waiters<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    named: &RunItem,
+    end: Option<&RunCompletedPayload>,
+) where
+    S: Store,
+    T: Tokens,
+    M: Minter,
+    R: Sessions,
+    B: Blobs,
+    P: PackageTokens,
+{
+    let warn = |waiter: Option<&str>, e: &RunSessionError| {
+        println!(
+            "{}",
+            json!({"warning": "hold-wake", "runId": named.run_id, "waiter": waiter, "reason": e.to_string()})
+        );
+    };
+    // The named run as the table holds it now (a consistent read), as the hold's look reads it: a cancel recorded after `finalize` first
+    // read it decides the waiter's fate here too.
+    let named = match deps.store.get_run(&named.run_id).await {
+        Ok(Some(now)) => now,
+        Ok(None) => return,
+        Err(e) => return warn(None, &e),
+    };
+    let named = &named;
+    if !named.status.is_delivered() {
+        return;
+    }
+    let ids = match deps.store.waiting_for(named).await {
+        Ok(ids) => ids,
+        Err(e) => return warn(None, &e),
+    };
+    for id in ids {
+        if let Err(e) = wake_one(deps, &id, named, end).await {
+            warn(Some(&id), &e);
+        }
+    }
+}
+
+/// Issue 1205: the wake's look at one waiter, as [`Store::get_run`] reads it (the index copy may be older).
+async fn wake_one<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    named: &RunItem,
+    end: Option<&RunCompletedPayload>,
+) -> Res<()>
+where
+    S: Store,
+    T: Tokens,
+    M: Minter,
+    R: Sessions,
+    B: Blobs,
+    P: PackageTokens,
+{
+    let Some(held) = deps.store.get_run(run_id).await? else {
+        return Ok(());
+    };
+    if held.run_id == named.run_id || waits_for_run(&held) != Some(named.run_id.as_str()) {
+        return Ok(());
+    }
+    let now_s = i64::try_from(deps.cfg.now_ms() / 1_000).unwrap_or(i64::MAX);
+    // The first look's place in the schedule: a wait is never kept here, so the count only picks the deploy gate's pause, which the
+    // hold's own next look chooses again.
+    let own = decide(&held, std::slice::from_ref(named), end, now_s, 1);
+    let decision = gated(deps, &held, own, now_s, 1).await?;
+    let keep = matches!(decision, Look::NotDone(_));
+    match decision {
+        Look::Start => {
+            // The one write a cancel and the hold's own look compete with; a write that fails leaves the start to whoever made it.
+            if held.start_when.is_some() && deps.store.launch_held(&held).await? {
+                deps.sessions
+                    .start_run(
+                        &deps.cfg.run_state_machine_arn,
+                        run_id,
+                        &json!({"runId": run_id}),
+                    )
+                    .await?;
+            }
+            Ok(())
+        }
+        Look::Never(reason) | Look::NotDone(reason) => {
+            let state = json!({
+                "failure": {"Error": "HeldRunNotStarted", "Cause": reason},
+                "plan": {"result": {"outcome": "stopped_setup_failed", "detail": reason}},
+            });
+            crate::finalize::mark_blocked_as(deps, run_id, &state, keep).await?;
+            Ok(())
+        }
+        Look::Wait(_) | Look::Nothing => Ok(()),
+    }
 }

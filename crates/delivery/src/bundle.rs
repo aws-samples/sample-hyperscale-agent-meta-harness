@@ -70,6 +70,34 @@ fn reason(e: DeliveryError) -> String {
     }
 }
 
+/// The run's verified bundle as downloaded to `<work>/verified.bundle` ([`download_verified`]): the one download a delivery Lambda
+/// makes of it (issue 1223), read by `export::delivered_head` and then loaded by [`load_downloaded`].
+#[derive(Clone, Debug)]
+pub struct Downloaded {
+    pub path: PathBuf,
+    /// The size of the object; `None` when the bucket holds none at the key.
+    pub size_bytes: Option<u64>,
+    uri: String,
+}
+
+/// Downloads the run's verified bundle to `<work>/verified.bundle` once. The error is transient (S3); a missing object is
+/// `size_bytes: None`, which [`load_downloaded`] refuses as [`BundleProblem::Missing`].
+pub async fn download_verified<B: Blobs>(
+    blobs: &B,
+    bucket: &str,
+    work: &Path,
+    run_id: &str,
+) -> Result<Downloaded, DeliveryError> {
+    let path = work.join("verified.bundle");
+    let key = verified_bundle_key(run_id);
+    let size_bytes = blobs.get_to_file(&key, &path).await?;
+    Ok(Downloaded {
+        path,
+        size_bytes,
+        uri: format!("s3://{bucket}/{key}"),
+    })
+}
+
 /// Downloads, verifies and fetches the run's verified bundle into `<work>/repo.git`. The outer
 /// error is transient (S3, git missing); the inner one is a property of the bundle.
 pub async fn load_verified<B: Blobs>(
@@ -80,14 +108,25 @@ pub async fn load_verified<B: Blobs>(
     run_id: &str,
     head_sha: &str,
 ) -> Result<Result<Loaded, BundleProblem>, DeliveryError> {
+    let downloaded = download_verified(blobs, bucket, work, run_id).await?;
+    load_downloaded(git, &downloaded, work, run_id, head_sha).await
+}
+
+/// [`load_verified`] of a bundle [`download_verified`] downloaded already: verifies it and fetches it into `<work>/repo.git`.
+pub async fn load_downloaded(
+    git: &Git,
+    downloaded: &Downloaded,
+    work: &Path,
+    run_id: &str,
+    head_sha: &str,
+) -> Result<Result<Loaded, BundleProblem>, DeliveryError> {
     let hr = harness_ref(run_id)?;
     let repo = work.join("repo.git");
     git.init_bare(&repo).await?;
-    let bundle = work.join("verified.bundle");
-    let key = verified_bundle_key(run_id);
-    let Some(size_bytes) = blobs.get_to_file(&key, &bundle).await? else {
+    let bundle = downloaded.path.clone();
+    let Some(size_bytes) = downloaded.size_bytes else {
         return Ok(Err(BundleProblem::Missing {
-            uri: format!("s3://{bucket}/{key}"),
+            uri: downloaded.uri.clone(),
         }));
     };
     if let Err(e) = git.bundle_verify(&repo, &bundle).await {

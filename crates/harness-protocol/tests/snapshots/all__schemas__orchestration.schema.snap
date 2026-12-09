@@ -136,6 +136,28 @@ expression: value
       ],
       "type": "object"
     },
+    "DirectGoalStop": {
+      "description": "Protocol 1.78.0 (issue 1174): the goal loop's brake ended the run. A fact the harness recorded, never a claim about the work.",
+      "properties": {
+        "rule": {
+          "description": "The brake's rule word (`round-no-progress`, `no-progress`, `text-only-stall`, `dead-loop`, `blocked-twice`, `unfinished-claim`,\n`goal-cleared`, as the run's events name it): 1 to [`MAX_GOAL_RULE_CHARS`] of lower-case letters, digits and `-`. A plain string,\nso a reader older than the writer does not fail on a rule added later.",
+          "type": "string"
+        },
+        "workFiles": {
+          "description": "How many files of the delivered work tree (committed or not) differ from the run's base, leaving out only the harness's own record\npaths: the lifecycle records, research notes and context index under `.ham/`, under the earlier records folder and under the folder `.ham/records`\nnames. 0 is a run that changed no other file. Absent when the tree could not be counted: unknown is never \"no change\".",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "rule"
+      ],
+      "type": "object"
+    },
     "DirectObservation": {
       "description": "A fact the harness read at the end of the run (protocol 1.38.0). Its `text` is one plain sentence the harness wrote; no field holds a\nword of [`BANNED_CLAIM_WORDS`].",
       "properties": {
@@ -163,6 +185,27 @@ expression: value
         "kind": {
           "$ref": "#/$defs/DirectObservationKind"
         },
+        "messageId": {
+          "description": "Protocol 1.82.0 (issue 1233), `message_not_delivered`: the id of the message (a ULID). Left out for every other kind.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "messageReason": {
+          "description": "Protocol 1.82.0 (issue 1233), `message_not_delivered`: the reason the control plane stored with that state, in the message routes'\nword (`run-sealed`), a plain string as `messageState`. Left out for every other kind and when the state has no reason.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "messageState": {
+          "description": "Protocol 1.82.0 (issue 1233), `message_not_delivered`: the state the control plane stored for the message, in the message routes'\nword (`rejected`). A plain string of lower-case letters and `-`, so a reader older than the writer does not fail on a state added\nlater. Left out for every other kind.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text": {
           "description": "The sentence the card shows beside the label, at most [`MAX_OBSERVATION_CHARS`].",
           "type": "string"
@@ -185,6 +228,16 @@ expression: value
         {
           "const": "untracked_files_left_out",
           "description": "Protocol 1.72.0 (issue 1148): the end of the session left files out of the harness's own commit: untracked files the engine never\nadded to git, which the secret scan flags ([`DirectLeftOut`]). run-session writes it into `run.completed` from the summary's\n`leftOut`; a worker never writes it into a summary, so a reader of 1.71.0 never meets it there.",
+          "type": "string"
+        },
+        {
+          "const": "self_check_not_run",
+          "description": "Protocol 1.82.0 (issue 1240): the time limit ended the run before the engine ran the lifecycle self-check ([`DirectSelfCheckNotRun`]).\nrun-session writes it into `run.completed` from the summary's `selfCheckNotRun`; a worker never writes it into a summary, so a reader\nof 1.81.0 never meets it there.",
+          "type": "string"
+        },
+        {
+          "const": "message_not_delivered",
+          "description": "Protocol 1.82.0 (issue 1233): a message of the user was not delivered because the run ended before it went out: the message's id,\nand the state and the reason the control plane stored for it (`messageId`, `messageState`, `messageReason`). agentd writes it into\nthe summary at the end of the session; run-session carries it into `run.completed` as it carries every observation.",
           "type": "string"
         }
       ]
@@ -366,6 +419,17 @@ expression: value
             "string",
             "null"
           ]
+        },
+        "goalStop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectGoalStop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.82.0 (issue 1235): the goal loop's stop the run's summary recorded (`rule` and, when the tree was counted, `workFiles`),\nwhen its brake ended the run and the summary still describes what was delivered. A fact the harness recorded, never a claim about\nthe work. Left out for every other run, so such an event is byte for byte one of 1.81.0."
         },
         "label": {
           "description": "`outcome.label()`: the sentence the product shows instead of a bare \"complete\" (1.30.0).",

@@ -227,8 +227,8 @@ fn i1215_the_reviewer_window_of_the_live_stop_of_b728_goes_on() {
 fn i1215_the_share_counts_only_the_calls_of_the_window_after_a_busy_stretch() {
     // 60 calls of new work, then 30 checks in a row while a build keeps the CPU busy: the stretch is progress and the counts start again
     // (`forgive`). Then the CPU is idle and the model polls 10 times over 20 minutes, a line of text after each poll. The credits of before the
-    // busy stretch are not calls of this window for the share: 10 of 10 is no progress, and the run is stopped as it was before issue 1215, with
-    // the words of before (they count every credit since the last change of the tree).
+    // busy stretch are not calls of this window for the share: 10 of 10 is no progress, and the run is stopped as it was before issue 1215. The
+    // words count the calls of the window too (issue 1249).
     let c = Clock(Instant::now());
     let mut w = watch(&c);
     let mut ticks = 0u64;
@@ -265,7 +265,7 @@ fn i1215_the_share_counts_only_the_calls_of_the_window_after_a_busy_stretch() {
     assert_eq!(
         b.detail,
         format!(
-            "{HARNESS_STOP_PREFIX} Cline made no progress in 20 minutes: no file changed and 10 of 70 tool calls counted as no progress. CPU idle."
+            "{HARNESS_STOP_PREFIX} Cline made no progress in 20 minutes: no file changed and 10 of 10 tool calls counted as no progress. CPU idle."
         )
     );
 }

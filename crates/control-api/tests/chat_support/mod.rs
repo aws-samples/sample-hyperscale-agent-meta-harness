@@ -254,6 +254,13 @@ pub struct World {
     pub allow: Mutex<BTreeMap<String, RepoAllowItem>>,
     /// Allowlist reads fail like a throttled table.
     pub allow_down: AtomicBool,
+    /// Issue 1212: what `Execution::tpm_quota` answers, by quota code. `None` (the default) is a stage that reads no quota, and a code the map does not name is
+    /// not asked either: the start logs nothing about it and the model list leaves the member out.
+    pub quotas: Mutex<Option<BTreeMap<String, control_api::quota::QuotaRead>>>,
+    /// Issue 1212: every quota read that was asked, as (Region, code), in order.
+    pub quota_reads: Mutex<Vec<(String, String)>>,
+    /// Issue 1212: a quota read never answers.
+    pub quota_hangs: AtomicBool,
 }
 
 impl World {
@@ -447,6 +454,32 @@ impl Store for &World {
         }
         Ok(self.update_tail.lock().unwrap().replace(run_id.to_string()))
     }
+    /// Issue 1245: the conditional `UpdateItem` of `DynamoStore::record_watch_ack` on the one attribute: `list_append` while the session
+    /// matches, the id is not in the list and the list holds fewer than 256; a failed condition is answered from a consistent read.
+    async fn record_watch_ack(
+        &self,
+        run_id: &str,
+        session: &str,
+        transition_id: &str,
+    ) -> Result<control_api::watch_ack::AckWrite, StoreError> {
+        use control_api::watch_ack::AckWrite;
+        self.log(format!("record_watch_ack {run_id} {transition_id}"));
+        let mut runs = self.runs.lock().unwrap();
+        let Some(run) = runs.get_mut(run_id) else {
+            return Ok(AckWrite::NotWatched);
+        };
+        if run.watch_session.as_deref() != Some(session) {
+            return Ok(AckWrite::NotWatched);
+        }
+        if run.watch_acks.iter().any(|a| a == transition_id) {
+            return Ok(AckWrite::Known(run.watch_acks.clone()));
+        }
+        if run.watch_acks.len() >= harness_protocol::session_watch::MAX_WATCH_ACKS {
+            return Ok(AckWrite::Full);
+        }
+        run.watch_acks.push(transition_id.to_string());
+        Ok(AckWrite::Recorded(run.watch_acks.clone()))
+    }
     async fn get_root_goal(&self, run_id: &str) -> Result<Option<GoalItem>, StoreError> {
         self.log(format!("get_root_goal {run_id}"));
         Ok(self.goals.lock().unwrap().get(run_id).cloned())
@@ -546,6 +579,19 @@ impl Store for &World {
             return Err(unavailable("allowlist read"));
         }
         Ok(self.allow.lock().unwrap().get(&target.to_string()).cloned())
+    }
+    /// Issue 1184: the write of `ham-admin repos allow`, keyed by the target as [`World::allow`] and `repo_allow_get` are, so a test can run the
+    /// command a refusal names and then the same start on one world.
+    async fn repo_allow_put(&self, item: &RepoAllowItem) -> Result<(), StoreError> {
+        self.log(format!("repo_allow_put {}", item.target));
+        if self.allow_down.load(Ordering::SeqCst) {
+            return Err(unavailable("allowlist write"));
+        }
+        self.allow
+            .lock()
+            .unwrap()
+            .insert(item.target.to_string(), item.clone());
+        Ok(())
     }
     async fn list_agents(&self, run_id: &str) -> Result<Vec<AgentItem>, StoreError> {
         self.log(format!("list_agents {run_id}"));
@@ -1259,6 +1305,25 @@ impl Execution for &World {
     async fn deploy_lock(&self) -> Result<Option<control_api::handler::DeployLock>, StoreError> {
         self.log("deploy_lock");
         self.deploy_lock.lock().unwrap().clone().transpose()
+    }
+    async fn tpm_quota(&self, region: &str, code: &str) -> control_api::quota::QuotaRead {
+        let answer = self
+            .quotas
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|m| m.get(code).cloned());
+        let Some(answer) = answer else {
+            return control_api::quota::QuotaRead::NotAsked;
+        };
+        self.quota_reads
+            .lock()
+            .unwrap()
+            .push((region.to_string(), code.to_string()));
+        if self.quota_hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        answer
     }
 }
 

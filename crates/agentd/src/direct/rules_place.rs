@@ -1,4 +1,5 @@
-//! Places the user's rules in the engine's global rules directory: each file is the exact
+//! Places the user's rules in the engine's global rules directory, with the modules' own rule files
+//! (`DirectHook::harness_rules`, issue 1234: the goal module's limits of the run): each file is the exact
 //! bytes of `RuleFile.content`, mode 0444, in a directory of mode 0555, and nothing else is in that directory. agentd runs as
 //! root after it gave the engine user its own directories (`chown`), so the files and the directory belong to root and the
 //! engine can neither rewrite a rule nor add one. The engine loads the directory itself; no rule is copied into the prompt.

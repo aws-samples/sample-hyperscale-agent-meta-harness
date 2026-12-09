@@ -66,6 +66,10 @@
 //! `true`, which reaches a request as `keepUploads: true`, the member `--keep-uploads` sends for one run; the switch still keeps them for one run
 //! while the key is off.
 //!
+//! The row `ui.signed_links` (issue 1236) is the switch of the signed query of the zip's download link in `ham pull`, `ham pull --json` and
+//! `ham watch` outside the dashboard. It is on (the whole link, as before) unless the file says `false`; `HAMH_NO_SIGNED_LINKS` turns it off
+//! whatever the file says. It adds no member to a request, and `ham link` prints the whole link either way.
+//!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
 //! `run.report_command_minutes`) live in the tables `[run]`,
@@ -167,11 +171,12 @@ pub enum Key {
     RunWaitForStageUpdate,
     RunKeepUploads,
     RunSecretRepair,
+    UiSignedLinks,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 64] = [
+    pub const ALL: [Key; 65] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -236,6 +241,7 @@ impl Key {
         Key::RunWaitForStageUpdate,
         Key::RunKeepUploads,
         Key::RunSecretRepair,
+        Key::UiSignedLinks,
     ];
 
     /// The row of this key.
@@ -487,6 +493,9 @@ impl Key {
             ),
             Key::UiUpdateNotice => {
                 Slot::Bool(&mut cfg.ui.get_or_insert_with(UiTable::default).update_notice)
+            }
+            Key::UiSignedLinks => {
+                Slot::Bool(&mut cfg.ui.get_or_insert_with(UiTable::default).signed_links)
             }
         }
     }
@@ -807,7 +816,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 64] = [
+pub static ROWS: [Row; 65] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1135,6 +1144,8 @@ pub static ROWS: [Row; 64] = [
     Row {
         default: DefaultValue::Number(GOAL_COMMAND_GRACE_S.default / 60),
         default_text: "120 minutes",
+        flag: "--command-grace-minutes <minutes>",
+        order: Order::FlagFile,
         wire: Some("goal"),
         since: 1,
         group: Group::Limits,
@@ -1148,7 +1159,7 @@ pub static ROWS: [Row; 64] = [
                 unit: "minutes",
             },
             "Command grace",
-            "Minutes with no changed file that a running command may hold the run for. 0 does not look for running commands.",
+            "Minutes a running command may hold the run with no changed file, counted from the later of the last changed file and the start of the newest command; twice this from the last changed file ends the run whatever runs. 0 does not look for running commands. --command-grace-minutes sets it for one run.",
         )
     },
     Row {
@@ -1337,7 +1348,7 @@ pub static ROWS: [Row; 64] = [
                 unit: "hours",
             },
             "Total run time",
-            "The most hours one run may take in all. A session lasts up to 8 hours; a run that is not finished when its session ends continues in a new session from the work saved so far, until this time is used up. The run then stops as paused and ham resume continues it.",
+            "The most hours one run may take in all. A session lasts up to 8 hours; a run that is not finished when its session ends continues in a new session from the work saved so far, until this time is used up. The run then stops as paused and ham resume continues it. A run started with files that ham uploaded is the exception: ham continue <runId> with the same --attach continues it and uploads the files again.",
         )
     },
     Row {
@@ -1862,6 +1873,23 @@ pub static ROWS: [Row; 64] = [
             Kind::Bool,
             "Secret repair",
             "On, when the delivery check refuses a run only because its secret scan flagged places in the commits, the harness starts one more session of the same run. Its first prompt names each place by rule, file, line and commit, never what the scan matched. After it the harness delivers the final tree as one new commit, scanned again: a credential still in the tree keeps the delivery refused, and the run's snapshot keeps the work. Off, such a run ends blocked at once. ham continue on such a run delivers the same way.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(crate::config::SIGNED_LINKS_DEFAULT),
+        default_text: "on",
+        env: crate::config::NO_SIGNED_LINKS,
+        order: Order::EnvForcesOff,
+        applies: Applies::Now,
+        since: 1,
+        group: Group::Interface,
+        ..row(
+            Key::UiSignedLinks,
+            ("ui", "signed_links"),
+            "ui.signed_links",
+            Kind::Bool,
+            "Signed links",
+            "On, ham pull, ham pull --json and ham watch outside the dashboard print the zip's whole download link, which anyone who holds it can use until it expires. Off, they print the link without its signed query: the Link row and the JSON url keep the address of the zip and its expiry, the zip is still downloaded and checked, and each such command says once on standard error that ham link <runId> prints the whole link. ham link <runId> prints the whole link either way. HAMH_NO_SIGNED_LINKS=1 turns it off whatever the file says, for output that a script or a log keeps.",
         )
     },
 ];

@@ -205,6 +205,13 @@ pub struct Inner {
     pub stop_hangs: Mutex<bool>,
     /// The calls of a read in the order they happened: `fence`, `stop`, `mint` (the recovery credentials only), `invoke`.
     pub recovery_calls: Mutex<Vec<String>>,
+    /// Issue 1205: the calls of the wake at the end of `finalize`, in order: `waiting_for` (the index query) and `start_run` (the start
+    /// of the run machine). A log of their own, so the exact call logs of the other suites do not move.
+    pub wake_calls: Mutex<Vec<String>>,
+    /// Issue 1205: every start of the run machine that succeeded, as (execution name, input).
+    pub run_starts: Mutex<Vec<(String, Value)>>,
+    /// Issue 1205: how many `launch_held` writes took the condition off (the write that succeeded).
+    pub held_launches: Mutex<u32>,
 }
 
 /// One call of kind `recover` as the fake AgentCore received it: its body and its target (runtime ARN, qualifier, session id).
@@ -848,6 +855,7 @@ impl Mem {
             test_command: None,
             keep_uploads: None,
             fetch_branches: Vec::new(),
+            watch_session: None,
         };
         let body = serde_json::to_vec(&request).unwrap();
         self.0
@@ -1242,6 +1250,21 @@ impl Mem {
         sum
     }
 
+    /// Issue 1205: the calls of the wake, in order.
+    pub fn wake_calls(&self) -> Vec<String> {
+        self.0.wake_calls.lock().unwrap().clone()
+    }
+
+    /// Issue 1205: the starts of the run machine, as (execution name, input).
+    pub fn run_starts(&self) -> Vec<(String, Value)> {
+        self.0.run_starts.lock().unwrap().clone()
+    }
+
+    /// Issue 1205: the `launch_held` writes that took a condition off.
+    pub fn held_launches(&self) -> u32 {
+        *self.0.held_launches.lock().unwrap()
+    }
+
     pub fn message_closes(&self) -> Vec<(String, usize)> {
         self.0.message_closes.lock().unwrap().clone()
     }
@@ -1573,7 +1596,26 @@ impl Store for Mem {
         }
         stored.start_when = None;
         stored.version += 1;
+        *self.0.held_launches.lock().unwrap() += 1;
         Ok(true)
+    }
+    /// Issue 1205: GSI1's rules (hash `ownerPrincipalArn`, range `createdAt` from the named run's on) and the adapter's filter (`status`
+    /// active, `startWhen.afterRun` the named run).
+    async fn waiting_for(&self, named: &RunItem) -> Res<Vec<String>> {
+        self.0.wake_calls.lock().unwrap().push("waiting_for".into());
+        self.failing("waiting_for")?;
+        let runs = self.0.runs.lock().unwrap();
+        Ok(runs
+            .values()
+            .filter(|r| {
+                r.owner_principal_arn == named.owner_principal_arn
+                    && r.created_at >= named.created_at
+                    && r.status == GoalStatus::Active
+                    && r.start_when.as_ref().and_then(|w| w.after_run.as_deref())
+                        == Some(named.run_id.as_str())
+            })
+            .map(|r| r.run_id.clone())
+            .collect())
     }
     async fn set_run_status(&self, run: &RunItem, to: GoalStatus, event: &Envelope) -> Res<bool> {
         self.failing("set_run_status")?;
@@ -1645,6 +1687,19 @@ impl Store for Mem {
         last_activity: &str,
         provider_detail: Option<&str>,
     ) -> Res<()> {
+        self.touch_run_index_end(run, outcome, last_activity, provider_detail, None, None)
+            .await
+    }
+    /// Issue 1235: the adapter's update with the outcome word and the goal loop's stop; the stop is kept as its JSON text.
+    async fn touch_run_index_end(
+        &self,
+        run: &RunItem,
+        outcome: Option<&str>,
+        last_activity: &str,
+        provider_detail: Option<&str>,
+        code: Option<&str>,
+        goal_stop: Option<&harness_protocol::direct::DirectGoalStop>,
+    ) -> Res<()> {
         self.failing("touch_run_index")?;
         self.0.index_touches.lock().unwrap().push((
             run.owner_principal_arn.clone(),
@@ -1683,6 +1738,17 @@ impl Store for Mem {
                     }
                     None => {
                         item.remove("providerDetail");
+                    }
+                }
+                if let Some(c) = code {
+                    item.insert("outcomeCode".into(), c.to_string());
+                    match goal_stop {
+                        Some(g) => {
+                            item.insert("goalStop".into(), serde_json::to_string(g).unwrap());
+                        }
+                        None => {
+                            item.remove("goalStop");
+                        }
                     }
                 }
             }
@@ -2014,6 +2080,19 @@ impl Minter for Mem {
 }
 
 impl Sessions for Mem {
+    /// Issue 1205: the start of the run machine's execution `name` with `input`; a repeat of a name succeeds, as the adapter reads
+    /// ExecutionAlreadyExists. Only the stage's own run machine may be started.
+    async fn start_run(&self, machine_arn: &str, name: &str, input: &Value) -> Res<()> {
+        self.0.wake_calls.lock().unwrap().push("start_run".into());
+        self.failing("start_run")?;
+        assert_eq!(machine_arn, MACHINE, "only the stage's run machine");
+        self.0
+            .run_starts
+            .lock()
+            .unwrap()
+            .push((name.to_string(), input.clone()));
+        Ok(())
+    }
     async fn deploy_lock(&self) -> Res<run_session::ports::StageLock> {
         *self.0.deploy_lock_reads.lock().unwrap() += 1;
         self.0

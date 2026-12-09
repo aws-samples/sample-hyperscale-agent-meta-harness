@@ -10,7 +10,7 @@
 
 use crate::direct::records::Records;
 use crate::direct::report::plan::names_base;
-use harness_protocol::direct::DirectObservation;
+use harness_protocol::direct::{DirectObservation, DirectSelfCheckNotRun};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -168,6 +168,74 @@ pub fn last_log_observation(wt: &Path) -> Option<DirectObservation> {
 /// [`last_log_observation`] with the records the run chose when it started (COMPAT-CAH-DATA: the folder is chosen once per run), so a folder the engine
 /// made later in the other place cannot move the observation.
 pub fn last_log_observation_for(wt: &Path, records: &Records) -> Option<DirectObservation> {
+    parse_last_entry(&log_tail(wt, records)?)
+}
+
+/// Whether a line of the run log is an entry for the self-check: a `RUN` or `NOT RUN` line (as [`parse_last_entry`] finds them) that names
+/// the file `lifecycle_check.py` as a word, with or without a folder before it and quotes around it (issue 1240).
+fn names_self_check(line: &str) -> bool {
+    let line = line.trim_end();
+    (line == "RUN" || line.starts_with("RUN |") || line.starts_with("NOT RUN"))
+        && line
+            .split(|c: char| c.is_whitespace() || c == '|')
+            .map(|w| w.trim_matches(['\'', '"', '`', '(', ')', ',', ';', ':']))
+            .any(|w| w.rsplit('/').next() == Some(CHECK_SCRIPTS[0]))
+}
+
+/// Issue 1240: what the end sequence records for a run that the time limit ended before the engine ran the lifecycle self-check: the run's
+/// records are on, its run log is a regular file reached through no link, and none of its entries in the tail that is read names
+/// `lifecycle_check.py` ([`names_self_check`]). The count is the self-check's own fact for red-first: the regular `.txt` files directly in
+/// the red folder ([`red_record_count`]). `None` when the records are off, the log is missing or the log has such an entry. The caller
+/// decides which ends ask for it (a run the time limit ended that hands no slice over).
+pub fn self_check_not_run_for(wt: &Path, records: &Records) -> Option<DirectSelfCheckNotRun> {
+    let tail = log_tail(wt, records)?;
+    if tail.lines().any(names_self_check) {
+        return None;
+    }
+    Some(DirectSelfCheckNotRun {
+        red_records: red_record_count(wt, records),
+    })
+}
+
+/// How many red records the run's records hold, as the self-check counts them (`red/*.txt`): the regular files whose name ends with `.txt`
+/// directly in [`Records::red_dir`], no link followed (not the folder, not a folder above it, not the file). 0 when the folder is missing.
+pub fn red_record_count(wt: &Path, records: &Records) -> u32 {
+    let Some(rel) = records.red_dir() else {
+        return 0;
+    };
+    if !real_folders(wt, &rel) {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(wt.join(&rel)) else {
+        return 0;
+    };
+    let n = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".txt"))
+        .filter(|e| e.file_type().is_ok_and(|k| k.is_file()))
+        .count();
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Whether every folder of the relative path `rel` below `wt` is a real folder, no link.
+fn real_folders(wt: &Path, rel: &str) -> bool {
+    let mut at = String::new();
+    for part in rel.split('/') {
+        if !at.is_empty() {
+            at.push('/');
+        }
+        at.push_str(part);
+        match std::fs::symlink_metadata(wt.join(&at)) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// The tail of the run log of the work tree `wt`, read without following a link. `None` when the records are off, or the file is missing,
+/// is no regular file, or is reached through a link.
+fn log_tail(wt: &Path, records: &Records) -> Option<String> {
     let rel = records.log()?;
     let (folders, _) = rel.rsplit_once('/')?;
     let mut at = String::new();
@@ -196,5 +264,5 @@ pub fn last_log_observation_for(wt: &Path, records: &Records) -> Option<DirectOb
         .ok()?;
     let mut tail = Vec::new();
     file.take(TAIL_BYTES).read_to_end(&mut tail).ok()?;
-    parse_last_entry(&String::from_utf8_lossy(&tail))
+    Some(String::from_utf8_lossy(&tail).into_owned())
 }

@@ -86,3 +86,64 @@ pub async fn seal_origin(wt: &Worktree) -> Result<(), WsError> {
     }
     Ok(())
 }
+
+// ---- issue 1239: the records of a merged branch ------------------------------------------------------------------------------------
+//
+// Two runs from one base each commit their lifecycle records at the same paths, so a merge of one run's branch into the other leaves
+// `<records>/lifecycle/GOAL.md`, `LOG.md` and `<records>/context/INDEX.md` unmerged. A run started with `--fetch-branch` and its records on
+// gets [`merged_records_line`] before its first prompt: one shell command ([`merged_records_step`]) that merges `origin/<branch>` without
+// committing, then takes the three record folders (`lifecycle/`, `research/`, `context/`) out of the merge, puts this run's back as HEAD has
+// them, and writes the branch's record files, byte for byte from the branch's tip, into `<records>/lifecycle/runs/<run id>/` with their
+// paths below the records folder kept ([`merged_run_folder`] names the folder). git then leaves no record path unmerged; a conflict of a
+// product file stays for the engine, and the engine commits the merge. The folder is inside `lifecycle/`, which the self-check reads without
+// recursion (`red/*.txt`, `research/*.md`), the goal loop's progress fingerprint leaves out, and the repository's own checks and public export
+// leave out as run records. The branch's files are read from its tip with `git cat-file`, never moved with `git mv`, so git's rename detection
+// cannot carry this run's edits into the copy. Only regular files are copied (a link or a submodule entry of the branch is not), and a file
+// name that `git ls-tree` would have to quote is not copied.
+
+/// The name the step runs under (`$0` of `sh -c`), which a `sh` error names.
+pub const MERGED_RECORDS_NAME: &str = "ham-merge-records";
+
+/// The folder below `<records>/lifecycle/runs/` that holds the records of the merged branch `branch`: its name without `refs/heads/` and
+/// without a leading `harness/` (a delivered run's branch is `harness/<runId>`, so the folder is the run id), each `/` written as `-`.
+pub fn merged_run_folder(branch: &str) -> String {
+    let name = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    name.strip_prefix("harness/")
+        .unwrap_or(name)
+        .replace('/', "-")
+}
+
+/// The shell text of the step for the records folder `folder` (`.ham`, or the folder the locator names). It takes the branch as its first
+/// argument (`sh -c '<step>' ham-merge-records <branch>`), holds no single quote, and stops at the first command that fails. It refuses
+/// (exit 2) while this run's records hold a change that is not committed, so nothing of them is lost, and goes on after `git merge` only
+/// when a merge is in progress (a conflict); a merge that did not start stops it. A branch name of
+/// the protocol (`read_branch`: letters, digits, `.`, `_`, `/` and `-`) needs no quoting inside the double quotes. The folder of
+/// [`merged_run_folder`] is computed the same way here: the `sed` drops `refs/heads/` and a leading `harness/`, and `tr` writes `/` as `-`.
+pub fn merged_records_step(folder: &str) -> String {
+    format!(
+        "set -e; B=\"$1\"; R=\"{folder}\"; \
+         D=\"$R/lifecycle/runs/$(printf %s \"$B\" | sed -e s,^refs/heads/,, -e s,^harness/,, | tr / -)\"; \
+         if [ -n \"$(git status --porcelain -- \"$R/lifecycle\" \"$R/research\" \"$R/context\")\" ]; then \
+         echo \"$0: commit the records of this run first\" >&2; exit 2; fi; \
+         git merge --no-commit --no-ff \"origin/$B\" || git rev-parse -q --verify MERGE_HEAD >/dev/null; \
+         git rm -r -q -f --ignore-unmatch -- \"$R/lifecycle\" \"$R/research\" \"$R/context\"; \
+         for p in lifecycle research context; do if git cat-file -e \"HEAD:$R/$p\" 2>/dev/null; then git checkout HEAD -- \"$R/$p\"; fi; done; \
+         git ls-tree -r \"origin/$B\" -- \"$R/lifecycle\" \"$R/research\" \"$R/context\" | while read -r m t o f; do \
+         case \"$m\" in 100644|100755) ;; *) continue;; esac; case \"$f\" in \\\"*) continue;; esac; \
+         g=\"$D/${{f#\"$R\"/}}\"; mkdir -p \"$(dirname \"$g\")\"; git cat-file blob \"$o\" > \"$g\"; \
+         if [ \"$m\" = 100755 ]; then chmod +x \"$g\"; fi; git update-index --add --cacheinfo \"$m,$o,$g\"; done; \
+         git status --short"
+    )
+}
+
+/// The line before the first prompt of a run with `--fetch-branch` and its records on, for the records folder `folder`: what the step does
+/// and its exact command.
+pub fn merged_records_line(folder: &str) -> String {
+    format!(
+        "Records of merged branches: when you merge a branch fetched as origin/<branch>, run this from the repository root in place of git merge: \
+         sh -c '{}' {MERGED_RECORDS_NAME} <branch> (it merges origin/<branch> without committing, keeps the records of this run in {folder}/lifecycle, \
+         {folder}/research and {folder}/context as HEAD has them, and puts the records of the branch unchanged in {folder}/lifecycle/runs/<run id>/, \
+         <run id> being the branch name without harness/, each / as -); commit the records of this run before it; after it resolve any other conflict and commit the merge.",
+        merged_records_step(folder)
+    )
+}

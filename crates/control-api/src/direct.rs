@@ -17,7 +17,10 @@ use crate::handler::{
 };
 use crate::head::MAX_EVIDENCE_BYTES;
 use crate::ids::{new_ulid, now_rfc3339, sha256_hex};
-use harness_protocol::api::v1::{StartDirectRunRequest, StartRunResponse};
+use harness_protocol::api::v1::{
+    StartCheckAsRepo, StartCheckReason, StartCheckResponse, StartCheckRule, StartDirectRunRequest,
+    StartRunResponse,
+};
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{
     ComputeMode, ContinueFrom, DEFAULT_MAX_RUN_S, DEFAULT_SNAPSHOT_EVERY_S, DirectOutcome,
@@ -287,6 +290,17 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
         &r.fetch_branches,
     ) {
         return Some(error(400, "invalid-fetch-branches", &e.to_string()));
+    }
+    // The session of a coordinator's watch (protocol 1.82.0, issue 1245): the one check of `ham` and control-api. Nothing is written for a name
+    // the rule refuses.
+    if let Some(name) = &r.watch_session
+        && let Err(rule) = harness_protocol::session_watch::check_watch_session(name)
+    {
+        return Some(error(
+            400,
+            "invalid-request",
+            &format!("watchSession is not a session name: {rule}"),
+        ));
     }
     // The files of `--attach` that do not fit in one request (protocol 1.74.0, issue 1146): the one check of `ham` and agentd, with the
     // attachments of the same request (a name used twice among both is refused), and the words of an attachment.
@@ -590,14 +604,27 @@ async fn earlier_records_kept<S: Store, B: Blobs, E: Execution>(
 
 /// `GET /v1/direct/models`: the models a direct run may name, with the default marked (`ham models --server`). It reads the
 /// compiled-in `models.json`, the stage's own default model (`HAMH_DEFAULT_MODEL`) and its own default engine (`HAMH_DEFAULT_ENGINE`; issue 1065),
-/// its own default model for the second engine and nothing else.
-pub(crate) fn list_models(
+/// its own default model for the second engine and, issue 1212, the tokens-per-minute quota of each row's
+/// route in the stage's own account (`crate::quota::annotate`: each distinct code once, all at once, each within `crate::quota::READ_BOUND`; a failed read is
+/// an unread row and never fails the list).
+pub(crate) async fn list_models<E: Execution>(
     default: Option<&str>,
     engine: Option<harness_protocol::common::Engine>,
     second: Option<&str>,
+    execution: &E,
+    account: &str,
 ) -> Reply {
     // The rows of the default engine as ever, then the rows of other engines (each names its engine); a build with rows of one engine lists what it always listed.
-    json(200, &direct_models::stage_list_of(default, engine, second))
+    let mut list = direct_models::stage_list_of(default, engine, second);
+    crate::quota::annotate(
+        &mut list,
+        direct_models::builtin_catalog(),
+        execution,
+        account,
+        crate::quota::READ_BOUND,
+    )
+    .await;
+    json(200, &list)
 }
 
 pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
@@ -1053,6 +1080,11 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
             Err(e) => return unavailable(&e, RETRY),
         }
     }
+    // Issue 1201: a `--new-repo` name outside the two forms is refused before any write, the claim included: the repo-gateway would refuse it when it
+    // stages the run, and no later action on the stage makes the name right, so the same key never has to start after it. No allowlist is read.
+    if let Some(reply) = new_repo_form_reply(&request.target) {
+        return reply;
+    }
     let claim = match deps.store.claim_idempotency(&fresh).await {
         Ok(c) => c,
         Err(e) => return unavailable(&e, RETRY),
@@ -1084,6 +1116,16 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
                 && let Err(reply) = repo_admitted(&request.target, deps).await
             {
                 return reply;
+            }
+            // Issue 1212: the tokens-per-minute quota of the model's route in the stage's own account, read now, by the same rule as the repository: only a
+            // start that would create the run asks, before the deploy lock and the write that creates it, so only the claim above is written when it refuses,
+            // and a repeat whose run exists returns that run whatever the quota says now. A quota of 0 is a 422; every other outcome lets the run start.
+            if found.is_none() {
+                match model_quota(request, deps).await {
+                    Ok(Some(line)) => notes.push(line),
+                    Ok(None) => {}
+                    Err(reply) => return reply,
+                }
             }
             // This request would launch work: a new run, or a run that nothing shows to have started. The stage's deploy lock is read now,
             // right before the write that creates the run, and a deploy that holds the stage refuses the start (`crate::admission`). Only
@@ -1249,11 +1291,47 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
     (resp, notes)
 }
 
+/// Issue 1212: the quota read of a start (`crate::quota`): the row of the request's model on the request's engine, its `tpmQuotaCode` in its Region, in the
+/// stage's own account. `Ok(Some(line))` is a read whose outcome lets the run start, with its one log line; `Ok(None)` a row without a code or a client that
+/// reads no quota (no line); `Err` the 422 `model-quota-zero` of a quota of 0, with its line.
+async fn model_quota<S: Store, B: Blobs, E: Execution>(
+    request: &StartDirectRunRequest,
+    deps: &Deps<S, B, E>,
+) -> Result<Option<String>, Reply> {
+    let engine = Engine::or_default(request.engine);
+    let Some(row) = direct_models::builtin_catalog()
+        .for_engine(engine)
+        .and_then(|l| l.models().iter().find(|m| m.id == request.model))
+    else {
+        return Ok(None);
+    };
+    let Some(code) = row.tpm_quota_code.as_deref() else {
+        return Ok(None);
+    };
+    let Some(q) = crate::quota::read(
+        &deps.execution,
+        &deps.account,
+        &row.region,
+        code,
+        crate::quota::READ_BOUND,
+    )
+    .await
+    else {
+        return Ok(None);
+    };
+    if q.state == harness_protocol::api::v1::QuotaState::Zero {
+        return Err(crate::quota::refusal(&row.name, &row.id, &q));
+    }
+    Ok(Some(crate::quota::start_line(&row.id, &q)))
+}
+
 /// Issue 1164: the repo-gateway's checks of a run's own `cc:` repository, asked at the start, in the gateway's order (`delivery::checks`): the stage's
 /// repository-name rule (a name the harness gives its own repositories is covered whatever the rule says), then the allowlist entry of the target.
 /// A refusal is 422 [`REPO_NOT_ALLOWED`](ham_core::allowlist::REPO_NOT_ALLOWED) with the gateway's own sentence and one log line; an allowlist that
-/// cannot be read is the 503 of any other read. `--new-repo` (the gateway writes the entry when it makes the repository), `--s3-only` and the other
-/// schemes are not asked here: the gateway decides them as before.
+/// cannot be read is the 503 of any other read. `--s3-only` and the other schemes are not asked here: the gateway decides them as before. Issue
+/// 1201: the start and `POST /v1/direct/runs/check` ask the same functions ([`rule_reason`], [`entry_reason`]); the start refuses with the first
+/// reason and reads the entry only when the rule covers the name. A `--new-repo` start is refused at once for a name outside the two forms
+/// ([`new_repo_form_reply`], before any write), and is not asked here otherwise: the gateway writes the entry when it makes the repository.
 async fn repo_admitted<S: Store, B: Blobs, E: Execution>(
     target: &RunTarget,
     deps: &Deps<S, B, E>,
@@ -1264,26 +1342,177 @@ async fn repo_admitted<S: Store, B: Blobs, E: Execution>(
     else {
         return Ok(());
     };
-    let names = &deps.repo_names;
-    let covered = names.allows(name)
-        || names.allows_earlier_name(name) // COMPAT-CAH-DATA
-        || harness_protocol::target::new_repo_refusal(name).is_none();
-    let why = if !covered {
-        names.refusal(name)
-    } else {
-        match deps.store.repo_allow_get(repo).await {
-            Ok(Some(i)) if i.target == *repo => return Ok(()),
-            Ok(Some(i)) => format!(
+    let why = match rule_reason(&deps.repo_names, name) {
+        Some(why) => why,
+        None => match entry_reason(repo, deps).await? {
+            None => return Ok(()),
+            Some(reason) => reason.message,
+        },
+    };
+    let (resp, _) = error(422, ham_core::allowlist::REPO_NOT_ALLOWED, &why);
+    Err((resp, vec![format!("start refused for {repo}: {why}")]))
+}
+
+/// Whether the stage's repository-name rule covers the CodeCommit name `name`. Issue 1184: [`crate::handler::repo_name_covered`] is the one test of a
+/// `cc:` name, shared with `ham-admin repos allow`: the rule's own entries, a name the earlier release made under a rule that lists the default entry,
+/// and a name in the forms the harness gives its own repositories (the clauses of `delivery::checks::codecommit_name_in`).
+fn rule_covers(names: &crate::repo_names::RepoNames, name: &str) -> bool {
+    // COMPAT-CAH-DATA: the one test of the name also covers the earlier-prefix names.
+    crate::handler::repo_name_covered(names, name)
+}
+
+/// Issue 1201: the rule's reason for the CodeCommit name `name`, `None` when the rule covers it. The sentence is the gateway's.
+fn rule_reason(names: &crate::repo_names::RepoNames, name: &str) -> Option<String> {
+    (!rule_covers(names, name)).then(|| names.refusal(name))
+}
+
+/// Issue 1201: the allowlist's reason for `repo`, `None` when its entry names it. The entry is the one `GET /v1/repos` lists; an allowlist that cannot
+/// be read is the 503 of any other read.
+async fn entry_reason<S: Store, B: Blobs, E: Execution>(
+    repo: &RepoTarget,
+    deps: &Deps<S, B, E>,
+) -> Result<Option<StartCheckReason>, Reply> {
+    match deps.store.repo_allow_get(repo).await {
+        Ok(Some(i)) if i.target == *repo => Ok(None),
+        Ok(Some(i)) => Ok(Some(StartCheckReason {
+            rule: StartCheckRule::AllowlistTarget,
+            message: format!(
                 "refused: the allowlist entry {} names {}",
                 repo.allowlist_key(),
                 i.target
             ),
-            Ok(None) => ham_core::allowlist::not_on_allowlist(repo),
-            Err(e) => return Err(unavailable(&e, RETRY)),
+        })),
+        Ok(None) => Ok(Some(StartCheckReason {
+            rule: StartCheckRule::Allowlist,
+            message: ham_core::allowlist::not_on_allowlist(repo),
+        })),
+        Err(e) => Err(unavailable(&e, RETRY)),
+    }
+}
+
+/// Issue 1201: the form reason of a `--new-repo` target, `None` for a name in the two forms and for every other target. The sentence is the one the
+/// repo-gateway gives when it would make the repository (`delivery::checks::check_new_repo_name`).
+fn new_repo_form_reason(target: &RunTarget) -> Option<(&RepoTarget, String)> {
+    match target {
+        RunTarget::NewRepo {
+            repo: repo @ RepoTarget::CodeCommit { name },
+        } => harness_protocol::target::new_repo_refusal(name).map(|why| (repo, why)),
+        _ => None,
+    }
+}
+
+/// Issue 1201: the 422 of a `--new-repo` start whose name is outside the two forms, with one log line. No action on the stage makes such a name
+/// right, so the start is refused before anything is written, the idempotency claim included, and reads no allowlist.
+fn new_repo_form_reply(target: &RunTarget) -> Option<Reply> {
+    let (repo, why) = new_repo_form_reason(target)?;
+    let (resp, _) = error(422, ham_core::allowlist::REPO_NOT_ALLOWED, &why);
+    Some((resp, vec![format!("start refused for {repo}: {why}")]))
+}
+/// Issue 1201: every reason the start checks would give `--repo` of `repo`, in the start's order: the rule, then the entry, which is also read after a rule
+/// reason. A GitHub or GitLab target gets one `scheme` reason, the gateway's sentence.
+async fn repo_reasons<S: Store, B: Blobs, E: Execution>(
+    repo: &RepoTarget,
+    deps: &Deps<S, B, E>,
+) -> Result<Vec<StartCheckReason>, Reply> {
+    let name = match repo {
+        RepoTarget::CodeCommit { name } => name,
+        RepoTarget::GitHub { .. } => {
+            return Ok(vec![StartCheckReason {
+                rule: StartCheckRule::Scheme,
+                message: format!(
+                    "refused: {repo} needs the tenant GitHub App (app mode), which is not installed"
+                ),
+            }]);
+        }
+        RepoTarget::GitLab { .. } => {
+            return Ok(vec![StartCheckReason {
+                rule: StartCheckRule::Scheme,
+                message: format!(
+                    "refused: {repo} is a GitLab target, which is not supported; repo-gateway makes no GitLab call"
+                ),
+            }]);
         }
     };
-    let (resp, _) = error(422, ham_core::allowlist::REPO_NOT_ALLOWED, &why);
-    Err((resp, vec![format!("start refused for {repo}: {why}")]))
+    let mut reasons = Vec::new();
+    if let Some(message) = rule_reason(&deps.repo_names, name) {
+        reasons.push(StartCheckReason {
+            rule: StartCheckRule::RepoNames,
+            message,
+        });
+    }
+    reasons.extend(entry_reason(repo, deps).await?);
+    Ok(reasons)
+}
+
+/// Issue 1201: the reasons of `target` and, for a `--new-repo` name refused for its form, what `--repo` of the same name would get.
+async fn target_reasons<S: Store, B: Blobs, E: Execution>(
+    target: &RunTarget,
+    deps: &Deps<S, B, E>,
+) -> Result<(Vec<StartCheckReason>, Option<StartCheckAsRepo>), Reply> {
+    match target {
+        RunTarget::S3Only => Ok((Vec::new(), None)),
+        RunTarget::Repo { repo } => Ok((repo_reasons(repo, deps).await?, None)),
+        RunTarget::NewRepo { repo } => match new_repo_form_reason(target) {
+            Some((_, message)) => {
+                let as_repo = repo_reasons(repo, deps).await?;
+                Ok((
+                    vec![StartCheckReason {
+                        rule: StartCheckRule::NewRepoName,
+                        message,
+                    }],
+                    Some(StartCheckAsRepo {
+                        admissible: as_repo.is_empty(),
+                        reasons: as_repo,
+                    }),
+                ))
+            }
+            // A name in the two forms is covered by every rule, and the gateway writes the entry of the repository it makes.
+            None if matches!(repo, RepoTarget::CodeCommit { .. }) => Ok((Vec::new(), None)),
+            None => Ok((repo_reasons(repo, deps).await?, None)),
+        },
+    }
+}
+
+/// Issue 1201: `POST /v1/direct/runs/check`. The body of a start goes through [`prepare`], every check of a start that needs no write (a 400 stays the
+/// start's 400), and the answer is 200 with every repository reason a start of the same body would get ([`StartCheckResponse`]). The route writes
+/// nothing (no idempotency claim, run, goal, event, object, execution, hold, search item or allowlist entry), needs no Idempotency-Key and reads no
+/// CodeCommit, so it never says whether a repository exists. Its one log line starts with `start check for <target>:`.
+pub(crate) async fn check_direct_run<S: Store, B: Blobs, E: Execution>(
+    req: &V1Request,
+    caller: &str,
+    deps: &Deps<S, B, E>,
+) -> Reply {
+    let request: StartDirectRunRequest = match parse_body("StartDirectRunRequest", &req.body) {
+        Ok(r) => r,
+        Err(reply) => return reply,
+    };
+    let prepared = match prepare(request, Route::Start, caller, deps).await {
+        Ok(p) => p,
+        Err(reply) => return reply,
+    };
+    let target = prepared.request.target.clone();
+    let (reasons, as_repo) = match target_reasons(&target, deps).await {
+        Ok(r) => r,
+        Err(reply) => return reply,
+    };
+    let word = match &target {
+        RunTarget::Repo { repo } | RunTarget::NewRepo { repo } => repo.to_string(),
+        RunTarget::S3Only => "s3-only".to_string(),
+    };
+    let line = if reasons.is_empty() {
+        format!("start check for {word}: admissible")
+    } else {
+        let all: Vec<&str> = reasons.iter().map(|r| r.message.as_str()).collect();
+        format!("start check for {word}: refused: {}", all.join(" | "))
+    };
+    let answer = StartCheckResponse {
+        target,
+        admissible: reasons.is_empty(),
+        reasons,
+        as_repo,
+    };
+    let (resp, _) = json(200, &answer);
+    (resp, vec![line])
 }
 
 /// The clock of the shape check of a start condition (issue 1145), in Unix seconds.
@@ -1381,6 +1610,10 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         // Issue 1157: the number of files the request lists in `uploads`, for the run's summary and its end; none for a request without.
         uploads: (!request.uploads.is_empty())
             .then(|| u32::try_from(request.uploads.len()).unwrap_or(u32::MAX)),
+        // Issue 1245: the watch session the request names; a retry and a resume send the stored request, so the new run joins it. A new run
+        // starts with no acknowledgment.
+        watch_session: request.watch_session.clone(),
+        watch_acks: Vec::new(),
     };
     let goal = GoalItem {
         run_id: run_id.to_string(),

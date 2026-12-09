@@ -684,6 +684,9 @@ struct State {
     records_line: Option<String>,
     /// Issue 619: the line of the first prompt that names the exact path of the self-check script the run's skills placed.
     checker_line: Option<String>,
+    /// Issue 1239: the line of the first prompt of a run with `--fetch-branch` and its records on: the step that merges a fetched branch and
+    /// keeps the records of both runs (`fetch_branches::merged_records_line`).
+    merged_records_line: Option<String>,
     /// The block on how the run delivers that was put before the first prompt of this session, as written, for the summary; `None`
     /// when the engine was told nothing about the delivery, which includes a session that ended before its first prompt was written.
     delivery_note: Option<String>,
@@ -1493,6 +1496,10 @@ async fn start_and_prompt(
             "direct turn fetched branches: {} into the clone as origin/<branch>",
             start.fetch_branches.len()
         ));
+        // Issue 1239: the step for the records of a merged branch, in the records folder of the run; none when the records are off.
+        st.merged_records_line = records::Records::read_in(&wt.repo, folder)
+            .base()
+            .map(fetch_branches::merged_records_line);
     }
     fetch_branches::seal_origin(&wt)
         .await
@@ -1895,7 +1902,20 @@ async fn start_and_prompt(
 
     // 9. the user's rules and the launch settings, after the chown so that root owns them. Where they go, who may write there and which
     // switches the launch must carry are the engine's strategy (`crate::engine::layout`); the same call serves every engine.
-    let placed = rules_place::place_rules(&layout.rules, &start.rules)?;
+    // Issue 1234: the modules' own rule files (the goal module's limits of this run) go beside the user's; a name the user's rules hold is
+    // the user's.
+    let rule_files: Vec<harness_protocol::api::v1::RuleFile> = start
+        .rules
+        .iter()
+        .cloned()
+        .chain(hooks.harness_rules(&start).into_iter().filter(|own| {
+            !start
+                .rules
+                .iter()
+                .any(|r| r.path.eq_ignore_ascii_case(&own.path))
+        }))
+        .collect();
+    let placed = rules_place::place_rules(&layout.rules, &rule_files)?;
     app.log.line(&format!(
         "direct turn rules placed: {} file(s)",
         placed.len()
@@ -2226,7 +2246,11 @@ async fn start_and_prompt(
                 delivery.as_ref(),
                 st.starter.as_ref(),
                 pushed.as_ref(),
-                &[st.records_line.as_deref(), st.checker_line.as_deref()]
+                &[
+                    st.records_line.as_deref(),
+                    st.checker_line.as_deref(),
+                    st.merged_records_line.as_deref(),
+                ]
                     .into_iter()
                     .flatten()
                     .rev()
@@ -5928,6 +5952,27 @@ async fn finish(
         }
         None => Vec::new(),
     };
+    // Issue 1240: a run the time limit ended before the engine ran the lifecycle self-check, and how many red records it holds; only for a run
+    // that ends `stopped_timeout` and hands no slice over (a slice that hands over goes on in the next session). Read as the observation is.
+    let self_check_not_run = match st.wt.clone() {
+        Some(wt)
+            if classified.outcome == DirectOutcome::StoppedTimeout
+                && !slice::handoff(req, classified.outcome) =>
+        {
+            let chosen = st.records_folder;
+            tokio::task::spawn_blocking(move || {
+                let records = match chosen {
+                    Some(folder) => records::Records::read_in(&wt.repo, folder),
+                    None => records::Records::read(&wt.repo),
+                };
+                observe::self_check_not_run_for(&wt.repo, &records)
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+        _ => None,
+    };
 
     // The package proxy's counters are read now; the proxy and the container runtime go on running until the report step below is over.
     let proxy = st.proxy.take();
@@ -6018,6 +6063,8 @@ async fn finish(
     summary.flow = flow;
     // Issue 1148: the files the end commit left out, a fact the harness recorded; run-session names them in `run.completed`.
     summary.left_out = left_out;
+    // Issue 1240: the self-check did not run before the time limit; run-session names it in `run.completed`.
+    summary.self_check_not_run = self_check_not_run;
     // What the harness told the engine about the delivery: its own block, as it was written before the first prompt.
     summary.delivery_note = st.delivery_note.clone();
     // The modules add their members to the summary; it is checked and written after.

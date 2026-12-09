@@ -3,12 +3,13 @@
 //!
 //! - [`plan`] builds what the utility model may see: the shared [`utility::excerpt`] (the prompt with credentials hidden and control
 //!   bytes stripped, cut to its first 2,000 and last 1,000 characters, angle brackets escaped) wrapped in a `<request>` tag. A prompt of
-//!   fewer than 4 words asks no model ([`utility::is_short`]).
+//!   fewer than 4 words asks no model ([`utility::is_short`]). Issue 1191: a prompt with exactly one `Task:` line ([`own_task`]) gives the
+//!   excerpt of that line's task alone.
 //! - [`judge`] decides whether the model's reply may become a name: 19 steps in a fixed order, the first failure gives a [`Reason`]. The
 //!   reply is untrusted input to a terminal, so the rejecting steps reject and never clean. The four safety checks on the raw reply are
 //!   [`utility::guard_raw`], shared with the run tags.
-//! - [`seed_name`] is the name built from the stored prompt head with no model. It is shown first and is the floor when the model is not
-//!   asked, fails, or is refused by the judge.
+//! - [`seed_name`] is the name built from the stored prompt head with no model (from the one `Task:` line's task when the head holds
+//!   exactly one). It is shown first and is the floor when the model is not asked, fails, or is refused by the judge.
 //! - [`accept_stored`] and [`check_stored`] check a name again when it is read back.
 //!
 //! A run name is display text only. It is never an S3 key, a branch, a zip or folder name, a pull request title, a shell argument or an
@@ -395,6 +396,75 @@ fn lower_tokens(s: &str) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
+// The run's own task (issue 1191)
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/// The task of a line that starts with `Task:`, or `None` for any other line. Before the label the line may carry, in this order, the
+/// marks of a Markdown heading (one to six `#` and a blank), a list mark (`-`, `*` or `+` and a blank) and `**`. The label is `Task` in
+/// any case and a colon; a line that opened with `**` may close it before the colon (`**Task**:`) or after it (`**Task:**`), and that
+/// `**` belongs to the label. The task is the text after the label without its outer blanks, and an empty one is no task.
+fn task_of_line(line: &str) -> Option<&str> {
+    let mut s = line.trim();
+    let hashes = s.bytes().take_while(|b| *b == b'#').count();
+    if (1..=6).contains(&hashes) && s[hashes..].starts_with(char::is_whitespace) {
+        s = s[hashes..].trim_start();
+    }
+    for mark in ['-', '*', '+'] {
+        if let Some(rest) = s.strip_prefix(mark)
+            && rest.starts_with(char::is_whitespace)
+        {
+            s = rest.trim_start();
+            break;
+        }
+    }
+    let mut bold = false;
+    if let Some(rest) = s.strip_prefix("**") {
+        s = rest;
+        bold = true;
+    }
+    if s.len() < 4 || !s.is_char_boundary(4) || !s[..4].eq_ignore_ascii_case("task") {
+        return None;
+    }
+    s = &s[4..];
+    if bold && let Some(rest) = s.strip_prefix("**") {
+        s = rest;
+        bold = false;
+    }
+    s = s.strip_prefix(':')?;
+    if bold && let Some(rest) = s.strip_prefix("**") {
+        s = rest;
+    }
+    let task = s.trim();
+    (!task.is_empty()).then_some(task)
+}
+
+/// Issue 1191: the run's own task, when `prompt` holds exactly one line outside a fenced code block (```` ``` ```` or `~~~`) that starts
+/// with `Task:` ([`task_of_line`]): the text after its label. `None` when no such line exists and when two or more do, so a brief that
+/// lists its sibling tasks as `Task:` lines is read as before. `Tasks:`, `Subtask:`, `Task` without a colon and a `Task:` with nothing
+/// after it are not such lines. [`plan`], [`seed_name`] and the pull request title of `run-session` (`text::title_for`) read it.
+pub fn own_task(prompt: &str) -> Option<String> {
+    let mut in_fence = false;
+    let mut found = None;
+    for raw in prompt.lines() {
+        let trimmed = raw.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if let Some(task) = task_of_line(raw) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(task);
+        }
+    }
+    found.map(str::to_string)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
 // Plan: what the model may see
 // ---------------------------------------------------------------------------------------------------------------------------------
 
@@ -411,9 +481,12 @@ pub struct Plan {
 
 /// Builds the user turn for `prompt` from the shared [`utility::excerpt`]: the redacted text, whole up to 3,000 characters and otherwise
 /// its first 2,000 and last 1,000 around [`CUT_MARK`], escaped and wrapped. At most [`MAX_USER_TEXT_CHARS`] characters whatever the size
-/// of the prompt. The run tags build their user turn from the same excerpt.
+/// of the prompt. Issue 1191: when the prompt holds exactly one `Task:` line ([`own_task`]), the excerpt is of that line's task alone, so a
+/// shared header or a line that lists sibling tasks does not name the run, and a task of fewer than 4 words asks no model. The run tags
+/// build their user turn from the excerpt of the whole prompt.
 pub fn plan(prompt: &str) -> Plan {
-    let ex = utility::excerpt(prompt);
+    let task = own_task(prompt);
+    let ex = utility::excerpt(task.as_deref().unwrap_or(prompt));
     let short = utility::is_short(&ex);
     let user_text = format!(
         "<request>\n{}\n</request>\n\nWrite the title for the run above.",
@@ -1250,16 +1323,18 @@ fn finish_seed(text: &str, unspaced: bool) -> String {
 }
 
 /// The name of a run with no model: built from the stored prompt head (the first 2,000 characters of the prompt, so the client that has
-/// just started a run and the server that reads the stored head feed it the same bytes). It picks the line that asks for something (an
-/// ask marker such as "what I want", else the first line of prose), drops the polite opening, takes up to seven words and cleans them.
-/// Code, fenced blocks, headings and links are never the name. The result passes every check of a stored name that needs no prompt, and
-/// is [`UNTITLED`] when nothing is left. It is never stored.
+/// just started a run and the server that reads the stored head feed it the same bytes). Issue 1191: when the head holds exactly one
+/// `Task:` line ([`own_task`]), the seed is built from that line's task without its label. Otherwise it picks the line that asks for
+/// something (an ask marker such as "what I want", else the first line of prose). Either way it drops the polite opening, takes up to
+/// seven words and cleans them. Code, fenced blocks, headings and links are never the name. The result passes every check of a stored
+/// name that needs no prompt, and is [`UNTITLED`] when nothing is left. It is never stored.
 pub fn seed_name(head: &str) -> String {
     let head: String = head.chars().take(HEAD_CHARS).collect();
     let text = redacted_prompt(&head)
         .replace("[redacted private key]", " ")
         .replace(REDACTED, " ");
-    let cands = candidates(&text);
+    let task = own_task(&text);
+    let cands = candidates(task.as_deref().unwrap_or(&text));
     let pick = cands
         .iter()
         .find(|c| !c.code && ASK_MARKERS.iter().any(|m| eat_phrase(&c.text, m).is_some()))

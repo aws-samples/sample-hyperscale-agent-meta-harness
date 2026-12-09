@@ -18,7 +18,8 @@ use crate::plan_delivery::sha_ok;
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use crate::prepare::read_request;
 use crate::slices::{
-    LoopState, Restore, RestoreKind, SlicePlan, read_record, slice_cap_s, write_once,
+    LoopState, Restore, RestoreKind, SlicePlan, plan_timing, read_record, slice_cap_s, total_s,
+    write_once,
 };
 use harness_protocol::direct::{
     DIRECT_AGENT_ID, MAX_SECRET_FINDINGS, MAX_SLICES, MIN_SLICE_ENGINE_S, SecretFinding, s3,
@@ -32,7 +33,10 @@ use worker_api::handler::Minter;
 /// The `kind` of the `run.waiting` event that announces the repair attempt.
 pub const KIND: &str = "secret-repair";
 
-/// The seconds the repair session's engine may run, at most: a repair is a small edit.
+/// The seconds the repair session's engine may run, at most: a repair is a small edit. Issue 1223 (first review, finding 8): never more
+/// than the run's total (`run.max_run_hours`, the request's `maxRunS`) leaves, counted as the loop of sessions counts it
+/// ([`plan_timing`]: from the start of the first session, with the reserve each session keeps for its end). A run without enough time
+/// left for a session gets no attempt and ends blocked, as with the attempt switched off.
 pub const REPAIR_ENGINE_S: u32 = 3_600;
 
 /// `runs/<run>/slices/repair.json`: the one decision on the run's repair attempt.
@@ -50,6 +54,10 @@ pub struct RepairRecord {
     /// The findings the scan reported past those `findings` lists (review finding 5).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub left_out: u32,
+    /// Issue 1223: the engine seconds of the repair session, decided with the decision from the time the run had left, so a retry plans
+    /// the same session. Zero (a record of an earlier release): [`REPAIR_ENGINE_S`].
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub engine_s: u32,
     pub decided_at_ms: u64,
 }
 
@@ -233,11 +241,26 @@ where
     if run.status != GoalStatus::Active || run.cancel_requested_at.is_some() || n >= MAX_SLICES {
         return Ok(none());
     }
+    // Issue 1223 (finding 8): the attempt runs inside the run's total, as any later session of the run does.
+    let now = deps.cfg.now_ms();
+    let started_ms = deps
+        .store
+        .get_turn(run_id, DIRECT_AGENT_ID, 1)
+        .await?
+        .and_then(|t| t.started_at_ms)
+        .unwrap_or(now);
+    let cap = slice_cap_s(deps.cfg.max_lifetime_s, deps.cfg.slice_deadline_s);
+    let Some(timing) = plan_timing(
+        total_s(request.max_run_s),
+        now.saturating_sub(started_ms) / 1000,
+        cap,
+    ) else {
+        return Ok(none());
+    };
     // The attempt starts from the head the refused validation judged: the final bundle of the last slice, else its last snapshot.
     let Some(restore) = restore_of(deps, run_id, n, head).await? else {
         return Ok(none());
     };
-    let now = deps.cfg.now_ms();
     let mut shown = findings.clone();
     shown.truncate(MAX_SECRET_FINDINGS);
     let left_out = u32::try_from(findings.len() - shown.len()).unwrap_or(u32::MAX);
@@ -249,6 +272,7 @@ where
             head_sha: head.to_string(),
             findings: shown,
             left_out,
+            engine_s: REPAIR_ENGINE_S.min(timing.engine_s),
             decided_at_ms: now,
         },
     )
@@ -311,7 +335,10 @@ where
             &s3::slice_record_key(run_id, record.slice),
             SlicePlan {
                 slice: record.slice,
-                engine_s: REPAIR_ENGINE_S.max(MIN_SLICE_ENGINE_S).min(cap),
+                engine_s: match record.engine_s {
+                    0 => REPAIR_ENGINE_S.max(MIN_SLICE_ENGINE_S).min(cap),
+                    s => s.min(cap),
+                },
                 last: true,
                 restore,
                 recovery: None,

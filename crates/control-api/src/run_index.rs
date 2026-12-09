@@ -7,7 +7,7 @@
 //!
 //! The list: GSI1 gives a page of up to 100 `RunItem`s, newest first, and one Query of the owner partition over the page's creation times
 //! gives their items. The status, the target and the creation time of a row always come from the `RunItem`; the item adds the prompt
-//! head, the model, the outcome word and the last activity. A filtered list scans GSI1 pages in order, applies the filter to the joined
+//! head, the model, the outcome label, the outcome word and the goal loop's stop (issue 1235) and the last activity. A filtered list scans GSI1 pages in order, applies the filter to the joined
 //! rows in Rust (DynamoDB has no case-insensitive substring match, and a filter expression would read the same bytes), and stops after the
 //! first page that brings it to [`FILTER_FILL`] matches. It never cuts a page, so the token is a plain GSI1 token.
 //!

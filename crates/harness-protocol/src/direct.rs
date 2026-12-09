@@ -42,6 +42,7 @@ pub use crate::direct_request::*;
 pub use crate::direct_review::*;
 pub use crate::direct_skills::*;
 pub use crate::direct_uploads::*;
+pub use crate::session_watch::{MAX_WATCH_SESSION_CHARS, WATCH_SESSION_RULE, check_watch_session};
 pub use crate::test_report::*;
 pub use crate::tools::{DirectToolsCounts, DirectToolsNote};
 
@@ -920,6 +921,14 @@ pub enum DirectObservationKind {
     /// added to git, which the secret scan flags ([`DirectLeftOut`]). run-session writes it into `run.completed` from the summary's
     /// `leftOut`; a worker never writes it into a summary, so a reader of 1.71.0 never meets it there.
     UntrackedFilesLeftOut,
+    /// Protocol 1.82.0 (issue 1240): the time limit ended the run before the engine ran the lifecycle self-check ([`DirectSelfCheckNotRun`]).
+    /// run-session writes it into `run.completed` from the summary's `selfCheckNotRun`; a worker never writes it into a summary, so a reader
+    /// of 1.81.0 never meets it there.
+    SelfCheckNotRun,
+    /// Protocol 1.82.0 (issue 1233): a message of the user was not delivered because the run ended before it went out: the message's id,
+    /// and the state and the reason the control plane stored for it (`messageId`, `messageState`, `messageReason`). agentd writes it into
+    /// the summary at the end of the session; run-session carries it into `run.completed` as it carries every observation.
+    MessageNotDelivered,
 }
 
 /// At most this many observations are listed in a summary.
@@ -946,6 +955,23 @@ pub struct DirectObservation {
     /// `last_log_entry_red`: the failed count as logged, when it was above zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
+    /// Protocol 1.82.0 (issue 1233), `message_not_delivered`: the id of the message (a ULID). Left out for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    /// Protocol 1.82.0 (issue 1233), `message_not_delivered`: the state the control plane stored for the message, in the message routes'
+    /// word (`rejected`). A plain string of lower-case letters and `-`, so a reader older than the writer does not fail on a state added
+    /// later. Left out for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_state: Option<String>,
+    /// Protocol 1.82.0 (issue 1233), `message_not_delivered`: the reason the control plane stored with that state, in the message routes'
+    /// word (`run-sealed`), a plain string as `messageState`. Left out for every other kind and when the state has no reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_reason: Option<String>,
+}
+
+/// Issue 1233: a plain word of a message state or reason: 1 to 32 lower-case letters and `-`.
+fn plain_message_word(w: &str) -> bool {
+    (1..=32).contains(&w.len()) && w.chars().all(|c| c.is_ascii_lowercase() || c == '-')
 }
 
 /// A token of a log line that is safe to carry: 1 to 12 letters, digits or hyphens.
@@ -1032,6 +1058,9 @@ impl DirectObservation {
             command,
             exit: Some(exit),
             failed,
+            message_id: None,
+            message_state: None,
+            message_reason: None,
         }
     }
 
@@ -1088,6 +1117,60 @@ impl DirectObservation {
             command: None,
             exit: None,
             failed: None,
+            message_id: None,
+            message_state: None,
+            message_reason: None,
+        }
+    }
+
+    /// Protocol 1.82.0 (issue 1233): the sentence for a message of the user that the run ended before it went out, with the message's id
+    /// and the state and the reason the control plane stored for it. The sentence names them as the store wrote them.
+    pub fn message_not_delivered(
+        message_id: &str,
+        state: crate::messages::MessageState,
+        reason: Option<crate::messages::RejectReason>,
+    ) -> Self {
+        let held = match reason {
+            Some(r) => format!("{} ({})", state.word(), r.word()),
+            None => state.word().to_string(),
+        };
+        let text: String = format!(
+            "Message {message_id} was not delivered: the run ended before it went out, and the control plane holds it {held}."
+        )
+        .chars()
+        .take(MAX_OBSERVATION_CHARS)
+        .collect();
+        Self {
+            kind: DirectObservationKind::MessageNotDelivered,
+            text,
+            command: None,
+            exit: None,
+            failed: None,
+            message_id: Some(message_id.to_string()),
+            message_state: Some(state.word().to_string()),
+            message_reason: reason.map(|r| r.word().to_string()),
+        }
+    }
+
+    /// Protocol 1.82.0 (issue 1240): the sentence run-session writes into `run.completed` for a summary's `selfCheckNotRun`: the self-check
+    /// did not run because the run reached its time limit first, and how many red records the run's records hold.
+    pub fn self_check_not_run(not_run: &DirectSelfCheckNotRun) -> Self {
+        let held = match not_run.red_records {
+            0 => "no red record".to_string(),
+            1 => "1 red record".to_string(),
+            n => format!("{n} red records"),
+        };
+        Self {
+            kind: DirectObservationKind::SelfCheckNotRun,
+            text: format!(
+                "The self-check did not run: the run reached its time limit before the run log had a row of lifecycle_check.py. The red record folder of the run's records holds {held}."
+            ),
+            command: None,
+            exit: None,
+            failed: None,
+            message_id: None,
+            message_state: None,
+            message_reason: None,
         }
     }
 
@@ -1103,6 +1186,15 @@ impl DirectObservation {
             .into_iter()
             .flatten()
             .all(|s| banned_claim_word(s).is_none())
+            // Issue 1233: a message id is a ULID, as the control plane mints them; it is shown on a screen.
+            && self
+                .message_id
+                .as_deref()
+                .is_none_or(crate::common::is_ulid)
+            && [self.message_state.as_deref(), self.message_reason.as_deref()]
+                .into_iter()
+                .flatten()
+                .all(plain_message_word)
     }
 }
 
@@ -1602,8 +1694,8 @@ pub struct DirectSummary {
     /// `usage` sums over every session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fresh_sessions: Vec<DirectFreshSession>,
-    /// Facts the harness read at the end of the run and records as it found them: today the last entry of
-    /// the run log when it is red. At most [`MAX_DIRECT_OBSERVATIONS`]; left out when there is none. Never a claim about the work.
+    /// Facts the harness read at the end of the run and records as it found them: the last entry of the run
+    /// log when it is red; the kinds that run-session builds from other members (`leftOut`, `selfCheckNotRun`) never appear here. At most [`MAX_DIRECT_OBSERVATIONS`]; left out when there is none. Never a claim about the work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub observations: Vec<DirectObservation>,
     /// Protocol 1.44.0: what the review round did, or why it did not run; left out when the run had no stage loop to decide it. A fact the
@@ -1647,6 +1739,24 @@ pub struct DirectSummary {
     /// goal loop did not stop, so the summary of such a run is byte for byte what it was, and a reader of 1.77.0 ignores the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_stop: Option<DirectGoalStop>,
+    /// Protocol 1.82.0 (issue 1240): the time limit ended the run before the engine ran the lifecycle self-check ([`DirectSelfCheckNotRun`]):
+    /// the outcome is `stopped_timeout`, the session hands no slice over, the run's records are on, and its run log exists and holds no `RUN`
+    /// or `NOT RUN` row of `lifecycle_check.py`. run-session writes the observation [`DirectObservation::self_check_not_run`] into
+    /// `run.completed` from it. Left out for every other run, so the summary of such a run is byte for byte what it was, and a reader of
+    /// 1.81.0 ignores the member. A fact the harness recorded, never a claim about the work: nothing reads it to decide an outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_check_not_run: Option<DirectSelfCheckNotRun>,
+}
+
+/// Protocol 1.82.0 (issue 1240): the run reached its time limit before the engine ran the lifecycle self-check, and what the self-check would
+/// have read for its check of red-first (LC-3): how many red records the run's records hold. The harness does not run the self-check. A
+/// fact the harness recorded, never a claim about the work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectSelfCheckNotRun {
+    /// The regular `.txt` files directly in the red folder of the run's records (`<records>/lifecycle/red`, no folder below it, no link),
+    /// as the self-check counts them; 0 when the folder is missing.
+    pub red_records: u32,
 }
 
 /// The rules of the goal loop's brake that stop a run for no progress (issue 1174): the brake inside one round, rounds in a row that

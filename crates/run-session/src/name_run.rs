@@ -3,7 +3,8 @@
 //! The machine's first state `Name` invokes this op asynchronously and never waits for it, so a run starts the moment it is created and
 //! shows a name built from its prompt (the seed, `ham_core::runname::seed_name`, computed where it is read and never stored) until this
 //! op writes a model-written one. The op reads the run and its root goal, asks the utility model for a title over the redacted head and
-//! tail of the prompt, lets the pure judge (`ham_core::runname::judge`) decide whether the reply may become a name, and stores the
+//! tail of the prompt (issue 1191: of the task alone when the prompt holds exactly one `Task:` line, `runname::plan`), lets the pure
+//! judge (`ham_core::runname::judge`) decide whether the reply may become a name, and stores the
 //! result once on the run's search item (`Store::put_run_name`). Nothing else is written: not the Run item, not the delivery, not the
 //! zip or the branch. A name is display text.
 //!

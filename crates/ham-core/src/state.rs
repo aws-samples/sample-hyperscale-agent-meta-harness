@@ -123,6 +123,9 @@ pub struct RunResult {
     pub label: String,
     /// The specifics (the silence seconds, why no pull request was opened), sanitized.
     pub detail: Option<String>,
+    /// Issue 1235 (protocol 1.82.0): the goal loop's stop the event carries (`goalStop`), when its rule is a plain word; a value this client
+    /// cannot read is left out. Shown as delivered: nothing here decides from it.
+    pub goal_stop: Option<harness_protocol::direct::DirectGoalStop>,
 }
 
 /// A fact the harness read at the end of the run and wrote down as it found it. It says
@@ -729,6 +732,15 @@ impl RunView {
         self.completed || self.aborted.is_some() || self.status.is_some_and(GoalStatus::is_terminal)
     }
 
+    /// Issue 1233: `(try, of)` of the provider retry in progress while the run goes on (`RouteStatus::retry`); `None` with no retry and once
+    /// the run is over, as [`Self::route_trouble`]. The words of a `--next` message that waits name it.
+    pub fn retry_now(&self) -> Option<(u32, u32)> {
+        if self.is_over() {
+            return None;
+        }
+        self.route.retry
+    }
+
     /// The trouble part of the route line (`provider error, try 2 of 4`; `waiting on the model provider`; `every model route down for 30 min`)
     /// while the run goes on. The header of the chat view names the model in use itself and adds only this. `None` when the model
     /// calls work and once the run is over: a retry that was the last event before the end is no longer going on.
@@ -973,7 +985,8 @@ fn inline(e: &Envelope) -> Option<&Value> {
     }
 }
 
-/// The `outcome`, `label` and `detail` of a `run.completed` (1.30.0). Nothing without a label or a known outcome.
+/// The `outcome`, `label` and `detail` of a `run.completed` (1.30.0), and its `goalStop` (1.82.0, issue 1235). Nothing without a label or a
+/// known outcome.
 fn run_result(e: &Envelope) -> Option<RunResult> {
     let clean = |k: &str| {
         str_field(e, k)
@@ -989,10 +1002,17 @@ fn run_result(e: &Envelope) -> Option<RunResult> {
             .find(|o| o.as_str() == word)
             .map(|o| o.label_for(detail.as_deref()))
     })?;
+    let goal_stop = inline(e)
+        .and_then(|v| v.get("goalStop"))
+        .and_then(|g| {
+            serde_json::from_value::<harness_protocol::direct::DirectGoalStop>(g.clone()).ok()
+        })
+        .filter(harness_protocol::direct::DirectGoalStop::is_valid);
     Some(RunResult {
         outcome,
         label,
         detail,
+        goal_stop,
     })
 }
 
@@ -1180,6 +1200,8 @@ fn fold_progress(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                 reason,
                 message_id: crate::notice::message_id_of(e),
                 text: n.text.clone(),
+                state: crate::notice::plain_word_of(e, "state"),
+                message_reason: crate::notice::plain_word_of(e, "messageReason"),
             });
         }
         if crate::notice::is_copy_notice(e) {

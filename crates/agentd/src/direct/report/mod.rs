@@ -175,6 +175,10 @@ struct Startup {
     cargo_config: Option<String>,
     /// The test command file the run's request sent, when it passed the check again ([`sent_test_command`]); the plan runs it first.
     test_command: Option<String>,
+    /// The run's base commit (`StartupCtx::run_base`, issue 1231): the rows its lifecycle log held are an earlier run's and are not planned.
+    run_base: Option<String>,
+    /// The commit that took an earlier request's records out (`StartupCtx::earlier_records_commit`): the log of this run starts there.
+    earlier_records_commit: Option<String>,
 }
 
 /// The test command file the run's request sent (`StartDirectRunRequest.testCommand`), checked again with the one check of `ham` and
@@ -268,6 +272,8 @@ impl DirectHook for ReportHook {
             engine_home: ctx.home.to_path_buf(),
             cargo_config: ctx.cargo_config.map(str::to_string),
             test_command,
+            run_base: ctx.run_base.clone(),
+            earlier_records_commit: ctx.earlier_records_commit.clone(),
         };
         if let Ok(mut slot) = self.startup.lock() {
             *slot = Some(kept);
@@ -375,7 +381,18 @@ async fn make_report(
         // The test user owns the checkout it runs in; the report directory itself stays root's.
         crate::engine::chown_tree(&[&checkout_dir], owner).await;
     }
-    let (planned, notes) = plan::plan_with_sent(&checkout_dir, kept.test_command.as_deref());
+    let log_base = run::log_base(
+        &checkout_dir,
+        kept.run_base.as_deref(),
+        kept.earlier_records_commit.as_deref(),
+    )
+    .await;
+    let base_log = run::base_log(&checkout_dir, log_base.as_deref()).await;
+    let (planned, notes) = plan::plan_for_run(
+        &checkout_dir,
+        kept.test_command.as_deref(),
+        base_log.as_deref(),
+    );
     let steps = match planned {
         Plan::Steps(s) => s,
         Plan::NoCommand(why) => {

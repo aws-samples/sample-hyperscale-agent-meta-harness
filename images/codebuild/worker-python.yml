@@ -86,6 +86,11 @@ phases:
         docker run --rm --entrypoint /opt/harness/bin/ham-nobody-exec "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" 2>&1 | grep -q 'usage: ham-nobody-exec'
       - docker run --rm --entrypoint /opt/harness/gate-tools/bin/ruff "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" --version
       - docker run --rm --entrypoint /opt/harness/gate-tools/lang/bin/node "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" --version
+      # bubblewrap (issue 1197) runs in every family's image and carries no privilege: root's, mode 755 (a set-id bit reads 4755 or 2755), no file capability.
+      # The capability probe fails closed: a missing file or a missing python3.12 fails the step, and only an absent security.capability attribute passes.
+      - docker run --rm --entrypoint /usr/bin/bwrap "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" --version
+      - test "$(docker run --rm --entrypoint stat "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" -c '%U:%G %a' /usr/bin/bwrap)" = "root:root 755"
+      - docker run --rm --entrypoint /usr/bin/python3.12 "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" -c 'import os, sys; sys.exit("security.capability" in os.listxattr("/usr/bin/bwrap"))'
       # The direct family's toolchains run in the image, at the pinned versions, and the families' gate tools are not in it.
       - >-
         if [ "$LANG_FAMILY" = direct ]; then

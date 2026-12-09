@@ -109,6 +109,8 @@ fn run_item() -> RunItem {
         start_when: None,
         uploads: None,
         update_wait: None,
+        watch_acks: Vec::new(),
+        watch_session: None,
     }
 }
 
@@ -390,6 +392,7 @@ async fn the_run_execution_is_named_after_the_run_and_a_repeat_start_is_not_an_e
         state_machine_arn: "arn:aws:states:us-west-2:800000000022:stateMachine:hamh-live-run"
             .into(),
         ssm: client!(aws_sdk_ssm, replay(vec![])),
+        quotas: client!(aws_sdk_servicequotas, replay(vec![])),
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -638,6 +641,7 @@ async fn i1135_the_deployment_read_also_reads_the_release_label() {
         state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:hamh-live-run"
             .into(),
         ssm: client!(aws_sdk_ssm, r),
+        quotas: client!(aws_sdk_servicequotas, replay(vec![])),
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -670,6 +674,7 @@ async fn the_deployment_is_read_from_the_stages_two_ssm_parameters_each_read_fre
         state_machine_arn: "arn:aws:states:us-west-2:800000000022:stateMachine:hamh-live-run"
             .into(),
         ssm: client!(aws_sdk_ssm, r),
+        quotas: client!(aws_sdk_servicequotas, replay(vec![])),
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -727,6 +732,7 @@ async fn the_instances_runtime_parameter_is_read_and_each_failure_has_its_own_er
         state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:hamh-live-run"
             .into(),
         ssm: client!(aws_sdk_ssm, r),
+        quotas: client!(aws_sdk_servicequotas, replay(vec![])),
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -1649,6 +1655,7 @@ async fn b804_admit_the_adapter_reads_the_one_lock_parameter_with_the_time_ssm_w
         state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:hamh-live-run"
             .into(),
         ssm: client!(aws_sdk_ssm, r),
+        quotas: client!(aws_sdk_servicequotas, replay(vec![])),
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -1776,6 +1783,7 @@ async fn i1145_the_hold_starts_and_stops_on_the_machine_beside_the_run_machine()
         state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:hamh-live-run"
             .into(),
         ssm: client!(aws_sdk_ssm, replay(vec![])),
+        quotas: client!(aws_sdk_servicequotas, replay(vec![])),
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -1814,6 +1822,7 @@ async fn i1145_the_hold_starts_and_stops_on_the_machine_beside_the_run_machine()
         client: client!(aws_sdk_sfn, lone),
         state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:other".into(),
         ssm: client!(aws_sdk_ssm, replay(vec![])),
+        quotas: client!(aws_sdk_servicequotas, replay(vec![])),
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -1885,4 +1894,115 @@ async fn b1053_a_queued_start_is_one_update_of_the_queue_item_that_answers_the_r
     assert_eq!(b["ExpressionAttributeValues"][":me"]["S"], RUN);
     assert_eq!(b["ReturnValues"], "UPDATED_OLD");
     assert!(b.get("ConditionExpression").is_none(), "{b}");
+}
+
+/// Issue 1212: the quota read is one GetServiceQuota of service `bedrock` and the row's quota code, sent to Service Quotas in the row's Region (the call
+/// overrides the client's own Region), and each answer maps to one outcome: a Value of 0 is 0, a Value above 0 is that value, and NoSuchResource (no applied
+/// value: the AWS default holds), AccessDenied, TooManyRequests, a ServiceException and an answer without a Value are unread with their reason.
+#[tokio::test]
+async fn i1212_the_quota_read_is_one_get_service_quota_in_the_rows_region_and_maps_each_answer() {
+    use control_api::quota::QuotaRead;
+    let quota = |value: Value| {
+        json!({"Quota": {"ServiceCode": "bedrock", "QuotaCode": "L-4A544964", "QuotaName": "stand-in", "Value": value,
+                         "Unit": "None", "Adjustable": true, "GlobalQuota": false}})
+        .to_string()
+    };
+    let zero = quota(json!(0.0));
+    let ten = quota(json!(30_000_000.0));
+    let none = json!({"Quota": {"ServiceCode": "bedrock", "QuotaCode": "L-4A544964"}}).to_string();
+    let missing = r#"{"__type": "NoSuchResourceException", "message": "no applied value"}"#;
+    let denied = r#"{"__type": "AccessDeniedException", "message": "not allowed"}"#;
+    let throttled = r#"{"__type": "TooManyRequestsException", "message": "slow down"}"#;
+    let fault = r#"{"__type": "ServiceException", "message": "boom"}"#;
+    let r = replay(vec![
+        (200, &zero),
+        (200, &ten),
+        (400, missing),
+        (400, denied),
+        (400, throttled),
+        (500, fault),
+        (200, &none),
+    ]);
+    let x = SfnExecution {
+        client: client!(aws_sdk_sfn, replay(vec![])),
+        state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:hamh-live-run"
+            .into(),
+        ssm: client!(aws_sdk_ssm, replay(vec![])),
+        quotas: client!(aws_sdk_servicequotas, r),
+        deployment_prefix: "/hamh/live".into(),
+        helper: None,
+    };
+    assert_eq!(
+        x.tpm_quota("us-east-1", "L-4A544964").await,
+        QuotaRead::Value(0.0)
+    );
+    assert_eq!(
+        x.tpm_quota("us-east-1", "L-4A544964").await,
+        QuotaRead::Value(30_000_000.0)
+    );
+    for want in [
+        "NoSuchResourceException",
+        "AccessDeniedException",
+        "TooManyRequestsException",
+        "ServiceException",
+        "no value",
+    ] {
+        match x.tpm_quota("us-east-1", "L-4A544964").await {
+            QuotaRead::Unread(why) => assert!(why.contains(want), "{want}: {why}"),
+            other => panic!("{want}: {other:?}"),
+        }
+    }
+    let sent: Vec<_> = r.actual_requests().collect();
+    assert_eq!(sent.len(), 7, "one call per read, no retry");
+    for q in &sent {
+        assert!(
+            q.uri().contains("servicequotas.us-east-1.amazonaws.com"),
+            "the row's Region, not the client's us-west-2: {}",
+            q.uri()
+        );
+        assert_eq!(
+            q.headers().get("x-amz-target"),
+            Some("ServiceQuotasV20190624.GetServiceQuota")
+        );
+        let body: Value = serde_json::from_slice(q.body().bytes().unwrap_or_default()).unwrap();
+        assert_eq!(
+            body,
+            json!({"ServiceCode": "bedrock", "QuotaCode": "L-4A544964"}),
+            "the one quota and nothing else"
+        );
+    }
+}
+
+// Issue 1235: the list's window read takes the outcome word and the goal loop's stop that run-session's end wrote (a map attribute), with no
+// code of its own, and a stop of another form is left out while the item is still read.
+#[tokio::test]
+async fn i1235_the_window_read_takes_the_outcome_word_and_the_goal_stop() {
+    let (got, _) = window(vec![
+        stored_item(
+            RUN,
+            json!({"outcome": {"S": "Cline reported done"}, "outcomeCode": {"S": "stopped_other"},
+                   "goalStop": {"M": {"rule": {"S": "no-progress"}, "workFiles": {"N": "60"}}}}),
+        ),
+        stored_item(
+            "01M4X3Q7R9S0V1W2X3Y4Z5A6B8",
+            json!({"outcomeCode": {"N": "7"}, "goalStop": {"S": "no-progress"}}),
+        ),
+    ])
+    .await;
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0].outcome_code.as_deref(), Some("stopped_other"));
+    assert_eq!(
+        got[0].goal_stop,
+        Some(harness_protocol::direct::DirectGoalStop {
+            rule: "no-progress".into(),
+            work_files: Some(60),
+        })
+    );
+    assert_eq!(got[1].outcome_code, None);
+    assert_eq!(got[1].goal_stop, None);
+    assert_eq!(
+        got[1].model.as_deref(),
+        Some(SONNET),
+        "the item is still read"
+    );
 }

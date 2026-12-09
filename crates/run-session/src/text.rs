@@ -22,7 +22,7 @@ pub const OBJECTIVE_RECORD_MAX_BYTES: usize = 256 * 1024;
 /// The branch a pull request that is no follow-up targets when the run started from it, or when the branch the run started from is gone or no
 /// longer holds its commit, or `run.pr_into_base` is off (`delivery::checks::DESTINATION_BRANCH`; a test holds the two equal).
 pub const PR_DESTINATION_BRANCH: &str = "main";
-/// The first line of the prompt cut to this many characters in the title.
+/// The first line of the prompt, or the task of its one `Task:` line (issue 1191), cut to this many characters in the title.
 pub const TITLE_LINE_CHARS: usize = 120;
 
 fn one_line(s: &str) -> String {
@@ -100,7 +100,9 @@ fn only_the_ban(line: &str) -> bool {
 /// `ham: ` and the first non-blank line of the prompt without the marks of a Markdown heading, cut to [`TITLE_LINE_CHARS`] characters
 /// with `…`. A heading with no text counts as a blank line. Leading lines that hold only the ban of the docs ([`only_the_ban`], issue
 /// 1105) are left out, so the title names the work; a prompt that holds nothing else keeps its first such line. A prompt with no text
-/// gives `ham: direct run`. Never starts `[goal:`.
+/// gives `ham: direct run`. Issue 1191: a prompt that holds exactly one `Task:` line (`ham_core::runname::own_task`) gives `ham: ` and
+/// that line's task in place of the first line, cut the same way, so parallel runs with a shared header get titles of their own tasks.
+/// Never starts `[goal:`.
 pub fn title(prompt: &str) -> String {
     title_for(prompt, DirectOutcome::ReportedDone)
 }
@@ -113,10 +115,13 @@ pub fn title_for(prompt: &str, outcome: DirectOutcome) -> String {
         .map(one_line)
         .map(|l| without_heading_marks(&l).to_string())
         .filter(|l| !l.is_empty());
-    let first = match lines.next() {
-        Some(f) if only_the_ban(&f) => lines.find(|l| !only_the_ban(l)).unwrap_or(f),
-        Some(f) => f,
-        None => "direct run".to_string(),
+    let first = match ham_core::runname::own_task(prompt) {
+        Some(task) => one_line(&task),
+        None => match lines.next() {
+            Some(f) if only_the_ban(&f) => lines.find(|l| !only_the_ban(l)).unwrap_or(f),
+            Some(f) => f,
+            None => "direct run".to_string(),
+        },
     };
     let cut = if first.chars().count() > TITLE_LINE_CHARS {
         format!("{}…", head_chars(&first, TITLE_LINE_CHARS))
@@ -470,6 +475,22 @@ pub fn description_with(f: &PrFacts<'_>, with_report: bool) -> String {
         PR_DESCRIPTION_MAX_CHARS,
     )
     .to_string()
+}
+
+/// Issue 1196: the comment that holds the whole paragraph about the switches, the failure the last switch followed included, when
+/// [`description_with`] had to cut that paragraph for length; `None` when the description holds it whole or the run did not switch. Its
+/// heading says why it is there; the paragraph follows as the description would have held it, cut only at [`COMMENT_MAX_CHARS`] (a
+/// paragraph of the longest record the summary allows is shorter).
+pub fn switch_comment(f: &PrFacts<'_>, with_report: bool) -> Option<String> {
+    let s = f.switched.as_ref()?;
+    let p = switch_paragraph(s);
+    if description_with(f, with_report).contains(&p) {
+        return None;
+    }
+    let body = format!(
+        "The description was cut for length; the models of the attempts and the failure the last switch followed, whole:\n\n{p}"
+    );
+    Some(head_chars(&body, COMMENT_MAX_CHARS).to_string())
 }
 
 /// The description before its cut, with at most `switch_room` characters for the paragraph about the switches.

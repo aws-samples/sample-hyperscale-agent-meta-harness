@@ -38,6 +38,8 @@ async fn main() -> Result<(), Error> {
             client: aws_sdk_sfn::Client::new(&config),
             state_machine_arn: env("RUN_STATE_MACHINE_ARN")?,
             ssm: aws_sdk_ssm::Client::new(&config),
+            // Issue 1212: the quota read of a run's model; each call names the row's Region.
+            quotas: aws_sdk_servicequotas::Client::new(&config),
             deployment_prefix: env("DEPLOYMENT_PARAMETER_PREFIX")?,
             helper: RunSessionHelper::from_lookup(&config, |k| std::env::var(k).ok()),
         },

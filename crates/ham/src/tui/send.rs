@@ -1066,7 +1066,15 @@ impl App {
                     {
                         PendingStatus::WaitingForRound
                     }
-                    (MessageState::Pending, MessageMode::Next) => PendingStatus::WaitingForTurn,
+                    (MessageState::Pending, MessageMode::Next) => {
+                        // Issue 1233: while the turn retries after a provider failure the row says so; the message goes out with the next try.
+                        match self.view().and_then(|v| v.retry_now()) {
+                            Some((attempt, of)) => {
+                                PendingStatus::WaitingForTurnRetry { attempt, of }
+                            }
+                            None => PendingStatus::WaitingForTurn,
+                        }
+                    }
                     // A message on its way that is not waiting for the turn to end starts with the word `sending` (the battery reads the
                     // status of a pending row from a fixed vocabulary), and the words after it say what is happening.
                     (MessageState::Pending, MessageMode::Now) => PendingStatus::Words(

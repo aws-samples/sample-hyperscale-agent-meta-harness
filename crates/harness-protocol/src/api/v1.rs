@@ -270,6 +270,14 @@ pub struct StartDirectRunRequest {
     /// a request of 1.79.0. A stage that predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fetch_branches: Vec<String>,
+    /// Protocol 1.82.0 (issue 1245): the session of a coordinator's watch this run joins (`ham ... --session <name>`). The Run item keeps
+    /// it, every summary of the run names it, and `ham watch --session <name>` reports the run's transitions until a reader acknowledges
+    /// them. [`crate::session_watch::check_watch_session`] is the one check of `ham` and control-api (400 `invalid-request`). A retry and a
+    /// resume of the run send the stored request, so the new run joins the same session. The name is a label: never a key, a branch or a
+    /// process argument. Absent (the default) is left out, so a request without it is byte for byte a request of 1.81.0. A stage that
+    /// predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_session: Option<String>,
 }
 
 /// Protocol 1.71.0 (issue 1145): when a held run starts. Exactly one member: `at`, a UTC time in the form of the Step Functions Wait
@@ -329,6 +337,43 @@ pub struct ModelRow {
     /// provider. A start request for it needs `providerSharing: true`. Left out when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub requires_provider_sharing: bool,
+    /// Protocol 1.82.0 (issue 1212): the tokens-per-minute quota of the row's route in the stage's own account, as the stage read it for this answer
+    /// (Service Quotas, service code `bedrock`). Left out when the stage did not ask (a row without a quota code, a stage that reads no quota, and every
+    /// row of the compiled list that `ham models --json` prints), so such a row is byte for byte a row of 1.81.0. A row in state `zero` is refused at a
+    /// start (422 `model-quota-zero`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tpm_quota: Option<ModelQuota>,
+}
+
+/// Issue 1212 (protocol 1.82.0): the tokens-per-minute quota of one model route in the stage's own account, read at the time of the answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelQuota {
+    /// The Service Quotas code of the quota (`L-` and 8 characters 0-9 and A-F), from the row's `tpmQuotaCode` in `engine/catalog/models.json`.
+    pub code: String,
+    /// The AWS account the stage read the quota in: the stage's own.
+    pub account: String,
+    /// The Region of the read: the row's own.
+    pub region: String,
+    pub state: QuotaState,
+    /// The value Service Quotas answered, in tokens per minute, as a whole number; present when the quota was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<u64>,
+    /// Why the quota was not read (a refused read, a throttle, no answer in time, no value applied in the account); present for `unread`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Issue 1212: what the stage knows of a quota.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuotaState {
+    /// The quota is 0 in the stage's account: every call of the model there is throttled, and a run on it is refused.
+    Zero,
+    /// The quota is above 0.
+    Available,
+    /// The stage could not read the quota; a run on the model is not refused for it.
+    Unread,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -431,6 +476,16 @@ pub struct RunSummary {
     /// service that predates the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_wait_since: Option<String>,
+    /// Protocol 1.82.0 (issue 1245): the session of a coordinator's watch the run joined at its start (the Run item's `watchSession`).
+    /// Absent for a run without a session and from a service that predates the member, so the summary of such a run is the one every
+    /// earlier client read. `RunDetail` carries it in its `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_session: Option<String>,
+    /// Protocol 1.82.0 (issue 1245): the transition ids a reader of the session acknowledged for this run (`POST
+    /// /v1/runs/{runId}/watch/ack`), in the order recorded. Empty is left out. The read of one run (`GET /v1/runs/{runId}`) reads the Run
+    /// item consistently; the list reads an index that can be a moment behind it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watch_acks: Vec<String>,
 }
 
 /// The one-line form of an open question in the run list.
@@ -510,8 +565,10 @@ pub struct RunDetail {
     #[serde(default)]
     pub links: RunLinks,
     /// `costUsd` by model and engine; absent until a turn of the run reports usage.
+    // Boxed (wire-identical) so the detail, and the `ham` TUI message that carries one, stays within the size the lint allows beside the
+    // summary's members (issue 1245).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost: Option<RunCost>,
+    pub cost: Option<Box<RunCost>>,
 }
 
 /// A run's token cost by model and engine: the engine-reported usage of its turns
@@ -726,4 +783,53 @@ impl PromptHelpResponse {
     pub const OFF: &'static str = "off";
     /// The helper did not answer in time, or its answer was refused.
     pub const FAILED: &'static str = "failed";
+}
+
+/// Protocol 1.82.0 (issue 1201): the rule of the stage that one reason of a start check names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartCheckRule {
+    /// The stage's repository-name rule does not cover the `cc:` name; the stage owner changes the rule.
+    RepoNames,
+    /// A `--new-repo` name outside the two forms the harness makes; the person names the repository again.
+    NewRepoName,
+    /// The `cc:` repository has no allowlist entry on the stage; an operator adds it.
+    Allowlist,
+    /// The allowlist entry under the target's key names another target.
+    AllowlistTarget,
+    /// A GitHub or GitLab target, which the stage does not serve.
+    Scheme,
+}
+
+/// One reason a start would be refused for (issue 1201): the rule and the sentence the start or the repo-gateway gives, which names who acts and how.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StartCheckReason {
+    pub rule: StartCheckRule,
+    pub message: String,
+}
+
+/// What a `--repo` start of the same name would get (issue 1201): whether it is admissible and its reasons, in the start's order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StartCheckAsRepo {
+    pub admissible: bool,
+    pub reasons: Vec<StartCheckReason>,
+}
+
+/// Protocol 1.82.0 (issue 1201): the answer of `POST /v1/direct/runs/check`, which takes the body of a start and starts nothing. `admissible`
+/// is `true` when `reasons` is empty. `reasons` holds every reason a start of the same body would be refused for, in the order the start
+/// checks them; the start itself refuses with the first. The stage asks again at every real start, so an answer holds only until the stage's
+/// policy changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StartCheckResponse {
+    /// The target of the request.
+    pub target: RunTarget,
+    pub admissible: bool,
+    pub reasons: Vec<StartCheckReason>,
+    /// For a `--new-repo` name refused for its form alone: what `--repo` of the same name would get, because an existing repository needs
+    /// other actions than a new name. Left out for every other answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_repo: Option<StartCheckAsRepo>,
 }

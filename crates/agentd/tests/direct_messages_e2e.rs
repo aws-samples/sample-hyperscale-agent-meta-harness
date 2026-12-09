@@ -573,6 +573,37 @@ async fn an_end_turn_with_no_usage_and_no_update_is_never_reported_as_done() {
 
 // ---- the retry ladder with a message pending ---------------------------------------------------------------------------------------
 
+/// Issue 1233: a module registered before the message module whose `on_resume` holds the ladder's resume until the message module holds
+/// `id` in its queue (bounded), and answers nothing: the message module is then asked with the message queued.
+struct QueuedBeforeResume {
+    hook: Arc<MessagesHook>,
+    id: &'static str,
+    seen: std::sync::atomic::AtomicBool,
+}
+
+impl DirectHook for QueuedBeforeResume {
+    fn name(&self) -> &'static str {
+        "queued-before-resume"
+    }
+
+    fn on_resume<'a>(
+        &'a self,
+        _ask: &'a agentd::direct::hooks::ResumeAsk<'a>,
+    ) -> agentd::BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end {
+                if self.hook.queued().iter().any(|q| q == self.id) {
+                    self.seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            None
+        })
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_retry_ladder_keeps_working_with_a_message_pending() {
     let w = World::start(
@@ -582,7 +613,12 @@ async fn the_retry_ladder_keeps_working_with_a_message_pending() {
         &pid_dir(),
     )
     .await;
-    let run = w.run();
+    let gate = Arc::new(QueuedBeforeResume {
+        hook: w.hook.clone(),
+        id: "m1",
+        seen: std::sync::atomic::AtomicBool::new(false),
+    });
+    let run = w.run_after(vec![gate.clone() as Arc<dyn DirectHook>]);
     w.pump();
     w.until("the first prompt", 20, |w| {
         w.count("prompt-open") + w.count("prompt-end") >= 1
@@ -596,12 +632,23 @@ async fn the_retry_ladder_keeps_working_with_a_message_pending() {
     .await;
     run.await.unwrap();
     w.assert_serial();
+    // TRIGGER PRESENT: the message was in the module's queue before the ladder's resume was due.
+    assert!(
+        gate.seen.load(std::sync::atomic::Ordering::SeqCst),
+        "the message never reached the module's queue before the resume:\n{}",
+        w.log()
+    );
     let got = w.d.prompts_received();
-    // the task (answered with the provider's 503), the ladder's resume sentence (answered), then the message
-    assert_eq!(got.len(), 3, "{got:?}");
-    assert_eq!(got[1], agentd::direct::retry::RESUME_PROMPT);
-    assert!(got[2].starts_with("queued during the outage"));
-    assert_eq!(w.store.state("m1"), Some(State::Delivered { turn: 3 }));
+    // issue 1233: the task (answered with the provider's 503), then the ladder's resume sentence carrying the message
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(
+        got[1].starts_with(&format!(
+            "{}\n\nqueued during the outage",
+            agentd::direct::retry::RESUME_PROMPT
+        )),
+        "{got:?}"
+    );
+    assert_eq!(w.store.state("m1"), Some(State::Delivered { turn: 2 }));
     assert_eq!(w.d.summary().outcome, DirectOutcome::ReportedDone);
 }
 

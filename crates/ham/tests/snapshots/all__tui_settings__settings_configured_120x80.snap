@@ -34,6 +34,7 @@ ham · Settings · config.toml
    Mascot motion        on                                                                       default  now
    Copy limit           64 KiB                                                                   default  restart
    Update notice        on                                                                       default  now
+   Signed links         on                                                                       default  now
  Paths
    Default repository   none                                                                     default  next composer
    Download folder      current folder                                                           default  restart

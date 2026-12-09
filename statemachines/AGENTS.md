@@ -46,6 +46,9 @@ them; `crates/run-session` answers every Task they route.
   Placeholders: `RunSessionArn`,
   `RunMachineArn`. `infra/test/statemachines-direct-hold.test.ts` checks the structure; `crates/run-session/tests/i1145_hold.rs` tests the op.
   The op reads the deploy lock before it answers `start`; the definition did not change for it.
+  Issue 1205: run-session's `finalize` starts the run machine's execution of a run held with `--after` the run it delivered, with the same name and
+  input as `Launch`, so `Launch` can meet an execution that run-session started (running with the same input: a success; closed: `Done`); the
+  definition did not change for it (`crates/run-session/tests/i1205_wake.rs`).
 
 ## Work Guidance
 

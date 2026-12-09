@@ -48,6 +48,8 @@ fn summary(id: &str) -> RunSummary {
         resume_mode: None,
         session: None,
         uploads: None,
+        watch_session: None,
+        watch_acks: Vec::new(),
     }
 }
 

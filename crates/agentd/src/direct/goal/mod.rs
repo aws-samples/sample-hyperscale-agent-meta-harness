@@ -48,12 +48,13 @@ use crate::direct::hooks::{
     DirectHook, DriverCtl, EngineStop, Event, HookEnv, LadderEvent, Shutdown, StartupCtx,
     SummaryCtx, TurnEnd, TurnVote, Wire,
 };
-use crate::direct::retry::RESUME_PROMPT;
+use crate::direct::retry::is_provider_resume;
 use crate::engine::goal::{GoalEngine, LoopKind, goal_engine};
 use crate::time::{format_rfc3339, now_unix};
 use busy::{BusyProbe, ProcBusy};
 use command::{CommandProbe, ProcProbe};
 use files::place_plugins;
+use harness_protocol::api::v1::{RuleFile, StartDirectRunRequest};
 use harness_protocol::common::Usage;
 use harness_protocol::direct::{DIRECT_TURN, DirectGoalStop, check_goal};
 use harness_protocol::envelope::EventType;
@@ -69,7 +70,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use tree::TreeFp;
 use usage::{FINAL_READS, OutsideUsage, now_ms};
-use watch::{Command, HelperRule, HelperStall, HoldNote, Watch, records_changed_words, span};
+use watch::{
+    Command, GRACE_CAP_FACTOR, GraceWords, HelperRule, HelperStall, HoldNote, StopKind, Watch,
+    records_changed_words, span,
+};
 
 /// The sentence a dead loop is given (sent as a prompt in the same session through the driver, so it is never sent beside a user's message).
 /// Like the default goal text it names the goal card of this task, and only if the task has one: a card that an earlier request left
@@ -89,6 +93,90 @@ pub fn kick_prompt(outside_note: bool) -> String {
 /// The one prompt of the last turn: sent in the same session, by the driver, after the brake inside a round fired and the engine is
 /// idle. It asks for words and nothing else; whatever the engine answers is its final message, and the run still ends with the brake's words.
 pub const FINAL_PROMPT: &str = "The harness is ending this run because no file has changed and no new text has appeared for too long. Do not start new work and do not run commands. Write your final message now: say what is finished, what is left, and what you could not check.";
+
+/// The last-turn prompt for the rule of the watch that fired (issue 1234): [`FINAL_PROMPT`]'s asks after one sentence that names the rule
+/// and its numbers. `calls` is the run's limit of calls in a row, `window` its stall window, `grace` the grace of a running command (never less
+/// than the window). A stop that is not one of these three (a helper agent's repeats or its cancels) keeps [`FINAL_PROMPT`].
+pub fn final_prompt_for(kind: StopKind, calls: u32, window: Duration, grace: Duration) -> String {
+    let why = match kind {
+        StopKind::Calls => format!(
+            "The harness is ending this run because of the calls rule: {calls} tool calls in a row changed no file and brought no new text."
+        ),
+        StopKind::Window => format!(
+            "The harness is ending this run because of the window rule: no file changed for {} while most tool calls brought nothing new.",
+            span(window)
+        ),
+        StopKind::Grace { unfinished } => format!(
+            "The harness is ending this run because of the grace rule: no file changed for {} of the grace of a running command, or for its cap of {} from the last changed file.{}",
+            span(grace),
+            span(grace.saturating_mul(GRACE_CAP_FACTOR)),
+            if unfinished {
+                " The command you waited for did not finish, so say that its check is unfinished."
+            } else {
+                ""
+            }
+        ),
+    };
+    format!(
+        "{why} Do not start new work and do not run commands. Write your final message now: say what is finished, what is left, and what you could not check."
+    )
+}
+
+/// The name of the rules file the goal module places for the run (issue 1234): the run's own limits, which the engine reads before its first
+/// tool call.
+pub const LIMITS_RULE: &str = "harness-run-limits.md";
+
+/// "120 minutes", or "90 seconds" when the span is no whole number of minutes: the words of the limits file, in the unit of the setting.
+fn minutes(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 60 && s.is_multiple_of(60) {
+        let m = s / 60;
+        format!("{m} minute{}", if m == 1 { "" } else { "s" })
+    } else {
+        format!("{s} second{}", if s == 1 { "" } else { "s" })
+    }
+}
+
+/// The text of [`LIMITS_RULE`] for a run with these settings (issue 1234), or `None` when the run looks for no running command (a grace of 0, or
+/// the stage's switch off): then no command holds the run and there is no grace to tell. It names the numbers and says what resets them; it
+/// asks nothing of the engine that the user's rules do not, and it judges no work.
+pub fn limits_rule(cfg: &GoalSettings) -> Option<String> {
+    if !cfg.looks_for_commands() {
+        return None;
+    }
+    let grace = minutes(cfg.command_grace.max(cfg.round_window));
+    let cap = minutes(
+        cfg.command_grace
+            .max(cfg.round_window)
+            .saturating_mul(GRACE_CAP_FACTOR),
+    );
+    let window = minutes(cfg.round_window);
+    let (calls, min_calls) = (cfg.round_calls, cfg.round_min_calls);
+    let lines = [
+        "# The limits of this run (written by the harness)".to_string(),
+        String::new(),
+        format!(
+            "- A command you wait for (a build or a test run you started earlier and poll) holds this run while no file changes for at most \
+             {grace}, counted from the later of the last changed file and the start of the newest command you wait for. At {cap} from the last \
+             changed file the harness ends the run whatever is running, and a command that is still running then does not finish."
+        ),
+        "- Changes of the lifecycle records (.ham/lifecycle, or the records folder of this run: the goal card, the run log, the red records) do \
+         not reset either clock; only a change of another file of the checkout does."
+            .to_string(),
+        format!(
+            "- Before you start a final check, compare how long it takes with the time left before the {cap} from the last changed file: a check \
+             that cannot end before then is stopped unfinished."
+        ),
+        format!(
+            "- With no command running, {calls} tool calls in a row with no changed file and no new text, or {window} with no changed file over \
+             at least {min_calls} tool calls, end the run."
+        ),
+        "- The user sets the grace with run.command_grace_minutes in config.toml or, for one run, --command-grace-minutes <minutes>; the cap is \
+         twice the grace."
+            .to_string(),
+    ];
+    Some(lines.join("\n") + "\n")
+}
 
 /// The least time a run must have left for the last turn to be offered.
 const FINAL_MIN_LEFT: Duration = Duration::from_secs(30);
@@ -385,6 +473,8 @@ struct RoundWatch {
     watch: Mutex<Watch>,
     /// The brake the monitor raised, until the turn end takes it.
     brake: Mutex<Option<Brake>>,
+    /// The rule of the watch that raised that brake (issue 1234), for the last-turn prompt; `None` for a brake of another rule.
+    kind: Mutex<Option<StopKind>>,
     /// The wall-clock start of the stretch that brake is about (issue 1139): the turn end asks whether the records changed since.
     brake_since: Mutex<Option<SystemTime>>,
     /// The wait for helper agents that reached a limit and whose prompt the monitor cancelled, until the turn end takes it.
@@ -470,10 +560,16 @@ async fn monitor(
             continue;
         }
         let fp = tree.fingerprint().await;
-        let (brake, held, note, since) = {
+        let (brake, held, note, since, kind) = {
             let mut w = lock(&rw.watch);
             let brake = w.look(now(), fp);
-            (brake, w.protected(), w.take_note(), w.unchanged_since())
+            (
+                brake,
+                w.protected(),
+                w.take_note(),
+                w.unchanged_since(),
+                w.fired(),
+            )
         };
         // A stretch of the unchanged tree that the session's CPU excused is told to the run's events.
         if let Some(note) = note {
@@ -482,6 +578,7 @@ async fn monitor(
         if let Some(brake) = brake {
             rw.held_s.store(held.as_secs(), Ordering::Relaxed);
             *lock(&rw.brake_since) = wall_clock_of(since);
+            *lock(&rw.kind) = kind;
             *lock(&rw.brake) = Some(brake);
             rw.stop.store(true, Ordering::Relaxed);
             if ctl.prompt_open() {
@@ -613,6 +710,8 @@ pub struct GoalHook {
     final_no: AtomicU32,
     /// How long the last turn may take, set when it is voted.
     final_budget: Mutex<Duration>,
+    /// The text of the last-turn prompt that was voted (issue 1234: it names the rule that fired), to know it when it is sent.
+    final_text: Mutex<Option<String>>,
     /// The files that differ from the base at the last turn end, as the driver measured them (`TurnEnd::files_changed`); the brake event carries the
     /// count, so the card of a run that changed no file says that nothing was delivered.
     last_files: Mutex<Option<u32>>,
@@ -951,6 +1050,7 @@ impl GoalHook {
             final_open: Arc::new(AtomicBool::new(false)),
             final_no: AtomicU32::new(0),
             final_budget: Mutex::new(Duration::ZERO),
+            final_text: Mutex::new(None),
             last_files: Mutex::new(None),
             helper_stalls: AtomicU32::new(0),
             nonce: OnceLock::new(),
@@ -1078,10 +1178,13 @@ impl GoalHook {
                             .with_new_calls(cfg.new_calls)
                             .with_helper_limits(cfg.helper_limits())
                             .with_next_step(next_step_words(&ctx.env.run_id))
+                            // issue 1234: the grace stop names its controls and the unfinished command
+                            .with_grace_words(GraceWords::client())
                             // a window of 20 minutes is judged over 30 seconds at least; a short window (a test's) over a quarter of it
                             .with_busy_min_span(watch::BUSY_MIN_SPAN.min(cfg.round_window / 4)),
                     ),
                     brake: Mutex::new(None),
+                    kind: Mutex::new(None),
                     brake_since: Mutex::new(None),
                     helper: Mutex::new(None),
                     stop: AtomicBool::new(false),
@@ -1427,7 +1530,22 @@ impl GoalHook {
                 self.engine.label
             ),
         );
-        TurnVote::Prompt(FINAL_PROMPT.to_string())
+        // Issue 1234: the prompt names the rule of the watch that fired; another brake keeps the one text.
+        let kind = self.round.get().and_then(|rw| lock(&rw.kind).take());
+        let cfg = self.cfg();
+        let text = kind.map_or_else(
+            || FINAL_PROMPT.to_string(),
+            |k| {
+                final_prompt_for(
+                    k,
+                    cfg.round_calls,
+                    cfg.round_window,
+                    cfg.command_grace.max(cfg.round_window),
+                )
+            },
+        );
+        *lock(&self.final_text) = Some(text.clone());
+        TurnVote::Prompt(text)
     }
 
     /// The last turn ended (answered, cut short by its window or by the engine's grace): the run ends with the brake's words.
@@ -1499,6 +1617,7 @@ impl GoalHook {
                 w.helper_reset(at);
                 w.helper_gave_up(HELPER_STALLS_MAX)
             };
+            *lock(&rw.kind) = None;
             *lock(&rw.brake) = Some(brake);
             return self.round_brake(at, end);
         }
@@ -1983,6 +2102,26 @@ impl DirectHook for GoalHook {
         "goal"
     }
 
+    /// Issue 1234: the run's limits in a rules file of their own, so the engine reads the grace, its cap and what resets them before its first
+    /// tool call. The numbers are the stage's with the request's `goal` member over them, as `arm` lays them; a run whose loop is switched off or
+    /// that looks for no running command gets none.
+    fn harness_rules(&self, request: &StartDirectRunRequest) -> Vec<RuleFile> {
+        let cfg = match &request.goal {
+            Some(g) if !g.enabled => return Vec::new(),
+            Some(g) if check_goal(g).is_err() => return Vec::new(),
+            Some(g) => self.settings.with_request(g),
+            None => self.settings.clone(),
+        };
+        limits_rule(&cfg)
+            .map(|content| RuleFile {
+                path: LIMITS_RULE.to_string(),
+                sha256: crate::direct::request::sha256_hex(content.as_bytes()),
+                content,
+            })
+            .into_iter()
+            .collect()
+    }
+
     fn on_startup<'a, 'b: 'a>(
         &'a self,
         ctx: &'a mut StartupCtx<'b>,
@@ -2040,7 +2179,8 @@ impl DirectHook for GoalHook {
                 // Issue 1139: the resume after a provider failure (also after a switch of route or model, or a wait for the routes)
                 // starts the brake's counts and window again, as a round boundary does. The calls and the time of a try that the
                 // provider ended are no stall of the model; the engine's own stop and the silence resume send other words and keep them.
-                if p.text == RESUME_PROMPT
+                // Issue 1233: a resume that carries a user's `--next` message is the same resume.
+                if is_provider_resume(p.text, p.origin)
                     && let Some(rw) = self.round.get()
                 {
                     lock(&rw.watch).boundary(now());
@@ -2090,7 +2230,11 @@ impl DirectHook for GoalHook {
                     json!({}),
                 ));
             }
-            Event::PromptSent(p) if p.text == FINAL_PROMPT => self.final_turn_sent(p.no),
+            Event::PromptSent(p)
+                if p.text == FINAL_PROMPT || lock(&self.final_text).as_deref() == Some(p.text) =>
+            {
+                self.final_turn_sent(p.no)
+            }
             // The loop the harness drives: its own follow-up went out, so a round that ends now may end in a claim.
             Event::PromptSent(p) if self.drives_itself() => self.prompt_sent(p),
             // Issue 1163: the note of this module's prompt, now that the request was written to the engine.

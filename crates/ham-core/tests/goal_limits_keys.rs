@@ -70,6 +70,9 @@ fn the_five_rows_are_keys_of_the_run_table_that_ride_in_the_goal_member() {
         assert!(r.env.is_empty(), "{k:?}: no environment variable");
         if k == Key::RunStallWindowMinutes {
             assert_eq!(r.flag, "--stall-window-minutes <minutes>", "{k:?}");
+        } else if k == Key::RunCommandGraceMinutes {
+            // issue 1234: the grace of one run
+            assert_eq!(r.flag, "--command-grace-minutes <minutes>", "{k:?}");
         } else {
             assert!(r.flag.is_empty(), "{k:?}: a setting of the file only");
         }

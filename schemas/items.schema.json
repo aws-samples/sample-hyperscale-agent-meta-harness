@@ -1794,6 +1794,20 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "watchAcks": {
+          "description": "Issue 1245 (protocol 1.82.0): the transition ids a reader of the session acknowledged, each once, at most\n[`crate::session_watch::MAX_WATCH_ACKS`]. control-api appends one with a conditional update of this one attribute\n(`POST /v1/runs/{runId}/watch/ack`); no other writer touches it. A new run (a retry or a resume included) starts with none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "watchSession": {
+          "description": "Issue 1245 (protocol 1.82.0): the session of a coordinator's watch the start request named (`watchSession`). control-api writes it\nonce, in the creation; the run's summary carries it. Absent for a run without a session and for every item written before the member\nexisted.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

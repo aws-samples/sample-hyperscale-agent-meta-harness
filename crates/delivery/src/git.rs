@@ -336,6 +336,20 @@ impl Git {
         self.run_env(repo, &args, &envs).await
     }
 
+    /// How many merge commits `range` (`git log` syntax: `base..head`, or `head` for every commit) selects (issue 1223: the warning of
+    /// a flattened export that keeps none of a merge's ancestry).
+    pub async fn merge_count(&self, repo: &Path, range: &str) -> Result<u64, DeliveryError> {
+        let out = self
+            .run(
+                repo,
+                None,
+                &["rev-list", "--merges", "--count", range, "--"],
+            )
+            .await?;
+        out.parse::<u64>()
+            .map_err(|e| DeliveryError::unavailable(format!("git rev-list --count: {out:?}: {e}")))
+    }
+
     pub async fn message_and_parent(
         &self,
         repo: &Path,

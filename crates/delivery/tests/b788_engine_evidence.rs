@@ -94,6 +94,8 @@ fn b788_the_rows_and_the_heading_of_an_opencode_run_name_opencode() {
         summary: true,
         committed_by_harness: Some(true),
         goal_rounds: None,
+        not_delivered: Vec::new(),
+        ..Default::default()
     };
     let read = render_evidence_read(&request(d), None, None, Some(&facts), ZipKind::Source);
     assert!(

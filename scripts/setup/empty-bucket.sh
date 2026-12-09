@@ -66,7 +66,7 @@ for _w in $_words; do
     case "$BUCKET" in
       "$_w"-live-*|"$_w"-drill-*|"$_w"-setup-*) ;;
       # The first words of names that are no stage's (scripts/lib/aws_target.py RESERVED_STAGE_WORDS): no stage bucket begins with one.
-      "$_w"-a5-*|"$_w"-a7-*|"$_w"-attachments-*|"$_w"-aws-*|"$_w"-backend-*|"$_w"-binfmt-*|"$_w"-build-*|"$_w"-cache-*|"$_w"-completion-*|"$_w"-creds-*|"$_w"-dev-*|"$_w"-disk-*|"$_w"-e2e-*|"$_w"-env-*|"$_w"-fetch-*|"$_w"-fleet-*|"$_w"-gates-*|"$_w"-goal-*|"$_w"-h2h-*|"$_w"-host-*|"$_w"-invlog-*|"$_w"-p-*|"$_w"-pr-*|"$_w"-prcheck-*|"$_w"-research-*|"$_w"-sandbox-*|"$_w"-scanner-*|"$_w"-scorer-*|"$_w"-semgrep-*|"$_w"-shell-*|"$_w"-slot-*|"$_w"-stage-*|"$_w"-tag-*|"$_w"-tui-*) ;;
+      "$_w"-a5-*|"$_w"-a7-*|"$_w"-attachments-*|"$_w"-aws-*|"$_w"-backend-*|"$_w"-binfmt-*|"$_w"-build-*|"$_w"-cache-*|"$_w"-completion-*|"$_w"-creds-*|"$_w"-dev-*|"$_w"-disk-*|"$_w"-e2e-*|"$_w"-env-*|"$_w"-fetch-*|"$_w"-fleet-*|"$_w"-gates-*|"$_w"-goal-*|"$_w"-h2h-*|"$_w"-host-*|"$_w"-integrate-*|"$_w"-invlog-*|"$_w"-p-*|"$_w"-pr-*|"$_w"-prcheck-*|"$_w"-research-*|"$_w"-sandbox-*|"$_w"-scanner-*|"$_w"-scorer-*|"$_w"-semgrep-*|"$_w"-shell-*|"$_w"-slot-*|"$_w"-stage-*|"$_w"-tag-*|"$_w"-tui-*) ;;
       *) KIND=stage; WORD=$_w; break ;;
     esac
   fi

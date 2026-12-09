@@ -237,6 +237,11 @@ pub struct SliceEnd {
     /// read. Kept with the decision, so the event that announces the slice says the same however often it is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_full: Option<LostStorage>,
+    /// Issue 1206: the start of this slice was refused for its machine (an explicit `instances` request the container check rules out,
+    /// [`crate::compute::refused_start`]): no session ran, so none was lost and none is announced. The run ends here; `plan-delivery`
+    /// says the start was refused. Absent for every other end and in a record written before the member existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused_start: bool,
 }
 
 /// What `next-slice` decided about the copy read back from a lost slice's storage. The decision is made once, with the end record.
@@ -879,6 +884,50 @@ where
     // 2. the slice's machine is stopped before anything is decided from what it left: nothing of this slice writes after the decision
     let mut last_heartbeat_at = None;
     let agent = deps.store.get_agent(run_id, DIRECT_AGENT_ID).await?;
+    // Issue 1206: a start refused for its machine before anything of the session was written. No session ran: none is charged as lost,
+    // none is announced and none is started again, since the same request on the same repository is refused the same way. A recorded
+    // cancel or a run someone else ended keeps the path below, whose reason is theirs.
+    if kind == EndKind::Lost
+        && run.status == GoalStatus::Active
+        && run.cancel_requested_at.is_none()
+    {
+        let failure = session.failure.as_ref();
+        let refused = match failure {
+            Some(f) => {
+                let (request, _) = read_request(&deps.store, &deps.blobs, run_id).await?;
+                crate::compute::refused_start(
+                    f.error.as_deref(),
+                    &crate::ops::failure_reason(f),
+                    agent.is_some(),
+                    request.compute.as_ref(),
+                    deps.cfg.compute.policy,
+                    staged,
+                )
+            }
+            None => None,
+        };
+        if refused.is_some() {
+            let end = SliceEnd {
+                slice: n,
+                kind,
+                cont: false,
+                lost: prev.lost,
+                empty: prev.empty,
+                end_reason: None,
+                head: None,
+                decided_at_ms: now,
+                lost_cause: None,
+                last_heartbeat_at: None,
+                ended_at: None,
+                recovery: None,
+                cancel_requested_at: None,
+                storage_full: None,
+                refused_start: true,
+            };
+            let end = write_once(&deps.blobs, &end_key(run_id, n), end).await?;
+            return Ok(end.state());
+        }
+    }
     if let Some(agent) = &agent {
         // The last heartbeat of this slice's session, while the Agent item still names it.
         if kind == EndKind::Lost && agent.session_generation.is_none_or(|g| g == n) {
@@ -1111,6 +1160,7 @@ where
             cancel_requested_at: cancelled_at,
             // Only an end for this reason says it: a discard or the user's cancel decided first keeps its own words.
             storage_full: storage_full.filter(|_| reason == Some(EndReason::SessionLost)),
+            refused_start: false,
         },
         Verdict::Next { lost, empty } => {
             // The commit every later slice is told as the run's base: the original base.
@@ -1178,6 +1228,7 @@ where
                     ended_at,
                     recovery: decision,
                     storage_full: None,
+                    refused_start: false,
                 }
             } else {
                 let timing = timing.ok_or_else(|| {
@@ -1228,6 +1279,7 @@ where
                     ended_at,
                     recovery: decision,
                     storage_full: None,
+                    refused_start: false,
                 }
             }
         }
@@ -1324,6 +1376,10 @@ where
 {
     // A slice that could not start from the files read back is told too: the run goes on from the saved copy, and says so.
     let failed_start = end.lost_cause.as_deref() == Some(CAUSE_RESTORE_FAILED);
+    // Issue 1206: a start refused for its machine ran no session, so no session was lost.
+    if end.refused_start {
+        return Ok(());
+    }
     if !(end.kind == EndKind::Lost || failed_start) || end.end_reason == Some(EndReason::RunEnded) {
         return Ok(());
     }

@@ -524,6 +524,16 @@ impl MessageStore for HttpMessageStore {
         epoch: &'a str,
         mode: SealMode,
     ) -> BoxFuture<'a, Result<SealOutcome, StoreError>> {
+        Box::pin(async move { Ok(self.seal_counted(epoch, mode).await?.0) })
+    }
+
+    /// Issue 1233: the seal, and the control plane's count of the pending and held messages it rejected (`SealResponse::Sealed`
+    /// `rejected`).
+    fn seal_counted<'a>(
+        &'a self,
+        epoch: &'a str,
+        mode: SealMode,
+    ) -> BoxFuture<'a, Result<(SealOutcome, Option<u32>), StoreError>> {
         Box::pin(async move {
             let (run_id, agent_id, generation) = self.ids();
             let req = wire::SealRequest {
@@ -538,12 +548,20 @@ impl MessageStore for HttpMessageStore {
                 .await
                 .map_err(Failure::error)?;
             Ok(match reply {
-                wire::SealResponse::Pending { messages } => {
-                    SealOutcome::Pending(messages.iter().map(notice_from).collect())
-                }
-                wire::SealResponse::Sealed { watermark, .. } => SealOutcome::Sealed {
-                    watermark: u64::from(watermark),
-                },
+                wire::SealResponse::Pending { messages } => (
+                    SealOutcome::Pending(messages.iter().map(notice_from).collect()),
+                    None,
+                ),
+                wire::SealResponse::Sealed {
+                    watermark,
+                    rejected,
+                    ..
+                } => (
+                    SealOutcome::Sealed {
+                        watermark: u64::from(watermark),
+                    },
+                    Some(rejected),
+                ),
             })
         })
     }

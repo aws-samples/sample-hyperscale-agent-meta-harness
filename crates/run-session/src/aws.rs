@@ -850,6 +850,45 @@ impl Store for DynamoStore {
         }
     }
 
+    async fn waiting_for(&self, named: &RunItem) -> Res<Vec<String>> {
+        // Issue 1205: control-api accepts `afterRun` only for a run of the same caller, created before the run that names it, so every
+        // waiter is in the delivered run's owner partition of GSI1 from its `createdAt` on. The index is eventually consistent; the
+        // caller reads each run again before it acts.
+        let mut ids = Vec::new();
+        let mut start: Option<HashMap<String, AttributeValue>> = None;
+        for _ in 0..crate::hold::WAKE_PAGES_MAX {
+            let page = self
+                .client
+                .query()
+                .table_name(&self.table)
+                .index_name("GSI1")
+                .key_condition_expression("ownerPrincipalArn = :o AND createdAt >= :c")
+                .filter_expression("#status = :active AND startWhen.afterRun = :a")
+                .projection_expression("runId")
+                .expression_attribute_names("#status", "status")
+                .expression_attribute_values(":o", s(&named.owner_principal_arn))
+                .expression_attribute_values(":c", s(&named.created_at))
+                .expression_attribute_values(":active", status_word(GoalStatus::Active))
+                .expression_attribute_values(":a", s(&named.run_id))
+                .limit(crate::hold::WAKE_PAGE_LIMIT)
+                .set_exclusive_start_key(start.take())
+                .send()
+                .await
+                .map_err(|e| unavailable(context(e)))?;
+            ids.extend(
+                page.items
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|item| item.get("runId").and_then(|v| v.as_s().ok()).cloned()),
+            );
+            match page.last_evaluated_key {
+                Some(key) if !key.is_empty() => start = Some(key),
+                _ => break,
+            }
+        }
+        Ok(ids)
+    }
+
     async fn set_run_stop(
         &self,
         run: &RunItem,
@@ -880,6 +919,19 @@ impl Store for DynamoStore {
         outcome: Option<&str>,
         last_activity: &str,
         provider_detail: Option<&str>,
+    ) -> Res<()> {
+        self.touch_run_index_end(run, outcome, last_activity, provider_detail, None, None)
+            .await
+    }
+
+    async fn touch_run_index_end(
+        &self,
+        run: &RunItem,
+        outcome: Option<&str>,
+        last_activity: &str,
+        provider_detail: Option<&str>,
+        code: Option<&str>,
+        goal_stop: Option<&harness_protocol::direct::DirectGoalStop>,
     ) -> Res<()> {
         // The key fields only where the item is new, the end fields always; the start's fields (prompt head, model, repository) are not
         // here, so the start and the backfill cannot be undone by this and cannot undo it. A time that is not later than the one stored is
@@ -912,6 +964,23 @@ impl Store for DynamoStore {
                     update = update.expression_attribute_values(":p", s(d));
                 }
                 None => removes.push("providerDetail"),
+            }
+            // Issue 1235: the outcome word and the goal loop's stop go with the outcome too; an end that names its word without a stop
+            // takes an earlier stop off. An end that names no word (an older caller) names neither attribute.
+            if let Some(c) = code {
+                sets.push("outcomeCode = :oc");
+                update = update.expression_attribute_values(":oc", s(c));
+                match goal_stop {
+                    Some(g) => {
+                        let mut stop = HashMap::from([("rule".to_string(), s(&g.rule))]);
+                        if let Some(n) = g.work_files {
+                            stop.insert("workFiles".to_string(), AttributeValue::N(n.to_string()));
+                        }
+                        sets.push("goalStop = :gs");
+                        update = update.expression_attribute_values(":gs", AttributeValue::M(stop));
+                    }
+                    None => removes.push("goalStop"),
+                }
             }
             "attribute_not_exists(lastActivity) OR lastActivity < :t OR (lastActivity = :t AND (attribute_not_exists(outcome) OR outcome = :o))"
         } else {
@@ -1746,6 +1815,9 @@ pub struct AgentCoreSessions {
     pub capacity_provider_parameter: Option<RuntimeParameter>,
     /// Where `Sessions::deploy_lock` reads the stage's deploy lock (`DEPLOY_LOCK_PARAMETER`); `None` reads no lock.
     pub deploy_lock_parameter: Option<RuntimeParameter>,
+    /// Issue 1205: the Step Functions client `Sessions::start_run` starts the run machine with; `None` starts nothing (the hold's look
+    /// starts the run).
+    pub run_machine: Option<aws_sdk_sfn::Client>,
 }
 
 /// The runtime ID of a runtime ARN (`...:runtime/<id>`).
@@ -1784,6 +1856,31 @@ fn session_error(
 }
 
 impl Sessions for AgentCoreSessions {
+    async fn start_run(&self, machine_arn: &str, name: &str, input: &serde_json::Value) -> Res<()> {
+        let Some(client) = &self.run_machine else {
+            return Err(unavailable("this function has no Step Functions client"));
+        };
+        let res = client
+            .start_execution()
+            .state_machine_arn(machine_arn)
+            .name(name)
+            .input(input.to_string())
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(()),
+            // Issue 1205: the input is the same on every start of this name (the hold's `Launch` sends the same), so an execution of that
+            // name, running or closed, is this run's start.
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|se| se.is_execution_already_exists()) =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
     async fn deploy_lock(&self) -> Res<crate::ports::StageLock> {
         use aws_sdk_ssm::error::ProvideErrorMetadata as _;
         let Some(p) = &self.deploy_lock_parameter else {

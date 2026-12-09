@@ -129,6 +129,32 @@ pub fn status_line_for(engine: Option<&str>, m: &MessageView, current_epoch_no: 
     }
 }
 
+/// Issue 1233: the words after those of a waiting `next` message while the run's turn retries after a provider failure (`try`, `of`: the
+/// run view's `RouteStatus::retry`). The message goes out with the next try of that chain (the worker adds it to the resume prompt).
+pub fn retry_chain_words(attempt: u32, of: u32) -> String {
+    format!(
+        "; the turn retries after a provider failure (try {attempt} of {of}), and the message goes out with the next try"
+    )
+}
+
+/// Issue 1233: [`status_line_for`], and for a pending `next` message while the run view shows a retry (`retry`, the run view's
+/// `RouteStatus::retry`) the same words followed by [`retry_chain_words`]. With no retry, and in every other state or mode, the words are
+/// [`status_line_for`]'s, byte for byte.
+pub fn status_line_during_retry(
+    engine: Option<&str>,
+    m: &MessageView,
+    current_epoch_no: u32,
+    retry: Option<(u32, u32)>,
+) -> String {
+    let words = status_line_for(engine, m, current_epoch_no);
+    match retry {
+        Some((attempt, of)) if m.state == MessageState::Pending && m.mode == MessageMode::Next => {
+            format!("{words}{}", retry_chain_words(attempt, of))
+        }
+        _ => words,
+    }
+}
+
 /// How the box takes a refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {

@@ -25,20 +25,37 @@ a ping reply lacks that header; the front's own ping reply carries it (the versi
   ham-containers down             (root or the user) stop both and remove /var/run/docker.sock
   ham-containers status           print front=up|down backend=up|idle|down (idle: waiting for the first use)
   ham-containers env              print the export lines a shell needs (agentd sets the same variables for the engine)
+  ham-containers import FOLDER    (the engine's user, never root; issue 1248) load the linux/arm64 images that FOLDER/images.json names
+                                  (a list of ref, rootfs, config and arch, as the baked images.json plus `arch`, which must be arm64;
+                                  rootfs an uncompressed .tar and config a Docker config json, both plain regular files of FOLDER (no ':'); at
+                                  most 16 entries and 65,536 bytes) into the session's runtime: one `podman --remote import` per image
+                                  from the rootfs file through the socket of DOCKER_HOST (else the link), never a pull. An image that is
+                                  present is skipped. One line `ham-containers: imported <ref>` each. Exit 0 every image imported or
+                                  present, 1 an import failed or no runtime (with podman's last line), 2 usage, 3 refused (one line
+                                  `ham-containers: refused: <reason>`; podman not started)
+  ham-containers check [--image REF]...
+                                  (the engine's user; reads, never writes) name what the session lacks: the runtime (no socket or no
+                                  answer: an Instances session has none), each image that is missing with the images present and the
+                                  `ham-containers import` line of the toolchain under HAMH_TOOLCHAINS_DIR that delivers it, and the room
+                                  when that rootfs is larger than half the store's free bytes. Last line `CONTAINERS-CHECK READY` (exit
+                                  0) or `CONTAINERS-CHECK MISSING <what, comma separated>` (exit 1); 2 usage
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import http.client
 import json
 import os
 import pwd
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(os.environ.get("HAMH_CONTAINERS_ROOT", "/opt/harness/containers"))
@@ -536,6 +553,268 @@ def cmd_status(*, paths: Paths | None = None) -> int:
     return 0 if state != "down" else 1
 
 
+# ---- import and check: a linux/arm64 image a repository delivers as a toolchain (issue 1248) -----------------------------------
+
+# The most entries one images.json may name, and the most bytes it and one image config may hold.
+IMPORT_MAX_IMAGES = 16
+IMPORT_MAX_LIST_BYTES = 65536
+IMPORT_MAX_CONFIG_BYTES = 1 << 20
+# Each request waits longer than the front holds one (`serve_front`, 120 s): a runtime that never starts ends in the front's 503.
+CHECK_WAIT_S = 150.0
+IMPORT_KEYS = ("arch", "config", "ref", "rootfs")
+NO_RUNTIME = (
+    "ham-containers: this session has no container runtime ({why}); an Instances session (--compute instances) has none: "
+    "start the run with --compute microvm to run containers"
+)
+
+
+class Refusal(Exception):
+    """One reason that a delivered folder or its caller is refused; podman is not started."""
+
+
+class NoRuntime(Exception):
+    """No runtime answers on the session's socket; the text is the reason."""
+
+
+class _UnixHTTP(http.client.HTTPConnection):
+    def __init__(self, path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = path
+
+    def connect(self) -> None:
+        s = socket.socket(socket.AF_UNIX)
+        try:
+            s.settimeout(self.timeout)
+            s.connect(self.unix_path)
+        except OSError:
+            s.close()
+            raise
+        self.sock = s
+
+
+def socket_of(env: dict[str, str], paths: Paths) -> str:
+    """The path of the session's Docker socket: `DOCKER_HOST` when it is set, else the link `up` makes."""
+    host = env.get("DOCKER_HOST", "")
+    if not host:
+        return str(paths.link)
+    if not host.startswith("unix://") or len(host) == len("unix://"):
+        raise Refusal("DOCKER_HOST is not a unix:// socket of this session")
+    return host[len("unix://"):]
+
+
+def _api_get(sock: str, target: str, wait_s: float = CHECK_WAIT_S) -> tuple[int, bytes]:
+    conn = _UnixHTTP(sock, wait_s)
+    try:
+        conn.request("GET", target)
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    except (OSError, http.client.HTTPException) as e:
+        raise NoRuntime(f"no answer on {sock}: {e.__class__.__name__}") from None
+    finally:
+        conn.close()
+
+
+def _first_line(body: bytes) -> str:
+    text = body.decode("utf-8", "replace").strip()
+    return text.splitlines()[0][:200] if text else "(no text)"
+
+
+def _runtime_images(sock: str) -> list[str]:
+    """The image names the runtime holds. The front answers the ping alone; the list is the first request that needs the runtime."""
+    code, body = _api_get(sock, "/_ping")
+    if code != 200:
+        raise NoRuntime(f"the socket answered {code}: {_first_line(body)}")
+    code, body = _api_get(sock, f"/v{API_VERSION}/images/json")
+    if code != 200:
+        raise NoRuntime(f"the runtime answered {code}: {_first_line(body)}")
+    try:
+        names = [t for item in json.loads(body) for t in (item.get("RepoTags") or []) if t and t != "<none>:<none>"]
+    except (ValueError, AttributeError, TypeError):
+        raise NoRuntime("the runtime's image list is not JSON") from None
+    return sorted(set(names))
+
+
+def _has_image(sock: str, ref: str) -> bool:
+    code, body = _api_get(sock, f"/v{API_VERSION}/images/{urllib.parse.quote(ref, safe='/:@')}/json")
+    if code == 200:
+        return True
+    if code == 404:
+        return False
+    raise NoRuntime(f"the runtime answered {code}: {_first_line(body)}")
+
+def _plain_name(value: object, key: str) -> str:
+    # podman import refuses a source file name with `:` (its manual page: a restricted character), so the name holds none.
+    if not isinstance(value, str) or not value or value in (".", "..") or any(c in value for c in "/:\0") or value.startswith("-"):
+        raise Refusal(f"images.json: {key} {value!r} is not a plain file name inside the folder")
+    return value
+
+
+def _read_regular(path: Path, limit: int, what: str) -> tuple[bytes, int]:
+    """The bytes (at most `limit`) and the size of a regular file, opened with no link followed."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise Refusal(f"{what} is not a regular file in the folder (a symlink or a missing file is refused)") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refusal(f"{what} is not a regular file in the folder")
+        data = os.read(fd, limit + 1) if limit else b""
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        raise Refusal(f"{what} holds more than {limit:,} bytes")
+    return data, st.st_size
+
+
+def delivered_images(folder: Path) -> list[dict]:
+    """The checked entries of `<folder>/images.json`: the reference, the rootfs path and size, and the `--change` lines of the config."""
+    folder = Path(os.path.abspath(folder))
+    if ":" in str(folder):
+        raise Refusal(f"the folder {folder} has a ':' in its path, which podman import refuses in a source path")
+    raw, _ = _read_regular(folder / "images.json", IMPORT_MAX_LIST_BYTES, f"images.json of {folder}")
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        raise Refusal("images.json is not JSON") from None
+    if not isinstance(items, list) or not items:
+        raise Refusal("images.json is not a list of images")
+    if len(items) > IMPORT_MAX_IMAGES:
+        raise Refusal(f"images.json names {len(items)} images; it may name at most {IMPORT_MAX_IMAGES}")
+    out = []
+    for n, item in enumerate(items, 1):
+        if not isinstance(item, dict) or tuple(sorted(item)) != IMPORT_KEYS:
+            raise Refusal(f"images.json: entry {n} must hold exactly the keys ref, rootfs, config and arch")
+        ref = item["ref"]
+        if not isinstance(ref, str) or not ref or len(ref) > 255 or ref.startswith("-") or any(c.isspace() or ord(c) < 32 for c in ref):
+            raise Refusal(f"images.json: entry {n} has no plain image reference")
+        if item["arch"] != "arm64":
+            raise Refusal(f"images.json: {ref} has arch {item['arch']!r}; this session runs linux/arm64 images only (arch arm64)")
+        rootfs = _plain_name(item["rootfs"], "rootfs")
+        config = _plain_name(item["config"], "config")
+        if not rootfs.endswith(".tar"):
+            raise Refusal(f"images.json: rootfs {rootfs} is not an uncompressed .tar file")
+        _, size = _read_regular(folder / rootfs, 0, f"rootfs {rootfs}")
+        conf_raw, _ = _read_regular(folder / config, IMPORT_MAX_CONFIG_BYTES, f"config {config}")
+        try:
+            changes = import_changes(json.loads(conf_raw))
+        except (ValueError, AttributeError, TypeError):
+            raise Refusal(f"images.json: config {config} is not a Docker image config") from None
+        out.append({"ref": ref, "rootfs": str(folder / rootfs), "size": size, "changes": changes})
+    return out
+
+
+def _import_env(env: dict[str, str], root: Path) -> dict[str, str]:
+    """The environment of the podman client: a short list that holds no AWS_ key and no proxy."""
+    out = {"PATH": f"{root}/bin:/usr/bin:/bin", "HOME": env.get("HOME") or "/", "LANG": "C.UTF-8"}
+    if env.get("TMPDIR"):
+        out["TMPDIR"] = env["TMPDIR"]
+    return out
+
+
+def cmd_import(folder: str, *, paths: Paths | None = None, env: dict[str, str] | None = None, geteuid=os.geteuid, run=subprocess.run) -> int:
+    """Import the images of a delivered folder into the session's runtime: one `podman --remote import` of each missing image, from its
+    checked rootfs file (never stdin, which costs one more copy of the root file system on the disk), through the engine user's socket."""
+    paths = paths or Paths()
+    env = dict(os.environ) if env is None else env
+    try:
+        if geteuid() == 0:
+            raise Refusal("import runs as the engine's user, never as root (up refuses to serve root)")
+        sock = socket_of(env, paths)
+        images = delivered_images(Path(folder))
+    except Refusal as e:
+        print(f"ham-containers: refused: {e}")
+        return 3
+    try:
+        _runtime_images(sock)
+        missing = [img for img in images if not _has_image(sock, img["ref"])]
+    except NoRuntime as e:
+        print(NO_RUNTIME.format(why=e))
+        return 1
+    for img in images:
+        if img not in missing:
+            print(f"ham-containers: {img['ref']} is present; skipped")
+    podman = str(paths.root / "bin" / "podman")
+    failed = 0
+    for img in missing:
+        argv = [podman, "--remote", "--url", f"unix://{sock}", "import", "--os", "linux", "--arch", "arm64"]
+        for change in img["changes"]:
+            argv += ["--change", change]
+        argv += [img["rootfs"], img["ref"]]
+        done = run(argv, env=_import_env(env, paths.root), stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if done.returncode != 0:
+            said = [ln for ln in (done.stderr or "").splitlines() if ln.strip()] or [ln for ln in (done.stdout or "").splitlines() if ln.strip()]
+            print(f"ham-containers: importing {img['ref']} failed (exit {done.returncode}): {said[-1] if said else '(no output)'}")
+            failed += 1
+            continue
+        print(f"ham-containers: imported {img['ref']}", flush=True)
+    return 1 if failed else 0
+
+def _toolchain_folders(env: dict[str, str]) -> list[Path]:
+    """The folders of the run's toolchains (`$HAMH_TOOLCHAINS_DIR/<sha256>`), in name order."""
+    base = env.get("HAMH_TOOLCHAINS_DIR")
+    if not base:
+        return []
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return []
+    return [Path(base) / n for n in names if len(n) == 64 and all(c in "0123456789abcdef" for c in n)]
+
+
+def _free_bytes(store: Path, statvfs) -> int:
+    where = store
+    while not where.exists() and where != where.parent:
+        where = where.parent  # before the first `up` the store does not exist yet; its disk is the one of its nearest parent
+    st = statvfs(str(where))
+    return st.f_bavail * st.f_frsize
+
+
+def cmd_check(images: list[str], *, paths: Paths | None = None, env: dict[str, str] | None = None, statvfs=os.statvfs) -> int:
+    """Name what the session lacks for each image: the runtime, the image, the room to import it. It reads and never writes."""
+    paths = paths or Paths()
+    env = dict(os.environ) if env is None else env
+    try:
+        sock = socket_of(env, paths)
+        present = _runtime_images(sock)
+        absent = [ref for ref in images if not _has_image(sock, ref)]
+    except (Refusal, NoRuntime) as e:
+        print(NO_RUNTIME.format(why=e))
+        print("CONTAINERS-CHECK MISSING runtime")
+        return 1
+    delivered: dict[str, tuple[Path, int]] = {}
+    for folder in _toolchain_folders(env):
+        try:
+            for img in delivered_images(folder):
+                delivered.setdefault(img["ref"], (folder, img["size"]))
+        except Refusal:
+            continue  # a toolchain that delivers no image, or one that `import` would refuse, names no import line
+    missing: list[str] = []
+    for ref in images:
+        if ref not in absent:
+            print(f"ham-containers: {ref} is present")
+            continue
+        missing.append(f"image {ref}")
+        print(f"ham-containers: {ref} is missing; the runtime holds {', '.join(present) or 'no image'}; no registry can be reached, so a pull fails")
+        if ref not in delivered:
+            print(f"ham-containers: no toolchain of this run delivers {ref}; name its archive in the repository's .ham/toolchains")
+            continue
+        folder, size = delivered[ref]
+        print(f"ham-containers: import it with: ham-containers import {folder}")
+        free = _free_bytes(paths.store, statvfs)
+        if size * 2 > free:
+            print(
+                f"ham-containers: room: the root file system of {ref} holds {size:,} bytes and the store {paths.store} has {free:,} bytes free; "
+                "while it imports, the API service holds a temporary copy on the same disk, then the image keeps one copy and each container one more"
+            )
+            missing.append(f"room for {ref}")
+    if missing:
+        print("CONTAINERS-CHECK MISSING " + ", ".join(missing))
+        return 1
+    print("CONTAINERS-CHECK READY")
+    return 0
+
+
 # ---- the root-side launcher and the session in the namespace --------------------------------------------------------------------
 
 
@@ -632,9 +911,19 @@ def main(argv: list[str]) -> int:
     sub.add_parser("down")
     sub.add_parser("status")
     sub.add_parser("env")
+    imp = sub.add_parser("import")
+    imp.add_argument("folder")
+    chk = sub.add_parser("check")
+    chk.add_argument("--image", action="append", default=[])
     for hidden in ("_front", "_supervisor", "_userns", "_session"):
         sub.add_parser(hidden, add_help=False)
     ns, rest = p.parse_known_args(argv[1:])
+    if ns.cmd in ("import", "check") and rest:
+        p.error(f"unrecognized arguments: {' '.join(rest)}")
+    if ns.cmd == "import":
+        return cmd_import(ns.folder)
+    if ns.cmd == "check":
+        return cmd_check(ns.image)
     if ns.cmd == "up":
         return cmd_up(user=ns.user)
     if ns.cmd == "down":

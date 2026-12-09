@@ -60,6 +60,33 @@ fn unreadable<T>(why: &str) -> Result<T, Unreadable> {
     Err(Unreadable(why.to_string()))
 }
 
+/// What runs before a shell line of the report (issue 1241): under bash, which is `sh` in the worker image, an `ERR` trap notes the exit code
+/// of a command of the line that failed, and an `EXIT` trap ends a shell that would end with 0 with the first such code instead. So a list
+/// joined by `;` or a line break whose earlier command failed (`false; true`, `pytest -q; audit`) gives its step the failing command's exit
+/// code, not the 0 of its last command. The shell's own rules decide what counts as a failure: a command left of `&&` or `||`, a member of a
+/// pipe before the last, a negated command and the condition of an `if`, `while` or `until` fire no `ERR` trap, so `false && true` still exits
+/// 1 and `false || true`, `false | true` and `! false` still exit 0. A command that reads the exit code (`$?` or `${?}`) right after the one
+/// that failed handles it, as `||` does: a `DEBUG` trap sees it in `BASH_COMMAND` and the failure is not kept (`cmd; echo exit=$?; true`
+/// exits 0). Only a command of the line itself counts: the `ERR` trap notes a code only while `BASH_SOURCE` is empty, so a command that fails
+/// inside a file the line sources (`.` or `source`, at any depth: `source venv/bin/activate; pytest -q`) is not kept, and with `set -E` neither
+/// is one inside a function. A sourced file whose own last command ends nonzero (`[ -n "$X" ] && ...` whose test is false) hands that status
+/// to the `source` command; a `RETURN` trap notes such a `source` of the line, and the `ERR` trap that follows it keeps nothing, so the line
+/// still reads as passing while `$?` after it still holds the code. This holds in POSIX mode, the mode of `sh`, where a `source` of a file
+/// that cannot be read ends the shell with that failure (`source missing-file; true` fails with 1); a line that turns POSIX mode off
+/// (`set +o posix`) keeps every failing `source` as before, and a line that sets its own `RETURN` trap replaces this one. The traps are the
+/// shell's, not the line's: a function, a subshell `( )` and a
+/// command substitution keep the status they end with,
+/// and a line that sets its own `ERR`, `DEBUG`, `RETURN` or `EXIT` trap, or ends with `exec`, replaces these and reads as before. Under a shell that is no
+/// bash (`BASH_VERSION` unset) the line runs as written, with its last command's exit. It stands on the line of the command, so the shell's
+/// line numbers stay those of the command. Each trap sets `$_` back to what it was (the last word of the command before), so a line that reads
+/// it sees what it saw without the traps; a line that turns on `set -x` also sees the traps' own commands in its trace.
+pub const KEEP_FIRST_FAILURE: &str = r#"case ${BASH_VERSION-} in ?*) __hamh_s=$_; __hamh_first=0; __hamh_wait=0; __hamh_r=; __hamh_q=\$?; __hamh_b=\${?}; trap '__hamh_t=$_; case ${#BASH_SOURCE[@]}:$SHELLOPTS:$BASH_COMMAND in 0:*posix*:.\ *|0:*posix*:source\ *) __hamh_r=$BASH_COMMAND ;; esac; : "$__hamh_t"' RETURN; trap '__hamh_u=$_ __hamh_now=$?; case $BASH_COMMAND in "$__hamh_r") __hamh_now=0 ;; esac; : $(( ${#BASH_SOURCE[@]} == 0 && __hamh_first == 0 ? (__hamh_wait = __hamh_now) : 0 )) "$__hamh_u"' ERR; trap '__hamh_d=$_; case $BASH_COMMAND in *"$__hamh_q"*|*"$__hamh_b"*) __hamh_wait=0 ;; esac; : $(( __hamh_wait != 0 ? (__hamh_first = __hamh_wait, __hamh_wait = 0) : 0 )) "$__hamh_d"' DEBUG; trap '__hamh_now=$?; case $__hamh_now:$__hamh_first in 0:0) ;; 0:*) exit "$__hamh_first" ;; esac' EXIT; : "$__hamh_s" ;; esac; "#;
+
+/// The shell line that runs `command` with [`KEEP_FIRST_FAILURE`] before it (issue 1241).
+pub fn keeping_first_failure(command: &str) -> String {
+    format!("{KEEP_FIRST_FAILURE}{command}")
+}
+
 /// One word of the command.
 #[derive(Default)]
 struct Word {

@@ -15,6 +15,7 @@ fn route_tables_list_every_documented_route() {
     let v1: Vec<(&str, &str)> = V1_ROUTES.iter().map(|r| (r.method, r.path)).collect();
     for want in [
         ("POST", "/v1/direct/runs"),
+        ("POST", "/v1/direct/runs/check"),
         ("GET", "/v1/direct/models"),
         ("GET", "/v1/runs"),
         ("GET", "/v1/runs/{runId}"),
@@ -24,6 +25,7 @@ fn route_tables_list_every_documented_route() {
         ("GET", "/v1/runs/{runId}/messages"),
         ("GET", "/v1/runs/{runId}/messages/{messageId}"),
         ("POST", "/v1/runs/{runId}/messages/{messageId}/withdraw"),
+        ("POST", "/v1/runs/{runId}/watch/ack"),
         ("GET", "/v1/runs/{runId}/events"),
         ("GET", "/v1/runs/{runId}/artifacts"),
         (
@@ -38,7 +40,7 @@ fn route_tables_list_every_documented_route() {
     ] {
         assert!(v1.contains(&want), "missing {want:?}");
     }
-    assert_eq!(v1.len(), 18);
+    assert_eq!(v1.len(), 20);
     let internal: Vec<&str> = INTERNAL_ROUTES.iter().map(|r| r.path).collect();
     assert_eq!(
         internal,
@@ -67,7 +69,7 @@ fn route_tables_list_every_documented_route() {
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 32, "operation ids are unique");
+    assert_eq!(ids.len(), 34, "operation ids are unique");
 }
 
 #[test]

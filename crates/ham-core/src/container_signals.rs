@@ -387,6 +387,12 @@ pub fn instances_refusal(found: &Found) -> String {
     )
 }
 
+/// Issue 1197: the notice `ham` prints on stderr, once, when a start asks for the Instances machine (`--compute instances` or
+/// `run.compute = "instances"`): what such a session cannot run, so a brief can send those checks elsewhere first. The engine there runs as
+/// the user nobody in a user namespace with no uid map, so it cannot make another user namespace, and its Landlock domain refuses mounts:
+/// bubblewrap is installed in both kinds of session but cannot start there. One line, built here once so the command line and the terminal app say the same words.
+pub const INSTANCES_START_NOTICE: &str = "this run asks for the Instances machine: its session has no Docker, no user switch and no user namespace for a sandbox such as bubblewrap, so checks that need them are NOT RUN lines; use --compute microvm for Docker or a user switch";
+
 /// The one-line reason an explicit `instances` request is refused when the stage did not report the check of the repository.
 pub fn not_checked_refusal() -> String {
     "this run asked for the Instances machine, but the stage did not check the repository for container use, so the machine cannot be chosen. Start the run again; if this repeats, start it with --compute microvm".to_string()

@@ -42,7 +42,7 @@ fn summary_json() -> Value {
         "snapshots": {"count": 5, "lastAt": "2026-12-04T08:45:00Z"},
         "packages": {"enabled": true, "requests": 0, "bytes": 0, "byPrefix": {}, "statuses": {}},
         "faultHint": null,
-        "versions": {"agentd": "0.1.0", "protocol": "1.81.0"}
+        "versions": {"agentd": "0.1.0", "protocol": "1.82.0"}
     })
 }
 
@@ -124,8 +124,8 @@ fn i1174_only_a_no_progress_rule_with_no_work_file_left_no_work() {
 }
 
 #[test]
-fn i1174_the_protocol_is_1_81_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.81.0");
+fn i1174_the_protocol_is_1_82_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.82.0");
 }
 
 #[test]

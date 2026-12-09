@@ -34,7 +34,8 @@
 
 
 1. **One prompt at a time.**
-   - Send only through TurnVote::Prompt, the prompt vote, at on_turn_end or on_seal. Never claim or send while a prompt is open.
+   - Send only through TurnVote::Prompt, the prompt vote, at on_turn_end or on_seal, or as the words of a resume at on_resume. Never claim or send while a prompt is open.
+   - Issue 1233, the resume of the retry ladder. A resume after a provider failure (or after the engine stopped its own prompt) is the next prompt of the run. `on_resume` claims the next `next` message and returns its text; the driver sends the resume sentence, a blank line and the text (`hooks::resume_with`) as one prompt. `voted_prompt` holds that whole prompt, and the `PromptSent` of it is the delivery in that turn. Nothing is claimed with an empty queue, a waiting `now` message, a claim in flight or a message waiting in `ready`, a voted message, an interrupt, a tripwire, a sealed or closing run, the user's cancel, or a verdict of the allowance or the time left. Tests: `crates/agentd/tests/i1233_resume_message.rs`, `crates/agentd/tests/i1233_resume_boundary.rs`, `the_retry_ladder_keeps_working_with_a_message_pending` (`direct_messages_e2e.rs`).
    - If the driver already sent a nudge, log "a prompt is open". on_turn_end and on_seal vote Done. A message during that nudge waits for the next turn end.
    - Give each message one turn, in order. Send `now` messages first.
    - The helper chose separate turns over joining messages into one prompt. This keeps "delivered (turn k)" exact for each message. Each claim and withdrawal concerns one message.
@@ -77,6 +78,7 @@
    - Then wait up to 3 s for an interrupt claim. Allow acknowledgements in flight 2 s to reach the store.
    - Resolve doubt and fail claimed messages never sent with not-sent. Retry every owed outcome. Finally, attempt the terminal seal up to two times.
    - Once close starts, no interrupt begins. Leave returning claims for the close. After user cancel, close asks only for the terminal seal.
+   - Issue 1233, a message the run's end rejected. Before the terminal seal the close notes the ids of its queue (messages the hand-outs named and no claim took; none after the user's cancel). The seal goes through `MessageStore::seal_counted`, which also returns the control plane's count of the messages it rejected (`SealResponse::Sealed` `rejected`; the memory model counts the same way). When that count equals the noted ids, each id gets the user notice `message-not-delivered` (`turn.progress`, kind `notify`, detail "not delivered: the run ended before this message went out (rejected, run-sealed)", `messageId`, `state`, `messageReason`) and `on_summary` adds the observation `message_not_delivered` to the summary, within `MAX_DIRECT_OBSERVATIONS`. A count that differs names no message and writes one log line. The seal of a turn end that closes admission (terminal for the time left or for messages it cannot send, or limit-reached) names its messages the same way, with the reason of its mode (`run-sealed`, `continuation-limit`); the close that follows seals nothing again, so a message is named once. Tests: `crates/agentd/tests/i1233_sealed_message.rs`, `crates/agentd/tests/i1233_seal_names.rs`.
 5. **Epoch.**
    - The epoch is the ACP session id from Event::SessionStarted. Report it through POST /internal/message-session before any claim.
    - A session report carries its number. Repeat that number unchanged on a retry.

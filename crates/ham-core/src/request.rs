@@ -119,6 +119,8 @@ pub fn direct_run_request(
         // Issue 1193: the branches of the run's own repository that the session's clone gets, checked with the run's target.
         fetch_branches: args.fetch_branches.clone(),
         test_command: inputs.test_command,
+        // Issue 1245: the session of a coordinator's watch the run joins; absent sends the request of 1.81.0.
+        watch_session: args.watch_session.clone(),
     })
 }
 
@@ -272,6 +274,10 @@ pub enum SettingsError {
     /// nothing. The words name the layer that switched the loop off.
     #[error("--stall-window-minutes needs the goal loop, and {0}")]
     StallWindowGoalOff(&'static str),
+    /// `--command-grace-minutes` on a run whose goal loop is off (issue 1234): the grace belongs to the loop's stall rule, so the flag would
+    /// change nothing. The words name the layer that switched the loop off.
+    #[error("--command-grace-minutes needs the goal loop, and {0}")]
+    CommandGraceGoalOff(&'static str),
 }
 
 /// What the flags, the environment and `config.toml` decide for one run (see [`resolve_run_settings`]).
@@ -395,6 +401,13 @@ impl ResolvedRun {
             })
             .map(|r| with_goal_limits(r, &self.goal_limits))
             .map(|r| with_review_setting(r, self.review_round))
+            // Issue 1209: a review run (`ham continue <runId> --review`) has no review round of its own: it is the review.
+            .map(|mut r| {
+                if self.args.review {
+                    r.review = Some(ReviewOptions::off());
+                }
+                r
+            })
             .map(|r| with_compute_choice(r, self.compute, self.container_signals.as_deref()))
             .map(|r| with_max_run_setting(r, self.max_run_s))
             .map(|r| with_copy_interval_setting(r, self.snapshot_every_s))
@@ -643,6 +656,15 @@ fn resolve_run_settings_of(
             },
         ));
     }
+    if args.command_grace_minutes.is_some() && out.goal == Some(false) {
+        return Err(SettingsError::CommandGraceGoalOff(
+            if args.goal == Some(false) {
+                "--goal off switches it off; drop --goal off"
+            } else {
+                "run.goal = false in config.toml switches it off; give --goal on or drop --command-grace-minutes"
+            },
+        ));
+    }
     out.research = args.research.or(research.enabled);
     out.no_rules = args.no_rules || (args.rules.is_none() && run.rules == Some(false));
     out.no_skills = args.no_skills || (args.skills.is_none() && run.skills == Some(false));
@@ -699,18 +721,16 @@ fn resolve_run_settings_of(
         ),
     ];
     let mut origins = origins;
-    // `--stall-window-minutes` wins over `run.stall_window_minutes` of the file for this run; the other limits are the file's.
+    // `--stall-window-minutes` wins over `run.stall_window_minutes` of the file for this run, and `--command-grace-minutes` over
+    // `run.command_grace_minutes` (issue 1234); the other limits are the file's.
     let goal_limits = GoalLimits {
         window_minutes: args.stall_window_minutes.or(run.stall_window_minutes),
+        grace_minutes: args.command_grace_minutes.or(run.command_grace_minutes),
         ..GoalLimits::of(&run)
     };
     for (key, set) in [
         (Key::RunStallCalls, run.stall_calls.is_some()),
         (Key::RunStallMinCalls, run.stall_min_calls.is_some()),
-        (
-            Key::RunCommandGraceMinutes,
-            run.command_grace_minutes.is_some(),
-        ),
         (Key::RunFinalMessage, run.final_message.is_some()),
         (Key::RunReviewRound, run.review_round.is_some()),
         (Key::RunStallNewCalls, run.stall_new_calls.is_some()),
@@ -743,6 +763,13 @@ fn resolve_run_settings_of(
         layer(
             args.stall_window_minutes.is_some(),
             run.stall_window_minutes.is_some(),
+        ),
+    ));
+    origins.push((
+        Key::RunCommandGraceMinutes,
+        layer(
+            args.command_grace_minutes.is_some(),
+            run.command_grace_minutes.is_some(),
         ),
     ));
     let compute = args.compute.or(run.compute);
@@ -913,7 +940,7 @@ fn resolve_run_settings_of(
 }
 
 /// The stall limits, the allowance of calls that bring something new and the final-message switch of `[run]` in the file;
-/// the window is `--stall-window-minutes` over the file's key when the flag is given.
+/// the window is `--stall-window-minutes` over the file's key when the flag is given, and the grace `--command-grace-minutes` (issue 1234).
 /// Unset members stay unset: the request then leaves them out and the stage's own value applies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GoalLimits {

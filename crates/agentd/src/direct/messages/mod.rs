@@ -1,9 +1,10 @@
 //! Module `messages`: the user's messages to a running engine.
 //!
-//! agentd holds the queue and sends exactly ONE `session/prompt` at a time. The pinned engine has an internal queue of its own and it
-//! is not used: a second prompt while one is open is queued silently, answered at once with `end_turn` and usage 0, and a
-//! `session/cancel` after that does nothing. So a message waits here until the prompt in flight has ended, and then goes out as the
-//! next prompt, one message per turn, in the order the control plane gave (`now` first).
+//! agentd holds the queue and sends exactly ONE `session/prompt` at a time. The pinned engine has an internal queue of its own and it is
+//! not used: a second prompt while one is open is queued silently, answered at once with `end_turn` and usage 0, and a `session/cancel`
+//! after that does nothing. So a message waits here until the prompt in flight has ended, and then goes out as the next prompt (issue
+//! 1233: also when that prompt is the retry ladder's resume, which then carries it), one message per turn, in the order the control
+//! plane gave (`now` first).
 //!
 //! What the module does, by hook (the table is in `AGENTS.md`):
 //!
@@ -67,6 +68,9 @@ pub mod types;
 pub use machine::{Budget, Offered, Queue, Verdict};
 pub use reap::{Reaper, TAG_ENV};
 pub use store::{ConfirmRefused, MemoryStore, MessageStore, Op, WithdrawRefused};
+/// Issue 1233: the reason of the user notice for a message the run's end rejected before it went out (`turn.progress`, kind `notify`).
+pub const MESSAGE_NOT_DELIVERED: &str = "message-not-delivered";
+
 pub use types::{
     ClaimOutcome, Delivered, FailReason, Held, History, HistoryError, MAX_TEXT_BYTES, Message,
     Mode, Notice, Refusal, RejectReason, SealMode, SealOutcome, State, StoreError,
@@ -76,8 +80,8 @@ use crate::BoxFuture;
 use crate::acp::{Dir, Watched};
 use crate::direct::goal::rounds::{RoundLine, RoundsReader};
 use crate::direct::hooks::{
-    DirectHook, DriverCtl, EngineStop, Event, Finalize, HookEnv, Shutdown, StartupCtx, TurnEnd,
-    TurnVote, Wire,
+    DirectHook, DriverCtl, EngineStop, Event, Finalize, HookEnv, ResumeAsk, Shutdown, StartupCtx,
+    SummaryCtx, TurnEnd, TurnVote, Wire, resume_with,
 };
 use crate::direct::retry::RESUME_PROMPT_INTERRUPTED;
 use crate::events::EventRecorder;
@@ -327,6 +331,9 @@ struct Run {
     ready: VecDeque<Message>,
     /// Returned in a `Prompt` vote; its `PromptSent` has not been seen.
     voted: Option<Message>,
+    /// Issue 1233: the whole prompt `voted` goes out in when it is not its text alone: the resume of the retry ladder that carries it
+    /// ([`crate::direct::hooks::resume_with`]). The acknowledgement compares the prompt that went out with this.
+    voted_prompt: Option<String>,
     /// What the poll said about the engine when `voted` was voted (`TurnEnd.engine_working`).
     voted_working: bool,
     sent: Option<Sent>,
@@ -359,6 +366,9 @@ struct Run {
     /// Messages the engine took behind a round it was working on, oldest first. One leaves the list when the engine began a
     /// run after it took the message, when the message went out again, or when the session ended.
     behind: VecDeque<Behind>,
+    /// Issue 1233: the messages the run's terminal seal rejected before they went out, named by the close ([`Inner::name_sealed`]); the
+    /// summary's observations list them ([`DirectHook::on_summary`]).
+    not_delivered: Vec<(String, RejectReason)>,
     stats: Stats,
 }
 
@@ -482,6 +492,7 @@ impl MessagesHook {
                     queue,
                     ready: VecDeque::new(),
                     voted: None,
+                    voted_prompt: None,
                     voted_working: false,
                     sent: None,
                     prompt_at: None,
@@ -502,6 +513,7 @@ impl MessagesHook {
                     demoted: HashSet::new(),
                     told: HashSet::new(),
                     behind: VecDeque::new(),
+                    not_delivered: Vec::new(),
                     stats: Stats::default(),
                 }),
                 wiring: OnceLock::new(),
@@ -552,6 +564,12 @@ impl MessagesHook {
 
     pub fn stats(&self) -> Stats {
         self.inner.lock().stats
+    }
+
+    /// The ids of the messages the module has taken from a hand-out and not claimed yet (its [`Queue`]), for a test that must know a
+    /// message is waiting here before the driver's next prompt.
+    pub fn queued(&self) -> Vec<String> {
+        self.inner.lock().queue.ids()
     }
 
     /// The request's `limits` member for this run: `interrupts` replaces the stage's count of interrupts; a member left out keeps it.
@@ -973,6 +991,7 @@ impl Inner {
         let older = {
             let mut st = self.lock();
             st.voted_working = working;
+            st.voted_prompt = None;
             st.voted.replace(m)
         };
         if let Some(old) = older {
@@ -1550,13 +1569,19 @@ impl Inner {
                 .epoch
                 .clone()
                 .unwrap_or_else(|| "none".to_string());
+            // Issue 1233: the messages the hand-outs named that no claim took. The terminal seal rejects them on the control plane; the
+            // user and the run's records are told which (`name_sealed`).
+            let waiting = self.waiting_unclaimed();
             for _ in 0..2 {
                 match self
-                    .quick("seal", || self.store.seal(&epoch, SealMode::Terminal))
+                    .quick("seal", || {
+                        self.store.seal_counted(&epoch, SealMode::Terminal)
+                    })
                     .await
                 {
-                    Ok(_) => {
+                    Ok((_, rejected)) => {
                         self.lock().terminal = true;
+                        self.name_sealed(&waiting, rejected, RejectReason::RunSealed);
                         break;
                     }
                     Err(e) if e.retryable => self.failed("the terminal seal", &e),
@@ -1566,6 +1591,67 @@ impl Inner {
                     }
                 }
             }
+        }
+    }
+
+    /// Issue 1233: the ids of the messages the hand-outs named and no claim took, in the order they came; none after the user's cancel
+    /// (the control plane rejects them for the cancel, not for the seal).
+    fn waiting_unclaimed(&self) -> Vec<String> {
+        if self.cancelled() {
+            return Vec::new();
+        }
+        self.lock().queue.ids()
+    }
+
+    /// Issue 1233: called by the close and by the seal of a turn end that closes admission. A terminal seal rejects every pending message of
+    /// the run with `run-sealed` (`SealMode::Terminal`; a limit-reached seal with `continuation-limit`) and its answer
+    /// counts them (`rejected`). When that count is the number of messages in `waiting`, those are the messages the seal rejected: each
+    /// gets the user notice (`turn.progress`, kind `notify`, reason `message-not-delivered`, with the id, the state and the reason) and
+    /// an entry of the summary's observations ([`DirectHook::on_summary`]). A count that differs (a message withdrawn meanwhile, one
+    /// accepted after the last hand-out, a held one, a seal that found the run closed) names no message: the user's own read of the
+    /// message (`ham say <runId> --status`) shows what the control plane holds.
+    /// `why` is the reason the seal's mode rejects with: `run-sealed` for a terminal seal, `continuation-limit` for the seal of a spent
+    /// allowance.
+    fn name_sealed(&self, waiting: &[String], rejected: Option<u32>, why: RejectReason) {
+        if waiting.is_empty() {
+            return;
+        }
+        if rejected.is_none_or(|n| usize::try_from(n).ok() != Some(waiting.len())) {
+            self.log(&format!(
+                "{} message(s) waited unclaimed at the end and the terminal seal rejected {}; none is named",
+                waiting.len(),
+                rejected.map_or_else(|| "an unknown number".to_string(), |n| n.to_string())
+            ));
+            return;
+        }
+        for id in waiting {
+            self.lock().not_delivered.push((id.clone(), why));
+            self.notice_sealed(id, why);
+        }
+    }
+
+    /// Issue 1233: the user notice for a message the run's end rejected before it went out (`turn.progress`, kind `notify`, reason
+    /// [`MESSAGE_NOT_DELIVERED`]): the id, the state and the reason the control plane stored.
+    fn notice_sealed(&self, message_id: &str, why: RejectReason) {
+        let detail = format!(
+            "not delivered: the run ended before this message went out ({}, {})",
+            harness_protocol::messages::MessageState::Rejected.word(),
+            why.as_str()
+        );
+        self.log(&format!("message {message_id}: {detail}"));
+        if let Some(rec) = self.wiring.get().and_then(|w| w.events.as_ref()) {
+            rec.record(
+                EventType::TurnProgress,
+                serde_json::json!({
+                    "turn": DIRECT_TURN,
+                    "kind": "notify",
+                    "reason": MESSAGE_NOT_DELIVERED,
+                    "detail": detail,
+                    "messageId": message_id,
+                    "state": harness_protocol::messages::MessageState::Rejected.word(),
+                    "messageReason": why.as_str(),
+                }),
+            );
         }
     }
 }
@@ -1771,17 +1857,23 @@ impl DirectHook for MessagesHook {
                 let mut st = i.lock();
                 st.prompt_at = Some(now);
                 st.prompt_no = p.no;
-                // The claimed message is delivered by a prompt with its text in the session it was claimed in.
+                // The claimed message is delivered by a prompt with its text in the session it was claimed in (issue 1233: or by the
+                // resume of the retry ladder that carries it, `voted_prompt`).
+                let wanted = st
+                    .voted_prompt
+                    .clone()
+                    .or_else(|| st.voted.as_ref().map(|m| m.text.clone()));
                 if st
                     .voted
                     .as_ref()
-                    .is_some_and(|m| m.text == p.text && m.epoch == p.session_id)
+                    .is_some_and(|m| wanted.as_deref() == Some(p.text) && m.epoch == p.session_id)
                     && let Some(m) = st.voted.take()
                 {
+                    st.voted_prompt = None;
                     // The prompt carrying a claimed message went out: that is the delivery, in this turn.
                     st.sent = Some(Sent {
                         id: m.id.clone(),
-                        text: m.text.clone(),
+                        text: p.text.to_string(),
                         session: p.session_id.to_string(),
                         at: now,
                         working: st.voted_working,
@@ -2008,16 +2100,26 @@ impl DirectHook for MessagesHook {
                     // sealed, instead of the seal being asked until it gives up.
                     mode = SealMode::Terminal;
                 }
-                match i.call("seal", || i.store.seal(&epoch, mode)).await {
-                    Ok(SealOutcome::Sealed { .. }) => {
+                // Issue 1233: a seal that closes admission rejects what waits unclaimed; it is named as the close names it.
+                let waiting = i.waiting_unclaimed();
+                match i.call("seal", || i.store.seal_counted(&epoch, mode)).await {
+                    Ok((SealOutcome::Sealed { .. }, rejected)) => {
                         // Admission is closed and what was held or pending has been rejected: the terminal seal at the shutdown has
                         // nothing left to do.
-                        let mut st = i.lock();
-                        st.sealed = true;
-                        st.terminal = true;
+                        {
+                            let mut st = i.lock();
+                            st.sealed = true;
+                            st.terminal = true;
+                        }
+                        let why = if mode == SealMode::LimitReached {
+                            RejectReason::ContinuationLimit
+                        } else {
+                            RejectReason::RunSealed
+                        };
+                        i.name_sealed(&waiting, rejected, why);
                         return TurnVote::Done;
                     }
-                    Ok(SealOutcome::Pending(notices)) => {
+                    Ok((SealOutcome::Pending(notices), _)) => {
                         i.lock().queue.offer(notices);
                         if let Some(v) = i.next_message(until, false).await {
                             return v;
@@ -2040,6 +2142,84 @@ impl DirectHook for MessagesHook {
     fn on_shutdown<'a>(&'a self, _end: &'a Shutdown<'a>) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.close().await;
+        })
+    }
+
+    /// Issue 1233: the retry ladder is about to send its resume, the next prompt of the run. A `next` message that waits is claimed now
+    /// and goes out with that resume, after its sentence, instead of after the whole retry chain; the acknowledgement of the prompt that
+    /// carries it ([`Event::PromptSent`]) marks it delivered in that turn. Nothing is claimed while a `now` message waits (it goes out
+    /// first, at the turn end, as before), while an interrupt's claim is under way or waits, after the user's cancel, or when the
+    /// allowance or the time left says no: then the message waits for the turn end and the seal as before. With an empty queue nothing is
+    /// asked of the control plane.
+    fn on_resume<'a>(&'a self, ask: &'a ResumeAsk<'a>) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let i = &self.inner;
+            if !i.usable() || i.cancelled() {
+                return None;
+            }
+            {
+                let st = i.lock();
+                if st.queue.is_empty()
+                    || st.queue.has_now()
+                    || !st.ready.is_empty()
+                    || st.voted.is_some()
+                    || st.interrupting.is_some()
+                    || st.tripped
+                    || st.sealed
+                    || st.terminal
+                    || st.closing
+                {
+                    return None;
+                }
+            }
+            if i.claiming.load(Ordering::SeqCst) > 0 {
+                return None;
+            }
+            let until = Instant::now() + ask.time_left;
+            match i.next_message(until, false).await? {
+                TurnVote::Prompt(text) => {
+                    let prompt = resume_with(ask.resume, &text);
+                    let id = {
+                        let mut st = i.lock();
+                        st.voted_prompt = Some(prompt);
+                        st.voted.as_ref().map(|m| m.id.clone()).unwrap_or_default()
+                    };
+                    i.log(&format!(
+                        "message {id} goes out with the resume of the retry ladder"
+                    ));
+                    Some(text)
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// Issue 1233: the messages the run's end rejected before they went out ([`Inner::name_sealed`]) join the summary's observations
+    /// (kind `message_not_delivered`), after the ones the driver wrote and within the list's bound. A run that named none adds nothing, so
+    /// its summary is byte for byte what it was.
+    fn on_summary<'a>(&'a self, ctx: SummaryCtx<'a>) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let named = self.inner.lock().not_delivered.clone();
+            for (id, why) in named {
+                if ctx.summary.observations.len()
+                    >= harness_protocol::direct::MAX_DIRECT_OBSERVATIONS
+                {
+                    break;
+                }
+                let o = harness_protocol::direct::DirectObservation::message_not_delivered(
+                    &id,
+                    harness_protocol::messages::MessageState::Rejected,
+                    Some(match why {
+                        RejectReason::ContinuationLimit => {
+                            harness_protocol::messages::RejectReason::ContinuationLimit
+                        }
+                        _ => harness_protocol::messages::RejectReason::RunSealed,
+                    }),
+                );
+                if o.is_valid() {
+                    ctx.summary.observations.push(o);
+                }
+            }
         })
     }
 

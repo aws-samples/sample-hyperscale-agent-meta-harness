@@ -106,6 +106,11 @@ pub fn select(artifacts: &[ArtifactView], which: &PullArtifact) -> Result<Artifa
                 "a copy from before a storage refusal is not an artifact; ham pull <runId> --before-refusal {id} downloads it"
             )));
         }
+        PullArtifact::Findings => {
+            return Err(PullError::NoArtifact(
+                "the findings of a review run are read out of its zip; ham pull <runId> --artifact findings downloads them".into(),
+            ));
+        }
         PullArtifact::Zip => newest(ArtifactKind::Zip),
         PullArtifact::Evidence => newest(ArtifactKind::Evidence),
         PullArtifact::Partial => newest(ArtifactKind::Partial),

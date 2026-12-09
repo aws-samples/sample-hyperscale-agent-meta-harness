@@ -78,6 +78,7 @@ async fn start_instances(instances: (u16, String)) -> (World, u16, Value, Vec<St
             state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:hamh-direct-run"
                 .into(),
             ssm: client!(aws_sdk_ssm, ssm),
+            quotas: client!(aws_sdk_servicequotas, replay(vec![])),
             deployment_prefix: "/hamh/direct".into(),
             helper: None,
         },
@@ -229,6 +230,7 @@ async fn start_under(
             state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:hamh-direct-run"
                 .into(),
             ssm: client!(aws_sdk_ssm, ssm),
+            quotas: client!(aws_sdk_servicequotas, replay(vec![])),
             deployment_prefix: "/hamh/direct".into(),
             helper: None,
         },

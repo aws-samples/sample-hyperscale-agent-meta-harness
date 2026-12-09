@@ -1,7 +1,7 @@
 //! The run index: a small search item per run, kept outside the run-list index (GSI1), and the rows and filter built on it.
 //!
 //! `RunSummary` lives in `harness-protocol`, so a new member there would move the worker image key. The list route instead returns a
-//! [`RunRow`]: the summary's members, flattened, plus a title, the model, the last activity, the outcome word and the run's name.
+//! [`RunRow`]: the summary's members, flattened, plus a title, the model, the last activity, the outcome label and the run's name.
 //! The JSON is a superset of `ListRunsResponse`, so an old client parses it. The extras come from [`RunIndexItem`], one item per
 //! run in the harness table:
 //!
@@ -9,7 +9,7 @@
 //! - it has no `ownerPrincipalArn` attribute, so GSI1 (sparse on that attribute) never lists it;
 //! - four writers each own their fields and write with `if_not_exists`, a monotonic time or a condition, so the order they run in does
 //!   not matter: `control-api` at the start (the prompt head, model and repository) and in the backfill, `run-session` at the end of a
-//!   run (the outcome word, the provider's text of a run the model provider stopped, and the last activity), and `run-session`'s `name-run` once, after the run exists (`runName`,
+//!   run (the outcome label, the outcome word and the goal loop's stop (issue 1235), the provider's text of a run the model provider stopped, and the last activity), and `run-session`'s `name-run` once, after the run exists (`runName`,
 //!   `runNameSource`, `runNameModel`, written only when `runName` is absent);
 //! - the tag attributes belong to the tag writers, the tag branch of `name-run` and the tag edit route of `control-api`: the
 //!   start, the end of the run and the backfill never name them. They are the automatic, typed and removed tag lists (`runTags`,
@@ -26,6 +26,7 @@ use crate::runname;
 use crate::runtag::effective::effective;
 use harness_protocol::api::v1::RunSummary;
 use harness_protocol::common::{is_utc_timestamp, parse_utc_unix};
+use harness_protocol::direct::DirectGoalStop;
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::target::RunTarget;
 use serde::de::{DeserializeOwned, Deserializer};
@@ -149,7 +150,7 @@ where
 }
 
 /// The search item of one run, without its keys. The start fills the prompt head, the model and the repository; the end of the run adds
-/// the outcome word and moves the last activity. An item the end wrote first has an empty prompt head until the backfill completes it.
+/// the outcome label, the outcome word and the goal loop's stop (issue 1235) and moves the last activity. An item the end wrote first has an empty prompt head until the backfill completes it.
 /// `Default` is for tests that build a partial item; no production path writes a default item.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -174,6 +175,22 @@ pub struct RunIndexItem {
     /// run, and taken off by an end that is no such stop. Attribute `providerDetail`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_detail: Option<String>,
+    /// Issue 1235: the wire word of how the run ended (`reported_done`, `stopped_other`), the `outcome` of `run.completed`. Written with the
+    /// label by the end of the run (`finalize`, `mark-blocked`); absent on an item written before the attribute. Attribute `outcomeCode`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub outcome_code: Option<String>,
+    /// Issue 1235: the goal loop's stop the run's summary recorded (`rule`, `workFiles`), written with the label by `finalize`, taken off
+    /// by an end that has none. Attribute `goalStop`, a map; a value of another form is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub goal_stop: Option<DirectGoalStop>,
     #[serde(default)]
     pub last_activity: String,
     /// The checked name of the run, written once by run-session's `name-run`: at most 64 columns and 256 bytes, passes
@@ -282,6 +299,8 @@ impl RunIndexItem {
             repository: target_text(target),
             outcome: None,
             provider_detail: None,
+            outcome_code: None,
+            goal_stop: None,
             last_activity: created_at.to_string(),
             run_name: None,
             run_name_source: None,
@@ -339,6 +358,22 @@ pub struct RunRow {
     /// from a stage that predates the member. Display text only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_detail: Option<String>,
+    /// Issue 1235: the outcome word of the item (`outcomeCode`) when it is a plain word; absent for a run that has not ended, an item written
+    /// before the attribute and a backend that predates the member. Read with `lenient`, so a value of another type from a server is left
+    /// out and never fails the page.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub outcome_code: Option<String>,
+    /// Issue 1235: the goal loop's stop of the item (`goalStop`) when its rule is a plain word; absent otherwise. Read with `lenient`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub goal_stop: Option<DirectGoalStop>,
     /// The run's name: the stored name when it passes [`runname::accept_stored`], else the seed built from the prompt head.
     /// Absent for a run with no item, and for an item with neither a name nor a prompt head. Display text only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -374,12 +409,22 @@ impl PartialEq for RunRow {
             && self.last_activity == other.last_activity
             && self.outcome == other.outcome
             && self.provider_detail == other.provider_detail
+            && self.outcome_code == other.outcome_code
+            && self.goal_stop == other.goal_stop
             && self.name == other.name
             && self.name_source == other.name_source
             && self.tags == other.tags
             && self.tags_from_parent == other.tags_from_parent
             && self.base_sha == other.base_sha
     }
+}
+
+/// Issue 1235: an outcome word the row may carry: 1 to 32 lowercase letters, digits and `_`, a letter first.
+fn is_plain_word(s: &str) -> bool {
+    let mut chars = s.chars();
+    s.len() <= 32
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// Issue 1161: a commit id as git writes it in full, 40 lowercase hex characters.
@@ -430,6 +475,8 @@ impl RunRow {
             last_activity: None,
             outcome: None,
             provider_detail: None,
+            outcome_code: None,
+            goal_stop: None,
             name: None,
             name_source: None,
             tags: None,
@@ -444,6 +491,9 @@ impl RunRow {
             row.last_activity = Some(i.last_activity.clone()).filter(|t| !t.is_empty());
             row.outcome.clone_from(&i.outcome);
             row.provider_detail.clone_from(&i.provider_detail);
+            // Issue 1235: the outcome word and the stop as plain words only, so a hand-edited item forwards no arbitrary text.
+            row.outcome_code = i.outcome_code.clone().filter(|c| is_plain_word(c));
+            row.goal_stop = i.goal_stop.clone().filter(DirectGoalStop::is_valid);
             row.search_text.clone_from(&i.prompt_head);
             (row.name, row.name_source) = shown_name(i);
             let repository = i.tag_repository(&row.summary.target);

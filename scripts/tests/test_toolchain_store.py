@@ -295,6 +295,7 @@ class SharedVectors(unittest.TestCase):
 # the same bytes; both compare them with fixtures/toolchains/gnu-tar-root-long-name.json.
 SHARED_TAR = REPO / "fixtures" / "toolchains" / "gnu-tar-root-long-name.tar.b64"
 SHARED_COUNTS = REPO / "fixtures" / "toolchains" / "gnu-tar-root-long-name.json"
+FILL_ENTRY = REPO / "fixtures" / "toolchains" / "fill-entry.txt"
 
 
 def shared_tar() -> bytes:
@@ -831,6 +832,16 @@ class FillArchive(Fixture):
         record = json.loads(next(ln for ln in r.stdout.splitlines() if ln.startswith("RECORD "))[len("RECORD "):])
         self.assertEqual({k: record[k] for k in ("members", "files", "unpackedBytes", "tarBytes", "bin")},
                          {k: want[k] for k in ("members", "files", "unpackedBytes", "tarBytes", "bin")})
+
+    def test_the_fill_entry_of_the_shared_archive_is_the_vector_byte_for_byte(self) -> None:
+        # Issue 1252: the line to commit, printed right before the result, is the line that agentd's reader of .ham/toolchains is held to
+        # (`crates/agentd/tests/i1252_toolchain_entry.rs` reads the same file).
+        want = json.loads(SHARED_COUNTS.read_text())
+        r = self.fill(self.archive(shared_tar(), "shared.tar.zst"), "--bin", *want["bin"], "--dry-run", name="lean-4-mathlib")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = r.stdout.split("\n")
+        at = next(i for i, ln in enumerate(lines) if ln.startswith("TOOLCHAIN-FILL DRY-RUN "))
+        self.assertEqual((lines[at - 1] + "\n").encode(), FILL_ENTRY.read_bytes())
 
     def test_a_bin_that_is_no_directory_of_the_archive_fails(self) -> None:
         self.failed(self.fill(None, "--bin", "bin/tool"), "--bin")

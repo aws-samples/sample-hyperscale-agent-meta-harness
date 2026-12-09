@@ -632,9 +632,11 @@ pub const SUGGEST_MAX_EDITS: usize = 2;
 
 /// The words the user guide names as no command of ham, each with the commands a person means by it, in the order they are suggested
 /// (issue 1066). `start` and `run` mean the start line, which has no command word.
-pub const NOT_COMMANDS: [(&str, &[&str]); 6] = [
+pub const NOT_COMMANDS: [(&str, &[&str]); 8] = [
     ("status", &["runs", "watch"]),
     ("logs", &["watch"]),
+    ("show", &["watch"]),
+    ("events", &["watch"]),
     ("stop", &["cancel"]),
     ("login", &["doctor", "config"]),
     ("start", &[]),
@@ -768,6 +770,8 @@ pub fn is_security_key(key: &str) -> bool {
 pub fn effects_of(command: &Command) -> Effects {
     match command {
         Command::StartDirect(_) => Effects::BILLABLE,
+        // Issue 1201: the check reads the stage's answer and starts, uploads and switches nothing.
+        Command::CheckStart(_) => Effects::NONE,
         Command::Rules(
             RulesCommand::Init | RulesCommand::InitNoSkills | RulesCommand::InitPack { .. },
         ) => Effects::LOCAL_WRITE,
@@ -821,12 +825,16 @@ pub fn effects_of(command: &Command) -> Effects {
         | Command::ModelsServer
         | Command::Pr { .. }
         | Command::Link { .. }
+        | Command::MessageStatus { .. }
         | Command::Emptied { .. }
         | Command::Doctor { .. } => Effects::NONE,
         Command::Pull { .. } | Command::Clone { .. } => Effects::LOCAL_WRITE,
         Command::Push { .. } => Effects::DATA_LEAVES
             .union(Effects::LOCAL_WRITE)
             .union(Effects::TERMINAL_HANDOFF),
+        // Issue 1245: a session watch reads; its `--ack` records an acknowledgment on the stage.
+        Command::WatchSession(w) if w.ack.is_some() => Effects::REMOTE_MUTATION,
+        Command::WatchSession(_) => Effects::NONE,
         Command::Cancel { .. }
         | Command::Say { .. }
         | Command::NewSession { .. }

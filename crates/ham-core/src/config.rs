@@ -360,6 +360,10 @@ pub struct UiTable {
     /// turns both off whatever the file says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_notice: Option<bool>,
+    /// Issue 1236: whether `ham pull`, `ham pull --json` and `ham watch` outside the dashboard print the zip's link with its signed query;
+    /// on unless this says `false`; `HAMH_NO_SIGNED_LINKS=1` turns it off whatever the file says. `ham link` prints the whole link either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_links: Option<bool>,
 }
 
 /// One `[[backend]]` table: a stage in another AWS account that the client reads and starts runs on. The three top-level keys
@@ -474,7 +478,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 64] = [
+pub const KEYS: [(&str, &str); 65] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -542,6 +546,7 @@ pub const KEYS: [(&str, &str); 64] = [
     ("run.wait_for_stage_update", "run.wait_for_stage_update"),
     ("run.keep_uploads", "run.keep_uploads"),
     ("run.secret_repair", "run.secret_repair"),
+    ("ui.signed_links", "ui.signed_links"),
 ];
 
 /// Whether a start asks the stage to queue it while the stage is being updated: `run.wait_for_stage_update`, on unless the file says
@@ -919,6 +924,35 @@ pub const UPDATE_NOTICE_DEFAULT: bool = true;
 /// Whether [`NO_UPDATE_NOTICE`] is on in `env`: the layer `ham config` names when the variable, not the file, switches the look off.
 pub fn update_notice_forced_off(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env(NO_UPDATE_NOTICE).is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+/// The variable that keeps the signed query of the zip's link out of `ham pull` and `ham watch` (issue 1236). It never had an earlier name.
+pub const NO_SIGNED_LINKS: &str = "HAMH_NO_SIGNED_LINKS";
+
+/// Whether `ham pull`, `ham pull --json` and `ham watch` outside the dashboard print the zip's whole link (issue 1236): `ui.signed_links`
+/// of the file, on unless it says `false`, and never when [`NO_SIGNED_LINKS`] is `1`, `true`, `yes` or `on` in any case (the variable can
+/// only switch the links off). This is the one place that holds the default.
+pub fn signed_links_on(env: &dyn Fn(&str) -> Option<String>, cfg: &Config) -> bool {
+    if signed_links_forced_off(env) {
+        return false;
+    }
+    cfg.ui
+        .as_ref()
+        .and_then(|u| u.signed_links)
+        .unwrap_or(SIGNED_LINKS_DEFAULT)
+}
+
+/// What `ui.signed_links` is when the file does not set it.
+pub const SIGNED_LINKS_DEFAULT: bool = true;
+
+/// Whether [`NO_SIGNED_LINKS`] is on in `env`: the layer `ham config` names when the variable, not the file, switches the links off.
+pub fn signed_links_forced_off(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    env(NO_SIGNED_LINKS).is_some_and(|v| {
         matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "1" | "true" | "yes" | "on"

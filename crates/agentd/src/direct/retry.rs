@@ -50,6 +50,18 @@ pub const RESUME_PROMPT: &str = "A previous attempt on this work tree was interr
 /// limit): the cause is not known to be the provider, so it is not named.
 pub const RESUME_PROMPT_INTERRUPTED: &str = "A previous attempt on this work tree was interrupted. Inspect the work tree and continue the task.";
 
+/// Issue 1233: whether `prompt` is the ladder's resume after a provider failure: [`RESUME_PROMPT`] alone (as before, whoever sent it), or
+/// the resume that carries the words of a module ([`crate::direct::hooks::resume_with`], a user's `--next` message). `origin` is the
+/// prompt's [`crate::direct::hooks::PromptSent::origin`]: a resume of the ladder has none, so a module's own prompt that begins with the
+/// sentence and goes on is none of these. The goal loop's boundary of issue 1139 reads it.
+pub fn is_provider_resume(prompt: &str, origin: Option<&str>) -> bool {
+    prompt == RESUME_PROMPT
+        || (origin.is_none()
+            && prompt
+                .strip_prefix(RESUME_PROMPT)
+                .is_some_and(|rest| rest.starts_with("\n\n")))
+}
+
 /// Issue 1130: the words agentd puts after the engine's own request-timeout text (`crate::engine::faults::is_idle_timeout`). Issue 1142:
 /// they say whose limit it is (the engine's: the launch carried no limit of the harness on one model request) and that the provider
 /// returned no error (the engine's error carries no status of the provider). Issue 1195: a launch of the first engine in a direct run carries the
@@ -1145,7 +1157,7 @@ where
                     answer_dropped(collector, &mut answered);
                     return cancelled_while_waiting(client, activity, session_id).await;
                 }
-                sending = resume.to_string();
+                sending = resume_text(collector, plan, resume).await;
                 continue;
             }
             if engine_stop_used >= plan.engine_stop_resumes {
@@ -1181,7 +1193,7 @@ where
                 answer_dropped(collector, &mut answered);
                 return cancelled_while_waiting(client, activity, session_id).await;
             }
-            sending = resume.to_string();
+            sending = resume_text(collector, plan, resume).await;
             continue;
         }
         // The history the engine replays is what the provider refuses: another try, another
@@ -1566,8 +1578,22 @@ where
                 }
             }
         }
-        sending = resume.to_string();
+        sending = resume_text(collector, plan, resume).await;
     }
+}
+
+/// Issue 1233: the prompt of the next resume. The resume is the next prompt of the run, so the modules are asked first
+/// ([`crate::direct::hooks::Hooks::resume`]): a user's `--next` message that waits goes out with it, after the sentence, instead of
+/// after the whole retry chain. With no module, or none that answers, it is `resume` itself, byte for byte. The user's cancel stops
+/// every claim: the cancel is final.
+async fn resume_text(collector: &DirectCollector, plan: &PromptPlan, resume: &str) -> String {
+    let hooks = collector.hooks();
+    if hooks.is_empty() || plan.cancel.as_ref().is_some_and(|c| *c.borrow()) {
+        return resume.to_string();
+    }
+    hooks
+        .resume(resume, collector.time_left(plan.timeout))
+        .await
 }
 
 /// The engine ended the prompt `cancelled` and neither agentd nor the user asked for it.

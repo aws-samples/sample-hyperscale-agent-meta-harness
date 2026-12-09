@@ -112,6 +112,8 @@ pub struct DirectCollector {
     storage: Option<crate::direct::storage_watch::StorageWatch>,
     /// Issue 1183: the progress line that waits because its end could start a hidden text; `None` while none waits.
     held: Option<HeldLine>,
+    /// Issue 1233: the run's deadline, set by the driver at the start of its stage loop ([`Self::set_deadline`]); `None` before.
+    deadline: Option<Instant>,
 }
 
 /// Issue 1183: a progress line held back ([`PROGRESS_SHOWN_START_CHARS`], [`PROGRESS_HOLD_LIMIT`]). `slot` holds the line without the
@@ -182,7 +184,19 @@ impl DirectCollector {
             limit_miss_told: false,
             storage: None,
             held: None,
+            deadline: None,
         }
+    }
+
+    /// Issue 1233: the run's deadline, for the modules asked before a resume of the retry ladder ([`Self::time_left`]).
+    pub fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = Some(deadline);
+    }
+
+    /// Issue 1233: what is left of the run's deadline ([`Self::set_deadline`]); `or` when the driver set none (a ladder called alone).
+    pub fn time_left(&self, or: Duration) -> Duration {
+        self.deadline
+            .map_or(or, |d| d.saturating_duration_since(Instant::now()))
     }
 
     /// The watch of the session's storage. A final tool result that names no space left on device wakes it, and the watch makes

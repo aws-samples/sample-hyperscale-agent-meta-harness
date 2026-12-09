@@ -100,6 +100,7 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         test_command: None,
         keep_uploads: None,
         fetch_branches: Vec::new(),
+        watch_session: None,
     };
     let v = serde_json::to_value(&r).unwrap();
     assert_eq!(v["baseRef"], "main");
@@ -224,6 +225,7 @@ fn row(id: &str, alias: Option<&str>, note: Option<&str>) -> ModelRow {
         note: note.map(str::to_string),
         engine: None,
         requires_provider_sharing: false,
+        tpm_quota: None,
     }
 }
 

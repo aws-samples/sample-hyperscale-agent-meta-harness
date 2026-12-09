@@ -38,6 +38,12 @@ pub const V1_ROUTES: &[Route] = &[
         "Start a direct run: the prompt, one model and the user's rules go to Cline unchanged (direct stage only)",
     ),
     route(
+        "POST",
+        "/v1/direct/runs/check",
+        "checkDirectRun",
+        "Check a start without starting it: the body of a start in, every repository refusal the start would get out; nothing is written (direct stage only)",
+    ),
+    route(
         "GET",
         "/v1/direct/models",
         "listDirectModels",
@@ -80,6 +86,12 @@ pub const V1_ROUTES: &[Route] = &[
         "/v1/runs/{runId}/messages/{messageId}/withdraw",
         "withdrawMessage",
         "Withdraw a message nobody has claimed yet (pending or held; direct stage only)",
+    ),
+    route(
+        "POST",
+        "/v1/runs/{runId}/watch/ack",
+        "ackWatchTransition",
+        "Record that a reader of the run's watch session acknowledged one transition (issue 1245); the same id again is recorded once",
     ),
     route(
         "GET",

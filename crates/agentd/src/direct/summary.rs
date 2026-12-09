@@ -300,6 +300,8 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
         goal_rounds: None,
         // Issue 1174: the goal hook writes the loop's stop in `on_summary` when its brake ended the run.
         goal_stop: None,
+        // Issue 1240: set by the end sequence (`direct/mod.rs`) once the summary is built, for a run the time limit ended before the self-check.
+        self_check_not_run: None,
         schema_version: SUMMARY_SCHEMA_VERSION,
         run_id: i.run_id,
         agent_id: DIRECT_AGENT_ID.to_string(),

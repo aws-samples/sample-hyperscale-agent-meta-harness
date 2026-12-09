@@ -19,7 +19,7 @@
 
 use crate::api::{Api, ApiError};
 use crate::commands::now_unix;
-use crate::http::ControlPlane;
+use crate::http::{ControlPlane, redact_url};
 use crate::pull::{PullError, Pulled, card, download, select};
 use ham_core::command::PullArtifact;
 use ham_core::exit::exit_code;
@@ -295,8 +295,18 @@ pub fn view_json(v: &RunView) -> Value {
             .message_notices
             .iter()
             .map(|n| {
-                json!({"at": ham_core::sanitize::sanitize_line(&n.ts), "reason": n.reason, "messageId": n.message_id,
-                       "text": n.text})
+                let mut j = json!({"at": ham_core::sanitize::sanitize_line(&n.ts), "reason": n.reason, "messageId": n.message_id,
+                       "text": n.text});
+                // Issue 1233: the state and the reason the control plane stored, only on a notice that names them.
+                if let Some(o) = j.as_object_mut() {
+                    if let Some(state) = &n.state {
+                        o.insert("state".into(), json!(state));
+                    }
+                    if let Some(why) = &n.message_reason {
+                        o.insert("messageReason".into(), json!(why));
+                    }
+                }
+                j
             })
             .collect();
         o.insert("messageNotices".into(), Value::Array(notices));
@@ -402,6 +412,10 @@ pub fn insert_result(o: &mut serde_json::Map<String, Value>, v: &RunView) {
         o.insert("outcome".into(), json!(r.outcome));
         o.insert("label".into(), json!(r.label));
         o.insert("detail".into(), json!(r.detail));
+        // Issue 1235: the goal loop's stop, as the service wrote it on `run.completed`, only when the event carries one.
+        if let Some(g) = &r.goal_stop {
+            o.insert("goalStop".into(), json!(g));
+        }
     }
 }
 
@@ -632,7 +646,12 @@ impl InputMemo {
         // read) is told once for each notice, in event order and in the worker's own sentence, as the run screen shows it.
         for n in &v.message_notices {
             if self.shown.insert(format!("message:{}", n.event_id)) {
-                out.push(n.text.clone());
+                // Issue 1233: a message the run's end rejected is named by its id, which the worker's sentence does not hold.
+                if n.reason == ham_core::notice::MESSAGE_NOT_DELIVERED && !n.message_id.is_empty() {
+                    out.push(format!("message {} {}", n.message_id, n.text));
+                } else {
+                    out.push(n.text.clone());
+                }
             }
         }
         // What the run said about its session's storage refusing a write is told once for each notice, in the client's own
@@ -760,6 +779,39 @@ pub async fn watch_settled<P: ControlPlane, O: Write, E: Write>(
     run_id: &str,
     opts: &WatchOptions,
     settle: Duration,
+    out: &mut O,
+    err: &mut E,
+) -> Result<WatchOutcome, WatchError> {
+    watch_inner(api, run_id, opts, settle, true, out, err).await
+}
+
+/// [`watch`] with `ui.signed_links` given (issue 1236): `signed` false prints the zip's link of the card and the `download.url` of
+/// `--json` without its signed query and says once on `err` that `ham link <runId>` prints the whole link. The zip is downloaded and
+/// checked either way; `signed` true is [`watch`].
+pub async fn watch_with_links<P: ControlPlane, O: Write, E: Write>(
+    api: &Api<P>,
+    run_id: &str,
+    opts: &WatchOptions,
+    signed: bool,
+    out: &mut O,
+    err: &mut E,
+) -> Result<WatchOutcome, WatchError> {
+    watch_inner(api, run_id, opts, COMPLETED_SETTLE, signed, out, err).await
+}
+
+/// The line `ham pull` and `ham watch` write on standard error when `ui.signed_links` is off and the output had a link (issue 1236).
+pub fn signed_part_left_out(run_id: &str) -> String {
+    format!(
+        "ham: the signed part of the download link is left out (ui.signed_links is off); ham link {run_id} prints the whole link"
+    )
+}
+
+async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
+    api: &Api<P>,
+    run_id: &str,
+    opts: &WatchOptions,
+    settle: Duration,
+    signed: bool,
     out: &mut O,
     err: &mut E,
 ) -> Result<WatchOutcome, WatchError> {
@@ -935,11 +987,24 @@ pub async fn watch_settled<P: ControlPlane, O: Write, E: Write>(
     // The flow the run declared, from the same zip.
     c = crate::flow::with_flow(c, pulled.as_ref());
     c.label_missing_after = label_missing_after;
+    // Issue 1236: with `ui.signed_links` off the link loses its signed query here, in the card and in `download.url`; the zip above was
+    // downloaded with the whole link. The notice goes out only when the output holds the link.
+    let cut = !signed && pulled.is_some() && (opts.json || card_due(&view));
+    if cut {
+        c.presigned_url = c.presigned_url.as_deref().map(redact_url);
+    }
     if opts.json {
+        let mut download = pulled.as_ref().map(pulled_json);
+        if cut && let Some(o) = download.as_mut().and_then(Value::as_object_mut) {
+            let whole = o.get("url").and_then(Value::as_str).map(redact_url);
+            if let Some(u) = whole {
+                o.insert("url".into(), json!(u));
+            }
+        }
         let mut last = json!({
             "run": view_json(&view),
             "exitCode": exit_of(&view),
-            "download": pulled.as_ref().map(pulled_json),
+            "download": download,
         });
         // The usage the stage reported; a run it reported none for has neither member (never a fake 0).
         if let (Some(u), Some(o)) = (c.usage, last.as_object_mut()) {
@@ -949,6 +1014,9 @@ pub async fn watch_settled<P: ControlPlane, O: Write, E: Write>(
         writeln!(out, "{last}").map_err(out_err)?;
     } else if card_due(&view) {
         writeln!(out, "{}", final_card(&view, &c)).map_err(out_err)?;
+    }
+    if cut {
+        writeln!(err, "{}", signed_part_left_out(run_id)).map_err(out_err)?;
     }
     Ok(WatchOutcome {
         view,

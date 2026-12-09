@@ -590,6 +590,23 @@ describe("control stack", () => {
     for (const x of stmts) for (const a of [x.Action].flat()) expect(a, `${x.Sid}: ${a}`).not.toMatch(/^bedrock:/i);
   });
 
+  // Issue 1212: control-api reads the tokens-per-minute quota of a run's model in the stage's own account before it creates the run and for the
+  // model list: GetServiceQuota on the quota resources of service bedrock, in each inference Region, read only. GetAWSDefaultServiceQuota takes no
+  // resource and is not granted.
+  test("the control-api role may read the Bedrock quotas of its own account with GetServiceQuota and nothing else of Service Quotas", () => {
+    const role = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any)
+      .find((r) => r.RoleName === "hamh-direct-control-api");
+    const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
+    const quota = stmts.filter((x: any) => [x.Action].flat().some((a: string) => a.startsWith("servicequotas:")));
+    expect(quota.map((x: any) => x.Sid)).toEqual(["ReadModelQuotas"]);
+    expect(quota[0].Effect).toBe("Allow");
+    expect([quota[0].Action].flat()).toEqual(["servicequotas:GetServiceQuota"]);
+    expect([quota[0].Resource].flat().sort()).toEqual(
+      ["us-east-1", "us-east-2", "us-west-2"].map((r) => `arn:aws:servicequotas:${r}:${ACCOUNT}:bedrock/*`),
+    );
+    expect(quota[0].Condition).toBeUndefined();
+  });
+
   // The run index lives in the harness table under OWNER#<hash of the caller>, written by control-api (the start and the
   // backfill, both an UpdateItem that keeps the fields already there) and updated by run-session at the end of a run (it holds a
   // table-wide UpdateItem already). Reads and the page join use the table-wide GetItem and Query. The statement set of control-api is
@@ -600,7 +617,7 @@ describe("control stack", () => {
     const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
     expect(stmts.map((x: any) => x.Sid).sort()).toEqual([
       "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "HelpPromptThroughRunSession", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OwnLogs",
-      "PresignArtifacts", "ReadRunRequests", "ReadTranscriptChunks", "RepositoryAllowlist", "RouteHealthRead", "RouteHealthReset", "RunControl", "RunIndex", "RunRequests",
+      "PresignArtifacts", "ReadModelQuotas", "ReadRunRequests", "ReadTranscriptChunks", "RepositoryAllowlist", "RouteHealthRead", "RouteHealthReset", "RunControl", "RunIndex", "RunRequests",
       "RunsByOwner", "SnapshotDownload", "StartRun", "TagRunUploads", "Tracing", "UpdateQueue", "UploadRunFiles", "VerifyRouteLadder",
     ]);
     const index = stmts.find((x: any) => x.Sid === "RunIndex");

@@ -34,18 +34,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// One answer of the stand-in store.
 #[derive(Clone, Debug)]
-struct Answer {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
     /// A pause before the head of the answer.
-    delay: Duration,
+    pub(crate) delay: Duration,
     /// Send this many bytes of the body, then nothing more (the length header names the whole body).
-    stall_after: Option<usize>,
+    pub(crate) stall_after: Option<usize>,
 }
 
 impl Answer {
-    fn ok(body: Vec<u8>) -> Self {
+    pub(crate) fn ok(body: Vec<u8>) -> Self {
         Answer {
             status: 200,
             headers: Vec::new(),
@@ -54,7 +54,7 @@ impl Answer {
             stall_after: None,
         }
     }
-    fn status(status: u16) -> Self {
+    pub(crate) fn status(status: u16) -> Self {
         Answer {
             status,
             ..Answer::ok(b"<Error/>".to_vec())
@@ -63,7 +63,7 @@ impl Answer {
 }
 
 #[derive(Default)]
-struct StoreState {
+pub(crate) struct StoreState {
     /// Answers per path, in order; the last one repeats.
     answers: Mutex<HashMap<String, Vec<Answer>>>,
     /// Every request: the path and the request's head lines.
@@ -72,9 +72,9 @@ struct StoreState {
 
 /// A stand-in of the stage's toolchain store: plain HTTP on 127.0.0.1, path-style keys, one answer per request.
 #[derive(Clone)]
-struct Store {
-    url: String,
-    state: Arc<StoreState>,
+pub(crate) struct Store {
+    pub(crate) url: String,
+    pub(crate) state: Arc<StoreState>,
 }
 
 async fn serve_one(mut conn: tokio::net::TcpStream, state: Arc<StoreState>) {
@@ -129,7 +129,7 @@ async fn serve_one(mut conn: tokio::net::TcpStream, state: Arc<StoreState>) {
 }
 
 impl Store {
-    async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(StoreState::default());
@@ -142,7 +142,7 @@ impl Store {
         Store { url, state }
     }
 
-    fn answer(&self, path: &str, answers: Vec<Answer>) {
+    pub(crate) fn answer(&self, path: &str, answers: Vec<Answer>) {
         self.state
             .answers
             .lock()
@@ -151,32 +151,32 @@ impl Store {
     }
 
     /// The store holds this toolchain: its record and its archive.
-    fn hold(&self, t: &Toolchain) {
+    pub(crate) fn hold(&self, t: &Toolchain) {
         self.answer(&record_path(&t.sha), vec![Answer::ok(t.record.clone())]);
         self.answer(&archive_path(&t.sha), vec![Answer::ok(t.zst.clone())]);
     }
 
-    fn requests(&self) -> Vec<(String, Vec<String>)> {
+    pub(crate) fn requests(&self) -> Vec<(String, Vec<String>)> {
         self.state.requests.lock().unwrap().clone()
     }
 
-    fn gets_of(&self, path: &str) -> usize {
+    pub(crate) fn gets_of(&self, path: &str) -> usize {
         self.requests().iter().filter(|(p, _)| p == path).count()
     }
 }
 
-fn record_path(sha: &str) -> String {
+pub(crate) fn record_path(sha: &str) -> String {
     format!("/archives/{sha}.json")
 }
 
-fn archive_path(sha: &str) -> String {
+pub(crate) fn archive_path(sha: &str) -> String {
     format!("/archives/{sha}.tar.zst")
 }
 
 // ---- archives ----------------------------------------------------------------------------------------------------------------
 
 /// A member of a test archive.
-enum M {
+pub(crate) enum M {
     Dir(&'static str, u64),
     File(String, u32, Vec<u8>, u64),
     Symlink(&'static str, &'static str),
@@ -188,11 +188,11 @@ enum M {
     Bytes(u8, &'static [u8], &'static [u8], Vec<u8>),
 }
 
-fn file(path: &str, mode: u32, body: &[u8], mtime: u64) -> M {
+pub(crate) fn file(path: &str, mode: u32, body: &[u8], mtime: u64) -> M {
     M::File(path.to_string(), mode, body.to_vec(), mtime)
 }
 
-fn tar_of(members: &[M]) -> Vec<u8> {
+pub(crate) fn tar_of(members: &[M]) -> Vec<u8> {
     let mut b = tar::Builder::new(Vec::new());
     b.mode(tar::HeaderMode::Complete);
     for m in members {
@@ -254,13 +254,13 @@ fn tar_of(members: &[M]) -> Vec<u8> {
     b.into_inner().unwrap()
 }
 
-fn zst(tar: &[u8]) -> Vec<u8> {
+pub(crate) fn zst(tar: &[u8]) -> Vec<u8> {
     zstd::encode_all(tar, 3).unwrap()
 }
 
 /// The record line of the contract, written as the fill script writes it (`json.dumps(record, sort_keys=True, separators=(",", ":"))` and a
 /// newline), built by hand here so that it does not depend on the module's writer.
-fn record_line(name: &str, bin: &[&str], zst: &[u8], c: Counts) -> String {
+pub(crate) fn record_line(name: &str, bin: &[&str], zst: &[u8], c: Counts) -> String {
     let bin: Vec<String> = bin.iter().map(|b| format!("\"{b}\"")).collect();
     format!(
         "{{\"bin\":[{}],\"bytes\":{},\"files\":{},\"members\":{},\"name\":\"{name}\",\"schema\":1,\"sha256\":\"{}\",\"tarBytes\":{},\"unpackedBytes\":{}}}\n",
@@ -276,14 +276,14 @@ fn record_line(name: &str, bin: &[&str], zst: &[u8], c: Counts) -> String {
 
 /// A toolchain as the operator put it in the store.
 #[derive(Clone)]
-struct Toolchain {
-    sha: String,
-    zst: Vec<u8>,
-    record: Vec<u8>,
-    counts: Counts,
+pub(crate) struct Toolchain {
+    pub(crate) sha: String,
+    pub(crate) zst: Vec<u8>,
+    pub(crate) record: Vec<u8>,
+    pub(crate) counts: Counts,
 }
 
-fn toolchain(
+pub(crate) fn toolchain(
     name: &str,
     bin: &[&str],
     tar: &[u8],
@@ -335,7 +335,7 @@ fn long_name() -> String {
 }
 
 /// The good toolchain: a directory, an executable file, a relative symlink, a hard link, a path over 100 bytes and kept times.
-fn good() -> Toolchain {
+pub(crate) fn good() -> Toolchain {
     let tar = tar_of(&[
         M::Dir("bin/", BIN_MTIME),
         file("bin/tool", 0o755, TOOL, TOOL_MTIME),
@@ -356,13 +356,13 @@ fn good() -> Toolchain {
 }
 
 /// A toolchain of one file whose archive is the zstd of `tar`, with the counts of one 1-byte file.
-fn with_tar(tar: Vec<u8>) -> Toolchain {
+pub(crate) fn with_tar(tar: Vec<u8>) -> Toolchain {
     toolchain("bad", &[], &tar, 1, 1, 1)
 }
 
 // ---- the run ------------------------------------------------------------------------------------------------------------------
 
-fn settings(store: &Store) -> Settings {
+pub(crate) fn settings(store: &Store) -> Settings {
     Settings {
         store: Some(store.url.clone()),
         stage: Some("direct".to_string()),
@@ -370,7 +370,7 @@ fn settings(store: &Store) -> Settings {
     }
 }
 
-fn opts_with(list: &'static str) -> Opts {
+pub(crate) fn opts_with(list: &'static str) -> Opts {
     Opts {
         repo_files: vec![(".ham/toolchains", list)],
         ..Opts::default()
@@ -378,7 +378,7 @@ fn opts_with(list: &'static str) -> Opts {
 }
 
 /// `.ham/toolchains` naming `shas` after a comment and a blank line (so the first digest is line 3), leaked for the `'static` text the rig takes.
-fn list_of(shas: &[&str]) -> &'static str {
+pub(crate) fn list_of(shas: &[&str]) -> &'static str {
     let mut text = String::from("# the toolchains of this repository\n\n");
     for s in shas {
         text.push_str(s);
@@ -387,15 +387,15 @@ fn list_of(shas: &[&str]) -> &'static str {
     Box::leak(text.into_boxed_str())
 }
 
-fn hook(s: Settings) -> Hooks {
+pub(crate) fn hook(s: Settings) -> Hooks {
     Hooks::new(vec![Arc::new(ToolchainsHook::new(s)) as Arc<dyn DirectHook>])
 }
 
-async fn run(d: &Direct, s: Settings) -> InvocationResponse {
+pub(crate) async fn run(d: &Direct, s: Settings) -> InvocationResponse {
     run_hooks(d, hook(s)).await
 }
 
-async fn run_hooks(d: &Direct, hooks: Hooks) -> InvocationResponse {
+pub(crate) async fn run_hooks(d: &Direct, hooks: Hooks) -> InvocationResponse {
     let deps = Deps {
         hooks: Some(hooks),
         ..Deps::default()
@@ -403,15 +403,15 @@ async fn run_hooks(d: &Direct, hooks: Hooks) -> InvocationResponse {
     agentd::direct::run_with(&d.app, d.req.clone(), &deps).await
 }
 
-fn home(d: &Direct) -> PathBuf {
+pub(crate) fn home(d: &Direct) -> PathBuf {
     d.agent_data().join("home")
 }
 
-fn tc_dir(d: &Direct) -> PathBuf {
+pub(crate) fn tc_dir(d: &Direct) -> PathBuf {
     home(d).join(toolchains::DIR_NAME)
 }
 
-fn env_of(d: &Direct, name: &str) -> Option<String> {
+pub(crate) fn env_of(d: &Direct, name: &str) -> Option<String> {
     d.engine_probe()
         .lines()
         .find_map(|l| l.strip_prefix(&format!("{name}=")))
@@ -419,7 +419,7 @@ fn env_of(d: &Direct, name: &str) -> Option<String> {
 }
 
 /// Nothing of agentd's own work folders is left: no staging folder, no downloaded file.
-fn nothing_left(d: &Direct) {
+pub(crate) fn nothing_left(d: &Direct) {
     for dir in [toolchains::STAGE_DIR, toolchains::FILES_DIR] {
         let p = d.agent_data().join(dir);
         let left: Vec<_> = std::fs::read_dir(&p)
@@ -430,7 +430,7 @@ fn nothing_left(d: &Direct) {
 }
 
 /// The run stopped before the engine started; the detail of the summary.
-fn stopped(d: &Direct, resp: &InvocationResponse) -> String {
+pub(crate) fn stopped(d: &Direct, resp: &InvocationResponse) -> String {
     assert_ne!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
     let s = d.summary();
     assert_eq!(s.outcome, DirectOutcome::StoppedSetupFailed, "{s:?}");
@@ -439,7 +439,7 @@ fn stopped(d: &Direct, resp: &InvocationResponse) -> String {
 }
 
 /// Nothing was published and nothing is left: no tree, no variable, no event.
-fn nothing_published(d: &Direct, sha: &str) {
+pub(crate) fn nothing_published(d: &Direct, sha: &str) {
     assert!(
         std::fs::symlink_metadata(tc_dir(d).join(sha)).is_err(),
         "a tree was published"
@@ -450,7 +450,7 @@ fn nothing_published(d: &Direct, sha: &str) {
 }
 
 /// A run whose store holds `t` and refuses it; the detail, and the run for more checks.
-async fn refused_archive(t: Toolchain) -> (String, Direct) {
+pub(crate) async fn refused_archive(t: Toolchain) -> (String, Direct) {
     let store = Store::start().await;
     store.hold(&t);
     let d = Direct::start(opts_with(list_of(&[&t.sha]))).await;
@@ -1604,7 +1604,7 @@ async fn i1188_counts_that_differ_from_the_record_are_refused() {
 // ---- the dialect points the lead settled for the fill and the unpack (the root entry, raw names, PAX global headers) ----------------
 
 /// One PAX record: `<len> <key>=<value>\n`, where the length counts the whole record, its own digits included.
-fn pax_record(key: &str, value: &str) -> Vec<u8> {
+pub(crate) fn pax_record(key: &str, value: &str) -> Vec<u8> {
     let body = format!(" {key}={value}\n");
     let mut n = body.len() + 1;
     while format!("{n}{body}").len() != n {
@@ -1620,7 +1620,7 @@ fn global(records: &[(&str, &str)]) -> M {
 }
 
 /// Unpacks `tar` (as zstd) into a fresh staging folder against `want`.
-fn unpack_tar(tar: &[u8], want: Counts) -> Result<Counts, String> {
+pub(crate) fn unpack_tar(tar: &[u8], want: Counts) -> Result<Counts, String> {
     let dir = common::scratch("i1188-dialect");
     let archive = dir.join("t.tar.zst");
     std::fs::write(&archive, zst(tar)).unwrap();
@@ -1636,7 +1636,7 @@ fn unpack_tar(tar: &[u8], want: Counts) -> Result<Counts, String> {
 }
 
 /// The counts of `tar` with this many members, files and unpacked bytes.
-fn counts(tar: &[u8], members: u64, files: u64, unpacked: u64) -> Counts {
+pub(crate) fn counts(tar: &[u8], members: u64, files: u64, unpacked: u64) -> Counts {
     Counts {
         tar_bytes: tar.len() as u64,
         unpacked_bytes: unpacked,
@@ -1886,7 +1886,7 @@ fn i1188_a_member_name_that_is_not_ascii_or_holds_a_c1_control_is_refused_as_the
 }
 
 /// Unpacks `tar` (as zstd) against `want` and returns the result with the decoded bytes the reader had asked for when it ended.
-fn unpack_tar_progress(tar: &[u8], want: Counts) -> (Result<Counts, String>, u64) {
+pub(crate) fn unpack_tar_progress(tar: &[u8], want: Counts) -> (Result<Counts, String>, u64) {
     let dir = common::scratch("i1188-stream");
     let archive = dir.join("t.tar.zst");
     std::fs::write(&archive, zst(tar)).unwrap();
@@ -1904,7 +1904,7 @@ fn unpack_tar_progress(tar: &[u8], want: Counts) -> (Result<Counts, String>, u64
 }
 
 /// Two small files and then one of 4 MiB: a reader that compares the counts only after the last member reads the whole big file first.
-fn small_small_big() -> (Vec<u8>, u64) {
+pub(crate) fn small_small_big() -> (Vec<u8>, u64) {
     let big = vec![7u8; 4 << 20];
     let tar = tar_of(&[
         file("a.txt", 0o644, b"one", 1),
@@ -1940,7 +1940,7 @@ fn i1188_files_above_the_records_count_are_refused_while_the_stream_is_read() {
     );
 }
 
-const CHECK_DIRECT: &str = "scripts/toolchain-store.sh check --stage direct";
+pub(crate) const CHECK_DIRECT: &str = "scripts/toolchain-store.sh check --stage direct";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn i1188_a_size_or_sha256_mismatch_names_the_check_command() {

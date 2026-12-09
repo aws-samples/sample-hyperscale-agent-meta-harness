@@ -82,6 +82,7 @@ fn config_round_trips_and_holds_only_the_documented_keys() {
             mascot_motion: None,
             copy_limit_kib: None,
             update_notice: None,
+            signed_links: None,
             deprecation_notices: None,
         }),
     };

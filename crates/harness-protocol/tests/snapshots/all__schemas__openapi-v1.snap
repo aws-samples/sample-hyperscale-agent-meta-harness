@@ -1296,6 +1296,49 @@ expression: value
         ],
         "type": "object"
       },
+      "ModelQuota": {
+        "description": "Issue 1212 (protocol 1.82.0): the tokens-per-minute quota of one model route in the stage's own account, read at the time of the answer.",
+        "properties": {
+          "account": {
+            "description": "The AWS account the stage read the quota in: the stage's own.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The Service Quotas code of the quota (`L-` and 8 characters 0-9 and A-F), from the row's `tpmQuotaCode` in `engine/catalog/models.json`.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the quota was not read (a refused read, a throttle, no answer in time, no value applied in the account); present for `unread`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "region": {
+            "description": "The Region of the read: the row's own.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/QuotaState"
+          },
+          "value": {
+            "description": "The value Service Quotas answered, in tokens per minute, as a whole number; present when the quota was read.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "account",
+          "region",
+          "state"
+        ],
+        "type": "object"
+      },
       "ModelRow": {
         "description": "One model of the [`ModelList`].",
         "properties": {
@@ -1357,6 +1400,17 @@ expression: value
           "selectable": {
             "description": "A passing smoke record exists; `false` rows are listed but refused.",
             "type": "boolean"
+          },
+          "tpmQuota": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelQuota"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.82.0 (issue 1212): the tokens-per-minute quota of the row's route in the stage's own account, as the stage read it for this answer\n(Service Quotas, service code `bedrock`). Left out when the stage did not ask (a row without a quota code, a stage that reads no quota, and every\nrow of the compiled list that `ham models --json` prints), so such a row is byte for byte a row of 1.81.0. A row in state `zero` is refused at a\nstart (422 `model-quota-zero`)."
           },
           "vendor": {
             "type": "string"
@@ -1517,6 +1571,26 @@ expression: value
           {
             "const": "mantle-chat",
             "description": "Mantle Chat Completions on the Cline fork.",
+            "type": "string"
+          }
+        ]
+      },
+      "QuotaState": {
+        "description": "Issue 1212: what the stage knows of a quota.",
+        "oneOf": [
+          {
+            "const": "zero",
+            "description": "The quota is 0 in the stage's account: every call of the model there is throttled, and a run on it is refused.",
+            "type": "string"
+          },
+          {
+            "const": "available",
+            "description": "The quota is above 0.",
+            "type": "string"
+          },
+          {
+            "const": "unread",
+            "description": "The stage could not read the quota; a run on the model is not refused for it.",
             "type": "string"
           }
         ]
@@ -2164,6 +2238,20 @@ expression: value
               "integer",
               "null"
             ]
+          },
+          "watchAcks": {
+            "description": "Protocol 1.82.0 (issue 1245): the transition ids a reader of the session acknowledged for this run (`POST\n/v1/runs/{runId}/watch/ack`), in the order recorded. Empty is left out. The read of one run (`GET /v1/runs/{runId}`) reads the Run\nitem consistently; the list reads an index that can be a moment behind it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "watchSession": {
+            "description": "Protocol 1.82.0 (issue 1245): the session of a coordinator's watch the run joined at its start (the Run item's `watchSession`).\nAbsent for a run without a session and from a service that predates the member, so the summary of such a run is the one every\nearlier client read. `RunDetail` carries it in its `summary`.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2332,6 +2420,106 @@ expression: value
           "content"
         ],
         "type": "object"
+      },
+      "StartCheckAsRepo": {
+        "description": "What a `--repo` start of the same name would get (issue 1201): whether it is admissible and its reasons, in the start's order.",
+        "properties": {
+          "admissible": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/StartCheckReason"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "admissible",
+          "reasons"
+        ],
+        "type": "object"
+      },
+      "StartCheckReason": {
+        "description": "One reason a start would be refused for (issue 1201): the rule and the sentence the start or the repo-gateway gives, which names who acts and how.",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/StartCheckRule"
+          }
+        },
+        "required": [
+          "rule",
+          "message"
+        ],
+        "type": "object"
+      },
+      "StartCheckResponse": {
+        "description": "Protocol 1.82.0 (issue 1201): the answer of `POST /v1/direct/runs/check`, which takes the body of a start and starts nothing. `admissible`\nis `true` when `reasons` is empty. `reasons` holds every reason a start of the same body would be refused for, in the order the start\nchecks them; the start itself refuses with the first. The stage asks again at every real start, so an answer holds only until the stage's\npolicy changes.",
+        "properties": {
+          "admissible": {
+            "type": "boolean"
+          },
+          "asRepo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StartCheckAsRepo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a `--new-repo` name refused for its form alone: what `--repo` of the same name would get, because an existing repository needs\nother actions than a new name. Left out for every other answer."
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/StartCheckReason"
+            },
+            "type": "array"
+          },
+          "target": {
+            "$ref": "#/components/schemas/RunTarget",
+            "description": "The target of the request."
+          }
+        },
+        "required": [
+          "target",
+          "admissible",
+          "reasons"
+        ],
+        "type": "object"
+      },
+      "StartCheckRule": {
+        "description": "Protocol 1.82.0 (issue 1201): the rule of the stage that one reason of a start check names.",
+        "oneOf": [
+          {
+            "const": "repo-names",
+            "description": "The stage's repository-name rule does not cover the `cc:` name; the stage owner changes the rule.",
+            "type": "string"
+          },
+          {
+            "const": "new-repo-name",
+            "description": "A `--new-repo` name outside the two forms the harness makes; the person names the repository again.",
+            "type": "string"
+          },
+          {
+            "const": "allowlist",
+            "description": "The `cc:` repository has no allowlist entry on the stage; an operator adds it.",
+            "type": "string"
+          },
+          {
+            "const": "allowlist-target",
+            "description": "The allowlist entry under the target's key names another target.",
+            "type": "string"
+          },
+          {
+            "const": "scheme",
+            "description": "A GitHub or GitLab target, which the stage does not serve.",
+            "type": "string"
+          }
+        ]
       },
       "StartDirectRunRequest": {
         "additionalProperties": false,
@@ -2661,6 +2849,13 @@ expression: value
               "$ref": "#/components/schemas/Upload"
             },
             "type": "array"
+          },
+          "watchSession": {
+            "description": "Protocol 1.82.0 (issue 1245): the session of a coordinator's watch this run joins (`ham ... --session <name>`). The Run item keeps\nit, every summary of the run names it, and `ham watch --session <name>` reports the run's transitions until a reader acknowledges\nthem. [`crate::session_watch::check_watch_session`] is the one check of `ham` and control-api (400 `invalid-request`). A retry and a\nresume of the run send the stored request, so the new run joins the same session. The name is a label: never a key, a branch or a\nprocess argument. Absent (the default) is left out, so a request without it is byte for byte a request of 1.81.0. A stage that\npredates the member refuses a request that holds it.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2885,6 +3080,54 @@ expression: value
         ],
         "type": "object"
       },
+      "WatchAckRequest": {
+        "additionalProperties": false,
+        "description": "The body of `POST /v1/runs/{runId}/watch/ack`: the session the reader watches and the id of the transition it acknowledges (a ULID:\nthe id of the record the transition comes from). A member the service does not know is refused.",
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "transitionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "transitionId"
+        ],
+        "type": "object"
+      },
+      "WatchAckResponse": {
+        "description": "The answer of `POST /v1/runs/{runId}/watch/ack`: what the run now holds. `recorded` is false when the id was acknowledged before; the\nstage keeps each id once. `acks` are the run's acknowledged ids in the order they were recorded.",
+        "properties": {
+          "acks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recorded": {
+            "type": "boolean"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "transitionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "session",
+          "transitionId",
+          "recorded",
+          "acks"
+        ],
+        "type": "object"
+      },
       "WhoAmIResponse": {
         "properties": {
           "account": {
@@ -2913,7 +3156,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.81.0"
+    "version": "1.82.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
@@ -3061,6 +3304,49 @@ expression: value
           }
         ],
         "summary": "Start a direct run: the prompt, one model and the user's rules go to Cline unchanged (direct stage only)"
+      }
+    },
+    "/v1/direct/runs/check": {
+      "post": {
+        "operationId": "checkDirectRun",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartDirectRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartCheckResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sigv4": []
+          }
+        ],
+        "summary": "Check a start without starting it: the body of a start in, every repository refusal the start would get out; nothing is written (direct stage only)"
       }
     },
     "/v1/models": {
@@ -3704,6 +3990,59 @@ expression: value
           }
         ],
         "summary": "Withdraw a message nobody has claimed yet (pending or held; direct stage only)"
+      }
+    },
+    "/v1/runs/{runId}/watch/ack": {
+      "post": {
+        "operationId": "ackWatchTransition",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchAckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchAckResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sigv4": []
+          }
+        ],
+        "summary": "Record that a reader of the run's watch session acknowledged one transition (issue 1245); the same id again is recorded once"
       }
     },
     "/v1/whoami": {

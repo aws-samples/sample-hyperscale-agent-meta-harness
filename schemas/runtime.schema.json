@@ -1204,6 +1204,27 @@
         "kind": {
           "$ref": "#/$defs/DirectObservationKind"
         },
+        "messageId": {
+          "description": "Protocol 1.82.0 (issue 1233), `message_not_delivered`: the id of the message (a ULID). Left out for every other kind.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "messageReason": {
+          "description": "Protocol 1.82.0 (issue 1233), `message_not_delivered`: the reason the control plane stored with that state, in the message routes'\nword (`run-sealed`), a plain string as `messageState`. Left out for every other kind and when the state has no reason.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "messageState": {
+          "description": "Protocol 1.82.0 (issue 1233), `message_not_delivered`: the state the control plane stored for the message, in the message routes'\nword (`rejected`). A plain string of lower-case letters and `-`, so a reader older than the writer does not fail on a state added\nlater. Left out for every other kind.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text": {
           "description": "The sentence the card shows beside the label, at most [`MAX_OBSERVATION_CHARS`].",
           "type": "string"
@@ -1226,6 +1247,16 @@
         {
           "const": "untracked_files_left_out",
           "description": "Protocol 1.72.0 (issue 1148): the end of the session left files out of the harness's own commit: untracked files the engine never\nadded to git, which the secret scan flags ([`DirectLeftOut`]). run-session writes it into `run.completed` from the summary's\n`leftOut`; a worker never writes it into a summary, so a reader of 1.71.0 never meets it there.",
+          "type": "string"
+        },
+        {
+          "const": "self_check_not_run",
+          "description": "Protocol 1.82.0 (issue 1240): the time limit ended the run before the engine ran the lifecycle self-check ([`DirectSelfCheckNotRun`]).\nrun-session writes it into `run.completed` from the summary's `selfCheckNotRun`; a worker never writes it into a summary, so a reader\nof 1.81.0 never meets it there.",
+          "type": "string"
+        },
+        {
+          "const": "message_not_delivered",
+          "description": "Protocol 1.82.0 (issue 1233): a message of the user was not delivered because the run ended before it went out: the message's id,\nand the state and the reason the control plane stored for it (`messageId`, `messageState`, `messageReason`). agentd writes it into\nthe summary at the end of the session; run-session carries it into `run.completed` as it carries every observation.",
           "type": "string"
         }
       ]
@@ -1581,6 +1612,21 @@
       ],
       "type": "object"
     },
+    "DirectSelfCheckNotRun": {
+      "description": "Protocol 1.82.0 (issue 1240): the run reached its time limit before the engine ran the lifecycle self-check, and what the self-check would\nhave read for its check of red-first (LC-3): how many red records the run's records hold. The harness does not run the self-check. A\nfact the harness recorded, never a claim about the work.",
+      "properties": {
+        "redRecords": {
+          "description": "The regular `.txt` files directly in the red folder of the run's records (`<records>/lifecycle/red`, no folder below it, no link),\nas the self-check counts them; 0 when the folder is missing.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "redRecords"
+      ],
+      "type": "object"
+    },
     "DirectSkillRef": {
       "description": "A skill as `summary.json` lists it (protocol 1.38.0): what the session was given, never the content.",
       "properties": {
@@ -1881,7 +1927,7 @@
           "$ref": "#/$defs/DirectNudge"
         },
         "observations": {
-          "description": "Facts the harness read at the end of the run and records as it found them: today the last entry of\nthe run log when it is red. At most [`MAX_DIRECT_OBSERVATIONS`]; left out when there is none. Never a claim about the work.",
+          "description": "Facts the harness read at the end of the run and records as it found them: the last entry of the run\nlog when it is red; the kinds that run-session builds from other members (`leftOut`, `selfCheckNotRun`) never appear here. At most [`MAX_DIRECT_OBSERVATIONS`]; left out when there is none. Never a claim about the work.",
           "items": {
             "$ref": "#/$defs/DirectObservation"
           },
@@ -1935,6 +1981,17 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "selfCheckNotRun": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectSelfCheckNotRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.82.0 (issue 1240): the time limit ended the run before the engine ran the lifecycle self-check ([`DirectSelfCheckNotRun`]):\nthe outcome is `stopped_timeout`, the session hands no slice over, the run's records are on, and its run log exists and holds no `RUN`\nor `NOT RUN` row of `lifecycle_check.py`. run-session writes the observation [`DirectObservation::self_check_not_run`] into\n`run.completed` from it. Left out for every other run, so the summary of such a run is byte for byte what it was, and a reader of\n1.81.0 ignores the member. A fact the harness recorded, never a claim about the work: nothing reads it to decide an outcome."
         },
         "skills": {
           "description": "Protocol 1.38.0: the skills the session was given; left out when none.",

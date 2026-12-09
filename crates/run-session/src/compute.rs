@@ -171,6 +171,34 @@ pub fn choose_compute_checked(
     }
 }
 
+/// The repo-gateway's check of the staged repository. A value that does not parse is no check.
+pub fn staged_check(staged: &serde_json::Value) -> Option<Check> {
+    staged
+        .get("containerCheck")
+        .and_then(|v| serde_json::from_value::<Check>(v.clone()).ok())
+}
+
+/// Issue 1206: the words of the refusal when the first start of a run was refused for its machine. `start-session` refuses an explicit
+/// `instances` request that the check of the staged repository rules out before it writes the Agent item, as `RunSessionInvalid`. The
+/// decision is pure, so `next-slice` and `plan-delivery` make it again from the same inputs: a slice whose start failed with that error
+/// name and those words while the run has no Agent item was refused at its start. Such a start is no lost session. Any other failure
+/// (another refusal, a start that got further) answers `None` and keeps the path of a lost session.
+pub fn refused_start(
+    failure_error: Option<&str>,
+    failure_message: &str,
+    has_agent: bool,
+    asked: Option<&ComputeOptions>,
+    policy: ComputePolicy,
+    staged: &serde_json::Value,
+) -> Option<String> {
+    if failure_error != Some("RunSessionInvalid") || has_agent {
+        return None;
+    }
+    choose_compute_checked(asked, policy, staged_check(staged).as_ref())
+        .err()
+        .filter(|words| words == failure_message)
+}
+
 /// The machine a run's Agent item records: `Some(Microvm)` for an item written before the member existed, `None` for a word this build does not
 /// know (the caller treats it as an invalid record, not as the microVM).
 pub fn recorded(agent: &AgentItem) -> Option<Compute> {

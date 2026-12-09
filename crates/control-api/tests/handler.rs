@@ -1542,6 +1542,16 @@ fn walk_rows(id: &str, art: &str, msg: &str) -> Vec<WalkRow> {
             vec![],
             json!({"requestId": "01M5A2R7K3C9XJ4D8E6FQ0WT1P", "action": "continue_with_prompt", "text": "go on"}).to_string(),
         ),
+        // Issue 1245: the acknowledgment of a session watch. The walk's run names no session, so the owner is told 409 `not-watched`.
+        row(
+            "POST /v1/runs/{id}/watch/ack",
+            "POST /v1/runs/{id}/watch/ack",
+            "POST",
+            format!("/v1/runs/{id}/watch/ack"),
+            vec![],
+            vec![],
+            json!({"session": "walk", "transitionId": "01M5A2R7K3C9XJ4D8E6FQ0WT1Q"}).to_string(),
+        ),
         row(
             "POST /v1/runs/{id}/messages",
             "POST /v1/runs/{id}/messages",
@@ -1577,6 +1587,16 @@ fn walk_rows(id: &str, art: &str, msg: &str) -> Vec<WalkRow> {
             "POST",
             "/v1/direct/runs".to_string(),
             vec![("Idempotency-Key", "walk-cont-1")],
+            vec![],
+            cont.to_string(),
+        ),
+        // Issue 1201: the check runs the start's checks, so a follow-up's source run is the caller's or reads as absent.
+        row(
+            "POST /v1/direct/runs/check",
+            "POST /v1/direct/runs/check (continueFrom the run)",
+            "POST",
+            "/v1/direct/runs/check".to_string(),
+            vec![],
             vec![],
             cont.to_string(),
         ),

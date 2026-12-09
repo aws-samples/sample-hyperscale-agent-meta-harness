@@ -834,11 +834,17 @@ async fn say_message<P: ControlPlane>(
                     "state": m.state, "outcome": sent.outcome}),
                 );
             } else {
+                // Issue 1233: a `--next` message that waits while the run's turn retries after a provider failure names the retry chain.
                 out.out_line(format!(
                     "message {} for run {id} is {}: {}",
                     m.message_id,
                     m.state.word(),
-                    ham_core::messages::status_line_for(Some(engine.id), m, m.epoch_no)
+                    ham_core::messages::status_line_during_retry(
+                        Some(engine.id),
+                        m,
+                        m.epoch_no,
+                        view.retry_now()
+                    )
                 ));
             }
             0
@@ -866,6 +872,59 @@ async fn say_message<P: ControlPlane>(
             ),
         ),
     }
+}
+
+/// Issue 1233: `ham say <runId> --status`: each message the user sent to the run, as the control plane holds it (`GET
+/// /v1/runs/{runId}/messages`), with its state, the reason the control plane stored with it and the client's words for that state (the
+/// words of the TUI's row). It works on a run that has ended, which `--next` refuses: a message the run's end rejected shows here as
+/// `rejected (run-sealed)`. One line per message in the control plane's order, or one JSON line per message with `--json`; a run with no
+/// message says so. It sends nothing.
+pub async fn cmd_message_status<P: ControlPlane>(
+    api: &Api<P>,
+    run_id: &str,
+    json: bool,
+    out: &Output,
+) -> i32 {
+    let id = sanitize_line(run_id);
+    let page = match api.list_messages(run_id).await {
+        Ok(p) => p,
+        Err(e) => return fail(out, format!("reading the messages of run {id}: {e}")),
+    };
+    // The run's engine names the words; a run whose events cannot be read names the default engine.
+    let mut state = RunState::new(run_id);
+    let engine = match api.poll(&mut state).await {
+        Ok(_) => ham_core::engines::of_view(&state.view_at(Some(now_unix()))).id,
+        Err(_) => ham_core::engines::default_engine().id,
+    };
+    if page.messages.is_empty() {
+        if json {
+            out.out_line(json!({"runId": run_id, "messages": []}));
+        } else {
+            out.out_line(format!("run {id} has no message"));
+        }
+        return 0;
+    }
+    for m in &page.messages {
+        let words = ham_core::messages::status_line_for(Some(engine), m, page.epoch_no);
+        if json {
+            let mut line = json!({"runId": run_id, "messageId": m.message_id, "mode": m.mode.word(),
+                "state": m.state, "status": words});
+            if let (Some(why), Some(o)) = (m.reason, line.as_object_mut()) {
+                o.insert("reason".into(), json!(why));
+            }
+            out.out_line(line);
+        } else {
+            let held = match m.reason {
+                Some(why) => format!("{} ({})", m.state.word(), why.word()),
+                None => m.state.word().to_string(),
+            };
+            out.out_line(format!(
+                "message {} for run {id} is {held}: {words}",
+                sanitize_line(&m.message_id)
+            ));
+        }
+    }
+    0
 }
 
 /// `ham new-session <runId> ['<text>']`.

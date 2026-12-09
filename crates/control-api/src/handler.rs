@@ -131,6 +131,22 @@ pub trait Store: Send + Sync {
         &self,
         run_id: &str,
     ) -> impl Future<Output = Result<Option<GoalItem>, StoreError>> + Send;
+    /// Issue 1245: appends `transition_id` to the Run item's `watchAcks`, once, while the item's `watchSession` is `session` and it holds
+    /// fewer than [`harness_protocol::session_watch::MAX_WATCH_ACKS`] ids. One conditional write of that one attribute; it touches no other
+    /// attribute and not the item's `version`. Defaults to `NotSetUp`: a store without it cannot record an acknowledgment.
+    fn record_watch_ack(
+        &self,
+        run_id: &str,
+        session: &str,
+        transition_id: &str,
+    ) -> impl Future<Output = Result<crate::watch_ack::AckWrite, StoreError>> + Send {
+        let _ = (run_id, session, transition_id);
+        async {
+            Err(StoreError::NotSetUp(
+                "this store cannot record a watch acknowledgment".into(),
+            ))
+        }
+    }
     /// The owner's runs, newest first, one page at a time.
     fn list_runs(
         &self,
@@ -716,6 +732,17 @@ pub trait Execution: Send + Sync {
     fn deploy_lock(&self) -> impl Future<Output = Result<Option<DeployLock>, StoreError>> + Send {
         async { Ok(None) }
     }
+    /// Issue 1212: the Service Quotas quota `code` of service `bedrock` in `region`, in the stage's own account (`crate::quota`). Asked by a start that would
+    /// create a run and by the model list. Defaults to [`crate::quota::QuotaRead::NotAsked`]: an execution client that reads no quota, for which the start
+    /// writes no log line and the list leaves the member out.
+    fn tpm_quota(
+        &self,
+        region: &str,
+        code: &str,
+    ) -> impl Future<Output = crate::quota::QuotaRead> + Send {
+        let _ = (region, code);
+        async { crate::quota::QuotaRead::NotAsked }
+    }
     /// Prompt help: asks the helper model for a clearer wording of `prompt` and waits for the answer. The route has checked the
     /// prompt before it calls this (`crate::prompt_help`). `Ok` is the helper's own answer with its state word; `Err` is a call that did not
     /// come back with one. Defaults to `off`: an execution client without a helper serves no prompt help.
@@ -916,11 +943,19 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         (["v1", "direct", "runs"], "POST") => {
             crate::direct::start_direct_run(&req, &caller, deps).await
         }
-        (["v1", "direct", "models"], "GET") => crate::direct::list_models(
-            deps.default_model.as_deref(),
-            deps.default_engine,
-            deps.opencode_default_model.as_deref(),
-        ),
+        (["v1", "direct", "runs", "check"], "POST") => {
+            crate::direct::check_direct_run(&req, &caller, deps).await
+        }
+        (["v1", "direct", "models"], "GET") => {
+            crate::direct::list_models(
+                deps.default_model.as_deref(),
+                deps.default_engine,
+                deps.opencode_default_model.as_deref(),
+                &deps.execution,
+                &deps.account,
+            )
+            .await
+        }
         (["v1", "runs"], "GET") => crate::run_index::list(&req, &caller, deps).await,
         (["v1", "runs", "index"], "POST") => crate::run_index::backfill(&req, &caller, deps).await,
         (["v1", "runs", id], "GET") => get_run(id, &caller, deps).await,
@@ -944,6 +979,9 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         (["v1", "runs", id, "artifacts"], "GET") => artifacts(id, &caller, deps).await,
         (["v1", "runs", id, "artifacts", art, "download-url"], "POST") => {
             download_url(id, art, &caller, deps).await
+        }
+        (["v1", "runs", id, "watch", "ack"], "POST") => {
+            crate::watch_ack::ack(&req, id, &caller, deps).await
         }
         (["v1", "runs", id, "cancel"], "POST") => {
             let discard = req.query.get("discard").map(String::as_str) == Some("true");
@@ -975,6 +1013,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         (
             ["v1", "runs"]
             | ["v1", "direct", "runs" | "models"]
+            | ["v1", "direct", "runs", "check"]
             | ["v1", "runs", _]
             | [
                 "v1",
@@ -985,6 +1024,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
             ]
             | ["v1", "runs", _, "artifacts", _, "download-url"]
             | ["v1", "runs", _, "snapshot", "download-url"]
+            | ["v1", "runs", _, "watch", "ack"]
             | ["v1", "runs", _, "messages"]
             | ["v1", "runs", _, "messages", _]
             | ["v1", "runs", _, "messages", _, "withdraw"]
@@ -1043,15 +1083,22 @@ pub fn principal_matches(pattern: &str, arn: &str) -> bool {
     true
 }
 
-/// What `repo-gateway` would refuse about an entry, as the exact reason. A `cc:` name has to be covered by the stage's repository-name rule (a rule that lists the default entry
-/// also covers a repository made under the earlier names): the operator decides which other repositories are allowed. A review-record member that an older
-/// client still sends is not read.
+/// Whether the stage serves the CodeCommit repository `name` under its repository-name rule, as the repo-gateway decides it (`delivery::checks::codecommit_name_in`):
+/// a name the rule covers, a name of the earlier prefix under a rule that lists the default entry, or a name `--new-repo` makes (`hamh-e2e-new-<yyyymmdd>`,
+/// `hamh-e2e-ntier-<kind>-<yyyymmdd>`, the exact forms of [`harness_protocol::target::new_repo_refusal`]) under every rule. The start ([`crate::direct`],
+/// issue 1164) and `ham-admin repos allow` ([`allow_refusal`], issue 1184) both ask it, so the command a start's refusal names takes the name.
+pub(crate) fn repo_name_covered(names: &RepoNames, name: &str) -> bool {
+    names.allows(name)
+        || names.allows_earlier_name(name) // COMPAT-CAH-DATA
+        || harness_protocol::target::new_repo_refusal(name).is_none()
+}
+
+/// What `repo-gateway` would refuse about an entry, as the exact reason. A `cc:` name has to be covered as [`repo_name_covered`] says (the stage's
+/// repository-name rule; a rule that lists the default entry also covers a repository made under the earlier names; a name `--new-repo` makes is covered
+/// under every rule): the operator decides which other repositories are allowed. A review-record member that an older client still sends is not read.
 fn allow_refusal(r: &RepoAdminRequest, names: &RepoNames) -> Option<String> {
     match &r.target {
-        RepoTarget::CodeCommit { name }
-            if !names.allows(name) && !names.allows_earlier_name(name) // COMPAT-CAH-DATA
-            =>
-        {
+        RepoTarget::CodeCommit { name } if !repo_name_covered(names, name) => {
             Some(names.refusal(name))
         }
         _ => None,
@@ -1164,6 +1211,9 @@ pub fn run_summary(run: RunItem) -> RunSummary {
             .filter(|e| *e != harness_protocol::common::Engine::DEFAULT),
         // Issue 1114: the branch the run started from, as its request named it.
         base_ref: run.base_ref,
+        // Issue 1245: the watch session the run joined and what its readers acknowledged; both left out for a run without a session.
+        watch_session: run.watch_session,
+        watch_acks: run.watch_acks,
     }
 }
 
@@ -1227,24 +1277,40 @@ async fn get_run<S: Store, B: Blobs, E: Execution>(
         tokens_used,
         cost_usd: cost.as_ref().map_or(0.0, crate::cost::total_usd),
         links: RunLinks::default(),
-        cost,
+        cost: cost.map(Box::new),
     };
-    // Whether the service finds the run's session silent, by the rule of the run list. A run that waits for the user's answer is
-    // not silent: its events are read for that, only for a run that would otherwise be called silent.
-    {
-        let direct = usage
-            .agents
-            .iter()
-            .find(|a| a.agent_id == harness_protocol::direct::DIRECT_AGENT_ID);
-        if let Some(since) = crate::run_index::session_silent_since(
-            &detail.summary,
-            direct,
-            crate::input::unix_now(),
-        ) {
-            match crate::input::active_tail(&deps.store, run_id).await {
-                Ok((None, _)) => detail.summary.session_silent_since = Some(since),
-                Ok((Some(_), _)) => {}
-                Err(e) => logs.push(format!("session of run {run_id}: {e}")),
+    // Issue 1245: the open question of an active run (`needsInput`), as the run list fills it, from a tail read of the direct agent's
+    // events: a watch of a session reads each run by this route. A failed read leaves it out. Whether the service finds the run's
+    // session silent, by the rule of the run list; a run that waits for the user's answer is not silent.
+    if detail.summary.status == harness_protocol::goal::GoalStatus::Active {
+        match crate::input::active_tail(&deps.store, run_id).await {
+            Ok((brief, _)) => {
+                detail.summary.needs_input = brief.map(Box::new);
+                let direct = usage
+                    .agents
+                    .iter()
+                    .find(|a| a.agent_id == harness_protocol::direct::DIRECT_AGENT_ID);
+                detail.summary.session_silent_since = crate::run_index::session_silent_since(
+                    &detail.summary,
+                    direct,
+                    crate::input::unix_now(),
+                );
+            }
+            // As before: the failure is logged for a run whose session the service would call silent, the one case the read decides.
+            Err(e) => {
+                let direct = usage
+                    .agents
+                    .iter()
+                    .find(|a| a.agent_id == harness_protocol::direct::DIRECT_AGENT_ID);
+                if crate::run_index::session_silent_since(
+                    &detail.summary,
+                    direct,
+                    crate::input::unix_now(),
+                )
+                .is_some()
+                {
+                    logs.push(format!("session of run {run_id}: {e}"));
+                }
             }
         }
     }

@@ -960,6 +960,35 @@ const FROZEN: &[(&str, &str)] = &[
         "1.81.0",
         "9f0b5f79435fc24608ca2eff1a7222b252671087a1ac26f7161fec06d7e69ad3",
     ),
+    // 1.82.0 joins six changes. The first is the tokens-per-minute quota of a model (issue 1212): `ModelRow.tpmQuota` (openapi-v1.json,
+    // the `ModelQuota` type: code, account, region, state, value, reason, and the `QuotaState` words zero, available and unread), the quota of
+    // a model's route in the stage's own account as `GET /v1/direct/models` read it.
+    // The second is the record of a run the time limit ended before the self-check (issue 1240): `DirectSummary.selfCheckNotRun`
+    // (runtime.schema.json, the `DirectSelfCheckNotRun` type: redRecords), the record of a run the time limit ended before the engine ran the
+    // lifecycle self-check, and the observation kind `self_check_not_run` (runtime.schema.json and orchestration.schema.json), which
+    // run-session writes into `run.completed` from it and no worker writes into a summary.
+    // The third is the goal loop's stop on the run's completion event (issue 1235): `RunCompletedPayload.goalStop` (orchestration.schema.json,
+    // the `DirectGoalStop` type: rule, workFiles), which run-session writes on `run.completed` from the stop the run's summary recorded, so
+    // `ham watch --json` and `ham pull --json` show it. Issue 1196 adds no wire member: EVIDENCE.md reads the model of each goal-loop round
+    // from the summary's model, tries and switches.
+    // The fourth is the check of a start (issue 1201): the route `POST /v1/direct/runs/check` (`checkDirectRun`, openapi-v1.json), which takes
+    // the body of a start (`StartDirectRunRequest`) and answers `StartCheckResponse` (the target, `admissible`, `reasons` of `StartCheckReason`
+    // with the rule word `StartCheckRule`, and the optional `asRepo`, `StartCheckAsRepo`). New definitions and a new path only.
+    // The fifth is the watch session of a run (issue 1245): `StartDirectRunRequest.watchSession` (openapi-v1.json), the session of a
+    // coordinator's watch a run joins; `RunSummary.watchSession` and `RunSummary.watchAcks`, the session and the acknowledged transition ids,
+    // both left out for a run without a session; the Run item's `watchSession` and `watchAcks` (items.schema.json); and the route
+    // `POST /v1/runs/{runId}/watch/ack` (`ackWatchTransition`, `WatchAckRequest` and `WatchAckResponse`).
+    // The sixth is a message of the user the run ended before it went out (issue 1233): the observation kind `message_not_delivered` and its
+    // members `messageId`, `messageState` and `messageReason` (plain words) (runtime.schema.json and orchestration.schema.json,
+    // `DirectObservation`), with the state and the reason the control plane stored; the members are left out for every other kind, so an
+    // observation of another kind is byte for byte what it was.
+    // Every new member is optional and left out when absent, so a request, a summary or an event without them is byte for byte one of 1.81.0,
+    // which release 5.61 published: the line above keeps its published hash. Both OpenAPI documents change their info.version. The wire
+    // format of every other member is unchanged.
+    (
+        "1.82.0",
+        "a8d6197ef56928956d0d62e7584cb0016ba95f95648b6c6bec8059add90d01c1",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -2317,7 +2346,8 @@ fn i1193_frozen_1_80_0_is_a_new_line_and_the_released_1_79_0_line_did_not_move()
 }
 
 /// 1.81.0
-/// follows the 1.80.0 line, which release 5.60 published: that line keeps its hash, the new line differs from it, and it is the newest.
+/// follows the 1.80.0 line, which release 5.60 published: that line keeps its hash, the new line differs from it, and it was the newest until
+/// 1.82.0 followed it.
 /// Issue 470 was first pinned as a second 1.80.0 on a branch cut from the 5.60 integration; one version number names one protocol, so
 /// the change is the next version.
 #[test]
@@ -2335,7 +2365,132 @@ fn b458_frozen_1_81_0_is_a_new_line_and_the_released_1_80_0_line_did_not_move() 
     );
     assert_ne!(v180[0].1, v181[0].1);
     assert_eq!(next_line_after("1.80.0"), Some("1.81.0"));
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.81.0"));
+    // 1.82.0 (issues 1212, 1240, 1235, 1201, 1245 and 1233, one version) followed it: the line after it is that one's.
+    assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
+}
+
+/// 1.82.0 (issue 1212: `ModelRow.tpmQuota`, the tokens-per-minute quota of a model in the stage's own account) follows the 1.81.0 line, which keeps the
+/// hash release 5.61 published.
+#[test]
+fn i1212_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move() {
+    let v181: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.81.0").collect();
+    let v182: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.82.0").collect();
+    assert_eq!(
+        (v181.len(), v182.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v181[0].1,
+        "9f0b5f79435fc24608ca2eff1a7222b252671087a1ac26f7161fec06d7e69ad3"
+    );
+    assert_ne!(v181[0].1, v182[0].1);
+    assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.82.0"));
+}
+
+/// 1.82.0 (issue 1240: `DirectSummary.selfCheckNotRun` and the observation kind `self_check_not_run`) follows the 1.81.0 line, which release
+/// 5.61 published: that line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1240_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move() {
+    let v181: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.81.0").collect();
+    let v182: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.82.0").collect();
+    assert_eq!(
+        (v181.len(), v182.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v181[0].1,
+        "9f0b5f79435fc24608ca2eff1a7222b252671087a1ac26f7161fec06d7e69ad3"
+    );
+    assert_ne!(v181[0].1, v182[0].1);
+    assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.82.0"));
+}
+
+/// 1.82.0 (issue 1235: the goal loop's stop on `run.completed`, `RunCompletedPayload.goalStop`) follows the 1.81.0 line, which release 5.61
+/// published: that line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1235_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move() {
+    let v181: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.81.0").collect();
+    let v182: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.82.0").collect();
+    assert_eq!(
+        (v181.len(), v182.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v181[0].1,
+        "9f0b5f79435fc24608ca2eff1a7222b252671087a1ac26f7161fec06d7e69ad3"
+    );
+    assert_ne!(v181[0].1, v182[0].1);
+    assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.82.0"));
+}
+
+/// 1.82.0 (issue 1201: the route `POST /v1/direct/runs/check`, `checkDirectRun`, and its answer `StartCheckResponse`) follows the 1.81.0 line,
+/// which release 5.61 published: that line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1201_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move() {
+    let v181: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.81.0").collect();
+    let v182: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.82.0").collect();
+    assert_eq!(
+        (v181.len(), v182.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v181[0].1,
+        "9f0b5f79435fc24608ca2eff1a7222b252671087a1ac26f7161fec06d7e69ad3"
+    );
+    assert_ne!(v181[0].1, v182[0].1);
+    assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.82.0"));
+    // The line is the one of the crate's own version: a table that gained the line without the raise fails here.
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.82.0");
+}
+
+/// 1.82.0 (issue 1245: the watch session of a run, `StartDirectRunRequest.watchSession`, the summary's `watchSession` and `watchAcks`, and the
+/// route `POST /v1/runs/{runId}/watch/ack`) follows the 1.81.0 line, which release 5.61 published: that line keeps its hash, the new line
+/// differs from it, and it is the newest.
+#[test]
+fn i1245_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move() {
+    let v181: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.81.0").collect();
+    let v182: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.82.0").collect();
+    assert_eq!(
+        (v181.len(), v182.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v181[0].1,
+        "9f0b5f79435fc24608ca2eff1a7222b252671087a1ac26f7161fec06d7e69ad3"
+    );
+    assert_ne!(v181[0].1, v182[0].1);
+    assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.82.0"));
+}
+
+/// 1.82.0 (issue 1233: the observation `message_not_delivered` with `messageId`, `messageState` and `messageReason`) follows the 1.81.0
+/// line, which release 5.61 published: that line keeps its hash, the new line differs from it, and it is the newest.
+#[test]
+fn i1233_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move() {
+    let v181: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.81.0").collect();
+    let v182: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.82.0").collect();
+    assert_eq!(
+        (v181.len(), v182.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v181[0].1,
+        "9f0b5f79435fc24608ca2eff1a7222b252671087a1ac26f7161fec06d7e69ad3"
+    );
+    assert_ne!(v181[0].1, v182[0].1);
+    assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.82.0"));
+    assert_eq!(env!("CARGO_PKG_VERSION"), "1.82.0");
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.

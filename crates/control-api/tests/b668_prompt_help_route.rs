@@ -470,6 +470,7 @@ async fn b668_the_stage_adapter_answers_off_without_a_helper_and_asks_the_helper
         state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:hamh-live-run"
             .into(),
         ssm: client!(aws_sdk_ssm, none),
+        quotas: client!(aws_sdk_servicequotas, replay(vec![])),
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };

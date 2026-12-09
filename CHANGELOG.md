@@ -6,6 +6,53 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.62] - 2026-12-09
+
+### Added
+
+- A start with `--session <name>` registers the run in a watch session on the stage. `ham watch --session <name>` reads only the stage and prints each unacknowledged transition once. Watching does not resume runs, download artifacts, or answer runs.
+- Session watches report held, waiting, lost, paused, stalled, blocked, limited, complete, cleared, and stopped transitions. Each entry gives the transition reference, reason, zip artifact reference and SHA-256, pull request, and next command.
+- `ham watch --session <name>` prints a heartbeat line every `--heartbeat` seconds. It prints a stale line and exits with status 1 after `--stale-after` seconds without a complete read. Use `--once` to read the session once.
+- `ham watch --session <name> --ack <run>:<transition>` records an acknowledgment on the stage so later watches omit that transition.
+- A start with `--check` asks the stage whether it would admit the repository without starting a run. It prints `admissible` or `refused`, with each reason, who should act, and what to do. It exits with status 0 for admission or 1 for refusal.
+- `ham continue <run> --review [<text>]` starts a follow-up that reads the delivered change with the review round off. It writes only `review/FINDINGS.md` and delivers the review as a zip. `ham pull <review-run> --artifact findings` writes the report and a record tied to the reviewed commits.
+- `ham say <run> --status` lists every message you sent with its stored state and reason. It works after the run ends.
+- The setting `ui.signed_links` and the variable `HAMH_NO_SIGNED_LINKS` print links in `ham pull`, `ham pull --json` and `ham watch` without their signed query and name `ham link <run>`. The zip still downloads.
+- Repositories can supply `linux/arm64` container images as a toolchain in `.ham/toolchains`. In a `microvm` session, `ham-containers import <folder>` loads the images listed in `images.json` without a registry. `ham-containers check --image <ref>` reports a missing runtime, a missing image with its import command, or insufficient disk space.
+- The `model-quotas` check in `ham doctor` warns about each model with a zero or unreadable tokens-per-minute quota. A start on a model with a zero quota is refused with that reason.
+- Set command grace for one run with `--command-grace-minutes <minutes>` on a start, its settings row, or the terminal app's Options box. The range is 0 to 1440 minutes.
+- The default rules have a Commit identity section: a run commits with the session's existing Git identity and sets no other for the repository's commits. Tests can still set an identity in scratch repositories they create.
+- For Python projects without `requirements.txt`, the clean-checkout test report installs `[project]` dependencies and the `test`, `tests`, or `testing` extra from `pyproject.toml`. It does so before running test commands from the lifecycle log or goal card.
+
+### Changed
+
+- The no-progress rule counts command grace from the later of the last file change and the start of the newest command. Grace cannot extend beyond twice the grace period measured from the last file change. The final turn names the stop rule, and `harness-run-limits.md` lists the run's limits beside your rules.
+- A `--next` message sent during a retry after a provider failure goes out on the next try of that retry chain. `ham say` and the terminal app show the current try, the total tries, and when the message will go out.
+- Messages rejected before delivery because a run ended now appear in `ham watch`, the terminal app, and under “Messages not delivered” in `EVIDENCE.md`. Each entry shows the stored state and reason.
+- The 20-minute no-progress stop message now shows both counts the rule used.
+- `ham runs --json` now includes the goal loop's stop result for finished runs.
+- A run's record now notes if the time limit ended the run before its lifecycle self-check.
+- A run held with `--after` starts as soon as its predecessor delivers.
+- Run names and pull request titles use the `Task:` line when the prompt has exactly one such line.
+- Instructions for `ham resume` explain that runs started with files uploaded by `ham` continue with `ham continue <run>` and the same `--attach`. `ham runs` shows held runs in the `held` phase.
+- Before refusing an update because runs are active, the deploy prints one line per active run explaining what the new worker runtime version would do to it.
+- A digest in `.ham/toolchains` can be followed by spaces or tabs and a `#` comment. Filling a toolchain prints that format.
+- `bubblewrap` now runs in Instances sessions.
+- A refused `--compute instances` start now ends immediately with “Cline did not start” and the reason for refusal. It no longer reports a lost session.
+- A repository name refusal now shows a working command to allow that name.
+- The stage name `integrate` is now reserved.
+- When a run switches models after provider failures, the second line of its pull request description shows the run ID, chosen model, model it ran on, switch count, and wall time. A paragraph below lists each try's model and the failure that led to the last switch. If the paragraph is cut for length, it goes in a pull request comment.
+- When the run summary lists prompt tries, `EVIDENCE.md` includes a `Tries of the prompt` section. It lists each try's number, kind (`prompt`, `resume`, `instruction`, or `fresh_session`), start and end times, model, and result. Failed tries also show the failure detail.
+- When a run merges another run's branch, it puts that branch's record files unchanged under `.ham/lifecycle/runs/<run id>/`. The `lifecycle`, `research`, and `context` folders keep their names. This avoids record-file conflicts when merging parallel runs from the same base.
+
+### Fixed
+
+- The clean-checkout test report no longer reruns commands from lifecycle log rows already present at the run's base commit.
+- The Tests line keeps the first failing command's exit code in lists joined by `;` or newlines.
+- The test report records a `pytest -x` stop caused by a test module import failure as a collection error, not as failed tests.
+- `ham status <run>` and other unknown commands given a run reference now suggest the closest commands instead of reporting a prompt error.
+- When no test command is found, the reason names the Python test file patterns and the records folder that were checked.
+
 ## [5.61] - 2026-12-08
 
 ### Added

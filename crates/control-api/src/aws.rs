@@ -692,6 +692,73 @@ impl Store for DynamoStore {
         self.get(keys::run_pk(run_id), keys::goal_sk(None)).await
     }
 
+    /// Issue 1245: one conditional `UpdateItem` of the Run item's `watchAcks`: `list_append` onto `if_not_exists(..., [])`, while the item's
+    /// `watchSession` is the session, the list does not contain the id and holds fewer than [`MAX_WATCH_ACKS`] ids. It names one attribute,
+    /// so it erases nothing another writer set and leaves `version` alone. A failed condition leads to a consistent read of the item, which
+    /// says which part failed.
+    async fn record_watch_ack(
+        &self,
+        run_id: &str,
+        session: &str,
+        transition_id: &str,
+    ) -> Result<crate::watch_ack::AckWrite, StoreError> {
+        use crate::watch_ack::AckWrite;
+        use harness_protocol::session_watch::MAX_WATCH_ACKS;
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::META))
+            .update_expression("SET #acks = list_append(if_not_exists(#acks, :empty), :one)")
+            .condition_expression(
+                "#session = :session AND (attribute_not_exists(#acks) OR (NOT contains(#acks, :id) AND size(#acks) < :most))",
+            )
+            .expression_attribute_names("#acks", "watchAcks")
+            .expression_attribute_names("#session", "watchSession")
+            .expression_attribute_values(":empty", AttributeValue::L(vec![]))
+            .expression_attribute_values(":one", AttributeValue::L(vec![s(transition_id)]))
+            .expression_attribute_values(":session", s(session))
+            .expression_attribute_values(":id", s(transition_id))
+            .expression_attribute_values(":most", AttributeValue::N(MAX_WATCH_ACKS.to_string()))
+            .return_values(ReturnValue::UpdatedNew)
+            .send()
+            .await;
+        match res {
+            Ok(out) => {
+                let acks = out
+                    .attributes()
+                    .and_then(|a| a.get("watchAcks"))
+                    .and_then(|v| v.as_l().ok())
+                    .map(|l| l.iter().filter_map(|v| v.as_s().ok().cloned()).collect())
+                    .unwrap_or_else(|| vec![transition_id.to_string()]);
+                Ok(AckWrite::Recorded(acks))
+            }
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|se| se.is_conditional_check_failed_exception()) =>
+            {
+                Ok(match self.get_run(run_id).await? {
+                    Some(run) if run.watch_session.as_deref() != Some(session) => {
+                        AckWrite::NotWatched
+                    }
+                    Some(run) if run.watch_acks.iter().any(|a| a == transition_id) => {
+                        AckWrite::Known(run.watch_acks)
+                    }
+                    Some(run) if run.watch_acks.len() >= MAX_WATCH_ACKS => AckWrite::Full,
+                    // The condition failed and the item reads as if it should have passed: another writer raced it.
+                    Some(_) => {
+                        return Err(StoreError::Unavailable(format!(
+                            "the acknowledgment of run {run_id} raced another write"
+                        )));
+                    }
+                    None => AckWrite::NotWatched,
+                })
+            }
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+
     async fn list_runs(
         &self,
         owner: &str,
@@ -2038,6 +2105,9 @@ pub struct SfnExecution {
     pub client: aws_sdk_sfn::Client,
     pub state_machine_arn: String,
     pub ssm: aws_sdk_ssm::Client,
+    /// Issue 1212: Service Quotas, for the tokens-per-minute quota of a model in the stage's own account (`Execution::tpm_quota`). Each call names the row's
+    /// Region, so the client's own Region does not matter.
+    pub quotas: aws_sdk_servicequotas::Client,
     /// `/hamh/<stage>`: the deploy writes `<prefix>/deployment-digest` and
     /// `<prefix>/deployed-source-tree` after every stack is up.
     pub deployment_prefix: String,
@@ -2223,6 +2293,48 @@ impl Execution for SfnExecution {
             // The classes of the Instances parameter above: a read that may pass on a retry, and a read the stage's own setup refuses.
             Err(e) if may_pass(&e) => Err(unavailable(e)),
             Err(e) => Err(StoreError::NotSetUp(DisplayErrorContext(e).to_string())),
+        }
+    }
+
+    async fn tpm_quota(&self, region: &str, code: &str) -> crate::quota::QuotaRead {
+        use crate::quota::QuotaRead;
+        // Issue 1212: one GetServiceQuota of the one quota, in the row's Region (a per-call override of the client's Region). GetAWSDefaultServiceQuota
+        // is never called: the role is granted the quota resource only, and the default is not what the account allows when an applied value exists.
+        let res = self
+            .quotas
+            .get_service_quota()
+            .service_code(crate::quota::SERVICE_CODE)
+            .quota_code(code)
+            .customize()
+            .config_override(aws_sdk_servicequotas::config::Builder::default().region(
+                aws_sdk_servicequotas::config::Region::new(region.to_string()),
+            ))
+            .send()
+            .await;
+        match res {
+            Ok(out) => match out.quota().and_then(|q| q.value()) {
+                Some(v) => QuotaRead::Value(v),
+                None => QuotaRead::Unread("Service Quotas answered no value".into()),
+            },
+            Err(e) => {
+                let what = e.as_service_error().map(|se| {
+                    if se.is_no_such_resource_exception() {
+                        "the account has no applied value, so the AWS default holds (NoSuchResourceException)"
+                    } else if se.is_access_denied_exception() {
+                        "Service Quotas refused the read: the stage's role lacks servicequotas:GetServiceQuota (AccessDeniedException)"
+                    } else if se.is_too_many_requests_exception() {
+                        "the read was throttled (TooManyRequestsException)"
+                    } else if se.is_service_exception() {
+                        "Service Quotas failed (ServiceException)"
+                    } else {
+                        "Service Quotas refused the read"
+                    }
+                });
+                QuotaRead::Unread(match what {
+                    Some(w) => w.to_string(),
+                    None => format!("no answer from Service Quotas: {}", DisplayErrorContext(e)),
+                })
+            }
         }
     }
 

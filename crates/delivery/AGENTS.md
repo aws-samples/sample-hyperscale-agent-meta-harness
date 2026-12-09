@@ -153,10 +153,18 @@ builds the payloads of all three.
   harness commit (`Git::commit_tree`) of the head's tree whose only parent is `baseSha` (a pull request) or none (a zip), judges it with `Validator::judge_scan` (the
   path rules from `baseSha`, the secret scan over the export's commits only, the copy rule; a zip export of a run with a base is scanned over `base..T`, T a
   scratch commit of the same tree on the base that never leaves), and only when it passed writes it as the verified bundle and
-  `runs/<run>/deliverable/export.json` (`ExportRecord`: `kind: flattened`, `baseSha`, `sourceHeadSha`, `headSha`, `bundleSha256`); a write that fails is an
-  error. A violation of the bundle's own checks (bundle, branch, history, bundle size) refuses before any export. The export commit's message ends with the
+  `runs/<run>/deliverable/export.json` (`ExportRecord`: `kind: flattened`, `baseSha`, `judgedBaseSha`, `sourceHeadSha`, `headSha`, `bundleSha256`, `merges`); a
+  write that fails is an error. A violation of the bundle's own checks (bundle, branch, history, bundle size) refuses before any export. The export commit's message ends with the
   trailer `Harness-Export-Of: <source head>` (`export::EXPORT_TRAILER`); `push-pr` and the packager read only the verified bundle (their roles
   grant no other key) and, with `export::delivered_head`, deliver its harness branch tip when that commit's trailer names the plan's head.
+  Issue 1223 (tests `tests/i1223_flat_export.rs`): a flattened validation runs no rule over the original range (no `judge` of `base..head`, so its scan
+  neither costs time nor fails the export); `judge_scan`'s `name_as` names an export finding by the run's head; `judgedBaseSha` is the request's `baseSha` (a
+  zip too); `merges` counts the merge commits of the judged range `base..head` (`Git::merge_count`; for a follow-up judged from an earlier run's base it includes that run's merges, and the words say so) and the message ends with `export::merge_sentence`, which run-session's
+  `finalize::merge_sentence` repeats word for word (test `crates/run-session/tests/i1223_merge_words.rs`). `push-pr` and the packager download the bundle once (`bundle::download_verified`, then
+  `delivered_head` and `bundle::load_downloaded` read that file). The packager writes `## Flattened history` into EVIDENCE.md for an export
+  (`packager::Flattened`, `render_evidence_flat`: the source head, root commit or not, the base the export was judged from (a pull request's parent, a zip's
+  `judgedBaseSha`, which can differ from the Base row) or that it was judged from the empty tree, and whether `repo.bundle` holds each; tests `i1223_the_zip_of_`); `zip_holds`
+  reads from the empty tree when the bundle lacks the judged base, so its sentence can name more files than the run card; `copy_differs` of an export is `Unknown`.
 - The scan of the outgoing text:
   `push-pr` scans the pull request description and each comment, and the packager both EVIDENCE.md files as rendered
   and every evidence object as it will be zipped (`repo.bundle`, the code the gate scanned, is not scanned again), with the pinned gitleaks
@@ -223,6 +231,12 @@ builds the payloads of all three.
   `| Process | Round | Started | Ended | Ended as | Model calls | Files changed |` with a row per round (the last cell `not measured` for a round without `changedFiles`) (the engine's word in a code span, `no end line` for a
   round that had none, `unknown` for a time the log did not give), and a line with the count when rounds were left out. Without the member,
   and from the renderer called with the request alone, there is no section.
+- Tries and the models of the rounds (issue 1196; `RecordFacts.attempts`, `switches`, `model_id`, `tries_lines`, `round_model_lines`; tests
+  `tests/i1196_tries_table.rs`): when the summary lists `attempts`, a section `## Tries of the prompt` stands before the goal-loop rounds, one row per
+  try `| Try | Kind | Started | Ended | Model | Result | Detail |` (the wire words of the kind and the result; a try without `modelId` shows the
+  model the run was on when it started: the target of the last switch at or before that time, else `summary.model.id`). After the rounds table, a
+  section `## Models of the goal-loop rounds` names each round's model when it started and the switches during it, from the same records. The
+  rounds table keeps its columns. Without the members there is no section.
 - The copies a session could not save (`copies_sentence`; tests `tests/i1129_copy_failures.rs`): when `PackageRequest.direct.copies`
   is set, "What the harness did" has one paragraph more: how many copies of the session could not be saved, the time of one or the
   first and the last time, why the last one failed, how many copies were stored and the `ham pull <runId> --snapshot` command, or that

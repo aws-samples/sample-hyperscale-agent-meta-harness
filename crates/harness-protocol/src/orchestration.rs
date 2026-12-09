@@ -66,6 +66,11 @@ pub struct RunCompletedPayload {
     /// Never a claim about the work; left out when there is none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub observations: Vec<crate::direct::DirectObservation>,
+    /// Protocol 1.82.0 (issue 1235): the goal loop's stop the run's summary recorded (`rule` and, when the tree was counted, `workFiles`),
+    /// when its brake ended the run and the summary still describes what was delivered. A fact the harness recorded, never a claim about
+    /// the work. Left out for every other run, so such an event is byte for byte one of 1.81.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_stop: Option<crate::direct::DirectGoalStop>,
 }
 
 /// How a `run` execution ended without the run finishing, in Step Functions' own status words

@@ -112,6 +112,8 @@ fn summary(id: &str, status: GoalStatus, phase: GoalPhase, target: RunTarget) ->
         resume_mode: None,
         session: None,
         uploads: None,
+        watch_session: None,
+        watch_acks: Vec::new(),
     }
 }
 

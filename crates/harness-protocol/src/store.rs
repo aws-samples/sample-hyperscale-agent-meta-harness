@@ -357,6 +357,16 @@ pub struct RunItem {
     /// run's own condition came true while a deploy held the stage. It stays on the item when the run has started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_wait: Option<UpdateWait>,
+    /// Issue 1245 (protocol 1.82.0): the session of a coordinator's watch the start request named (`watchSession`). control-api writes it
+    /// once, in the creation; the run's summary carries it. Absent for a run without a session and for every item written before the member
+    /// existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_session: Option<String>,
+    /// Issue 1245 (protocol 1.82.0): the transition ids a reader of the session acknowledged, each once, at most
+    /// [`crate::session_watch::MAX_WATCH_ACKS`]. control-api appends one with a conditional update of this one attribute
+    /// (`POST /v1/runs/{runId}/watch/ack`); no other writer touches it. A new run (a retry or a resume included) starts with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watch_acks: Vec<String>,
     pub version: u64,
 }
 

@@ -386,6 +386,13 @@ pub fn effective(cfg: &Config, env: Env<'_>, key: Key) -> Effective {
                     Origin::Env(ham_core::config::NO_UPDATE_NOTICE),
                 )
             }),
+            // `HAMH_NO_SIGNED_LINKS` can only switch the whole links off (issue 1236): it is a layer only while it does.
+            Key::UiSignedLinks => ham_core::config::signed_links_forced_off(env).then(|| {
+                (
+                    "false".to_string(),
+                    Origin::Env(ham_core::config::NO_SIGNED_LINKS),
+                )
+            }),
             Key::UiNotify => var.is_some().then(|| {
                 (
                     notify_on(env, cfg).to_string(),

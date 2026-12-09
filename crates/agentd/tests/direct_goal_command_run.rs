@@ -13,8 +13,8 @@ use crate::direct_support;
 use agentd::direct::Deps;
 use agentd::direct::goal::command::CommandProbe;
 use agentd::direct::goal::settings::GoalSettings;
-use agentd::direct::goal::watch::Command;
-use agentd::direct::goal::{FINAL_PROMPT, GoalHook};
+use agentd::direct::goal::watch::{Command, StopKind};
+use agentd::direct::goal::{GoalHook, final_prompt_for};
 use agentd::direct::hooks::{DirectHook, Hooks};
 use common::{plugin_folder, scratch};
 use direct_support::{Direct, Opts, PROMPT, RUN, sha};
@@ -236,7 +236,16 @@ async fn the_same_polls_with_nothing_running_end_the_run_and_cline_writes_its_fi
     // the last turn: one prompt after the user's, the same session, and Cline's answer to it is the run's final message
     assert_eq!(
         d.prompts_received(),
-        [PROMPT.to_string(), FINAL_PROMPT.to_string()],
+        [
+            PROMPT.to_string(),
+            // issue 1234: the last turn names the rule that fired, the window of this run's settings
+            final_prompt_for(
+                StopKind::Window,
+                30,
+                Duration::from_secs(10),
+                Duration::from_secs(7200)
+            )
+        ],
         "{}",
         d.engine_trace()
     );
@@ -428,7 +437,16 @@ async fn a_round_in_flight_that_ends_inside_the_drain_gives_the_last_turn() {
     );
     assert_eq!(
         d.prompts_received(),
-        [PROMPT.to_string(), FINAL_PROMPT.to_string()],
+        [
+            PROMPT.to_string(),
+            // issue 1234: the last turn names the rule that fired, the calls in a row
+            final_prompt_for(
+                StopKind::Calls,
+                30,
+                Duration::from_secs(10),
+                Duration::from_secs(7200)
+            )
+        ],
         "{}",
         d.engine_trace()
     );

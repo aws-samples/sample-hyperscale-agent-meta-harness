@@ -1653,6 +1653,9 @@ fn files_apart(steps: &[&TestStep]) -> bool {
 
 /// The errors of a pytest stop while it collected the tests, from one line of output: `Interrupted: 381 errors during collection`, with
 /// pytest's border of `!` around it (it prints the line right before its last summary line and runs no test). `None` for any other line.
+/// pytest prints no such line when `-x` (`--maxfail`) stopped the collection (issue 1250): that stop is the second form of
+/// [`collection_stop`], read over several lines, a summary of errors only with as many `ERROR <path>` lines of modules
+/// ([`pytest_error_line`], [`errors_only_summary`]).
 pub fn collection_stop_line(line: &str) -> Option<u32> {
     let rest = line
         .trim()
@@ -1668,9 +1671,108 @@ pub fn collection_stop_line(line: &str) -> Option<u32> {
     .then_some(n)
 }
 
-/// The errors of the last pytest stop during collection in the output `tail` of a step ([`collection_stop_line`]).
+/// The errors of the last pytest stop during collection in the output `tail` of a step, in one of two forms:
+///
+/// 1. the line `Interrupted: N errors during collection` ([`collection_stop_line`]), which pytest prints when it stopped after collecting;
+/// 2. the stop of `-x` (`--maxfail`, issue 1250): a test module that cannot be imported stops the collection with exit 1, a
+///    `stopping after 1 failures` border and no `Interrupted:` line. The last pytest summary line of the tail counts only errors (one or
+///    more; warnings and deselected aside: [`errors_only_summary`]), and the lines of the short test summary in front of it (after its
+///    border `short test summary info`, and after the summary line before it) hold exactly that many lines `ERROR <path>` or
+///    `ERROR <path> - <message>` whose path has no `::` (a module, [`pytest_error_line`]) and no `ERROR` line of a test (`<path>::<test>`,
+///    an error of a test that ran).
+///
+/// Every other tail is no stop: an error of a test, fewer `ERROR` lines than errors (a tail that lost the start of the short summary), a
+/// tail with no short test summary (`-rN`), tests that ran beside the errors, a later summary of another run.
 pub fn collection_stop(tail: &str) -> Option<u32> {
-    tail.lines().rev().find_map(collection_stop_line)
+    tail.lines()
+        .rev()
+        .find_map(collection_stop_line)
+        .or_else(|| maxfail_collection_stop(tail))
+}
+
+/// The second form of [`collection_stop`]. Only the lines of pytest's short test summary are read: those after its border
+/// (`===== short test summary info =====`, [`is_short_summary_border`]), so a line a test printed that starts with `ERROR` names no module.
+fn maxfail_collection_stop(tail: &str) -> Option<u32> {
+    let lines: Vec<&str> = tail.lines().map(str::trim).collect();
+    let last = lines.iter().rposition(|l| is_pytest_summary(l))?;
+    let errors = errors_only_summary(lines[last])?;
+    let start = lines[..last]
+        .iter()
+        .rposition(|l| is_pytest_summary(l))
+        .map_or(0, |i| i + 1);
+    let border = start
+        + lines[start..last]
+            .iter()
+            .rposition(|l| is_short_summary_border(l))?;
+    let mut modules = 0u32;
+    for line in &lines[border + 1..last] {
+        match pytest_error_line(line) {
+            Some(true) => modules = modules.saturating_add(1),
+            Some(false) => return None,
+            None => {}
+        }
+    }
+    (modules == errors).then_some(errors)
+}
+
+/// The `<n> <word>` parts of a pytest summary line (`1 error in 0.02s`, `===== 5 passed, 2 errors in 1.20s =====`): comma-separated parts,
+/// then `in <time>s`, with pytest's border of `=` and `-` around it; no part for `no tests ran in <time>s`. `None` for a line of another shape.
+fn pytest_summary_parts(line: &str) -> Option<Vec<(u32, &str)>> {
+    let s = line.trim_matches(|c| c == '=' || c == '-' || c == ' ');
+    let idx = s.rfind(" in ")?;
+    let (head, rest) = (&s[..idx], &s[idx + 4..]);
+    let secs = rest.split_whitespace().next()?.strip_suffix('s')?;
+    if secs.is_empty() || !secs.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    if head == "no tests ran" {
+        return Some(Vec::new());
+    }
+    head.split(", ")
+        .map(|part| {
+            let mut words = part.split_whitespace();
+            let n = words.next()?.parse().ok()?;
+            Some((n, words.next()?))
+        })
+        .collect()
+}
+
+/// Whether `line` is the border pytest prints above its short test summary: `short test summary info` between runs of `=`.
+pub fn is_short_summary_border(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with('=')
+        && line.trim_matches(|c| c == '=' || c == ' ') == "short test summary info"
+}
+
+/// Whether `line` has the shape of a pytest summary line: comma-separated `<n> <word>` parts, or `no tests ran`, then `in <time>s`.
+pub fn is_pytest_summary(line: &str) -> bool {
+    pytest_summary_parts(line).is_some()
+}
+
+/// The errors of a pytest summary line that counts only errors, one or more (`1 error in 0.02s`, `2 errors, 1 warning in 0.09s`): warnings
+/// and deselected tests aside, no other word. `None` for any other line.
+pub fn errors_only_summary(line: &str) -> Option<u32> {
+    let mut errors = 0u32;
+    for (n, word) in pytest_summary_parts(line)? {
+        match word {
+            "error" | "errors" => errors = errors.saturating_add(n),
+            "warning" | "warnings" | "deselected" => {}
+            _ => return None,
+        }
+    }
+    (errors > 0).then_some(errors)
+}
+
+/// A line of pytest's short test summary that names an error: `ERROR <path>` or `ERROR <path> - <message>`. `Some(true)` when the path is a
+/// module (one word with no `::`: the module could not be collected), `Some(false)` for any other path (a test, `<path>::<test>`, whose
+/// setup or teardown failed), `None` for a line that is no such line.
+pub fn pytest_error_line(line: &str) -> Option<bool> {
+    let rest = line.strip_prefix("ERROR ")?;
+    let path = rest.split_once(" - ").map_or(rest, |(path, _)| path);
+    if path.is_empty() || path.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(!path.contains("::") && !path.contains(char::is_whitespace))
 }
 
 /// `1 error during collection` or `N errors during collection`.

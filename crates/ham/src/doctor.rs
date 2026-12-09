@@ -18,6 +18,10 @@
 //!   ("backend older than this ham"); it never changes the exit code.
 //! - `git-host`: the credential mode per target scheme.
 //! - `allowlist`: `GET /v1/repos` answered; the detail is the entry count.
+//! - `model-quotas` (issue 1212): from `GET /v1/direct/models`, the tokens-per-minute quota the stage read for each model in its own account (`tpmQuota`,
+//!   protocol 1.82.0; [`quota_check`]): a WARN that names each model whose quota is 0 with its code, account and Region and says a run on it is refused,
+//!   and each model whose quota was not read with the reason; PASS when every row was read and none is 0; a WARN with the error when the list cannot be read;
+//!   no line when no row carries the member (a backend before 1.82.0, a stage that reads no quota). Advice: it never fails and never changes the exit code.
 //! - `provider-data-sharing`: whether `run.provider_sharing` is on and which Bedrock data retention mode the account has in the stage's Region,
 //!   read with the user's own credentials (`GET /data-retention`). It is advice and never a failure: it warns when the setting is on and the mode does not
 //!   let such a model run (a mode other than `provider_data_share` and `aws_review`), says that ham switches it when such a run starts and names the AWS
@@ -280,6 +284,78 @@ pub async fn sharing_check<P: ControlPlane>(api: &Api<P>, setting_on: bool) -> O
     })
 }
 
+/// The `model-quotas` line (issue 1212) from the stage's model list (`GET /v1/direct/models`), or `None` when no row carries `tpmQuota` (a backend before
+/// protocol 1.82.0, a stage that reads no quota): a WARN that names each model whose tokens-per-minute quota is 0 with its code, account and Region and says a
+/// run on it is refused, and each model whose quota was not read with the reason; PASS when every row that carries the member was read above 0; a WARN with
+/// the error when the list cannot be read. It is advice and never a failure. Each model is named once, whatever the engines that list it.
+pub fn quota_check(
+    list: Result<&ham_core::models::ModelList, &dyn std::fmt::Display>,
+) -> Option<Check> {
+    use ham_core::models::QuotaState;
+    const NAME: &str = "model-quotas";
+    let list = match list {
+        Ok(l) => l,
+        Err(e) => return Some(warning(NAME, format!("GET /v1/direct/models: {e}"))),
+    };
+    let rows: Vec<_> = list
+        .models
+        .iter()
+        .filter_map(|m| m.tpm_quota.as_ref().map(|q| (m, q)))
+        .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let mut zero: Vec<String> = Vec::new();
+    let mut unread: Vec<String> = Vec::new();
+    let mut accounts: Vec<&str> = Vec::new();
+    for (m, q) in &rows {
+        if !accounts.contains(&q.account.as_str()) {
+            accounts.push(&q.account);
+        }
+        let named = format!(
+            "{} ({}) quota {} in account {} ({})",
+            m.name, m.id, q.code, q.account, q.region
+        );
+        let list = match q.state {
+            QuotaState::Zero => &mut zero,
+            QuotaState::Unread => &mut unread,
+            QuotaState::Available => continue,
+        };
+        let line = match q.state {
+            QuotaState::Unread => format!(
+                "{named}: {}",
+                q.reason.as_deref().unwrap_or("no reason given")
+            ),
+            _ => named,
+        };
+        if !list.contains(&line) {
+            list.push(line);
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if !zero.is_empty() {
+        parts.push(format!(
+            "tokens-per-minute quota 0, so a run on it is refused: {}",
+            zero.join("; ")
+        ));
+    }
+    if !unread.is_empty() {
+        parts.push(format!("quota not read: {}", unread.join("; ")));
+    }
+    Some(if parts.is_empty() {
+        check(
+            NAME,
+            true,
+            format!(
+                "every tokens-per-minute quota the stage read is above 0 (account {})",
+                accounts.join(", ")
+            ),
+        )
+    } else {
+        warning(NAME, parts.join(" | "))
+    })
+}
+
 /// The checks against `api` (`profile` names the credentials in the failure text), with no catalog age limit.
 pub async fn checks<P: ControlPlane>(api: &Api<P>, endpoint: &str, profile: &str) -> Doctor {
     checks_at(api, endpoint, profile, None, unix_now()).await
@@ -335,6 +411,15 @@ pub async fn checks_at<P: ControlPlane>(
             Vec::new()
         }
     };
+    // Issue 1212: the tokens-per-minute quotas the stage read for its models, after the allowlist; no line when its list carries none.
+    if let Some(c) = quota_check(
+        api.direct_models()
+            .await
+            .as_ref()
+            .map_err(|e| e as &dyn std::fmt::Display),
+    ) {
+        out.push(c);
+    }
     out.insert(
         versions_at,
         versions_check_for(

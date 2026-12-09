@@ -41,24 +41,67 @@ pub struct ExportRecord {
     pub kind: ExportKind,
     /// The verified target base the export commit sits on; `None` for a zip, whose bundle has one root commit.
     pub base_sha: Option<String>,
+    /// Issue 1223 (first review, finding 14): the base the export was judged from (`ValidateRequest.baseSha`), for a zip too, whose
+    /// bundle does not hold it. `None` for a run without a base, judged from the empty tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judged_base_sha: Option<String>,
     /// The head of the run whose final tree the export holds; its commits do not leave.
     pub source_head_sha: String,
     /// The export commit.
     pub head_sha: String,
     /// The SHA-256 of the published bundle (the run's verified bundle from now on).
     pub bundle_sha256: String,
+    /// Issue 1223 (finding 15): how many merge commits the judged range held (`base..head`, `base` the request's `baseSha`, which for a
+    /// follow-up can be an earlier run's base, so the count can include that run's merges; every commit of the head without a base).
+    /// The export is one commit of the final tree, so none of their ancestry leaves with it; absent when there was none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub merges: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// The message of the export commit. It names the run, the head whose tree it holds and the base, never a finding.
 pub fn export_message(run_id: &str, source_head: &str, base: Option<&str>) -> String {
+    export_message_with(run_id, source_head, base, 0)
+}
+
+/// [`export_message`] of a run whose judged range held `merges` merge commits (issue 1223, finding 15): the message then says that the
+/// export keeps none of their ancestry, so a merged branch is not an ancestor of the delivered commit.
+pub fn export_message_with(
+    run_id: &str,
+    source_head: &str,
+    base: Option<&str>,
+    merges: u64,
+) -> String {
     let on = match base {
         Some(b) => format!("on the base {b}"),
         None => "as one root commit".to_string(),
     };
+    let merged = match merges {
+        0 => String::new(),
+        n => format!(" {}", merge_sentence(n)),
+    };
     format!(
         "Deliver the work of run {run_id} as one commit\n\nThe harness flattened the run's history: this commit holds the final tree of \
          {source_head} {on}. The secret scan refused content of earlier commits, so those commits do not leave the harness; the run's \
-         snapshot keeps them.\n\n{EXPORT_TRAILER}{source_head}\n"
+         snapshot keeps them.{merged}\n\n{EXPORT_TRAILER}{source_head}\n"
+    )
+}
+
+/// Issue 1223 (finding 15): the sentence on the merge commits of a flattened run, in the export's message. It says what is counted:
+/// the merges of the judged range ([`ExportRecord::merges`]), which for a follow-up can include earlier runs' merges. The words are
+/// the ones run-session's `finalize` puts on the run card (`crates/run-session/tests/i1223_merge_words.rs` holds the two equal).
+pub fn merge_sentence(merges: u64) -> String {
+    let (commits, their) = if merges == 1 {
+        ("1 merge commit".to_string(), "its")
+    } else {
+        (format!("{merges} merge commits"), "their")
+    };
+    format!(
+        "The commits the export was judged over held {commits}; for a follow-up those of earlier runs judged with it count too. The \
+         export keeps none of {their} ancestry, so the merged changes arrive as changes of this one commit."
     )
 }
 
@@ -76,7 +119,17 @@ pub(crate) async fn flatten<B: Blobs, S: SecretScanner>(
     // The final tree of the head, named as git names it (`commit-tree` reads the revision).
     let tree = format!("{}^{{tree}}", r.head_sha);
     let when = v.git.commit_time(repo, &r.head_sha).await?;
-    let message = export_message(&r.run_id, &r.head_sha, parent);
+    let merges = v
+        .git
+        .merge_count(
+            repo,
+            &match r.base_sha.as_deref() {
+                Some(b) => format!("{b}..{}", r.head_sha),
+                None => r.head_sha.clone(),
+            },
+        )
+        .await?;
+    let message = export_message_with(&r.run_id, &r.head_sha, parent, merges);
     let head = v
         .git
         .commit_tree(repo, &tree, parent, &message, when)
@@ -105,6 +158,9 @@ pub(crate) async fn flatten<B: Blobs, S: SecretScanner>(
             &head,
             scan_base,
             scan_head,
+            // Issue 1223 (finding 15): the export commit and the scratch commit of a zip are in no repository of the run; a finding is
+            // named by the run's own head, which holds the same tree and which the repair session restores.
+            Some(&r.head_sha),
         )
         .await?;
     let mut out = ValidateOutput {
@@ -158,9 +214,11 @@ pub(crate) async fn flatten<B: Blobs, S: SecretScanner>(
     let record = ExportRecord {
         kind: ExportKind::Flattened,
         base_sha: parent.map(str::to_string),
+        judged_base_sha: r.base_sha.clone(),
         source_head_sha: r.head_sha.clone(),
         head_sha: head.clone(),
         bundle_sha256: sha256_hex,
+        merges,
     };
     // The delivery record beside the bundle it describes. Unlike the change record it is part of the delivery: a write that fails is an
     // error, and the machine retries the validation.
@@ -187,35 +245,32 @@ pub const EXPORT_TRAILER: &str = "Harness-Export-Of: ";
 
 /// The head a delivery Lambda that reads the verified bundle (repo-gateway `push-pr`, the packager) delivers for the plan's `head`: the
 /// export commit when the bundle's harness branch is a commit of the harness whose trailer names exactly that head, else `head`. It
-/// reads only the verified bundle (`bundle list-heads` and the commit's message), which both Lambdas may read. A bundle that is missing,
-/// does not verify or cannot be listed answers no export, and the caller's `load_verified` refuses it with its own reason; an export
-/// that the bundle names is then held to the same checks. The base of the export is its parent (`None`: a root commit, or no export).
-pub async fn delivered_head<B: Blobs>(
+/// reads the bundle the caller downloaded (issue 1223: the same download the caller then loads with `bundle::load_downloaded`, so the
+/// bundle is downloaded once): `bundle list-heads` and the commit's message. A bundle that is missing, does not verify or cannot be
+/// listed answers no export, and the caller's load refuses it with its own reason; an export that the bundle names is then held to the
+/// same checks. The base of the export is its parent (`None`: a root commit, or no export).
+pub async fn delivered_head(
     git: &crate::git::Git,
-    blobs: &B,
+    downloaded: &crate::bundle::Downloaded,
     work: &Path,
     run_id: &str,
     head: &str,
 ) -> Result<(String, Option<Option<String>>), DeliveryError> {
     let dir = work.join("export-probe");
     std::fs::create_dir_all(&dir)?;
-    let bundle = dir.join("verified.bundle");
-    if blobs
-        .get_to_file(&verified_bundle_key(run_id), &bundle)
-        .await?
-        .is_none()
-    {
+    let bundle = downloaded.path.as_path();
+    if downloaded.size_bytes.is_none() {
         return Ok((head.to_string(), None));
     }
     let repo = dir.join("repo.git");
     git.init_bare(&repo).await?;
     let branch = harness_ref(run_id)?;
-    // A bundle that does not verify or cannot be listed is the caller's to refuse (`load_verified` reads it next and says why): the probe
+    // A bundle that does not verify or cannot be listed is the caller's to refuse (`bundle::load_downloaded` reads it next and says why): the probe
     // answers no export then, so a corrupt bundle stays `Invalid` and is never retried as unavailable.
-    if git.bundle_verify(&repo, &bundle).await.is_err() {
+    if git.bundle_verify(&repo, bundle).await.is_err() {
         return Ok((head.to_string(), None));
     }
-    let Ok(heads) = git.bundle_heads(&repo, &bundle).await else {
+    let Ok(heads) = git.bundle_heads(&repo, bundle).await else {
         return Ok((head.to_string(), None));
     };
     let tip = heads
@@ -228,7 +283,7 @@ pub async fn delivered_head<B: Blobs>(
     let refspec = format!("+{}:{}", branch.as_str(), branch.as_str());
     git.fetch(
         &repo,
-        &crate::git::Remote::local(&bundle),
+        &crate::git::Remote::local(bundle),
         &[refspec.as_str()],
     )
     .await?;

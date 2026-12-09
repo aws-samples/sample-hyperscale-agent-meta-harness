@@ -36,6 +36,8 @@ aws-sdk-bedrockagentcorecontrol.workspace = true
 aws-sdk-dynamodb.workspace = true
 aws-sdk-kms.workspace = true
 aws-sdk-s3.workspace = true
+# Issue 1205: the start of the run machine for a run that waited for a run that has just delivered.
+aws-sdk-sfn.workspace = true
 aws-sdk-ssm.workspace = true
 aws-sdk-sts.workspace = true
 base64.workspace = true

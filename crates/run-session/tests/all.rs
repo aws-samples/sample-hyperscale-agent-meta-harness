@@ -141,11 +141,31 @@ mod i1161_start_commit;
 
 mod i1174_goal_stop_stalled;
 
+mod i1191_task_title;
+
 mod i1193_prepare_fetch_branches;
+
+mod i1196_switch_comment;
+
+mod i1205_wake;
+
+mod i1205_wake_aws;
+
+mod i1206_refused_start;
 
 mod i1213_after_done;
 
+mod i1223_merge_words;
+
+mod i1223_repair_time;
+
 mod i1226_repair_claims;
+
+mod i1235_outcome_code;
+
+mod i1240_self_check_not_run;
+
+mod i1233_message_not_delivered;
 
 mod i906_detail_words;
 

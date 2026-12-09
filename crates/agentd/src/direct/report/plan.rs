@@ -23,8 +23,9 @@
 //!    package), one discovery, as a step of its own, for each place a discovery has to start in, so that every file is run; a file with a name
 //!    the discovery's pattern `test*.py` leaves out (`*_test.py`) gives pytest, which collects it.
 //!
-//! A tree that gives none of these is `Plan::NoCommand` with the list of what the plan looked for ([`NO_COMMAND_REASON`]); a `.ham/test-command` file
-//! names the command of any other layout.
+//! A tree that gives none of these is `Plan::NoCommand` with the list of what the plan looked for ([`no_command_reason`]: [`NO_COMMAND_REASON`]
+//! with no `.ham/records`), which names the folder the run log and the goal card were read in and the Python test files with their folders
+//! (issue 1238); a `.ham/test-command` file names the command of any other layout.
 //!
 //! A row of the log that names a part of a suite (a test file, a test id, a name filter: [`is_focused`]) is never a command of the plan: a part
 //! must not stand for the suite. When such rows are the only ones of their language,
@@ -56,7 +57,9 @@
 //! `requirements.txt` the report's own virtual environment ([`VENV_INSTALL`]), in which the tests then run. Test commands that come from the
 //! lifecycle log or the goal card (sources 2 and 3) are the model's own lines and carry no install, so the plan puts the same install steps in
 //! front of them, each right before the first command it serves; the Node install also stands before a command that
-//! may use the packages without naming a Node tool (`make test`). An install the report adds is the
+//! may use the packages without naming a Node tool (`make test`). For those commands only, a tree with no `requirements.txt` whose
+//! `pyproject.toml` names the packages of its tests in a `test`, `tests` or `testing` extra gets the same environment with the packages of
+//! `[project] dependencies` and of that extra ([`test_extra_install`], issue 1250). An install the report adds is the
 //! [`Install`] of the commands that need it: when it fails, only those commands are not run, and a logged Python command that was moved into the
 //! virtual environment runs as the log wrote it ([`PlannedStep::fallback`]). A plain Python layout whose packages are named by a file the report has no install step for
 //! (`pyproject.toml`, `Pipfile`, `setup.py`, `setup.cfg`, a requirements file besides `requirements.txt`) is not run, and the reason says so:
@@ -81,6 +84,7 @@ use harness_protocol::direct::{
     LeftOutWhy, LoggedRun, MAX_PLAN_LINE_COMMAND_CHARS, MAX_REPORT_COMMAND_CHARS, MAX_REPORT_STEPS,
     NO_COMMAND_FOUND_TESTS, PLAN_NOTE_COMMAND, TestCommandSource, TestStepRole, test_command_line,
 };
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
@@ -89,7 +93,8 @@ use std::path::Path;
 pub enum Install {
     /// The Node packages at the root of the tree: `npm ci`, `npm install` or `pnpm install --frozen-lockfile`.
     Node,
-    /// The report's virtual environment with the packages of `requirements.txt` ([`VENV_INSTALL`]).
+    /// The report's virtual environment with the packages of `requirements.txt` ([`VENV_INSTALL`]), or with the packages of a
+    /// `pyproject.toml` test extra (issue 1250).
     Venv,
 }
 
@@ -123,8 +128,42 @@ pub use harness_protocol::direct::MAX_TEST_STEPS;
 /// The largest source file read.
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 
+/// The words of [`no_command_reason`] before the folder of the run log and the goal card.
+macro_rules! looked_for_before_records {
+    () => {
+        "it looked for .ham/test-command, test runs in the lifecycle log and numbered checks on the goal card"
+    };
+}
+/// The words of [`no_command_reason`] after the folder of the run log and the goal card.
+macro_rules! looked_for_after_records {
+    () => {
+        ", scripts/test-all.sh, pytest settings, test_*.py or *_test.py files at the root or in tests/ or test/, a package.json test script, go.mod, Cargo.toml, pom.xml and build.gradle with gradlew; a .ham/test-command file in the repository, or a file sent with --test-command, names the command"
+    };
+}
+
 /// Why a plan has no command: what it looked for, in the order it looked, and how a repository names the command of another layout.
-pub const NO_COMMAND_REASON: &str = "it looked for .ham/test-command, test runs in the lifecycle log, numbered checks on the goal card, scripts/test-all.sh, pytest settings or test_*.py files, a package.json test script, go.mod, Cargo.toml, pom.xml and build.gradle with gradlew; a .ham/test-command file in the repository, or a file sent with --test-command, names the command";
+/// This is the reason of a tree with no `.ham/records`, whose run log and goal card are read in `.ham/lifecycle` ([`no_command_reason`],
+/// issue 1238).
+pub const NO_COMMAND_REASON: &str = concat!(
+    looked_for_before_records!(),
+    " in .ham/lifecycle",
+    looked_for_after_records!()
+);
+
+/// [`NO_COMMAND_REASON`] with the folder the plan read the run log and the goal card in (issue 1238): [`Records::dir`], `.ham/lifecycle` with no
+/// `.ham/records`, `<folder>/lifecycle` for a folder it names; with the records off the reason says that neither was read. A folder is at
+/// most 100 bytes, so the reason stays well inside the 1,000 characters of a report's reason.
+pub fn no_command_reason(records: &Records) -> String {
+    let place = match records.dir() {
+        Some(dir) => format!(" in {dir}"),
+        None => " (not read: the records are off)".to_string(),
+    };
+    format!(
+        "{}{place}{}",
+        looked_for_before_records!(),
+        looked_for_after_records!()
+    )
+}
 
 /// The folders of a plain Python layout's tests, besides the root.
 const PLAIN_TEST_DIRS: [&str; 2] = ["tests", "test"];
@@ -389,6 +428,34 @@ pub(crate) fn names_base(note: &str) -> bool {
     })
 }
 
+/// Words a model writes in the command column for "the command I ran before" (issue 1231): `pytest same`, `npm test ditto`.
+const SHORTHAND_WORDS: [&str; 7] = [
+    "same", "ditto", "idem", "above", "previous", "prev", "likewise",
+];
+
+/// Short options of pytest whose next word is their value (`pytest -k same`); a long option without `=` may take one too.
+const VALUE_OPTIONS: [&str; 6] = ["-k", "-m", "-p", "-c", "-o", "-n"];
+
+/// Whether `command`, a pytest command of plain words ([`pytest_words`]), holds a word of [`SHORTHAND_WORDS`] (any letter case) after its program
+/// that names nothing in the tree and is not the value of the option before it (issue 1231). pytest reads such a word as a path, so the row stands
+/// for another command and is not one the report can run. Other runners are not read: `cargo test same` filters tests by name.
+fn names_shorthand(root: &Path, command: &str) -> bool {
+    if pytest_words(command).is_none() {
+        return false;
+    }
+    let Ok(Parsed::Plain { argv, .. }) = classify(command) else {
+        return false;
+    };
+    (1..argv.len()).any(|i| {
+        let prev = argv[i - 1].as_str();
+        let a_value = i >= 2
+            && (VALUE_OPTIONS.contains(&prev) || (prev.starts_with("--") && !prev.contains('=')));
+        SHORTHAND_WORDS.contains(&argv[i].to_ascii_lowercase().as_str())
+            && !a_value
+            && !root.join(&argv[i]).exists()
+    })
+}
+
 /// A `RUN | <command> | exit <code> | pass <n or unknown> fail <n or unknown> | <summary>` line of the lifecycle log.
 pub fn parse_log_line(line: &str) -> Option<(String, LoggedRun)> {
     let rest = line.trim().strip_prefix("RUN | ")?;
@@ -617,8 +684,12 @@ struct LoggedRow {
 }
 
 /// Every plain test command of the lifecycle log made fit for the clean checkout, in the order of each command's last run.
-fn logged_commands(root: &Path, records: &Records) -> Vec<(String, LoggedRun)> {
-    logged_rows(root, records)
+fn logged_commands(
+    root: &Path,
+    records: &Records,
+    base_log: Option<&str>,
+) -> Vec<(String, LoggedRun)> {
+    logged_rows(root, records, base_log)
         .into_iter()
         .filter(|r| !r.focused)
         .map(|r| (r.command, r.logged))
@@ -627,12 +698,24 @@ fn logged_commands(root: &Path, records: &Records) -> Vec<(String, LoggedRun)> {
 
 /// Every test command of the lifecycle log made fit for the clean checkout, in the order of each command's last run: the whole-suite commands
 /// and, marked, the ones that name a part of a suite. The two kinds never share a command, so each list is what it would be alone.
-fn logged_rows(root: &Path, records: &Records) -> Vec<LoggedRow> {
+///
+/// `base_log` is the text of the log at the run's base commit (issue 1231): a line it held is a row of an earlier run, so each such line of
+/// the log is passed over once for each time the base held it, and a row this run added is read whatever command it ran. `None` (no base)
+/// reads every row.
+fn logged_rows(root: &Path, records: &Records, base_log: Option<&str>) -> Vec<LoggedRow> {
     let Some(text) = records.log().and_then(|rel| read_source(root, &rel)) else {
         return Vec::new();
     };
+    let mut held: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in base_log.unwrap_or_default().lines() {
+        *held.entry(line.trim()).or_default() += 1;
+    }
     let mut seen: Vec<LoggedRow> = Vec::new();
     for line in text.lines() {
+        if let Some(n) = held.get_mut(line.trim()).filter(|n| **n > 0) {
+            *n -= 1;
+            continue;
+        }
         let Some((column, logged)) = parse_log_line(line) else {
             continue;
         };
@@ -645,6 +728,10 @@ fn logged_rows(root: &Path, records: &Records) -> Vec<LoggedRow> {
         let (command, prose) = without_prose(root, &strip_timeout(&without_notes));
         // A run the note places at the base commit was made outside this checkout: the report has nothing to set beside it.
         if names_base(notes) || names_base(&prose) {
+            continue;
+        }
+        // `pytest same`: a word that stands for an earlier command is no argument, and the row names no command to run (issue 1231).
+        if names_shorthand(root, &command) {
             continue;
         }
         if !test_command(&command) {
@@ -671,9 +758,9 @@ fn logged_rows(root: &Path, records: &Records) -> Vec<LoggedRow> {
 
 /// The test scripts of the repository that the log or the goal card ran, as `bash <script>` steps in the order of [`script_rank`]; a
 /// script named `test-all` stands for the others. Empty when neither source ran a script of the tree.
-fn entry_scripts(root: &Path, records: &Records) -> Vec<PlannedStep> {
+fn entry_scripts(root: &Path, records: &Records, base_log: Option<&str>) -> Vec<PlannedStep> {
     let mut found: Vec<(String, String, TestCommandSource, Option<LoggedRun>)> = Vec::new();
-    let from_log = logged_commands(root, records);
+    let from_log = logged_commands(root, records, base_log);
     let from_goal = goal_commands(root, records);
     // The log's commands are in the order of each one's last run, so the walk from the end meets the latest run of a script first, whatever the
     // spelling of that run (`CI=1 bash scripts/x.sh` or the bare form): the step and the row beside it are the model's last word on the script
@@ -1693,6 +1780,166 @@ fn needs_no_node(command: &str) -> bool {
     })
 }
 
+/// The start of the install step of a `pyproject.toml` test extra ([`test_extra_install`]): the report's virtual environment, as for
+/// `requirements.txt` ([`VENV_INSTALL`]), and pip with the requirements after it.
+const VENV_PIP_INSTALL: &str =
+    "python3 -m venv --system-site-packages .ham-venv && .ham-venv/bin/python -m pip install -q";
+/// The names of the extra of `[project.optional-dependencies]` that holds the packages of the tests, in the order they are looked for
+/// (issue 1250): the first one the file has is installed.
+const TEST_EXTRAS: [&str; 3] = ["test", "tests", "testing"];
+
+/// A key or a table name of TOML without its blanks and quotes: `"optional-dependencies" . test` is `optional-dependencies.test`.
+fn bare_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
+        .collect()
+}
+
+/// An extra of `[project.optional-dependencies]`: its name in normal form and its requirements.
+type Extra = (String, Vec<String>);
+
+/// The `[project]` arrays of a `pyproject.toml` that [`test_extra_install`] reads: the `dependencies` and every extra of
+/// `optional-dependencies` whose name is one of [`TEST_EXTRAS`], each as its strings. `None` when the reading is not sure what the file
+/// says: a value of any key that never closes or holds a string that does not end, a value of one of these keys that is no array of
+/// strings, an inline table of the extras that the reading cannot split. The keys are read in the table form (`[project]`,
+/// `[project.optional-dependencies]`), as dotted keys (`project.dependencies`, `optional-dependencies.test` under `[project]`) and in the
+/// inline form (`optional-dependencies = {test = [...]}`).
+fn project_test_arrays(text: &str) -> Option<(Vec<String>, Vec<Extra>)> {
+    const EXTRAS_KEY: &str = "project.optional-dependencies";
+    let test_extra = |name: &str| TEST_EXTRAS.contains(&package_name(name).as_str());
+    // A value that is one array of strings, and nothing else.
+    let array = |buf: &str| {
+        let (depth, strings) = array_state(buf)?;
+        (depth == 0 && buf.starts_with('[') && buf.ends_with(']') && !buf.contains('{'))
+            .then_some(strings)
+    };
+    let mut dependencies = Vec::new();
+    let mut extras: Vec<Extra> = Vec::new();
+    let mut table = String::new();
+    let mut lines = text.lines();
+    while let Some(raw) = lines.next() {
+        let line = without_comment(raw).unwrap_or(raw).trim();
+        if let Some(header) = line.strip_prefix('[') {
+            table = bare_key(
+                header
+                    .trim_start_matches('[')
+                    .split(']')
+                    .next()
+                    .unwrap_or_default(),
+            );
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = bare_key(key);
+        let path = if table.is_empty() {
+            key
+        } else {
+            format!("{table}.{key}")
+        };
+        // The value may run over several lines: read on until its brackets close.
+        let mut buf = value.trim().to_string();
+        while array_state(&buf).is_none_or(|(depth, _)| depth > 0) {
+            let next = lines.next()?;
+            buf.push(' ');
+            buf.push_str(without_comment(next).unwrap_or(next).trim());
+        }
+        if path == "project.dependencies" {
+            dependencies = array(&buf)?;
+        } else if path == EXTRAS_KEY {
+            for (name, value) in inline_table(&buf)? {
+                if test_extra(&name) {
+                    extras.push((package_name(&name), array(&value)?));
+                }
+            }
+        } else if let Some(name) = path
+            .strip_prefix(EXTRAS_KEY)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .filter(|name| !name.contains('.') && test_extra(name))
+        {
+            extras.push((package_name(name), array(&buf)?));
+        }
+    }
+    Some((dependencies, extras))
+}
+
+/// The keys and values of a TOML inline table (`{test = ["pytest"], docs = ["sphinx"]}`), split at the commas outside strings and
+/// brackets. `None` for a value that is no such table or that the reading cannot split.
+fn inline_table(value: &str) -> Option<Vec<(String, String)>> {
+    let inner = value.trim().strip_prefix('{')?.strip_suffix('}')?;
+    let mut parts = vec![String::new()];
+    let (mut depth, mut quote, mut escaped) = (0i32, None::<char>, false);
+    for c in inner.chars() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(q) if c == '\\' && q == '"' => escaped = true,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '"' | '\'' => quote = Some(c),
+                '[' | '{' => depth += 1,
+                ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(String::new());
+                    continue;
+                }
+                _ => {}
+            },
+        }
+        parts.last_mut()?.push(c);
+    }
+    if quote.is_some() || depth != 0 {
+        return None;
+    }
+    parts
+        .into_iter()
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| {
+            let (key, value) = p.split_once('=')?;
+            Some((bare_key(key), value.trim().to_string()))
+        })
+        .collect()
+}
+
+/// The install step of a Python tree whose `pyproject.toml` names the packages of its tests in an extra of `[project.optional-dependencies]`
+/// called `test`, `tests` or `testing` (the first of these it has; issue 1250): the report's virtual environment ([`VENV_PIP_INSTALL`])
+/// with the requirements of `[project] dependencies` and of that extra, each one shell word ([`shell_word`]). The project itself is not
+/// built or installed, as for `requirements.txt`: a requirement that names the project with one of its extras ([`names_own_extra`]) is
+/// left out. `None`, so that the commands run as written, for a tree with no such extra, when every requirement names a package the image
+/// carries ([`image_package`]), when a requirement is empty, starts with `-` (an option of pip), holds `://` (a URL) or a control
+/// character, when the reading is not sure of the file ([`project_test_arrays`]), and when the step would be longer than
+/// [`MAX_REPORT_COMMAND_CHARS`]. `[dependency-groups]`, Poetry, a `Pipfile` and `setup.py` get no step.
+fn test_extra_install(root: &Path) -> Option<String> {
+    let text = read_source(root, "pyproject.toml")?;
+    let (dependencies, extras) = project_test_arrays(&text)?;
+    let (_, extra) = TEST_EXTRAS
+        .iter()
+        .find_map(|name| extras.iter().find(|(n, _)| n == name))?;
+    let own = project_name(&text);
+    let refused = |r: &&String| {
+        r.trim().is_empty()
+            || r.trim().starts_with('-')
+            || r.contains("://")
+            || r.chars().any(char::is_control)
+    };
+    if dependencies.iter().chain(extra).any(|r| refused(&r)) {
+        return None;
+    }
+    let requirements: Vec<&str> = dependencies
+        .iter()
+        .chain(extra)
+        .map(|r| r.trim())
+        .filter(|r| !own.as_deref().is_some_and(|own| names_own_extra(r, own)))
+        .collect();
+    if requirements.iter().all(|r| image_package(r)) {
+        return None;
+    }
+    let words: Vec<String> = requirements.iter().map(|r| shell_word(r)).collect();
+    let command = format!("{VENV_PIP_INSTALL} {}", words.join(" "));
+    (command.chars().count() <= MAX_REPORT_COMMAND_CHARS).then_some(command)
+}
+
 /// The steps of test commands that came from the lifecycle log or the goal card, with the install steps their tree needs. The
 /// commands are the model's own lines and carry no install, and a clean checkout has no `node_modules` and none of the packages the session
 /// installed: `npm test` then fails to load a test file of code whose tests pass. The install steps are the ones the detection knows:
@@ -1702,7 +1949,9 @@ fn needs_no_node(command: &str) -> bool {
 ///   anything [`needs_no_node`] does not know), and after the commands of other languages that come first, so that a Go suite listed first runs first.
 ///   Only the commands that start a Node tool are stopped when it fails;
 /// - a plain Python command at the root of a tree with a `requirements.txt` runs in the report's virtual environment ([`in_venv`]), which
-///   [`VENV_INSTALL`] makes right before the first such command; the command as it was written is its [`PlannedStep::fallback`].
+///   [`VENV_INSTALL`] makes right before the first such command; the command as it was written is its [`PlannedStep::fallback`]. A tree with
+///   no `requirements.txt` whose `pyproject.toml` names the packages of its tests in a `test`, `tests` or `testing` extra gets the same
+///   environment with those packages ([`test_extra_install`], issue 1250).
 ///
 /// A command that changes the folder, a command of another runner and a Python command the shell has to read stay as they are and bring no
 /// install. An install step that fails stops only the commands that need it (`report::run_steps`): they are listed as not run, and a Python
@@ -1713,7 +1962,11 @@ fn with_installs(root: &Path, steps: Vec<PlannedStep>) -> Vec<PlannedStep> {
     let needs_node = |s: &PlannedStep| works_at_root(&s.command) && runs_node(&s.command);
     // The Node install is added only when some command needs it.
     let node = node_install(root).filter(|_| steps.iter().any(needs_node));
-    let venv = has_file(root, "requirements.txt");
+    let venv = if has_file(root, "requirements.txt") {
+        Some(VENV_INSTALL.to_string())
+    } else {
+        test_extra_install(root)
+    };
     let (mut node_placed, mut venv_placed) = (false, false);
     let mut out = Vec::new();
     for mut s in steps {
@@ -1727,12 +1980,11 @@ fn with_installs(root: &Path, steps: Vec<PlannedStep>) -> Vec<PlannedStep> {
         }
         if serves {
             s.install = Some(Install::Node);
-        } else if venv && let Some(command) = in_venv(&s.command) {
+        } else if let Some(venv) = &venv
+            && let Some(command) = in_venv(&s.command)
+        {
             if !venv_placed {
-                out.push(of_install(
-                    Install::Venv,
-                    step(Setup, Detected, VENV_INSTALL),
-                ));
+                out.push(of_install(Install::Venv, step(Setup, Detected, venv)));
                 venv_placed = true;
             }
             s.fallback = Some(std::mem::replace(&mut s.command, command));
@@ -2632,6 +2884,12 @@ fn with_left_out(why: String, rows: &[LoggedRow]) -> String {
 /// the module checked at startup): its lines come first, before `.ham/test-command` of the tree and every other source, and are run as they
 /// are, so no row of the lifecycle log was left out of the plan. `None` is [`plan_with_notes`].
 pub fn plan_with_sent(tree: &Path, sent: Option<&str>) -> (Plan, PlanNotes) {
+    plan_for_run(tree, sent, None)
+}
+
+/// The plan of a run: [`plan_with_sent`] with the text of the lifecycle log as the run's base commit held it (issue 1231). `None` when the run
+/// has no base; an empty text when the base had no log.
+pub fn plan_for_run(tree: &Path, sent: Option<&str>, base_log: Option<&str>) -> (Plan, PlanNotes) {
     if let Some(text) = sent
         && tree.canonicalize().is_ok()
     {
@@ -2640,11 +2898,16 @@ pub fn plan_with_sent(tree: &Path, sent: Option<&str>) -> (Plan, PlanNotes) {
             return (Plan::Steps(steps), PlanNotes::default());
         }
     }
-    plan_with_notes(tree)
+    plan_with_base(tree, base_log)
 }
 
 /// The plan for the tree at `tree`, and what it says of the test commands of the lifecycle log that it left out.
 pub fn plan_with_notes(tree: &Path) -> (Plan, PlanNotes) {
+    plan_with_base(tree, None)
+}
+
+/// [`plan_with_notes`] without the rows the log held at the run's base commit (`base_log`, issue 1231; `None` reads every row).
+fn plan_with_base(tree: &Path, base_log: Option<&str>) -> (Plan, PlanNotes) {
     let Ok(root) = tree.canonicalize() else {
         return (
             Plan::NoCommand("the clean checkout cannot be read".into()),
@@ -2654,12 +2917,15 @@ pub fn plan_with_notes(tree: &Path) -> (Plan, PlanNotes) {
     let records = Records::read(&root);
     let has_test = |steps: &[PlannedStep]| steps.iter().any(|s| s.role == TestStepRole::Test);
     // The project's own statement and its own scripts are run as they are: the log did not make that plan, so none of its rows was left out of it.
-    for steps in [from_command_file(&root), entry_scripts(&root, &records)] {
+    for steps in [
+        from_command_file(&root),
+        entry_scripts(&root, &records, base_log),
+    ] {
         if has_test(&steps) {
             return (Plan::Steps(steps), PlanNotes::default());
         }
     }
-    let rows = logged_rows(&root, &records);
+    let rows = logged_rows(&root, &records, base_log);
     // Each source with whether its commands are the model's own lines, which carry no install step (the log and the goal card).
     for (source, (steps, typed_by_the_model)) in [
         (from_log(&rows), true),
@@ -2689,7 +2955,7 @@ pub fn plan_with_notes(tree: &Path) -> (Plan, PlanNotes) {
     if has_test(&steps) {
         return (Plan::Steps(steps), notes);
     }
-    let why = plain_layout_not_run(&root).unwrap_or_else(|| NO_COMMAND_REASON.into());
+    let why = plain_layout_not_run(&root).unwrap_or_else(|| no_command_reason(&records));
     (
         Plan::NoCommand(with_left_out(why, &rows)),
         PlanNotes::default(),

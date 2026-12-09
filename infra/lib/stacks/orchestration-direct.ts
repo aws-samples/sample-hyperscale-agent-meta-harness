@@ -5,7 +5,8 @@
 // gives up after two retries in three minutes, so a run whose execution failed while the function could not start would stay `active`.
 //
 // run-session is the only Lambda that invokes the worker runtime and mints `harness-worker-session` credentials. It holds no CodeBuild, CodeCommit or
-// Step Functions grant, and one Bedrock grant: `InvokeUtilityModel`, `bedrock:InvokeModel` on the ARNs of the utility model that
+// Step Functions grant other than `StartWaitingRun` (issue 1205: StartExecution of the run machine alone, for a run held with --after the run that
+// finalize delivered, found with `WaitingRuns`, a Query of the index GSI1 alone), and one Bedrock grant: `InvokeUtilityModel`, `bedrock:InvokeModel` on the ARNs of the utility model that
 // `HAMH_UTILITY_MODEL` selects (config.ts `resolveUtilityModel`), for the run names; absent when the setting is `off`. The machine's first state
 // asks run-session to name the run without waiting, so the function has an event config (one retry, ten minutes). The machine's role may invoke
 // run-session and the three delivery Lambdas, which are
@@ -124,6 +125,9 @@ export class DirectOrchestrationStack extends Stack {
       }]),
     ];
 
+    const runStateMachineName = names.stateMachine(cfg, "run");
+    const runMachineArn = `arn:aws:states:${region}:${ACCOUNT}:stateMachine:${runStateMachineName}`;
+
     const statements: Statement[] = [
       // The Run, Goal, Agent and Turn items and the events: Get, Put and Update (the status transactions are authorized item by item).
       { Sid: "HarnessTable", Effect: "Allow", Action: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], Resource: table },
@@ -134,6 +138,11 @@ export class DirectOrchestrationStack extends Stack {
       // finalize settles a run's messages from the message items, which it finds with one query of the run's own partition.
       { Sid: "RunMessages", Effect: "Allow", Action: ["dynamodb:Query"], Resource: table,
         Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["RUN#*"] } } },
+      // Issue 1205: finalize starts the runs held with --after the run it delivered. It finds them with a Query of GSI1 (the run's owner, from
+      // its createdAt on) and starts the run machine's execution named after each, with the name and input of the hold's Launch. The index
+      // alone, no Scan; the role already reads every Run item with GetItem, so the index adds no data. The run machine alone.
+      { Sid: "WaitingRuns", Effect: "Allow", Action: ["dynamodb:Query"], Resource: `${table}/index/GSI1` },
+      { Sid: "StartWaitingRun", Effect: "Allow", Action: ["states:StartExecution"], Resource: runMachineArn },
       // The run's stored request (the prompt and the rules live there only).
       { Sid: "RunInputs", Effect: "Allow", Action: ["s3:GetObject"], Resource: `${bucketArn}/runs/*/input/request.json` },
       // Issue 1157: at a run's end the files ham uploaded into the run's own input are deleted, unless its start kept them. The prefix of one
@@ -244,8 +253,6 @@ export class DirectOrchestrationStack extends Stack {
       }],
     });
     const code = new assets.Asset(this, "RunSessionCode", { path: `${props.lambdaDir}/run-session` });
-    const runStateMachineName = names.stateMachine(cfg, "run");
-    const runMachineArn = `arn:aws:states:${region}:${ACCOUNT}:stateMachine:${runStateMachineName}`;
     const fn = new lambda.CfnFunction(this, "RunSessionFunction", {
       functionName: fnName, runtime: "provided.al2023", architectures: ["arm64"], handler: "bootstrap",
       // A cold Instances session launches a machine first, inside the start-session call; with the option the

@@ -375,7 +375,7 @@ export const STAGE_NAME_PATTERN = /^[a-z][a-z0-9]{0,10}$/;
  * scripts/lib/aws_target.py `RESERVED_STAGE_WORDS` is the same list; scripts/tests/fixtures/stage-name-cases.json is the table every copy is tested with.
  */
 export const RESERVED_STAGE_WORDS: readonly string[] = [
-  "a5", "a7", "attachments", "aws", "backend", "binfmt", "build", "cache", "completion", "creds", "dev", "disk", "e2e", "env", "fetch", "fleet", "gates", "goal", "h2h", "host", "invlog", "p", "pr", "prcheck", "research", "sandbox", "scanner", "scorer", "semgrep", "setup", "shell", "slot", "stage", "tag", "tui",
+  "a5", "a7", "attachments", "aws", "backend", "binfmt", "build", "cache", "completion", "creds", "dev", "disk", "e2e", "env", "fetch", "fleet", "gates", "goal", "h2h", "host", "integrate", "invlog", "p", "pr", "prcheck", "research", "sandbox", "scanner", "scorer", "semgrep", "setup", "shell", "slot", "stage", "tag", "tui",
 ];
 /** The refusal of a reserved word, the same sentence in every copy of the rule. */
 export function reservedStageMessage(word: string): string {

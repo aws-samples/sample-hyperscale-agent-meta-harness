@@ -4083,6 +4083,15 @@ impl App {
                     None => vec![],
                 }
             }
+            // Issue 1245: a session watch follows a session in a shell; the runner answers with the sentence that says so and starts nothing.
+            Command::WatchSession(_) => {
+                self.clear_chat();
+                self.panel = Some(Panel::running(argv));
+                vec![Effect::RunCommand {
+                    invocation: invocation.clone(),
+                    argv: argv.to_vec(),
+                }]
+            }
             // The editor and git's prompts need the terminal: the event loop hands it to a child `ham` (the in-process runner has none).
             // `ham update` is never handed over: it waits for runs and gives the terminal to setup for up to an hour, so it runs
             // from a shell, and the in-process runner answers with the line that says so.
@@ -6657,7 +6666,7 @@ fn initial_pick(d: &Direct, stage: Option<&str>) -> DirectPick {
 }
 
 /// What the Options box takes, for its error lines and its empty-box hint.
-const OPTIONS_TAKE: &str = "--rules <dir>, --no-rules, --skills <dir>, --no-skills, --continue <file>, --input-wait <minutes>, --goal on|off, --research, --no-research, --allow-third-party, --compute auto|microvm|instances, --container-signals <signals>, --max-run-hours <hours>, --stall-window-minutes <minutes>, --provider-sharing on|off, --attach <file>, --keep-uploads and --customer-content";
+const OPTIONS_TAKE: &str = "--rules <dir>, --no-rules, --skills <dir>, --no-skills, --continue <file>, --input-wait <minutes>, --goal on|off, --research, --no-research, --allow-third-party, --compute auto|microvm|instances, --container-signals <signals>, --max-run-hours <hours>, --stall-window-minutes <minutes>, --command-grace-minutes <minutes>, --provider-sharing on|off, --attach <file>, --keep-uploads and --customer-content";
 
 /// The words of the Options box, split as a shell would split them for quotes (single and double quotes keep a word with a space whole;
 /// there are no escapes). An option the box does not take, a word that belongs to no option, and an option that is missing its value
@@ -6744,6 +6753,9 @@ fn option_text(args: &DirectArgs) -> String {
     if let Some(m) = args.stall_window_minutes {
         words.extend(["--stall-window-minutes".to_string(), m.to_string()]);
     }
+    if let Some(m) = args.command_grace_minutes {
+        words.extend(["--command-grace-minutes".to_string(), m.to_string()]);
+    }
     if let Some(p) = args.provider_sharing {
         words.extend([
             "--provider-sharing".to_string(),
@@ -6820,6 +6832,7 @@ fn option_words(text: &str) -> Result<Vec<String>, String> {
             "--container-signals" => wants_value = Some("--container-signals"),
             "--max-run-hours" => wants_value = Some("--max-run-hours"),
             "--stall-window-minutes" => wants_value = Some("--stall-window-minutes"),
+            "--command-grace-minutes" => wants_value = Some("--command-grace-minutes"),
             "--provider-sharing" => wants_value = Some("--provider-sharing"),
             "--attach" => wants_value = Some("--attach"),
             "--engine" => {
@@ -6848,6 +6861,7 @@ fn value_hint(flag: &str) -> &'static str {
         }
         "--max-run-hours" => "whole hours from 1 to 720",
         "--stall-window-minutes" => "whole minutes from 1 to 240",
+        "--command-grace-minutes" => "whole minutes from 0 to 1440",
         _ => "whole minutes from 0 to 43200",
     }
 }

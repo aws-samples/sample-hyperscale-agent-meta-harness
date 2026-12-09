@@ -593,6 +593,7 @@ where
     let started = Instant::now();
     // One absolute deadline for the whole run: every stage gets what is left of it, and a person's wait is inside it.
     let deadline = started + plan.timeout;
+    collector.set_deadline(deadline);
     let mut machine = input.map(|w| Machine::new(w, started));
     let mut stage = Stage::Prompt(plan.prompt.clone());
     let mut first = true;

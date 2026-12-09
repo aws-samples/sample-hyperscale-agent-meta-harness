@@ -443,6 +443,14 @@ fn sfn(r: &StaticReplayClient) -> SfnExecution {
                 .http_client(replay(vec![]))
                 .build(),
         ),
+        quotas: aws_sdk_servicequotas::Client::from_conf(
+            aws_sdk_servicequotas::Config::builder()
+                .behavior_version_latest()
+                .region(aws_sdk_servicequotas::config::Region::new("us-west-2"))
+                .credentials_provider(aws_sdk_servicequotas::config::Credentials::for_tests())
+                .http_client(replay(vec![]))
+                .build(),
+        ),
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     }

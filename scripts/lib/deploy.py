@@ -140,12 +140,17 @@ endpoint serves, a tools mode other than the live runtime's, an isolation word t
 changed Instances machine configuration, which replaces the capacity provider: its name ends in a hash of the configuration, compared after the synth) first lists the RUNNING executions of hamh-<stage>-run; any is
 a refusal, `DEPLOY-REFUSED reason=guard wait=yes stage=unchanged:: <n> running run(s) on hamh-<stage>-run pin the worker runtime: <ids>. Wait until
 they end, then deploy again.` (exit 3), before a build or a deploy (a bump is checked before the Lambda build).
+Before that refusal the deploy prints one line per running run, the first 20 (issue 1247; `report_pins`, worded by lib/runtime_pins.py): its Run item's
+`runtimeEndpoint` and `runtimeVersion` are read (`dynamodb get-item`, consistent read), and the line says what a new version would do to the pin:
+`deploy: run <id> is pinned to v<N> (version <N>): it stays on version <N>, and the deploy keeps v<N> while the run runs`, `live` takes the new version at
+the run's next session, `DEFAULT` the newest version of its runtime, a run without a pin has no session yet, and a read that fails gives the run's line with
+`pin unknown` and the reason; past 20 runs one line counts the rest. The lines are a report: the refusal after them is unchanged.
 Under a caller's lock with the line `starts=yes` the guard
 makes no look: a run can start at any moment of such a deploy, so every new worker runtime version is refused, with runs active or not, `DEPLOY-REFUSED reason=new-runs
 wait=no`. A deploy that keeps the worker runtime runs under such a lock, and its renewals keep the line, as they keep every line of the caller's lock. So does
 the write that opens the lock when the deploy has finished: the lock then carries `starts=yes` and `deploys=no`, and the deploy says that the stage kept
 starting runs under it.
-The mode `--check-guard` checks the account and the guard only and keeps its own two answers: `DEPLOY-GUARD PASS stage=<s> running=0` (exit 0), or `DEPLOY-FAIL guard <the same sentence>` (exit 1).
+The mode `--check-guard` checks the account and the guard only and keeps its own two answers: `DEPLOY-GUARD PASS stage=<s> running=0` (exit 0), or `DEPLOY-FAIL guard <the same sentence>` (exit 1); it prints no per-run line and reads no Run item.
 
 Previous names: the previous spellings of the variables this program reads (the earlier prefix and the same suffix) work
 after the current ones, with one notice on stderr (lib/aws_target.py `env_get`), and the children get the selectors under the new names only (`fold_previous`). A VPC of the
@@ -314,6 +319,7 @@ import build_selection  # noqa: E402
 import deploy_preflight  # noqa: E402
 import digests  # noqa: E402
 import gomod_store  # noqa: E402
+import runtime_pins  # noqa: E402
 
 # The generations of names a stage can have been deployed under: the current project tag, then the frozen value of the
 # previous names. This deploy only ever writes the current one; it reads the previous one to tell the old stage's VPC from a stranger's.
@@ -2000,20 +2006,38 @@ class Deployer:
                        ok_missing=("StateMachineDoesNotExist",))
         return sorted(e["name"] for e in (doc or {}).get("executions", []))
 
-    def guard(self) -> None:
+    def guard(self, report: bool = False) -> None:
         """Every run pins the worker runtime version it started on; a new version waits.: under a caller's lock that lets the stage start runs (the line
         `starts=yes`) a run can start at any moment of the deploy, so a look that finds no run decides nothing: the new version is refused (`new-runs`, wait=no).
         The read of a stopped session's storage is the state `Recover` of the run's own execution, and the decision after it is made in that
-        execution too. A run whose session is being read back is a running run: the guard refuses a new worker runtime version until it ends."""
+        execution too. A run whose session is being read back is a running run: the guard refuses a new worker runtime version until it ends.
+        Issue 1247: with `report` (the deploy's own asks; `--check-guard` leaves it off) the guard first prints one `deploy: run <id> ...` line per running run,
+        the first 20, saying what a new version would do to its pin (runtime_pins.py), then refuses as before."""
         if self.lock_starts:
             raise Fail("new-runs", "this deploy would make a new worker runtime version, and the update lets the stage start runs while it deploys (the deploy lock says "
                        "starts=yes): a run that starts during the deploy would be pinned to a runtime version that goes.",
                        action="Run ./setup.sh --update --wait-for-runs MINUTES instead: the stage then starts no new runs, and the update waits for the active ones.")
         runs = self.running_runs()
         if runs:
+            if report:
+                self.report_pins(runs)
             shown = " ".join(runs[:20]) + (f" (+{len(runs) - 20} more)" if len(runs) > 20 else "")
             raise Fail("guard", f"{len(runs)} running run(s) on {self.prefix}-run pin the worker runtime: {shown}",
                        action="Wait until they end, then deploy again.")
+
+    def report_pins(self, runs: list[str]) -> None:
+        """Issue 1247: one `deploy: run <id> ...` line per running run (the first runtime_pins.SHOWN) from its Run item's runtimeEndpoint and runtimeVersion,
+        read like `pinned_endpoints`; a read that fails is that run's line with the pin unknown, never a failure. A report only: the guard refuses after it."""
+        for run in runs[:runtime_pins.SHOWN]:
+            key = json.dumps({"PK": {"S": f"RUN#{run}"}, "SK": {"S": "META"}})
+            try:
+                doc = self.aws("dynamodb", "get-item", "--table-name", f"{self.prefix}-harness", "--key", key,
+                               "--consistent-read", "--projection-expression", "runtimeEndpoint, runtimeVersion")
+                say(runtime_pins.pin_line(run, *runtime_pins.pin_of(doc)))
+            except (Fail, ValueError) as e:
+                say(runtime_pins.unread_line(run, e.detail if isinstance(e, Fail) else str(e)))
+        if len(runs) > runtime_pins.SHOWN:
+            say(runtime_pins.more_line(len(runs) - runtime_pins.SHOWN))
 
     def report_config_record(self) -> None:
         """Says when the account file in use is not the one the stage's earlier deploy recorded (SSM /hamh/<stage>/deployment-config-digest,
@@ -3039,31 +3063,31 @@ class Deployer:
             self.require_consent(consent)
             guarded = self.bump
             if self.bump:
-                self.guard()
+                self.guard(report=True)
             # A tools mode other than the live runtime's is a runtime environment change, so a new runtime version. It is said and guarded
             # before the Lambda build, so a refusal costs seconds; a deploy that is also a bump or a new image asks the guard once.
             self.tools_state = self.tools_mode_state()
             self.say_tools_mode(self.tools_state)
             if self.tools_state["change"] and not guarded:
-                self.guard()
+                self.guard(report=True)
                 guarded = True
             # The isolation words are part of each runtime's environment. A live runtime that lacks one or carries another gets a new runtime version from this deploy
             # (the stage was deployed before the word existed, or by another tree), so it meets the same guard, before the Lambda build.
             self.isolation = self.isolation_state()
             self.say_isolation(self.isolation)
             if self.isolation["change"] and not guarded:
-                self.guard()
+                self.guard(report=True)
                 guarded = True
             # The test switch is a word of each worker runtime's environment. A word other than a live runtime's makes a new runtime version, so it is said
             # and meets the same guard, before the Lambda build.
             self.test_switch = self.test_switch_state()
             self.say_test_switch(self.test_switch)
             if self.test_switch["change"] and not guarded:
-                self.guard()
+                self.guard(report=True)
                 guarded = True
             # Adding the Instances part changes the runtimes, so it meets the same guard, before the Lambda build.
             if self.instances_state["change"] and not guarded:
-                self.guard()
+                self.guard(report=True)
                 guarded = True
             self.build_lambda()
             self.install_infra()
@@ -3083,13 +3107,13 @@ class Deployer:
                 say(f"capacity provider: the live provider is {replaced[0]} and this deploy's configuration gives {replaced[1]}, so CloudFormation REPLACES it and deletes the old one with the machines on it")
                 self.require_provider_consent(replaced)
                 if not guarded:
-                    self.guard()
+                    self.guard(report=True)
                     guarded = True
             boot = self.check_bootstrap()
             image = self.find_image(tag) if self.repo_exists() else None
             if not guarded and self.current_image and image != self.current_image:
                 # A new worker image is a new runtime version.
-                self.guard()
+                self.guard(report=True)
             if image is None:
                 # The fork binary of the image to build, looked up read-only: a pointer to a missing binary is refused before any stack change.
                 self.lookup_fork()

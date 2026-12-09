@@ -43,6 +43,7 @@ pub mod research;
 /// The exact-copy rule for stored third-party files.
 pub mod research_copy;
 pub mod runtime;
+pub mod session_watch;
 pub mod store;
 pub mod target;
 pub mod test_report;

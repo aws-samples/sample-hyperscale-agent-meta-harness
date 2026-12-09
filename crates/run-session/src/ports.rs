@@ -165,6 +165,14 @@ pub trait Store: Send + Sync {
             ))
         }
     }
+    /// Issue 1205: the ids of the runs that may wait for `named` (`--after <named>`): the runs of `named`'s owner created at or after it
+    /// whose index copy is `active` and names it in `startWhen.afterRun`. The index is eventually consistent, so a caller decides on each
+    /// run as [`Store::get_run`] reads it. The adapter reads a bounded number of pages ([`crate::hold::WAKE_PAGES_MAX`]); a run past the
+    /// bound is started by its hold's look. Defaults to none: a store that cannot query the index leaves every waiter to its hold.
+    fn waiting_for(&self, named: &RunItem) -> impl Future<Output = Res<Vec<String>>> + Send {
+        let _ = named;
+        async { Ok(Vec::new()) }
+    }
     /// [`Store::set_run_status`] for a run that stopped delivered, and (issue 1107) for a run that is blocked: the same move and the
     /// same event, and the Run item also gets the plain reason (`code: sentence`) and the resume mode, in the same write.
     fn set_run_stop(
@@ -189,6 +197,22 @@ pub trait Store: Send + Sync {
         last_activity: &str,
         provider_detail: Option<&str>,
     ) -> impl Future<Output = Res<()>> + Send;
+    /// Issue 1235: [`Store::touch_run_index`] for the end of a run that names its outcome word. With `code` the same update also sets
+    /// `outcomeCode` (the wire word of the outcome, `stopped_other`) and `goalStop` (the goal loop's stop, the shape of `DirectGoalStop`),
+    /// and a `goal_stop` of `None` takes an earlier stop off, as an outcome without the provider's text takes that text off. Without
+    /// `code` it is [`Store::touch_run_index`], which names neither attribute. A store without search items stores what that one stores.
+    fn touch_run_index_end(
+        &self,
+        run: &RunItem,
+        outcome: Option<&str>,
+        last_activity: &str,
+        provider_detail: Option<&str>,
+        code: Option<&str>,
+        goal_stop: Option<&harness_protocol::direct::DirectGoalStop>,
+    ) -> impl Future<Output = Res<()>> + Send {
+        let _ = (code, goal_stop);
+        self.touch_run_index(run, outcome, last_activity, provider_detail)
+    }
     /// Issue 1161: records the commit the run started from (the staged `baseSha`) on its search item as `baseSha`, only where the item holds
     /// none (`if_not_exists`), so a later session or a retry of the start keeps the first one; `runId` and `createdAt` where the item is new,
     /// and nothing else. The run list names it (`RunRow.baseSha`). A store without search items stores nothing.
@@ -398,6 +422,22 @@ pub trait Sessions: Send + Sync {
     /// without the grant), which leaves the stage open as control-api's admission does; `Unavailable` for a read that may pass on a retry.
     fn deploy_lock(&self) -> impl Future<Output = Res<StageLock>> + Send {
         async { Ok(StageLock::Absent) }
+    }
+    /// Issue 1205: starts the execution `name` of the run machine `machine_arn` with `input`, the name and input of the hold machine's
+    /// `Launch`, so a start here and a start there are the same start. An execution of that name that exists already (running with the
+    /// same input, or closed) is a success: the run was started. A client that cannot start reports itself unavailable.
+    fn start_run(
+        &self,
+        machine_arn: &str,
+        name: &str,
+        input: &serde_json::Value,
+    ) -> impl Future<Output = Res<()>> + Send {
+        let _ = (machine_arn, name, input);
+        async {
+            Err(RunSessionError::Unavailable(
+                "this client cannot start the run machine".into(),
+            ))
+        }
     }
     fn capacity_provider_id(&self) -> impl Future<Output = Res<Option<String>>> + Send {
         async { Ok(None) }

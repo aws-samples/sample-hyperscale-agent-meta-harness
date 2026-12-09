@@ -13,7 +13,10 @@
 //! gotestsum prints a `DONE 80 tests, 2 skipped, 1 failure in 1.065s` line at the end of a run and no such line in its default format, which is read
 //! by [`gotestsum_line`]. When both are in one stream the gotestsum line wins, because it counts subtests and the other lines do not.
 
-use harness_protocol::direct::{TestCounts, collection_stop_line, is_build_line, is_test_line};
+use harness_protocol::direct::{
+    TestCounts, collection_stop_line, errors_only_summary, is_build_line, is_pytest_summary,
+    is_short_summary_border, is_test_line, pytest_error_line,
+};
 
 /// The longest line the scanner reads; the rest of a longer line is dropped.
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
@@ -391,6 +394,12 @@ pub struct OutputScan {
     pytest: Option<TestCounts>,
     /// pytest said it stopped while collecting the tests (`collection_stop_line`); its next summary line counts no test.
     pytest_stopped: bool,
+    /// In pytest's short test summary since its border (`is_short_summary_border`) and the last pytest summary line: the lines `ERROR <path>`
+    /// of modules, and whether one named a test (`::`), so that a summary of errors only that follows exactly that many module lines is the
+    /// stop of `-x` during collection (issue 1250). A line a test printed outside that section is not read.
+    pytest_in_short_summary: bool,
+    pytest_module_errors: u32,
+    pytest_test_error: bool,
     unittest_ran: Option<u32>,
     /// The unittest summaries of the stream, added: a step may run several unittest commands, one summary each.
     unittest: Option<TestCounts>,
@@ -433,6 +442,9 @@ impl OutputScan {
             line_cut: false,
             pytest: None,
             pytest_stopped: false,
+            pytest_in_short_summary: false,
+            pytest_module_errors: 0,
+            pytest_test_error: false,
             unittest_ran: None,
             unittest: None,
             jest: None,
@@ -558,10 +570,30 @@ impl OutputScan {
         if collection_stop_line(line).is_some() {
             self.pytest_stopped = true;
         }
-        if let Some(c) = pytest_line(line) {
-            // The summary after a stop during collection holds its errors and no test that ran (no counts).
-            self.pytest = (!self.pytest_stopped).then_some(c);
-            self.pytest_stopped = false;
+        if is_short_summary_border(line) {
+            self.pytest_in_short_summary = true;
+            self.pytest_module_errors = 0;
+            self.pytest_test_error = false;
+        }
+        match pytest_error_line(line) {
+            Some(true) => self.pytest_module_errors = self.pytest_module_errors.saturating_add(1),
+            Some(false) => self.pytest_test_error = true,
+            None => {}
+        }
+        if is_pytest_summary(line) {
+            // The stop of `-x` during collection (issue 1250): a summary of errors only, after a short test summary with as many
+            // `ERROR <path>` lines of modules and none of a test, the second form of `collection_stop`.
+            let maxfail_stop = self.pytest_in_short_summary
+                && !self.pytest_test_error
+                && errors_only_summary(line).is_some_and(|n| n == self.pytest_module_errors);
+            if let Some(c) = pytest_line(line) {
+                // The summary after a stop during collection holds its errors and no test that ran (no counts).
+                self.pytest = (!self.pytest_stopped && !maxfail_stop).then_some(c);
+                self.pytest_stopped = false;
+            }
+            self.pytest_in_short_summary = false;
+            self.pytest_module_errors = 0;
+            self.pytest_test_error = false;
         }
         self.unittest_line(line);
         if let Some(c) = jest_line(line) {

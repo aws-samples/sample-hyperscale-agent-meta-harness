@@ -219,7 +219,7 @@ where
     Ok(true)
 }
 
-/// Records the end of a run on its search item: the outcome word and the time. The index is derived data, so a failure is one
+/// Records the end of a run on its search item: the outcome label and the time. The index is derived data, so a failure is one
 /// log line and never fails the end of a run.
 pub(crate) async fn touch_index<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
@@ -230,10 +230,32 @@ pub(crate) async fn touch_index<S, T, M, R, B, P>(
 ) where
     S: Store,
 {
+    touch_index_end(deps, run, outcome, provider_detail, None, at_ms).await;
+}
+
+/// Issue 1235: [`touch_index`] for an end that knows its outcome: beside the label it records the outcome word (`outcomeCode`) and the
+/// goal loop's stop (`goalStop`), or takes an earlier stop off when this end has none.
+pub(crate) async fn touch_index_end<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run: &harness_protocol::store::RunItem,
+    outcome: Option<&str>,
+    provider_detail: Option<&str>,
+    code: Option<(
+        DirectOutcome,
+        Option<&harness_protocol::direct::DirectGoalStop>,
+    )>,
+    at_ms: u64,
+) where
+    S: Store,
+{
     let at = dispatcher::items::rfc3339(at_ms / 1000);
+    let (word, stop) = match code {
+        Some((o, stop)) => (Some(o.as_str()), stop),
+        None => (None, None),
+    };
     if let Err(e) = deps
         .store
-        .touch_run_index(run, outcome, &at, provider_detail)
+        .touch_run_index_end(run, outcome, &at, provider_detail, word, stop)
         .await
     {
         println!(
@@ -359,8 +381,14 @@ fn flattened_notice(validated: &Value) -> Option<String> {
         Some(base) => format!("one commit {head} whose only parent is the verified base {base}"),
         None => format!("one root commit {head}"),
     };
+    // Issue 1223 (first review, finding 15): a run whose judged range held merge commits is told that the export keeps none of their
+    // ancestry; the words say that the range can include earlier runs' merges.
+    let merged = match export.get("merges").and_then(Value::as_u64) {
+        Some(n) if n > 0 => format!(" {}", merge_sentence(n)),
+        _ => String::new(),
+    };
     Some(format!(
-        "The harness flattened the run's history: it delivered the final tree of {source} as {on} (bundle SHA-256 {digest}), scanned again; the earlier commits stay in the run's snapshot."
+        "The harness flattened the run's history: it delivered the final tree of {source} as {on} (bundle SHA-256 {digest}), scanned again; the earlier commits stay in the run's snapshot.{merged}"
     ))
 }
 
@@ -430,6 +458,20 @@ pub fn left_out_notice(packaged: &Value, pr_out: &Value) -> Option<String> {
         "The harness left out {places} of text that its secret scan flagged{in}, so the flagged text did not leave with the delivery; the run's events and its record in the stage's bucket still hold it. If one held a real credential, rotate it.",
         r#in = r#in
     ))
+}
+
+/// Issue 1223 (finding 15): the sentence on the merge commits of the range a flattened export was judged over (the export record's
+/// `merges`, which for a follow-up can count earlier runs' merges), as the bundle validator writes it into the export's message (`delivery::export::merge_sentence`, which `tests/i1223_merge_words.rs` holds to these words).
+pub fn merge_sentence(merges: u64) -> String {
+    let (commits, their) = if merges == 1 {
+        ("1 merge commit".to_string(), "its")
+    } else {
+        (format!("{merges} merge commits"), "their")
+    };
+    format!(
+        "The commits the export was judged over held {commits}; for a follow-up those of earlier runs judged with it count too. The \
+         export keeps none of {their} ancestry, so the merged changes arrive as changes of this one commit."
+    )
 }
 
 /// Adds `part` to the `lead` of a detail so that the text reads as sentences. After a part that ends a sentence (a period, an
@@ -744,6 +786,18 @@ fn completed_detail(input: &FinalizeInput<'_>, engine: &str) -> Option<String> {
     }
 }
 
+/// Issue 1205: the payload of the `run.completed` event `finalize` has just written, as [`Store::run_completed`] reads it back.
+fn completed_payload(
+    e: &harness_protocol::envelope::Envelope,
+) -> Option<harness_protocol::orchestration::RunCompletedPayload> {
+    match &e.payload {
+        harness_protocol::envelope::Payload::Inline { value } => {
+            serde_json::from_value(value.clone()).ok()
+        }
+        harness_protocol::envelope::Payload::ClaimCheck { .. } => None,
+    }
+}
+
 pub async fn finalize<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     input: &FinalizeInput<'_>,
@@ -827,24 +881,36 @@ where
             }
         }
     }
+    // Issue 1235: the event carries the goal loop's stop of the plan, beside the outcome, the label and the detail.
+    let completed = events::run_completed_with_stop(
+        run_id,
+        ms,
+        to,
+        plan.outcome,
+        plan.label.clone(),
+        completed_detail(input, engine.display_name()),
+        plan.observations.clone(),
+        plan.goal_stop.clone(),
+    );
     deps.store
         // The label is the plan's. It is also the label of this event's own detail, because `completed_detail` puts a
         // stop by the harness first, in front of a note about the test report, so the label rule reads the same reason from both.
-        .put_event(&events::run_completed_as(
-            run_id,
-            ms,
-            to,
-            plan.outcome,
-            plan.label.clone(),
-            completed_detail(input, engine.display_name()),
-            plan.observations.clone(),
-        ))
+        .put_event(&completed)
         .await?;
-    touch_index(
+    // Issue 1205: the runs held with `--after` this run start now, by the hold's own decision and write, not at their hold's next look.
+    // The run is in the status it ends in (moved above, or read back in it). Never an error: a waiter the wake did not start is left to
+    // its hold.
+    let delivered = harness_protocol::store::RunItem {
+        status: to,
+        ..run.clone()
+    };
+    crate::hold::wake_waiters(deps, &delivered, completed_payload(&completed).as_ref()).await;
+    touch_index_end(
         deps,
         &run,
         Some(plan.label.as_str()),
         provider_detail(stop.as_ref(), plan).as_deref(),
+        Some((plan.outcome, plan.goal_stop.as_ref())),
         ms,
     )
     .await;
@@ -1358,7 +1424,16 @@ where
     deps.store
         .put_event(&events::run_blocked(run_id, ms, engine, outcome, detail))
         .await?;
-    touch_index(deps, &run, label.as_deref(), None, ms).await;
+    // Issue 1235: the outcome word goes beside the label; a blocked run delivered nothing, so it names no stop (an earlier one is taken off).
+    touch_index_end(
+        deps,
+        &run,
+        label.as_deref(),
+        None,
+        outcome.map(|o| (o, None)),
+        ms,
+    )
+    .await;
     remove_uploads(deps, &run).await;
     end_session(deps, run_id).await?;
     // A blocked run's conversation is searchable too; never an error.

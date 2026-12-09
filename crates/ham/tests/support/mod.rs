@@ -117,6 +117,9 @@ pub struct Inner {
     /// The stage keeps a queue of starts that wait for an update and a hold machine (`Store::queue_for_update`,
     /// `Execution::start_hold`). Off by default: the stand-in is the stage of before, which refuses such a start.
     pub update_queue: bool,
+    /// Issue 1197: the stage has an Instances worker runtime (`Execution::instances_available`). Off by default: the stand-in is a stage
+    /// without one, which refuses an `instances` start with 422 `compute-unavailable`.
+    pub instances_runtime: bool,
     /// The end of that queue.
     pub update_tail: Option<String>,
     /// Issue 1145: the hold executions started, by name and input.
@@ -169,6 +172,9 @@ pub struct Inner {
     /// The chat-content search items of the owners as the store would hand them to the search route: by (owner partition key, sort
     /// key `SRCH#<createdAt>#<runId>`), each the JSON of a `ham_core::runsearch::SearchItem` (body, segments and coverage joined).
     pub search: BTreeMap<(String, String), Value>,
+    /// Issue 1245: the list of runs is served from this copy of the Run items when set ([`Mem::freeze_list`]), as the owner index GSI1
+    /// serves it a moment after a write: a run's `watchAcks` there are the ones from before the copy. The read of one run reads the table.
+    pub list_copy: Option<BTreeMap<String, RunItem>>,
 }
 
 /// A query component with its `%XX` escapes decoded, as API Gateway hands it to the function (a client sends a space as `%20`); a sequence that is
@@ -381,20 +387,47 @@ impl Store for Mem {
     async fn get_root_goal(&self, run_id: &str) -> Result<Option<GoalItem>, StoreError> {
         Ok(self.inner.lock().unwrap().goals.get(run_id).cloned())
     }
+    /// Issue 1245: the conditional update of the Run item's `watchAcks` (`DynamoStore::record_watch_ack`): appended once, while the
+    /// session matches and the list holds fewer than 256 ids. The list copy of [`Mem::freeze_list`] is not touched, as an index a moment
+    /// behind the table.
+    async fn record_watch_ack(
+        &self,
+        run_id: &str,
+        session: &str,
+        transition_id: &str,
+    ) -> Result<control_api::watch_ack::AckWrite, StoreError> {
+        use control_api::watch_ack::AckWrite;
+        let mut g = self.inner.lock().unwrap();
+        let Some(run) = g.runs.get_mut(run_id) else {
+            return Ok(AckWrite::NotWatched);
+        };
+        if run.watch_session.as_deref() != Some(session) {
+            return Ok(AckWrite::NotWatched);
+        }
+        if run.watch_acks.iter().any(|a| a == transition_id) {
+            return Ok(AckWrite::Known(run.watch_acks.clone()));
+        }
+        if run.watch_acks.len() >= harness_protocol::session_watch::MAX_WATCH_ACKS {
+            return Ok(AckWrite::Full);
+        }
+        run.watch_acks.push(transition_id.to_string());
+        Ok(AckWrite::Recorded(run.watch_acks.clone()))
+    }
     async fn list_runs(
         &self,
         owner: &str,
         _next: Option<&str>,
     ) -> Result<(Vec<RunItem>, Option<String>), StoreError> {
-        let mut out: Vec<RunItem> = self
-            .inner
-            .lock()
-            .unwrap()
-            .runs
-            .values()
-            .filter(|r| r.owner_principal_arn == owner)
-            .cloned()
-            .collect();
+        let mut out: Vec<RunItem> = {
+            let g = self.inner.lock().unwrap();
+            g.list_copy
+                .as_ref()
+                .unwrap_or(&g.runs)
+                .values()
+                .filter(|r| r.owner_principal_arn == owner)
+                .cloned()
+                .collect()
+        };
         out.sort_by(|a, b| b.run_id.cmp(&a.run_id));
         // A page size set by a test: pages of that many runs with a cursor, as the real store pages. The cursor is the number of rows
         // given so far, so a run created between two pages moves the rows by one (no test that sets a page size creates one meanwhile).
@@ -919,6 +952,9 @@ impl Execution for Mem {
     }
     async fn deploy_lock(&self) -> Result<Option<control_api::handler::DeployLock>, StoreError> {
         Ok(self.inner.lock().unwrap().deploy_lock.clone())
+    }
+    async fn instances_available(&self) -> Result<bool, StoreError> {
+        Ok(self.inner.lock().unwrap().instances_runtime)
     }
     async fn start_hold(&self, name: &str, input: &Value) -> Result<(), StoreError> {
         let mut g = self.inner.lock().unwrap();
@@ -1474,6 +1510,29 @@ impl Mem {
             .status = harness_protocol::goal::GoalStatus::Complete;
     }
 
+    /// Issue 1245: from now on the list of runs is served from a copy of the Run items as they are now ([`Inner::list_copy`]).
+    pub fn freeze_list(&self) {
+        let mut g = self.inner.lock().unwrap();
+        g.list_copy = Some(g.runs.clone());
+    }
+
+    /// Issue 1245: the stored status of a run and its reason, as run-session's `finalize` writes them (a paused or stalled run can go on as
+    /// a follow-up). The item is changed through its JSON form.
+    pub fn set_status(&self, run_id: &str, status: &str, reason: Option<&str>) {
+        let mut g = self.inner.lock().unwrap();
+        let run = g
+            .runs
+            .get_mut(run_id)
+            .unwrap_or_else(|| panic!("no run {run_id}"));
+        let mut v = serde_json::to_value(&*run).unwrap();
+        v["status"] = json!(status);
+        if let Some(r) = reason {
+            v["statusReason"] = json!(r);
+            v["resumeMode"] = json!("follow_up");
+        }
+        *run = serde_json::from_value(v).unwrap();
+    }
+
     /// The ids of the runs the control plane holds.
     pub fn run_ids(&self) -> Vec<String> {
         self.inner.lock().unwrap().runs.keys().cloned().collect()
@@ -1515,6 +1574,8 @@ pub enum BackendHeader {
 /// Failure injection, consumed one at a time.
 #[derive(Default)]
 pub struct Faults {
+    /// `POST /v1/direct/runs/check` (issue 1201): answer 404 `no such route`, as a stage of a release before the route does.
+    pub check_missing: std::sync::atomic::AtomicBool,
     /// `POST /v1/prompt-help`: answer 404, as a stage of a release before the route does.
     pub prompt_help_missing: std::sync::atomic::AtomicBool,
     /// `POST /v1/prompt-help`: wait this many milliseconds before the answer (0 = answer at once).
@@ -1542,6 +1603,19 @@ pub struct Faults {
     /// `GET /v1/direct/models`: answer with this list (the JSON of a `ModelList`) instead of this build's, as a stage of another release
     /// does. `None` answers as the stage does.
     pub models_answer: Mutex<Option<String>>,
+    /// Issue 1245: every `/v1` call that arrives, counted from 1.
+    pub v1_calls: AtomicU32,
+    /// Issue 1245: the k-th `/v1` call (counted in `v1_calls`) and every later one is answered 503, as a stage that stops answering
+    /// (0 = never).
+    pub v1_fail_from: AtomicU32,
+    /// Review of issue 1245: the k-th `/v1` call (counted in `v1_calls`) and every later one gets no answer for ten minutes, as a stage
+    /// that stops answering (0 = never).
+    pub v1_hang_from: AtomicU32,
+    /// Issue 1245: `POST /v1/direct/runs` with a `watchSession` member is answered as a stage of a release before that member: 400
+    /// `bad-request` in the words of `control-api/src/body.rs`, with the column just after the member's name.
+    pub predates_watch_session: std::sync::atomic::AtomicBool,
+    /// Issue 1245: `POST /v1/runs/{id}/watch/ack` is answered as a stage of a release before the route: 404 `no such route`.
+    pub ack_route_missing: std::sync::atomic::AtomicBool,
     /// Events reads: answer 503 this many times.
     pub events_503: AtomicU32,
     /// The read of one run (`GET /v1/runs/{id}`, not its events): answer 500 this many times.
@@ -1722,6 +1796,39 @@ impl Fake {
                 json!({"code": "forbidden", "message": format!("signature: {e}")}).to_string(),
             )
                 .into_response();
+        }
+        let call = self.faults.v1_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let fail_from = self.faults.v1_fail_from.load(Ordering::SeqCst);
+        if fail_from > 0 && call >= fail_from {
+            return api_error(503, "unavailable", "the harness is unavailable; retry");
+        }
+        let hang_from = self.faults.v1_hang_from.load(Ordering::SeqCst);
+        if hang_from > 0 && call >= hang_from {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            return api_error(503, "unavailable", "the harness is unavailable; retry");
+        }
+        if method == Method::POST
+            && v1_path == "/v1/direct/runs"
+            && self.faults.predates_watch_session.load(Ordering::SeqCst)
+            && let Some(at) = String::from_utf8_lossy(&body).find("\"watchSession\"")
+        {
+            let column = at + "\"watchSession\"".len();
+            return api_error(
+                400,
+                "bad-request",
+                &format!(
+                    "StartDirectRunRequest: the body has a member this API does not know (line 1, column {column})"
+                ),
+            );
+        }
+        if method == Method::POST
+            && v1_path.ends_with("/watch/ack")
+            && self.faults.ack_route_missing.load(Ordering::SeqCst)
+        {
+            return api_error(404, "not-found", "no such route");
+        }
+        if v1_path == "/v1/direct/runs/check" && self.faults.check_missing.load(Ordering::SeqCst) {
+            return api_error(404, "not-found", "no such route");
         }
         if v1_path == "/v1/prompt-help" {
             let delay = self.faults.prompt_help_delay_ms.load(Ordering::SeqCst);

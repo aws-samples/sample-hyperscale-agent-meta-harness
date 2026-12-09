@@ -87,6 +87,7 @@ fn non_defaults() -> Vec<(&'static str, &'static str, String)> {
         ("run.wait_for_stage_update", "off", "false".into()),
         ("run.keep_uploads", "on", "true".into()),
         ("run.secret_repair", "off", "false".into()),
+        ("ui.signed_links", "off", "false".into()),
     ]
 }
 
@@ -102,8 +103,8 @@ fn all_set() -> Config {
 fn unset_of_each_new_key_leaves_the_other_sixteen_alone() {
     let full = all_set();
     // `run.copy_every_seconds` is not in the list: it cannot be set beside `run.copy_every_minutes` (tests/b823_copy_seconds_key.rs).
-    assert_eq!(non_defaults().len(), 63);
-    assert_eq!(KEYS.len(), 64);
+    assert_eq!(non_defaults().len(), 64);
+    assert_eq!(KEYS.len(), 65);
     for (key, _, printed) in non_defaults() {
         assert_eq!(
             get_key(&full, key).unwrap().as_deref(),

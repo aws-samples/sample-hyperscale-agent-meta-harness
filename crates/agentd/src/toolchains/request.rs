@@ -1,9 +1,11 @@
 //! The run's request (issue 1188): the committed file `.ham/toolchains`, read as a git blob at the run's original base commit, never from
 //! the work tree. Every slice of one run reads the same list, whatever the engine did to the file since.
 //!
-//! The file is a regular blob (mode 100644 or 100755) of at most 4,096 bytes; `#` starts a comment, blank lines are skipped, and every
-//! other line is one SHA-256 in 64 lowercase hex digits; at most four, no repeats. A symlink, a tree or a submodule at the path is
-//! refused. A refusal names the line by its number and never repeats its text.
+//! The file is a regular blob (mode 100644 or 100755) of at most 4,096 bytes; a line that starts with `#` is a comment, blank lines are
+//! skipped, and every other line is one SHA-256 in 64 lowercase hex digits, alone or followed by spaces or tabs and a `#` comment (the
+//! line the toolchain fill prints, `<sha256>  # <name>`; issue 1252); at most four digests, no repeats (judged by the digest alone). Any
+//! other text after a digest is refused. A symlink, a tree or a submodule at the path is refused. A refusal names the line by its number
+//! and never repeats its text.
 
 use crate::toolchains::record::valid_digest;
 use crate::workspace::git_bytes_with_env;
@@ -26,11 +28,11 @@ pub fn parse(text: &[u8]) -> Result<Vec<String>, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if !valid_digest(line) {
+        let Some(line) = digest_of(line) else {
             return Err(format!(
                 "{PATH}: line {n} is not one SHA-256 of 64 lowercase hex digits"
             ));
-        }
+        };
         if let Some((_, first)) = out.iter().find(|(d, _)| d == line) {
             return Err(format!(
                 "{PATH}: line {n} repeats the digest of line {first}"
@@ -44,6 +46,17 @@ pub fn parse(text: &[u8]) -> Result<Vec<String>, String> {
         out.push((line.to_string(), n));
     }
     Ok(out.into_iter().map(|(d, _)| d).collect())
+}
+
+/// The digest of a trimmed line that is no comment: the line is the digest alone, or the digest, one or more spaces or tabs and a `#`
+/// comment (the line the toolchain fill prints, `<sha256>  # <name>`). Anything else after the digest is no digest line.
+fn digest_of(line: &str) -> Option<&str> {
+    let (digest, rest) = match line.find([' ', '\t']) {
+        Some(at) => line.split_at(at),
+        None => (line, ""),
+    };
+    let comment = rest.is_empty() || rest.trim_start_matches([' ', '\t']).starts_with('#');
+    (valid_digest(digest) && comment).then_some(digest)
 }
 
 /// The digests `.ham/toolchains` names at `base` in the repository `repo`: empty when the commit has no such path.

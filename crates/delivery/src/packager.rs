@@ -25,7 +25,6 @@
 //! object goes up with bucket-default SSE-KMS and its SHA-256 in `x-amz-meta-sha256`; the
 //! `ART#<artifactId>` item records it; the return value is the `delivery.ready` payload.
 
-use crate::bundle::load_verified;
 use crate::checks::{check_head_sha, harness_ref};
 use crate::copy_differs::{CopyAnswer, CopyDiffers, HEADING};
 use crate::credential::civil;
@@ -36,7 +35,10 @@ use crate::git::Git;
 use crate::ports::{Artifacts, Blobs, PutMeta};
 use crate::validator::{DeliveryTarget, Protected, protected};
 use harness_protocol::common::Usage;
-use harness_protocol::direct::{DirectEvidence, DirectGoalRounds, HeadSource, TestReportStatus};
+use harness_protocol::direct::{
+    DirectAttempt, DirectEvidence, DirectGoalRounds, DirectObservation, DirectObservationKind,
+    DirectSwitch, HeadSource, TestReportStatus,
+};
 use harness_protocol::orchestration::DeliveryReadyPayload;
 use harness_protocol::store::{ArtifactItem, ArtifactKind, s3};
 use serde::{Deserialize, Serialize};
@@ -272,6 +274,103 @@ pub fn render_evidence_all(
     record: Option<&RecordFacts>,
     zip: ZipKind,
 ) -> String {
+    render_evidence_flat(r, zip_holds, copy, plan, record, zip, None)
+}
+
+/// Issue 1223 (first review, finding 14): what EVIDENCE.md says of a flattened export, which the packager read from the
+/// bundle it packages: the run's own head whose final tree the export holds, the base the export was judged from, and whether
+/// `repo.bundle` holds that base and the commit of the Base row (it does for a pull-request export, whose only parent is the judged
+/// base; a zip export is one root commit). The judged base can differ from the Base row: a zip-only follow-up of a run that ended
+/// blocked is judged from the base the earlier run started from (`PackageRequest.judgedBaseSha`), and a chain whose base could not be
+/// read is judged from the empty tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flattened {
+    /// The run's own head (the plan's `headSha`); its commits are not in `repo.bundle`.
+    pub source_head: String,
+    /// Whether the export commit has a parent (`false`: a root commit).
+    pub has_parent: bool,
+    /// Whether `repo.bundle` holds the commit of the Base row.
+    pub base_in_bundle: bool,
+    /// The commit the export was judged from: the parent of a pull-request export, `judgedBaseSha` of a zip; `None` for the empty tree.
+    pub judged_base: Option<String>,
+    /// Whether `repo.bundle` holds [`Self::judged_base`].
+    pub judged_in_bundle: bool,
+}
+
+/// The section `## Flattened history` of a flattened export ([`Flattened`]).
+fn flattened_lines(r: &PackageRequest, f: &Flattened) -> Vec<String> {
+    let as_what = if f.has_parent {
+        match &r.base_sha {
+            Some(b) => format!(
+                "one commit `{}` whose only parent is Base `{b}`",
+                r.head_sha
+            ),
+            None => format!("one commit `{}`", r.head_sha),
+        }
+    } else {
+        format!("one root commit `{}`", r.head_sha)
+    };
+    let mut first = format!(
+        "The harness flattened the run's history: this zip holds the final tree of `{}` as {as_what}",
+        f.source_head
+    );
+    let holds = |yes: bool| if yes { "is in" } else { "is not in" };
+    match (&r.base_sha, &f.judged_base) {
+        (Some(_), Some(_)) if f.has_parent && f.base_in_bundle => {
+            first.push_str(", which `repo.bundle` holds.");
+        }
+        // The Base row names the commit the export was judged from.
+        (Some(b), Some(j)) if b == j => match f.base_in_bundle {
+            true => first.push_str(&format!(". Base `{b}` is in `repo.bundle`.")),
+            false => first.push_str(&format!(
+                ". Base `{b}` is not in `repo.bundle`: it names the commit the export was judged from, which the repository the run started from holds."
+            )),
+        },
+        (b, Some(j)) => {
+            first.push_str(&format!(
+                ". The export was judged from `{j}`, which {} `repo.bundle`.",
+                holds(f.judged_in_bundle)
+            ));
+            if let Some(b) = b {
+                first.push_str(&format!(
+                    " Base `{b}` names the commit the run started from, which was not the base of that judgement, and {} `repo.bundle`.",
+                    holds(f.base_in_bundle)
+                ));
+            }
+        }
+        (b, None) => {
+            first.push_str(
+                ". The export was judged from the empty tree: no commit was its base, so every file of its tree was judged.",
+            );
+            if let Some(b) = b {
+                first.push_str(&format!(
+                    " Base `{b}` names the commit the run started from, which was not the base of that judgement, and {} `repo.bundle`.",
+                    holds(f.base_in_bundle)
+                ));
+            }
+        }
+    }
+    vec![
+        first,
+        String::new(),
+        format!(
+            "The secret scan refused content of earlier commits, so `repo.bundle` holds none of the run's own commits, and no comparison \
+             with them is made here; the run's snapshot keeps them (`ham pull {} --snapshot`).",
+            r.run_id
+        ),
+    ]
+}
+
+/// [`render_evidence_all`] with the section on a flattened export ([`Flattened`], issue 1223), which stands before "What the harness did".
+pub fn render_evidence_flat(
+    r: &PackageRequest,
+    zip_holds: Option<&str>,
+    copy: Option<&CopyDiffers>,
+    plan: &PlanFacts,
+    record: Option<&RecordFacts>,
+    zip: ZipKind,
+    flat: Option<&Flattened>,
+) -> String {
     let d = &r.direct;
     // The engine that ran the session: every line that says who reported, left, stopped or worked takes its name from here.
     let name = d.engine_or_default().display_name().to_string();
@@ -456,6 +555,12 @@ pub fn render_evidence_all(
             line(String::new());
         }
     }
+    // Issue 1196: every try of the prompt that the summary in the zip's record lists, with the model it ran on.
+    if let Some(rec) = record {
+        for l in tries_lines(rec, &d.model_id) {
+            line(l);
+        }
+    }
     // Issue 1110: the rounds of the goal loop that the summary in the zip's record lists, the ones the goal plugin started by itself among
     // them (they have no prompt and no try of their own). The engine's own numbers, times and words.
     if let Some(g) = record
@@ -500,6 +605,34 @@ pub fn render_evidence_all(
         }
         line(String::new());
     }
+    // Issue 1196: the model of each of those rounds, in a section of its own after the table.
+    if let Some(rec) = record {
+        for l in round_model_lines(rec, &d.model_id) {
+            line(l);
+        }
+    }
+    // Issue 1233: the messages of the user that the run ended before they went out, as the summary in the zip's record names them, with the
+    // state and the reason the control plane stored.
+    if let Some(list) = record
+        .map(|f| f.not_delivered.as_slice())
+        .filter(|l| !l.is_empty())
+    {
+        line("## Messages not delivered".into());
+        line(String::new());
+        line(format!(
+            "Messages you sent to the run that {name} never received: the run ended before each went out. The state and the reason are the ones the control plane stored; `ham say {} --status` shows them too.",
+            r.run_id
+        ));
+        line(String::new());
+        for m in list {
+            let held = match &m.reason {
+                Some(why) => format!("{} ({why})", m.state),
+                None => m.state.clone(),
+            };
+            line(format!("- `{}`: {held}", cell(&m.message_id)));
+        }
+        line(String::new());
+    }
     // The review round: one sentence from the summary's record, which holds the allowed wording. It sits beside the label and never in it.
     if let Some(rv) = &d.review {
         // The sentence about the delivered head describes the session's final head: a delivered snapshot leaves it out, as the pull
@@ -519,6 +652,14 @@ pub fn render_evidence_all(
         line(HEADING.into());
         line(String::new());
         for l in copy.lines(&name) {
+            line(l);
+        }
+        line(String::new());
+    }
+    if let Some(f) = flat {
+        line("## Flattened history".into());
+        line(String::new());
+        for l in flattened_lines(r, f) {
             line(l);
         }
         line(String::new());
@@ -558,10 +699,16 @@ pub fn render_evidence_all(
         "`src/`: `git archive` of `{}`, verbatim (in-tree export attributes are ignored)",
         r.head_sha
     );
-    let history = format!(
-        "`repo.bundle`: full history of `refs/heads/harness/{}`",
-        r.run_id
-    );
+    let history = match flat {
+        Some(_) => format!(
+            "`repo.bundle`: `refs/heads/harness/{}`, the one commit of the flattened export",
+            r.run_id
+        ),
+        None => format!(
+            "`repo.bundle`: full history of `refs/heads/harness/{}`",
+            r.run_id
+        ),
+    };
     match zip {
         ZipKind::Source => {
             line(format!("- {src}"));
@@ -581,8 +728,13 @@ pub fn render_evidence_all(
     if zip == ZipKind::Evidence {
         line(String::new());
         line(format!(
-            "This zip holds no source. `src/` (`git archive` of `{}`) and `repo.bundle` (full history of `refs/heads/harness/{}`) are in the source zip `{}.zip`.",
+            "This zip holds no source. `src/` (`git archive` of `{}`) and `repo.bundle` ({} `refs/heads/harness/{}`) are in the source zip `{}.zip`.",
             r.head_sha,
+            if flat.is_some() {
+                "the one commit of the flattened export at"
+            } else {
+                "full history of"
+            },
             r.run_id,
             top_dir(&r.repo, &r.run_id, &r.head_sha)
         ));
@@ -725,6 +877,126 @@ fn plan_facts(file: &Path, run_id: &str) -> PlanFacts {
     )
 }
 
+/// Issue 1196: the model the run was on at `at`, from the record: the target of the last switch at or before `at`, else the model the
+/// session started on; `None` when the record names neither or `at` is no time.
+fn model_at<'a>(record: &'a RecordFacts, at: &str, start: Option<&'a str>) -> Option<&'a str> {
+    let at = harness_protocol::common::parse_utc_unix(at)?;
+    record
+        .switches
+        .iter()
+        .rev()
+        .find(|w| harness_protocol::common::parse_utc_unix(&w.at).is_some_and(|t| t <= at))
+        .map(|w| w.to.as_str())
+        .or(start)
+}
+
+/// The wire word of a try's kind or result (`fresh_session`, `provider_error`).
+fn word_of<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|w| w.as_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Issue 1196: the section that lists every try of the prompt the summary records: its kind, its start and end, the model it ran on
+/// and how it ended, with a failed try's detail. None when the summary lists no try.
+fn tries_lines(record: &RecordFacts, chosen: &str) -> Vec<String> {
+    if record.attempts.is_empty() {
+        return Vec::new();
+    }
+    let start = record.model_id.as_deref().or(Some(chosen));
+    let mut out = vec![
+        "## Tries of the prompt".to_string(),
+        String::new(),
+        "Every try of a prompt the session summary records, with the worker's times (UTC): the first prompt, each resume after a provider \
+         failure, each instruction (a later prompt of the harness or of a person, recorded until the engine answered it) and each first send \
+         of a fresh session. A try whose record names no model shows the model the run was on when the try started, read from the \
+         summary's model and its switches."
+            .to_string(),
+        String::new(),
+        "| Try | Kind | Started | Ended | Model | Result | Detail |".to_string(),
+        "| --- | --- | --- | --- | --- | --- | --- |".to_string(),
+    ];
+    for a in &record.attempts {
+        let model = a
+            .model_id
+            .as_deref()
+            .or_else(|| model_at(record, &a.started_at, start))
+            .map_or("unknown".to_string(), cell);
+        let detail = a
+            .detail
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+            .map_or("-".to_string(), cell);
+        out.push(format!(
+            "| {} | {} | {} | {} | {model} | {} | {detail} |",
+            a.n,
+            word_of(&a.kind),
+            cell(&a.started_at),
+            cell(&a.ended_at),
+            word_of(&a.result),
+        ));
+    }
+    out.push(String::new());
+    out
+}
+
+/// Issue 1196: the section that names the model of each round of the goal loop: the model the run was on when the round started, and
+/// the switches the record holds between its start and its end. The rounds log names no model; this reads the summary's model and its
+/// switches. None when the summary lists no round.
+fn round_model_lines(record: &RecordFacts, chosen: &str) -> Vec<String> {
+    let Some(g) = record.goal_rounds.as_ref().filter(|g| !g.rounds.is_empty()) else {
+        return Vec::new();
+    };
+    let start = record.model_id.as_deref().or(Some(chosen));
+    let mut out = vec![
+        "## Models of the goal-loop rounds".to_string(),
+        String::new(),
+        "The model each round of the goal loop started on, and the switches of route or model during it, read from the session summary's \
+         model and its switches (the rounds log names no model)."
+            .to_string(),
+        String::new(),
+        "| Process | Round | Started | Model when it started | Switches during the round |".to_string(),
+        "| --- | --- | --- | --- | --- |".to_string(),
+    ];
+    for r in &g.rounds {
+        let started = r.started_at.as_deref();
+        let model = started
+            .and_then(|t| model_at(record, t, start))
+            .map_or("unknown".to_string(), cell);
+        let from = started.and_then(harness_protocol::common::parse_utc_unix);
+        let to = r
+            .ended_at
+            .as_deref()
+            .and_then(harness_protocol::common::parse_utc_unix);
+        let during: Vec<String> = match from {
+            Some(from) => record
+                .switches
+                .iter()
+                .filter(|w| {
+                    harness_protocol::common::parse_utc_unix(&w.at)
+                        .is_some_and(|t| t > from && to.is_none_or(|end| t <= end))
+                })
+                .map(|w| format!("to {} at {}", cell(&w.to), cell(&w.at)))
+                .collect(),
+            None => Vec::new(),
+        };
+        let during = if during.is_empty() {
+            "none".to_string()
+        } else {
+            during.join(", ")
+        };
+        out.push(format!(
+            "| {} | {} | {} | {model} | {during} |",
+            r.process,
+            r.n,
+            started.map_or("unknown".to_string(), cell),
+        ));
+    }
+    out.push(String::new());
+    out
+}
+
 /// What the zip's own copy of the plan's record (`evidence/direct.json`) says about the session, as the packager read it (issue 1112).
 /// `plan-delivery` writes the record before the packager runs; a run whose record the packager cannot find or read has none, and its
 /// EVIDENCE.md names no commit of the harness's own and is otherwise the file of earlier releases.
@@ -737,6 +1009,43 @@ pub struct RecordFacts {
     /// `summary.goalRounds` (protocol 1.73.0, issue 1110): the rounds of the goal loop; `None` when the summary lists none or the member is
     /// not of its form.
     pub goal_rounds: Option<DirectGoalRounds>,
+    /// Issue 1196: `summary.attempts`, every try of the prompt the summary lists; empty when it lists none or the member is not of its form.
+    pub attempts: Vec<DirectAttempt>,
+    /// Issue 1196: `summary.switches`, every confirmed switch of route or model; empty when there was none or the member is not of its form.
+    pub switches: Vec<DirectSwitch>,
+    /// Issue 1196: `summary.model.id`, the model the session started on.
+    pub model_id: Option<String>,
+    /// Issue 1233 (protocol 1.82.0): the messages of the user the summary names as not delivered (`summary.observations` of kind
+    /// `message_not_delivered`): each id with the state and the reason the control plane stored. Empty when it names none.
+    pub not_delivered: Vec<NotDelivered>,
+}
+
+/// Issue 1233: one message of the user the run's end rejected before it went out, as the summary in the zip's record names it: the id and
+/// the words of the state and the reason the control plane stored (`rejected`, `run-sealed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotDelivered {
+    pub message_id: String,
+    pub state: String,
+    pub reason: Option<String>,
+}
+
+/// Issue 1233: the messages a summary's observations name as not delivered, each a valid record of its kind.
+fn not_delivered_of(summary: &serde_json::Value) -> Vec<NotDelivered> {
+    summary
+        .get("observations")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|o| serde_json::from_value::<DirectObservation>(o.clone()).ok())
+        .filter(|o| o.kind == DirectObservationKind::MessageNotDelivered && o.is_valid())
+        .filter_map(|o| {
+            Some(NotDelivered {
+                message_id: o.message_id?,
+                state: o.message_state?,
+                reason: o.message_reason,
+            })
+        })
+        .collect()
 }
 
 impl RecordFacts {
@@ -757,6 +1066,20 @@ impl RecordFacts {
             goal_rounds: summary
                 .get("goalRounds")
                 .and_then(|g| serde_json::from_value(g.clone()).ok()),
+            attempts: summary
+                .get("attempts")
+                .and_then(|a| serde_json::from_value(a.clone()).ok())
+                .unwrap_or_default(),
+            switches: summary
+                .get("switches")
+                .and_then(|w| serde_json::from_value(w.clone()).ok())
+                .unwrap_or_default(),
+            model_id: summary
+                .get("model")
+                .and_then(|m| m.get("id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+            not_delivered: not_delivered_of(summary),
         })
     }
 
@@ -865,15 +1188,28 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         let work = scratch(&self.work_root, "package-")?;
         // Issue 470: a run whose history the validator flattened is packaged from the export it published, one commit of the final tree
         // (on the run's base, or a root commit for a zip).
+        // Issue 1223: the verified bundle is downloaded once; the probe for an export and the load read the same file.
+        let downloaded =
+            crate::bundle::download_verified(&self.blobs, &self.bucket, work.path(), &r.run_id)
+                .await?;
         let (head, export) = crate::export::delivered_head(
             &self.git,
-            &self.blobs,
+            &downloaded,
             work.path(),
             &r.run_id,
             &r.head_sha,
         )
         .await?;
         let flattened;
+        let source_head = r.head_sha.clone();
+        let has_parent = export.as_ref().map(Option::is_some);
+        // Review of issue 1223: the commit the export was judged from. A pull-request export's parent is the validator's `baseSha`; a zip
+        // export is a root commit, judged from the plan's `judgedBaseSha` (the empty tree without one), which differs from the staged
+        // `baseSha` for a follow-up judged from an earlier run's base.
+        let judged_base = match &export {
+            Some(Some(parent)) => Some(parent.clone()),
+            _ => r.judged_base_sha.clone(),
+        };
         let r = if let Some(parent) = export {
             let mut copy = r.clone();
             copy.head_sha = head;
@@ -883,10 +1219,9 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         } else {
             r
         };
-        let loaded = load_verified(
+        let loaded = crate::bundle::load_downloaded(
             &self.git,
-            &self.blobs,
-            &self.bucket,
+            &downloaded,
             work.path(),
             &r.run_id,
             &r.head_sha,
@@ -896,6 +1231,23 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         let hr = harness_ref(&r.run_id)?;
         let repo = loaded.repo.as_path();
         let top = top_dir(&r.repo, &r.run_id, &r.head_sha);
+        // Issue 1223 (finding 14): what EVIDENCE.md says of a flattened export, read from the bundle being packaged.
+        let flat = match has_parent {
+            Some(has_parent) => Some(Flattened {
+                source_head,
+                has_parent,
+                base_in_bundle: match &r.base_sha {
+                    Some(b) => self.git.rev_parse(repo, b).await?.is_some(),
+                    None => false,
+                },
+                judged_in_bundle: match &judged_base {
+                    Some(b) => self.git.rev_parse(repo, b).await?.is_some(),
+                    None => false,
+                },
+                judged_base,
+            }),
+            None => None,
+        };
 
         // src/: git archive of the head with export attributes neutralized.
         self.git.verbatim_archives(repo).await?;
@@ -916,7 +1268,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         // What the zip of a zip-only run holds that a repository would have refused, in the words of the run card.
         let zip_holds = self.zip_holds(repo, r).await;
         // What a delivered copy of the work tree holds beyond the engine's last commit.
-        let copy = self.copy_differs(repo, r).await;
+        let copy = self.copy_differs(repo, r, flat.as_ref()).await;
         // EVIDENCE.md is written after the evidence objects are read: it takes facts from the plan's own record ([`PlanFacts`] and,
         // issue 1112, [`RecordFacts`]).
         let mut plan = PlanFacts::default();
@@ -957,13 +1309,14 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         // Issue 1112: EVIDENCE.md says what the zip's own copy of the plan's record says, so it is written after the record is read.
         // Issue 1116: the evidence zip has its own, whose list names what this zip holds and the source zip for `src/` and `repo.bundle`.
         let render = |zip: ZipKind| {
-            render_evidence_all(
+            render_evidence_flat(
                 r,
                 zip_holds.as_deref(),
                 copy.as_ref(),
                 &plan,
                 record.as_ref(),
                 zip,
+                flat.as_ref(),
             )
             .into_bytes()
         };
@@ -1029,10 +1382,24 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
     /// the work tree (`direct.headSource` is `snapshot`: the last copy the worker saved, or the files the service read back). The copy is
     /// one commit on top of the engine's `HEAD`, so the bundle being packaged holds both. `None` for a run that is delivered from its
     /// final bundle: nothing is compared and nothing is said. The comparison is an aid to the reader of the zip and of the run card: one
-    /// that cannot be made is logged, said in one sentence ([`CopyDiffers::Unknown`]) and never fails the package.
-    async fn copy_differs(&self, repo: &Path, r: &PackageRequest) -> Option<CopyDiffers> {
+    /// that cannot be made is logged, said in one sentence ([`CopyDiffers::Unknown`]) and never fails the package. Issue 1223 (finding
+    /// 14): a flattened export holds one commit of the harness and none of the engine's, so nothing is compared: the export is neither
+    /// the engine's last commit nor a sign that the engine made none, and the comparison is [`CopyDiffers::Unknown`].
+    async fn copy_differs(
+        &self,
+        repo: &Path,
+        r: &PackageRequest,
+        flat: Option<&Flattened>,
+    ) -> Option<CopyDiffers> {
         if r.direct.head_source != HeadSource::Snapshot {
             return None;
+        }
+        if flat.is_some() {
+            eprintln!(
+                "packager: run {}: the delivered copy is a flattened export without the engine's commits, so EVIDENCE.md names no file that differs",
+                r.run_id
+            );
+            return Some(CopyDiffers::Unknown);
         }
         Some(
             CopyDiffers::read(
@@ -1047,17 +1414,28 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
     }
 
     /// The sentence on a workflow file or a root build specification that the zip of a zip-only run holds
-    /// (`harness_protocol::direct::zip_holds`), read from the changes of the bundle being packaged: the paths the bundle validator reports
-    /// under `findings` for such a run (changed between the base it judged from and the head, present at the head). The base is
-    /// `judgedBaseSha`, the plan's `validate.baseSha`, or the empty tree without one, so the sentence names the files the run card names,
-    /// also for a follow-up of a run that was not delivered, whose judged range begins before the staged base. `None` for a pull-request
-    /// run and for a zip with no such file. The sentence is an aid to the reader of the zip: a read of the changes that fails is logged
-    /// and never fails the package.
+    /// (`harness_protocol::direct::zip_holds`), read from the changes of the bundle being packaged: the paths changed between a base and
+    /// the head and present at the head. The base is `judgedBaseSha`, the plan's `validate.baseSha`, or the empty tree without one, so
+    /// for a bundle that holds that base the sentence names the files the bundle validator reports under `findings` and the run card
+    /// names, also for a follow-up of a run that was not delivered, whose judged range begins before the staged base. When the bundle
+    /// does not hold the judged base (the zip of a flattened export is one root commit, issue 1223), the changes are read from the empty
+    /// tree instead: the sentence then names every such file the zip holds, which can be more than the run card names (a file the
+    /// judged base held already). `None` for a pull-request run and for a zip with no such file. The sentence is an aid to the reader
+    /// of the zip: a read of the changes that fails is logged and never fails the package.
     async fn zip_holds(&self, repo: &Path, r: &PackageRequest) -> Option<String> {
         if r.target != DeliveryTarget::Zip {
             return None;
         }
-        let base = r.judged_base_sha.as_deref().unwrap_or(EMPTY_TREE);
+        // Issue 1223 (finding 14): the zip of a flattened export is one root commit, and its bundle does not hold the base it was judged
+        // from. The changes are then read from the empty tree: every such file the zip holds is named, so the sentence is kept (it may
+        // name a file the base held already, which the zip holds too). A read of the base that fails is logged as a failed read below.
+        let judged = r.judged_base_sha.as_deref().unwrap_or(EMPTY_TREE);
+        let base =
+            if judged != EMPTY_TREE && matches!(self.git.rev_parse(repo, judged).await, Ok(None)) {
+                EMPTY_TREE
+            } else {
+                judged
+            };
         let changes = match self.git.diff_tree(repo, base, &r.head_sha).await {
             Ok(c) => c,
             Err(e) => {

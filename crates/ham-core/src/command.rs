@@ -48,6 +48,9 @@ pub const SUBCOMMANDS: &[&str] = &[
     "update",
 ];
 
+/// Issue 1201: what the terminal app's chat box answers a `--check` line with: the check runs from a shell, and the box starts nothing for it.
+pub const CHECK_IN_A_SHELL: &str = "--check runs from a shell: ham \"<prompt>\" <target> --direct --check asks the stage about the start and starts nothing";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Invocation {
     pub json: bool,
@@ -58,6 +61,9 @@ pub struct Invocation {
 pub enum Command {
     /// `ham "<prompt>" --repo ... --direct --model <id>`: the prompt, one model and the user's rules go to Cline.
     StartDirect(DirectArgs),
+    /// `ham "<prompt>" <target> --direct --check` (issue 1201): the start's own arguments, sent to the stage's check of a start, which answers every
+    /// repository refusal the start would get; nothing is started, uploaded or switched.
+    CheckStart(DirectArgs),
     /// `ham rules init|edit|show`: the user's rules files.
     Rules(RulesCommand),
     /// `ham lifecycle init <dir>`: the lifecycle pack (`AGENTS.md` and its skills) copied into a repository.
@@ -95,6 +101,10 @@ pub enum Command {
         /// code of the run's status.
         once: bool,
     },
+    /// `ham watch --session <name> [--once] [--heartbeat <seconds>] [--stale-after <seconds>]` and `ham watch --session <name> --ack
+    /// <runId>:<transitionId>` (issue 1245): every run of a coordinator's watch session, read from the stage alone, and the transitions no
+    /// reader acknowledged; `--ack` records one on the stage. `ham watch [<runId>]` stays [`Command::Watch`].
+    WatchSession(WatchSessionArgs),
     Cancel {
         run_id: String,
         /// `--discard`: stop the run now and deliver nothing (the service's `?discard=true`). Without it the cancel keeps the
@@ -162,6 +172,11 @@ pub enum Command {
         no_wait: bool,
         next: bool,
         now: bool,
+    },
+    /// Issue 1233: `ham say <runId> --status`: the messages the user sent to the run, each with the state and the reason the control plane
+    /// stored, also after the run has ended. It reads and sends nothing.
+    MessageStatus {
+        run_id: String,
     },
     /// `ham new-session <runId> ['<text>']`: answer with a fresh Cline session on the same files, the user's text optional.
     NewSession {
@@ -259,6 +274,10 @@ pub struct DirectArgs {
     /// `run.stall_window_minutes`. `None` leaves the key of the file, then the stage's own 20 minutes. It needs the goal loop: `--goal off` with
     /// it is a usage error, and `run.goal = false` of the file with it is refused by `request::resolve_run_settings`.
     pub stall_window_minutes: Option<u32>,
+    /// `--command-grace-minutes <minutes>` (issue 1234): the grace of a running command for this run, in whole minutes within the bounds of
+    /// `run.command_grace_minutes` (0 to 1440; 0 looks for no command). `None` leaves the key of the file, then the stage's own 120 minutes.
+    /// The stall window stays as it is. It needs the goal loop, as `--stall-window-minutes` does.
+    pub command_grace_minutes: Option<u32>,
     /// `--engine <name>`: the engine of this run, an id of `crate::engines` in lower case. `None` leaves `default_engine` of the file, then
     /// the default engine.
     pub engine: Option<String>,
@@ -271,7 +290,46 @@ pub struct DirectArgs {
     /// Issue 1068: `--no-follow`: print the start line and return with the code of the run's status, without following the run or
     /// downloading its zip. Not a member of the request.
     pub no_follow: bool,
+    /// `--session <name>` (issue 1245): the session of a coordinator's watch this run joins, checked with
+    /// `harness_protocol::session_watch::check_watch_session` at the parse. It becomes the request's `watchSession`; `None` sends no member.
+    pub watch_session: Option<String>,
+    /// Issue 1209: `--review` (only with `ham continue <runId>`): a review run of the run it continues. The client reads that run's head route,
+    /// sends the zip-only target, the delivered head, the review round off and the contract of `crate::review` before the text. Not a member
+    /// of the request.
+    pub review: bool,
 }
+
+/// The options of `ham watch --session` (issue 1245).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchSessionArgs {
+    /// The session name, by the rule of `harness_protocol::session_watch::check_watch_session`.
+    pub session: String,
+    /// `--once`: one complete read, the outstanding transitions and a last line with the counts.
+    pub once: bool,
+    /// `--heartbeat <seconds>`: the seconds between two heartbeat lines of a follow (1 to 86,400); `None` is 60.
+    pub heartbeat_s: Option<u32>,
+    /// `--stale-after <seconds>`: the seconds without a complete read after which a follow says it is stale and exits 1 (1 to 86,400);
+    /// `None` is 300.
+    pub stale_after_s: Option<u32>,
+    /// `--ack <runId>:<transitionId>`: record one acknowledgment on the stage and return.
+    pub ack: Option<WatchAck>,
+}
+
+/// One `--ack <runId>:<transitionId>` of `ham watch --session` (issue 1245): two ULIDs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchAck {
+    pub run_id: String,
+    pub transition_id: String,
+}
+
+/// The most seconds of `--heartbeat` and `--stale-after` (one day).
+pub const MAX_WATCH_SECONDS: u32 = 86_400;
+
+/// `ham `-relative form lines of the session watch (issue 1245), for the help and the usage errors.
+pub const WATCH_SESSION_FORMS: [&str; 2] = [
+    "ham watch --session <name> [--once] [--heartbeat <seconds>] [--stale-after <seconds>]",
+    "ham watch --session <name> --ack <runId>:<transitionId>",
+];
 
 /// `ham rules` subcommands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -404,6 +462,9 @@ pub enum PullArtifact {
     Zip,
     Partial,
     Evidence,
+    /// `--artifact findings` (issue 1209): the report of a review run (`ham continue <runId> --review`) out of its zip, and a record beside it
+    /// that binds it to the reviewed run's base and delivered head. Read from the delivered zip, else the partial zip.
+    Findings,
     /// `--snapshot`: the last snapshot bundle of a live run, saved by agentd about every 15 seconds while the files change. It is
     /// not an artifact of the run, so it is never chosen with `--artifact`.
     Snapshot,
@@ -602,6 +663,18 @@ fn parse_stall_window(v: &str) -> Result<u32, ParseError> {
     }
 }
 
+/// `--command-grace-minutes <minutes>` (issue 1234): a whole number of minutes within the bounds of `run.command_grace_minutes` (0, or the
+/// protocol's `GOAL_COMMAND_GRACE_S` in minutes), so the flag and the key take the same numbers and the control plane's check passes for each.
+fn parse_command_grace(v: &str) -> Result<u32, ParseError> {
+    let max = harness_protocol::direct::GOAL_COMMAND_GRACE_S.max / 60;
+    match v.parse::<u32>() {
+        Ok(m) if m <= max => Ok(m),
+        _ => err(format!(
+            "--command-grace-minutes takes whole minutes from 0 to {max}, got {v:?}"
+        )),
+    }
+}
+
 /// `--engine <name>`: the id of an engine a person can choose, read in any case and stored in lower case. The table of
 /// `crate::engines` decides, so a new engine needs no change here.
 fn parse_engine(v: &str) -> Result<String, ParseError> {
@@ -684,11 +757,15 @@ fn parse_start_mode(
     let mut container_signals: Option<Vec<String>> = None;
     let mut max_run_hours: Option<u32> = None;
     let mut stall_window_minutes: Option<u32> = None;
+    let mut command_grace_minutes: Option<u32> = None;
     let mut engine: Option<String> = None;
     let mut start_at: Option<String> = None;
     let mut after: Option<String> = None;
     let mut provider_sharing: Option<bool> = None;
     let mut no_follow = false;
+    let mut check = false;
+    let mut watch_session: Option<String> = None;
+    let mut review = false;
     let mut pending = first;
     while let Some(tok) = pending.take().or_else(|| a.next()) {
         if mode == StartMode::Continue && tok == "--new-repo" {
@@ -696,7 +773,8 @@ fn parse_start_mode(
                 "ham continue cannot make a new repository: --new-repo is not an option of continue. A follow-up goes to the repository the run used (leave the target out, or name it with --repo cc:<name>) or to a zip alone (--s3-only)",
             );
         }
-        if mode == StartMode::Continue && matches!(tok.as_str(), "--base" | "--direct") {
+        if mode == StartMode::Continue && matches!(tok.as_str(), "--base" | "--direct" | "--check")
+        {
             return err(format!(
                 "ham continue starts a run from the code the run delivered; {tok} is not an option of continue"
             ));
@@ -762,6 +840,17 @@ fn parse_start_mode(
             "--no-research" => research_off = true,
             "--allow-third-party" => allow_third_party = true,
             "--no-follow" => no_follow = true,
+            "--check" => check = true,
+            // Issue 1209: a review run of the run a follow-up continues. A new run has nothing to review.
+            "--review" => {
+                if mode != StartMode::Continue {
+                    return err(crate::review::REVIEW_NEW_RUN_REFUSAL);
+                }
+                if review {
+                    return err("--review is given twice");
+                }
+                review = true;
+            }
             "--attach" => attach.push(a.value("--attach")?),
             "--keep-uploads" => keep_uploads = true,
             "--read" => read.push(parse_read(&a.value("--read")?)?),
@@ -795,6 +884,12 @@ fn parse_start_mode(
                     return err("--stall-window-minutes is given twice");
                 }
             }
+            "--command-grace-minutes" => {
+                let minutes = parse_command_grace(&a.value("--command-grace-minutes")?)?;
+                if command_grace_minutes.replace(minutes).is_some() {
+                    return err("--command-grace-minutes is given twice");
+                }
+            }
             "--engine" => {
                 let id = parse_engine(&a.value("--engine")?)?;
                 if engine.replace(id).is_some() {
@@ -817,6 +912,15 @@ fn parse_start_mode(
                 let at = parse_start_at(&a.value("--start-at")?)?;
                 if start_at.replace(at).is_some() {
                     return err("--start-at is given twice");
+                }
+            }
+            "--session" => {
+                let name = a.value("--session")?;
+                if let Err(rule) = harness_protocol::session_watch::check_watch_session(&name) {
+                    return err(format!("--session {name:?}: {rule}"));
+                }
+                if watch_session.replace(name).is_some() {
+                    return err("--session is given twice; a run joins one watch session");
                 }
             }
             "--after" => {
@@ -855,6 +959,10 @@ fn parse_start_mode(
             );
         }
         explicit_target = targets.pop();
+        // Issue 1209: a review run is a zip alone; it never writes a branch of a repository.
+        if review && matches!(explicit_target, Some(TargetArg::Repo(_))) {
+            return err(crate::review::REVIEW_REPO_REFUSAL);
+        }
         explicit_target.clone().unwrap_or(TargetArg::S3Only)
     } else {
         if targets.len() != 1 {
@@ -863,6 +971,11 @@ fn parse_start_mode(
         targets.remove(0)
     };
     let attached = !attach.is_empty();
+    // Issue 1201: `--check` is a mode of the start line, not an option of the request, so it is not in the table of request options below; a line
+    // without `--direct` is refused with the same words.
+    if check && !direct {
+        return err("--check is an option of a direct run; add --direct");
+    }
     if !direct {
         for (given, flag) in [
             (goal.is_some(), "--goal"),
@@ -889,6 +1002,7 @@ fn parse_start_mode(
             (start_at.is_some(), "--start-at"),
             (after.is_some(), "--after"),
             (no_follow, "--no-follow"),
+            (watch_session.is_some(), "--session"),
         ] {
             if given {
                 return err(format!("{flag} is an option of a direct run; add --direct"));
@@ -910,6 +1024,9 @@ fn parse_start_mode(
     }
     if goal == Some(false) && stall_window_minutes.is_some() {
         return err("--stall-window-minutes needs the goal loop; drop --goal off");
+    }
+    if goal == Some(false) && command_grace_minutes.is_some() {
+        return err("--command-grace-minutes needs the goal loop; drop --goal off");
     }
     check_read_repos(&read).map_err(|e| ParseError(e.to_string()))?;
     // Issue 1193: the list's own check, and the target of a new run. A follow-up without a target flag takes its source run's target later,
@@ -955,6 +1072,7 @@ fn parse_start_mode(
         container_signals,
         max_run_hours,
         stall_window_minutes,
+        command_grace_minutes,
         engine,
         provider_sharing,
         start_when: match (start_at, after) {
@@ -969,9 +1087,13 @@ fn parse_start_mode(
             _ => None,
         },
         no_follow,
+        watch_session,
+        review,
     };
     Ok(if mode == StartMode::Continue {
         Command::Continue(args, explicit_target)
+    } else if check {
+        Command::CheckStart(args)
     } else {
         Command::StartDirect(args)
     })
@@ -1349,6 +1471,33 @@ impl Answer {
     }
 }
 
+/// Issue 1233: the switch of `ham say <runId> --status`.
+const STATUS_FLAG: &str = "--status";
+
+/// Issue 1233: whether `--status` stands as the switch among the words of `ham say`: a word `--status` right after `--text` or `--request` is
+/// that option's value (a text that begins with a dash goes through `--text`), never the switch.
+fn status_switch(tokens: &[String]) -> bool {
+    tokens.iter().enumerate().any(|(i, t)| {
+        t == STATUS_FLAG && !(i > 0 && matches!(tokens[i - 1].as_str(), "--text" | "--request"))
+    })
+}
+
+/// Issue 1233: `ham say <runId> --status`, the state of the run's messages as the control plane stored them. It reads and sends nothing,
+/// so it takes the run id and the switch and nothing else (`--json` is taken off before).
+fn parse_message_status(a: Args) -> Result<Command, ParseError> {
+    match a.tokens.as_slice() {
+        [run_id, flag] if flag == STATUS_FLAG && !run_id.starts_with('-') => {
+            Ok(Command::MessageStatus {
+                run_id: run_id.clone(),
+            })
+        }
+        [] | [_] => err("ham say --status needs <runId>"),
+        _ => err(
+            "ham say <runId> --status reads the state of the run's messages: it takes no text and no other option",
+        ),
+    }
+}
+
 fn parse_answer(name: &str, a: Args) -> Result<Command, ParseError> {
     let (max_pos, text_option) = match name {
         "finish" => (1, false),
@@ -1412,6 +1561,82 @@ fn parse_answer(name: &str, a: Args) -> Result<Command, ParseError> {
     })
 }
 
+/// `ham watch` (issues 1068, 1079) or, with `--session`, the session watch (issue 1245). The session options without `--session` and
+/// `--session` beside what only a watch of one run takes are usage errors.
+fn watch_command(s: &Sub) -> Result<Command, ParseError> {
+    let Some(session) = s.opt("--session") else {
+        for f in ["--ack", "--heartbeat", "--stale-after"] {
+            if s.has(f) {
+                return err(format!(
+                    "{f} is an option of ham watch --session <name>; give the session"
+                ));
+            }
+        }
+        return Ok(Command::Watch {
+            run_id: s.positional.first().cloned(),
+            no_download: s.has("--no-download"),
+            once: s.has("--once"),
+        });
+    };
+    if let Err(rule) = harness_protocol::session_watch::check_watch_session(&session) {
+        return err(format!("--session {session:?}: {rule}"));
+    }
+    if let Some(run) = s.positional.first() {
+        return err(format!(
+            "ham watch --session reads every run of the session; it takes no run id ({run}): use ham watch {run} for one run"
+        ));
+    }
+    if s.has("--no-download") {
+        return err(
+            "ham watch --session downloads nothing; --no-download is an option of ham watch <runId>",
+        );
+    }
+    let seconds = |f: &str| -> Result<Option<u32>, ParseError> {
+        let Some(v) = s.opt(f) else { return Ok(None) };
+        match v.parse::<u32>() {
+            Ok(n) if (1..=MAX_WATCH_SECONDS).contains(&n) => Ok(Some(n)),
+            _ => err(format!(
+                "{f} takes whole seconds from 1 to {MAX_WATCH_SECONDS}, got {v:?}"
+            )),
+        }
+    };
+    let heartbeat_s = seconds("--heartbeat")?;
+    let stale_after_s = seconds("--stale-after")?;
+    let ack = match s.opt("--ack") {
+        None => None,
+        Some(v) => {
+            if s.has("--once") || heartbeat_s.is_some() || stale_after_s.is_some() {
+                return err(
+                    "--ack records one acknowledgment and returns; it takes no --once, --heartbeat or --stale-after",
+                );
+            }
+            match v.split_once(':') {
+                Some((run, t))
+                    if harness_protocol::common::is_ulid(run)
+                        && harness_protocol::common::is_ulid(t) =>
+                {
+                    Some(WatchAck {
+                        run_id: run.to_string(),
+                        transition_id: t.to_string(),
+                    })
+                }
+                _ => {
+                    return err(format!(
+                        "--ack takes <runId>:<transitionId>, two ids of 26 characters as ham watch --session prints them, got {v:?}"
+                    ));
+                }
+            }
+        }
+    };
+    Ok(Command::WatchSession(WatchSessionArgs {
+        session,
+        once: s.has("--once"),
+        heartbeat_s,
+        stale_after_s,
+        ack,
+    }))
+}
+
 fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
     let one = |a: Args| -> Result<String, ParseError> {
         scan(name, a, &[], &[], 1)?.pos(0, name, "runId")
@@ -1421,12 +1646,23 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
             probes: scan(name, a, &[], &["--probes"], 0)?.has("--probes"),
         },
         "watch" => {
-            let s = scan(name, a, &[], &["--no-download", "--once"], 1)?;
-            Command::Watch {
-                run_id: s.positional.first().cloned(),
-                no_download: s.has("--no-download"),
-                once: s.has("--once"),
+            let twice = |f: &str| a.tokens[a.pos..].iter().filter(|t| *t == f).count() > 1;
+            if twice("--session") {
+                return err("--session is given twice; one watch reads one session");
             }
+            for f in ["--ack", "--heartbeat", "--stale-after"] {
+                if twice(f) {
+                    return err(format!("{f} is given twice; give it once"));
+                }
+            }
+            let s = scan(
+                name,
+                a,
+                &["--session", "--heartbeat", "--stale-after", "--ack"],
+                &["--no-download", "--once"],
+                1,
+            )?;
+            watch_command(&s)?
         }
         "cancel" => {
             let s = scan(name, a, &[], &["--discard"], 1)?;
@@ -1494,9 +1730,10 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                 (None, None | Some("zip")) => PullArtifact::Zip,
                 (None, Some("partial")) => PullArtifact::Partial,
                 (None, Some("evidence")) => PullArtifact::Evidence,
+                (None, Some("findings")) => PullArtifact::Findings,
                 (None, Some(v)) => {
                     return err(format!(
-                        "--artifact takes zip, partial or evidence, got {v:?}"
+                        "--artifact takes zip, partial, evidence or findings, got {v:?}"
                     ));
                 }
             };
@@ -1617,6 +1854,7 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
         }
         "config" => parse_config_cmd(a)?,
         "engine" => parse_engine_cmd(a)?,
+        "say" if status_switch(&a.tokens) => parse_message_status(a)?,
         "say" | "new-session" | "try-model" | "finish" => parse_answer(name, a)?,
         other => return err(format!("unknown command {other:?}")),
     })
@@ -1660,7 +1898,7 @@ fn update_command(s: &Sub) -> Result<Command, ParseError> {
 }
 
 /// Options of a new run that take a value (the target flags and `--prompt` are told apart in [`mistyped_command`]).
-const START_VALUE_OPTIONS: [&str; 17] = [
+const START_VALUE_OPTIONS: [&str; 19] = [
     "--read",
     "--fetch-branch",
     "--test-command",
@@ -1676,15 +1914,21 @@ const START_VALUE_OPTIONS: [&str; 17] = [
     "--container-signals",
     "--max-run-hours",
     "--stall-window-minutes",
+    "--command-grace-minutes",
     "--engine",
     "--provider-sharing",
+    "--session",
 ];
 
 /// The message for a first word that is no subcommand but one edit from one, such as `ham pul` or `ham psuh`, or one of the
 /// words the user guide names as no command (`registry::NOT_COMMANDS`, issue 1066: `ham status`, `ham stop`). Any other first word is the
 /// prompt of a new run, and the old messages for a start that lacks its target still say what is missing. The word is refused only when
-/// nothing else says "this is a start": no target flag, no `--prompt`, and no second word. A word of two letters or fewer, or one with a
-/// character other than a letter, a digit, `-` or `_`, is a prompt. The text names both readings.
+/// nothing else says "this is a start": no target flag, no `--prompt`, and no second word other than one run id. A word of two letters or
+/// fewer, or one with a character other than a letter, a digit, `-` or `_`, is a prompt. The text names both readings.
+///
+/// Issue 1219: a run id after the word (`ham status <runId>`, `ham show <runId>`, `ham pul <runId>`) is a person reading a run, not a
+/// prompt of two words; the text names the unknown command, the closest commands and the reads of one run and of the list. A second bare
+/// word that is no run id, or a run id and another word, is still two prompts.
 fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
     let plain = first.len() >= 3
         && first.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -1694,6 +1938,7 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
     if !plain {
         return None;
     }
+    let mut run_id: Option<&str> = None;
     let mut tokens = rest.iter().map(String::as_str);
     while let Some(t) = tokens.next() {
         match t {
@@ -1702,9 +1947,15 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
                 tokens.next();
             }
             _ if t.starts_with('-') => {}
+            _ if run_id.is_none() && harness_protocol::common::is_ulid(t) => run_id = Some(t),
             _ => return None,
         }
     }
+    let read_one = run_id.map(|id| {
+        format!(
+            "; to read run {id} once: ham watch {id} --once --json, and to list your runs: ham runs --json"
+        )
+    });
     let typed = first.to_ascii_lowercase();
     let mut near: Vec<(usize, &str)> = crate::registry::subcommand_names()
         .into_iter()
@@ -1712,11 +1963,23 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
         .filter(|(d, _)| *d <= 1)
         .collect();
     near.sort_by_key(|(d, _)| *d);
+    // Issue 1219: with a run id the words are a read of that run; a start with them as the prompt quotes them.
+    let quoted_start = |closest: String| {
+        read_one.as_ref().map(|read| {
+            format!(
+                "no command \"{first}\"{closest}{read}; to start a run with these words as the prompt, quote them and add --repo, \
+                 --new-repo or --s3-only and --direct"
+            )
+        })
+    };
     let Some(meant) = crate::registry::meant_by(&typed) else {
         if near.is_empty() {
             return None;
         }
         let names: Vec<&str> = near.into_iter().map(|(_, n)| n).collect();
+        if let Some(text) = quoted_start(format!("; closest: {}", names.join(", "))) {
+            return Some(text);
+        }
         return Some(format!(
             "no command \"{first}\"; closest: {}; to start a run with \"{first}\" as the prompt, add --repo, --new-repo or --s3-only and --direct",
             names.join(", ")
@@ -1734,6 +1997,9 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
     } else {
         format!("; closest: {}", names.join(", "))
     };
+    if let Some(text) = quoted_start(closest.clone()) {
+        return Some(text);
+    }
     let start_line = if meant.is_empty() {
         "; a new run is ham \"<prompt>\" with --repo, --new-repo or --s3-only and --direct"
     } else {
@@ -1746,7 +2012,7 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 25] = [
+pub const VALUE_OPTIONS: [&str; 26] = [
     "--read",
     "--fetch-branch",
     "--test-command",
@@ -1770,6 +2036,7 @@ pub const VALUE_OPTIONS: [&str; 25] = [
     "--container-signals",
     "--max-run-hours",
     "--stall-window-minutes",
+    "--command-grace-minutes",
     "--engine",
     "--provider-sharing",
 ];
@@ -1887,11 +2154,17 @@ fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs) {
     if let Some(m) = d.stall_window_minutes {
         push(&["--stall-window-minutes", &m.to_string()]);
     }
+    if let Some(m) = d.command_grace_minutes {
+        push(&["--command-grace-minutes", &m.to_string()]);
+    }
     if let Some(e) = &d.engine {
         push(&["--engine", e]);
     }
     if let Some(p) = d.provider_sharing {
         push(&["--provider-sharing", if p { "on" } else { "off" }]);
+    }
+    if let Some(s) = &d.watch_session {
+        push(&["--session", s]);
     }
 }
 
@@ -1932,7 +2205,7 @@ impl Invocation {
         let mut v: Vec<String> = Vec::new();
         let mut push = |xs: &[&str]| v.extend(xs.iter().map(|x| (*x).to_string()));
         match &self.command {
-            Command::StartDirect(d) => {
+            Command::StartDirect(d) | Command::CheckStart(d) => {
                 push(&["--prompt", &d.prompt]);
                 match &d.target {
                     TargetArg::Repo(t) => push(&["--repo", &t.to_string()]),
@@ -1968,6 +2241,9 @@ impl Invocation {
                     push(&["--no-skills"]);
                 }
                 push_members(&mut push, d);
+                if matches!(self.command, Command::CheckStart(_)) {
+                    push(&["--check"]);
+                }
             }
             Command::Continue(d, explicit) => {
                 push(&["continue", d.continue_from.as_deref().unwrap_or_default()]);
@@ -1976,6 +2252,9 @@ impl Invocation {
                     Some(TargetArg::NewRepo(t)) => push(&["--new-repo", &t.to_string()]),
                     Some(TargetArg::S3Only) => push(&["--s3-only"]),
                     None => {}
+                }
+                if d.review {
+                    push(&["--review"]);
                 }
                 if !d.prompt.is_empty() {
                     push(&["--prompt", &d.prompt]);
@@ -2082,6 +2361,21 @@ impl Invocation {
                     push(&["--once"]);
                 }
             }
+            Command::WatchSession(w) => {
+                push(&["watch", "--session", &w.session]);
+                if w.once {
+                    push(&["--once"]);
+                }
+                if let Some(n) = w.heartbeat_s {
+                    push(&["--heartbeat", &n.to_string()]);
+                }
+                if let Some(n) = w.stale_after_s {
+                    push(&["--stale-after", &n.to_string()]);
+                }
+                if let Some(a) = &w.ack {
+                    push(&["--ack", &format!("{}:{}", a.run_id, a.transition_id)]);
+                }
+            }
             Command::Cancel { run_id, discard } => {
                 push(&["cancel", run_id]);
                 if *discard {
@@ -2136,6 +2430,7 @@ impl Invocation {
                     PullArtifact::Zip => {}
                     PullArtifact::Partial => push(&["--artifact", "partial"]),
                     PullArtifact::Evidence => push(&["--artifact", "evidence"]),
+                    PullArtifact::Findings => push(&["--artifact", "findings"]),
                     PullArtifact::Snapshot => push(&["--snapshot"]),
                     PullArtifact::ReadBack(n) => push(&["--read-back", &n.to_string()]),
                     PullArtifact::BeforeRefusal(id) => push(&["--before-refusal", id]),
@@ -2209,6 +2504,7 @@ impl Invocation {
                     push(&["--catalog-max-age", &h.to_string()]);
                 }
             }
+            Command::MessageStatus { run_id } => push(&["say", run_id, "--status"]),
             Command::Say {
                 run_id,
                 text,

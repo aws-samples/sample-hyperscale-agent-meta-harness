@@ -18,7 +18,7 @@
 //! An empty or blank environment or config value is unset. A value that is set and wrong is an error that names its source: it
 //! never falls through to a weaker layer, so a typo in `HAMH_MODEL` cannot silently run another model.
 
-pub use harness_protocol::api::v1::{ModelList, ModelRow};
+pub use harness_protocol::api::v1::{ModelList, ModelQuota, ModelRow, QuotaState};
 use harness_protocol::common::{Engine, Protocol};
 use harness_protocol::direct::{DirectModelSpec, MAX_DIRECT_ROUTES, REASONING_LEVELS};
 use serde::Deserialize;
@@ -143,6 +143,21 @@ pub struct Model {
     /// `ham` refuses it while `run.provider_sharing` is off, and control-api refuses a request without `providerSharing: true`.
     #[serde(default)]
     pub requires_provider_sharing: bool,
+    /// Issue 1212: the Service Quotas code (service code `bedrock`) of the tokens-per-minute quota of the row's own route, Converse in the row's
+    /// Region: `L-` and 8 characters 0-9 and A-F ([`valid_quota_code`]). control-api reads that quota in the stage's own account before it creates a
+    /// run; absent means the stage reads nothing for the row.
+    #[serde(default)]
+    pub tpm_quota_code: Option<String>,
+}
+
+/// Issue 1212: a Service Quotas code as Service Quotas writes it: `L-` and 8 characters 0-9 and A-F.
+pub fn valid_quota_code(code: &str) -> bool {
+    code.strip_prefix("L-").is_some_and(|rest| {
+        rest.len() == 8
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+    })
 }
 
 impl Model {
@@ -370,6 +385,14 @@ impl Models {
                     m.id
                 ));
             }
+            if let Some(code) = m.tpm_quota_code.as_deref()
+                && !valid_quota_code(code)
+            {
+                return invalid(format!(
+                    "model {}: tpmQuotaCode {code:?} must be L- and 8 characters 0-9 and A-F (a Service Quotas code of service bedrock)",
+                    m.id
+                ));
+            }
         }
         let mut route_ids: Vec<&str> = seen.clone();
         for m in &doc.models {
@@ -564,6 +587,8 @@ impl Models {
                     // A row of the default engine names no engine, so the list of a build with only those rows is the list it always was.
                     engine: (m.engine != Engine::DEFAULT).then_some(m.engine),
                     requires_provider_sharing: m.requires_provider_sharing,
+                    // Issue 1212: the stage adds the quota it read; the compiled list carries none, so `ham models --json` prints what it always printed.
+                    tpm_quota: None,
                 })
                 .collect(),
         }
@@ -698,6 +723,22 @@ impl Catalog {
                             m.requires_provider_sharing,
                             a.engine(),
                             twin.requires_provider_sharing,
+                            b.engine()
+                        )));
+                    }
+                    // Issue 1212: the quota code is the route's, and both rows name the same route, so the stage reads one quota for the model whatever
+                    // the engine.
+                    if let Some(twin) = b.models().iter().find(|t| t.id == m.id)
+                        && twin.tpm_quota_code != m.tpm_quota_code
+                    {
+                        let show =
+                            |c: &Option<String>| c.clone().unwrap_or_else(|| "absent".into());
+                        return Err(ModelsError::Invalid(format!(
+                            "model {}: tpmQuotaCode is {} on engine {} and {} on engine {}; both rows name one route, so they name one quota",
+                            m.id,
+                            show(&m.tpm_quota_code),
+                            a.engine(),
+                            show(&twin.tpm_quota_code),
                             b.engine()
                         )));
                     }
@@ -1140,6 +1181,13 @@ pub fn render_models_on(
         if !m.selectable {
             notes.push("pending: no passing smoke record, not selectable".into());
         }
+        // Issue 1212: the stage read the model's tokens-per-minute quota in its own account and it is 0, so a run on it is refused.
+        if let Some(q) = m.tpm_quota.as_ref().filter(|q| q.state == QuotaState::Zero) {
+            notes.push(format!(
+                "cannot run on this stage: tokens-per-minute quota {} is 0 in account {} ({})",
+                q.code, q.account, q.region
+            ));
+        }
         let mark = if chosen(m) { '*' } else { ' ' };
         out.push_str(&format!(
             "{mark} {}{:<width$} {:<35} {:<19} {:>8}  {}\n",
@@ -1168,10 +1216,50 @@ pub fn render_models_on(
             "\nProvider data sharing:\n  A model marked \"needs provider data sharing\" can be chosen only with run.provider_sharing on (`ham config set run.provider_sharing on`, or --provider-sharing on for one run).\n  With it on, the prompts and answers of a run on that model go to the model's provider, which may keep them up to 30 days for safety monitoring.\n  The AWS account must also be in a mode that lets the model run (provider_data_share or aws_review); before such a run ham switches default or inherit to provider_data_share with your credentials, and `ham doctor` shows the mode.\n",
         );
     }
+    out.push_str(&quota_block(list));
     out.push_str(
         "\nPick one run's model with --model <alias|id>, or set HAMH_MODEL; save a default with `ham config set default_model <alias|id>`\n(or in the TUI composer). Order: --model, HAMH_MODEL, config default_model, built-in default (Claude Sonnet 5.5).\n",
     );
     out
+}
+
+/// Issue 1212: the block under the table of `ham models --server` that names each model whose tokens-per-minute quota the stage read as 0 (a run on it is refused)
+/// and each model whose quota it could not read, with the reason; each model once, whatever the engines that list it. Empty for a list whose rows carry no
+/// quota (the compiled list, and a stage before protocol 1.82.0) or whose quotas are all above 0.
+pub fn quota_block(list: &ModelList) -> String {
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    for m in &list.models {
+        let Some(q) = m.tpm_quota.as_ref() else {
+            continue;
+        };
+        if q.state == QuotaState::Available || seen.contains(&(m.id.as_str(), q.code.as_str())) {
+            continue;
+        }
+        seen.push((m.id.as_str(), q.code.as_str()));
+        lines.push(match q.state {
+            QuotaState::Zero => format!(
+                "  {} ({}): quota {} is 0 in account {} ({}); a run on it is refused. The account owner can raise it in Service Quotas.",
+                m.name, m.id, q.code, q.account, q.region
+            ),
+            _ => format!(
+                "  {} ({}): quota {} in account {} ({}) was not read: {}",
+                m.name,
+                m.id,
+                q.code,
+                q.account,
+                q.region,
+                q.reason.as_deref().unwrap_or("no reason given")
+            ),
+        });
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nTokens-per-minute quotas in the stage's account:\n{}\n",
+        lines.join("\n")
+    )
 }
 
 /// A model's own route followed by its alternate routes, as the session needs them. A model without a smoke record has none.

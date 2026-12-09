@@ -37,10 +37,11 @@ fn b458_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
     assert_eq!(row.wire, Some("secretRepair"));
     assert_eq!(row.group, Group::Limits);
     assert_eq!(row.flag, "", "the key is set in the file");
+    // The row of the signed links (issue 1236) follows it.
     assert_eq!(
-        Key::ALL.last(),
-        Some(&Key::RunSecretRepair),
-        "the newest key is last"
+        Key::ALL[Key::ALL.len() - 2],
+        Key::RunSecretRepair,
+        "the row before the newest"
     );
     for words in [
         "never what the scan matched",

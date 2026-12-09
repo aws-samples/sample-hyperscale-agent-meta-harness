@@ -811,44 +811,35 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
             None => EMPTY_TREE,
         };
         let base_sha = (base != EMPTY_TREE).then_some(base);
+        if r.flatten {
+            // Issue 470 (design record 0280 item 2): the export is built from the final tree and judged alone. Issue 1223 (first
+            // review, finding 11): the rules that read the original range are not run for it, the secret scan of every original commit
+            // above all, whose result the export never used; inside the one Lambda timeout of the validation that scan could double
+            // the time and its failure stopped an export that was never going to carry those commits. The verified bundle's own checks
+            // above (bundle size, base, ancestry) still refuse it. Every other rule is a property of the final tree and is judged on the
+            // export.
+            if !violations.is_empty() {
+                let changed = self.git.diff_tree(repo, base, &r.head_sha).await?.len() as u64;
+                return Ok(done(changed, violations, Vec::new(), true));
+            }
+            return crate::export::flatten(self, repo, work.path(), r).await;
+        }
         let judged = self
             .judge(repo, work.path(), r, base_sha, &r.head_sha, base_sha)
             .await?;
         violations.extend(judged.violations);
-        if !r.flatten {
-            let mut out = done(
-                judged.changes.len() as u64,
-                violations,
-                judged.findings,
-                true,
-            );
-            out.secret_findings = judged.secret_findings;
-            if out.pass {
-                self.publish_changes(work.path(), r, &r.head_sha, base_sha, &judged.changes)
-                    .await;
-            }
-            return Ok(out);
+        let mut out = done(
+            judged.changes.len() as u64,
+            violations,
+            judged.findings,
+            true,
+        );
+        out.secret_findings = judged.secret_findings;
+        if out.pass {
+            self.publish_changes(work.path(), r, &r.head_sha, base_sha, &judged.changes)
+                .await;
         }
-        // Issue 470 (design record 0280 item 2): the export is built from the final tree and judged alone. A violation of the original
-        // history other than a secret (a protected path, a size, a copy) is a property of the final tree too and is judged again there.
-        let history: Vec<Violation> = violations
-            .into_iter()
-            .filter(|v| {
-                matches!(
-                    v.rule,
-                    Rule::Bundle | Rule::Branch | Rule::History | Rule::BundleSize
-                )
-            })
-            .collect();
-        if !history.is_empty() {
-            return Ok(done(
-                judged.changes.len() as u64,
-                history,
-                judged.findings,
-                true,
-            ));
-        }
-        crate::export::flatten(self, repo, work.path(), r).await
+        Ok(out)
     }
 
     /// The rules that read the judged range: the per-path rules and the third-party copies over `base..head` (`base` `None`: the empty
@@ -864,12 +855,15 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
         head: &str,
         scan_base: Option<&str>,
     ) -> Result<Judged, DeliveryError> {
-        self.judge_scan(repo, work, r, base_sha, head, scan_base, head)
+        self.judge_scan(repo, work, r, base_sha, head, scan_base, head, None)
             .await
     }
 
     /// [`Self::judge`] with the secret scan over `scan_base..scan_head`, where `scan_head` holds the same tree as `head`.
-    #[allow(clippy::too_many_arguments)] // the judged range and the scanned range, each of two commits
+    /// `name_as` (issue 1223, finding 15):
+    /// the commit a finding in `scan_head` is reported in, for an export whose commit no repository of the run holds: the run's own head,
+    /// whose tree is the same, so the place a finding names (path and line) is the same place there.
+    #[allow(clippy::too_many_arguments)] // the judged range, the scanned range and the commit findings are named by
     pub(crate) async fn judge_scan(
         &self,
         repo: &Path,
@@ -879,6 +873,7 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
         head: &str,
         scan_base: Option<&str>,
         scan_head: &str,
+        name_as: Option<&str>,
     ) -> Result<Judged, DeliveryError> {
         let changes = self
             .git
@@ -904,7 +899,14 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
             Some(b) => format!("{b}..{scan_head}"),
             None => scan_head.to_string(),
         };
-        let secret_findings = self.scanner.scan(repo, &range).await?;
+        let mut secret_findings = self.scanner.scan(repo, &range).await?;
+        if let Some(name) = name_as {
+            for f in &mut secret_findings {
+                if f.commit == scan_head {
+                    f.commit = name.to_string();
+                }
+            }
+        }
         for f in &secret_findings {
             let commit = &f.commit[..f.commit.len().min(12)];
             violations.push(violation(

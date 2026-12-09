@@ -270,13 +270,23 @@ if (svc, op) == ("bedrock-agentcore-control", "delete-agent-runtime-endpoint"):
     save_endpoints(rid, eps)
     out({"status": "DELETING"})
 if (svc, op) == ("dynamodb", "get-item"):
-    # pins.json: the endpoint each run's Run item is pinned to (its `runtimeEndpoint`).
+    # pins.json: the endpoint each run's Run item is pinned to (its `runtimeEndpoint`), or an object {"endpoint": ..., "version": ...} that adds its
+    # `runtimeVersion` (issue 1247). pins-unreadable.json: the runs whose Run item read fails, as a throttled read does.
     pins = json.loads(read("pins.json")) if has("pins.json") else {}
     key = json.loads(arg("--key"))
     run = key["PK"]["S"].split("#", 1)[1]
+    if run in (json.loads(read("pins-unreadable.json")) if has("pins-unreadable.json") else []):
+        fail("An error occurred (ProvisionedThroughputExceededException) when calling the GetItem operation: The level of configured provisioned throughput "
+             "for the table was exceeded.")
     item = dict(key)
-    if pins.get(run):
-        item["runtimeEndpoint"] = {"S": pins[run]}
+    pin = pins.get(run)
+    if isinstance(pin, dict):
+        if pin.get("endpoint"):
+            item["runtimeEndpoint"] = {"S": pin["endpoint"]}
+        if pin.get("version"):
+            item["runtimeVersion"] = {"S": pin["version"]}
+    elif pin:
+        item["runtimeEndpoint"] = {"S": pin}
     out({"Item": item})
 if (svc, op) == ("bedrock-agentcore-control", "get-agent-runtime"):
     rid = arg("--agent-runtime-id")
@@ -1031,6 +1041,76 @@ class DeployCase(unittest.TestCase):
         ok = self.run_deploy("--stage", "direct", "--bump-worker-version")
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertEqual(self.ssm()["/hamh/direct/worker-revision"], "1")
+
+    # Issue 1247: before the guard's refusal, one line per running run says what a new worker runtime version would do to its pin. The refusal is unchanged.
+
+    def pin_reads(self) -> list[list[str]]:
+        return [c["args"] for c in self.log("aws") if c["args"][:2] == ["dynamodb", "get-item"]]
+
+    def bump_refused(self, *runs: str) -> subprocess.CompletedProcess:
+        """A first deploy, then `--bump-worker-version` with `runs` running: refused before any build or stack deploy."""
+        first = self.run_deploy("--stage", "direct", "--azs", "1")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.running(*runs)
+        n, builds = len(self.deploys()), len([c for c in self.log("cargo") if c[:2] == ["lambda", "build"]])
+        proc = self.run_deploy("--stage", "direct", "--bump-worker-version")
+        self.assertEqual(len(self.deploys()), n, "no stack deploys")
+        self.assertEqual(len([c for c in self.log("cargo") if c[:2] == ["lambda", "build"]]), builds, "no builds")
+        self.assertEqual(self.ssm()["/hamh/direct/worker-revision"], "0", "the revision is not bumped")
+        return proc
+
+    def test_i1247_a_refused_bump_says_what_each_running_run_keeps_before_the_unchanged_refusal(self) -> None:
+        (self.state / "pins.json").write_text(json.dumps({"01K5RUNA": {"endpoint": "v1", "version": "1"},
+                                                          "01K5RUNB": {"endpoint": "live", "version": "1"}}))
+        proc = self.bump_refused("01K5RUNA", "01K5RUNB")
+        self.assertEqual(self.assert_refused(proc, "guard"),
+                         "DEPLOY-REFUSED reason=guard wait=yes stage=unchanged :: 2 running run(s) on hamh-direct-run pin the worker runtime: 01K5RUNA 01K5RUNB. "
+                         "Wait until they end, then deploy again.")
+        lines = proc.stdout.strip().splitlines()
+        per_run = [ln for ln in lines if ln.startswith("deploy: run ")]
+        self.assertEqual(per_run, [
+            "deploy: run 01K5RUNA is pinned to v1 (version 1): it stays on version 1, and the deploy keeps v1 while the run runs",
+            "deploy: run 01K5RUNB is pinned to live (version 1 at its first session): it takes the new version at its next session",
+        ])
+        self.assertEqual(lines[-3:-1], per_run, "the lines come right before the refusal")
+        reads = self.pin_reads()
+        self.assertEqual([json.loads(r[r.index("--key") + 1])["PK"]["S"] for r in reads], ["RUN#01K5RUNA", "RUN#01K5RUNB"])
+        self.assertTrue(all(r[r.index("--table-name") + 1] == "hamh-direct-harness" and "--consistent-read" in r for r in reads))
+        self.assertTrue(all(r[r.index("--projection-expression") + 1] == "runtimeEndpoint, runtimeVersion" for r in reads))
+
+    def test_i1247_an_unreadable_run_item_gives_its_line_with_the_pin_unknown_and_the_same_refusal(self) -> None:
+        (self.state / "pins.json").write_text(json.dumps({"01K5RUNA": {"endpoint": "v1", "version": "1"}}))
+        (self.state / "pins-unreadable.json").write_text(json.dumps(["01K5RUNB"]))
+        proc = self.bump_refused("01K5RUNA", "01K5RUNB")
+        self.assertEqual(self.assert_refused(proc, "guard"),
+                         "DEPLOY-REFUSED reason=guard wait=yes stage=unchanged :: 2 running run(s) on hamh-direct-run pin the worker runtime: 01K5RUNA 01K5RUNB. "
+                         "Wait until they end, then deploy again.")
+        lines = proc.stdout.strip().splitlines()
+        self.assertEqual(lines[-3], "deploy: run 01K5RUNA is pinned to v1 (version 1): it stays on version 1, and the deploy keeps v1 while the run runs")
+        self.assertTrue(lines[-2].startswith("deploy: run 01K5RUNB: pin unknown (its Run item could not be read: dynamodb get-item: "), lines[-2])
+        self.assertIn("ProvisionedThroughputExceededException", lines[-2])
+        self.assertEqual(len([ln for ln in lines if ln.startswith("DEPLOY-REFUSED")]), 1)
+
+    def test_i1247_a_run_without_a_pin_has_no_session_yet_and_more_than_20_runs_end_with_one_line(self) -> None:
+        runs = [f"01K5RUN{i:02d}" for i in range(22)]
+        proc = self.bump_refused(*runs)
+        line = self.assert_refused(proc, "guard", "22 running run(s) on hamh-direct-run pin the worker runtime: ")
+        self.assertTrue(line.endswith(" (+2 more). Wait until they end, then deploy again."), line)
+        lines = proc.stdout.strip().splitlines()
+        per_run = [ln for ln in lines if ln.startswith("deploy: run ")]
+        self.assertEqual(per_run, [f"deploy: run {r} has no pin: it has no session yet, and its first session takes the version live serves then"
+                                   for r in runs[:20]])
+        self.assertEqual(lines[-2], "deploy: 2 more running run(s): their pins are not read (the guard reads the first 20)")
+        self.assertEqual(len(self.pin_reads()), 20)
+
+    def test_i1247_check_guard_prints_no_pin_lines_and_reads_no_run_item(self) -> None:
+        (self.state / "pins.json").write_text(json.dumps({"01K5RUNA": {"endpoint": "v1", "version": "1"}}))
+        self.running("01K5RUNA")
+        proc = self.run_deploy("--stage", "direct", "--check-guard")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(self.last(proc), "DEPLOY-FAIL guard 1 running run(s) on hamh-direct-run pin the worker runtime: 01K5RUNA")
+        self.assertEqual([ln for ln in proc.stdout.splitlines() if ln.startswith("deploy: run ")], [])
+        self.assertEqual(self.pin_reads(), [])
 
     def test_a_new_worker_image_while_runs_are_active_is_refused_before_the_image_build(self) -> None:
         first = self.run_deploy("--stage", "direct")

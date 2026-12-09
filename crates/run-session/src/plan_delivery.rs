@@ -60,6 +60,11 @@ pub const SESSION_HEARTBEAT_S: u64 = harness_protocol::direct::SESSION_LOST_AFTE
 /// close to [`SESSION_TASK_TIMEOUT_S`] is the limit.
 const TIMEOUT_SLACK_S: u64 = 60;
 
+/// Issue 1206: why nothing is delivered when the start of the run was refused for its machine. The refusal's own words follow in
+/// brackets (`finalize::blocked_reason_raw`), so the reason names the file and why the machine cannot run it.
+pub const REFUSED_START_REASON: &str =
+    "the run was refused at its start, so no session ran and no work was saved";
+
 /// The remark in the marker of a message preview: the package holds a start and an end, and the evidence file the whole text.
 const STATE_PREVIEW_NOTE: &str = " (the whole text is in evidence/direct.json)";
 
@@ -339,8 +344,9 @@ where
 }
 
 /// The facts agentd recorded beside the label, when there is a summary. Issue 1148: the files the end commit left out (the summary's
-/// `leftOut`, when it keeps its rules) come first, as the sentence of [`DirectObservation::untracked_files_left_out`]; the list keeps at most
-/// [`MAX_DIRECT_OBSERVATIONS`].
+/// `leftOut`, when it keeps its rules) come first, as the sentence of [`DirectObservation::untracked_files_left_out`]. Issue 1240: then, for
+/// a summary of a run the time limit ended (`stopped_timeout`), its `selfCheckNotRun` as the sentence of
+/// [`DirectObservation::self_check_not_run`]. The worker's own observations follow; the list keeps at most [`MAX_DIRECT_OBSERVATIONS`].
 fn observations_of(summary: Option<&DirectSummary>, run_id: &str) -> Vec<DirectObservation> {
     let Some(s) = summary else {
         return Vec::new();
@@ -351,6 +357,12 @@ fn observations_of(summary: Option<&DirectSummary>, run_id: &str) -> Vec<DirectO
         .filter(|l| l.is_valid())
         .map(|l| DirectObservation::untracked_files_left_out(run_id, l))
         .collect();
+    list.extend(
+        s.self_check_not_run
+            .iter()
+            .filter(|_| s.outcome == DirectOutcome::StoppedTimeout)
+            .map(DirectObservation::self_check_not_run),
+    );
     list.extend(s.observations.iter().cloned());
     list.truncate(MAX_DIRECT_OBSERVATIONS);
     list
@@ -893,6 +905,23 @@ where
         crate::finalize::end_session(deps, run_id).await?;
     }
 
+    // Issue 1206: a start refused for its machine before anything of the session was written (the stored request, the stage's policy
+    // and the staged check give the same refusal again). No session ran. A recorded cancel keeps its own end.
+    let refused = match session.failure.as_ref() {
+        Some(f) if turn.is_none() && cancel_at.is_none() => crate::compute::refused_start(
+            f.error.as_deref(),
+            &crate::ops::failure_reason(f),
+            deps.store
+                .get_agent(run_id, DIRECT_AGENT_ID)
+                .await?
+                .is_some(),
+            request.compute.as_ref(),
+            deps.cfg.compute.policy,
+            staged,
+        ),
+        _ => None,
+    };
+
     // The decision is made once and written once: a retry (or a second attempt that raced this one) returns the stored
     // head, outcome, label and time, whatever the session wrote to the bucket in between.
     let key = s3::evidence_key(run_id);
@@ -1019,6 +1048,12 @@ where
             let mut unanswered_cancel = false;
             let (outcome, detail) = match (&summary, refusal) {
                 (_, Some(object)) => (DirectOutcome::StoppedOther, Some(unmatched_detail(object))),
+                // Issue 1206: a start refused for its machine: no session ran, so the outcome is the one of a start that failed
+                // before the prompt, in the refusal's own words.
+                (None, None) if refused.is_some() => (
+                    DirectOutcome::StoppedSetupFailed,
+                    refused.as_deref().map(cut),
+                ),
                 // A session that left a summary and got no successor because the cancel was recorded keeps its outcome and
                 // detail, and one sentence says why no further session was started.
                 (Some(s), None) if by_loop => (
@@ -1157,6 +1192,10 @@ where
                 // No session answered the cancel and no copy had been saved.
                 None if cancel_requested_at.is_some() && is_cancel_detail(detail.as_deref()) => {
                     cancel_no_copy_reason(cancel_requested_at.as_deref())
+                }
+                // Issue 1206: no session ran, so none ended.
+                None if refused.is_some() && outcome == DirectOutcome::StoppedSetupFailed => {
+                    REFUSED_START_REASON.into()
                 }
                 None => "the session ended before any work was saved".into(),
             }),
@@ -1417,11 +1456,19 @@ where
                 };
                 let target = serde_json::to_value(repo)
                     .map_err(|e| RunSessionError::Invalid(e.to_string()))?;
+                let mut comments = text::comments_for_run(
+                    engine,
+                    ev.message_before_review.as_deref(),
+                    message,
+                    report_sentence.as_deref(),
+                );
+                // Issue 1196: a description cut for length keeps the whole failure of the last switch in a comment of its own.
+                comments.extend(text::switch_comment(&facts, report_sentence.is_some()));
                 let mut push = json!({
                     "operation": "push-pr", "runId": run_id, "target": target, "headSha": head_sha,
                     "title": text::title_for(&request.prompt, outcome),
                     "description": text::description_with(&facts, report_sentence.is_some()),
-                    "comments": text::comments_for_run(engine, ev.message_before_review.as_deref(), message, report_sentence.as_deref()),
+                    "comments": comments,
                 });
                 if let Some((c, old_url)) = &follow_up {
                     let mut member = json!({"runId": c.run_id, "headSha": c.head_sha});

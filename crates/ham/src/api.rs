@@ -16,7 +16,7 @@ use harness_protocol::api::v1::{
     RepoAdminResponse, RepoAllowView, RunControlResponse, RunDetail, RunSummary,
     StartDirectRunRequest, StartRunResponse, WhoAmIResponse,
 };
-use harness_protocol::api::v1::{PromptHelpRequest, PromptHelpResponse};
+use harness_protocol::api::v1::{PromptHelpRequest, PromptHelpResponse, StartCheckResponse};
 use harness_protocol::envelope::{Envelope, EventType};
 use harness_protocol::store::EVENT_SHARDS;
 use serde::Deserialize;
@@ -295,6 +295,13 @@ pub fn predates_fetch_branches_words() -> String {
     "this stage predates branches fetched into a run, so it cannot start a run with --fetch-branch; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run without it".to_string()
 }
 
+/// What `ham` says when the stage predates session watches (issue 1245, protocol 1.82.0): a start with `--session` (the `watchSession` member)
+/// and the ack route of `ham watch --session <name> --ack`. A stage that predates the member would start a run nobody watches, so the request
+/// is not sent again without the member.
+pub fn predates_session_watch_words() -> String {
+    "this stage predates session watches, so it cannot register a run with --session or record an acknowledgment; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run without --session".to_string()
+}
+
 /// What `ham` says when the stage predates files uploaded before a run starts (issue 1146, protocol 1.74.0): a file of `--attach` that does
 /// not fit in one request, and the two ways out. Such a stage would start the run without the file, so the request is not sent again without
 /// the member.
@@ -469,6 +476,12 @@ pub fn repo_not_allowed(e: &ApiError) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Issue 1201: whether the check of a start was answered by a stage that predates the route: 404 `not-found` whose message holds `no such route`, as
+/// the handler answers a path it does not know. The 404 of a check whose `--after` names no run of the caller holds another message.
+pub fn check_route_missing(e: &ApiError) -> bool {
+    matches!(e, ApiError::Http { status: 404, error } if error.code == "not-found" && error.message.contains("no such route"))
 }
 
 /// The words for a start that failed (`POST /v1/direct/runs`, a follow-up included). The refusal of a stage that is being updated, and the refusal of a
@@ -1158,6 +1171,23 @@ impl<P: ControlPlane> Api<P> {
             }
             (other, _) => other,
         };
+        // Issue 1245: the watch session of the run, the `watchSession` member (protocol 1.82.0). The request is not sent again without the
+        // member: a stage that predates it would start a run that no watch of the session reports.
+        let result = match (result, req.watch_session.is_some()) {
+            (Err(ApiError::Http { status: 400, error }), true)
+                if names_member(&error, &body, "watchSession") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-session-watch".into(),
+                        message: predates_session_watch_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
         // Issue 1146: the files that do not fit in one request, the `uploads` member (protocol 1.74.0). The request is not sent again without
         // the member: a stage that predates it would start the run without the files the prompt may count on.
         let result = match (result, !req.uploads.is_empty()) {
@@ -1532,6 +1562,84 @@ impl<P: ControlPlane> Api<P> {
             .await
     }
 
+    /// Issue 1245: every event of one shard from its start, page after page: what a session watch reads of a run's harness shard on each
+    /// read (EVT1: a cursor cannot return an event committed later with a smaller id). Each page is retried like [`Api::get_run`].
+    pub async fn events_all(&self, run_id: &str, shard: u8) -> Result<Vec<Envelope>, ApiError> {
+        self.drain_with(run_id, shard, None, true)
+            .await
+            .map(|p| p.events)
+    }
+
+    /// The caller's runs, newest first, page after page until a page holds a run created before `mark` (Unix seconds of the stage's own
+    /// `createdAt`), the list ends, or `max_pages` pages were read (issue 1245: a session watch's look for runs registered since its last
+    /// read). `None` reads every page. The flag is true when the page bound stopped the read before it reached the mark. With several
+    /// backends the merged list is read whole, as [`Api::list_runs`] reads it.
+    pub async fn runs_back_to(
+        &self,
+        mark: Option<i64>,
+        max_pages: usize,
+    ) -> Result<(Vec<RunSummary>, bool), ApiError> {
+        let Some(mark) = mark.filter(|_| self.multi_aliases().is_none()) else {
+            return self.list_runs().await.map(|r| (r, false));
+        };
+        let older = |r: &RunSummary| {
+            harness_protocol::common::parse_utc_unix(&r.created_at).is_some_and(|t| t < mark)
+        };
+        let pages = std::sync::atomic::AtomicUsize::new(0);
+        let runs = self
+            .runs_until(|page| {
+                let n = pages.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                n >= max_pages.max(1) || page.iter().any(older)
+            })
+            .await?;
+        let bounded = !runs.iter().any(older)
+            && pages.load(std::sync::atomic::Ordering::SeqCst) >= max_pages.max(1);
+        Ok((runs, bounded))
+    }
+
+    /// `POST /v1/runs/{runId}/watch/ack` (issue 1245, `ham watch --session <name> --ack`): records one acknowledgment on the stage. The same
+    /// id again is recorded once, so the call is retried like the reads. A stage that predates the route answers 404 `no such route`, which
+    /// becomes the code `stage-predates-session-watch` and the words of [`predates_session_watch_words`]; another caller's run is a 404 with
+    /// other words and stays as it is.
+    pub async fn ack_watch(
+        &self,
+        run_id: &str,
+        session: &str,
+        transition_id: &str,
+    ) -> Result<harness_protocol::session_watch::WatchAckResponse, ApiError> {
+        let body = serde_json::to_vec(&harness_protocol::session_watch::WatchAckRequest {
+            session: session.to_string(),
+            transition_id: transition_id.to_string(),
+        })
+        .map_err(|e| ApiError::Decode {
+            what: "WatchAckRequest".into(),
+            msg: e.to_string(),
+        })?;
+        let key = crate::start::new_nonce();
+        match self
+            .retried(
+                "WatchAckResponse",
+                "POST",
+                &format!("/v1/runs/{run_id}/watch/ack"),
+                &json_headers(Some(&key)),
+                &body,
+            )
+            .await
+        {
+            Err(ApiError::Http { status: 404, error }) if error.message == "no such route" => {
+                Err(ApiError::Http {
+                    status: 404,
+                    error: WireError {
+                        code: "stage-predates-session-watch".into(),
+                        message: predates_session_watch_words(),
+                        request_id: error.request_id,
+                    },
+                })
+            }
+            other => other,
+        }
+    }
+
     /// One page of one shard after the cursor (a single attempt). An event of a type this client has
     /// no name for (a newer harness wrote it) is left out and the cursor moves past it; see
     /// [`RawEventsPage::into_page`].
@@ -1569,11 +1677,46 @@ impl<P: ControlPlane> Api<P> {
         &self,
         run_id: &str,
         shard: u8,
+        after: Option<String>,
+    ) -> Result<EventsPage, ApiError> {
+        self.drain_with(run_id, shard, after, false).await
+    }
+
+    /// [`Api::events_counted`], with `retried` asked again like [`Api::retried`] asks a call again.
+    async fn events_counted_with(
+        &self,
+        run_id: &str,
+        shard: u8,
+        after: Option<&str>,
+        retried: bool,
+    ) -> Result<(EventsPage, usize), ApiError> {
+        let mut wait = self.retry.base;
+        let mut attempt = 1;
+        loop {
+            match self.events_counted(run_id, shard, after).await {
+                Err(e) if retried && e.is_retryable() && attempt < self.retry.attempts.max(1) => {
+                    tokio::time::sleep(wait).await;
+                    wait = wait.saturating_mul(2);
+                    attempt += 1;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// [`Api::drain`], each page retried when `retried` is set.
+    async fn drain_with(
+        &self,
+        run_id: &str,
+        shard: u8,
         mut after: Option<String>,
+        retried: bool,
     ) -> Result<EventsPage, ApiError> {
         let mut events = Vec::new();
         loop {
-            let (page, sent) = self.events_counted(run_id, shard, after.as_deref()).await?;
+            let (page, sent) = self
+                .events_counted_with(run_id, shard, after.as_deref(), retried)
+                .await?;
             let full = sent >= FULL_PAGE;
             let advanced = page.next_after.is_some() && page.next_after != after;
             events.extend(page.events);
@@ -1785,6 +1928,27 @@ impl<P: ControlPlane> Api<P> {
     pub async fn direct_models(&self) -> Result<ham_core::models::ModelList, ApiError> {
         self.retried("ModelList", "GET", "/v1/direct/models", &[], &[])
             .await
+    }
+
+    /// `POST /v1/direct/runs/check` (issue 1201): the body a start would send, and the stage's answer of every repository refusal that start would get.
+    /// The stage writes nothing for it, so a retry is safe and no Idempotency-Key is sent. A stage of a release before the route answers 404
+    /// `not-found` "no such route" ([`check_route_missing`]).
+    pub async fn check_direct_run(
+        &self,
+        req: &StartDirectRunRequest,
+    ) -> Result<StartCheckResponse, ApiError> {
+        let body = serde_json::to_vec(req).map_err(|e| ApiError::Decode {
+            what: "StartDirectRunRequest".into(),
+            msg: e.to_string(),
+        })?;
+        self.retried(
+            "StartCheckResponse",
+            "POST",
+            "/v1/direct/runs/check",
+            &json_headers(None),
+            &body,
+        )
+        .await
     }
 
     pub async fn whoami(&self) -> Result<WhoAmIResponse, ApiError> {

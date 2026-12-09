@@ -10,7 +10,7 @@ use crate::api::v1::{
     DownloadUrlResponse, EventsPage, InputAccepted, InputAnswer, ListArtifactsResponse,
     ListReposResponse, ListRunsResponse, ModelList, ModelsResponse, PromptHelpRequest,
     PromptHelpResponse, RepoAdminRequest, RepoAdminResponse, RunControlResponse, RunDetail,
-    StartDirectRunRequest, StartRunResponse, WhoAmIResponse,
+    StartCheckResponse, StartDirectRunRequest, StartRunResponse, WhoAmIResponse,
 };
 use crate::api::{ApiError, INTERNAL_ROUTES, Route, V1_ROUTES};
 use crate::engine_profile::EngineProfile;
@@ -113,6 +113,10 @@ fn operation_types(g: &mut SchemaGenerator, operation_id: &str) -> (Option<Schem
             Some(g.subschema_for::<StartDirectRunRequest>()),
             g.subschema_for::<StartRunResponse>(),
         ),
+        "checkDirectRun" => (
+            Some(g.subschema_for::<StartDirectRunRequest>()),
+            g.subschema_for::<StartCheckResponse>(),
+        ),
         "listDirectModels" => (None, g.subschema_for::<ModelList>()),
         "listRuns" => (None, g.subschema_for::<ListRunsResponse>()),
         "getRun" => (None, g.subschema_for::<RunDetail>()),
@@ -127,6 +131,10 @@ fn operation_types(g: &mut SchemaGenerator, operation_id: &str) -> (Option<Schem
         ),
         "listMessages" => (None, g.subschema_for::<MessagesPage>()),
         "getMessage" | "withdrawMessage" => (None, g.subschema_for::<MessageResponse>()),
+        "ackWatchTransition" => (
+            Some(g.subschema_for::<crate::session_watch::WatchAckRequest>()),
+            g.subschema_for::<crate::session_watch::WatchAckResponse>(),
+        ),
         "getEvents" => (None, g.subschema_for::<EventsPage>()),
         "listArtifacts" => (None, g.subschema_for::<ListArtifactsResponse>()),
         "createDownloadUrl" => (None, g.subschema_for::<DownloadUrlResponse>()),

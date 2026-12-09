@@ -16,7 +16,14 @@
 //! - A member or a file past the record's count ends the read when it is met. After the last member: the counts must equal the record's, and every symlink must resolve, one segment at a time from its directory
 //!   with at most 40 links followed, to a member inside the root. Only then are the symlinks made, and then every directory gets its mode
 //!   and its time in a last pass, deepest first.
-//! - A stop flag ends the read at its next block of input; the caller removes the staging folder on any error.
+//! - A stop flag ends the read at its next block of input or of a hard link's copy, the symlink resolution at its next step, the symlink
+//!   creation at its next symlink, the directory pass at its next directory and the owner walk at its next path; every decoded byte, every
+//!   byte a hard link copies, every resolve step, every symlink made, every directory finished and every path the walk changes is progress
+//!   for the caller's watch. The caller removes the staging folder on an error once the job has ended, and leaves it in place for the next
+//!   setup when the job did not end within the bounded wait after the flag.
+//! - Descriptors: the unpack holds the root's handle and at most [`DIR_HANDLES`] other directory handles (any other directory is opened
+//!   again from its parent's handle with no link followed), and the owner walk holds the handles of the directories on its current path
+//!   only, so a tree of many directories fits agentd's open-files limit.
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Timespec, Timestamps};
 use std::collections::{HashMap, VecDeque};
@@ -110,24 +117,54 @@ fn set_time(fd: impl AsFd, secs: u64, nanos: u32) -> std::io::Result<()> {
     .map_err(Into::into)
 }
 
+/// The stop flag and the progress counter of the caller's watch. `stop_at` is the test seam of [`unpack_file_stop_at`]: once the counter
+/// reaches it, the flag is set, so a test stops a pass at an exact step without a thread or a clock.
+struct Watch<'a> {
+    stop: &'a AtomicBool,
+    progress: &'a AtomicU64,
+    stop_at: u64,
+}
+
+impl Watch<'_> {
+    /// `Err` once the flag is set: every pass looks here before its next block, step, symlink or directory.
+    fn check(&self) -> Result<(), String> {
+        if self.stop.load(Ordering::SeqCst) {
+            Err(STOPPED.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Adds `n` to the counter.
+    fn add(&self, n: u64) {
+        let now = self
+            .progress
+            .fetch_add(n, Ordering::Relaxed)
+            .saturating_add(n);
+        if now >= self.stop_at {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The words of an unpack the flag ended.
+const STOPPED: &str = "the unpack was stopped";
+
 /// The decoded stream: every byte counted, the record's `tarBytes` and [`MAX_DECODED`] as its ceiling, the stop flag looked at before
-/// each read and the count published for the watch of progress.
+/// each read and every byte read added to the counter of the watch of progress.
 struct Counted<'a, R> {
     inner: R,
     read: u64,
     ceiling: u64,
-    stop: &'a AtomicBool,
-    progress: &'a AtomicU64,
+    watch: &'a Watch<'a>,
 }
 
 impl<R: Read> Read for Counted<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.stop.load(Ordering::SeqCst) {
-            return Err(std::io::Error::other("the unpack was stopped"));
-        }
+        self.watch.check().map_err(std::io::Error::other)?;
         let n = self.inner.read(buf)?;
         self.read = self.read.saturating_add(n as u64);
-        self.progress.store(self.read, Ordering::Relaxed);
+        self.watch.add(n as u64);
         if self.read > self.ceiling {
             return Err(std::io::Error::other(format!(
                 "the archive decodes to more than {} bytes",
@@ -273,7 +310,12 @@ pub fn plain_path(raw: &[u8], directory: bool) -> Result<Vec<String>, String> {
     Ok(segments.into_iter().map(str::to_string).collect())
 }
 
-/// The staging tree: the root's handle, a handle of every directory made below it (by its path), and the seen set.
+/// The most directory handles the unpack holds at once besides the root's ([`Tree::remember`]). An archive may hold up to [`MAX_MEMBERS`]
+/// directories and agentd's soft open-files limit is 65,536 by default: one handle per directory would end such an unpack with EMFILE.
+pub const DIR_HANDLES: usize = 64;
+
+/// The staging tree: the root's handle, at most [`DIR_HANDLES`] handles of directories made below it (by their path; any other one is
+/// opened again from its parent's handle with no link followed), and the seen set.
 struct Tree {
     root: OwnedFd,
     dirs: HashMap<String, OwnedFd>,
@@ -283,51 +325,80 @@ struct Tree {
 }
 
 impl Tree {
-    /// The handle of the directory `segments` (the root for none), made with every missing parent; a path below a non-directory is
-    /// refused.
-    fn dir(&mut self, segments: &[String]) -> Result<std::os::fd::BorrowedFd<'_>, String> {
+    /// Keeps `fd` as the handle of `path`; when [`DIR_HANDLES`] are held, every held one is closed first (each can be opened again).
+    fn remember(&mut self, path: String, fd: OwnedFd) {
+        if self.dirs.len() >= DIR_HANDLES {
+            self.dirs.clear();
+        }
+        self.dirs.insert(path, fd);
+    }
+
+    /// A handle of the directory `segments` (the root for none), made with every missing parent; a path below a non-directory is refused.
+    /// A directory whose handle is not held is opened again from its parent's handle, one segment at a time, with no link followed.
+    fn dir(&mut self, segments: &[String]) -> Result<OwnedFd, String> {
+        let mut prefixes: Vec<String> = Vec::with_capacity(segments.len());
         let mut path = String::new();
         for s in segments {
-            let parent = path.clone();
             if !path.is_empty() {
                 path.push('/');
             }
             path.push_str(s);
-            match self.seen.get(&path) {
-                Some(Kind::Dir(_)) => continue,
+            prefixes.push(path.clone());
+        }
+        // The kinds along the path: every implied parent is in the seen set, so the first prefix that is not there ends the check.
+        for p in &prefixes {
+            match self.seen.get(p) {
+                Some(Kind::Dir(_)) => {}
+                None => break,
                 Some(Kind::Link(_)) => {
                     return Err(format!(
-                        "a member of the archive lies below the symlink {path:?}"
+                        "a member of the archive lies below the symlink {p:?}"
                     ));
                 }
                 Some(_) => {
-                    return Err(format!(
-                        "a member of the archive lies below the file {path:?}"
-                    ));
+                    return Err(format!("a member of the archive lies below the file {p:?}"));
                 }
-                None => {}
             }
+        }
+        // From the deepest held handle down.
+        let start = prefixes
+            .iter()
+            .rposition(|p| self.dirs.contains_key(p))
+            .map_or(0, |i| i + 1);
+        for i in start..prefixes.len() {
+            let s = segments[i].as_str();
+            let made = !matches!(self.seen.get(&prefixes[i]), Some(Kind::Dir(_)));
             let fd = {
-                let at = if parent.is_empty() {
+                let at = if i == 0 {
                     self.root.as_fd()
                 } else {
                     self.dirs
-                        .get(&parent)
+                        .get(&prefixes[i - 1])
                         .map(AsFd::as_fd)
-                        .ok_or_else(|| io("find a directory", &parent))?
+                        .ok_or_else(|| io("find a directory", &prefixes[i - 1]))?
                 };
-                rustix::fs::mkdirat(at, s.as_str(), Mode::from_raw_mode(0o700))
-                    .map_err(|e| io("make a directory", e))?;
+                if made {
+                    rustix::fs::mkdirat(at, s, Mode::from_raw_mode(0o700))
+                        .map_err(|e| io("make a directory", e))?;
+                }
                 open_dir_at(at, s).map_err(|e| io("open a directory", e))?
             };
-            self.dirs.insert(path.clone(), fd);
-            self.seen.insert(path.clone(), Kind::Dir(None));
+            if made {
+                self.seen.insert(prefixes[i].clone(), Kind::Dir(None));
+            }
+            // The parent's handle was used above; a clear of the held handles here never takes the one the next segment needs.
+            self.remember(prefixes[i].clone(), fd);
         }
-        Ok(if path.is_empty() {
-            self.root.as_fd()
-        } else {
-            self.dirs[&path].as_fd()
-        })
+        let fd = match prefixes.last() {
+            None => self.root.as_fd(),
+            Some(p) => self
+                .dirs
+                .get(p)
+                .map(AsFd::as_fd)
+                .ok_or_else(|| io("find a directory", p))?,
+        };
+        fd.try_clone_to_owned()
+            .map_err(|e| io("hold a directory", e))
     }
 
     /// Marks `path` as a member of kind `kind`; a path seen before is refused, except an implied directory that is now named.
@@ -518,7 +589,12 @@ fn next_member<R: Read>(s: &mut Counted<'_, R>) -> Result<Option<Member>, String
 
 /// Where a symlink at `link` (its path) with the target `target` ends, resolved one segment at a time from the link's directory with at most
 /// [`MAX_LINKS`] links followed. It must end inside the root at a member.
-fn resolve(seen: &HashMap<String, Kind>, link: &str, target: &str) -> Result<(), String> {
+fn resolve(
+    seen: &HashMap<String, Kind>,
+    link: &str,
+    target: &str,
+    watch: &Watch<'_>,
+) -> Result<(), String> {
     let refuse = |why: &str| Err(format!("the symlink {link:?} {why}"));
     if target.is_empty() || target.starts_with('/') {
         return refuse("has an empty or absolute target");
@@ -529,6 +605,9 @@ fn resolve(seen: &HashMap<String, Kind>, link: &str, target: &str) -> Result<(),
     let mut followed = 0usize;
     let mut at_end = false;
     while let Some(c) = queue.pop_front() {
+        // One step of the watch: up to 40 links of up to 4 KiB each per symlink take long enough to count.
+        watch.check()?;
+        watch.add(1);
         if at_end {
             return refuse("passes through a file");
         }
@@ -622,9 +701,38 @@ fn more_than(what: &str, want: u64) -> String {
     format!("the archive holds more {what} than the {want} its record says")
 }
 
+/// Copies `size` bytes of `from` to `to` (the copy a hard link makes): every block is added to `progress`, so a long copy is progress for
+/// the watch, and `stop` ends the copy at its next block.
+fn copy_counted(
+    from: &mut File,
+    to: &mut File,
+    size: u64,
+    buf: &mut [u8],
+    watch: &Watch<'_>,
+) -> Result<(), String> {
+    let mut left = size;
+    while left > 0 {
+        watch.check()?;
+        let want = usize::try_from(left).map_or(buf.len(), |l| l.min(buf.len()));
+        let got = match from.read(&mut buf[..want]) {
+            Ok(0) => return Err(io("copy a file", "the copy is short")),
+            Ok(g) => g,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(io("copy a file", e)),
+        };
+        to.write_all(&buf[..got])
+            .map_err(|e| io("copy a file", e))?;
+        left -= got as u64;
+        watch.add(got as u64);
+    }
+    watch.check()
+}
+
 /// Unpacks the archive file `archive` into the empty directory `stage` and returns what it measured, which equals `want` (the record's
-/// counts) or the read ends. `stop` ends the read at its next block of input; `progress` counts the decoded bytes. On an error `stage`
-/// may hold a part of the tree: the caller removes it.
+/// counts) or the read ends. `stop` ends the read at its next block of input or of a hard link's copy, the symlink resolution at its next
+/// step, the symlink creation at its next symlink and the directory pass at its next directory; `progress` grows by every decoded byte,
+/// every byte a hard link copies, every resolve step, every symlink made and every directory finished. On an error `stage` may hold a
+/// part of the tree: the caller removes it.
 pub fn unpack_file(
     archive: &Path,
     stage: &Path,
@@ -632,7 +740,25 @@ pub fn unpack_file(
     stop: &AtomicBool,
     progress: &AtomicU64,
 ) -> Result<Counts, String> {
+    unpack_file_stop_at(archive, stage, want, stop, progress, u64::MAX)
+}
+
+/// [`unpack_file`] with the test seam of the watch: `stop` is set once `progress` reaches `stop_at` (`u64::MAX`: never), so a test stops
+/// a pass at an exact step, without a thread or a clock.
+pub fn unpack_file_stop_at(
+    archive: &Path,
+    stage: &Path,
+    want: &Counts,
+    stop: &AtomicBool,
+    progress: &AtomicU64,
+    stop_at: u64,
+) -> Result<Counts, String> {
     STARTED.fetch_add(1, Ordering::SeqCst);
+    let watch = Watch {
+        stop,
+        progress,
+        stop_at,
+    };
     let fd = rustix::fs::open(
         archive,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -648,8 +774,7 @@ pub fn unpack_file(
         inner: decoder,
         read: 0,
         ceiling: want.tar_bytes.min(MAX_DECODED),
-        stop,
-        progress,
+        watch: &watch,
     };
     let mut tree = Tree {
         root: open_dir(stage).map_err(|e| io("open the staging folder", e))?,
@@ -693,14 +818,11 @@ pub fn unpack_file(
                 if !was_implied {
                     let (parents, name) = split(&segs);
                     let at = tree.dir(parents)?;
-                    let at_owned = at
-                        .try_clone_to_owned()
-                        .map_err(|e| io("hold a directory", e))?;
                     tree.claim(&path, Kind::Dir(Some(m.mtime.0)))?;
-                    rustix::fs::mkdirat(&at_owned, name, Mode::from_raw_mode(0o700))
+                    rustix::fs::mkdirat(&at, name, Mode::from_raw_mode(0o700))
                         .map_err(|e| io("make a directory", e))?;
-                    let fd = open_dir_at(&at_owned, name).map_err(|e| io("open a directory", e))?;
-                    tree.dirs.insert(path.clone(), fd);
+                    let fd = open_dir_at(&at, name).map_err(|e| io("open a directory", e))?;
+                    tree.remember(path.clone(), fd);
                 } else {
                     tree.claim(&path, Kind::Dir(Some(m.mtime.0)))?;
                 }
@@ -710,10 +832,7 @@ pub fn unpack_file(
                 let segs = plain_path(&m.path, false)?;
                 let path = segs.join("/");
                 let (parents, name) = split(&segs);
-                let at = tree
-                    .dir(parents)?
-                    .try_clone_to_owned()
-                    .map_err(|e| io("hold a directory", e))?;
+                let at = tree.dir(parents)?;
                 tree.claim(&path, Kind::File)?;
                 if m.size > MAX_FILE {
                     return Err(format!(
@@ -769,15 +888,9 @@ pub fn unpack_file(
                 s.data(m.size, None, &mut buf)?;
                 let tsegs: Vec<String> = target.split('/').map(str::to_string).collect();
                 let (tparents, tname) = split(&tsegs);
-                let from_dir = tree
-                    .dir(tparents)?
-                    .try_clone_to_owned()
-                    .map_err(|e| io("hold a directory", e))?;
+                let from_dir = tree.dir(tparents)?;
                 let (parents, name) = split(&segs);
-                let at = tree
-                    .dir(parents)?
-                    .try_clone_to_owned()
-                    .map_err(|e| io("hold a directory", e))?;
+                let at = tree.dir(parents)?;
                 tree.claim(&path, Kind::Copy)?;
                 let from = rustix::fs::openat(
                     &from_dir,
@@ -788,15 +901,8 @@ pub fn unpack_file(
                 .map_err(|e| io("open a file to copy", e))?;
                 let mut from = File::from(from);
                 let mut to = new_file(&at, name)?;
-                let copied = std::io::copy(&mut (&mut from).take(src.size), &mut to)
-                    .map_err(|e| io("copy a file", e))?;
-                if copied != src.size {
-                    return Err(io("copy a file", "the copy is short"));
-                }
+                copy_counted(&mut from, &mut to, src.size, &mut buf, &watch)?;
                 finish_file(&to, src.mode, src.mtime)?;
-                if stop.load(Ordering::SeqCst) {
-                    return Err("the unpack was stopped".into());
-                }
             }
             tar::EntryType::Symlink => {
                 let segs = plain_path(&m.path, false)?;
@@ -836,7 +942,7 @@ pub fn unpack_file(
         }
     }
     for (path, target) in &tree.links {
-        resolve(&tree.seen, path, target)?;
+        resolve(&tree.seen, path, target, &watch)?;
     }
     got.tar_bytes = s.read;
     for (what, g, w) in [
@@ -851,76 +957,140 @@ pub fn unpack_file(
     }
     let links = std::mem::take(&mut tree.links);
     for (path, target) in &links {
+        watch.check()?;
         let segs: Vec<String> = path.split('/').map(str::to_string).collect();
         let (parents, name) = split(&segs);
-        let at = tree
-            .dir(parents)?
-            .try_clone_to_owned()
-            .map_err(|e| io("hold a directory", e))?;
+        let at = tree.dir(parents)?;
         rustix::fs::symlinkat(target.as_str(), &at, name).map_err(|e| io("make a symlink", e))?;
+        watch.add(1);
     }
-    // The last pass: every directory gets 0755 and its time, deepest first, after its symlinks exist.
-    let mut dirs: Vec<(&String, Option<u64>)> = tree
+    // The last pass: every directory gets 0755 and its time, deepest first, after its symlinks exist. Each directory is one step of the
+    // watch, the root the last.
+    let mut dirs: Vec<(String, Option<u64>)> = tree
         .seen
         .iter()
         .filter_map(|(p, k)| match k {
-            Kind::Dir(t) => Some((p, *t)),
+            Kind::Dir(t) => Some((p.clone(), *t)),
             _ => None,
         })
         .collect();
-    dirs.sort_by_key(|(p, _)| std::cmp::Reverse(p.matches('/').count()));
+    // Deepest first, and by path within one depth, so siblings follow one another and their parent's handle is still held.
+    dirs.sort_by(|(a, _), (b, _)| {
+        b.matches('/')
+            .count()
+            .cmp(&a.matches('/').count())
+            .then_with(|| a.cmp(b))
+    });
     for (p, t) in dirs {
-        let fd = &tree.dirs[p];
-        rustix::fs::fchmod(fd, Mode::from_raw_mode(0o755))
+        watch.check()?;
+        let segs: Vec<String> = p.split('/').map(str::to_string).collect();
+        let fd = tree.dir(&segs)?;
+        rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o755))
             .map_err(|e| io("set a directory's mode", e))?;
         if let Some(t) = t {
-            set_time(fd, t, 0).map_err(|e| io("set a directory's time", e))?;
+            set_time(&fd, t, 0).map_err(|e| io("set a directory's time", e))?;
         }
+        watch.add(1);
     }
+    watch.check()?;
     rustix::fs::fchmod(&tree.root, Mode::from_raw_mode(0o755))
         .map_err(|e| io("set the root's mode", e))?;
+    watch.add(1);
     Ok(got)
 }
 
 /// Gives every path of the tree at `root` (the root included) to `owner` without following a link: each entry is changed relative to its
 /// directory's handle with `AT_SYMLINK_NOFOLLOW`, and only directories opened with `O_NOFOLLOW` are entered. Returns the paths changed.
 pub fn give_tree(root: &Path, owner: (u32, u32)) -> Result<u64, String> {
+    give_tree_counted(root, owner, &AtomicBool::new(false), &AtomicU64::new(0))
+}
+
+/// [`give_tree`] for the watch of progress: every path changed adds one to `progress`, and `stop` ends the walk at its next path.
+pub fn give_tree_counted(
+    root: &Path,
+    owner: (u32, u32),
+    stop: &AtomicBool,
+    progress: &AtomicU64,
+) -> Result<u64, String> {
     let (uid, gid) = (
         rustix::fs::Uid::from_raw(owner.0),
         rustix::fs::Gid::from_raw(owner.1),
     );
-    let top = open_dir(root).map_err(|e| io("open a toolchain to give it to the engine", e))?;
-    rustix::fs::fchown(&top, Some(uid), Some(gid))
-        .map_err(|e| io("give a directory to the engine", e))?;
-    let mut changed = 1u64;
-    let mut todo = vec![top];
-    while let Some(dir) = todo.pop() {
-        let names: Vec<(std::ffi::CString, FileType)> = rustix::fs::Dir::read_from(&dir)
-            .map_err(|e| io("list a directory", e))?
-            .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_bytes() != b"." && e.file_name().to_bytes() != b"..")
-            .map(|e| (e.file_name().to_owned(), e.file_type()))
-            .collect();
-        for (name, _) in names {
-            rustix::fs::chownat(
-                &dir,
-                name.as_c_str(),
-                Some(uid),
-                Some(gid),
-                AtFlags::SYMLINK_NOFOLLOW,
-            )
-            .map_err(|e| io("give a path to the engine", e))?;
-            changed += 1;
-            let st = rustix::fs::statat(&dir, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)
-                .map_err(|e| io("look at a path", e))?;
-            if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
-                let fd = rustix::fs::openat(&dir, name.as_c_str(), dir_flags(), Mode::empty())
-                    .map_err(|e| io("open a directory", e))?;
-                todo.push(fd);
-            }
+    walk_tree(root, stop, progress, &mut |dir, name| match name {
+        None => rustix::fs::fchown(dir, Some(uid), Some(gid))
+            .map_err(|e| io("give a directory to the engine", e)),
+        Some(n) => rustix::fs::chownat(dir, n, Some(uid), Some(gid), AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|e| io("give a path to the engine", e)),
+    })
+}
+
+/// The names of one directory read, `.` and `..` left out. An entry the read could not give is an error, never a path passed over.
+pub fn names_of(
+    entries: impl Iterator<Item = Result<(std::ffi::CString, FileType), rustix::io::Errno>>,
+) -> Result<Vec<(std::ffi::CString, FileType)>, String> {
+    let mut names = Vec::new();
+    for e in entries {
+        let (name, kind) = e.map_err(|e| io("list a directory", e))?;
+        if name.to_bytes() != b"." && name.to_bytes() != b".." {
+            names.push((name, kind));
         }
     }
-    Ok(changed)
+    Ok(names)
+}
+
+/// Visits the directory `root` (`visit(root, None)`) and then every path below it (`visit(its directory, Some(name))`) without following a
+/// link: only directories opened with `O_NOFOLLOW` from their parent's handle are entered. A directory's names are read whole before any
+/// of them is visited, and the walk holds the handles of the directories on its current path only, so a tree of many directories needs
+/// no more descriptors than it is deep. Every visit adds one to `progress`; `stop` ends the walk before its next path. Returns the visits.
+pub fn walk_tree<F>(
+    root: &Path,
+    stop: &AtomicBool,
+    progress: &AtomicU64,
+    visit: &mut F,
+) -> Result<u64, String>
+where
+    F: FnMut(std::os::fd::BorrowedFd<'_>, Option<&std::ffi::CStr>) -> Result<(), String>,
+{
+    let stopped = || -> Result<(), String> {
+        if stop.load(Ordering::SeqCst) {
+            Err("the owner change was stopped".into())
+        } else {
+            Ok(())
+        }
+    };
+    let read = |dir: &OwnedFd| -> Result<VecDeque<std::ffi::CString>, String> {
+        let entries = rustix::fs::Dir::read_from(dir)
+            .map_err(|e| io("list a directory", e))?
+            .map(|r| r.map(|e| (e.file_name().to_owned(), e.file_type())));
+        Ok(names_of(entries)?.into_iter().map(|(n, _)| n).collect())
+    };
+    stopped()?;
+    let top = open_dir(root).map_err(|e| io("open a toolchain to give it to the engine", e))?;
+    visit(top.as_fd(), None)?;
+    let mut visits = 1u64;
+    progress.fetch_add(1, Ordering::Relaxed);
+    let names = read(&top)?;
+    // One frame per directory on the current path: its handle and the names not visited yet.
+    let mut path: Vec<(OwnedFd, VecDeque<std::ffi::CString>)> = vec![(top, names)];
+    while let Some((dir, names)) = path.last_mut() {
+        let Some(name) = names.pop_front() else {
+            path.pop();
+            continue;
+        };
+        stopped()?;
+        visit(dir.as_fd(), Some(name.as_c_str()))?;
+        visits += 1;
+        progress.fetch_add(1, Ordering::Relaxed);
+        let st = rustix::fs::statat(&*dir, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|e| io("look at a path", e))?;
+        if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
+            let fd = rustix::fs::openat(&*dir, name.as_c_str(), dir_flags(), Mode::empty())
+                .map_err(|e| io("open a directory", e))?;
+            let below = read(&fd)?;
+            path.push((fd, below));
+        }
+    }
+    Ok(visits)
 }
 
 /// Removes `path` and everything below it when it is there (the staging folder of a failed unpack, a downloaded file). The standard

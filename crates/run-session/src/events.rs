@@ -283,6 +283,31 @@ pub fn run_completed_as(
     detail: Option<String>,
     observations: Vec<harness_protocol::direct::DirectObservation>,
 ) -> Envelope {
+    run_completed_with_stop(
+        run_id,
+        planned_at_ms,
+        status,
+        outcome,
+        label,
+        detail,
+        observations,
+        None,
+    )
+}
+
+/// Issue 1235: [`run_completed_as`] with the goal loop's stop the plan carries (`goalStop`), so `ham watch --json` and `ham pull --json`
+/// can show it; `None` writes the event of [`run_completed_as`].
+#[allow(clippy::too_many_arguments)]
+pub fn run_completed_with_stop(
+    run_id: &str,
+    planned_at_ms: u64,
+    status: GoalStatus,
+    outcome: DirectOutcome,
+    label: String,
+    detail: Option<String>,
+    observations: Vec<harness_protocol::direct::DirectObservation>,
+    goal_stop: Option<harness_protocol::direct::DirectGoalStop>,
+) -> Envelope {
     harness_event(
         run_id,
         planned_at_ms + offset::RUN_COMPLETED,
@@ -295,6 +320,7 @@ pub fn run_completed_as(
             label: Some(label),
             detail,
             observations,
+            goal_stop,
         },
     )
 }
@@ -347,6 +373,7 @@ pub fn run_blocked(
             label,
             detail,
             observations: Vec::new(),
+            goal_stop: None,
         },
     )
 }

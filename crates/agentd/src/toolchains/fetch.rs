@@ -11,7 +11,6 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
@@ -53,15 +52,23 @@ impl std::fmt::Debug for Store {
     }
 }
 
-/// Whether `url` may be reached: `https://<host>/...`, or `http://127.0.0.1[:port]/...`.
+/// Whether `url` may be reached: `https://<host>/...`, or `http://127.0.0.1[:port]/...`. An authority with a user part (`user@host`) is
+/// refused: it is a credential in the URL, and the connection goes to the host after the `@`, whatever stands before it. A URL that holds
+/// `?` or `#` is refused too: the module appends `/archives/<sha256>...` to the store's text, and after a query or a fragment that is no
+/// longer the request's path.
 pub fn allowed(url: &str) -> bool {
+    if url.contains(['?', '#']) {
+        return false;
+    }
+    let authority = |rest: &str| rest.split(['/', '?', '#']).next().unwrap_or("").to_string();
     if let Some(rest) = url.strip_prefix("https://") {
-        return !rest.is_empty() && !rest.starts_with('/');
+        let host = authority(rest);
+        return !host.is_empty() && !host.contains('@');
     }
     url.strip_prefix("http://").is_some_and(|rest| {
-        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-        let name = host.rsplit_once(':').map_or(host, |(h, _)| h);
-        name == "127.0.0.1"
+        let host = authority(rest);
+        let name = host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h);
+        !host.contains('@') && name == "127.0.0.1"
     })
 }
 
@@ -159,20 +166,17 @@ impl Store {
     }
 
     /// The body of `url` (an archive of `limit` bytes) written to the new file `dest`, hashed as it arrives: its size and SHA-256.
-    /// `moved` counts the bytes for a watcher.
     pub async fn get_file(
         &self,
         url: &str,
         limit: u64,
         dest: &Path,
-        moved: &AtomicU64,
     ) -> Result<(u64, String), GetError> {
         let mut sink = Sink::File {
             path: dest,
             file: None,
             hash: Box::new(Sha256::new()),
             bytes: 0,
-            moved,
         };
         self.get(url, limit, &mut sink).await?;
         match sink {
@@ -201,7 +205,6 @@ enum Sink<'a> {
         file: Option<tokio::fs::File>,
         hash: Box<Sha256>,
         bytes: u64,
-        moved: &'a AtomicU64,
     },
 }
 
@@ -234,7 +237,6 @@ impl Sink<'_> {
                 file,
                 hash,
                 bytes,
-                moved,
             } => {
                 if file.is_none() {
                     let f = tokio::fs::OpenOptions::new()
@@ -254,7 +256,6 @@ impl Sink<'_> {
                 }
                 hash.update(data);
                 *bytes += data.len() as u64;
-                moved.fetch_add(data.len() as u64, Ordering::Relaxed);
             }
         }
         Ok(())

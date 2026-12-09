@@ -295,9 +295,7 @@ where
         })?,
         None => {
             // The repo-gateway's check of the staged repository. A value that does not parse is no check.
-            let check = staged.get("containerCheck").and_then(|v| {
-                serde_json::from_value::<ham_core::container_signals::Check>(v.clone()).ok()
-            });
+            let check = compute::staged_check(staged);
             let chosen = compute::choose_compute_checked(
                 request.compute.as_ref(),
                 cfg.compute.policy,

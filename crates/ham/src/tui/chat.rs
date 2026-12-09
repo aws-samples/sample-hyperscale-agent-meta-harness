@@ -396,6 +396,12 @@ impl Card {
 pub enum PendingStatus {
     Sending,
     WaitingForTurn,
+    /// Issue 1233: a `next` message that waits while the turn retries after a provider failure: try `attempt` of `of` (the run view's
+    /// `RouteStatus::retry`). It goes out with the next try.
+    WaitingForTurnRetry {
+        attempt: u32,
+        of: u32,
+    },
     /// Issue 885: the goal loop's follow-up rounds are under way, so no turn of the service is open; the message goes out after the round.
     WaitingForRound,
     Delivered {
@@ -418,6 +424,11 @@ impl PendingRow {
         match &self.status {
             PendingStatus::Sending => "sending".to_string(),
             PendingStatus::WaitingForTurn => "waits for this turn to end".to_string(),
+            // Issue 1233: the words of `WaitingForTurn`, then the retry chain (the live judge reads a status by its start).
+            PendingStatus::WaitingForTurnRetry { attempt, of } => format!(
+                "waits for this turn to end{}",
+                ham_core::messages::retry_chain_words(*attempt, *of)
+            ),
             PendingStatus::WaitingForRound => "waits for this round to end".to_string(),
             PendingStatus::Delivered { turn } => format!("delivered in turn {turn}"),
             PendingStatus::Failed(why) => format!("not delivered: {}", safe(why)),

@@ -203,14 +203,22 @@ const OPT_KEEP_UPLOADS: &str = "Keep the files --attach uploaded for this run in
 const OPT_COMPUTE: &str = "Choose auto for service selection, microvm for the standard 2 vCPU session, or instances for EC2. The instances option uses one larger machine where your AWS service offers it.";
 const OPT_CONTAINER_SIGNALS: &str = "Set the container signals of this run in the form of run.container_signals: entries separated by semicolons, default for the built-in list, or none for no signals. It wins over that setting for this run and changes no other run; none lets a repository whose build files only mention containers run on instances.";
 const OPT_ENGINE: &str = "Choose the coding engine for this run: one of {engines}. The default is default_engine when set, otherwise {engine_id}. A run on the default engine sends no engine member.";
-const OPT_MAX_RUN_HOURS: &str = "Set the most hours this run may take in all, from 1 to 720; the default is 24. A run that is not finished when its 8-hour session ends continues in a new session until this time is used up, then stops as paused and ham resume continues it.";
+const OPT_MAX_RUN_HOURS: &str = "Set the most hours this run may take in all, from 1 to 720; the default is 24. A run that is not finished when its 8-hour session ends continues in a new session until this time is used up, then stops as paused and ham resume continues it. A run started with files that ham uploaded is the exception: ham continue <runId> with the same --attach continues it and uploads the files again.";
 const OPT_PROVIDER_SHARING: &str = "Agree with on, or refuse with off, that the prompts and answers of this run go to the provider of a model that needs provider data sharing; with on, ham also switches the account's Bedrock data retention mode for it when needed. The default is off.";
 const OPT_START_AT: &str = "Let the stage hold the run and start it at this time, with no call of this client then: a time like 2027-01-05T09:00:00Z or 2027-01-05T02:00-07:00. ham runs shows what the run waits for until it starts, and ham cancel ends it while it waits.";
 const OPT_AFTER: &str = "Let the stage hold the run and start it when the named run of yours has delivered with the outcome that its engine reported done. If that run ends with another outcome or without delivering, this run does not start, and ham runs says why.";
+const OPT_CHECK: &str = "Check this start and start nothing: the stage says what the start would be told about its repository, every reason with what to do; exit 0 when it would start, 1 when it would be refused. A real start asks again.";
 const OPT_NO_FOLLOW: &str = "Print the start line and return at once with the exit code of the run's state, without following the run or downloading its zip. Follow it later with ham watch <runId>.";
+const OPT_SESSION: &str = "Register the run in a watch session of yours on the stage: ham watch --session <name> then reports its holds, pauses, blocks, stops and results until you acknowledge them. A name is 1 to 64 lower-case letters, digits, '.', '_' or '-', starting with a letter or a digit.";
+const OPT_WATCH_SESSION: &str = "Watch every run started with --session <name> instead of one run: one line per transition nobody acknowledged (with its id, its reason, the zip's artifact id and SHA-256 and the next command), a heartbeat line, and a stale line and exit 1 when the stage cannot be read. It only reads: it downloads, resumes and accepts nothing. A run started in the last seconds shows on the next read. With --once it reads the session once, prints the outstanding transitions and a line with the counts, and exits 0 only when the session has a run and every read succeeded.";
+const OPT_WATCH_HEARTBEAT: &str =
+    "With --session: the seconds between two heartbeat lines, 1 to 86400; the default is 60.";
+const OPT_WATCH_STALE_AFTER: &str = "With --session: the seconds without a complete read after which the watch says it is stale and exits 1, 1 to 86400; the default is 300.";
+const OPT_WATCH_ACK: &str = "With --session: record on the stage that you read the transition with this id, so later watches of the session leave it out; the same id twice is recorded once.";
 const OPT_WATCH_NO_DOWNLOAD: &str = "Follow the run in lines until it ends and download nothing; the exit code is still the run's. ham pull <runId> downloads the zip later.";
 const OPT_WATCH_ONCE: &str = "Read the run once, print the line a follow prints first and return with the exit code of the run's state; nothing is downloaded. With --json the line is the run's state as JSON, with the time and number of its newest saved copy and the turns of each agent.";
 const OPT_STALL_WINDOW: &str = "Set the minutes with no changed file in the checkout after which the stall rule ends this run, from 1 to 240; the default is run.stall_window_minutes, then the stage's own value (20 minutes unless an operator changed it). Needs the goal loop.";
+const OPT_COMMAND_GRACE: &str = "Set the minutes a running command may hold this run with no changed file in the checkout, from 0 to 1440, counted from the later of the last changed file and the start of the newest command; twice this from the last changed file ends the run whatever runs, and 0 looks for no running command. The default is run.command_grace_minutes, then the stage's own value (120 minutes unless an operator changed it). The stall window stays as it is. Needs the goal loop.";
 const OPT_JSON: &str =
     "Print one JSON object per line instead of text; accepted with every command.";
 const SETTINGS: &str = "List settings and values with ham config, and trace their sources with ham config show. Change one with ham config set <key> <value>, or open ~/.config/ham/config.toml with ham config edit. Read the reference with ham config docs, and view the settings of a coding engine with ham engine <name> show.";
@@ -218,12 +226,12 @@ const EXIT_0: &str = "The command completes its job; a run completes.";
 const EXIT_1: &str = "An error occurs before a run state is known.";
 const EXIT_2: &str = "The command line is invalid, and nothing starts.";
 const EXIT_ACTIVE: &str = "The run is still active.";
-const EXIT_PAUSED: &str = "The run is paused: it used the total time it was given and its work was delivered. ham resume continues it.";
+const EXIT_PAUSED: &str = "The run is paused: it used the total time it was given and its work was delivered. ham resume continues it. A run started with files that ham uploaded is the exception: ham continue <runId> with the same --attach continues it and uploads the files again.";
 const EXIT_BLOCKED: &str = "The run is blocked: it ended without a delivery, and ham pull <runId> --snapshot downloads the latest saved copy of its work. Or the stage refused the start because it has not allowed the repository, so no run exists and the start line reads blocked: <reason>.";
 const EXIT_USAGE_LIMITED: &str = "The run stops at a usage limit.";
 const EXIT_BUDGET_LIMITED: &str = "The run stops at a budget limit.";
 const EXIT_CLEARED: &str = "The run is cleared.";
-const EXIT_STALLED: &str = "The run is stalled: it lost its progress (the session stopped answering, several sessions changed nothing, the goal loop stopped it for no progress with no file changed outside its records, or the model provider stopped it) and its work was delivered. ham resume continues it.";
+const EXIT_STALLED: &str = "The run is stalled: it lost its progress (the session stopped answering, several sessions changed nothing, the goal loop stopped it for no progress with no file changed outside its records, or the model provider stopped it) and its work was delivered. ham resume continues it. A run started with files that ham uploaded is the exception: ham continue <runId> with the same --attach continues it and uploads the files again.";
 const EXIT_NOTE: &str =
     "Exit codes 10 to 16 describe the run states returned by ham watch and a start line.";
 const MORE: &str = "Read command help with ham help <command> or ham <command> --help.\nPrint the ham version with ham --version.\nOpen the terminal app with ham and no arguments.";
@@ -243,6 +251,7 @@ const OPT_MODELS_SERVER: &str =
 const ABOUT_PR: &str = "Use this for runs that target a CodeCommit repository.";
 const ABOUT_PULL: &str = "The default download is the zip. Files go to download_dir when set, otherwise your current folder.";
 const OPT_PULL_ARTIFACT: &str = "Choose zip (default), evidence (a zip without source), or partial. The partial option finds nothing for runs started with --direct.";
+const OPT_PULL_FINDINGS: &str = "For a review run (ham continue <runId> --review): write its review/FINDINGS.md and a record beside it that names the reviewed run, its base and proposed head, the reviewer, its digests and what else the run changed. The record is evidence for your own review and no approval. It exits 0 only for a report with the four headings and no change outside review/ and .ham/; otherwise it says why and exits 1 for a report that is missing or short, 2 for a run that is not a review run or a word that is no run id.";
 const OPT_PULL_SNAPSHOT: &str = "Download the latest saved copy of the run's work, while the run works or after it ended; this option cannot accompany --artifact.";
 const OPT_PULL_READ_BACK: &str = "Download the files the service read back from the storage of session n after that session ended, whether the run went on from them or not; this option stands alone.";
 const OPT_PULL_BEFORE_REFUSAL: &str = "Download the last copy a session had saved before ham first saw the session's storage refuse a write; the id is the one the run's notice printed; this option stands alone.";
@@ -280,6 +289,7 @@ const OPT_ENGINE_REPLACE: &str =
     "Replace an existing coding-agent settings file with the imported file.";
 const ABOUT_SAY: &str = "Use ham say <runId> <text>, or give - as the text to read standard input. The text is your answer to the coding agent's open question, and the command waits up to 20 seconds for the agent to take it. When no question is open on an active run, --next sends the text to the agent as a message after its current turn, and --now sends it as an interrupt of the turn.";
 const OPT_SAY_NEXT: &str = "With no open question on an active run, send the text to the coding agent as a message after its current turn.";
+const OPT_SAY_STATUS: &str = "Show each message you sent to the run with the state and the reason the control plane stored, also after the run has ended; it takes no text.";
 const OPT_SAY_NOW: &str = "With no open question on an active run, send the text as a message that interrupts the coding agent's current turn.";
 const OPT_REQUEST: &str =
     "Choose the question id to answer; by default, ham finds the open question.";
@@ -288,8 +298,9 @@ const OPT_TEXT: &str = "Give your text here when it starts with a dash.";
 const ABOUT_NEW_SESSION: &str = "Give optional text for the fresh session.";
 const ABOUT_TRY_MODEL: &str = "Use ham try-model <runId> <model> [<text>]. Choose a model id or alias listed in the open question.";
 const ABOUT_FINISH: &str = "Give only the run id.";
-const ABOUT_RESUME: &str = "A run that used its total time is paused, and a run that lost its progress is stalled; both keep the code they delivered. ham resume starts a new billable run from that code for each of them, with the request the run was started with and a note that it continues, so it keeps the compute, model and settings of the run it resumes; ham continue <runId> --compute instances starts a follow-up run on the other kind of compute. Pressing it twice never starts a second run for the same run. The terminal app does the same with R.";
-const ABOUT_CONTINUE: &str = "Use ham continue <runId> [<text>] [options] to start a billable run; omitting text opens your editor. The run uses the original target unless you give --repo or --s3-only, and accepts run options except --new-repo, --base and --direct because it always runs the coding agent directly.";
+const ABOUT_RESUME: &str = "A run that used its total time is paused, and a run that lost its progress is stalled; both keep the code they delivered. ham resume starts a new billable run from that code for each of them, with the request the run was started with and a note that it continues, so it keeps the compute, model and settings of the run it resumes; ham continue <runId> --compute instances starts a follow-up run on the other kind of compute. A run that was started with files ham uploaded before it started cannot be resumed, because a resume cannot bring them to a new run: ham continue <runId> with the same --attach continues it and uploads the files again, and ham resume --all leaves such a run, and says why, when the stage's run list counts those files. Pressing it twice never starts a second run for the same run. The terminal app does the same with R.";
+const ABOUT_CONTINUE: &str = "Use ham continue <runId> [<text>] [options] to start a billable run; omitting text opens your editor. The run uses the original target unless you give --repo or --s3-only, and accepts run options except --new-repo, --base and --direct because it always runs the coding agent directly, and except --check, which checks a new start only.";
+const OPT_REVIEW: &str = "Start a review run of the run: a zip alone, bound to the base and the head the run delivered, with the review round off and a fixed text before yours that has the coding agent write review/FINDINGS.md and change nothing else. It takes --s3-only or no target, never --repo. Fetch the report with ham pull <reviewRunId> --artifact findings; accepting the change stays your decision.";
 const ABOUT_UPDATE: &str = "ham update reads the newest version from the main branch of the update source, the setting update_source; the word off turns ham update off, and it then makes no network call. With --check it shows your ham and backend versions, the newest version with its commit, and the changes between, and leaves nothing in the download folder. The update asks once, then runs the setup.sh --update of that commit. An update that deploys nothing on the stage waits for no run: when one of your runs is active, ham first asks that setup for its plan, which reads your AWS account and changes nothing. Before an update that deploys, ham waits until your active runs end and hands setup the rest of the same wait limit. Setup takes the stage's deploy lock, waits for the runs of everyone on the stage, then updates the backend and then ham. While setup waits for runs and while the update deploys, the stage starts no new runs. It never cancels a run. With --no-wait, ham passes no wait and setup stops with exit 7 at once while any run on the stage is active; an update that deploys nothing goes ahead. The first update that installs this behaviour can still let a new run start, because the stage's earlier service does not read the lock yet. Afterwards ham and the backend must report the new version; a new ham that reports another version is replaced by the one it replaced. It runs from a shell, not from the chat box.";
 const OPT_UPDATE_CHECK: &str = "Show the versions and the changes, and change nothing.";
 const OPT_UPDATE_YES: &str = "Do not ask before the update.";
@@ -306,8 +317,8 @@ const TARGETS: [(&str, &str); 3] = [
     ("--s3-only", TARGET_S3_ONLY),
 ];
 
-/// The options of a run, as option rows. `ham continue` takes them except `--new-repo`, `--base` and `--direct`.
-const RUN_OPTIONS: [(&str, &str); 28] = [
+/// The options of a run, as option rows. `ham continue` takes them except `--new-repo`, `--base`, `--direct` and `--check`.
+const RUN_OPTIONS: [(&str, &str); 31] = [
     ("--direct", OPT_DIRECT),
     ("--prompt <text>", OPT_PROMPT),
     ("--base <ref>", OPT_BASE),
@@ -331,11 +342,14 @@ const RUN_OPTIONS: [(&str, &str); 28] = [
     ("--container-signals <signals>", OPT_CONTAINER_SIGNALS),
     ("--max-run-hours <hours>", OPT_MAX_RUN_HOURS),
     ("--stall-window-minutes <minutes>", OPT_STALL_WINDOW),
+    ("--command-grace-minutes <minutes>", OPT_COMMAND_GRACE),
     ("--engine <name>", OPT_ENGINE),
     ("--provider-sharing on|off", OPT_PROVIDER_SHARING),
     ("--start-at <time>", OPT_START_AT),
     ("--after <runId>", OPT_AFTER),
     ("--no-follow", OPT_NO_FOLLOW),
+    ("--check", OPT_CHECK),
+    ("--session <name>", OPT_SESSION),
 ];
 
 const JSON_OPTION: (&str, &str) = ("--json", OPT_JSON);
@@ -412,12 +426,17 @@ fn forms(name: &str) -> Vec<String> {
         "config" => split(CONFIG_FORMS),
         "engine" => split(ENGINE_FORMS),
         "runs" => fixed(&["ham runs [--probes]"]),
-        "watch" => fixed(&["ham watch [<runId>] [--no-download] [--once]"]),
+        "watch" => {
+            let mut all = fixed(&["ham watch [<runId>] [--no-download] [--once]"]);
+            all.extend(fixed(&crate::command::WATCH_SESSION_FORMS));
+            all
+        }
         "cancel" => fixed(&["ham cancel <runId> [--discard]"]),
         "models" => fixed(&["ham models [--server]"]),
         "pr" => fixed(&["ham pr <runId>"]),
         "pull" => fixed(&[
             "ham pull <runId> [--artifact zip|partial|evidence | --snapshot | --read-back <n> | --before-refusal <notice id>]",
+            "ham pull <runId> --artifact findings",
         ]),
         "clone" => fixed(&["ham clone <runId> [dir]"]),
         "emptied" => fixed(&["ham emptied <older copy> <newer copy> [--base <file>]"]),
@@ -431,15 +450,17 @@ fn forms(name: &str) -> Vec<String> {
             "ham say <runId> <text> --now",
             "ham say <runId> --text <text> --next",
             "ham say <runId> --text <text> --now",
+            "ham say <runId> --status",
         ]),
         "new-session" => fixed(&["ham new-session <runId> [<text>] [--request <id>] [--no-wait]"]),
         "try-model" => {
             fixed(&["ham try-model <runId> <model> [<text>] [--request <id>] [--no-wait]"])
         }
         "finish" => fixed(&["ham finish <runId> [--request <id>] [--no-wait]"]),
-        "continue" => {
-            fixed(&["ham continue <runId> [<text>] [--repo cc:<name> | --s3-only] [options]"])
-        }
+        "continue" => fixed(&[
+            "ham continue <runId> [<text>] [--repo cc:<name> | --s3-only] [options]",
+            "ham continue <runId> --review [<text>] [options]",
+        ]),
         "resume" => fixed(&[
             "ham resume <runId> [--dry-run]",
             "ham resume --all [--dry-run]",
@@ -499,6 +520,10 @@ fn sections(name: &str) -> Vec<Section> {
         "watch" => with_json(&[
             ("--no-download", OPT_WATCH_NO_DOWNLOAD),
             ("--once", OPT_WATCH_ONCE),
+            ("--session <name>", OPT_WATCH_SESSION),
+            ("--heartbeat <seconds>", OPT_WATCH_HEARTBEAT),
+            ("--stale-after <seconds>", OPT_WATCH_STALE_AFTER),
+            ("--ack <runId>:<transitionId>", OPT_WATCH_ACK),
         ]),
         "resume" => with_json(&[("--all", OPT_RESUME_ALL), ("--dry-run", OPT_RESUME_DRY_RUN)]),
         "update" => with_json(&[
@@ -511,6 +536,7 @@ fn sections(name: &str) -> Vec<Section> {
         "models" => with_json(&[("--server", OPT_MODELS_SERVER)]),
         "pull" => with_json(&[
             ("--artifact zip|partial|evidence", OPT_PULL_ARTIFACT),
+            ("--artifact findings", OPT_PULL_FINDINGS),
             ("--snapshot", OPT_PULL_SNAPSHOT),
             ("--read-back <n>", OPT_PULL_READ_BACK),
             ("--before-refusal <notice id>", OPT_PULL_BEFORE_REFUSAL),
@@ -524,6 +550,7 @@ fn sections(name: &str) -> Vec<Section> {
             if name == "say" {
                 items.push(("--next", OPT_SAY_NEXT));
                 items.push(("--now", OPT_SAY_NOW));
+                items.push(("--status", OPT_SAY_STATUS));
             }
             with_json(&items)
         }
@@ -533,11 +560,12 @@ fn sections(name: &str) -> Vec<Section> {
                 ("--repo cc:<name>", TARGET_REPO),
                 ("--s3-only", TARGET_S3_ONLY),
                 ("--text <text>", OPT_TEXT),
+                ("--review", OPT_REVIEW),
             ];
             items.extend(
                 RUN_OPTIONS
                     .iter()
-                    .filter(|(l, _)| !["--direct", "--base <ref>"].contains(l)),
+                    .filter(|(l, _)| !["--direct", "--base <ref>", "--check"].contains(l)),
             );
             with_json(&items)
         }

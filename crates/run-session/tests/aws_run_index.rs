@@ -271,3 +271,81 @@ async fn i1161_a_failed_update_of_the_commit_is_an_error() {
             .is_err()
     );
 }
+
+// Issue 1235: an end that names its outcome word sets `outcomeCode` and the goal loop's stop (a map of `rule` and `workFiles`) in the same
+// update as the label; an end with a word and no stop takes an earlier stop off; `touch_run_index` (no word) names neither.
+#[tokio::test]
+async fn i1235_the_end_sets_the_outcome_word_and_the_goal_stop_with_the_label() {
+    let r = replay(vec![(200, "{}")]);
+    let stop = harness_protocol::direct::DirectGoalStop {
+        rule: "no-progress".into(),
+        work_files: Some(60),
+    };
+    ddb(&r)
+        .touch_run_index_end(
+            &run(),
+            Some("Cline stopped: the harness ended the run (5 rounds in a row changed no file)"),
+            "2026-10-13T19:05:00Z",
+            None,
+            Some("stopped_other"),
+            Some(&stop),
+        )
+        .await
+        .unwrap();
+    let b = &bodies(&r)[0];
+    let expr = b["UpdateExpression"].as_str().unwrap();
+    assert!(expr.contains("outcome = :o"), "{expr}");
+    assert!(expr.contains("outcomeCode = :oc"), "{expr}");
+    assert!(expr.contains("goalStop = :gs"), "{expr}");
+    let removes = expr.split_once(" REMOVE ").map_or("", |(_, r)| r);
+    assert!(!removes.contains("goalStop"), "{expr}");
+    assert_eq!(
+        b["ExpressionAttributeValues"][":oc"],
+        json!({"S": "stopped_other"})
+    );
+    assert_eq!(
+        b["ExpressionAttributeValues"][":gs"],
+        json!({"M": {"rule": {"S": "no-progress"}, "workFiles": {"N": "60"}}})
+    );
+    // The condition is the one of every end: a later time, or the same time and the same label.
+    assert_eq!(
+        b["ConditionExpression"],
+        "attribute_not_exists(lastActivity) OR lastActivity < :t OR (lastActivity = :t AND (attribute_not_exists(outcome) OR outcome = :o))"
+    );
+}
+
+#[tokio::test]
+async fn i1235_an_end_without_a_stop_takes_an_earlier_one_off_and_an_older_caller_names_neither() {
+    let r = replay(vec![(200, "{}"), (200, "{}")]);
+    let s = ddb(&r);
+    s.touch_run_index_end(
+        &run(),
+        Some("Cline reported done"),
+        "2026-10-13T19:05:00Z",
+        None,
+        Some("reported_done"),
+        None,
+    )
+    .await
+    .unwrap();
+    s.touch_run_index(
+        &run(),
+        Some("Cline reported done"),
+        "2026-10-13T19:05:00Z",
+        None,
+    )
+    .await
+    .unwrap();
+    let b = bodies(&r);
+    let first = b[0]["UpdateExpression"].as_str().unwrap();
+    assert!(first.contains("outcomeCode = :oc"), "{first}");
+    assert!(
+        first.ends_with(" REMOVE providerDetail, goalStop"),
+        "{first}"
+    );
+    let second = b[1]["UpdateExpression"].as_str().unwrap();
+    assert!(
+        !second.contains("outcomeCode") && !second.contains("goalStop"),
+        "{second}"
+    );
+}

@@ -658,6 +658,10 @@ mod i1188_sandbox_launch;
 
 mod i1188_toolchains;
 
+mod i1232_toolchains_review;
+
+mod i1252_toolchain_entry;
+
 mod i1193_fetch_branches;
 
 mod i1194_large_listings;
@@ -670,6 +674,10 @@ mod i1198_effort_step;
 
 mod i1207_read_history;
 
+mod i1208_attachments_steps;
+
+mod i1208_upload_report;
+
 mod i1198_effort_summary;
 
 mod i1214_engine_git_config;
@@ -678,11 +686,39 @@ mod i1215_window_share;
 
 mod i1221_window_cutoff;
 
+mod i1249_window_words;
+
 mod i1227_host_plugin_folder;
 
 mod i1228_session_preconditions;
 
 mod i1230_bundle_holds_the_head;
+
+mod i1231_base_rows;
+
+mod i1233_resume_boundary;
+
+mod i1233_seal_names;
+
+#[cfg(target_os = "linux")]
+mod i1233_resume_message;
+
+#[cfg(target_os = "linux")]
+mod i1233_sealed_message;
+
+mod i1238_no_command_reason;
+
+mod i1241_list_exit;
+
+mod i1250_report_test_extras;
+
+mod i1234_grace_clock;
+
+mod i1234_grace_told;
+
+mod i1239_merged_records;
+
+mod i1240_self_check_not_run;
 
 mod i605_conflict_409;
 

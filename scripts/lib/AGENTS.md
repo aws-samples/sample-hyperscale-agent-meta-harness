@@ -121,6 +121,14 @@ Owned by `scripts/AGENTS.md`, which documents each wrapper's user-facing contrac
   in `REFUSALS` before the first stack change prints `DEPLOY-REFUSED reason=<step> wait=<yes|no> stage=unchanged :: <action>` and exits 3; any other failure
   before it prints `DEPLOY-STAGE unchanged` on the line before its `DEPLOY-FAIL`. `--print-settings` runs the resolution alone and writes nothing.
   Tests: `scripts/tests/test_setup_deploy_settings.py`.
+  The guard's report (issue 1247; `guard(report=True)` from the guard asks of the deploy, `report_pins`): before the `guard` refusal the deploy reads the Run item of each of the first 20
+  running runs (`dynamodb get-item` on `<prefix>-harness`, consistent read, projection `runtimeEndpoint, runtimeVersion`) and prints one `deploy: run <id> ...` line each, worded by
+  `runtime_pins.py`, then one line for the rest; a read that fails is that run's line with `pin unknown`. The refusal after them is unchanged, and `check_guard` (`--check-guard`)
+  calls the guard without the report. Tests: the `test_i1247_` cases of `scripts/tests/test_deploy.py`.
+- `runtime_pins.py` (issue 1247): the words of the deploy guard's report, what a new worker runtime version does to a running run's pin (`pin_line`: a `v<N>` pin stays on version N
+  and the deploy keeps it, `live` and `DEFAULT` take the new version at the run's next session, no pin means no session yet, any other name is an endpoint the deploy does not keep;
+  `unread_line`: pin unknown with a short reason that carries no `DEPLOY-` marker word; `more_line`; `pin_of` reads the two members of a `get-item` answer). It reads `v<N>` by the rule
+  of `deploy.py` `VERSION_ENDPOINT`. Standard library only, no AWS call and no process: the reads stay in `deploy.py`. Tests: `scripts/tests/test_i1247_runtime_pins.py`.
 - `stage-settings.tsv`: the registry of the stage settings an update keeps, one `NAME|KEPT|CHANGE|PATTERN|NOTE` row each (the header says how to read a
   pattern that holds `|`). Plain data, never sourced; `deploy.py` and setup read it. A pattern is an anchored POSIX extended regular expression with no
   backslash class, no look-around and no repetition count above 255, so Python and bash 3.2 answer alike; `scripts/tests/test_setup_deploy_settings.py` runs each

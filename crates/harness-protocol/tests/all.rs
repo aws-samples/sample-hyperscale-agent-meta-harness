@@ -9,6 +9,8 @@ mod accounts;
 
 mod api;
 
+mod aws_session_watch;
+
 mod b1034_memory_guard_member;
 
 mod b1037_review_default_text;
@@ -153,6 +155,8 @@ mod i1146_uploads;
 
 mod i1148_left_out;
 
+mod i1233_message_not_delivered;
+
 mod i1151_content_filter_switch_member;
 
 mod i1157_uploads_member;
@@ -167,7 +171,14 @@ mod i1193_fetch_branches;
 
 mod i1198_effort_switch_member;
 
+mod i1201_check_route;
+
+mod i1212_model_quota_member;
+
 mod i1217_fetch_base;
+
+mod i1235_run_completed_goal_stop;
+mod i1250_maxfail_collection;
 
 mod i775_no_stand_in;
 

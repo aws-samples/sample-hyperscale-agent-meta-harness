@@ -20,7 +20,10 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   (`us.openai.gpt-6-astra`), GLM 5.3 (`us.zai.glm-5.3`), Claude Fable 5.2 (`global.anthropic.claude-fable-5-2`), GPT-6.2 Sol (`us.openai.gpt-6.2-sol`) and GPT-6.2 Astra (`us.openai.gpt-6.2-astra`). File order is also the order of failover targets, so a new model is appended, never inserted (`crates/control-api/tests/direct_models.rs` pins the list). All of them run on Bedrock Converse. The GLM 5.3 profile exists only as `us.`
   and `global.`, and the Mantle list has no GLM 5.3. Ids outside the list (for example `zai.glm-5` and `us.zai.glm-5`) are refused.
 - Each row has `id`, `name`, `vendor`, `alias`, `baseModelId`, `protocol`, `region`, `contextTokens`, `maxOutputTokens`,
-  `smokeRecordId` and `smokedAt`. `contextTokens` is required because the Cline fork compacts context only when the window is known
+  `smokeRecordId` and `smokedAt`. Each row also has `tpmQuotaCode` (issue 1212): the Service Quotas code (service code `bedrock`) of the tokens-per-minute quota of the row's own
+  route, Converse in the row's Region, read with ListServiceQuotas (codes are the same in every account; an alternate route carries none). `Models::from_rows` refuses a code that is
+  not `L-` and 8 characters 0-9 and A-F, and `Catalog::parse` two rows of one id with different codes; `crates/ham-core/tests/i1212_quota_codes.rs` pins the codes. control-api
+  reads the quota in the stage's own account before it creates a run and for the model list (`crates/control-api/src/quota.rs`). `contextTokens` is required because the Cline fork compacts context only when the window is known
   (patch 0010).
 - The Cline rows of GPT-6.1 Sol and GPT-6 Astra carry `contextTokens` 920,000. The Cline fork reads the figure as the most input it may send and compacts at
   nine tenths of it. Bedrock accepted an input of 921,663 tokens for both models, with the output limit the engine asks for, and refused an input of 921,993 tokens

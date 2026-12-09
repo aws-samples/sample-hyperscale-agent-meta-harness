@@ -220,8 +220,32 @@ describe("the run-session role is least privilege", () => {
     expect(sids(runSession).sort()).toEqual([
       "AgentOutputs", "DataKeyThroughServices", "DeployLockParameter", "Evidence", "HarnessTable", "InvokeUtilityModel", "InvokeWorkers", "ListForAbsentKeys", "MintWorkerSessions", "OwnLogs",
       "PackageRead", "PackageToken", "PackageTokenBearer", "PinnedAgentOutputs", "RecoveryCopies", "RemoveRunUploads", "ResearchPolicyRow", "RunCreatedEvent", "RunInputs", "RunMessages", "RuntimeArn",
-      "SessionNonce", "SessionNonceKey", "SetAsideDecision", "SliceRecords", "TagVocabulary", "TestReportEvidence", "Tracing", "TurnTokens",
+      "SessionNonce", "SessionNonceKey", "SetAsideDecision", "SliceRecords", "StartWaitingRun", "TagVocabulary", "TestReportEvidence", "Tracing", "TurnTokens", "WaitingRuns",
     ]);
+  });
+
+  // Issue 1205: finalize starts the runs held with --after the run it delivered: it finds them with a Query of the index GSI1 (the run's
+  // owner, from its createdAt on) and starts the run machine's execution named after each. The Query names that one index, never the table
+  // or another index, and grants no Scan; StartExecution names the run machine alone. The role already reads every Run item with GetItem,
+  // so the index read adds no data it could not read before.
+  test("issue 1205: Query of the index GSI1 alone, and StartExecution of the run machine alone", () => {
+    const q = byId(runSession, "WaitingRuns");
+    expect(q.Effect).toBe("Allow");
+    expect(actions(q)).toEqual(["dynamodb:Query"]);
+    expect(resources(q)).toEqual([`arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/hamh-direct-harness/index/GSI1`]);
+    expect(q.Condition).toBeUndefined();
+    const x = byId(runSession, "StartWaitingRun");
+    expect(x.Effect).toBe("Allow");
+    expect(actions(x)).toEqual(["states:StartExecution"]);
+    expect(resources(x)).toEqual([`arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-run`]);
+    expect(x.Condition).toBeUndefined();
+    // No other Step Functions action, no Scan, and no other statement names an index.
+    const sfn = runSession.filter((s) => actions(s).some((a) => /^states:/.test(a)));
+    expect(sfn.map((s) => s.Sid)).toEqual(["StartWaitingRun"]);
+    for (const s of runSession) {
+      expect(actions(s), s.Sid).not.toContain("dynamodb:Scan");
+      if (s.Sid !== "WaitingRuns") expect(flat(resources(s)), s.Sid).not.toContain("/index/");
+    }
   });
 
   // Issue 1157, point 6: at a run's end run-session deletes the files ham uploaded into the run's own input, and nothing else: DeleteObject
@@ -297,7 +321,8 @@ describe("the run-session role is least privilege", () => {
     expect(resources(m)).toEqual([`arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/hamh-direct-harness`]);
     expect(m.Condition).toEqual({ "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["RUN#*"] } });
     // The tag branch reads the maintainers' newest search items for its vocabulary: a Query of the owner partitions that may read the tag
-    // attributes (and the two key attributes) and nothing else, with the projection required (`Select`). It is the third query grant and the last.
+    // attributes (and the two key attributes) and nothing else, with the projection required (`Select`). It is the third query grant of the table;
+    // issue 1205 adds a fourth, of the index GSI1 alone (WaitingRuns, pinned in its own test).
     const v = byId(runSession, "TagVocabulary");
     expect(actions(v)).toEqual(["dynamodb:Query"]);
     expect(resources(v)).toEqual([`arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/hamh-direct-harness`]);
@@ -306,7 +331,7 @@ describe("the run-session role is least privilege", () => {
       "ForAllValues:StringEquals": { "dynamodb:Attributes": ["PK", "SK", "runTags", "runTagsUser", "runTagsOff"] },
       StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
     });
-    expect(runSession.filter((x) => actions(x).includes("dynamodb:Query")).map((x) => x.Sid).sort()).toEqual(["RunCreatedEvent", "RunMessages", "TagVocabulary"]);
+    expect(runSession.filter((x) => actions(x).includes("dynamodb:Query")).map((x) => x.Sid).sort()).toEqual(["RunCreatedEvent", "RunMessages", "TagVocabulary", "WaitingRuns"]);
     for (const x of runSession) expect(actions(x)).not.toContain("dynamodb:DeleteItem");
   });
 
@@ -447,9 +472,11 @@ describe("the run-session role is least privilege", () => {
     expect(flat(resources(byId(runSession, "PackageRead")))).toContain("repository/");
   });
 
-  test("it holds no CodeBuild, CodeCommit, Step Functions, Lambda, IAM-user or wildcard-service grant, and its one Bedrock grant is the utility model's", () => {
+  test("it holds no CodeBuild, CodeCommit, Lambda, IAM-user or wildcard-service grant, its one Step Functions grant starts the run machine, and its one Bedrock grant is the utility model's", () => {
     for (const x of runSession) {
       for (const a of actions(x)) {
+        // Issue 1205: StartWaitingRun (states:StartExecution on the run machine, pinned in its own test) is the only statement that names a states: action.
+        if (x.Sid === "StartWaitingRun" && a === "states:StartExecution") continue;
         expect(a, `${x.Sid}: ${a}`).not.toMatch(/^(codebuild:|codecommit:|states:|lambda:|iam:|ec2:|secretsmanager:|ssm:(Put|Delete)|sqs:|sns:)/);
         expect(a, `${x.Sid}: ${a}`).not.toMatch(/:\*$/);
         expect(a).not.toBe("*");

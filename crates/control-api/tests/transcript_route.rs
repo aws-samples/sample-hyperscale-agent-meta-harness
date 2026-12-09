@@ -59,6 +59,8 @@ fn run_item(id: &str, owner: &str, status: GoalStatus) -> RunItem {
         start_when: None,
         uploads: None,
         update_wait: None,
+        watch_acks: Vec::new(),
+        watch_session: None,
     }
 }
 

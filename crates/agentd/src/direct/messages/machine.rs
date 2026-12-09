@@ -164,6 +164,11 @@ impl Queue {
         self.items.iter().any(|n| n.mode == Mode::Next)
     }
 
+    /// The ids of the queued notices, in the order they came.
+    pub fn ids(&self) -> Vec<String> {
+        self.items.iter().map(|n| n.id.clone()).collect()
+    }
+
     /// Whether this id was ever taken.
     pub fn knows(&self, id: &str) -> bool {
         self.seen.contains(id)

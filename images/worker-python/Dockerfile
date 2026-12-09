@@ -22,14 +22,17 @@ ARG LANG_FAMILY=python
 
 # The direct family also gets the C toolchain rustc links through: gcc is `cc` (and compiles the C of build scripts, as the `cc` crate does for
 # aws-lc-sys), binutils is the linker `ld`, glibc-devel holds the C library's start files and headers. These three are the smallest set that links an
-# aarch64 Rust program; the python family adds nothing. Every family also gets the small tools a repository's own check script reaches for and a
-# session may find missing: diff (diffutils), patch and jq, under 2 MB together.
+# aarch64 Rust program; the python family adds nothing. Every family also gets the small tools a repository's own check script reaches for and a session
+# may find missing: diff (diffutils), patch and jq, under 2 MB together. bubblewrap (issue 1197) is for a project's own sandbox checks and carries no
+# privilege: after the cache is cleaned /usr/bin/bwrap is set to root:root u=rwx,go=rx (0755; the symbolic form clears both set-id bits of a regular
+# file), so it has no set-id bit whatever the package ships.
 RUN dnf install -y --setopt=install_weak_deps=False \
       git util-linux shadow-utils procps-ng iproute findutils tar gzip xz unzip which \
-      diffutils patch jq \
+      diffutils patch jq bubblewrap \
       python3.12 python3.12-pip \
       $([ "$LANG_FAMILY" = direct ] && echo gcc binutils glibc-devel) \
-    && dnf clean all && rm -rf /var/cache/dnf
+    && dnf clean all && rm -rf /var/cache/dnf \
+    && chown root:root /usr/bin/bwrap && chmod u=rwx,go=rx /usr/bin/bwrap
 
 # Native services: PostgreSQL 16, MariaDB 11.4, Valkey 9 and mailpit from images/services/install.sh (ham-services starts PostgreSQL in a
 # session); the uid svc (904) and /var/lib/harness-services are the layout of the removed harness-gates `--services native`.

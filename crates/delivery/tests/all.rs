@@ -85,9 +85,15 @@ mod i1129_copy_failures;
 
 mod i1193_gateway_fetch_branches;
 
+mod i1196_tries_table;
+
 mod i1217_gateway_fetch_base;
 
+mod i1223_flat_export;
+
 mod i1226_outgoing_follow_ups;
+
+mod i1233_messages_not_delivered;
 
 mod i683_build_stop_evidence;
 

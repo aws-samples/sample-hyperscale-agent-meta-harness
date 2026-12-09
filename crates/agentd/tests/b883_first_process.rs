@@ -366,7 +366,8 @@ fn b883_the_rig_names_no_first_process_once_its_namespace_has_ended() {
     drop(running);
     assert!(
         wait_until(Duration::from_secs(10), || !alive(first)),
-        "the drop of a rig whose namespace runs ends process 1"
+        "the drop of a rig whose namespace runs ends process 1; process {first} is in state {:?} (None: gone, Some('Z'): ended and not yet collected)",
+        state_of(first)
     );
 }
 

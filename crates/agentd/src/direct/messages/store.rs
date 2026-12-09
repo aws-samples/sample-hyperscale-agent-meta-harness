@@ -68,6 +68,16 @@ pub trait MessageStore: Send + Sync {
         mode: SealMode,
     ) -> BoxFuture<'a, Result<SealOutcome, StoreError>>;
 
+    /// Issue 1233: [`Self::seal`], and with it how many pending and held messages that seal rejected, as the control plane counted them
+    /// (`SealResponse::Sealed` `rejected`); `None` when the store does not say. The default says nothing.
+    fn seal_counted<'a>(
+        &'a self,
+        epoch: &'a str,
+        mode: SealMode,
+    ) -> BoxFuture<'a, Result<(SealOutcome, Option<u32>), StoreError>> {
+        Box::pin(async move { Ok((self.seal(epoch, mode).await?, None)) })
+    }
+
     /// The store has learned that it cannot serve this run: the plane has no message routes, or this agentd was fenced (a stale
     /// generation or session). The module stays out of the run from then on and calls nothing more.
     fn unavailable(&self) -> bool {
@@ -178,6 +188,8 @@ struct Server {
     faults: Faults,
     /// The plane serves the read of the delivered messages; `false` is a plane from before that route.
     history_route: bool,
+    /// Issue 1233: how many messages the newest seal that closed admission rejected (the control plane's `rejected`).
+    last_seal_rejected: Option<u32>,
 }
 
 /// Who is calling: a worker generation. [`MemoryStore`] itself calls as whichever generation is current.
@@ -206,6 +218,7 @@ impl MemoryStore {
                 calls: Vec::new(),
                 faults: Faults::default(),
                 history_route: true,
+                last_seal_rejected: None,
             }),
         })
     }
@@ -697,6 +710,7 @@ impl MemoryStore {
             } else {
                 s.admission_open = false;
                 let cancelled = s.cancel_queued;
+                let mut rejected = 0u32;
                 for i in s.items.iter_mut() {
                     match i.state {
                         // The run is over: a message that was being sent has an outcome nobody will learn, and it is never sent again.
@@ -707,15 +721,21 @@ impl MemoryStore {
                             if mode == SealMode::LimitReached && i.msg.epoch == epoch =>
                         {
                             i.set(State::Rejected(RejectReason::ContinuationLimit));
+                            rejected += 1;
                         }
-                        State::Pending | State::Held => i.set(State::Rejected(if cancelled {
-                            RejectReason::RunCancelled
-                        } else {
-                            RejectReason::RunSealed
-                        })),
+                        State::Pending | State::Held => {
+                            i.set(State::Rejected(if cancelled {
+                                RejectReason::RunCancelled
+                            } else {
+                                RejectReason::RunSealed
+                            }));
+                            rejected += 1;
+                        }
                         _ => {}
                     }
                 }
+                // Issue 1233: what this seal rejected, as the control plane's answer counts it (`SealResponse::Sealed` `rejected`).
+                s.last_seal_rejected = Some(rejected);
                 SealOutcome::Sealed {
                     watermark: s.accepted,
                 }
@@ -1008,6 +1028,23 @@ impl<T: Resolve> MessageStore for T {
                     .call(self.caller(), Call::Seal(epoch, mode))
                     .await,
             )
+        })
+    }
+
+    /// Issue 1233: the model counts what its seal rejected, as the control plane's answer does.
+    fn seal_counted<'a>(
+        &'a self,
+        epoch: &'a str,
+        mode: SealMode,
+    ) -> BoxFuture<'a, Result<(SealOutcome, Option<u32>), StoreError>> {
+        Box::pin(async move {
+            self.store().lock().last_seal_rejected = None;
+            let outcome = self.seal(epoch, mode).await?;
+            let rejected = match outcome {
+                SealOutcome::Sealed { .. } => self.store().lock().last_seal_rejected.take(),
+                SealOutcome::Pending(_) => None,
+            };
+            Ok((outcome, rejected))
         })
     }
 }

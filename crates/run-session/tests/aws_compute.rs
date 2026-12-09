@@ -74,6 +74,7 @@ fn sessions(agentcore: &StaticReplayClient, ssm: Option<&StaticReplayClient>) ->
         }),
         capacity_provider_parameter: None,
         deploy_lock_parameter: None,
+        run_machine: None,
     }
 }
 

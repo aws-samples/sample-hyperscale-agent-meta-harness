@@ -80,6 +80,7 @@ fn each_new_table_parses_into_typed_fields() {
             mascot_motion: None,
             copy_limit_kib: None,
             update_notice: None,
+            signed_links: None,
             deprecation_notices: None
         })
     );

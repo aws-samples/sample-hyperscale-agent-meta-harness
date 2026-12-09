@@ -326,8 +326,8 @@ export class ControlStack extends Stack {
             // caller>, outside the run partitions and outside GSI1 (it has no ownerPrincipalArn); reads use the table-wide GetItem and Query.
             { Sid: "RunIndex", Effect: "Allow", Action: ["dynamodb:UpdateItem"],
               Resource: table, Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["OWNER#*"] } } },
-            // Run control updates only the fields it owns on run items (status, version, budget, cancelRequestedAt),
-            // never a whole-item Put.
+            // Run control updates only the fields it owns on run items (status, version, budget, cancelRequestedAt, and the
+            // watchAcks of POST /v1/runs/{runId}/watch/ack, issue 1245), never a whole-item Put.
             { Sid: "RunControl", Effect: "Allow", Action: ["dynamodb:UpdateItem"],
               Resource: table, Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["RUN#*"] } } },
             // A start that arrives while a deploy holds the stage and asks to wait goes to the end of the stage's queue: one UpdateItem of the
@@ -358,6 +358,13 @@ export class ControlStack extends Stack {
             // without the grant (a function that is newer than its role) answers AccessDenied, and control-api then lets the run start and logs one line.
             { Sid: "DeployLockParameter", Effect: "Allow", Action: ["ssm:GetParameter"],
               Resource: `arn:aws:ssm:${region}:${ACCOUNT}:parameter/hamh/${cfg.stage}/deploy-lock` },
+            // Issue 1212: a run whose model has a tokens-per-minute quota of 0 in this account would be throttled on every call. Right before it creates a run,
+            // and for GET /v1/direct/models, control-api reads the quota of the model's row (its `tpmQuotaCode` in engine/catalog/models.json, service code
+            // bedrock) with GetServiceQuota in the row's Region; a 0 is a 422 `model-quota-zero`. The grant is the quota resources of service bedrock in this
+            // account, read only, in each inference Region. GetAWSDefaultServiceQuota takes no resource and is not granted; a role without this grant answers
+            // AccessDenied, and control-api then lets the run start and logs one line.
+            { Sid: "ReadModelQuotas", Effect: "Allow", Action: ["servicequotas:GetServiceQuota"],
+              Resource: INFERENCE_REGIONS.map((r) => `arn:aws:servicequotas:${r}:${ACCOUNT}:bedrock/*`) },
             { Sid: "OwnLogs", Effect: "Allow", Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: `${fnLogs.attrArn}` },
             { Sid: "Tracing", Effect: "Allow", Action: ["xray:PutTraceSegments", "xray:PutTelemetryRecords"], Resource: "*" },
           ],

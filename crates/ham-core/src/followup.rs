@@ -400,6 +400,15 @@ pub fn continue_target_line(target: &TargetArg, source_run: &str, explicit: bool
     format!("target: {} ({from})", target_words(target))
 }
 
+/// The sentences a preview of `ham continue <runId> --review` adds to the command (issue 1209): the review run, the two commits it is bound to
+/// and that it delivers a zip alone.
+pub fn review_preview_tail(source_run: &str) -> String {
+    format!(
+        "A new billable review run of the change run {source_run} delivered, bound to the base of its change record and its delivered head. Target: {}. ham waits here until the new run ends.",
+        target_words(&TargetArg::S3Only)
+    )
+}
+
 /// The sentences a preview of `ham continue` adds to the command: what starts, the target and that ham waits. `explicit` is the target
 /// the line names, `known` the one the screen knows the source run to have (a summary it already holds); with neither the target is
 /// said to be read when the run starts. The box never adds a target to the line itself: the child resolves it as the shell does.

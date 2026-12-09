@@ -202,6 +202,10 @@ pub const MESSAGE_NOT_INTERRUPTED: &str = "message-not-interrupted";
 /// Issue 885: the reason of the worker's notice that the engine took a message behind its round and did not read it
 /// (`agentd::direct::messages`: "not read; the run ended before this message was reached").
 pub const MESSAGE_NOT_READ: &str = "message-not-read";
+/// Issue 1233: the reason of the worker's notice that the run ended before a message of the user went out, with the state and the reason
+/// the control plane stored (`agentd::direct::messages`: "not delivered: the run ended before this message went out (rejected,
+/// run-sealed)").
+pub const MESSAGE_NOT_DELIVERED: &str = "message-not-delivered";
 /// The most notices about the user's messages the run view keeps ([`message_reason`]): the newest ones.
 pub const MAX_MESSAGE_NOTICES: usize = 32;
 
@@ -210,15 +214,31 @@ pub const MAX_MESSAGE_NOTICES: usize = 32;
 pub struct MessageNotice {
     pub event_id: String,
     pub ts: String,
-    /// [`MESSAGE_NOT_INTERRUPTED`] or [`MESSAGE_NOT_READ`].
+    /// [`MESSAGE_NOT_INTERRUPTED`], [`MESSAGE_NOT_READ`] or [`MESSAGE_NOT_DELIVERED`].
     pub reason: &'static str,
     /// The id of the message the notice is about, terminal safe; empty when the event names none.
     pub message_id: String,
     pub text: String,
+    /// Issue 1233, [`MESSAGE_NOT_DELIVERED`]: the state and the reason the control plane stored for the message (`state`,
+    /// `messageReason` of the event), each a plain word; `None` for the other notices and when the event names none.
+    pub state: Option<String>,
+    pub message_reason: Option<String>,
+}
+
+/// Issue 1233: a plain word of an event (a message state or a reason: lower-case letters and `-`, at most 32 characters).
+pub fn plain_word_of(e: &Envelope, key: &str) -> Option<String> {
+    match &e.payload {
+        Payload::Inline { value } => string(value, key)
+            .filter(|w| {
+                (1..=32).contains(&w.len()) && w.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+            })
+            .map(str::to_string),
+        _ => None,
+    }
 }
 
 /// Issue 885: the reason of `e` when it is the worker's word about a message of the user: a `turn.progress` event of kind `notify`
-/// with the reason [`MESSAGE_NOT_INTERRUPTED`] or [`MESSAGE_NOT_READ`]. The run view keeps these apart (`RunView::message_notices`)
+/// with the reason [`MESSAGE_NOT_INTERRUPTED`], [`MESSAGE_NOT_READ`] or [`MESSAGE_NOT_DELIVERED`] (issue 1233). The run view keeps these apart (`RunView::message_notices`)
 /// for `ham watch`, which has no conversation to show them in.
 pub fn message_reason(e: &Envelope) -> Option<&'static str> {
     if e.event_type != EventType::TurnProgress {
@@ -233,6 +253,7 @@ pub fn message_reason(e: &Envelope) -> Option<&'static str> {
     match string(value, "reason") {
         Some(MESSAGE_NOT_INTERRUPTED) => Some(MESSAGE_NOT_INTERRUPTED),
         Some(MESSAGE_NOT_READ) => Some(MESSAGE_NOT_READ),
+        Some(MESSAGE_NOT_DELIVERED) => Some(MESSAGE_NOT_DELIVERED),
         _ => None,
     }
 }
@@ -467,6 +488,11 @@ fn notify(v: &Value) -> String {
         MESSAGE_NOT_READ => {
             own_detail(v, "not read; the run ended before this message was reached")
         }
+        // Issue 1233: the worker's own sentence, with the state and the reason the control plane stored.
+        MESSAGE_NOT_DELIVERED => own_detail(
+            v,
+            "not delivered: the run ended before this message went out",
+        ),
         other => with_detail(
             format!("Notice from the run ({})", clean(other)),
             string(v, "detail"),

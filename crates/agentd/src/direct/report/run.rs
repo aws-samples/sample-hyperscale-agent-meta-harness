@@ -112,6 +112,9 @@ pub fn passes_to_steps(name: &str) -> bool {
                 | "CONTAINER_HOST"
                 | "DOCKER_HOST"
                 | "PYTHONDONTWRITEBYTECODE"
+                // The folder of the files the user attached to the run (issue 1208): a setup line or a test of `.ham/test-command` reads a
+                // seed or a fixture from it as the engine did. The folder is read-only and outside the checkout.
+                | crate::direct::attachments::ENV_DIR
                 // The variables of the local servers the report started itself: `report::services` puts them in the steps' environment,
                 // and only the ones the repository's own files read by name.
                 | "DATABASE_URL"
@@ -120,11 +123,59 @@ pub fn passes_to_steps(name: &str) -> bool {
         )
 }
 
+/// The text of the lifecycle log at the run's base commit `base` in the clean checkout at `checkout` (issue 1231), for [`super::plan::plan_for_run`]:
+/// the log of the path the checkout's records name, as the base commit holds it; an empty text when the base holds no regular file there. `None` when the
+/// run has no base or the checkout cannot read it, and then every row of the log is read.
+pub async fn base_log(checkout: &Path, base: Option<&str>) -> Option<String> {
+    let base = base.filter(|b| is_head(b))?;
+    let rel = crate::direct::records::Records::read(checkout).log()?;
+    // A commit the checkout's history has not got is no base: `ls-tree` fails. Only a regular file of the base is its log, as only a regular
+    // file of the tree is read ([`super::plan`]); a link or a folder is none.
+    let entry = git(Some(checkout), &["ls-tree", "-z", base, "--", &rel])
+        .await
+        .ok()?;
+    let blob = match entry.split_whitespace().collect::<Vec<_>>()[..] {
+        ["100644" | "100755", "blob", id, ..] => id.to_string(),
+        _ => return Some(String::new()),
+    };
+    let out = git_out(Some(checkout), &["cat-file", "blob", &blob])
+        .await
+        .ok()?;
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The commit whose lifecycle log [`base_log`] reads (issue 1231): the commit that took an earlier request's records out of the work tree
+/// (`StartupCtx::earlier_records_commit`) when the clean checkout's head has it in its history, since the log this run writes starts there;
+/// else the run's base (`StartupCtx::run_base`).
+pub async fn log_base(
+    checkout: &Path,
+    run_base: Option<&str>,
+    earlier_records_commit: Option<&str>,
+) -> Option<String> {
+    if let Some(records) = earlier_records_commit.filter(|c| is_head(c))
+        && git(
+            Some(checkout),
+            &["merge-base", "--is-ancestor", records, "HEAD"],
+        )
+        .await
+        .is_ok()
+    {
+        return Some(records.to_string());
+    }
+    run_base.map(str::to_string)
+}
+
 fn is_head(head: &str) -> bool {
     head.len() == 40 && head.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 async fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
+    let out = git_out(dir, args).await?;
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// What `git` printed, as it printed it.
+async fn git_out(dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
     cmd.args([
         "-c",
@@ -155,7 +206,7 @@ async fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
         let first: String = err.trim().chars().take(200).collect();
         return Err(format!("git {}: {first}", args.first().unwrap_or(&"")));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(out.stdout)
 }
 
 /// Clones `bundle` into `dest` (which must not exist) and checks out `head`, detached.
@@ -765,8 +816,11 @@ fn limit_words(limit: Duration) -> String {
 /// Reads `command` (the module `command`). Words run as an argument vector when their program is a file the test user may run and the kernel can
 /// start (a binary, or a script with an interpreter line). Everything else goes to `sh -c`, once the shell itself has read it to the end: shell
 /// syntax, a word the shell owns (`exit`, `echo`, `if`), a script with no interpreter line (the shell runs it as a shell script) and a program the
-/// session lacks, so that the shell's own words ("not found", exit 127) reach the NOT RUN reading of a missing program. `Err` is the detail of a
-/// command that cannot be read.
+/// session lacks, so that the shell's own words ("not found", exit 127) reach the NOT RUN reading of a missing program. The shell runs the line
+/// behind [`command::KEEP_FIRST_FAILURE`] (issue 1241): a list joined by `;` or a line break whose earlier command failed ends with that
+/// command's exit code, not with the 0 of its last one; a failure inside a file the line sources is the file's and does not count; `&&`, `||` and pipes give what the shell gives. This holds for every source of a step
+/// (the file sent with the run, `.ham/test-command` with its `setup:` lines, a row of the log, a check of the goal card) and for [`capture`],
+/// whose helper counts only when it ends with 0. `sh -n` reads the line as written. `Err` is the detail of a command that cannot be read.
 async fn read_command(env: &RunEnv, text: &str, cwd: &Path) -> Result<Launch, String> {
     if let Parsed::Plain {
         env: prefixes,
@@ -784,7 +838,11 @@ async fn read_command(env: &RunEnv, text: &str, cwd: &Path) -> Result<Launch, St
     }
     shell_reads(env, text, cwd).await?;
     Ok(Launch {
-        argv: vec!["sh".into(), "-c".into(), text.to_string()],
+        argv: vec![
+            "sh".into(),
+            "-c".into(),
+            command::keeping_first_failure(text),
+        ],
         env: Vec::new(),
     })
 }

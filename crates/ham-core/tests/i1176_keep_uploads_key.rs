@@ -76,11 +76,11 @@ fn i1176_the_registry_has_the_key_off_by_default_with_the_switch_as_its_flag() {
         );
     }
     assert!(KEYS.contains(&("run.keep_uploads", "run.keep_uploads")));
-    // The row of the repair attempt follows it.
+    // The row of the repair attempt follows it, then the row of the signed links (issue 1236).
     assert_eq!(
-        Key::ALL[Key::ALL.len() - 2],
+        Key::ALL[Key::ALL.len() - 3],
         key,
-        "the row before the newest"
+        "the second row before the newest"
     );
 }
 

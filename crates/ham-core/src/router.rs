@@ -290,6 +290,11 @@ fn start_form(words: &[String]) -> RouteOutcome {
             command: Command::StartDirect(args),
             ..
         }) => RouteOutcome::StartForm { args },
+        // Issue 1201: the check of a start is a shell's; the box starts nothing for it and says so.
+        Ok(Invocation {
+            command: Command::CheckStart(_),
+            ..
+        }) => refuse(crate::command::CHECK_IN_A_SHELL),
         Ok(_) => refuse(format!(
             "\"{}\" is a command name, so it is read as that command, not as a prompt. Put the prompt after --prompt to start a run with it.",
             sanitize_line(words.first().map_or("", String::as_str))
@@ -668,6 +673,7 @@ fn run_id_of(command: &Command) -> Option<&str> {
         | Command::Clone { run_id, .. }
         | Command::Push { run_id, .. }
         | Command::Link { run_id }
+        | Command::MessageStatus { run_id }
         | Command::Say { run_id, .. }
         | Command::NewSession { run_id, .. }
         | Command::TryModel { run_id, .. }
@@ -729,6 +735,14 @@ pub fn continue_preview_text(inv: &Invocation, known: Option<&TargetArg>) -> Opt
     let Command::Continue(d, explicit) = &inv.command else {
         return None;
     };
+    // Issue 1209: a review run needs no text of its own and always goes to a zip alone.
+    if d.review {
+        return Some(format!(
+            "Run ham {}. {}",
+            clip(&inv.to_argv().join(" "), 160),
+            crate::followup::review_preview_tail(d.continue_from.as_deref().unwrap_or_default())
+        ));
+    }
     Some(format!(
         "Run ham {}.{} {}",
         clip(&inv.to_argv().join(" "), 160),

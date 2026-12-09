@@ -10,12 +10,14 @@
 //! | hook | call site | may change |
 //! |---|---|---|
 //! | [`DirectHook::on_restore`] | before the repository is restored from its bundle | the bundle URI |
+//! | [`DirectHook::harness_rules`] | step 9, before the rules are placed | the modules' own rule files beside the user's (issue 1234) |
 //! | [`DirectHook::on_startup`] | rules placed, configuration directory protected, credential socket up, before the rules preflight | engine environment, session directory; may refuse the run |
 //! | [`DirectHook::on_wire`] | every JSON-RPC message of the engine connection, both directions | nothing |
 //! | [`DirectHook::on_event`] | session start and end, prompt sent and answered, the retry ladder, a cancel written, the engine stopped, the run ended | nothing |
 //! | [`DirectHook::on_controls`] | a batch of controls from the internal API | nothing |
 //! | [`DirectHook::on_turn_end`] | a prompt (with its retries) ended: is the run done? (also after a module's [`DriverCtl::interrupt`]) | the next prompt, the end of the run, or a hold ([`TurnVote::Wait`], [`TurnVote::WaitIdle`]) |
 //! | [`DirectHook::on_seal`] | everything else says the run is over: the one atomic last question | the next prompt |
+//! | [`DirectHook::on_resume`] | the retry ladder is about to send its resume sentence, the next prompt of a retry chain (issue 1233) | words sent after the sentence in the same prompt |
 //! | [`DirectHook::round_open`] | the user's cancel is up and no vote came back (no module was asked for one, or the cancel came up while the modules were asked and no work wait was heard), at the first stop of a run or of a fresh session or, at a later stop, beside a hold that was not the engine at work, about a prompt that the engine answered by itself and that no cancel was written to; the question carries the count of prompts the driver has begun in the engine process that runs now, started from the highest run of [`DirectHook::highest_run`] when a fresh session kept the process (issue 1035) | nothing; a `true` makes the stop the user's |
 //! | [`DirectHook::highest_run`] | a fresh session keeps the engine process (issue 1035): the highest run number of the engine's runs the module sees, which starts the count the question about an open round is put with | nothing |
 //! | [`DirectHook::usage_outside_prompts`] | the engine is reaped, before the run's usage is set | adds to the run's usage |
@@ -75,7 +77,7 @@ use crate::sandbox::Sandbox;
 use crate::secrets::SecretSet;
 use crate::server::App;
 use harness_protocol::api::internal::{PendingControl, TurnCompleteRequest};
-use harness_protocol::api::v1::StartDirectRunRequest;
+use harness_protocol::api::v1::{RuleFile, StartDirectRunRequest};
 use harness_protocol::common::Usage;
 use harness_protocol::direct::{DirectInvocationRequest, DirectSummary, DirectSwitch, s3};
 use harness_protocol::engine_profile::EngineMcp;
@@ -757,6 +759,22 @@ pub enum TurnVote {
 /// The shortest time a [`TurnVote::Wait`] holds the run for.
 pub const MIN_WAIT: Duration = Duration::from_millis(10);
 
+/// Issue 1233: the retry ladder is about to send its resume sentence (after a provider failure, or after the engine stopped its own
+/// prompt) on the same session: the next prompt of the run. A module may hand the ladder words to send after the sentence in the same
+/// prompt ([`DirectHook::on_resume`]).
+#[derive(Debug)]
+pub struct ResumeAsk<'a> {
+    /// The sentence the ladder sends (`crate::direct::retry::RESUME_PROMPT` or `RESUME_PROMPT_INTERRUPTED`).
+    pub resume: &'a str,
+    /// What is left of the run's deadline.
+    pub time_left: Duration,
+}
+
+/// The prompt of a resume that carries `words` ([`DirectHook::on_resume`]): the ladder's sentence, a blank line, then the words.
+pub fn resume_with(resume: &str, words: &str) -> String {
+    format!("{resume}\n\n{words}")
+}
+
 /// `on_shutdown`: the engine is gone and nothing else writes the work tree.
 #[derive(Debug)]
 pub struct Shutdown<'a> {
@@ -854,6 +872,13 @@ pub trait DirectHook: Send + Sync {
         shared
     }
 
+    /// Rule files of the harness's own for this run (issue 1234: the goal module's limits), placed beside the user's rules in step 9, before the
+    /// engine starts, so the engine reads them before its first tool call; the rules preflight and the placement check cover them as they cover
+    /// the user's. The user's rules and their digest are not changed, and a name the user's rules hold already is left out.
+    fn harness_rules(&self, _request: &StartDirectRunRequest) -> Vec<RuleFile> {
+        Vec::new()
+    }
+
     /// Before the engine starts. An `Err`, a panic or a timeout ends the run as "did not start", before any model call.
     fn on_startup<'a, 'b: 'a>(
         &'a self,
@@ -880,6 +905,12 @@ pub trait DirectHook: Send + Sync {
     /// have nothing more to do). The one atomic last question: "is anything pending? if not, the run is sealed". A `Prompt` continues the run.
     fn on_seal<'a>(&'a self, _end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
         ready(TurnVote::Done)
+    }
+
+    /// Issue 1233: the retry ladder is about to send its resume sentence: words to send after it in the same prompt ([`resume_with`]), or
+    /// `None`. Only the first module that answers is heard; past [`Limits::decision`] the module is switched off and counts as `None`.
+    fn on_resume<'a>(&'a self, _ask: &'a ResumeAsk<'a>) -> BoxFuture<'a, Option<String>> {
+        ready(None)
     }
 
     /// Whether a round of the engine's own loop is open right now, as far as this module can see: the engine started a round by itself, with no prompt open, and that round has not ended. The driver asks at the first stop of a run, and of a fresh session, when the user's cancel is up and no
@@ -1230,6 +1261,19 @@ impl Hooks {
         sum.get()
     }
 
+    /// The rule files of the modules for this run ([`DirectHook::harness_rules`]), in registration order. A module that panics adds none.
+    pub fn harness_rules(&self, request: &StartDirectRunRequest) -> Vec<RuleFile> {
+        let out = std::sync::Mutex::new(Vec::new());
+        self.inner.each("harness_rules", |h| {
+            let files = h.harness_rules(request);
+            out.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(files);
+        });
+        out.into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Whether a module sees a round of the engine's own loop open right now, with the
     /// count of `session/prompt`s the driver has begun in the engine process that runs now.
     pub fn round_open(&self, prompts_begun: u32) -> bool {
@@ -1319,6 +1363,24 @@ impl Hooks {
     }
 
     /// The vote of a turn end ([`DirectHook::on_turn_end`]).
+    /// Issue 1233: the prompt of the resume the ladder is about to send: `resume` itself, or [`resume_with`] the words of the first module
+    /// that answers [`DirectHook::on_resume`]. With no module it awaits nothing.
+    pub async fn resume(&self, resume: &str, time_left: Duration) -> String {
+        let i = &self.inner;
+        let ask = ResumeAsk { resume, time_left };
+        for slot in i.live() {
+            match i
+                .call("on_resume", i.limits.decision, || slot.hook.on_resume(&ask))
+                .await
+            {
+                Ok(Some(words)) => return resume_with(resume, &words),
+                Ok(None) => {}
+                Err(why) => i.disable(slot, &why),
+            }
+        }
+        resume.to_string()
+    }
+
     pub async fn turn_end(&self, end: &TurnEnd<'_>) -> TurnVote {
         self.vote(false, end).await.0
     }

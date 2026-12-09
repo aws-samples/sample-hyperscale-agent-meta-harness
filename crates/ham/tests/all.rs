@@ -31,6 +31,8 @@ mod aws_cli_runner;
 
 mod aws_profile_kinds;
 
+mod aws_session_watch;
+
 mod b1034_both_members;
 
 mod b1034_memory_guard_start;
@@ -301,9 +303,25 @@ mod i1174_goal_stop_views;
 
 mod i1193_fetch_branch_start;
 
+mod i1197_instances_notice;
+
 mod i1198_lower_effort_start;
 
+mod i1201_check_start;
+
+mod i1212_quota_views;
+
 mod i1213_after_reason;
+
+mod i1233_retry_words;
+
+mod i1233_sealed_message_client;
+
+mod i1220_held_phase;
+
+mod i1235_goal_stop_list;
+
+mod i1236_signed_links;
 
 mod i883_old_client_cancel;
 
@@ -370,6 +388,8 @@ mod report_card_screens;
 mod resume_cli;
 
 mod retry_start;
+
+mod review_research_run;
 
 mod router_cli;
 

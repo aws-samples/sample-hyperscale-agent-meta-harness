@@ -23,7 +23,7 @@ use crate::push::{PushError, PushRequest, push_run};
 use crate::sigv4::Signer;
 use crate::start::{launch_nonce, start_direct_with_files};
 use crate::tui::{App, DirectSettings};
-use crate::watch::{WatchOptions, exit_of, pulled_json, watch};
+use crate::watch::{WatchOptions, exit_of, pulled_json, watch_with_links};
 use ham_core::command::{Command, DirectArgs, Invocation, PullArtifact, TargetArg, parse};
 use ham_core::config::{Config, download_dir};
 use ham_core::exit::{ERROR, USAGE, exit_code};
@@ -277,7 +277,8 @@ pub async fn main_with(args: &[String]) -> i32 {
     };
     // Which backend the command is aimed at, and the customer-content check of a start.
     let kind = match &inv.command {
-        Command::StartDirect(_) => crate::backends::Aim::Start,
+        // Issue 1201: the check asks the backend a start of the same line would start on.
+        Command::StartDirect(_) | Command::CheckStart(_) => crate::backends::Aim::Start,
         Command::Continue(a, _) => a
             .continue_from
             .as_deref()
@@ -502,6 +503,8 @@ pub async fn execute<P: ControlPlane>(
             out,
             "a new run starts from the New run form after you confirm it, never from a typed line",
         ),
+        // Issue 1201: the check of a start is for a shell, and the box starts nothing for it.
+        Command::CheckStart(_) => not_here(out, ham_core::command::CHECK_IN_A_SHELL),
         // Issues 1068 and 1079: the two options are for a shell; the terminal app opens the run with a plain watch.
         Command::Watch {
             no_download: true, ..
@@ -513,6 +516,11 @@ pub async fn execute<P: ControlPlane>(
         Command::Watch { .. } => not_here(
             out,
             "watch follows a run until it ends; the terminal app opens the run instead",
+        ),
+        // Issue 1245: a session watch is a coordinator's line reader in a shell; the chat box starts nothing.
+        Command::WatchSession(_) => not_here(
+            out,
+            "watch --session reads a watch session in a shell, line by line; run ham watch --session <name> there",
         ),
         Command::Continue(..) => not_here(
             out,
@@ -562,9 +570,12 @@ pub async fn execute<P: ControlPlane>(
             )
             .await
         }
-        Command::Pull { run_id, artifact } => {
-            cmd_pull(api, run_id, artifact, json, ctx.downloads, ctx.chunk, out).await
-        }
+        // Issue 1209: the report of a review run and the record that binds it to the reviewed commits.
+        Command::Pull {
+            run_id,
+            artifact: PullArtifact::Findings,
+        } => crate::findings::pull_findings(api, run_id, json, ctx.downloads, ctx.chunk, out).await,
+        Command::Pull { run_id, artifact } => cmd_pull(api, run_id, artifact, json, ctx, out).await,
         Command::Clone { run_id, dir } => {
             cmd_clone(
                 api,
@@ -615,6 +626,9 @@ pub async fn execute<P: ControlPlane>(
         Command::Runs { probes } => cmd_runs(api, *probes, json, out).await,
         Command::Cancel { run_id, discard } => {
             commands::cmd_cancel(api, run_id, *discard, json, out).await
+        }
+        Command::MessageStatus { run_id } => {
+            commands::cmd_message_status(api, run_id, json, out).await
         }
         Command::Say {
             run_id,
@@ -790,6 +804,7 @@ async fn dispatch(inv: Invocation, api: &CliApi, cfg: &Config, dir: PathBuf, chu
     }
     match &inv.command {
         Command::StartDirect(args) => cmd_start_direct(api, args, json, dir, cfg, None).await,
+        Command::CheckStart(args) => cmd_check_start(api, args, json, cfg).await,
         Command::Continue(args, explicit) => {
             cmd_continue(api, args, explicit.as_ref(), json, dir, cfg).await
         }
@@ -816,6 +831,19 @@ async fn dispatch(inv: Invocation, api: &CliApi, cfg: &Config, dir: PathBuf, chu
             let follow = crate::watch::follow_of_watch(*no_download, *once, json, interactive());
             follow_run(api, &run_id, follow, json, dir, cfg).await
         }
+        // Issue 1245: every run of a watch session, read from one stage.
+        Command::WatchSession(w) => {
+            if api.target().is_none() && api.plane().backend_view().is_some() {
+                return fail(crate::session_watch::SEVERAL_BACKENDS);
+            }
+            let opts = crate::session_watch::SessionWatchOptions::of(w, json);
+            let out = std::io::stdout();
+            match (&w.ack, w.once) {
+                (Some(a), _) => crate::session_watch::ack(api, &w.session, a, json, out).await,
+                (None, true) => crate::session_watch::once(api, &opts, out).await,
+                (None, false) => crate::session_watch::follow(api, &opts, out).await,
+            }
+        }
         _ => {
             let ctx = ExecContext {
                 api,
@@ -828,6 +856,106 @@ async fn dispatch(inv: Invocation, api: &CliApi, cfg: &Config, dir: PathBuf, chu
             execute(&inv, &ctx, &Output::live()).await
         }
     }
+}
+
+/// Issue 1201: the last line of `ham "<prompt>" <target> --direct --check` in plain form.
+pub const CHECK_LAST_LINE: &str =
+    "nothing was started: a start of this line is checked again when it is sent";
+
+/// Issue 1201: the exit code of a check the stage answered with reasons: the start would be refused.
+const CHECK_REFUSED: i32 = 1;
+
+/// Issue 1201: `ham "<prompt>" <target> --direct --check`. The request is built as [`cmd_start_direct`] builds it (the settings, the stage's model list
+/// when nothing chooses the model, the rules, the skills and the files), and one `POST /v1/direct/runs/check` asks the stage what a start of it would be
+/// told about its repository. Nothing is started or uploaded, and provider data sharing is not switched. The exit code is 0 when the start would be
+/// admitted and 1 when it would be refused; an error before an answer is 1 with the words on standard error and nothing on standard output.
+async fn cmd_check_start(api: &CliApi, args: &DirectArgs, json: bool, cfg: &Config) -> i32 {
+    let served = if wants_stage_model(cfg, &env, args) || wants_stage_engine_of(cfg, args) {
+        api.direct_models().await.ok()
+    } else {
+        None
+    };
+    let resolved =
+        match resolve_run_settings_with_stage_list(cfg, &env, args, false, served.as_ref()) {
+            Ok(r) => r,
+            Err(e) => return fail(e),
+        };
+    let inputs = match crate::rules_cmd::direct_inputs_for(&env, &resolved.args) {
+        Ok(i) => i,
+        Err(e @ crate::rules_cmd::InputsError::EngineFile(_)) => {
+            eprintln!("ham: {e}");
+            return USAGE;
+        }
+        Err(e) => return fail(e),
+    };
+    let files = inputs.uploads.clone();
+    let request = match resolved.request(inputs) {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    let (request, _files) =
+        match ham_core::attachments::fit_request(request, files, &resolved.args.attach) {
+            Ok(placed) => placed,
+            Err(e) => return fail(e),
+        };
+    let answer = match api.check_direct_run(&request).await {
+        Ok(a) => a,
+        Err(e) if crate::api::check_route_missing(&e) => {
+            return fail(
+                "this stage predates the check of a start (it has no POST /v1/direct/runs/check): update it with ham update, or ask the person who runs the stage",
+            );
+        }
+        Err(e) if crate::api::stage_updating(&e) => return fail(crate::api::start_failure(&e)),
+        Err(e) => return fail(format!("POST /v1/direct/runs/check: {e}")),
+    };
+    let code = if answer.admissible { 0 } else { CHECK_REFUSED };
+    if json {
+        match serde_json::to_string(&answer) {
+            Ok(line) => println!("{line}"),
+            Err(e) => return fail(e),
+        }
+    } else {
+        for line in check_lines(&answer) {
+            println!("{line}");
+        }
+    }
+    let _ = std::io::stdout().flush();
+    code
+}
+
+/// Issue 1201: the plain lines of a check's answer: the target with `admissible` or `refused`, one line for each reason, what `--repo` of the same name
+/// would get when the stage says it, and [`CHECK_LAST_LINE`]. Every text of the stage is made safe for the terminal.
+pub fn check_lines(answer: &harness_protocol::api::v1::StartCheckResponse) -> Vec<String> {
+    use harness_protocol::target::RunTarget;
+    let safe = ham_core::sanitize::sanitize_line;
+    let word = |ok: bool| if ok { "admissible" } else { "refused" };
+    let target = match &answer.target {
+        RunTarget::Repo { repo } => repo.to_string(),
+        RunTarget::NewRepo { repo } => format!("{repo} (new repository)"),
+        RunTarget::S3Only => "s3-only".to_string(),
+    };
+    let mut lines = vec![format!("{}: {}", safe(&target), word(answer.admissible))];
+    lines.extend(
+        answer
+            .reasons
+            .iter()
+            .map(|r| format!("  {}", safe(&r.message))),
+    );
+    if let (Some(as_repo), RunTarget::NewRepo { repo }) = (&answer.as_repo, &answer.target) {
+        lines.push(format!(
+            "as --repo {} (an existing repository): {}",
+            safe(&repo.to_string()),
+            word(as_repo.admissible)
+        ));
+        lines.extend(
+            as_repo
+                .reasons
+                .iter()
+                .map(|r| format!("  {}", safe(&r.message))),
+        );
+    }
+    lines.push(CHECK_LAST_LINE.to_string());
+    lines
 }
 
 /// `ham "<prompt>" --direct --model <id>`: the settings are resolved and the rules, the nudge and the skills are read from
@@ -880,6 +1008,14 @@ async fn cmd_start_direct(
         Ok(r) => r,
         Err(e) => return fail(e),
     };
+    // Issue 1209: a review run names the head it reviews, so the start is refused when that is not the run's delivered head.
+    let mut request = request;
+    if let (Some(head), Some(from)) = (
+        follows.and_then(|n| n.head.as_deref()),
+        request.continue_from.as_mut(),
+    ) {
+        from.head_sha = Some(head.to_string());
+    }
     // Issue 1157: a file that fits beside the files before it but not beside the prompt, the rules and the skills is uploaded, not refused.
     let (request, files) =
         match ham_core::attachments::fit_request(request, files, &resolved.args.attach) {
@@ -988,6 +1124,18 @@ async fn cmd_start_direct(
             chosen.2.label()
         );
     }
+    // Issue 1197: a start that asks for the Instances machine says once, on stderr in both forms, what that session cannot run. stdout of
+    // `--json` stays the start line.
+    if request
+        .compute
+        .as_ref()
+        .is_some_and(|c| c.mode == harness_protocol::direct::ComputeMode::Instances)
+    {
+        eprintln!(
+            "ham: {}",
+            ham_core::container_signals::INSTANCES_START_NOTICE
+        );
+    }
     let _ = std::io::stdout().flush();
     if follow == crate::watch::Follow::Detach {
         // Issue 1068: the start line is the answer; the code is the one of the state that line names (10 for an active run).
@@ -997,10 +1145,12 @@ async fn cmd_start_direct(
 }
 
 /// What `ham continue` adds to the start line of `--json`: the target of the new run as the service stores it (`{"mode":"repo","repo":"cc:calc"}`
-/// or `{"mode":"s3-only"}`) and where it came from (`run` or `flag`).
+/// or `{"mode":"s3-only"}`) and where it came from (`run`, `flag`, or `review` for a review run, which is always a zip alone). `head` is the
+/// delivered head a review run is bound to (issue 1209): the start sends it as `continueFrom.headSha`, so control-api refuses another commit.
 struct FollowNote {
     target: serde_json::Value,
     source: &'static str,
+    head: Option<String>,
 }
 
 /// The words of the usage error when no text was given and nothing can ask for it.
@@ -1022,6 +1172,10 @@ async fn cmd_continue(
     cfg: &Config,
 ) -> i32 {
     let mut args = args.clone();
+    // Issue 1209: a review run needs no text of its own (the contract is the prompt), reads the run's head route first and goes to a zip alone.
+    if args.review {
+        return cmd_continue_review(api, args, explicit, json, dir, cfg).await;
+    }
     let needs_editor = args.prompt.trim().is_empty();
     if needs_editor && !crate::tty::can_ask() {
         eprintln!("usage: {CONTINUE_NEEDS}");
@@ -1049,6 +1203,7 @@ async fn cmd_continue(
         target: serde_json::to_value(ham_core::request::run_target(&args.target))
             .unwrap_or_default(),
         source: if explicit.is_some() { "flag" } else { "run" },
+        head: None,
     };
     if !json {
         eprintln!(
@@ -1066,6 +1221,64 @@ async fn cmd_continue(
         }
     }
     cmd_start_direct(api, &args, json, dir, cfg, Some(&note)).await
+}
+
+/// `ham continue <runId> --review [<text>]` (issue 1209): a review run of the change run `<runId>` delivered. The run's head route gives the
+/// delivered head `P` and the base `B` of the delivery's change record; without that record, with an answer about another run or with an error
+/// of the route the command stops here and starts nothing. The one start then has the zip-only target, `continueFrom` at `P`, the review round
+/// off and the prompt of `ham_core::review::prompt`: the header that names the run, `B` and `P`, the contract, a blank line and the text.
+async fn cmd_continue_review(
+    api: &CliApi,
+    mut args: DirectArgs,
+    explicit: Option<&TargetArg>,
+    json: bool,
+    dir: PathBuf,
+    cfg: &Config,
+) -> i32 {
+    let source = args.continue_from.clone().unwrap_or_default();
+    let (base, head) = match review_commits(api, &source).await {
+        Ok(pair) => pair,
+        Err(msg) => return fail(msg),
+    };
+    args.target = TargetArg::S3Only;
+    args.prompt = ham_core::review::prompt(&source, &base, &head, &args.prompt);
+    let note = FollowNote {
+        target: serde_json::to_value(ham_core::request::run_target(&args.target))
+            .unwrap_or_default(),
+        source: if explicit.is_some() { "flag" } else { "review" },
+        head: Some(head.clone()),
+    };
+    if !json {
+        eprintln!(
+            "review: run {source}, base {base}, proposed head {head}; target: {}",
+            ham_core::followup::target_words(&args.target)
+        );
+    }
+    cmd_start_direct(api, &args, json, dir, cfg, Some(&note)).await
+}
+
+/// The base and the delivered head a review of `run_id` is bound to, from the run's head route, or the sentence that says why there are none.
+async fn review_commits(api: &CliApi, run_id: &str) -> Result<(String, String), String> {
+    use ham_core::head::{ChangeBase, Changes};
+    let head = api.delivered_head(run_id).await.map_err(|e| {
+        format!(
+            "GET /v1/runs/{run_id}/head: {e}. A review run starts only from a run that delivered its work; nothing was started."
+        )
+    })?;
+    match &head.changes {
+        Changes::Recorded(list) => {
+            let base = match &list.base {
+                ChangeBase::Commit { sha } => sha.clone(),
+                ChangeBase::EmptyTree => {
+                    ham_core::review::empty_tree_for(&head.head_sha).to_string()
+                }
+            };
+            Ok((base, head.head_sha))
+        }
+        Changes::Unavailable => Err(format!(
+            "run {run_id} has no change record of its delivery, so the base of the change cannot be named and the review cannot be bound to it; nothing was started"
+        )),
+    }
 }
 
 /// The target a follow-up of `run_id` goes to when the line names none: the run's own (`GET /v1/runs/{id}`), as the service continues it.
@@ -1150,7 +1363,9 @@ async fn follow_run(
         json,
         download_dir: download.then_some(dir),
     };
-    match watch(api, run_id, &opts, &mut out, &mut err).await {
+    // Issue 1236: `ui.signed_links` off (or `HAMH_NO_SIGNED_LINKS`) keeps the signed query of the link out of the card and the JSON.
+    let signed = ham_core::config::signed_links_on(&env, cfg);
+    match watch_with_links(api, run_id, &opts, signed, &mut out, &mut err).await {
         Ok(done) => exit_of(&done.view),
         Err(e) => fail(e),
     }
@@ -1422,11 +1637,12 @@ async fn cmd_pull<P: ControlPlane>(
     run_id: &str,
     which: &PullArtifact,
     json: bool,
-    dir: &Path,
-    chunk: u64,
+    ctx: &ExecContext<'_, P>,
     out: &Output,
 ) -> i32 {
-    let pulled = match pull_with(api, run_id, which, dir, chunk).await {
+    // Issue 1236: `ui.signed_links` off (or `HAMH_NO_SIGNED_LINKS`) keeps the signed query of the link out of the output.
+    let signed = ham_core::config::signed_links_on(ctx.env, ctx.cfg);
+    let pulled = match pull_with(api, run_id, which, ctx.downloads, ctx.chunk).await {
         Ok(p) => p,
         // A run without a zip is told where its work is, in words for its status.
         Err(crate::pull::PullError::NoArtifact(_)) if *which == PullArtifact::Zip => {
@@ -1455,7 +1671,8 @@ async fn cmd_pull<P: ControlPlane>(
         flow,
     );
     // The download link is a bearer capability: the shell prints the card with the whole link, a captured output (the chat panel) shows
-    // the link without its signed query and carries the whole link apart for the key press.
+    // the link without its signed query and carries the whole link apart for the key press. With `ui.signed_links` off (issue 1236) the
+    // shell prints the panel's form too and says once on standard error that `ham link <runId>` prints the whole link.
     let secret = pulled.url.url.clone();
     if json {
         let mut v = pulled_json(&pulled);
@@ -1479,14 +1696,19 @@ async fn cmd_pull<P: ControlPlane>(
         if let Some(obj) = shown.as_object_mut() {
             obj.insert("url".into(), json!(redact_url(&secret)));
         }
-        out.out_bearer_line(&v.to_string(), &shown.to_string(), &secret);
+        let (shown, whole) = (shown.to_string(), v.to_string());
+        out.out_bearer_line(if signed { &whole } else { &shown }, &shown, &secret);
     } else {
         let shown = FinalCard {
             presigned_url: c.presigned_url.as_deref().map(redact_url),
             ..c.clone()
         };
         let view = crate::pull::view_of_pulled(&view, &pulled);
-        out.out_bearer_line(&final_card(&view, &c), &final_card(&view, &shown), &secret);
+        let (shown, whole) = (final_card(&view, &shown), final_card(&view, &c));
+        out.out_bearer_line(if signed { &whole } else { &shown }, &shown, &secret);
+    }
+    if !signed {
+        out.err_line(crate::watch::signed_part_left_out(run_id));
     }
     0
 }
@@ -1961,13 +2183,19 @@ fn line_with_backend(line: &str, alias: Option<String>) -> String {
 /// string. The row's `title`, the first line of the prompt, is not added. The `phase` is written as the line writes it:
 /// `delivered` for a run that delivered (`complete`, `paused` or `stalled`) whose stored phase
 /// is `delivering`, every other pair as stored. `ham runs`, `ham watch --json` and this JSON agree, except that a run the model provider stopped
-/// reads `provider stopped it; work so far saved` on the line and keeps `delivered` here, where `statusReason` says why (issue 1151).
+/// reads `provider stopped it; work so far saved` on the line and keeps `delivered` here, where `statusReason` says why (issue 1151), and
+/// that a run the stage holds reads `held` here and on the `ham runs` line (`listed_phase`, issue 1220), while the view of `ham watch --once
+/// --json`, which carries no `startWhen`, keeps the stored phase (`planning`).
 /// `providerDetail` is that run's provider's text (issue 1151), as the line shows it. `baseSha` is the commit the run started from (issue
-/// 1161), when the row carries it.
+/// 1161), when the row carries it. `outcomeCode` is the outcome word (`stopped_other`, the `outcome` of `ham watch --json`) and `goalStop`
+/// the goal loop's stop (`rule`, and `workFiles` when the tree was counted), each when the row carries it (issue 1235): a queue finds a
+/// stop of the goal loop from the list alone, without the words of the label.
 pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     let mut v = serde_json::to_value(&r.summary).unwrap_or_default();
     if let Some(obj) = v.as_object_mut() {
-        let phase = ham_core::render::phase_listed(Some(r.summary.status), Some(r.summary.phase));
+        let phase = listed_phase(&r.summary, |s| {
+            ham_core::render::phase_listed(Some(s.status), Some(s.phase))
+        });
         obj.insert("phase".into(), json!(phase));
         for (key, value) in [
             ("model", &r.model),
@@ -2004,6 +2232,20 @@ pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     if let (Some(base), Some(obj)) = (&r.base_sha, v.as_object_mut()) {
         obj.insert("baseSha".into(), json!(base));
     }
+    // Issue 1235: the outcome word (the `outcome` of `ham watch --json`) and the goal loop's stop, when the row carries them.
+    // The client checks them again as it reads them (a server is not trusted to have): the word is cleaned like every API string, and a
+    // stop is shown only when its rule is a plain word.
+    if let (Some(code), Some(obj)) = (&r.outcome_code, v.as_object_mut()) {
+        obj.insert("outcomeCode".into(), json!(sanitize_line(code)));
+    }
+    if let (Some(stop), Some(obj)) = (
+        r.goal_stop
+            .as_ref()
+            .filter(|g| harness_protocol::direct::DirectGoalStop::is_valid(g)),
+        v.as_object_mut(),
+    ) {
+        obj.insert("goalStop".into(), json!(stop));
+    }
     v
 }
 
@@ -2034,6 +2276,24 @@ fn stop_words(r: &RunSummary) -> Option<String> {
 /// The words of a start the stage holds in its queue until its update has ended, for the start line and the TUI.
 pub const UPDATE_WAIT_WORDS: &str =
     "the stage is being updated; the run waits in the stage's queue and starts after the update";
+
+/// Issue 1220: the phase word of a run the stage holds, on the `ham runs` line and in `ham runs --json`.
+pub const HELD_PHASE: &str = "held";
+
+/// Issue 1220: the phase `ham runs` and its `--json` write for `r`. A run that is `active` and carries `startWhen` or `updateWaitSince` is
+/// held by the stage (only the stage's launch takes the members off, as [`held_words`] reads them), so its stored phase, `planning`, would
+/// read like a run that has started planning: it reads [`HELD_PHASE`]. Every other run, a run that ended without starting included (it keeps
+/// the members and its `did not start` trailer), reads `stored(r)`. The status is never changed. `render::phase_listed` stays as it is:
+/// `ham watch` and the terminal app use it.
+fn listed_phase(r: &RunSummary, stored: impl FnOnce(&RunSummary) -> String) -> String {
+    let held = r.status == harness_protocol::goal::GoalStatus::Active
+        && (r.start_when.is_some() || r.update_wait_since.is_some());
+    if held {
+        HELD_PHASE.to_string()
+    } else {
+        stored(r)
+    }
+}
 
 /// Issue 1145: what a run the stage holds waits for, from the service's member alone. A run that is `active` and has a start condition
 /// waits; a run that has ended and still has one never started, because only the stage's launch of the run takes the condition off.
@@ -2132,11 +2392,11 @@ pub fn runs_line_carried(
         "{}  {} ({}){}  {}  {}",
         sanitize_line(&r.run_id),
         v["status"].as_str().unwrap_or("-"),
-        ham_core::render::phase_listed_for(
+        listed_phase(r, |r| ham_core::render::phase_listed_for(
             Some(r.status),
             Some(r.phase),
             r.status_reason.as_deref()
-        ),
+        )),
         session,
         sanitize_line(&target),
         sanitize_line(&r.created_at),

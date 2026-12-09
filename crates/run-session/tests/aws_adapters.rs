@@ -111,6 +111,7 @@ fn agentcore(r: &StaticReplayClient) -> AgentCoreSessions {
         instances_parameter: None,
         capacity_provider_parameter: None,
         deploy_lock_parameter: None,
+        run_machine: None,
     }
 }
 
@@ -1816,6 +1817,8 @@ async fn the_lambda_is_wired_from_its_environment_and_makes_no_aws_call_while_it
         "/hamh/direct/runtime-arn/worker-python"
     );
     assert!(matches!(deps.packages, Packages::CodeArtifact(_)));
+    // Issue 1205: the function can start the run machine for a run that waited for a run that has just delivered.
+    assert!(deps.sessions.run_machine.is_some());
     assert_eq!(
         r.actual_requests().count(),
         0,

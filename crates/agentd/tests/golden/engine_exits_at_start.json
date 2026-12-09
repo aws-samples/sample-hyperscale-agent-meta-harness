@@ -147,7 +147,7 @@
     "usage": null,
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.81.0"
+      "protocol": "1.82.0"
     }
   },
   "wire": []

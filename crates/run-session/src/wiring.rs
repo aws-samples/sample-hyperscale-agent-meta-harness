@@ -91,6 +91,8 @@ pub async fn wire(
                     name,
                 },
             ),
+            // Issue 1205: the start of a run that waited for a run that has just delivered (`RUN_STATE_MACHINE_ARN`).
+            run_machine: Some(aws_sdk_sfn::Client::new(config)),
         },
         blobs: S3Blobs {
             client: aws_sdk_s3::Client::new(config),

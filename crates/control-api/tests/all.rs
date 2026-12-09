@@ -15,6 +15,8 @@ mod aws_chat_routes;
 
 mod aws_controls;
 
+mod aws_session_watch;
+
 mod b1034_memory_guard;
 
 mod b1034_memory_guard_kept;
@@ -129,9 +131,15 @@ mod i1164_repo_allowlist_start;
 
 mod i1176_waiting_uploads;
 
+mod i1184_new_repo_allow;
+
 mod i1193_fetch_branches;
 
 mod i1198_lower_effort_switch;
+
+mod i1201_start_check;
+
+mod i1212_model_quota;
 
 mod i1217_fetch_base;
 

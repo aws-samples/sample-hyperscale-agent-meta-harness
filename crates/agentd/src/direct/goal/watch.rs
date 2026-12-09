@@ -17,9 +17,13 @@
 //! earlier call. A command a call starts and waits for in the foreground is as old as the call or younger, so a loop that runs the failing
 //! test suite again and again stays counted and is ended at 30 calls or 20 minutes (the review of the first version). The history before a
 //! command ran stays (paused, not forgiven). The command does not hold the run for ever: once a command has been seen running, a tree that
-//! stays unchanged for the grace (two hours by default, never less than the window, counted from the last change of the tree) ends the run,
-//! and `Unknown` evidence protects nothing. A CPU-bound job the model started earlier protects a later call that has nothing to do with it,
-//! until the grace.
+//! stays unchanged for the grace (two hours by default, never less than the window) ends the run, and `Unknown` evidence protects nothing.
+//! The grace counts from the later of the last change of the tree and the start of the newest command that held the brake since then
+//! (issue 1234: a final check started after a records-only commit, which the fingerprint leaves out, was stopped two hours after the last
+//! code change). A hard cap of [`GRACE_CAP_FACTOR`] times the grace, counted from the last change of the tree, ends the run whatever
+//! commands start, so a loop of commands that keep failing is still ended. A helper hold and a busy CPU without a command keep the clock of
+//! the last change of the tree. A CPU-bound job the model started earlier protects a later call that has nothing to do with it, until the
+//! grace.
 //!
 //! The hold is told to the run's events: the first time a sample takes calls back or credits time the watch has a [`HoldNote::Held`] for
 //! the module to take ([`Watch::take_note`]), and when no time was credited for the release time it has a [`HoldNote::Released`], so a person
@@ -132,6 +136,10 @@ pub const WINDOW_SHARE: u32 = 2;
 /// The most CPU readings the watch keeps (a reading every few seconds over the window is a few hundred).
 const MAX_CPU_LOG: usize = 20_000;
 
+/// The hard cap of a running command's hold (issue 1234), as a multiple of the grace: however many commands start, a tree that stays unchanged
+/// for this many graces (four hours by default), counted from its last change, ends the run.
+pub const GRACE_CAP_FACTOR: u32 = 2;
+
 /// The longest time one sample is credited for. The module samples every few seconds while calls are pending; a longer gap between two samples
 /// (no call was pending, or the host stalled) is not evidence that a command ran through all of it.
 pub const MAX_CREDIT: Duration = Duration::from_secs(60);
@@ -222,8 +230,14 @@ pub struct Watch {
     busy_min_span: Duration,
     /// The readings of the session's CPU: the time and a counter of clock ticks that never goes down.
     cpu_log: VecDeque<(Instant, u64)>,
-    /// The time of the last change of the tree or boundary. A busy stretch moves `since` on; the grace of a running command counts from here.
+    /// The time of the last change of the tree or boundary. A busy stretch moves `since` on; the hard cap of the grace counts from here, and so
+    /// does the grace of a helper hold or a busy CPU.
     anchor: Instant,
+    /// The start of the newest command that held the brake since the last change of the tree or boundary (issue 1234): the grace of a running
+    /// command counts from the later of this and `anchor`. `None` while no command held the brake.
+    command_start: Option<Instant>,
+    /// A command held the brake at the last sample: a stop of the grace then says that the command did not finish.
+    command_running: bool,
     /// A stretch of this unchanged tree was held back for the session's CPU: the grace applies as it does for a running command.
     busy_seen: bool,
     /// The most calls between two changes of the tree that bring something new and are not counted (the allowance); 0: no call is credited.
@@ -231,7 +245,8 @@ pub struct Watch {
     /// The calls credited since the last change of the tree or boundary.
     new_used: u32,
     /// The calls credited since the window began: the last change of the tree, boundary or busy stretch (issue 1215: the share of
-    /// [`WINDOW_SHARE`] is taken of the calls of the window, and a busy stretch starts the window's counts again).
+    /// [`WINDOW_SHARE`] is taken of the calls of the window, and a busy stretch starts the window's counts again). A window stop's words print
+    /// the same two numbers: the calls counted (`calls_since_change`) of the calls of the window (`calls_since_change` plus this; issue 1249).
     window_new: u32,
     /// The share of the window ([`Watch::with_window_share`]): `Some(n)`, the window stops only when its counted calls are at least one in `n`
     /// of its calls; `None`, no share check (the rule before issue 1215).
@@ -267,6 +282,62 @@ pub struct Watch {
     hold_calls: u32,
     /// The sentence a stop ends with: what the user can run next. Given by the module, which knows the run.
     next_step: Option<String>,
+    /// The words a stop of the grace adds after its first sentence (issue 1234), given by the module ([`Watch::with_grace_words`]).
+    grace_words: Option<GraceWords>,
+    /// Which rule of the watch made the last stop it returned.
+    fired: Option<StopKind>,
+}
+
+/// Which rule of the watch ended the run (issue 1234): the last turn names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopKind {
+    /// The calls in a row.
+    Calls,
+    /// The window of wall-clock time.
+    Window,
+    /// The grace of a running command, a busy CPU or a helper hold, or its hard cap; `unfinished`: a command the run waited for was still
+    /// running when it fired.
+    Grace { unfinished: bool },
+}
+
+/// The words a stop of the grace adds after its first sentence (issue 1234): the settings that change the grace, and that the command was
+/// still running. The module gives them; the watch's own tests leave them out, so the stop reads as it did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraceWords {
+    /// The setting of the file and the flag of one run that set the grace, as the user writes them.
+    pub controls: String,
+}
+
+impl GraceWords {
+    /// The words of the client's setting and flag.
+    pub fn client() -> Self {
+        Self {
+            controls: "run.command_grace_minutes or --command-grace-minutes <minutes>".to_string(),
+        }
+    }
+
+    fn sentences(&self, grace: Duration, cap: Duration, capped: bool, running: bool) -> String {
+        let mut out = Vec::new();
+        if running {
+            out.push(
+                "The command was still running and did not finish, so its check is unfinished."
+                    .to_string(),
+            );
+        }
+        let rule = if capped {
+            format!("the hard cap of {} from the last changed file", span(cap))
+        } else {
+            format!(
+                "the grace of {} from the later of the last changed file and the start of the newest command",
+                span(grace)
+            )
+        };
+        out.push(format!(
+            "The rule that fired is {rule}; records-only changes do not count. {} sets the grace (the cap is twice it).",
+            self.controls
+        ));
+        out.join(" ")
+    }
 }
 
 /// A call that may earn a credit when its answer comes.
@@ -301,6 +372,8 @@ impl Watch {
             busy_min_span: BUSY_MIN_SPAN,
             cpu_log: VecDeque::new(),
             anchor: now,
+            command_start: None,
+            command_running: false,
             busy_seen: false,
             new_budget: 0,
             new_used: 0,
@@ -321,6 +394,8 @@ impl Watch {
             hold_excess: 0,
             hold_calls: 0,
             next_step: None,
+            grace_words: None,
+            fired: None,
         }
     }
 
@@ -336,6 +411,17 @@ impl Watch {
     pub fn with_window_share(mut self, share: Option<u32>) -> Self {
         self.window_share = share.map(|n| n.max(1));
         self
+    }
+
+    /// The words a stop of the grace adds after its first sentence (issue 1234): the controls, and that the command did not finish.
+    pub fn with_grace_words(mut self, words: GraceWords) -> Self {
+        self.grace_words = Some(words);
+        self
+    }
+
+    /// Which rule of the watch made its last stop, if it made one.
+    pub fn fired(&self) -> Option<StopKind> {
+        self.fired
     }
 
     /// The sentence every stop of the watch ends with, for the user: what to run next.
@@ -461,6 +547,31 @@ impl Watch {
 
     fn grace_effective(&self) -> Duration {
         self.grace.max(self.limits.window)
+    }
+
+    /// The grace of a running command and its hard cap (issue 1234): the grace never less than the window, and the cap
+    /// [`GRACE_CAP_FACTOR`] times that grace.
+    pub fn grace_and_cap(&self) -> (Duration, Duration) {
+        let grace = self.grace_effective();
+        (grace, grace.saturating_mul(GRACE_CAP_FACTOR))
+    }
+
+    /// When the grace ends and whether the hard cap is that end (issue 1234). A command that held the brake since the last change of the tree
+    /// moves the grace's start to its own start, never before the last change, and the end is never past the hard cap; a helper hold and a
+    /// busy CPU count from the last change.
+    fn grace_end(&self) -> (Instant, bool) {
+        let (grace, cap) = self.grace_and_cap();
+        let cap_end = self.anchor + cap;
+        let start = self
+            .command_start
+            .filter(|_| self.delegates.is_empty())
+            .map_or(self.anchor, |s| s.max(self.anchor));
+        let end = start + grace;
+        if end >= cap_end {
+            (cap_end, true)
+        } else {
+            (end, false)
+        }
     }
 
     /// The engine began a tool call (not the call of the completion tool: that is a done claim). A call counted this way can earn no credit: use
@@ -614,7 +725,18 @@ impl Watch {
 
     /// A stop of the watch: the first sentence, which the label carries, and the rest.
     fn stop(&self, first: &str, view: CpuView) -> Brake {
-        let tail = self.tail_sentences(view);
+        self.stop_with(first, view, None)
+    }
+
+    /// A stop with the sentences of the grace (issue 1234) right after the first one: what did not finish and which settings change the grace
+    /// come before the next step and the facts, so a cut at the detail's limit loses a fact first.
+    fn stop_with(&self, first: &str, view: CpuView, grace: Option<String>) -> Brake {
+        let tail = [grace, Some(self.tail_sentences(view))]
+            .into_iter()
+            .flatten()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         let detail = if tail.is_empty() {
             format!("{HARNESS_STOP_PREFIX} {first}.")
         } else {
@@ -768,6 +890,8 @@ impl Watch {
         self.calls_since_change = 0;
         self.since = now;
         self.anchor = now;
+        self.command_start = None;
+        self.command_running = false;
         self.busy_seen = false;
         self.unfolded.clear();
         self.open.clear();
@@ -788,6 +912,7 @@ impl Watch {
         self.last_eval = now;
         let pending = std::mem::take(&mut self.unfolded);
         let Command::Active { age } = evidence else {
+            self.command_running = false;
             self.hold(now, None, Duration::ZERO);
             return;
         };
@@ -812,6 +937,12 @@ impl Watch {
         }
         self.run_calls = self.run_calls.saturating_sub(taken);
         self.calls_since_change = self.calls_since_change.saturating_sub(taken);
+        // Issue 1234: the command the run waits for began `age` ago; the grace counts from the newest such start.
+        self.command_running = held || taken > 0;
+        if self.command_running {
+            let started = now.checked_sub(age).unwrap_or(self.anchor);
+            self.command_start = Some(self.command_start.map_or(started, |s| s.max(started)));
+        }
         self.hold(now, (held || taken > 0).then_some(age), credit);
     }
 
@@ -854,7 +985,7 @@ impl Watch {
     /// The grace has run out for a command that was seen running: the tree must be read to know whether the run ends.
     fn grace_due(&self, now: Instant) -> bool {
         (!self.protected.is_zero() || self.busy_seen || !self.delegates.is_empty())
-            && now.saturating_duration_since(self.anchor) >= self.grace_effective()
+            && now >= self.grace_end().0
     }
 
     /// Tool calls in a row since the last new text, change of the tree or boundary.
@@ -897,6 +1028,7 @@ impl Watch {
                 self.forgive(now, pct, span);
                 return None;
             }
+            self.fired = Some(StopKind::Calls);
             return Some(self.stop(
                 &format!(
                     "{who} made no progress in {} tool calls in a row: no file changed and no new text appeared",
@@ -933,8 +1065,11 @@ impl Watch {
                 self.forgive(now, pct, span);
                 return None;
             }
+            // Issue 1249: the words print the two numbers the share judged, the calls counted and all the calls of the window, so while the share
+            // check is on the share a window stop shows is at least one in `n`; the credits of before a busy stretch (`new_used`) are no calls of it.
             let counted = self.calls_since_change;
-            let total = counted.saturating_add(self.new_used);
+            let total = counted.saturating_add(self.window_new);
+            self.fired = Some(StopKind::Window);
             return Some(self.stop(
                 &format!(
                     "{who} made no progress in {}: no file changed and {counted} of {total} tool calls counted as no progress",
@@ -944,20 +1079,29 @@ impl Watch {
             ));
         }
         if self.grace_due(now) {
-            // The last backstop: a busy session, a running command or a helper agent is not excused for ever.
+            // The last backstop: a busy session, a running command or a helper agent is not excused for ever. The span of the label is the
+            // grace, or the hard cap when the cap ended the run (issue 1234).
             let view = self.cpu_view(self.limits.window);
             let what = if self.delegates.is_empty() {
                 "a command was running, but no file changed"
             } else {
                 "a helper agent call stayed open, but no file changed"
             };
-            return Some(self.stop(
+            let (grace, cap) = self.grace_and_cap();
+            let capped = self.grace_end().1;
+            let unfinished = self.command_running && self.delegates.is_empty();
+            let brake = self.stop_with(
                 &format!(
                     "{who} made no progress in {}: {what}",
-                    span(self.grace_effective())
+                    span(if capped { cap } else { grace })
                 ),
                 view,
-            ));
+                self.grace_words
+                    .as_ref()
+                    .map(|w| w.sentences(grace, cap, capped, unfinished)),
+            );
+            self.fired = Some(StopKind::Grace { unfinished });
+            return Some(brake);
         }
         None
     }

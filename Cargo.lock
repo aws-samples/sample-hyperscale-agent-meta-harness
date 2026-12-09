@@ -438,6 +438,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-servicequotas"
+version = "1.114.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a8dea78cfc618f50004f6f0a6def56ce2bb80294492dfc8f8358f54c389ee6b"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "bytes",
+ "fastrand",
+ "http 1.5.0",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-sfn"
 version = "1.118.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1151,6 +1176,7 @@ dependencies = [
  "aws-sdk-dynamodb",
  "aws-sdk-lambda",
  "aws-sdk-s3",
+ "aws-sdk-servicequotas",
  "aws-sdk-sfn",
  "aws-sdk-ssm",
  "aws-smithy-http-client",
@@ -2013,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "harness-protocol"
-version = "1.81.0"
+version = "1.82.0"
 dependencies = [
  "base64 0.23.1",
  "insta",
@@ -3510,6 +3536,7 @@ dependencies = [
  "aws-sdk-dynamodb",
  "aws-sdk-kms",
  "aws-sdk-s3",
+ "aws-sdk-sfn",
  "aws-sdk-ssm",
  "aws-sdk-sts",
  "aws-smithy-http-client",
