@@ -204,6 +204,7 @@ impl World {
             third_party: mode,
             target: Default::default(),
             source_run_ids: Vec::new(),
+            flatten: false,
         }
     }
 

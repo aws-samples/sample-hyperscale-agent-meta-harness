@@ -192,6 +192,10 @@ pub enum Op {
         packaged: Value,
         #[serde(default)]
         pr_link: Value,
+        /// Issue 1226 (F2): push-pr's answer (`{pr: ...}`), from which `finalize` reads what the scan left out of the pull request.
+        /// Absent, or `{}` when no pull request was opened.
+        #[serde(default)]
+        pr_out: Value,
         #[serde(default)]
         pr_failure: Option<StatesFailure>,
     },
@@ -199,6 +203,15 @@ pub enum Op {
         run_id: String,
         #[serde(default)]
         state: Value,
+    },
+    /// Issue 470: a validation that failed for secret findings alone gets one repair session of the same run ([`crate::repair`]).
+    PlanRepair {
+        run_id: String,
+        staged: Value,
+        #[serde(default)]
+        validated: Value,
+        #[serde(rename = "loop", default)]
+        loop_state: LoopState,
     },
     /// Names the run. The machine's first state sends it as an asynchronous call and never waits for it.
     NameRun {
@@ -227,6 +240,7 @@ impl Op {
             Op::PlanDelivery { .. } => "plan-delivery",
             Op::Finalize { .. } => "finalize",
             Op::MarkBlocked { .. } => "mark-blocked",
+            Op::PlanRepair { .. } => "plan-repair",
             Op::HoldCheck { .. } => "hold-check",
             Op::NameRun { .. } => "name-run",
             Op::HelpPrompt { .. } => "help-prompt",
@@ -243,6 +257,7 @@ impl Op {
             | Op::PlanDelivery { run_id, .. }
             | Op::Finalize { run_id, .. }
             | Op::MarkBlocked { run_id, .. }
+            | Op::PlanRepair { run_id, .. }
             | Op::HoldCheck { run_id, .. }
             | Op::NameRun { run_id } => run_id,
             Op::HelpPrompt { .. } => "",
@@ -303,6 +318,7 @@ where
             validated,
             packaged,
             pr_link,
+            pr_out,
             pr_failure,
         } => to_value(
             finalize::finalize(
@@ -313,6 +329,7 @@ where
                     validated,
                     packaged,
                     pr_link,
+                    pr_out,
                     pr_failure: pr_failure.as_ref().filter(|f| f.is_set()),
                 },
             )
@@ -320,6 +337,14 @@ where
         ),
         Op::MarkBlocked { run_id, state } => {
             to_value(finalize::mark_blocked(deps, run_id, state).await?)
+        }
+        Op::PlanRepair {
+            run_id,
+            staged,
+            validated,
+            loop_state,
+        } => {
+            to_value(crate::repair::plan_repair(deps, run_id, staged, validated, loop_state).await?)
         }
         Op::NameRun { run_id } => name_run::name_run(deps, run_id).await,
         Op::HoldCheck { run_id, checks } => {

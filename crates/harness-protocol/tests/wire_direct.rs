@@ -88,6 +88,7 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         snapshot_every_s: None,
         delivery_note: None,
         recover_after_stop: None,
+        secret_repair: None,
         remove_earlier_records: None,
         memory_guard: None,
         idle_timeout_retries: None,

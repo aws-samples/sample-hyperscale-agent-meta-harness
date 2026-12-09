@@ -654,15 +654,35 @@ mod i1182_tool_call_id_secrets;
 
 mod i1183_split_progress_secrets;
 
+mod i1188_sandbox_launch;
+
+mod i1188_toolchains;
+
 mod i1193_fetch_branches;
 
 mod i1194_large_listings;
 
+mod i1195_model_idle_launch;
+
+mod i1195_model_idle_limit;
+
 mod i1198_effort_step;
+
+mod i1207_read_history;
 
 mod i1198_effort_summary;
 
+mod i1214_engine_git_config;
+
 mod i1215_window_share;
+
+mod i1221_window_cutoff;
+
+mod i1227_host_plugin_folder;
+
+mod i1228_session_preconditions;
+
+mod i1230_bundle_holds_the_head;
 
 mod i605_conflict_409;
 

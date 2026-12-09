@@ -2066,10 +2066,11 @@ pub struct Opts {
     /// Issue 1151: `StartDirectRunRequest.contentFilterSwitch`. `None` leaves the member out of `request.json`, so the request of every
     /// other test is byte for byte what it was.
     pub content_filter_switch: Option<bool>,
-    /// Issue 1169: the goal plugin folder of the host a run in process is on. `None` leaves it to the machine (`AGENTD_GOAL_PLUGIN_DIR`,
-    /// default `/opt/harness/engine/plugins`, which a ham session has and a build host has not). A folder makes the run take goal
-    /// settings that read nothing else (`App::goal_settings`). A real `agentd serve` process ([`Direct::start_process`]) does not read
-    /// it and keeps the machine's folder.
+    /// Issue 1169: the goal plugin folder of the host a run is on. A folder makes a run in process take goal settings that read nothing
+    /// else (`App::goal_settings`). Issue 1227: `None` gives the run an empty folder of its own, never the machine's
+    /// (`AGENTD_GOAL_PLUGIN_DIR`, default `/opt/harness/engine/plugins`, which a ham session has and a build host has not): a run in
+    /// process reads its other goal settings from the environment. A real `agentd serve` process ([`Direct::start_process`]) gets
+    /// the folder as `AGENTD_GOAL_PLUGIN_DIR` in its environment, which [`Opts::agentd_env`] can replace.
     pub host_plugin_dir: Option<PathBuf>,
     /// Issue 1169: the secret scanner of the end commit on the host a run is on (`DirectConfig::gitleaks_bin`), set before
     /// [`Opts::edit_cfg`]. `None` keeps the default, the worker image's path `/opt/harness/gate-tools/bin/gitleaks`, which a ham
@@ -3018,6 +3019,13 @@ const PRELUDES: &str = concat!(
      git -c user.name=t -c user.email=t@example.com commit -q -m 'Add the kept notes'; git rev-parse HEAD > \"$HOME/head-moved-commit\"; \
      mkdir -p \"$HOME/scratch-start\"; git --work-tree=\"$HOME/scratch-start\" checkout -q \"$start\" --; \
      git rev-parse HEAD > \"$HOME/head-moved-to\"; echo \"$start\" > \"$HOME/head-start\"; fi\n",
+    // WRAP_HEAD_OFF_LOCKED_BRANCH (issue 1230): the engine leaves the run's branch for a detached HEAD, commits three files above it and leaves
+    // the lock file of the branch's ref behind (what a git that was ended while it moved the branch leaves). The run's branch stays at the
+    // commit the engine started on. The branch's ref, that commit and the engine's last commit are left in HOME.
+    "if [ -n \"$WRAP_HEAD_OFF_LOCKED_BRANCH\" ]; then branch=$(git symbolic-ref -q HEAD); git rev-parse HEAD > \"$HOME/i1230-start\"; \
+     git checkout -q --detach; for n in 1 2 3; do echo \"work $n\" > \"WORK$n.md\"; git add \"WORK$n.md\"; \
+     git -c user.name=t -c user.email=t@example.com commit -q -m \"Add work $n\"; done; git rev-parse HEAD > \"$HOME/i1230-engine-head\"; \
+     echo stale > \"$(git rev-parse --git-dir)/$branch.lock\"; echo \"$branch\" > \"$HOME/i1230-branch\"; fi\n",
     // WRAP_GIT_PROBE (issue 1193): the engine's process looks at its clone with git and writes what it saw: its user id, every ref under
     // refs/remotes/origin, whether the commit named in the file $WRAP_GIT_PROBE is in refs/remotes/origin/feature/login (`merge-base
     // --is-ancestor`), and the words and exit code of `git fetch origin main`.
@@ -3025,6 +3033,17 @@ const PRELUDES: &str = concat!(
      git for-each-ref --format='ref %(refname) %(objectname)' refs/remotes/origin; \
      git merge-base --is-ancestor \"$tip\" refs/remotes/origin/feature/login; echo \"is-ancestor=$?\"; \
      git fetch origin main; echo \"fetch=$?\"; } > \"$HOME/git-probe.txt\" 2>&1; fi\n",
+    // WRAP_READ_PROBE (issue 1207): the engine's process looks at the refs of the repositories it reads and writes what its own git saw: its
+    // user id, every ref under refs/remotes/read, and whether the commit on line 2 of the file $WRAP_READ_PROBE is in the ref on line 1
+    // (`merge-base --is-ancestor`). Line 3 may name one action on the engine's branch, written with its exit code: `merge` (a merge commit of
+    // the ref, never a fast-forward) or `pick:<commit>` (a cherry-pick of that commit).
+    "if [ -n \"$WRAP_READ_PROBE\" ]; then ref=$(sed -n 1p \"$WRAP_READ_PROBE\"); first=$(sed -n 2p \"$WRAP_READ_PROBE\"); \
+     act=$(sed -n 3p \"$WRAP_READ_PROBE\"); { echo \"uid=$(id -u)\"; \
+     git for-each-ref --format='ref %(refname) %(objectname)' refs/remotes/read; \
+     git merge-base --is-ancestor \"$first\" \"$ref\"; echo \"is-ancestor=$?\"; \
+     case \"$act\" in merge) git -c user.name=t -c user.email=t@example.com merge --no-ff --no-edit \"$ref\"; echo \"merge=$?\" ;; \
+     pick:*) git -c user.name=t -c user.email=t@example.com cherry-pick \"${act#pick:}\"; echo \"pick=$?\" ;; esac; } \
+     > \"$HOME/read-probe.txt\" 2>&1; fi\n",
     // WRAP_REDIRECT_TURNS: a link where agentd's end sequence once wrote the bundle (the worktree root belongs to the engine).
     "if [ -n \"$WRAP_REDIRECT_TURNS\" ]; then mkdir -p \"$HOME/redirect\"; ln -s \"$HOME/redirect\" ../turns; fi\n",
     // WRAP_CONFIG_WRITES: the engine user tries to change its configuration directory and writes each exit code. The one-line writer is a
@@ -3066,6 +3085,12 @@ fn wrapper(dir: &Path, opts: &Opts) -> PathBuf {
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     bin
 }
+
+/// The variable the goal settings read the goal plugin folder from (`agentd::direct::goal::settings::DEFAULT_PLUGIN_DIR` when unset).
+const GOAL_PLUGIN_DIR_VAR: &str = "AGENTD_GOAL_PLUGIN_DIR";
+
+/// Issue 1227: the empty goal plugin folder, inside the run's scratch folder, of a run whose test names none ([`Opts::host_plugin_dir`]).
+const NO_GOAL_PLUGINS: &str = "no-goal-plugins";
 
 /// The environment `agentd serve` reads, from a test config (`agentd::config`).
 fn process_env(cfg: &Config) -> Vec<(String, String)> {
@@ -3297,21 +3322,42 @@ impl Direct {
             edit(&mut cfg);
         }
         let log = MemoryLog::new();
+        // Issue 1227: the goal plugin folder of the run's host. A test that names none gets an empty folder of the run, whatever the
+        // machine has: a ham session is a worker image with `/opt/harness/engine/plugins` and its `lock.json`, which put the goal module
+        // into every run of the rig there and switched the request's nudge off, while a build host has no such folder.
+        let plugin_dir = opts.host_plugin_dir.clone().unwrap_or_else(|| {
+            let empty = dir.join(NO_GOAL_PLUGINS);
+            std::fs::create_dir_all(&empty).unwrap();
+            empty
+        });
         let mut env = process_env(&cfg);
+        env.push((
+            GOAL_PLUGIN_DIR_VAR.to_string(),
+            plugin_dir.display().to_string(),
+        ));
         env.extend(
             opts.agentd_env
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), v.clone())),
         );
         let app = App::new(cfg, log.clone());
-        // Issue 1169: a run in process on the host the test names reads that host's plugin folder and no other goal setting.
-        if let Some(dir) = &opts.host_plugin_dir {
-            let dir = dir.display().to_string();
-            let goal = agentd::direct::goal::settings::GoalSettings::from_lookup(&|k| {
-                (k == "AGENTD_GOAL_PLUGIN_DIR").then(|| dir.clone())
-            });
-            assert!(app.goal_settings.set(goal).is_ok());
-        }
+        let plugins = plugin_dir.display().to_string();
+        let goal = if opts.host_plugin_dir.is_some() {
+            // Issue 1169: a run in process on the host the test names reads that host's plugin folder and no other goal setting.
+            agentd::direct::goal::settings::GoalSettings::from_lookup(&|k| {
+                (k == GOAL_PLUGIN_DIR_VAR).then(|| plugins.clone())
+            })
+        } else {
+            // Issue 1227: every other goal setting is read from the environment, as `Hooks::standard` reads it.
+            agentd::direct::goal::settings::GoalSettings::from_lookup(&|k| {
+                if k == GOAL_PLUGIN_DIR_VAR {
+                    Some(plugins.clone())
+                } else {
+                    std::env::var(k).ok()
+                }
+            })
+        };
+        assert!(app.goal_settings.set(goal).is_ok());
         // A run in process gets the test's parts of the memory guard, or parts that read plenty of memory.
         if !as_process {
             let own = opts

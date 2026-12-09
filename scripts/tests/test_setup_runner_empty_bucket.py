@@ -2,8 +2,8 @@
 
 CloudFormation cannot delete a bucket that holds objects, and these buckets are versioned, so every version and every delete marker has to go. The templates have no
 custom resource that would do it; `setup.sh` runs this script with the caller's own credentials. The script accepts the setup bucket (`hamh-setup-<account>-<Region>`)
-and the two buckets of the stage (`hamh-direct-harness-<account>` and `hamh-direct-gomod-<account>`, whose Region comes from AWS_REGION because the name has none), each
-also under the first word of the previous names (the stand-in's leg() spells them), and nothing else, passes the account of the name as the expected bucket owner on every call, sends the governance bypass for the Go module store alone, lists one page of at most 1,000
+and the buckets of the stage (`hamh-direct-harness-<account>`, `hamh-direct-gomod-<account>` and, issue 1188, `hamh-direct-toolchain-<account>`, whose Region comes from
+AWS_REGION because the name has none), each but the toolchain store also under the first word of the previous names (the stand-in's leg() spells them), and nothing else, passes the account of the name as the expected bucket owner on every call, sends the governance bypass for the Go module store alone, lists one page of at most 1,000
 entries, deletes exactly that page (at most 1,000 keys per call), lists again after every batch (so it needs no page token), and ends with
 `EMPTY-BUCKET PASS bucket=<name> deleted=<n>` or `EMPTY-BUCKET FAIL <detail>`.
 
@@ -538,6 +538,48 @@ class EmptyBucketCase(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertTrue(last_line(proc).startswith("EMPTY-BUCKET FAIL "), proc.stdout)
         self.assertEqual(rig.left(), 4)
+
+
+class ToolchainStoreCase(unittest.TestCase):
+    """Issue 1188: the toolchain store hamh-<stage>-toolchain-<account> of the packages stack is a bucket of the stage too. It has no Object Lock, so it is emptied
+    without the governance bypass; the reserved first words stay refused, and the previous names never had the store."""
+
+    def test_the_toolchain_store_of_stage_direct_is_emptied_without_the_governance_bypass(self) -> None:
+        bucket = f"hamh-direct-toolchain-{ACCOUNT}"
+        rig = Rig(self, versions=3, markers=1)
+        proc = rig.run(bucket, AWS_REGION="us-west-2")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(last_line(proc), f"EMPTY-BUCKET PASS bucket={bucket} deleted=4")
+        self.assertEqual(rig.left(), 0)
+        deletes = [c for c in rig.calls() if c[1] == "delete-objects"]
+        self.assertTrue(deletes)
+        for call in deletes:
+            self.assertNotIn("--bypass-governance-retention", call)
+        for call in rig.calls():
+            self.assertEqual(call[call.index("--bucket") + 1], bucket)
+            self.assertEqual(call[call.index("--expected-bucket-owner") + 1], ACCOUNT)
+        for call in rig.all_calls():
+            self.assertEqual(call["global"]["--region"], "us-west-2")
+
+    def test_the_toolchain_store_of_another_stage_name_is_emptied_too(self) -> None:
+        for stage in ("qa2", "a", "abcdefghijk"):
+            bucket = f"hamh-{stage}-toolchain-{ACCOUNT}"
+            rig = Rig(self, versions=2, markers=2)
+            proc = rig.run(bucket, AWS_REGION="us-east-1")
+            self.assertEqual(proc.returncode, 0, f"{bucket}: {proc.stdout}{proc.stderr}")
+            self.assertEqual(last_line(proc), f"EMPTY-BUCKET PASS bucket={bucket} deleted=4")
+            self.assertFalse(any("--bypass-governance-retention" in c for c in rig.calls()), bucket)
+
+    def test_a_name_that_only_looks_like_a_toolchain_store_is_refused_before_any_call(self) -> None:
+        refused = (f"hamh-live-toolchain-{ACCOUNT}", f"hamh-drill-toolchain-{ACCOUNT}", f"hamh-setup-toolchain-{ACCOUNT}", f"hamh-e2e-toolchain-{ACCOUNT}",
+                   f"hamh-research-toolchain-{ACCOUNT}", f"hamh-{'a' * 12}-toolchain-{ACCOUNT}", f"hamh-direct-toolchains-{ACCOUNT}", f"hamh-direct-toolchain-{ACCOUNT}x",
+                   "hamh-direct-toolchain-1234", f"xhamh-direct-toolchain-{ACCOUNT}", f"hamh-direct-toolchain-{ACCOUNT}-us-east-1", leg(f"hamh-direct-toolchain-{ACCOUNT}"))
+        for name in refused:
+            rig = Rig(self)
+            proc = rig.run(name, AWS_REGION="us-east-1")
+            self.assertEqual(proc.returncode, 2, f"{name!r}: {proc.stdout}{proc.stderr}")
+            self.assertEqual(rig.all_calls(), [], name)
+            self.assertEqual(rig.left(), 4)
 
 
 class PreviousNamesCase(unittest.TestCase):

@@ -34,6 +34,11 @@ pub struct Restored {
     /// The session whose storage this session's work was read back from, when the session starts from files the service read
     /// back: the invocation's repository is then that session's read-back bundle. `None` for a start from a saved copy.
     pub read_back_from: Option<u32>,
+    /// Issue 470: the findings of the delivery gate's secret scan that this slice, the run's one repair attempt, is told (rule id, path,
+    /// start line, commit; never what the scan matched). Empty for every other slice.
+    pub secret_findings: Vec<harness_protocol::direct::SecretFinding>,
+    /// Issue 470 review: the findings past those `secret_findings` lists (`DirectSlice.secretFindingsLeftOut`); the prompt names the count.
+    pub secret_findings_left_out: u32,
 }
 
 impl Restored {
@@ -60,6 +65,8 @@ impl Restored {
             sessions_before: s.sessions_before.unwrap_or(req.turn - 1),
             brief: s.brief.clone().filter(|b| !b.trim().is_empty()),
             read_back_from,
+            secret_findings: s.secret_findings.clone(),
+            secret_findings_left_out: s.secret_findings_left_out,
         })
     }
 }
@@ -173,6 +180,23 @@ pub async fn first_prompt(
             .collect(),
     };
     let prompt = new_session_prompt_for(task, &why, &d, None, None, &context_path, engine);
+    // Issue 470: the repair slice opens with the findings it is to fix; the facts of the restart follow.
+    let prompt = if r.secret_findings.is_empty() {
+        prompt
+    } else {
+        // The findings past the list the slice carries, and those of a list longer than the most the prompt names.
+        let past = r
+            .secret_findings
+            .len()
+            .saturating_sub(harness_protocol::direct::MAX_SECRET_FINDINGS);
+        format!(
+            "{}\n{prompt}",
+            harness_protocol::direct::secret_repair_prompt(
+                &r.secret_findings,
+                r.secret_findings_left_out as usize + past
+            )
+        )
+    };
     // The summary in the prompt is cut to fit; the earlier session's last message is the one thing a continuation must not lose, so it is always
     // in the prompt, as quoted data inside a fence that the message itself cannot close.
     match d.last_message() {

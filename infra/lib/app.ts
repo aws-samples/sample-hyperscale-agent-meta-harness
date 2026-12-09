@@ -107,7 +107,7 @@ export function buildApp(opts: BuildOptions): App {
   });
   // The runtimes name the Go module store (a bucket of the packages stack) by convention, with no CloudFormation reference,
   // so the assembly needs the edge scripts/lib/deploy.py orders by.
-  runtimes.addStackDependency(packages, "the Go module store the runtimes name in AGENTD_GOPROXY");
+  runtimes.addStackDependency(packages, "the Go module store and the toolchain store the runtimes name in AGENTD_GOPROXY and AGENTD_TOOLCHAIN_STORE");
   // Direct run: the run machine and run-session; the delivery functions are the shared delivery image's.
   new DirectOrchestrationStack(app, `${cfg.prefix}-orchestration`, {
     ...stack("orchestration"), security, data, packages, internalApiUrl: control.internalApiUrl, lambdaDir: opts.lambdaDir ?? FIXTURE_LAMBDA_DIR,

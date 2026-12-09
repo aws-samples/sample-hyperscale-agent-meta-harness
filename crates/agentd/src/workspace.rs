@@ -828,6 +828,64 @@ pub fn write_global_identity(
     Ok(GlobalIdentity::Written)
 }
 
+/// One folder of [`crate::engine::launch::git_safe_directories`] as a value of git's configuration syntax: in double quotes, with `\` and
+/// `"` escaped as git reads them. `None` for a folder whose name holds a control character, such as a line break: git's syntax has no
+/// plain form for it, so it is left out of the file.
+pub fn gitconfig_value(value: &str) -> Option<String> {
+    if value.chars().any(char::is_control) {
+        return None;
+    }
+    Some(format!(
+        "\"{}\"",
+        value.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
+/// The engine's global git configuration (issue 1214): [`AGENT_AUTHOR`] as in [`global_identity_text`], then a `[safe]` section with one
+/// `directory` line for each of `safe` that git's syntax can hold ([`gitconfig_value`]), in their order.
+fn engine_gitconfig_text(safe: &[String]) -> String {
+    let mut text = global_identity_text();
+    let values: Vec<String> = safe.iter().filter_map(|v| gitconfig_value(v)).collect();
+    if !values.is_empty() {
+        text.push_str(
+            "# The run's own folders, where git works whoever the folders belong to. A command that names its own HOME or GIT_CONFIG_GLOBAL reads none of them.\n[safe]\n",
+        );
+        for v in values {
+            text.push_str(&format!("\tdirectory = {v}\n"));
+        }
+    }
+    text
+}
+
+/// Gives the engine's home its global git configuration: the agent identity of [`write_global_identity`] and, in the same file, the run's
+/// safe folders for git (`safe`, the values of [`crate::engine::launch::git_safe_directories`]) as a `[safe]` section (issue 1214). git
+/// reads `<home>/.gitconfig` for both engines, so no `GIT_` variable is added to the engine's environment: simple-git 4.1 and newer refuse
+/// a task whose `.env()` carries one. The rules of [`write_global_identity`] hold: the file is made only when nothing is at the path
+/// ([`FileCalls::create`]: `O_EXCL` and `O_NOFOLLOW`, mode 0644), what is there is kept as it is and never read ([`GlobalIdentity::Kept`]:
+/// git then takes the safe folders from that file as it stands), a refused write or close takes the half file away again, and a missing
+/// home is an error. The clean-checkout report's home keeps [`write_global_identity`], the identity alone.
+pub fn write_engine_gitconfig(
+    calls: &dyn FileCalls,
+    home: &Path,
+    safe: &[String],
+) -> std::io::Result<GlobalIdentity> {
+    let path = home.join(".gitconfig");
+    let mut file = match calls.create(&path, 0o644) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Ok(GlobalIdentity::Kept);
+        }
+        Err(e) => return Err(e),
+    };
+    let written = calls.write(&mut file, engine_gitconfig_text(safe).as_bytes());
+    let closed = calls.close(file);
+    if let Err(e) = written.and(closed) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(GlobalIdentity::Written)
+}
+
 /// Clones a git bundle into the worktree, reusing one the session already has.
 pub async fn prepare_from_bundle(
     workspace_root: &Path,
@@ -1754,6 +1812,150 @@ pub async fn write_bundle(wt: &Worktree, out: &Path) -> Result<(), WsError> {
         .map(|_| ())
 }
 
+/// Where [`write_bundle_at`] found the run's branch, and what the bundle names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BundledHead {
+    /// The branch stood at the head (or no head was given): the bundle is the branch's, as [`write_bundle`] writes it.
+    OnBranch,
+    /// The branch stood below the head (or was gone) and now stands at the head in the checkout; `from` is the commit it stood at.
+    Moved { from: Option<String> },
+    /// The branch could not be moved to the head (`why`): the checkout's branch keeps `kept`, and the bundle, written from agentd's own
+    /// repository, names the run's branch at the head. A `kept` commit that the head does not hold is in the bundle too, under
+    /// [`KEPT_REF_PREFIX`] and the branch's name.
+    Named { kept: Option<String>, why: String },
+}
+
+/// The reflog words of [`write_bundle_at`]'s move of the run's branch.
+const BUNDLE_REASON: &str = "harness: the run's branch at the head of the end";
+
+/// The prefix of the ref under which a bundle that [`write_bundle_at`] wrote keeps the commit the run's branch stood at, when the head
+/// does not hold it (`refs/harness-kept/<branch>`).
+pub const KEPT_REF_PREFIX: &str = "refs/harness-kept/";
+
+/// The private repository of [`write_bundle_at`], in agentd's own data directory; it exists only while such a bundle is written.
+const BUNDLE_REPO: &str = "bundle-of-head.git";
+
+/// Issue 1230: writes a bundle whose run's branch is at `head`, the head the summary names. `None` is [`write_bundle`].
+///
+/// The end sequence commits on HEAD and bundled the branch by its name. HEAD is put back on the branch first ([`reattach_head`]), but
+/// when that step fails (its `update-ref` refused by a lock file of the branch's ref, or a reflog that cannot be written) the end commit
+/// was made where HEAD stood, and a bundle of the branch held the run's base and none of the work: the delivery found the head in no ref.
+///
+/// So the branch is read here. At `head`, the bundle is the branch's. Below it (`head` descends from it) or gone, the branch is moved
+/// forward to `head` with a compare-and-swap `update-ref` and bundled. When that move fails, or `head` does not hold the branch's commit,
+/// the checkout's branch is left as it is and the bundle comes from a private repository in `scratch` (agentd's own data directory) that
+/// reads the checkout's objects through `alternates` and names `refs/heads/<branch>` at `head`, first, and, when `head` does not hold the
+/// branch's commit, [`KEPT_REF_PREFIX`]`<branch>` at that commit. No ref of the checkout is reset and no commit is dropped.
+pub async fn write_bundle_at(
+    wt: &Worktree,
+    head: Option<&str>,
+    out: &Path,
+    scratch: &Path,
+) -> Result<BundledHead, WsError> {
+    let Some(head) = head else {
+        write_bundle(wt, out).await?;
+        return Ok(BundledHead::OnBranch);
+    };
+    if !full_commit_id(head) {
+        return Err(WsError::Git("bundle: not a full commit id".to_string()));
+    }
+    check_git_dir(&wt.repo)?;
+    let branch = format!("refs/heads/{}", wt.branch);
+    let tip = git(
+        &wt.repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("{branch}^{{commit}}"),
+        ],
+    )
+    .await
+    .ok();
+    if tip.as_deref() == Some(head) {
+        write_bundle(wt, out).await?;
+        return Ok(BundledHead::OnBranch);
+    }
+    let holds_tip = match &tip {
+        None => true,
+        Some(t) => git(&wt.repo, &["merge-base", "--is-ancestor", t, head])
+            .await
+            .is_ok(),
+    };
+    let why = if holds_tip {
+        let mut args = vec!["update-ref", "-m", BUNDLE_REASON, branch.as_str(), head];
+        if let Some(t) = &tip {
+            args.push(t);
+        }
+        match git(&wt.repo, &args).await {
+            Ok(_) => {
+                write_bundle(wt, out).await?;
+                return Ok(BundledHead::Moved { from: tip });
+            }
+            Err(e) => e.to_string(),
+        }
+    } else {
+        "the head does not hold the branch's commit".to_string()
+    };
+    let kept_ref = (!holds_tip).then(|| format!("{KEPT_REF_PREFIX}{}", wt.branch));
+    let bare = scratch.join(BUNDLE_REPO);
+    let kept = kept_ref.as_deref().zip(tip.as_deref());
+    let written = bundle_named(wt, &bare, &branch, head, kept, out).await;
+    let _ = remove(&bare);
+    written?;
+    Ok(BundledHead::Named { kept: tip, why })
+}
+
+/// The bundle of [`write_bundle_at`] from the private repository `bare`: `branch` at `head` and, when given, the kept ref at its commit.
+/// The repository reads the checkout's objects through `alternates`, so nothing is copied, and git's calls in it carry agentd's guards.
+async fn bundle_named(
+    wt: &Worktree,
+    bare: &Path,
+    branch: &str,
+    head: &str,
+    kept: Option<(&str, &str)>,
+    out: &Path,
+) -> Result<(), WsError> {
+    let scratch = bare.parent().unwrap_or(Path::new("/"));
+    std::fs::create_dir_all(scratch).map_err(io)?;
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).map_err(io)?;
+    }
+    remove(bare).map_err(io)?;
+    let bare_text = bare.to_str().ok_or_else(|| {
+        WsError::Io("agentd's data directory has a name that is not UTF-8".to_string())
+    })?;
+    let out_arg = out.display().to_string();
+    plumbing_ok(scratch, &["init", "-q", "--bare", bare_text], &[]).await?;
+    std::fs::write(
+        bare.join("objects/info/alternates"),
+        format!("{}\n", wt.repo.join(".git/objects").display()),
+    )
+    .map_err(io)?;
+    let vars = [("GIT_DIR", bare_text)];
+    plumbing_ok(scratch, &["update-ref", branch, head], &vars).await?;
+    let mut create = vec!["bundle", "create", "-q", out_arg.as_str(), branch];
+    if let Some((name, commit)) = kept {
+        plumbing_ok(scratch, &["update-ref", name, commit], &vars).await?;
+        create.push(name);
+    }
+    plumbing_ok(scratch, &create, &vars).await
+}
+
+/// [`git_plumbing`] whose non-zero exit is an error with git's words.
+async fn plumbing_ok(dir: &Path, args: &[&str], vars: &[(&str, &str)]) -> Result<(), WsError> {
+    let done = git_plumbing(dir, args, vars, None).await?;
+    if done.status.success() {
+        Ok(())
+    } else {
+        Err(WsError::Git(format!(
+            "git {}: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&done.stderr).trim()
+        )))
+    }
+}
+
 /// HEAD of the worktree: the base a turn's changes are measured from.
 pub async fn head(wt: &Worktree) -> Result<String, WsError> {
     check_git_dir(&wt.repo)?;
@@ -1784,7 +1986,7 @@ const REATTACH_REASON: &str = "harness: HEAD back on the run's branch";
 
 /// Issue 879: puts HEAD back on the run's branch before the end of a run commits and bundles it.
 ///
-/// The bundle holds the run's branch ([`write_bundle`]) and the end commit is made on HEAD ([`commit_turn_as`]). An engine that left HEAD
+/// The bundle holds the run's branch ([`write_bundle_at`], issue 1230) and the end commit is made on HEAD ([`commit_turn_as`]). An engine that left HEAD
 /// detached (`git --work-tree=<scratch> checkout <base> --` in the main checkout moves HEAD to `<base>`, detached, and sets the index to
 /// that tree, while the files stay as they were) or on another branch made the end commit move only HEAD: the head the summary names was
 /// in no ref of the bundle, and the delivery refused the run.

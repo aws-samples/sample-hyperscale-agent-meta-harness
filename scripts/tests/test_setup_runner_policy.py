@@ -221,6 +221,17 @@ class ActionsCase(unittest.TestCase):
         roles = {c["role"] for c in POLICY["calls"] if "role" in c}
         self.assertEqual(roles, {"hamh-direct-gomod-filler"})
 
+    def test_the_runner_never_touches_the_toolchain_store(self) -> None:
+        """Issue 1188: the toolchain store hamh-<stage>-toolchain-<account> is filled by an operator as hamh-<stage>-toolchain-filler, whose trust leaves the runner
+        out. No script of the runner lists, reads or fills it (the Go store statements StageBucketList, BoundaryBuckets, AssumeGomodFiller and BoundaryAssume serve
+        deploy.py's store report and gomod-store.sh), and setup.sh --teardown empties it with the caller's own credentials, so no statement names the store or its role."""
+        text = sup.POLICY_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("toolchain", text)
+        self.assertNotIn("toolchain", sup.TEMPLATE_PATH.read_text(encoding="utf-8"))
+        for rel in sup.RUNNER_SCRIPTS:
+            if (sup.REPO / rel).is_file():
+                self.assertNotRegex(sup.read(rel), r"-toolchain-(filler|\{|\$|<)", rel)
+
     def test_the_platform_actions_are_explained(self) -> None:
         for action, reason in POLICY["platform"].items():
             self.assertGreaterEqual(len(reason), 30, f"{action}: say what CodeBuild itself does with it")

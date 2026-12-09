@@ -775,6 +775,15 @@ impl Builder {
                         NoticeKind::RunStatus,
                         &note.notice_line(&e.run_id),
                     ));
+                } else if let Some(repair) = crate::secret_repair::SecretRepair::parse(e) {
+                    // Issue 470: the service's word that it started the run's one repair attempt after a refusal for secret
+                    // findings alone, by rule, path and line, never a matched value.
+                    self.close_message();
+                    self.blocks.push(Block::notice(
+                        &format!("n:{}", e.event_id),
+                        NoticeKind::RunStatus,
+                        &repair.sentence(),
+                    ));
                 }
             }
             EventType::TurnStarted | EventType::TurnEnded => self.close_message(),

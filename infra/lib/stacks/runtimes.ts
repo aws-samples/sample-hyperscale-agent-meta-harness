@@ -105,6 +105,9 @@ export class RuntimesStack extends Stack {
         // The Go module store. agentd hands the URL to the lock step and leaves it for the gate commands;
         // the URL names a read-only bucket the worker VPC's S3 gateway endpoint reaches and carries no credential.
         AGENTD_GOPROXY: names.gomodProxyUrl(cfg),
+        // Issue 1188: the toolchain store, a read-only bucket of the packages stack that the same gateway endpoint reaches. agentd reads the archives a run's
+        // `.ham/toolchains` names from it; the URL carries no credential.
+        AGENTD_TOOLCHAIN_STORE: names.toolchainStoreUrl(cfg),
         // The kill switch of agentd's tool server. A change is a change of the runtime's environment, so a new runtime version (the custom
         // resource below re-sends the whole configuration); scripts/lib/deploy.py guards it like a bump. `off` unless the operator set HAMH_TOOLS_MODE=on.
         AGENTD_TOOLS_MODE: props.toolsMode,

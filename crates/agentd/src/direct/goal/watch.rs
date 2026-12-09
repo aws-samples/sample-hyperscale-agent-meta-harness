@@ -6,8 +6,9 @@
 //! - `calls` tool calls in a row with an unchanged tree and no new text from the model (a new text or a change of the tree starts the
 //!   count again);
 //! - `window` of wall-clock time since the tree last changed, with at least `min_calls` tool calls in it (a build or a test run that
-//!   takes the whole window is one or two calls, not a poll) counted as no progress, and those at least one sixth of the window's calls
-//!   ([`WINDOW_SHARE`]; issue 1215: a review that made 65 calls of new work and 10 of no progress in 20 minutes is not stopped by the window).
+//!   takes the whole window is one or two calls, not a poll) counted as no progress, and those at least half of the window's calls
+//!   ([`WINDOW_SHARE`]; issues 1215 and 1221: the measured window stops of new work counted up to 32.7 percent of their calls, the polling
+//!   loops 95 percent and up, so a run that reads and plans goes on while most of its calls bring something new).
 //!
 //! A third input: evidence that a command of the engine's user is running ([`Command`], sampled by the module every few seconds,
 //! see [`command`](super::command)). A model that starts a long test run in the background can only wait for it with calls (the shell tool
@@ -121,10 +122,12 @@ pub const MIN_NEW_LINES: usize = 3;
 /// The most distinct lines of one answer that are read; a longer answer is read as far as this.
 const MAX_LINES: usize = 5_000;
 
-/// The window stops only when the calls counted as no progress are at least one in this many of the window's calls (issue 1215): the counted
-/// calls times 6 reach the counted and the credited calls together. A read-only review ended at 10 of 75 (13 percent) goes on; the recorded runs
-/// without the hold (23 to 47 percent counted) and the live stop of 12 of 62 (19 percent) stop where they stopped.
-pub const WINDOW_SHARE: u32 = 6;
+/// The window stops only when the calls counted as no progress are at least one in this many of the window's calls (issues 1215 and 1221): the
+/// counted calls times 2 reach the counted and the credited calls together, so at least half of the window's calls counted. The measured window
+/// stops were all new work and counted 9.1 to 32.7 percent of their calls (a read-only review, a test-failure investigation, reading before a
+/// first test, planning); they go on. The polling loops counted 95.3 percent and up; they stop. The cost: after a long reading stretch a loop
+/// that writes text between its polls runs until its counted calls reach the credited ones, at most the allowance (100) more calls.
+pub const WINDOW_SHARE: u32 = 2;
 
 /// The most CPU readings the watch keeps (a reading every few seconds over the window is a few hundred).
 const MAX_CPU_LOG: usize = 20_000;
@@ -230,6 +233,9 @@ pub struct Watch {
     /// The calls credited since the window began: the last change of the tree, boundary or busy stretch (issue 1215: the share of
     /// [`WINDOW_SHARE`] is taken of the calls of the window, and a busy stretch starts the window's counts again).
     window_new: u32,
+    /// The share of the window ([`Watch::with_window_share`]): `Some(n)`, the window stops only when its counted calls are at least one in `n`
+    /// of its calls; `None`, no share check (the rule before issue 1215).
+    window_share: Option<u32>,
     /// What the calls of the run asked ([`input_key`]) and the lines of what came back ([`output_key`]), for the whole run.
     seen_in: HashSet<u64>,
     seen_lines: HashSet<u64>,
@@ -299,6 +305,7 @@ impl Watch {
             new_budget: 0,
             new_used: 0,
             window_new: 0,
+            window_share: Some(WINDOW_SHARE),
             seen_in: HashSet::new(),
             seen_lines: HashSet::new(),
             open: HashMap::new(),
@@ -320,6 +327,14 @@ impl Watch {
     /// The limits of the wait for helper agents; both off unless given.
     pub fn with_helper_limits(mut self, limits: HelperLimits) -> Self {
         self.helper_limits = limits;
+        self
+    }
+
+    /// The share of the window, for replays of recorded runs: `Some(n)` (n 1 or more; 0 is read as 1) stops the window only when the calls
+    /// counted as no progress are at least one in `n` of its calls; `None` is the rule before issue 1215, with no share check, under which
+    /// earlier runs were recorded. The default is `Some(`[`WINDOW_SHARE`]`)`; the module never calls this, and no setting reaches it.
+    pub fn with_window_share(mut self, share: Option<u32>) -> Self {
+        self.window_share = share.map(|n| n.max(1));
         self
     }
 
@@ -903,13 +918,15 @@ impl Watch {
         }
         // The time a command or a helper agent was seen running is paused, not forgiven: it is left out of the wait and the rest stays.
         let waited = elapsed.saturating_sub(self.protected);
-        // Issue 1215: the window stops only when the calls counted as no progress are at least one sixth of its calls
-        // ([`WINDOW_SHARE`]); a window whose calls are nearly all new work is a run that reads and checks, not a poll.
-        let counted_share = u64::from(self.calls_since_change) * u64::from(WINDOW_SHARE);
-        let window_calls = u64::from(self.calls_since_change) + u64::from(self.window_new);
+        // Issues 1215 and 1221: the window stops only when the calls counted as no progress are at least half of its calls
+        // ([`WINDOW_SHARE`]); a window in which most calls brought something new is a run that reads and plans, not a poll.
+        let share_met = self.window_share.is_none_or(|n| {
+            u64::from(self.calls_since_change) * u64::from(n)
+                >= u64::from(self.calls_since_change) + u64::from(self.window_new)
+        });
         if waited >= self.limits.window
             && self.calls_since_change >= self.limits.min_calls
-            && counted_share >= window_calls
+            && share_met
         {
             let view = self.cpu_view(self.limits.window);
             if let CpuView::Progress { pct, span } = view {

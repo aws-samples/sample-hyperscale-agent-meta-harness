@@ -2596,6 +2596,13 @@
             },
             "type": "array"
           },
+          "secretRepair": {
+            "description": "Protocol 1.81.0: `false` switches off the one repair attempt the harness starts itself when the delivery gate refused\nthe run for secret findings alone, from the user's `run.secret_repair`. Absent (the default) and `true` leave it on; only `false`\nis ever sent or stored, so a request that keeps the default is byte for byte the request of protocol 1.80.0. A stage that predates\nthe member refuses a request that holds it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "skills": {
             "description": "Protocol 1.38.0: the skills the engine may load on demand, folders of files that agentd writes beside the rules (outside the\nrepository). At most [`crate::direct::MAX_SKILLS`] skills, with no limit on the files of a skill or their size; [`crate::direct::check_skills`]\nis the one validator of `ham`, control-api and agentd. The request as a whole is held to [`crate::direct::MAX_REQUEST_BYTES`]. Empty\n(the default, and what an old client sends) is left out of the stored request, so an agentd image that predates the member can still parse it.",
             "items": {
@@ -2902,7 +2909,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.80.0"
+    "version": "1.81.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

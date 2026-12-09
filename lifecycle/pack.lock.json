@@ -11,7 +11,7 @@
     ".agents/skills/lifecycle-loop/SKILL.md": "463d4b15b4d4a35e45d5090d6630e23a6d5c21a0097fb1d440a3da96281b8334",
     ".agents/skills/lifecycle-research/SKILL.md": "273440420e126a48e66c07b6417bf8a38b648f96554a92b03fd6c1edaf408e30",
     ".agents/skills/lifecycle-tdd/SKILL.md": "9bf5e4694f07871c18bef3dff559a49359600ddac61706a2de17b68d0b56afc6",
-    "AGENTS.md": "013a79d860c2da60d3dcd8debda7daa10b6f4b4aa5983aa6fa1f95d5791bce8a"
+    "AGENTS.md": "ed5d1e576634d43fb170c0a766a99bf75da8352ed4a84bc8534e82f8b0879826"
   },
-  "version": "1.24.0"
+  "version": "1.25.0"
 }

@@ -35,6 +35,8 @@ fn slice(last: bool) -> Option<DirectSlice> {
         restore_head: None,
         sessions_before: None,
         brief: None,
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
     })
 }
 
@@ -121,6 +123,8 @@ async fn second_slice(
         restore_head: Some(restore_head.to_string()),
         sessions_before: Some(1),
         brief: Some(BRIEF.to_string()),
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
     });
     let _ = head;
     validate_direct_invocation(&d2.req).expect("the invocation of slice 2 is valid");
@@ -235,6 +239,8 @@ fn b688_only_an_invocation_from_turn_two_with_both_shas_restores() {
         restore_head: Some("b".repeat(40)),
         sessions_before: Some(1),
         brief: Some("  ".into()),
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
     });
     assert_eq!(
         Restored::of(&req),

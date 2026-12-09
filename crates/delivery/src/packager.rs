@@ -83,6 +83,8 @@ pub struct Packager<B, T> {
     pub git: Git,
     pub bucket: String,
     pub work_root: PathBuf,
+    /// Issue 470 review: the pinned gitleaks (`GITLEAKS_BIN`) that scans the engine's text before it leaves (`crate::outgoing`).
+    pub gitleaks_bin: PathBuf,
 }
 
 /// `<repo>-<runId>-<sha7>`.
@@ -695,6 +697,10 @@ pub struct Packaged {
     pub ready: DeliveryReadyPayload,
     #[serde(rename = "copyDiffers", skip_serializing_if = "Option::is_none")]
     pub copy_differs: Option<CopyAnswer>,
+    /// Issue 1226 (F2): what the scan of the zips' texts left out (the count of the places and their fields, never a value); `None` when
+    /// nothing was. Like `copyDiffers` it is no part of the payload: `finalize` reads it for one sentence of `run.completed`.
+    #[serde(rename = "leftOut", skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<crate::outgoing::LeftOutSummary>,
 }
 
 /// The plan's record as the zip names it (`runs/<run>/evidence/direct.json` in the bucket).
@@ -799,7 +805,56 @@ enum Body {
     File(PathBuf),
 }
 
+impl Body {
+    fn source(&self) -> crate::outgoing::Source {
+        match self {
+            Body::Bytes(b) => crate::outgoing::Source::Bytes(b.clone()),
+            Body::File(f) => crate::outgoing::Source::File(f.clone()),
+        }
+    }
+}
+
 impl<B: Blobs, T: Artifacts> Packager<B, T> {
+    /// Issue 470, second review (N1, N2): scans EVIDENCE.md of both zips (`evidence_md` is the evidence zip's) and every evidence
+    /// object in `rest` as they will be zipped, and puts the body that leaves out what the scan flagged in place of each flagged one.
+    /// `repo.bundle` is the code, which the gate scanned; it is not scanned again. Answers what it left out (issue 1226, F2).
+    async fn leave_out(
+        &self,
+        run_id: &str,
+        rest: &mut BTreeMap<String, Body>,
+        evidence_md: &mut Body,
+    ) -> Result<Option<crate::outgoing::LeftOutSummary>, DeliveryError> {
+        let names: Vec<String> = rest
+            .keys()
+            .filter(|k| k.as_str() != "repo.bundle")
+            .cloned()
+            .collect();
+        let mut texts: Vec<crate::outgoing::Outgoing> = names
+            .iter()
+            .map(|n| crate::outgoing::Outgoing::new(n.as_str(), rest[n].source()))
+            .collect();
+        texts.push(crate::outgoing::Outgoing::new(
+            "EVIDENCE.md of the evidence zip",
+            evidence_md.source(),
+        ));
+        let left =
+            crate::outgoing::leave_out_flagged(&self.gitleaks_bin, &self.work_root, &texts).await?;
+        if let Some(line) = crate::outgoing::log_line("packager", run_id, &left) {
+            eprintln!("{line}");
+        }
+        let summary = crate::outgoing::summary(&texts, &left);
+        for (i, l) in left.into_iter().enumerate() {
+            let Some(l) = l else { continue };
+            match names.get(i) {
+                Some(n) => {
+                    rest.insert(n.clone(), Body::Bytes(l.body));
+                }
+                None => *evidence_md = Body::Bytes(l.body),
+            }
+        }
+        Ok(summary)
+    }
+
     pub async fn package(&self, r: &PackageRequest) -> Result<DeliveryReadyPayload, DeliveryError> {
         Ok(Box::pin(self.package_all(r)).await?.ready)
     }
@@ -808,6 +863,26 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
     pub async fn package_all(&self, r: &PackageRequest) -> Result<Packaged, DeliveryError> {
         check_request(r)?;
         let work = scratch(&self.work_root, "package-")?;
+        // Issue 470: a run whose history the validator flattened is packaged from the export it published, one commit of the final tree
+        // (on the run's base, or a root commit for a zip).
+        let (head, export) = crate::export::delivered_head(
+            &self.git,
+            &self.blobs,
+            work.path(),
+            &r.run_id,
+            &r.head_sha,
+        )
+        .await?;
+        let flattened;
+        let r = if let Some(parent) = export {
+            let mut copy = r.clone();
+            copy.head_sha = head;
+            copy.base_sha = parent.or(copy.base_sha);
+            flattened = copy;
+            &flattened
+        } else {
+            r
+        };
         let loaded = load_verified(
             &self.git,
             &self.blobs,
@@ -880,20 +955,27 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
             }
         }
         // Issue 1112: EVIDENCE.md says what the zip's own copy of the plan's record says, so it is written after the record is read.
-        rest.insert(
-            "EVIDENCE.md".into(),
-            Body::Bytes(
-                render_evidence_all(
-                    r,
-                    zip_holds.as_deref(),
-                    copy.as_ref(),
-                    &plan,
-                    record.as_ref(),
-                    ZipKind::Source,
-                )
-                .into_bytes(),
-            ),
-        );
+        // Issue 1116: the evidence zip has its own, whose list names what this zip holds and the source zip for `src/` and `repo.bundle`.
+        let render = |zip: ZipKind| {
+            render_evidence_all(
+                r,
+                zip_holds.as_deref(),
+                copy.as_ref(),
+                &plan,
+                record.as_ref(),
+                zip,
+            )
+            .into_bytes()
+        };
+        rest.insert("EVIDENCE.md".into(), Body::Bytes(render(ZipKind::Source)));
+        let mut evidence_md = Body::Bytes(render(ZipKind::Evidence));
+        // Issue 470, second review (N1, N2): the engine's words leave in EVIDENCE.md as rendered and in every evidence object as it is
+        // zipped (`evidence/direct.json` with its summary, stop reason, errors and attempt details; `evidence/test-report.json` with each
+        // step's output). Each is scanned with the pinned gitleaks before any zip is written; what the scan flags is left out, with the
+        // harness sentence in its place, and the code is delivered. Nothing goes into a zip unscanned.
+        let left_out = self
+            .leave_out(&r.run_id, &mut rest, &mut evidence_md)
+            .await?;
 
         let when = zip_time(self.git.commit_time(repo, &r.head_sha).await?);
         let zip_path = work.path().join(format!("{top}.zip"));
@@ -916,21 +998,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         // The evidence tree alone: EVIDENCE.md, evidence/ and their manifest.
         let mut evidence = rest;
         evidence.remove("repo.bundle");
-        // Issue 1116: its own EVIDENCE.md, whose list names what this zip holds and the source zip for `src/` and `repo.bundle`.
-        evidence.insert(
-            "EVIDENCE.md".into(),
-            Body::Bytes(
-                render_evidence_all(
-                    r,
-                    zip_holds.as_deref(),
-                    copy.as_ref(),
-                    &plan,
-                    record.as_ref(),
-                    ZipKind::Evidence,
-                )
-                .into_bytes(),
-            ),
-        );
+        evidence.insert("EVIDENCE.md".into(), evidence_md);
         let ev_top = format!("{top}-evidence");
         let ev_path = work.path().join(format!("{ev_top}.zip"));
         write_zip(&ev_path, None, &ev_top, &evidence, when)?;
@@ -953,6 +1021,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 pr_url: r.pr_url.clone(),
             },
             copy_differs: copy.map(|c| c.answer()),
+            left_out,
         })
     }
 

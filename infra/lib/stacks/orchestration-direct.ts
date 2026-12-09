@@ -1,5 +1,5 @@
 // Orchestration stack of stage `direct`: the `run-session` Lambda, the Standard state
-// machine `hamh-direct-run` (statemachines/direct.asl.json, 25 states), and what clears a run whose execution ended ABORTED, FAILED or
+// machine `hamh-direct-run` (statemachines/direct.asl.json, 28 states), and what clears a run whose execution ended ABORTED, FAILED or
 // TIMED_OUT: the EventBridge rule `hamh-direct-run-ended` starts the small Standard machine `hamh-direct-run-ended`
 // (statemachines/direct-run-ended.asl.json), which calls run-session every five minutes until it answers. An asynchronous Lambda target
 // gives up after two retries in three minutes, so a run whose execution failed while the function could not start would stay `active`.
@@ -154,6 +154,9 @@ export class DirectOrchestrationStack extends Stack {
         Resource: ["bundle", "summary.json", "test-report.json"].map((k) => `${bucketArn}/runs/*/agents/direct/turns/*/${k}`) },
       // The delivery decision, written once; the packager zips it.
       { Sid: "Evidence", Effect: "Allow", Action: ["s3:PutObject", "s3:GetObject"], Resource: `${bucketArn}/runs/*/evidence/direct.json` },
+      // Issue 470: plan-repair sets the delivery decision of a refused head aside, so the plan after the one repair session decides afresh. The
+      // one key, the current object only (the bucket keeps the earlier version), no version delete.
+      { Sid: "SetAsideDecision", Effect: "Allow", Action: ["s3:DeleteObject"], Resource: `${bucketArn}/runs/${"?".repeat(26)}/evidence/direct.json` },
       // The service's own records of a run's slices (what each restored and how it ended), written once each. Outside agents/direct/, which the microVM writes.
       { Sid: "SliceRecords", Effect: "Allow", Action: ["s3:PutObject", "s3:GetObject"], Resource: `${bucketArn}/runs/*/slices/*` },
       // The checked copy of the clean-checkout test report: plan-delivery writes it create-only and the packager zips it into evidence/.

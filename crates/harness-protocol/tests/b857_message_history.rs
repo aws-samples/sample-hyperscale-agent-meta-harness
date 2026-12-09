@@ -208,7 +208,15 @@ fn b857_the_slice_member_of_the_invocation_is_unchanged() {
     members.sort_unstable();
     assert_eq!(
         members,
-        ["baseSha", "brief", "last", "restoreHead", "sessionsBefore"]
+        [
+            "baseSha",
+            "brief",
+            "last",
+            "restoreHead",
+            "secretFindings",
+            "secretFindingsLeftOut",
+            "sessionsBefore"
+        ]
     );
     assert_eq!(slice["additionalProperties"], false);
     assert_eq!(slice["required"], json!(["last"]));

@@ -753,6 +753,8 @@ async fn session_that_hands_over(label: &str) -> (Direct, String, String, Vec<u8
                     restore_head: None,
                     sessions_before: None,
                     brief: None,
+                    secret_findings: Vec::new(),
+                    secret_findings_left_out: 0,
                 });
             },
             ..Case::default()
@@ -829,6 +831,8 @@ async fn second_session(base: &str, head: &str, scanner: bool) -> Direct {
         restore_head: Some(head.to_string()),
         sessions_before: Some(1),
         brief: None,
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
     });
     validate_direct_invocation(&d2.req).expect("the invocation of session 2 is valid");
     d2

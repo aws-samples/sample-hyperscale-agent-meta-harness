@@ -802,6 +802,11 @@ class World:
         """The generation of a Go module store bucket name, None for any other name."""
         return next((g for g in ("current", "legacy", QA2) if bucket.startswith(gen_text("hamh-direct-gomod-", g))), None)
 
+    @staticmethod
+    def toolchain_bucket_gen(bucket: str):
+        """The generation of a toolchain store bucket name (issue 1188), None for any other name."""
+        return next((g for g in ("current", "legacy", QA2) if bucket.startswith(gen_text("hamh-direct-toolchain-", g))), None)
+
     def account(self) -> str:
         return self.scenario.get("account", ACCOUNT)
 
@@ -866,6 +871,10 @@ class World:
             instances = self.has_instances_part(gen)
         self.w["n_deploys"] = self.w.get("n_deploys", 0) + 1
         model = stage_model(bool(self.scenario.get("nine_stacks") or instances or self.scenario.get("instances_part")), self.account(), self.region(), gen)
+        if self.scenario.get("toolchain_store") and "packages" in model:
+            # Issue 1188: the scenario `toolchain_store` gives the packages stack the toolchain store as well (its bucket policy lets the identities of
+            # gomod_delete_patterns delete; no Object Lock)
+            model["packages"]["resources"].append(("ToolchainStore", "AWS::S3::Bucket", gen_text(f"hamh-direct-toolchain-{self.account()}", gen)))
         for short, spec in model.items():
             name = gen_text(f"hamh-direct-{short}", gen)
             self.w["stacks"][name] = {"status": status, "outputs": {k: f"value-of-{k}" for k in spec.get("exports", {})}, "exports": dict(spec.get("exports", {})),
@@ -2289,6 +2298,9 @@ class Cli:
         gomod = gomod_gen is not None
         # the bucket policy of the Go module store lets only the operator (and the runner's role) delete: another identity is refused per version
         denied = gomod and not self.world.caller_may_delete_gomod(gomod_gen)
+        # issue 1188: the toolchain store's bucket policy names the same identities for its deletes; it has no Object Lock, so nothing of it is locked
+        toolchain_gen = self.world.toolchain_bucket_gen(bucket)
+        denied = denied or (toolchain_gen is not None and not self.world.caller_may_delete_gomod(toolchain_gen))
 
         def locked(key, vid):
             return gomod and not any(v["marker"] for v in vs.get(key, []) if v["id"] == vid)
@@ -2333,9 +2345,10 @@ class Cli:
 
     def s3api__get_bucket_policy(self) -> None:
         bucket = self.opts.get("--bucket")
-        if self.world.gomod_bucket_gen(bucket) is None or not self.world.bucket_exists(bucket):
+        gen = self.world.gomod_bucket_gen(bucket) or self.world.toolchain_bucket_gen(bucket)
+        if gen is None or not self.world.bucket_exists(bucket):
             raise AwsError("An error occurred (NoSuchBucketPolicy) when calling the GetBucketPolicy operation: The bucket policy does not exist", 254)
-        patterns = self.world.gomod_delete_patterns(self.world.gomod_bucket_gen(bucket))
+        patterns = self.world.gomod_delete_patterns(gen)
         policy = {"Version": "2012-10-17", "Statement": [{"Sid": "DenyDeletesFromOtherPrincipals", "Effect": "Deny", "Principal": "*",
                                                           "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:BypassGovernanceRetention"],
                                                           "Resource": f"arn:aws:s3:::{bucket}/*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": patterns}}}]}

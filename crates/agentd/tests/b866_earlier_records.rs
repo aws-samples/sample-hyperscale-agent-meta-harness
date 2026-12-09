@@ -858,6 +858,8 @@ async fn second_session(
         restore_head: Some(restore_head.to_string()),
         sessions_before: Some(1),
         brief: None,
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
     });
     d2
 }

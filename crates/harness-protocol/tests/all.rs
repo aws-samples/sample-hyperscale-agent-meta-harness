@@ -15,6 +15,8 @@ mod b1037_review_default_text;
 
 mod b1062_wording_1_77_0;
 
+mod b458_repair_prompt;
+
 mod b593_completion_key;
 
 mod b600_service_report;

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// How the words a person reads in a run's events name the engine (`Cline`). `agentd` outside `src/engine/` names no engine,
 /// so every event text that names the engine takes the name from here; an engine this build has no name for is "the engine".
@@ -109,6 +110,58 @@ pub fn launch_env(engine: &str, settings: &UserSettings) -> BTreeMap<String, Str
         env.insert(var.to_string(), limit.millis().to_string());
     }
     env
+}
+
+/// Issue 1195: the engine's variable for the idle limit of one Bedrock model request (fork patch 0017: whole milliseconds from 60,000 to
+/// 3,600,000; unset, the runtime's own timer ends a silent request after about 360 s).
+pub const MODEL_IDLE_ENV: &str = "CLINE_MODEL_IDLE_TIMEOUT_MS";
+/// The bounds patch 0017 accepts for [`MODEL_IDLE_ENV`], in milliseconds.
+pub const MODEL_IDLE_MIN_MS: u64 = 60_000;
+pub const MODEL_IDLE_MAX_MS: u64 = 3_600_000;
+/// How far under the run's silence limit the engine's idle limit sits. The first minute covers the engine's overshoot: Bun lets a silent
+/// request run up to about a minute past its value (patch 0017, measured on the compiled binary: 64 s for 60,000, 480 s for 420,000, 360 s
+/// for its 300 s default). The second minute is a margin, not a measurement: the watchdog's clock starts at the engine's last line, which
+/// can come before the connection's last byte. With one minute the two limits would race. Issue 546's live silence measurement can move it.
+pub const MODEL_IDLE_MARGIN_S: u64 = 120;
+
+/// The idle limit a Cline launch carries in [`MODEL_IDLE_ENV`], and the run's silence limit it was made from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelIdleLimit {
+    ms: u64,
+    silence_s: u64,
+}
+
+impl ModelIdleLimit {
+    /// The value of the variable, in milliseconds.
+    pub fn ms(self) -> u64 {
+        self.ms
+    }
+
+    /// The run's silence limit, in seconds, that the value was made from.
+    pub fn silence_s(self) -> u64 {
+        self.silence_s
+    }
+}
+
+/// Issue 1195: the idle limit of one model request that a launch of `engine` carries for a run whose silence limit is `silence`: the
+/// silence less [`MODEL_IDLE_MARGIN_S`], in milliseconds, held to [`MODEL_IDLE_MIN_MS`]..[`MODEL_IDLE_MAX_MS`] (780,000 for the default
+/// 900 s). The engine then ends a silent request before the harness's silence watchdog does, so the idle-timeout ladder (issues 1130 and
+/// 1138) handles it and not the silence path that asks a person. `None` for every engine but Cline: the second engine reads no such
+/// variable, and the fake engine needs none.
+pub fn model_idle_limit(engine: &str, silence: Duration) -> Option<ModelIdleLimit> {
+    (engine == "cline").then(|| {
+        let silence_s = silence.as_secs();
+        let ms = silence_s
+            .saturating_sub(MODEL_IDLE_MARGIN_S)
+            .saturating_mul(1_000)
+            .clamp(MODEL_IDLE_MIN_MS, MODEL_IDLE_MAX_MS);
+        ModelIdleLimit { ms, silence_s }
+    })
+}
+
+/// [`model_idle_limit`] as the variable of the launch.
+pub fn model_idle_env(engine: &str, silence: Duration) -> Option<(&'static str, String)> {
+    model_idle_limit(engine, silence).map(|l| (MODEL_IDLE_ENV, l.ms.to_string()))
 }
 
 /// The command time limit the configuration of `engine` must carry: for the second engine the user's limit, else

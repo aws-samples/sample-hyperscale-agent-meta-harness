@@ -146,6 +146,8 @@ async fn b892_the_copy_of_a_stop_that_holds_the_whole_history_is_restored_by_the
         restore_head: Some(stop_head.clone()),
         sessions_before: Some(1),
         brief: None,
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
     });
     validate_direct_invocation(&d2.req).expect("the invocation of session 2 is valid");
     let (_, resp) = d2.invoke().await;

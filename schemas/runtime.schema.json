@@ -1641,6 +1641,19 @@
             "null"
           ]
         },
+        "secretFindings": {
+          "description": "Protocol 1.81.0: the slice is the one repair attempt of a run that the delivery gate refused for secret findings\nalone. Each finding names the scanner's rule id, the path, the start line and the full commit, never the matched text, the line\nor a fingerprint. agentd opens the slice's first prompt with [`secret_repair_prompt`]. Empty (the default, left off the wire) for\nevery other slice, so the invocation of such a slice is byte for byte the invocation of protocol 1.80.0. At most\n[`MAX_SECRET_FINDINGS`].",
+          "items": {
+            "$ref": "#/$defs/SecretFinding"
+          },
+          "type": "array"
+        },
+        "secretFindingsLeftOut": {
+          "description": "Protocol 1.81.0: how many findings of the repair slice the scan reported past the [`MAX_SECRET_FINDINGS`] that\n`secretFindings` lists; the prompt names the count. Zero (the default, left off the wire) for every other slice.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "sessionsBefore": {
           "description": "Turn 2 and later: how many engine sessions the earlier slices used, so the `new-session` events of this slice go on counting.",
           "format": "uint32",
@@ -3728,6 +3741,33 @@
       },
       "required": [
         "entries"
+      ],
+      "type": "object"
+    },
+    "SecretFinding": {
+      "additionalProperties": false,
+      "description": "One finding of the delivery gate's secret scan as the harness may show and store it: the rule id, the path, the start\nline and the full commit id. It never carries the matched text, the line's content or a fingerprint.",
+      "properties": {
+        "commit": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "ruleId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ruleId",
+        "path",
+        "line",
+        "commit"
       ],
       "type": "object"
     },

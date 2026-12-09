@@ -519,6 +519,10 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
     for lost in &v.lost[first..] {
         lines.push(lost.card_row());
     }
+    // Issue 470: the run's one repair attempt after a refusal for secret findings alone, and whose outcome the label is.
+    if let Some(repair) = &v.secret_repair {
+        lines.push(repair.card_row());
+    }
     lines.push(format!("PR        {}", v.pr_url.clone().unwrap_or_else(na)));
     lines.push(format!("Zip       {zip}"));
     lines.push(format!("{LINK_LABEL}{link}"));

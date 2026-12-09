@@ -385,7 +385,12 @@ describe("bundle-validator and packager roles (no secrets, no CodeCommit)", () =
     expect(put.Resource).toBe(`${BUCKET}/runs/*/deliverable/changes.json`);
     // Its writes are the verified bundle and the record, nothing beside the zips.
     const writers = st.filter((x) => list(x.Action).includes("s3:PutObject"));
-    expect(writers.map((x) => x.Sid).sort()).toEqual(["WriteChangeRecord", "WriteVerifiedBundle"]);
+    expect(writers.map((x) => x.Sid).sort()).toEqual(["WriteChangeRecord", "WriteExportRecord", "WriteVerifiedBundle"]);
+    // Issue 470: and the record of a flattened export, at its one key, which no other delivery role may write.
+    const exportKey = `${bucketArn("direct")}/runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/export.json`;
+    expect(iamAllows(st, "s3:PutObject", exportKey)).toBe(true);
+    expect(iamAllows(statements(t, "hamh-direct-packager"), "s3:PutObject", exportKey)).toBe(false);
+    expect(iamAllows(statements(t, "hamh-direct-repo-gateway"), "s3:PutObject", exportKey)).toBe(false);
     // The packager's zip rule does not reach it, and the packager cannot overwrite it.
     const key = `${bucketArn("direct")}/runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/changes.json`;
     expect(iamAllows(statements(t, "hamh-direct-packager"), "s3:PutObject", key)).toBe(false);

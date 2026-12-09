@@ -12,10 +12,11 @@
 //! test run wrote lists as `root root`, while the checkout, which agentd gives to the engine's user by name, lists as the engine's). The
 //! repository itself passes git's check because agentd gave it and its `.git` to the engine's user; the worktree's folder was made later.
 //!
-//! The fix is in the engine's own environment (`engine::launch::base_env`): git's `safe.directory` setting for the run's repository, for
-//! what is inside it and for what is inside the run's temp folder. These tests start real git with the launch agentd builds for each
-//! engine. A normal user cannot make a folder of another user, so the first tests use git's own switch for "these paths are another
-//! user's" (`GIT_TEST_ASSUME_DIFFERENT_OWNER`), and each of them first shows that git refuses without agentd's settings. The last test has
+//! The fix is in the engine's own home (issue 1214: `<home>/.gitconfig`, `workspace::write_engine_gitconfig`, not git's variables in the
+//! engine's environment): git's `safe.directory` setting for the run's repository, for what is inside it and for what is inside the run's
+//! temp folder. These tests start real git with the launch agentd builds for each engine. A normal user cannot make a folder of another
+//! user, so the first tests use git's own switch for "these paths are another user's" (`GIT_TEST_ASSUME_DIFFERENT_OWNER`), and each of them
+//! first shows that git refuses without agentd's settings (a `HOME` that has no `.gitconfig`). The last test has
 //! two real owners and needs root (it is listed as ignored; run it as root in a container, `crates/agentd/AGENTS.md`).
 #![allow(clippy::unwrap_used)]
 
@@ -23,8 +24,7 @@
 use crate::common;
 
 use agentd::engine::launch::{
-    BaseEnv, GIT_CONFIG_COUNT, GIT_CONFIG_COUNT_MAX, Launch, SAFE_DIRECTORY, Standalone,
-    add_git_safe_directories, base_env, git_safe_directories, standalone,
+    BaseEnv, Launch, SAFE_DIRECTORY, Standalone, base_env, git_safe_directories, standalone,
 };
 use agentd::engine::user_settings::UserSettings;
 use agentd::engine::{LaunchSpec, chown_tree, engine_identity, spawn};
@@ -136,25 +136,46 @@ fn b859_an_older_git_fails_a_round_of_ci_and_is_named_outside_one() {
     }
 }
 
-/// What of the engine's environment a git command of the engine's shell reads: git's own variables, the home and the temp folder.
+/// What of the engine's environment a git command of the engine's shell reads: the home, whose `.gitconfig` holds the settings, and the
+/// temp folder. Without the settings the home is a folder beside the launch's that holds no `.gitconfig`.
 fn git_part(env: &BTreeMap<String, String>, with_settings: bool) -> BTreeMap<String, String> {
-    env.iter()
-        .filter(|(k, _)| {
-            matches!(k.as_str(), "HOME" | "TMPDIR") || (with_settings && k.starts_with("GIT_"))
-        })
+    let mut part: BTreeMap<String, String> = env
+        .iter()
+        .filter(|(k, _)| matches!(k.as_str(), "HOME" | "TMPDIR"))
         .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if !with_settings {
+        let bare = Path::new(&env["HOME"]).with_file_name("home-without-gitconfig");
+        std::fs::create_dir_all(&bare).unwrap();
+        assert!(!bare.join(".gitconfig").exists());
+        part.insert("HOME".to_string(), bare.display().to_string());
+    }
+    part
+}
+
+/// The values of `safe.directory` in the launch's `<home>/.gitconfig`, read by git from that file alone.
+fn home_values(env: &BTreeMap<String, String>) -> Vec<String> {
+    let out = Command::new("git")
+        .args(["config", "--file"])
+        .arg(Path::new(&env["HOME"]).join(".gitconfig"))
+        .args(["--get-all", SAFE_DIRECTORY])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
         .collect()
 }
 
 /// `git <args>` in `dir` as a command of the engine's shell would run it, with every path counted as another user's. No system
-/// configuration of the build machine is read; the global one is the (empty) home of the launch. Returns whether git succeeded and what it
+/// configuration of the build machine is read; the global one is the `.gitconfig` of the home `env` names. Returns whether git succeeded and what it
 /// printed on standard error.
 fn engine_git(env: &BTreeMap<String, String>, dir: &Path, args: &[&str]) -> (bool, String) {
     let (code, _, err) = engine_run(env, dir, &[&["git"][..], args].concat());
     (code == Some(0), err)
 }
 
-/// `argv` in `dir` the same way: a command of the engine's shell that starts git through another program (`env -u NAME git ...`).
+/// `argv` in `dir` the same way: a command of the engine's shell that starts git through another program (`env NAME=VALUE git ...`).
 /// Returns the exit code and what the command printed on standard output and on standard error.
 fn engine_run(
     env: &BTreeMap<String, String>,
@@ -304,13 +325,9 @@ fn b859_a_repository_outside_the_runs_folders_is_still_refused() {
                 other.display()
             );
         }
-        // No value is the wildcard, and each one names the repository or the temp folder of this launch.
-        let values: Vec<&String> = launch
-            .env
-            .iter()
-            .filter(|(k, _)| k.starts_with("GIT_CONFIG_VALUE_"))
-            .map(|(_, v)| v)
-            .collect();
+        // No value is the wildcard, and each one names the repository or the temp folder of this launch (read from the launch's
+        // `<home>/.gitconfig` with `git config --file`).
+        let values = home_values(&launch.env);
         assert!(
             !values.is_empty(),
             "{engine}: the launch carries no git setting"
@@ -321,104 +338,117 @@ fn b859_a_repository_outside_the_runs_folders_is_still_refused() {
         );
         for v in values {
             assert!(
-                *v == repo || *v == format!("{repo}/*") || *v == format!("{tmp}/*"),
+                v == repo || v == format!("{repo}/*") || v == format!("{tmp}/*"),
                 "{engine}: {v}"
             );
         }
     }
 }
 
-/// `env` with one value of its sequence of git settings left out, and the sequence numbered again.
+/// `env` with its `HOME` moved to a new folder beside the launch's whose `.gitconfig` holds the launch's values of `safe.directory` but
+/// `value` (written by git itself, `git config --file <f> --add`).
 fn without_value(env: &BTreeMap<String, String>, value: &str) -> BTreeMap<String, String> {
-    let count: usize = env[GIT_CONFIG_COUNT].parse().unwrap();
-    let kept: Vec<(String, String)> = (0..count)
-        .map(|n| {
-            (
-                env[&format!("GIT_CONFIG_KEY_{n}")].clone(),
-                env[&format!("GIT_CONFIG_VALUE_{n}")].clone(),
-            )
-        })
-        .filter(|(_, v)| v != value)
-        .collect();
-    assert_eq!(kept.len() + 1, count, "the sequence holds {value} once");
-    let mut out: BTreeMap<String, String> = env
-        .iter()
-        .filter(|(k, _)| !k.starts_with("GIT_CONFIG_"))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    out.insert(GIT_CONFIG_COUNT.to_string(), kept.len().to_string());
-    for (n, (k, v)) in kept.into_iter().enumerate() {
-        out.insert(format!("GIT_CONFIG_KEY_{n}"), k);
-        out.insert(format!("GIT_CONFIG_VALUE_{n}"), v);
+    let values = home_values(env);
+    let kept: Vec<&String> = values.iter().filter(|v| *v != value).collect();
+    assert_eq!(kept.len() + 1, values.len(), "the home holds {value} once");
+    let home = Path::new(&env["HOME"]).with_file_name("home-without-one-value");
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join(".gitconfig");
+    let _ = std::fs::remove_file(&file);
+    for v in kept {
+        let out = Command::new("git")
+            .args(["config", "--file"])
+            .arg(&file)
+            .args(["--add", SAFE_DIRECTORY, v])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
     }
+    let mut out = env.clone();
+    out.insert("HOME".to_string(), home.display().to_string());
     out
 }
 
 /// A command of the engine's shell that brings git settings of its own in its environment (`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=...
-/// git ...`, as two commands of the saved runs did) replaces the run's sequence for that command: git reads one sequence, the one its
-/// count names. The pages and the crate's contract say so; this test holds git to it. The repository itself is used, whose value has no
-/// pattern, so the test runs with every git that knows `safe.directory`.
+/// git ...`, as two commands of the saved runs did) keeps the run's values (issue 1214): they are in the engine's `<home>/.gitconfig`, which
+/// git reads beside the command's own sequence. The repository itself is used, whose value has no pattern, so the test runs with every git
+/// that knows `safe.directory`.
 #[test]
-fn b859_a_command_with_its_own_count_loses_the_runs_settings() {
+fn b859_a_command_with_its_own_count_keeps_the_runs_settings() {
     for engine in ENGINES {
         let root = scratch(&format!("b859-own-{engine}"));
         let launch = launch_of(engine, &root);
         let repo = &launch.cwd;
         git(repo, &["init", "-q", "-b", "main"]);
-        let env = git_part(&launch.env, true);
-
-        // The trigger: with the run's settings git works in the repository although every path counts as another user's.
-        let (ok, err) = engine_git(&env, repo, &["status", "--porcelain"]);
-        assert!(ok, "{engine}: TRIGGER NOT PRESENT: {err}");
-
-        // The command's own sequence of one setting takes the place of the run's three.
-        let mut own = env.clone();
-        for (k, v) in [
-            (GIT_CONFIG_COUNT, "1"),
+        let own_count = [
+            ("GIT_CONFIG_COUNT", "1"),
             ("GIT_CONFIG_KEY_0", "core.abbrev"),
             ("GIT_CONFIG_VALUE_0", "12"),
-        ] {
-            own.insert(k.to_string(), v.to_string());
-        }
-        let (ok, err) = engine_git(&own, repo, &["status", "--porcelain"]);
+        ];
+
+        // The trigger: without the run's settings (a home with no `.gitconfig`) the command's own sequence leaves git's owner check deciding.
+        let mut bare = git_part(&launch.env, false);
+        bare.extend(own_count.map(|(k, v)| (k.to_string(), v.to_string())));
+        let (ok, err) = engine_git(&bare, repo, &["status", "--porcelain"]);
         assert!(
             !ok && err.contains(REFUSED),
-            "{engine}: git read the run's settings beside the command's own: {err}"
+            "{engine}: TRIGGER NOT PRESENT: {err}"
         );
+
+        // With the launch's home the command's own sequence of one setting and the run's three are both read.
+        let mut own = git_part(&launch.env, true);
+        own.extend(own_count.map(|(k, v)| (k.to_string(), v.to_string())));
+        let (ok, err) = engine_git(&own, repo, &["status", "--porcelain"]);
+        assert!(
+            ok,
+            "{engine}: git lost the run's settings beside the command's own: {err}"
+        );
+        let (code, out, _) = engine_run(&own, Path::new("/"), &["git", "config", "core.abbrev"]);
+        assert_eq!((code, out.as_str()), (Some(0), "12"), "{engine}");
     }
 }
 
 /// The pages name one way to run a command with git's own owner check: a rule tells the engine to start it with
-/// `env -u GIT_CONFIG_COUNT`. Without the count git reads none of the run's values, whatever pairs the environment still holds. This test
-/// holds git to it, with the command line of the pages.
+/// `git -c safe.directory=`. An empty value resets git's list (git's Documentation/config/safe.adoc), so the run's values in the home no
+/// longer decide for that command. A command that names its own `GIT_CONFIG_GLOBAL` (or `HOME`) reads none of them. This test holds git to
+/// both, with the command lines of the pages.
 #[test]
-fn b859_a_command_without_the_count_gets_gits_owner_check_back() {
+fn b859_an_empty_safe_directory_gets_gits_owner_check_back() {
     for engine in ENGINES {
         let root = scratch(&format!("b859-unset-{engine}"));
         let launch = launch_of(engine, &root);
         let repo = &launch.cwd;
         git(repo, &["init", "-q", "-b", "main"]);
         let env = git_part(&launch.env, true);
-        let unset = ["env", "-u", GIT_CONFIG_COUNT, "git"];
+        let reset = ["git", "-c", "safe.directory="];
         let read = ["config", "--get-all", SAFE_DIRECTORY];
+        let wanted = git_safe_directories(repo, Path::new(&launch.env["TMPDIR"]));
 
         // The trigger: with the run's settings git works in the repository and reads the values.
         let (ok, err) = engine_git(&env, repo, &["status", "--porcelain"]);
         assert!(ok, "{engine}: TRIGGER NOT PRESENT: {err}");
-        let (ok, err) = engine_git(&env, Path::new("/"), &read);
-        assert!(
-            ok,
+        let (code, out, err) =
+            engine_run(&env, Path::new("/"), &[&["git"][..], &read[..]].concat());
+        assert_eq!(
+            (code, out.lines().collect::<Vec<_>>()),
+            (Some(0), wanted.iter().map(String::as_str).collect()),
             "{engine}: TRIGGER NOT PRESENT: git reads no value: {err}"
         );
 
-        let status = [&unset[..], &["status", "--porcelain"][..]].concat();
+        let status = [&reset[..], &["status", "--porcelain"][..]].concat();
         let (code, _, err) = engine_run(&env, repo, &status);
         assert!(
             code != Some(0) && err.contains(REFUSED),
             "{engine}: git still read the run's settings: {code:?} {err}"
         );
         // `git config --get-all` exits 1 and prints nothing for a key that has no value.
-        let (code, out, err) = engine_run(&env, Path::new("/"), &[&unset[..], &read[..]].concat());
+        let mut no_global = env.clone();
+        no_global.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
+        let (code, out, err) = engine_run(
+            &no_global,
+            Path::new("/"),
+            &[&["git"][..], &read[..]].concat(),
+        );
         assert_eq!(
             (code, out.as_str(), err.as_str()),
             (Some(1), "", ""),
@@ -453,66 +483,57 @@ fn block(engine: &str, profile_env: &BTreeMap<String, String>) -> BTreeMap<Strin
     base_env(BaseEnv {
         home: Path::new("/var/lib/agentd/01RUN/direct/home"),
         tmp: Path::new(RUN_TMP),
-        repo: Path::new(RUN_REPO),
         engine,
         profile_env,
         built_in: BTreeMap::new(),
         settings: &UserSettings::default(),
         aws: BTreeMap::new(),
         env_remove: &[],
+        silence: None,
     })
 }
 
+/// A sequence of git settings in git's own variables, `GIT_CONFIG_COUNT` set to `count`.
+fn sequence(count: &str) -> BTreeMap<String, String> {
+    [
+        ("GIT_CONFIG_COUNT", count),
+        ("GIT_CONFIG_KEY_0", "core.autocrlf"),
+        ("GIT_CONFIG_VALUE_0", "false"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
+}
+
+/// The `GIT_` variables of `env`.
+fn git_vars(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    env.iter()
+        .filter(|(k, _)| k.starts_with("GIT_"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// The block of both engines carries no `GIT_` variable of agentd's (issue 1214): the run's values are in the engine's home, not in the
+/// block. A sequence that a source before agentd's brought stays as it is, and git reads it as before.
 #[test]
-fn b859_the_environment_block_of_both_engines_carries_the_settings_after_a_sequence_that_is_there()
-{
-    let wanted = git_safe_directories(Path::new(RUN_REPO), Path::new(RUN_TMP));
+fn b859_the_environment_block_of_both_engines_carries_no_settings_and_keeps_a_sequence_that_is_there()
+ {
     for engine in ENGINES {
         let plain = block(engine, &BTreeMap::new());
-        assert_eq!(plain[GIT_CONFIG_COUNT], "3", "{engine}");
-        for (i, value) in wanted.iter().enumerate() {
-            assert_eq!(
-                plain[&format!("GIT_CONFIG_KEY_{i}")],
-                SAFE_DIRECTORY,
-                "{engine}"
-            );
-            assert_eq!(&plain[&format!("GIT_CONFIG_VALUE_{i}")], value, "{engine}");
-        }
+        assert_eq!(git_vars(&plain), BTreeMap::new(), "{engine}");
 
-        // A sequence that a source before agentd's brought stays as it is, and agentd's values follow it.
-        let own: BTreeMap<String, String> = [
-            (GIT_CONFIG_COUNT, "1"),
-            ("GIT_CONFIG_KEY_0", "core.autocrlf"),
-            ("GIT_CONFIG_VALUE_0", "false"),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
+        let own = sequence("1");
         let kept = block(engine, &own);
-        assert_eq!(kept[GIT_CONFIG_COUNT], "4", "{engine}");
-        assert_eq!(kept["GIT_CONFIG_KEY_0"], "core.autocrlf", "{engine}");
-        assert_eq!(kept["GIT_CONFIG_VALUE_0"], "false", "{engine}");
-        for (i, value) in wanted.iter().enumerate() {
-            assert_eq!(
-                kept[&format!("GIT_CONFIG_KEY_{}", i + 1)],
-                SAFE_DIRECTORY,
-                "{engine}"
-            );
-            assert_eq!(
-                &kept[&format!("GIT_CONFIG_VALUE_{}", i + 1)],
-                value,
-                "{engine}"
-            );
-        }
+        assert_eq!(git_vars(&kept), own, "{engine}");
 
-        // git itself reads the whole sequence: the earlier setting and the three values, in order.
+        // git itself reads the sequence, and with the global file switched off no value of safe.directory: the block names none.
         let read = |key: &str| {
             let out = Command::new("git")
                 .args(["config", "--get-all", key])
                 .current_dir("/")
                 .env_clear()
                 .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-                .envs(git_part(&kept, true))
+                .envs(git_vars(&kept))
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .output()
@@ -523,16 +544,15 @@ fn b859_the_environment_block_of_both_engines_carries_the_settings_after_a_seque
                 .collect::<Vec<_>>()
         };
         assert_eq!(read("core.autocrlf"), ["false"], "{engine}");
-        assert_eq!(read(SAFE_DIRECTORY), wanted, "{engine}");
+        assert_eq!(read(SAFE_DIRECTORY), Vec::<String>::new(), "{engine}");
     }
 }
 
 #[test]
-fn b859_a_count_that_is_no_number_is_left_as_it_is() {
-    // What git refuses as a count: no number, something after the digits, a count above its bound, and one that the three values would
-    // take above it (the last three).
-    let above = (GIT_CONFIG_COUNT_MAX + 1).to_string();
-    let no_room = (GIT_CONFIG_COUNT_MAX - 2).to_string();
+fn b859_a_count_that_is_there_is_left_as_it_is() {
+    // Whatever count a source before agentd's set, one git refuses (no number, something after the digits, a count above its bound) or
+    // one git reads (empty, white space before the digits, leading zeros): the block passes it on as it is and adds nothing to it.
+    let above = (2_147_483_647_u64 + 1).to_string();
     let largest = usize::MAX.to_string();
     for count in [
         "two",
@@ -542,31 +562,15 @@ fn b859_a_count_that_is_no_number_is_left_as_it_is() {
         "  ",
         "0x10",
         above.as_str(),
-        no_room.as_str(),
         largest.as_str(),
+        "",
+        " 1",
+        "007",
     ] {
-        let mut env: BTreeMap<String, String> =
-            [(GIT_CONFIG_COUNT.to_string(), count.to_string())].into();
-        let before = env.clone();
-        add_git_safe_directories(&mut env, Path::new(RUN_REPO), Path::new(RUN_TMP));
-        assert_eq!(env, before, "{count:?}");
-    }
-    // What git reads as a count: an empty one is zero, and white space before the digits is skipped.
-    for (count, first) in [("", 0), (" 1", 1), ("007", 7)] {
-        let mut env: BTreeMap<String, String> =
-            [(GIT_CONFIG_COUNT.to_string(), count.to_string())].into();
-        add_git_safe_directories(&mut env, Path::new(RUN_REPO), Path::new(RUN_TMP));
-        assert_eq!(env[GIT_CONFIG_COUNT], (first + 3).to_string(), "{count:?}");
-        assert_eq!(
-            env[&format!("GIT_CONFIG_KEY_{first}")],
-            SAFE_DIRECTORY,
-            "{count:?}"
-        );
-        assert_eq!(
-            env[&format!("GIT_CONFIG_VALUE_{}", first + 2)],
-            format!("{RUN_TMP}/*"),
-            "{count:?}"
-        );
+        for engine in ENGINES {
+            let own = sequence(count);
+            assert_eq!(git_vars(&block(engine, &own)), own, "{engine} {count:?}");
+        }
     }
 }
 
@@ -700,7 +704,9 @@ async fn b859_two_owners_git_as_the_engine_user_works_in_the_scratch_worktree() 
         );
 
         // The scratch worktree as the source of a local transport, as the git of the worker image's release handles it. The process that
-        // serves a local source does not check the owner there: `ls-remote` and `fetch` need no setting.
+        // serves a local source does not check the owner there: `ls-remote` and `fetch` need no setting. That process keeps `HOME`, so it
+        // reads the run's values from the home's `.gitconfig` too (issue 1214); a git that checks the owner there (2.47.3 did, with the
+        // values in git's variables, which that process never got) is then told the same folders are safe. Not measured with 2.47.3.
         let made = tree.parent().unwrap();
         let ls_remote = format!("git ls-remote {} HEAD", tree.display());
         let (code, out) = sh_as(owner, &bare, &ls_remote, &logs).await;
@@ -720,6 +726,17 @@ async fn b859_two_owners_git_as_the_engine_user_works_in_the_scratch_worktree() 
             Some(0),
             "{engine}: fetch with the scratch worktree as the source, no settings: {out}"
         );
+        for (name, script) in [
+            ("ls-remote", ls_remote.clone()),
+            ("fetch", fetch.replace("fetched", "fetched-home")),
+        ] {
+            let (code, out) = sh_as(owner, &settings, &script, &logs).await;
+            assert_eq!(
+                code,
+                Some(0),
+                "{engine}: {name} with the scratch worktree as the source, the launch's settings: {out}"
+            );
+        }
         // `git clone <path>` reads the source in the clone process, which checks the worktree's folder inside `.git`.
         let clone = |to: &str| {
             format!(

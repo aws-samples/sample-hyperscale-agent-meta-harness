@@ -1,4 +1,5 @@
-//! Shared test helpers: scratch dirs under TMPDIR (the workspace tmp), canary credentials, git.
+//! Shared test helpers: scratch dirs under TMPDIR (the workspace tmp), canary credentials, git, and the precondition checks of the tests
+//! that need something of the machine (`not_run`, issue 1228).
 #![allow(dead_code, clippy::unwrap_used)]
 
 use harness_protocol::api::internal::ProcessCredentials;
@@ -50,6 +51,83 @@ pub fn scratch(label: &str) -> PathBuf {
             Err(e) => panic!("{}: {e}", candidate.display()),
         }
     }
+}
+
+/// Issue 1228: the line a test prints when the machine it runs on lacks what it needs: `NOT RUN: <test>: <the missing precondition>`.
+pub fn not_run_line(test: &str, missing: &str) -> String {
+    format!("NOT RUN: {test}: {missing}")
+}
+
+/// Issue 1228: the one check at the start of a test that needs something of the machine (`precondition`, from one of the probes below).
+/// `true` when it is missing: the line of [`not_run_line`] is printed, with the running test's name, and the caller returns. `false` when
+/// it holds: the caller's body runs as it would without the check. A test is named by its thread, which the test runner names after it.
+pub fn not_run(precondition: Result<(), String>) -> bool {
+    match precondition {
+        Ok(()) => false,
+        Err(missing) => {
+            let thread = std::thread::current();
+            eprintln!(
+                "{}",
+                not_run_line(thread.name().unwrap_or("this test"), &missing)
+            );
+            true
+        }
+    }
+}
+
+/// Issue 1228: whether a file can be given to `owner` (uid, gid) here, asked of the kernel with a new file. In a ham session the test's
+/// own uid is one the kernel will not name in a chown (`Invalid argument`), even to the user that already owns the file.
+pub fn chown_to(owner: (u32, u32)) -> Result<(), String> {
+    let file = scratch("chown-probe").join("probe");
+    std::fs::write(&file, "").map_err(|e| format!("{}: {e}", file.display()))?;
+    std::os::unix::fs::chown(&file, Some(owner.0), Some(owner.1)).map_err(|e| {
+        format!(
+            "chown of a file to uid {} gid {} is refused here: {e}",
+            owner.0, owner.1
+        )
+    })
+}
+
+/// Issue 1228: whether a copy of `program` runs as itself, so that `/proc/<pid>/exe` of the copy names the copy: true of an ELF program,
+/// not of a script. In a ham session `/bin/sleep` is a script of a multicall coreutils, so its copy runs as `/usr/bin/coreutils`.
+pub fn runs_as_itself(program: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let mut head = [0u8; 4];
+    std::fs::File::open(program)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .map_err(|e| format!("{}: {e}", program.display()))?;
+    if head == *b"\x7fELF" {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is no ELF program here (it starts with {:?}), so a copy of it runs as another file",
+        program.display(),
+        String::from_utf8_lossy(&head)
+    ))
+}
+
+/// Issue 1228: what the answer of an unconfined `sendto(MSG_FASTOPEN)` says of the precondition of a test that needs TCP fast open: a
+/// refusal (`EPERM`, `EACCES`, which a filter of the machine gives) means it is missing; any other answer leaves it to the test.
+pub fn fast_open_answer(answer: std::io::Result<usize>) -> Result<(), String> {
+    match answer {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EPERM) | Some(libc::EACCES)) => {
+            Err(format!(
+                "TCP fast open is refused to this process before any filter of the test: sendto(MSG_FASTOPEN): {e}"
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Issue 1228: asks the kernel once, from this process, for a TCP fast open connection to a loopback listener of its own and reads the
+/// answer with [`fast_open_answer`]. In a ham session the session's own seccomp filter refuses it.
+pub fn fast_open() -> Result<(), String> {
+    use rustix::net::{AddressFamily, SendFlags, SocketType, sendto, socket};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    let fd = socket(AddressFamily::INET, SocketType::STREAM, None).map_err(|e| e.to_string())?;
+    let flags = SendFlags::from_bits_retain(libc::MSG_FASTOPEN as u32);
+    fast_open_answer(sendto(&fd, b"x", flags, &addr).map_err(std::io::Error::from))
 }
 
 pub fn creds(expiration: &str) -> ProcessCredentials {

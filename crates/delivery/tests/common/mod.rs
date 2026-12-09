@@ -776,3 +776,8 @@ impl FakeCodeCommit {
         edit(info);
     }
 }
+
+/// The pinned gitleaks the delivery Lambdas run: `GITLEAKS_BIN`, else `gitleaks` on the PATH (tools.lock pins it).
+pub fn common_gitleaks_bin() -> PathBuf {
+    std::env::var_os("GITLEAKS_BIN").map_or_else(|| PathBuf::from("gitleaks"), PathBuf::from)
+}

@@ -362,6 +362,7 @@ fn kind_of(kind: &str, r: Result<impl std::fmt::Debug, DeliveryError>) -> &'stat
         DeliveryError::Unavailable(_) => "Unavailable",
         DeliveryError::Refused(_) => "Refused",
         DeliveryError::AccessDenied(_) => "AccessDenied",
+        DeliveryError::StillFlagged(_) => "StillFlagged",
     }
 }
 

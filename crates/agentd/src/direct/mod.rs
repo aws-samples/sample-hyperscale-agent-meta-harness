@@ -1291,14 +1291,21 @@ async fn start_and_prompt(
         .await
         .map_err(|e| format!("worktree: {e}"))?;
     // The same agent is the engine's global git identity, in its home: an engine that looks up `git config --global` and finds none can
-    // commit as an identity it copies, such as the newest commit's author, which can be the harness's DOX starter.
-    match workspace::write_global_identity(&crate::checked_write::Host, &home)
+    // commit as an identity it copies, such as the newest commit's author, which can be the harness's DOX starter. The same file names the
+    // run's repository, what is inside it and what is inside the temp folder as git's safe folders: in the file and
+    // not in `GIT_` variables, which simple-git 4.1 refuses in a task's `.env()`.
+    let safe = crate::engine::launch::git_safe_directories(&wt.repo, &tmp);
+    match workspace::write_engine_gitconfig(&crate::checked_write::Host, &home, &safe)
         .map_err(|e| format!("engine home: {e}"))?
     {
         workspace::GlobalIdentity::Written => {}
-        workspace::GlobalIdentity::Kept => app
-            .log
-            .line("direct engine git identity: the engine's home keeps its own .gitconfig"),
+        workspace::GlobalIdentity::Kept => {
+            app.log
+                .line("direct engine git identity: the engine's home keeps its own .gitconfig");
+            app.log.line(
+                "direct engine git safe folders: they come from the engine's own .gitconfig as it stands",
+            );
+        }
     }
     // The user's build member (protocol 1.48.0): `target/` is listed unless `excludeTargetDir` is false.
     let build = start.build.unwrap_or_default();
@@ -1493,7 +1500,10 @@ async fn start_and_prompt(
     st.git_state = Some(GitState::snapshot(&wt).map_err(|e| format!("worktree: {e}"))?);
 
     // 4b. Issue 1082: the copies of the repositories the run reads, which the repo-gateway staged under the run's own input; the run's
-    // credentials read that prefix. The attachments module checks each one out read-only beside the work tree.
+    // credentials read that prefix. The attachments module checks each one out read-only beside the work tree. Issue 1207: each branch,
+    // with its history, is fetched into the clone as `refs/remotes/read/<name>/<branch>` here, before step 8 gives the clone to the engine's
+    // user, so every object folder the fetch makes is given with it; a fetch from the startup hook would leave them agentd's own. The bundle
+    // stays for the hook's folder copy, and the same rule picks the branch for both (`attachments::repos::branch_in`).
     if !start.read_repos.is_empty() {
         harness_protocol::direct::check_read_repos(&start.read_repos).map_err(|e| e.to_string())?;
         let bucket = s3::split_uri(&req.request.uri)
@@ -1520,6 +1530,19 @@ async fn start_and_prompt(
             .await
             .map_err(|e| format!("read repositories: {}: {e}", item.repo))?;
         }
+        let refs = attachments::repos::fetch_into_clone(
+            &wt,
+            &agent_data,
+            &start.read_repos,
+            cfg.direct.disk_low_mb,
+            &disk::HostDisk::new(cfg.data_root.clone(), cfg.workspace_root.clone()),
+            cfg.direct.workspace_limit_mb,
+        )
+        .await?;
+        app.log.line(&format!(
+            "direct turn fetched read repositories: {} into the clone as read/<name>/<branch>",
+            refs.len()
+        ));
     }
 
     // 4c. Issue 1146: the files of `--attach` that did not fit in the request, which `ham` put under the run's own input before the run
@@ -1734,17 +1757,24 @@ async fn start_and_prompt(
     }
     st.reasoning_effort = reasoning.effort.flag().map(str::to_string);
     st.reasoning_source = reasoning.source.map(|s| s.word().to_string());
+    // The run's silence limit, computed once: the watchdog of the prompt uses it, and the first engine's launch gets its idle limit of one model
+    // request from it (issue 1195, `engine::direct::model_idle_limit`), which the detail of a try that limit ended names.
+    let silence = Duration::from_secs(u64::from(
+        req.provider_silence_s
+            .filter(|s| *s > 0)
+            .unwrap_or(crate::acp::DEFAULT_PROVIDER_SILENCE_S),
+    ));
+    let model_idle = crate::engine::direct::model_idle_limit(&req.engine, silence);
     let mut env = crate::engine::launch::base_env(crate::engine::launch::BaseEnv {
         home: &home,
         tmp: &tmp,
-        // Git is told that the run's repository and temp folder are safe to work in.
-        repo: &wt.repo,
         engine: &req.engine,
         profile_env: &launch.env,
         built_in: built_in.env,
         settings: &user_settings,
         aws: aws_env(&ectx, &aws_config),
         env_remove: &launch.env_remove,
+        silence: Some(silence),
     });
     // mypy 2.x keeps its incremental cache in SQLite databases under ./.mypy_cache, which in a session is the repository on the session
     // storage (/mnt/workspace): it crashed there and ran once its cache moved to /tmp. The engine's
@@ -1811,6 +1841,10 @@ async fn start_and_prompt(
         .with_private(&agent_data.join("input.bundle"))
         // Issue 1193: the branch bundles wait there for their fetch (`fetch_branches::DIR`).
         .with_private(&agent_data.join(fetch_branches::DIR))
+        // Issue 1188: the toolchains module's download folder, its staging folder and its record of what it published.
+        .with_private(&agent_data.join(crate::toolchains::FILES_DIR))
+        .with_private(&agent_data.join(crate::toolchains::STAGE_DIR))
+        .with_private(&agent_data.join(crate::toolchains::PUBLISHED))
         // The rest of agentd's own state: the end sequence's files, its private repositories, and the credential socket's folder. None may
         // sit under a folder the engine is granted, the shared scratch directories included.
         .with_private(&agent_data.join("turns"))
@@ -1925,6 +1959,7 @@ async fn start_and_prompt(
             ctx.runtime_pids.clone_from(&runtime_pids);
             // What the repository step found and what it computes for the seed of a follow-up, for the `continue_from` tripwire.
             ctx.found_head = Some(found_head.clone());
+            ctx.run_base = Some(origin.clone());
             ctx.earlier_records_commit
                 .clone_from(&earlier_records_commit);
             hooks.startup(&mut ctx).await?;
@@ -2020,11 +2055,6 @@ async fn start_and_prompt(
         } else {
             Box::new(NoProbe)
         };
-        let silence = Duration::from_secs(u64::from(
-            req.provider_silence_s
-                .filter(|s| *s > 0)
-                .unwrap_or(crate::acp::DEFAULT_PROVIDER_SILENCE_S),
-        ));
         // The deadline counts from the moment the invocation was accepted, whatever setup cost.
         let deadline = received + Duration::from_secs(u64::from(req.timeout_s));
 
@@ -2213,7 +2243,8 @@ async fn start_and_prompt(
                     cfg.direct.provider_retry_pause,
                 )
                 .with_log(app.log.clone())
-                .with_lower_effort(lower_effort);
+                .with_lower_effort(lower_effort)
+                .with_model_idle_limit(model_idle);
                 let retry = match &disk_check {
                     Some(check) => retry.with_disk(check.clone()),
                     None => retry,
@@ -5176,6 +5207,34 @@ pub fn report_step_applies(outcome: DirectOutcome) -> bool {
 /// The words that begin every line the end sequence writes about [`workspace::reattach_head`].
 pub const HEAD_BACK: &str = "direct turn head back on the run's branch: ";
 
+/// The words that begin the line the end sequence writes when the bundle's branch had to be set to the head (issue 1230).
+pub const BUNDLE_AT_HEAD: &str = "direct turn bundle at the head: ";
+
+/// Issue 1230: [`workspace::write_bundle_at`] for the end of a run, with one log line when the run's branch did not stand at `head`.
+async fn bundle_of_head(
+    app: &App,
+    wt: &workspace::Worktree,
+    head: Option<&str>,
+    file: &Path,
+    agent_data: &Path,
+) -> Result<(), workspace::WsError> {
+    match workspace::write_bundle_at(wt, head, file, agent_data).await? {
+        workspace::BundledHead::OnBranch => {}
+        workspace::BundledHead::Moved { from } => app.log.line(&format!(
+            "{BUNDLE_AT_HEAD}the run's branch stood at {}; it was moved forward to the head {}",
+            from.as_deref().unwrap_or("no commit"),
+            head.unwrap_or_default()
+        )),
+        workspace::BundledHead::Named { kept, why } => app.log.line(&format!(
+            "{BUNDLE_AT_HEAD}the run's branch stays at {} in the checkout ({}); the bundle names it at the head {}",
+            kept.as_deref().unwrap_or("no commit"),
+            scrub_detail(&why),
+            head.unwrap_or_default()
+        )),
+    }
+    Ok(())
+}
+
 /// Issue 879: [`workspace::reattach_head`] at the end of a run, with one log line when HEAD was elsewhere. A failure is logged and the end
 /// sequence goes on as before: the end commit is made on HEAD as it is, and the saved copy holds the tree either way.
 async fn reattach_head(app: &App, wt: &workspace::Worktree) {
@@ -5712,7 +5771,8 @@ async fn finish(
             .join("turns")
             .join(DIRECT_TURN.to_string())
             .join("bundle");
-        match workspace::write_bundle(wt, &file).await {
+        // Issue 1230: the bundle's run's branch is at the head the summary names, also when HEAD could not be put back on the branch above.
+        match bundle_of_head(app, wt, head.as_deref(), &file, &st.agent_data).await {
             Ok(()) => {
                 let uri = s3::uri(&bucket, &s3::bundle_key_t(run, req.turn));
                 let put = match end_creds.for_upload("the bundle").await {

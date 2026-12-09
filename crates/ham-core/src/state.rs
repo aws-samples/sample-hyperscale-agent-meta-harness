@@ -434,6 +434,9 @@ pub struct RunView {
     /// The user's cancel as the service recorded it (its `run.waiting` event of kind `cancel-recorded`; the first one of the
     /// run). It stays on the view; [`RunView::cancel_recorded`] answers it while the run goes on.
     pub cancel: Option<crate::cancel_note::CancelNote>,
+    /// Issue 470: the run's one repair attempt after a refusal for secret findings alone, as the service announced it (its `run.waiting`
+    /// event of kind `secret-repair`). It changes no status and no label.
+    pub secret_repair: Option<crate::secret_repair::SecretRepair>,
 }
 
 /// What a run that goes on is missing while no session of it is known to answer. The status stays `active` all the while.
@@ -939,6 +942,7 @@ impl RunState {
             end_asked: None,
             saved_after_end_asked: false,
             cancel: None,
+            secret_repair: None,
         };
         let mut tools = ToolTracker::default();
         for e in self.events.values() {
@@ -1233,6 +1237,9 @@ fn fold(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
             {
                 // The service's word that the user's cancel is recorded. It changes no status; the first one of the run stands.
                 v.cancel = Some(note);
+            } else if let Some(repair) = crate::secret_repair::SecretRepair::parse(e) {
+                // Issue 470: the service's word about the run's one repair attempt. It changes no status and no label.
+                v.secret_repair = Some(repair);
             }
         }
         EventType::RunCreated => {

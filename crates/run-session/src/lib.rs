@@ -9,6 +9,7 @@
 //! | [`next-slice`](ops::Op::NextSlice) | decides how the slice that ended ended and whether another follows: stops its machine, plans the next slice from the best head it left |
 //! | [`plan-delivery`](ops::Op::PlanDelivery) | picks the head (the final bundle, else the last snapshot), the outcome and its label; builds the validate, pull request and package payloads |
 //! | [`finalize`](ops::Op::Finalize) | publishes the delivery events, moves the run to `complete`, stops the session (and deletes an Instances session's provider session) |
+//! | [`plan-repair`](ops::Op::PlanRepair) | after a validation refused for secret findings alone, plans the run's one repair session, whose first prompt names the findings; otherwise answers no repair |
 //! | [`mark-blocked`](ops::Op::MarkBlocked) | ends a run that delivered nothing: `blocked` with the reason |
 //! | [`hold-check`](ops::Op::HoldCheck) | one look of the hold machine at a held run (issue 1145): `wait` with the time of the next look, `start` after the one write that takes its condition off, or `done`, blocking it when the run it waits for ended without delivering ([`hold`]) |
 //! | [`name-run`](ops::Op::NameRun) | asks the utility model for the 5 to 7 word name of the run and stores it on the run's search item, and, when `UTILITY_PURPOSES` lists `run-tags`, for its topic and tech tags ([`tag_run`]); the machine does not wait for it |
@@ -38,6 +39,7 @@ pub mod plan_delivery;
 pub mod ports;
 pub mod prepare;
 pub mod recover;
+pub mod repair;
 pub mod run_ended;
 pub mod slices;
 pub mod start_session;

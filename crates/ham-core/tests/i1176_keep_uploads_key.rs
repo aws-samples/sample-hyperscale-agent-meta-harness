@@ -76,7 +76,12 @@ fn i1176_the_registry_has_the_key_off_by_default_with_the_switch_as_its_flag() {
         );
     }
     assert!(KEYS.contains(&("run.keep_uploads", "run.keep_uploads")));
-    assert_eq!(Key::ALL[Key::ALL.len() - 1], key, "the newest row is last");
+    // The row of the repair attempt follows it.
+    assert_eq!(
+        Key::ALL[Key::ALL.len() - 2],
+        key,
+        "the row before the newest"
+    );
 }
 
 #[test]

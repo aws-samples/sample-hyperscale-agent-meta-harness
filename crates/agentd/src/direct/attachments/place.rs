@@ -257,7 +257,7 @@ fn write_all(
     if !repos.is_empty() {
         let copies: Vec<_> = repos
             .iter()
-            .map(|c| json!({"repo": c.repo, "ref": c.git_ref, "commit": c.commit, "path": c.path.display().to_string(), "files": c.files}))
+            .map(|c| json!({"repo": c.repo, "ref": c.git_ref, "cloneRef": c.clone_ref, "commit": c.commit, "path": c.path.display().to_string(), "files": c.files}))
             .collect();
         doc["repos"] = json!(copies);
     }
@@ -285,14 +285,20 @@ fn write_all(
     }
     if !repos.is_empty() {
         table.push_str(
-            "\n## Repositories you can read\n\nEach folder is a read-only copy of a repository of this stage at the commit of its branch, without \
-             its history. Read the files there and do not change them: nothing in these folders is delivered.\n\n\
-             | Repository | Branch | Commit | Folder |\n| --- | --- | --- | --- |\n",
+            "\n## Repositories you can read\n\nEach folder is a read-only copy of a repository of this stage at the commit of its branch. Read the files \
+             there and do not change them: nothing in these folders is delivered. The branch is also in your git clone with its history, as \
+             read/<name>/<branch> (the column In your clone), so you can merge, cherry-pick or diff it there; only what you merge into your own \
+             branch is delivered.\n\n\
+             | Repository | Branch | Commit | Folder | In your clone |\n| --- | --- | --- | --- | --- |\n",
         );
         for c in repos {
             let branch = c.git_ref.strip_prefix("refs/heads/").unwrap_or(&c.git_ref);
+            let in_clone = c
+                .clone_ref
+                .strip_prefix("refs/remotes/")
+                .unwrap_or(&c.clone_ref);
             table.push_str(&format!(
-                "| {} | {branch} | {} | {} |\n",
+                "| {} | {branch} | {} | {} | {in_clone} |\n",
                 c.repo,
                 c.commit,
                 c.path.display()

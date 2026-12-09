@@ -901,6 +901,10 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
     if request.recover_after_stop == Some(true) {
         request.recover_after_stop = None;
     }
+    // Issue 470: the same for the switch of the repair attempt after a secret finding: `true` is the default and is stored as no member.
+    if request.secret_repair == Some(true) {
+        request.secret_repair = None;
+    }
     // Issue 1151: the move to the same vendor's next model after a content filter is on unless the request says `false`. `true` is the
     // default said out loud and is stored as no member, so the stored request of a default run is the one of the version before; `false`
     // is stored as sent, and the worker reads it there.

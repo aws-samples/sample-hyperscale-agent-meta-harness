@@ -703,6 +703,8 @@ fn plan_for(n: u32) -> Vec<u8> {
         base_sha: Some(BASE.to_string()),
         sessions_before: n - 1,
         brief: None,
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
         planned_at_ms: T0,
     })
     .unwrap()

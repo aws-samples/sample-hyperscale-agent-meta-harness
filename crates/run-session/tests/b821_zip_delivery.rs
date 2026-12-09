@@ -966,7 +966,8 @@ fn snapshot_words() -> String {
 }
 
 const NO_SNAPSHOT: &str = "The run has no snapshot to download.";
-const SECRET_WORDS: &str = "A follow-up of this run is refused for the same secret, which stays in its commits. Start a new run instead.";
+// Issue 470 review, finding 12: the sentence says what a follow-up gets since the repair attempt exists.
+const SECRET_WORDS: &str = "A follow-up of this run is refused again while its work holds the other refusal. Once only the secret is left, the follow-up gets its own repair attempt and is delivered as one new commit of its final tree, scanned again. With `run.secret_repair` off it ends blocked for the secret instead, and a follow-up of that run is delivered the same flattened way.";
 
 /// The run of the review: it ended with its final bundle inside its first ten minutes, so the session saved no snapshot. The reason
 /// named `ham pull <run> --snapshot`, a command that had nothing to download, and did not name the follow-up that delivers the work.
@@ -1311,4 +1312,83 @@ async fn b821_the_follow_up_carries_the_third_party_option_when_the_blocked_run_
         )),
         "{reason}"
     );
+}
+
+/// Issue 470: `ham continue` on a run that ended blocked for secret findings alone. `mark-blocked` of that run writes its record
+/// (`slices/secret-block.json`), and `plan-delivery` of the follow-up, judged with the source's commits, asks the validator for the
+/// flattened export: content that only an earlier commit held does not leave, and the final tree is scanned again. A follow-up of a run
+/// blocked for anything else asks for none.
+#[tokio::test]
+async fn b458_a_follow_up_of_a_run_blocked_for_secrets_alone_is_delivered_flattened() {
+    // Without the record: no flattened export.
+    let mem = follow_up(repo_target());
+    add_run(
+        &mem,
+        SOURCE,
+        "blocked",
+        &repo_target(),
+        Some(SOURCE_BASE),
+        SOURCE_HEAD,
+        None,
+    );
+    let p = plan_staged(&mem, staged_on_the_source_head()).await;
+    assert_eq!(p["validate"]["sourceRunIds"], json!([SOURCE]), "{p}");
+    assert!(p["validate"].get("flatten").is_none(), "{p}");
+
+    // The source's own mark-blocked for a secret-only refusal writes the record (run here on a seeded run of that id's shape).
+    let src = seeded(repo_target());
+    let refused = json!({"runId": RUN, "validated": {"result": {"pass": false, "violations": [
+        {"rule": "secret", "path": "docs/GOAL.md", "detail": "gitleaks rule generic-api-key at docs/GOAL.md line 3 in commit 0123456789ab"}
+    ]}}});
+    call(
+        &src,
+        json!({"op": "mark-blocked", "runId": RUN, "state": refused}),
+    )
+    .await
+    .unwrap();
+    let record = run_session::repair::secret_block_key(RUN);
+    assert!(src.blob(&record).is_some(), "mark-blocked writes {record}");
+    // The run-session role writes records under runs/<run>/slices/ alone (SliceRecords in infra/lib/stacks/orchestration-direct.ts): a key
+    // anywhere else is refused in a deployed stage and the mark-blocked would fail.
+    assert!(
+        record.starts_with(&format!("runs/{RUN}/slices/")),
+        "{record}"
+    );
+    // Beside another violation no record is written.
+    let other = seeded(repo_target());
+    let both = json!({"runId": RUN, "validated": {"result": {"pass": false, "violations": [
+        {"rule": "secret", "path": "docs/GOAL.md", "detail": "x"},
+        {"rule": "bundle-size", "detail": "the bundle is 3 bytes; the limit is 2 bytes"}
+    ]}}});
+    call(
+        &other,
+        json!({"op": "mark-blocked", "runId": RUN, "state": both}),
+    )
+    .await
+    .unwrap();
+    assert!(other.blob(&record).is_none());
+
+    // With the record of the source run: the follow-up asks for the flattened export.
+    mem.put_blob(
+        &run_session::repair::secret_block_key(SOURCE),
+        b"{}".to_vec(),
+    );
+    let mem2 = follow_up(repo_target());
+    add_run(
+        &mem2,
+        SOURCE,
+        "blocked",
+        &repo_target(),
+        Some(SOURCE_BASE),
+        SOURCE_HEAD,
+        None,
+    );
+    mem2.put_blob(
+        &run_session::repair::secret_block_key(SOURCE),
+        b"{}".to_vec(),
+    );
+    let p = plan_staged(&mem2, staged_on_the_source_head()).await;
+    assert_eq!(p["validate"]["flatten"], json!(true), "{p}");
+    let r: ValidateRequest = serde_json::from_value(p["validate"].clone()).unwrap();
+    assert!(r.flatten, "the validator of this build reads the member");
 }

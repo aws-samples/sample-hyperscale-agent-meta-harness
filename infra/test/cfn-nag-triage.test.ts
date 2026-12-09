@@ -35,7 +35,10 @@ describe("cfn_nag triage of the synthesized templates", () => {
   });
 
   test("F16: the Go module store policy acknowledges the wildcard principal and names the condition that bounds it", () => {
-    const policies = Object.values(template("direct", "packages").findResources("AWS::S3::BucketPolicy"));
+    // Issue 1188: the packages stack holds two bucket policies, the Go module store's and the toolchain store's (test/toolchain-store.test.ts pins the second's).
+    const all = Object.values(template("direct", "packages").findResources("AWS::S3::BucketPolicy"));
+    expect(all).toHaveLength(2);
+    const policies = all.filter((p) => JSON.stringify((p.Properties as { Bucket: unknown }).Bucket).includes("\"GoModuleStore\""));
     expect(policies).toHaveLength(1);
     const list = acks(policies[0]);
     expect(list).toHaveLength(1);
@@ -55,7 +58,8 @@ describe("cfn_nag triage of the synthesized templates", () => {
       const json = t.toJSON() as { Resources: Record<string, unknown> };
       for (const r of Object.values(json.Resources)) found.push(...acks(r));
     }
-    expect(found.map((a) => a.id).sort()).toEqual(["F16", "F19"]);
+    // F16 twice: the Go module store's policy and the toolchain store's (issue 1188), each with the same bounded Allow statements.
+    expect(found.map((a) => a.id).sort()).toEqual(["F16", "F16", "F19"]);
     for (const a of found) expect(a.reason.length, a.id).toBeGreaterThanOrEqual(80);
   });
 });

@@ -196,6 +196,9 @@ export class DeliveryStack extends Stack {
       // The record of what a passing delivery changed (crates/delivery/src/changes.rs), which control-api's head route reads for the follow-up
       // digest. One key, beside the verified bundle; control-api already reads runs/*/deliverable/*.
       { Sid: "WriteChangeRecord", Effect: "Allow", Action: "s3:PutObject", Resource: `${bucket}/runs/*/deliverable/changes.json` },
+      // Issue 470: the record of a flattened export (crates/delivery/src/export.rs), beside the verified bundle it describes. push-pr and the
+      // packager need no grant for it: they read the export commit from the verified bundle.
+      { Sid: "WriteExportRecord", Effect: "Allow", Action: "s3:PutObject", Resource: `${bucket}/runs/*/deliverable/export.json` },
       // The third-party copy rule (crates/delivery/src/third_party.rs) lists the items a run stored through the
       // research route and reads each item's manifest and body, for every run. The two grants are the items alone: not the audit objects,
       // not the search records, not another agent's research, and no write (the worker session role is denied writes there by the bucket

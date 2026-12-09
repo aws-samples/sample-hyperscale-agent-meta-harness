@@ -173,6 +173,12 @@ pub struct StartDirectRunRequest {
     /// byte for byte the request of protocol 1.62.0. A stage that predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recover_after_stop: Option<bool>,
+    /// Protocol 1.81.0: `false` switches off the one repair attempt the harness starts itself when the delivery gate refused
+    /// the run for secret findings alone, from the user's `run.secret_repair`. Absent (the default) and `true` leave it on; only `false`
+    /// is ever sent or stored, so a request that keeps the default is byte for byte the request of protocol 1.80.0. A stage that predates
+    /// the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_repair: Option<bool>,
     /// Protocol 1.64.0: whether the worker takes the lifecycle records of the run a follow-up continues out of the work tree
     /// before the first prompt. Absent (the default), the worker keeps them, as the releases before did, so a request without the member
     /// is byte for byte the request of protocol 1.63.0. `true`, in a request that holds `continueFrom`, takes every file that only runs of

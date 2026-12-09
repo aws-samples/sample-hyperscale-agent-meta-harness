@@ -1094,6 +1094,10 @@ export const names = {
   gomodBucket: (cfg: StageConfig) => `${cfg.prefix}-gomod-${ACCOUNT}`,
   gomodProxyUrl: (cfg: StageConfig) => `https://${cfg.prefix}-gomod-${ACCOUNT}.s3.${REGION}.amazonaws.com`,
   gomodFillerRole: (cfg: StageConfig) => `${cfg.prefix}-gomod-filler`,
+  /** The toolchain store bucket (packages stack, issue 1188), the URL workers read it at (AGENTD_TOOLCHAIN_STORE) and its operator role. */
+  toolchainBucket: (cfg: StageConfig) => `${cfg.prefix}-toolchain-${ACCOUNT}`,
+  toolchainStoreUrl: (cfg: StageConfig) => `https://${cfg.prefix}-toolchain-${ACCOUNT}.s3.${REGION}.amazonaws.com`,
+  toolchainFillerRole: (cfg: StageConfig) => `${cfg.prefix}-toolchain-filler`,
   /** The engine-policy signing key's alias (security stack; control-api's `ROUTE_LADDER_KEY`). */
   enginePolicyKeyAlias: (cfg: StageConfig) => `alias/${cfg.prefix}-engine-policy`,
   /** The research route's table and the secret that holds the Tavily

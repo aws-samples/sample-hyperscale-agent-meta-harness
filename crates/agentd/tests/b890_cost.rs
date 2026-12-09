@@ -70,12 +70,14 @@ fn b890_only_the_end_sequence_puts_the_git_settings_back_after_the_engine_is_gon
         ]
     );
     // The checked write: the git settings, the marker of the copies, and the writes of set-up before the first prompt (issue 1025: the
-    // exclude file in workspace.rs, and in dox.rs the DOX starter, its undo and the put-back of an earlier request's records).
+    // exclude file in workspace.rs, and in dox.rs the DOX starter, its undo and the put-back of an earlier request's records; issue 1188:
+    // in toolchains/mod.rs the record of the toolchains a startup published).
     assert_eq!(
         with("checked_write::replace("),
         vec![
             "crates/agentd/src/direct/dox.rs",
             "crates/agentd/src/direct/marker.rs",
+            "crates/agentd/src/toolchains/mod.rs",
             "crates/agentd/src/workspace.rs"
         ]
     );

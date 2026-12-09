@@ -106,6 +106,8 @@ pub async fn deliver(label: &str, first: &[Item], second: &[Item]) -> Delivered 
         git: DeliveryGit::new("git", &home),
         bucket: BUCKET.into(),
         work_root: dir.join("scratch"),
+        gitleaks_bin: std::env::var_os("GITLEAKS_BIN")
+            .map_or_else(|| "gitleaks".into(), Into::into),
     };
     packager.blobs.0.lock().unwrap().insert(
         s3::verified_bundle_key(RUN),

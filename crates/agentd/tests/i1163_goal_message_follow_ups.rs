@@ -463,6 +463,8 @@ mod slice2 {
             restore_head: Some(head),
             sessions_before: Some(1),
             brief: Some("I wrote src/a.txt.".to_string()),
+            secret_findings: Vec::new(),
+            secret_findings_left_out: 0,
         });
         validate_direct_invocation(&d2.req).expect("the invocation of slice 2 is valid");
         d2

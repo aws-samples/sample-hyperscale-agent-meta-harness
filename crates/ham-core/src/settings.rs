@@ -51,6 +51,9 @@
 //! after the model provider's content filter blocked a response at `xhigh` or `max`. It is on unless the file says `false`, which is the
 //! only value that reaches a request (the `contentFilterLowerEffort` member).
 //!
+//! The row `run.secret_repair` is the switch of the one repair attempt the harness starts itself when its delivery gate refused a run for
+//! secret findings alone. It is on unless the file says `false`, which is the only value that reaches a request (the `secretRepair` member).
+//!
 //! The row `run.pr_into_base` (issue 1114) is the switch of where the pull request of a run that started from another branch than `main`
 //! points. It is on (the pull request targets that branch) unless the file says `false`, which is the only value that reaches a request (the
 //! `prIntoBase` member).
@@ -163,11 +166,12 @@ pub enum Key {
     RunPrIntoBase,
     RunWaitForStageUpdate,
     RunKeepUploads,
+    RunSecretRepair,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 63] = [
+    pub const ALL: [Key; 64] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -231,6 +235,7 @@ impl Key {
         Key::RunPrIntoBase,
         Key::RunWaitForStageUpdate,
         Key::RunKeepUploads,
+        Key::RunSecretRepair,
     ];
 
     /// The row of this key.
@@ -459,6 +464,9 @@ impl Key {
                     .get_or_insert_with(RunTable::default)
                     .content_filter_lower_effort,
             ),
+            Key::RunSecretRepair => {
+                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).secret_repair)
+            }
             Key::RunPrIntoBase => {
                 Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).pr_into_base)
             }
@@ -799,7 +807,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 63] = [
+pub static ROWS: [Row; 64] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1839,6 +1847,21 @@ pub static ROWS: [Row; 63] = [
             Kind::Bool,
             "Keep uploads",
             "On, the files --attach uploaded to the stage's bucket for a run stay there after the run ends, for every run and every follow-up. Off, they are deleted when the run ends, and --keep-uploads keeps them for one run. A start that never gets all its files starts no run; while it is off, the files that start uploaded become eligible for expiry 7 days after their upload, and the stage's storage removes them some time after that. A retry or a resume cannot bring the files to a new run: ham continue with the same --attach uploads them again.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(true),
+        default_text: "on",
+        wire: Some("secretRepair"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunSecretRepair,
+            ("run", "secret_repair"),
+            "run.secret_repair",
+            Kind::Bool,
+            "Secret repair",
+            "On, when the delivery check refuses a run only because its secret scan flagged places in the commits, the harness starts one more session of the same run. Its first prompt names each place by rule, file, line and commit, never what the scan matched. After it the harness delivers the final tree as one new commit, scanned again: a credential still in the tree keeps the delivery refused, and the run's snapshot keeps the work. Off, such a run ends blocked at once. ham continue on such a run delivers the same way.",
         )
     },
 ];

@@ -6,6 +6,31 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.61] - 2026-12-08
+
+### Added
+
+- The toolchain store keeps pinned toolchain archives for each stage. Fill it once with `scripts/toolchain-store.sh fill`. Check it with `scripts/toolchain-store.sh check`.
+- A repository lists the toolchains it needs by SHA-256 in `.ham/toolchains`. The run reads that file from its base commit.
+- Before the engine starts, the run downloads each toolchain archive. It checks the size and SHA-256 against the archive's record. It then unpacks the archive into the engine's home folder.
+- The run adds the toolchains' `bin` folders to the end of `PATH`. It sets `HAMH_TOOLCHAINS_DIR` to the toolchain folder.
+- If the run refuses a toolchain, it stops before the engine starts. The message names the toolchain and gives the check command.
+- Large toolchains need `--compute instances` for enough disk space.
+
+### Changed
+
+- `--read cc:<name>` now brings the branch and its history into the session's clone. The branch appears as `read/<name>/<branch>`. The run first checks that the history fits on disk.
+- The folder copy from `--read cc:<name>` stays. The engine can now merge, cherry-pick or diff the copied branch. Delivery takes changes from that branch only if the engine merges them into its own.
+- Cline's idle limit per model request is now the run's silence limit minus 120 seconds. The default silence limit of 900 seconds gives an idle limit of 780 seconds. The old idle limit was about 360 seconds.
+- If Cline's idle limit ends a try, the report gives that limit. It also gives the silence limit used to set it.
+- The run now writes git's safe folders to the engine's home `.gitconfig`: the repository, what is inside it and what is inside the run's temp folder. This replaces `GIT_CONFIG_*` variables, which `simple-git` 4.1 and later reject.
+- Commands that set their own `HOME` or `GIT_CONFIG_GLOBAL` run without those safe folders.
+- The no-progress rule checks tool calls in a 20-minute window. It now ends a run only if at least half count as no progress. The old cutoff was one in six.
+
+### Fixed
+
+- A run now delivers its last commit if the engine leaves `HEAD` off the run's branch. Delivery used to fail even when the run's saved copy held the work.
+
 ## [5.60] - 2026-12-08
 
 ### Added

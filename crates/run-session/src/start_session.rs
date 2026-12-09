@@ -584,6 +584,16 @@ where
         restore_head: (n > 1).then(|| restore_head.clone()).flatten(),
         sessions_before: (n > 1).then_some(plan.sessions_before),
         brief: (n > 1).then(|| plan.brief.clone()).flatten(),
+        secret_findings: if n > 1 {
+            plan.secret_findings.clone()
+        } else {
+            Vec::new()
+        },
+        secret_findings_left_out: if n > 1 {
+            plan.secret_findings_left_out
+        } else {
+            0
+        },
     });
     let mut req = DirectInvocationRequest {
         kind: DirectKind::Direct,

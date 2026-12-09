@@ -922,6 +922,8 @@ async fn session_three(
         restore_head: Some(head.to_string()),
         sessions_before: Some(2),
         brief: None,
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
     });
     validate_direct_invocation(&d3.req).expect("the invocation of session 3 is valid");
     d3

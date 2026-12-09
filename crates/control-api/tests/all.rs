@@ -25,6 +25,8 @@ mod b1053_update_queue;
 
 mod b1062_opencode_stage_model;
 
+mod b458_secret_repair_switch;
+
 mod b668_helper_one_attempt;
 
 mod b668_prompt_help_route;

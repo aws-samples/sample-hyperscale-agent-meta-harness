@@ -534,9 +534,17 @@ async fn a_failed_validation_ends_blocked_with_the_violations_and_packages_nothi
     let mut w = World::new(&mem, Ending::Done(DirectOutcome::ReportedDone));
     w.validation_fails = true;
     let out = walk(&direct_definition(), input(), &mut w);
+    // Issue 470: a refused validation asks for the repair attempt first. This answer names no typed findings (as a validator of an
+    // earlier release answers), so none is planned and the run ends blocked as before.
     assert_eq!(
-        &out.trace[out.trace.len() - 3..],
-        ["ValidateBundle", "ValidationOutcome", "Blocked"]
+        &out.trace[out.trace.len() - 5..],
+        [
+            "ValidateBundle",
+            "ValidationOutcome",
+            "Repair",
+            "RepairChoice",
+            "Blocked"
+        ]
     );
     assert_eq!(mem.run().status, GoalStatus::Blocked);
     let reason = mem
@@ -548,10 +556,9 @@ async fn a_failed_validation_ends_blocked_with_the_violations_and_packages_nothi
         .as_str()
         .unwrap()
         .to_string();
-    // A refused secret says what it means for a follow-up, and this run saved no snapshot.
     assert_eq!(
         reason,
-        "bundle validation failed: secret src/a.py: gitleaks rule aws-access-token. A follow-up of this run is refused for the same secret, which stays in its commits. Start a new run instead. The run has no snapshot to download."
+        "bundle validation failed: secret src/a.py: gitleaks rule aws-access-token. No repair attempt ran. A follow-up with `ham continue` is delivered as one new commit of its final tree, scanned again: content that only an earlier commit held does not leave with it. The run has no snapshot to download."
     );
     assert!(w.called("packager").is_empty());
 }

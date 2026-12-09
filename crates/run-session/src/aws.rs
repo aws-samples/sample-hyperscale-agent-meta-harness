@@ -1573,6 +1573,19 @@ impl Blobs for S3Blobs {
         }
     }
 
+    async fn put(&self, key: &str, body: &[u8]) -> Res<()> {
+        self.client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .content_type("application/json")
+            .body(aws_sdk_s3::primitives::ByteStream::from(body.to_vec()))
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(|e| unavailable(context(e)))
+    }
+
     async fn put_if_absent(&self, key: &str, body: &[u8]) -> Res<bool> {
         use aws_sdk_s3::error::ProvideErrorMetadata as _;
         match self

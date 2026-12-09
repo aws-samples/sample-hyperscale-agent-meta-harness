@@ -129,7 +129,7 @@ ratatui-textarea = "=0.9.3"
 regex = "=1.13.1"
 ring = "=0.17.14"
 # The cheat plant's directory-handle writes (agentd `cheat_plant`): safe openat, mkdirat, unlinkat and renameat; `process` is agentd's non-dumpable switch.
-rustix = { version = "=1.1.5", default-features = false, features = ["fs", "process", "std"] }
+rustix = { version = "=1.1.6", default-features = false, features = ["fs", "process", "std"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 schemars = "=1.2.2"
 # The seccomp filter that denies SysV shared memory, message queues and semaphores to the engine: the Firecracker team's crate,
@@ -137,7 +137,7 @@ schemars = "=1.2.2"
 seccompiler = { version = "=0.5.0", default-features = false }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_dynamo = { version = "=4.3.0", features = ["aws-sdk-dynamodb+1"] }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 serde_yaml_ng = "=0.10.0"
 # `ham clone` hashes the zip's src/ files as git blobs (SHA-1 over "blob <len>\0" and the bytes) to compare with the cloned tree.
 sha1 = "=0.11.0"
@@ -157,6 +157,9 @@ vt100 = "=0.16.2"
 zeroize = "=1.9.0"
 # The deflate writer only (pure-Rust zlib-rs backend); no crypto or other codecs.
 zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# agentd's toolchains module reads a toolchain archive of the stage's store (issue 1188): the zstd decoder with a window of at most
+# 2^27 bytes, and the tests' encoder. No default features: no legacy formats, no dictionary builder.
+zstd = { version = "=0.13.6", default-features = false }
 
 [profile.release]
 strip = true

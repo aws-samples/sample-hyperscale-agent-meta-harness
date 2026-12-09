@@ -133,6 +133,7 @@ impl World {
             third_party: Default::default(),
             target: Default::default(),
             source_run_ids: Vec::new(),
+            flatten: false,
         }
     }
 
@@ -283,6 +284,7 @@ async fn b860_a_base_staged_twice_names_the_same_commits() {
         owner: "team-a".into(),
         bucket: BUCKET.into(),
         work_root,
+        gitleaks_bin: common_gitleaks_bin(),
         clock: || 1_790_337_600,
         repo_names: Default::default(),
     };

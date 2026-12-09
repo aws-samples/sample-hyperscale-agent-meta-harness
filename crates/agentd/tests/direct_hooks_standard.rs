@@ -15,13 +15,14 @@ use agentd::events::{EventRecorder, TurnControls};
 use common::plugin_folder;
 use direct_support::{Direct, Opts, RUN};
 
-/// The ten modules of the product, in the order they are asked.
-const ORDER: [&str; 10] = [
+/// The eleven modules of the product, in the order they are asked.
+const ORDER: [&str; 11] = [
     "transcript",
     "goal",
     "research",
     "tools",
     "attachments",
+    "toolchains",
     "engine_config",
     "skills",
     "continue_from",
@@ -40,7 +41,7 @@ fn goal_switched_off() -> GoalSettings {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_product_asks_its_ten_modules_in_this_order() {
+async fn the_product_asks_its_eleven_modules_in_this_order() {
     let d = Direct::start(Opts::default()).await;
     let rec = EventRecorder::new(RUN, "direct");
     let (controls, _) = TurnControls::new();
@@ -93,7 +94,7 @@ async fn a_module_that_is_off_leaves_the_others_in_their_order() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_real_constructor_keeps_the_same_order_whatever_the_host_has() {
     // `standard` reads the goal plugin folder from the host (`AGENTD_GOAL_PLUGIN_DIR`, default /opt/harness/engine/plugins), which a build
-    // host may not have: then the goal module is absent and the other nine are in their order.
+    // host may not have: then the goal module is absent and the other ten are in their order.
     let d = Direct::start(Opts::default()).await;
     let rec = EventRecorder::new(RUN, "direct");
     let (controls, _) = TurnControls::new();
@@ -105,5 +106,5 @@ async fn the_real_constructor_keeps_the_same_order_whatever_the_host_has() {
         .filter(|n| *n != "goal" || names.contains(n))
         .collect();
     assert_eq!(names, want);
-    assert!(names.len() >= 9, "{names:?}");
+    assert!(names.len() >= 10, "{names:?}");
 }

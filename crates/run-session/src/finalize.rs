@@ -34,6 +34,8 @@ pub struct FinalizeInput<'a> {
     pub validated: &'a Value,
     pub packaged: &'a Value,
     pub pr_link: &'a Value,
+    /// Issue 1226 (F2): push-pr's answer as the machine keeps it (`$.prOut`, `{pr: ...}`); `{}` or null without a pull request.
+    pub pr_out: &'a Value,
     pub pr_failure: Option<&'a StatesFailure>,
 }
 
@@ -342,6 +344,94 @@ fn zip_notice(validated: &Value) -> Option<String> {
     harness_protocol::direct::zip_holds(&paths("workflow-file"), &paths("buildspec"))
 }
 
+/// Issue 470: the sentence of a delivery whose history the bundle validator flattened (`export` of its answer): the export is one commit,
+/// whose only parent the sentence names for a pull request (none for a zip), with the export commit and the SHA-256 of its bundle. `None`
+/// for every other delivery. It never names a finding.
+fn flattened_notice(validated: &Value) -> Option<String> {
+    let export = validated.get("export")?;
+    let head = export.get("headSha").and_then(Value::as_str)?;
+    let digest = export.get("bundleSha256").and_then(Value::as_str)?;
+    let source = export
+        .get("sourceHeadSha")
+        .and_then(Value::as_str)
+        .unwrap_or("the run's head");
+    let on = match export.get("baseSha").and_then(Value::as_str) {
+        Some(base) => format!("one commit {head} whose only parent is the verified base {base}"),
+        None => format!("one root commit {head}"),
+    };
+    Some(format!(
+        "The harness flattened the run's history: it delivered the final tree of {source} as {on} (bundle SHA-256 {digest}), scanned again; the earlier commits stay in the run's snapshot."
+    ))
+}
+
+/// Issue 1226 (F2): the most fields [`left_out_notice`] names, and the most characters of each.
+const LEFT_OUT_FIELDS: usize = 4;
+const LEFT_OUT_FIELD_CHARS: usize = 60;
+
+/// Issue 1226 (F2): the sentence of `run.completed` that says the harness left flagged text out of what was delivered, from the
+/// `leftOut` members of push-pr's answer (`pr_out.pr.leftOut`) and the packager's (`packaged.leftOut`): the count of the places and the
+/// fields they were in, never a value. A message or a test's output that held a real credential would otherwise be left out only inside
+/// the pull request and the zip, and the run would end complete with nothing on its card. `None` when neither answer left anything out.
+pub fn left_out_notice(packaged: &Value, pr_out: &Value) -> Option<String> {
+    let mut count: u64 = 0;
+    let mut fields: Vec<String> = Vec::new();
+    for member in [
+        pr_out.get("pr").and_then(|p| p.get("leftOut")),
+        packaged.get("leftOut"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let Some(n) = member
+            .get("count")
+            .and_then(Value::as_u64)
+            .filter(|n| *n > 0)
+        else {
+            continue;
+        };
+        count = count.saturating_add(n);
+        for f in member
+            .get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let f: String = f
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(LEFT_OUT_FIELD_CHARS)
+                .collect();
+            if !f.is_empty() && !fields.contains(&f) {
+                fields.push(f);
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let places = if count == 1 {
+        "1 place".to_string()
+    } else {
+        format!("{count} places")
+    };
+    let more = fields.len().saturating_sub(LEFT_OUT_FIELDS);
+    fields.truncate(LEFT_OUT_FIELDS);
+    let mut named = fields.join(", ");
+    if more > 0 {
+        named.push_str(&format!(" and {more} more"));
+    }
+    let r#in = if named.is_empty() {
+        String::new()
+    } else {
+        format!(" in {named}")
+    };
+    Some(format!(
+        "The harness left out {places} of text that its secret scan flagged{in}, so the flagged text did not leave with the delivery; the run's events and its record in the stage's bucket still hold it. If one held a real credential, rotate it.",
+        r#in = r#in
+    ))
+}
+
 /// Adds `part` to the `lead` of a detail so that the text reads as sentences. After a part that ends a sentence (a period, an
 /// exclamation mark or a question mark) the next one follows after one space, and a fragment of the harness's own (`own`: the note
 /// about the test report, the sentence about the sessions, why there is no pull request) begins with a capital letter. After any other
@@ -545,7 +635,19 @@ fn detail_parts(input: &FinalizeInput<'_>, copy: Option<&str>) -> DetailParts {
         (None, Some(r)) => Some(format!("no pull request: {r}")),
         (None, None) => None,
     };
-    let notice = zip_notice(input.validated);
+    let notice = match (
+        zip_notice(input.validated),
+        flattened_notice(input.validated),
+    ) {
+        (Some(z), Some(f)) => Some(format!("{f} {z}")),
+        (z, f) => f.or(z),
+    };
+    // Issue 1226 (F2): what the scan of the outgoing texts left out is the harness's own word about the delivery too, kept whole. It
+    // leads the notice: a notice past the limit of a detail keeps its start, and this sentence tells the user to rotate a credential.
+    let notice = match (left_out_notice(input.packaged, input.pr_out), notice) {
+        (Some(l), Some(n)) => Some(format!("{l} {n}")),
+        (l, n) => l.or(n),
+    };
     let mut lead = String::new();
     match &detail {
         Some(stop) if stop.starts_with(HARNESS_STOP_PREFIX) => {
@@ -806,8 +908,17 @@ const NO_SNAPSHOT_NOTE: &str = "The run has no snapshot to download.";
 /// The last sentence of a blocked reason when the copy of the session's end is the run's base: the engine changed no file.
 const NO_CHANGE_NOTE: &str = "The run changed no file, so there is no work to download.";
 
-/// What a refused secret means for a follow-up.
-const SECRET_FOLLOW_UP_NOTE: &str = "A follow-up of this run is refused for the same secret, which stays in its commits. Start a new run instead.";
+/// Issue 470: what a refusal for secret findings alone means once the run's one repair attempt has run: the final tree still holds what
+/// the scan flagged. A follow-up is delivered as one flattened commit of its final tree, so it is refused only for what that tree holds.
+const SECRET_REPAIRED_NOTE: &str = "The harness's repair attempt ran and the final tree still holds what the secret scan flagged, so nothing was delivered. A follow-up with `ham continue` is delivered as one new commit of its final tree, scanned again.";
+
+/// Issue 470: the same refusal when no repair attempt ran (the run switched it off, or none could start).
+const SECRET_NO_REPAIR_NOTE: &str = "No repair attempt ran. A follow-up with `ham continue` is delivered as one new commit of its final tree, scanned again: content that only an earlier commit held does not leave with it.";
+
+/// Issue 470 review: what a refused secret beside another violation means for a follow-up. The follow-up is judged with this
+/// run's commits: while its work holds the other refusal it is refused again; once only the secret is left, its refusal is one for
+/// secret findings alone, so it gets its own repair attempt (`crate::repair`) and is delivered flattened.
+const SECRET_FOLLOW_UP_NOTE: &str = "A follow-up of this run is refused again while its work holds the other refusal. Once only the secret is left, the follow-up gets its own repair attempt and is delivered as one new commit of its final tree, scanned again. With `run.secret_repair` off it ends blocked for the secret instead, and a follow-up of that run is delivered the same flattened way.";
 
 /// The rule a violation of the bundle validator names.
 fn rule_of(violation: &Value) -> Option<&str> {
@@ -823,6 +934,8 @@ struct WayBack {
     allow_third_party: bool,
     /// A follow-up is refused for the same secret.
     secret: bool,
+    /// Issue 470: every violation is a secret finding: a follow-up is delivered flattened. `Some(true)` when the run's repair attempt ran.
+    secret_only: Option<bool>,
 }
 
 /// How the user gets the work back when the delivery was refused for a protected path (a workflow file, the build specification,
@@ -837,7 +950,7 @@ struct WayBack {
 /// - A secret: a follow-up is judged from this run's base and the scan reads every commit of that range, so it is refused again.
 /// - The snapshot command, only when the run saved a snapshot that the command finds, with the time it was saved (a short run has none,
 ///   and the snapshot of a longer run is older than the refused head). Without one, and without the follow-up, the reason says so.
-fn way_back(state: &Value, target: &RunTarget) -> Option<WayBack> {
+fn way_back(state: &Value, target: &RunTarget, repaired: bool) -> Option<WayBack> {
     let validation = failed_validation(state)?;
     let violations = validation.get("violations").and_then(Value::as_array)?;
     let zip_takes = |x: &Value| matches!(rule_of(x), Some("workflow-file" | "buildspec"));
@@ -852,10 +965,13 @@ fn way_back(state: &Value, target: &RunTarget) -> Option<WayBack> {
         .get("findings")
         .and_then(Value::as_array)
         .is_some_and(|found| found.iter().any(|x| rule_of(x) == Some("third-party-copy")));
+    let secret_only =
+        (secret && violations.iter().all(|x| rule_of(x) == Some("secret"))).then_some(repaired);
     Some(WayBack {
         zip_follow_up: !matches!(target, RunTarget::S3Only) && violations.iter().all(zip_takes),
         allow_third_party,
-        secret,
+        secret: secret && secret_only.is_none(),
+        secret_only,
     })
 }
 
@@ -902,6 +1018,11 @@ fn way_back_note(
     }
     if way.secret {
         parts.push(SECRET_FOLLOW_UP_NOTE.to_string());
+    }
+    match way.secret_only {
+        Some(true) => parts.push(SECRET_REPAIRED_NOTE.to_string()),
+        Some(false) => parts.push(SECRET_NO_REPAIR_NOTE.to_string()),
+        None => {}
     }
     if let Some(n) = read_back {
         parts.push(format!(
@@ -1147,13 +1268,21 @@ where
     // The blocked reason of every run that saved a copy ends with the command that downloads it, whatever blocked the run; that
     // there is no snapshot is said only for the refusals above, whose reason names ways back.
     {
-        let known = way_back(state, &run.target);
+        let repaired = crate::repair::attempted(&deps.store, &deps.blobs, run_id).await?;
+        let known = way_back(state, &run.target, repaired);
         let refused = known.is_some();
         let way = known.unwrap_or(WayBack {
             zip_follow_up: false,
             allow_third_party: false,
             secret: false,
+            secret_only: None,
         });
+        // Issue 470: the record that a follow-up of this run is delivered flattened. Written once, before the run is marked.
+        if way.secret_only.is_some() {
+            deps.blobs
+                .put_if_absent(&crate::repair::secret_block_key(run_id), b"{}")
+                .await?;
+        }
         let snapshot = match newest_snapshot(&deps.blobs, run_id, run.slice.unwrap_or(1)).await {
             Ok(Some(found)) => SnapshotLookup::Found(found),
             Ok(None) => SnapshotLookup::None,

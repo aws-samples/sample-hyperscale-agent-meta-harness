@@ -117,6 +117,8 @@ async fn b892_the_copies_of_a_later_session_in_a_new_store_leave_out_what_the_ru
         restore_head: Some(head),
         sessions_before: Some(1),
         brief: None,
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
     });
     validate_direct_invocation(&d2.req).expect("the invocation of session 2 is valid");
     let (_, resp) = d2.invoke().await;

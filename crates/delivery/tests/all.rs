@@ -15,6 +15,14 @@ mod b1035_copy_differs;
 
 mod b1035_copy_subjects;
 
+mod b458_flat_export;
+
+mod b458_outgoing_leave_out;
+
+mod b458_outgoing_text;
+
+mod b458_secret_gate;
+
 mod b719_allowlist_remedy;
 
 mod b759_pinned_source;
@@ -78,6 +86,8 @@ mod i1129_copy_failures;
 mod i1193_gateway_fetch_branches;
 
 mod i1217_gateway_fetch_base;
+
+mod i1226_outgoing_follow_ups;
 
 mod i683_build_stop_evidence;
 

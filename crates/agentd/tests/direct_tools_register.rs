@@ -72,6 +72,9 @@ fn hook_text(rig: &Rig) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_file_is_rendered_after_the_port_is_bound_and_given_to_the_engine() {
     let owner = other_owner();
+    if common::not_run(common::chown_to(owner)) {
+        return;
+    }
     let mut rig = Rig::with_owner(Some(owner)).await;
     let dir = rig.settings_dir();
     // What Cline leaves behind: its lock (a directory, as the lock library makes it), a lock file, a temporary file; and files that are
@@ -315,6 +318,9 @@ async fn an_edited_or_deleted_file_is_restored_before_the_next_session() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_file_belongs_to_the_engine_again() {
     let owner = other_owner();
+    if common::not_run(common::chown_to(owner)) {
+        return;
+    }
     let mut rig = Rig::with_owner(Some(owner)).await;
     let (echo, _) = Echo::new();
     let hook = ToolsHook::new(any_port());
@@ -467,6 +473,9 @@ async fn the_first_prompt_of_a_session_puts_the_file_right_before_the_engine_rea
 async fn a_file_the_engine_made_unreadable_or_gave_to_another_group_is_replaced() {
     use std::os::unix::fs::PermissionsExt;
     let owner = other_owner();
+    if common::not_run(common::chown_to(owner)) {
+        return;
+    }
     let mut rig = Rig::with_owner(Some(owner)).await;
     let (echo, _) = Echo::new();
     let hook = ToolsHook::new(any_port());

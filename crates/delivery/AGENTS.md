@@ -146,7 +146,33 @@ builds the payloads of all three.
   `opencode.json`, `opencode.jsonc` and the `.opencode` directory, so Cline's own `.clinerules/*.md` notes do not discard a finished direct run; workflow files and
   `buildspec.yml` stay protected in both modes. Globs: last match decides, `!` negates, none allows nothing. Default limits: 2 GB per
   file, 2 GiB per bundle. gitleaks runs with `--redact --ignore-gitleaks-allow` in an empty
-  directory and environment; findings never carry the secret; a scanner failure is an error.
+  directory and environment; findings never carry the secret; a scanner failure is an error. Issue 470: an empty or unreadable report is an error too, never a
+  clean scan, and each finding comes back typed in `ValidateOutput.secretFindings` (`validator::Finding`: `ruleId`, `path`, `line`, the full `commit`). Tests
+  `tests/b458_secret_gate.rs`.
+- The flattened export: with `ValidateRequest.flatten` the validator builds one
+  harness commit (`Git::commit_tree`) of the head's tree whose only parent is `baseSha` (a pull request) or none (a zip), judges it with `Validator::judge_scan` (the
+  path rules from `baseSha`, the secret scan over the export's commits only, the copy rule; a zip export of a run with a base is scanned over `base..T`, T a
+  scratch commit of the same tree on the base that never leaves), and only when it passed writes it as the verified bundle and
+  `runs/<run>/deliverable/export.json` (`ExportRecord`: `kind: flattened`, `baseSha`, `sourceHeadSha`, `headSha`, `bundleSha256`); a write that fails is an
+  error. A violation of the bundle's own checks (bundle, branch, history, bundle size) refuses before any export. The export commit's message ends with the
+  trailer `Harness-Export-Of: <source head>` (`export::EXPORT_TRAILER`); `push-pr` and the packager read only the verified bundle (their roles
+  grant no other key) and, with `export::delivered_head`, deliver its harness branch tip when that commit's trailer names the plan's head.
+- The scan of the outgoing text:
+  `push-pr` scans the pull request description and each comment, and the packager both EVIDENCE.md files as rendered
+  and every evidence object as it will be zipped (`repo.bundle`, the code the gate scanned, is not scanned again), with the pinned gitleaks
+  (`Gateway.gitleaks_bin`, `Packager.gitleaks_bin`, from `GITLEAKS_BIN`) and the flags of the commit scan, as `gitleaks dir` over a scratch folder that holds
+  one file per text, before anything is pushed, opened or zipped. A finding never refuses the delivery: a quoted block (lines starting with `>`) that holds a
+  flagged line goes whole, a flagged table row becomes a `Left out` row, any other flagged line goes alone, and in a JSON object each flagged string member
+  is replaced; a record over `outgoing::MAX_RECORD_BYTES` (16 MiB) or one that is no JSON is replaced whole. `outgoing::sentence` stands in its place: rule,
+  field and line, never the value, and where the text stays: `outgoing::KEPT` for the engine's messages (a quote, an EVIDENCE.md table row, the pull request's text, `evidence/direct.json`), `outgoing::KEPT_RECORD` for other text. Each changed body is scanned again and replaced whole if still flagged; a
+  body still flagged after that is `DeliveryError::StillFlagged` (error type `StillFlagged`), which no Retry of the run machine names, so it is not retried
+  (issue 1226, F4). A scan that cannot run or whose report cannot be read is `Unavailable`, never a clean scan. Issue 1226 (tests
+  `tests/i1226_outgoing_follow_ups.rs`): `push-pr` (`PushPrOutput.left_out`) and the packager (`Packaged.left_out`) answer `leftOut`, an
+  `outgoing::LeftOutSummary` of the places left out (`count`) and their fields, never a value, which `finalize` turns into one sentence of `run.completed`
+  (F2). `push-pr` fits a cleaned description to `PR_DESCRIPTION_MAX_CHARS`: it is cut at a line with `gateway::DESCRIPTION_CONTINUED` after it, and the rest
+  goes, headed `gateway::DESCRIPTION_REST`, into comments before the others; a comment past `COMMENT_MAX_CHARS` is split (F3). A pull request with no
+  commits takes no comment, so the rest of such a description stays in the run's events and record only. A model id beside `apiModelId`
+  (generic-api-key) is left out like any other finding (F5).
 - A follow-up whose first commit takes the earlier records out: before the first prompt of a follow-up of a run that reported done, the worker makes one commit of the harness on the delivered head of that run that removes its lifecycle records from the tree (`crates/agentd`, `direct::earlier_records`). The validator judges a follow-up from that delivered head, so it sees those records as removed files. No rule of the validator changes for it: the tests hold that such a bundle validates as it is for the zip target, for a pull request and for a request without the `target` member, with a commit of the engine on top and with the harness commit itself as the delivered head.
 - The target of the delivery: `ValidateRequest.target` is `pull-request` (the default, left off the wire)
   or `zip`. A request without the member is a pull request, which is what a caller of an earlier release sends; any other word fails the request. A git host runs a workflow file and the

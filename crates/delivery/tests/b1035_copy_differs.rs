@@ -67,6 +67,7 @@ fn packager(root: &std::path::Path, git: Git) -> Packager<MemBlobs, FakeArtifact
         git,
         bucket: BUCKET.into(),
         work_root: root.join("scratch"),
+        gitleaks_bin: common_gitleaks_bin(),
     }
 }
 

@@ -333,6 +333,7 @@ async fn each_event_parses_its_request_and_answers_json() {
         owner: "team-a".into(),
         bucket: BUCKET.into(),
         work_root: t.path().join("w"),
+        gitleaks_bin: common_gitleaks_bin(),
         clock: || 1_790_337_600,
         repo_names: Default::default(),
     };
@@ -376,6 +377,7 @@ async fn each_event_parses_its_request_and_answers_json() {
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: t.path().join("w"),
+        gitleaks_bin: common_gitleaks_bin(),
     };
     assert!(matches!(
         packager_event(&p, json!({"runId": RUN})).await,

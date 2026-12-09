@@ -30,7 +30,7 @@ fn lock() -> serde_json::Value {
 fn the_contract_rule_asset_is_byte_for_byte_the_pack_contract() {
     let on_disk = std::fs::read_to_string(repo().join("lifecycle/pack/AGENTS.md")).unwrap();
     assert_eq!(pack::CONTRACT, on_disk);
-    assert!(pack::CONTRACT.len() <= 12300, "the contract limit");
+    assert!(pack::CONTRACT.len() <= 12400, "the contract limit");
 }
 
 #[test]

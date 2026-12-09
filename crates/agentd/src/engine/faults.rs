@@ -30,8 +30,9 @@ const CLINE: &str = "cline";
 
 /// Issue 1142: what Cline 3.0.71 did with a model request whose stream sent nothing after its headers: it ended the request after about
 /// this many seconds (measured three times on the build with the fork's first 15 patches, before patch 0016: 360.3 s, 360.343 s and
-/// 360.294 s). The engine's text names no value and the harness sets none; this is a measurement of the engine in that one case, never a
-/// setting, and says nothing about when its timer starts.
+/// 360.294 s). The engine's text names no value. Without `CLINE_MODEL_IDLE_TIMEOUT_MS` this is the limit; since issue 1195 every Cline
+/// launch of a direct run sets that variable, and the detail of such a try names the value set (`direct::retry::idle_limit_set_words`)
+/// in place of this. It is a measurement of the engine in that one case, never a setting, and says nothing about when its timer starts.
 pub const CLINE_REQUEST_LIMIT_MEASURED_S: u64 = 360;
 
 /// Issue 1142: the value of the limit the engine's text `message` names, or for the first engine (profile `cline`), whose text names

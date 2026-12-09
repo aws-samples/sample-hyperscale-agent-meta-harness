@@ -9,6 +9,8 @@ const IMAGE = `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/hamh-direct-worker-pyt
 const PACKAGES_ENV = { AGENTD_PACKAGES_DOMAIN: "hamh-direct", AGENTD_PACKAGES_OWNER: `${ACCOUNT}`, AGENTD_PACKAGES_REPOSITORY: "packages" };
 // The stage's Go module store (test/gomod.test.ts pins the bucket and its policy), the module source every worker and verifier names.
 const GOMOD_URL = `https://hamh-direct-gomod-${ACCOUNT}.s3.${REGION}.amazonaws.com`;
+// Issue 1188: the stage's toolchain store (test/toolchain-store.test.ts pins the bucket and its policy).
+const TOOLCHAIN_URL = `https://hamh-direct-toolchain-${ACCOUNT}.s3.${REGION}.amazonaws.com`;
 
 function withImage(image = IMAGE, workerRevision?: number): Template {
   const app = buildApp({ stage: "direct", workerImage: image, workerRevision });
@@ -96,11 +98,11 @@ describe("runtimes stack", () => {
     const t = withImage(IMAGE, 3);
     const r = Object.values(resourcesOf(t, "AWS::BedrockAgentCore::Runtime"))[0].Properties as any;
     // The microVM runtime says which isolation agentd uses for the engine; agentd refuses to start the engine without the word.
-    expect(r.EnvironmentVariables).toEqual({ HAMH_STAGE: "direct", HAMH_WORKER_REVISION: "3", ...PACKAGES_ENV, AGENTD_GOPROXY: GOMOD_URL, AGENTD_TOOLS_MODE: "off", AGENTD_ENGINE_SANDBOX: "uid" });
+    expect(r.EnvironmentVariables).toEqual({ HAMH_STAGE: "direct", HAMH_WORKER_REVISION: "3", ...PACKAGES_ENV, AGENTD_GOPROXY: GOMOD_URL, AGENTD_TOOLCHAIN_STORE: TOOLCHAIN_URL, AGENTD_TOOLS_MODE: "off", AGENTD_ENGINE_SANDBOX: "uid" });
     const cr = JSON.stringify(Object.values(t.findResources("Custom::AWS"))[0]);
     expect(cr).toContain('\\"environmentVariables\\":{\\"HAMH_STAGE\\":\\"direct\\",\\"HAMH_WORKER_REVISION\\":\\"3\\",'
       + `\\"AGENTD_PACKAGES_DOMAIN\\":\\"hamh-direct\\",\\"AGENTD_PACKAGES_OWNER\\":\\"${ACCOUNT}\\",`
-      + `\\"AGENTD_PACKAGES_REPOSITORY\\":\\"packages\\",\\"AGENTD_GOPROXY\\":\\"${GOMOD_URL}\\",\\"AGENTD_TOOLS_MODE\\":\\"off\\",\\"AGENTD_ENGINE_SANDBOX\\":\\"uid\\"}`);
+      + `\\"AGENTD_PACKAGES_REPOSITORY\\":\\"packages\\",\\"AGENTD_GOPROXY\\":\\"${GOMOD_URL}\\",\\"AGENTD_TOOLCHAIN_STORE\\":\\"${TOOLCHAIN_URL}\\",\\"AGENTD_TOOLS_MODE\\":\\"off\\",\\"AGENTD_ENGINE_SANDBOX\\":\\"uid\\"}`);
     const r0 = Object.values(resourcesOf(withImage(), "AWS::BedrockAgentCore::Runtime"))[0].Properties as any;
     expect(r0.EnvironmentVariables.HAMH_WORKER_REVISION).toBe("0");
   });

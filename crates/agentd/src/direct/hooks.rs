@@ -371,6 +371,9 @@ pub struct StartupCtx<'a> {
     /// The commit the harness computes for the seed of a follow-up (the earlier request's lifecycle records taken out of the work tree),
     /// whether or not this invocation made it. `None` when it computes none.
     pub earlier_records_commit: Option<String>,
+    /// Issue 1188: the run's original base commit: the restored head in the first slice, the invocation's `baseSha` in a later one
+    /// (`slice::Restored::base_sha`), so every slice of one run reads the same committed files. `None` when the caller did not say.
+    pub run_base: Option<String>,
     /// The directory of `session/new`: the repository's git top level unless a module names another.
     pub session_cwd: &'a mut Option<String>,
     /// Set by a module that sends follow-up prompts of its own (the goal loop): the harness's bounded nudge is off for the run, so two
@@ -416,12 +419,18 @@ impl<'a> StartupCtx<'a> {
             runtime_pids: Vec::new(),
             found_head: None,
             earlier_records_commit: None,
+            run_base: None,
             session_cwd,
             nudge_off: false,
             argv,
             engine_path,
             mcp,
         }
+    }
+
+    /// The engine's search path, the list the launch uses for `PATH`. A module that sets `PATH` in [`Self::engine_env`] starts from it.
+    pub fn engine_path(&self) -> &'a [PathBuf] {
+        self.engine_path
     }
 
     /// The `[mcp]` table of the engine's profile: how the engine learns of the harness's tool server (protocol 1.40.0). `None` for a profile that
@@ -839,6 +848,12 @@ pub trait DirectHook: Send + Sync {
         ready(Ok(()))
     }
 
+    /// The limit of this module's [`Self::on_startup`]: `shared` ([`Limits::startup`]) unless the module bounds itself in another way
+    /// (issue 1188: the toolchains module ends itself when a transfer or an unpack moves no byte for its no-progress limit).
+    fn startup_limit(&self, shared: Duration) -> Duration {
+        shared
+    }
+
     /// Before the engine starts. An `Err`, a panic or a timeout ends the run as "did not start", before any model call.
     fn on_startup<'a, 'b: 'a>(
         &'a self,
@@ -1103,8 +1118,8 @@ impl Hooks {
         }
     }
 
-    /// The modules of the product, in the order they are asked: transcript, goal, research, tools, attachments, engine_config, skills, continue_from,
-    /// report, messages (`tests/direct_hooks_standard.rs` pins it). Each module directory offers `hook()`, which returns `None` when the module is
+    /// The modules of the product, in the order they are asked: transcript, goal, research, tools, attachments, toolchains, engine_config, skills,
+    /// continue_from, report, messages (`tests/direct_hooks_standard.rs` pins it). Each module directory offers `hook()`, which returns `None` when the module is
     /// off for the run (its setting says off, or the host lacks what it needs, such as the goal plugin folder). The order matters for
     /// votes: `messages` is last so that a user's pending message has priority over a prompt another module proposes, while a `Stop` of
     /// any earlier module is final and `messages` is not asked (it claims nothing).
@@ -1138,6 +1153,7 @@ impl Hooks {
             crate::direct::research::hook(env),
             crate::direct::tools::hook_for(env, tools),
             crate::direct::attachments::hook(env),
+            crate::toolchains::hook(env),
             crate::direct::engine_config::hook(env),
             crate::direct::skills::hook(env),
             crate::direct::continue_from::hook(env),
@@ -1284,9 +1300,11 @@ impl Hooks {
         for slot in i.live() {
             let name = slot.hook.name();
             match i
-                .call("on_startup", i.limits.startup, || {
-                    slot.hook.on_startup(&mut *ctx)
-                })
+                .call(
+                    "on_startup",
+                    slot.hook.startup_limit(i.limits.startup),
+                    || slot.hook.on_startup(&mut *ctx),
+                )
                 .await
             {
                 Ok(Ok(())) => {}

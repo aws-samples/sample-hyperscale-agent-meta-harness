@@ -27,6 +27,10 @@ mod b1053_wait_for_stage_update_key;
 
 mod b1062_opencode_stage_model;
 
+mod b458_secret_repair_key;
+
+mod b458_secret_repair_notice;
+
 mod b513_needs_update;
 
 mod b513_update_notice;
@@ -334,6 +338,8 @@ mod i1193_fetch_branch_option;
 mod i1198_content_filter_lower_effort_key;
 
 mod i1217_fetch_base_option;
+
+mod i1226_records_key_like;
 
 mod i883_cancel_words;
 

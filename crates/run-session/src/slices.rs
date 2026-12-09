@@ -162,7 +162,17 @@ pub struct SlicePlan {
     pub sessions_before: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// Issue 470: the findings the repair slice names (`crate::repair`); empty and off the record for every other slice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_findings: Vec<harness_protocol::direct::SecretFinding>,
+    /// Issue 470 review: the findings the scan reported past those `secret_findings` lists; zero and off the record for every other slice.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub secret_findings_left_out: u32,
     pub planned_at_ms: u64,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The read-back copy a plan names: its key in the harness bucket and the commit the restored repository must be at.
@@ -726,6 +736,8 @@ where
             .map(str::to_string),
         sessions_before: 0,
         brief: None,
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
         planned_at_ms: deps.cfg.now_ms(),
     };
     write_once(&deps.blobs, &s3::slice_record_key(run_id, 1), plan).await
@@ -1171,10 +1183,23 @@ where
                 let timing = timing.ok_or_else(|| {
                     RunSessionError::Invalid("a next slice was decided with no time to plan".into())
                 })?;
+                // Issue 470 review, finding 6: the session that replaces a lost repair session is the same attempt. It is told the
+                // same findings and the count past them, and it is the last session, as the attempt was; nor does it get more engine
+                // time than the attempt was planned with.
+                let (secret_findings, secret_findings_left_out, repair_last, engine_s) = match &plan
+                {
+                    Some(p) if !p.secret_findings.is_empty() => (
+                        p.secret_findings.clone(),
+                        p.secret_findings_left_out,
+                        p.last,
+                        timing.engine_s.min(p.engine_s),
+                    ),
+                    _ => (Vec::new(), 0, false, timing.engine_s),
+                };
                 let next = SlicePlan {
                     slice: n + 1,
-                    engine_s: timing.engine_s,
-                    last: timing.last,
+                    engine_s,
+                    last: timing.last || repair_last,
                     restore,
                     recovery: next_recovery,
                     base_sha,
@@ -1183,6 +1208,8 @@ where
                         .as_ref()
                         .and_then(|s| s.cline_message.as_deref())
                         .and_then(brief_of),
+                    secret_findings,
+                    secret_findings_left_out,
                     planned_at_ms: now,
                 };
                 write_once(&deps.blobs, &s3::slice_record_key(run_id, n + 1), next).await?;

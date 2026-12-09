@@ -102,6 +102,8 @@ pub fn direct_run_request(
         delivery_note: None,
         // Left out here too: `ResolvedRun::request` lays the user's switch of reading a stopped session's storage back in.
         recover_after_stop: None,
+        // Left out here too: `ResolvedRun::request` lays the user's switch of the repair attempt in.
+        secret_repair: None,
         // Left out here too: `ResolvedRun::request` lays the user's switch of the earlier run's records in.
         remove_earlier_records: None,
         // Left out here too: `ResolvedRun::request` lays the user's settings of the memory guard in.
@@ -311,6 +313,10 @@ pub struct ResolvedRun {
     /// no stopped session's storage back and does not act on the worker's notice of an end. Unset and on send no member, so the request
     /// is the one an older client sends and a stage of an older release starts it.
     pub recover_after_stop: Option<bool>,
+    /// `run.secret_repair` of the file: only `false` reaches the request, as `secretRepair`, and the harness then starts no
+    /// repair attempt for a run its delivery gate refused for secret findings alone. Unset and on send no member, so the request is the
+    /// one an older client sends and a stage of an older release starts it.
+    pub secret_repair: Option<bool>,
     /// `run.remove_earlier_records` of the file: only `false` reaches the request, as `removeEarlierRecords`, and the
     /// worker then leaves the lifecycle records of earlier runs in the work tree, in a follow-up and in a first request. Unset and on send
     /// no member, so the request is the one an older client sends; in a follow-up the service decides from how the earlier run ended.
@@ -394,6 +400,7 @@ impl ResolvedRun {
             .map(|r| with_copy_interval_setting(r, self.snapshot_every_s))
             .map(|r| with_delivery_note_setting(r, self.delivery_note))
             .map(|r| with_recover_after_stop_setting(r, self.recover_after_stop))
+            .map(|r| with_secret_repair_setting(r, self.secret_repair))
             .map(|r| with_remove_earlier_records_setting(r, self.remove_earlier_records))
             .map(|r| with_provider_sharing_setting(r, self.provider_sharing))
             .map(|r| with_build_settings(r, &self.build))
@@ -831,6 +838,10 @@ fn resolve_run_settings_of(
         layer(false, run.content_filter_lower_effort.is_some()),
     ));
     origins.push((Key::RunPrIntoBase, layer(false, run.pr_into_base.is_some())));
+    origins.push((
+        Key::RunSecretRepair,
+        layer(false, run.secret_repair.is_some()),
+    ));
     // Issue 1176: `--keep-uploads` keeps the uploads of this run whatever the file says; without it the file's `run.keep_uploads` decides.
     origins.push((
         Key::RunKeepUploads,
@@ -859,6 +870,8 @@ fn resolve_run_settings_of(
         delivery_note: run.delivery_note.filter(|on| !on),
         // The same: only off is carried.
         recover_after_stop: run.recover_after_stop.filter(|on| !on),
+        // Issue 470: the same: only off is carried.
+        secret_repair: run.secret_repair.filter(|on| !on),
         // The same: only off is carried.
         remove_earlier_records: run.remove_earlier_records.filter(|on| !on),
         provider_sharing,
@@ -1062,6 +1075,18 @@ pub fn with_recover_after_stop_setting(
 ) -> StartDirectRunRequest {
     let mut request = request;
     request.recover_after_stop = (recover_after_stop == Some(false)).then_some(false);
+    request
+}
+
+/// `request` with the user's `run.secret_repair` setting: the one repair attempt of a run its delivery gate refused for secret
+/// findings alone is on by default, so only `false` is sent (`secretRepair: false`); on, or no setting, leaves the member out and the
+/// request as it was.
+pub fn with_secret_repair_setting(
+    request: StartDirectRunRequest,
+    secret_repair: Option<bool>,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    request.secret_repair = (secret_repair == Some(false)).then_some(false);
     request
 }
 

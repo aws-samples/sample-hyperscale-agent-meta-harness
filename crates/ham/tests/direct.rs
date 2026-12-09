@@ -359,6 +359,7 @@ async fn the_servers_refusal_of_a_model_is_shown_verbatim_and_not_retried() {
         snapshot_every_s: None,
         delivery_note: None,
         recover_after_stop: None,
+        secret_repair: None,
         remove_earlier_records: None,
         memory_guard: None,
         idle_timeout_retries: None,

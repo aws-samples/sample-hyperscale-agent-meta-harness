@@ -64,6 +64,7 @@ fn world_over(tmp: tempfile::TempDir, work: PathBuf, base: String, head: String)
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: root.join("scratch"),
+        gitleaks_bin: common_gitleaks_bin(),
     };
     p.blobs
         .insert(&verified_bundle_key(RUN), std::fs::read(&f).unwrap());

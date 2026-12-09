@@ -836,6 +836,7 @@ impl Mem {
             snapshot_every_s: None,
             delivery_note: None,
             recover_after_stop: None,
+            secret_repair: None,
             remove_earlier_records: None,
             memory_guard: None,
             idle_timeout_retries: None,
@@ -2171,6 +2172,16 @@ impl Blobs for Mem {
     async fn exists(&self, key: &str) -> Res<bool> {
         Ok(self.0.blobs.lock().unwrap().contains_key(key))
     }
+    async fn put(&self, key: &str, body: &[u8]) -> Res<()> {
+        self.failing("put")?;
+        self.0
+            .blobs
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), body.to_vec());
+        Ok(())
+    }
+
     async fn put_if_absent(&self, key: &str, body: &[u8]) -> Res<bool> {
         self.failing("put_if_absent")?;
         let mut b = self.0.blobs.lock().unwrap();

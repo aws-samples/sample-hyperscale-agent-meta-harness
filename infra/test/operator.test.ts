@@ -175,7 +175,9 @@ describe.each(FORMS)("a stage whose operator is $name", ({ op }) => {
     const { all } = loaded;
     const named = all().map((t, i) => [i, JSON.stringify(t).split("hamh-setup-runner-role").length - 1]).filter(([, n]) => n > 0);
     expect(named.length).toBe(1);
-    expect(named[0][1]).toBe(2);
+    // The packages stack: the Go module store filler's trust and the delete exceptions of the Go module store and of the toolchain store (issue 1188),
+    // whose filler the runner does not assume (test/toolchain-store.test.ts).
+    expect(named[0][1]).toBe(3);
   });
 
   test("no template still names the Admin role", () => {

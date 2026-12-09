@@ -196,12 +196,8 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
 /// The height of the window that holds the whole list of the Settings screen: the registry rows, the 5 of the Cline engine, six group
 /// headings and the locked line, and the title, a blank line and the key line (it was 47 with 32 rows, 51 with 36, 56 with 41, 57 with 42 and 58 with 43, 59 with 44, 60 with 45, 61 with 46 and 62 with 47: each
 /// setting adds one line).
-// Added one row, the delivery note one, reading a stopped session's storage back one, the update notice.
-// Added one row, the earlier records.
-// Added one row, the prompt as the goal, and one more, prompt help.
-// Added three, the settings of the memory guard; issues 1130 and 1138 one, the idle retries; issue 1151 one, the content
-// filter switch; issue 1114 one, the pull request target one, the wait in the stage's queue; issue 1176 one, keeping the uploads; issue 1198 one, the try at high after a content filter.
-const WHOLE_LIST_ROWS: u16 = 78;
+// Added one row, the delivery note one, reading a stopped session's storage back one, the update notice. Added one row, the earlier records. Added one row, the prompt as the goal, and one more, prompt help.
+const WHOLE_LIST_ROWS: u16 = 79;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -271,7 +267,7 @@ fn rows_are_generated_from_the_registry_and_the_locked_line_names_the_seven_clas
         ],
         "{text}"
     );
-    assert_eq!(ROWS.len(), 63);
+    assert_eq!(ROWS.len(), 64);
     // The groups of the registry head the rows.
     for g in ["Run", "Interface", "Paths", "Run limits", "Connection"] {
         assert!(

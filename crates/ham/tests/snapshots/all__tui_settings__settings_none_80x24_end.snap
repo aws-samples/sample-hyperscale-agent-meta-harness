@@ -3,7 +3,6 @@ source: crates/ham/tests/tui_settings.rs
 expression: "screen_text(&app, 80, 24)"
 ---
 ham · Settings · config.toml (no file yet)
-   Container signals    default                           default  next run
    Copy interval (min)  not set                           default  next run
    Copy interval        15 seconds                        default  next run
    Delivery note        on                                default  next run
@@ -16,6 +15,7 @@ ham · Settings · config.toml (no file yet)
    Filter switch        on                                default  next run
    Filter at high       on                                default  next run
    PR into base         on                                default  next run
+   Secret repair        on                                default  next run
  Connection
    Service address      none                              default  restart
    Region               AWS chain                         default  restart

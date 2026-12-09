@@ -19,10 +19,11 @@
 
 use crate::bundle::load_verified;
 use crate::checks::{
-    BUILD_FILE, DESTINATION_BRANCH, DESTINATION_REF, HarnessRef, NO_CHECK_NOTE, NOT_MAIN_NOTE,
-    PRCHECK_RULE, check_allowlisted, check_comment, check_head_sha, check_new_repo_name,
-    check_pr_text, check_repository_arn, codecommit_name_in, harness_ref, is_build_file,
-    normalize_base_ref, pr_console_url, prcheck_rule_content, pull_request_id_in, push_ref,
+    BUILD_FILE, COMMENT_MAX_CHARS, DESTINATION_BRANCH, DESTINATION_REF, HarnessRef, NO_CHECK_NOTE,
+    NOT_MAIN_NOTE, PR_DESCRIPTION_MAX_CHARS, PRCHECK_RULE, check_allowlisted, check_comment,
+    check_head_sha, check_new_repo_name, check_pr_text, check_repository_arn, codecommit_name_in,
+    harness_ref, is_build_file, normalize_base_ref, pr_console_url, prcheck_rule_content,
+    pull_request_id_in, push_ref,
 };
 use crate::credential::rfc3339;
 use crate::error::DeliveryError;
@@ -496,6 +497,83 @@ pub struct PushPrOutput {
     /// Only for a follow-up run: where the pull request points and whether the old one links back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follow_up: Option<FollowUpOpened>,
+    /// Issue 1226 (F2): what the scan of the description and the comments left out (the count of the places and their fields, never a
+    /// value); absent when nothing was. The run machine hands the answer to `finalize`, which says it in `run.completed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<crate::outgoing::LeftOutSummary>,
+}
+
+/// Issue 1226 (F3): the last line of a description that the harness sentence made longer than CodeCommit allows, after it is cut.
+pub const DESCRIPTION_CONTINUED: &str = "The rest of this description is in the first comment: the harness sentence that stands where flagged text was left out made it longer than CodeCommit allows.";
+
+/// Issue 1226 (F3): the first line of each comment that carries the rest of such a description.
+pub const DESCRIPTION_REST: &str = "The rest of the pull request description:";
+
+/// `text` in pieces of at most `limit` characters, cut at the end of a line where one fits and inside a longer line otherwise.
+fn pieces(text: &str, limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut n = 0usize;
+    for line in text.split_inclusive('\n') {
+        let len = line.chars().count();
+        if n + len <= limit {
+            cur.push_str(line);
+            n += len;
+            continue;
+        }
+        if n > 0 {
+            out.push(std::mem::take(&mut cur));
+        }
+        let mut rest = line;
+        while rest.chars().count() > limit {
+            let cut = rest
+                .char_indices()
+                .nth(limit)
+                .map_or(rest.len(), |(i, _)| i);
+            out.push(rest[..cut].to_string());
+            rest = &rest[cut..];
+        }
+        cur.push_str(rest);
+        n = rest.chars().count();
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Issue 1226 (F3): the description and comments of a pull request whose flagged text the harness left out, fitted to CodeCommit's
+/// limits. The sentence that stands where flagged text was is longer than a short flagged line, so a description near
+/// [`PR_DESCRIPTION_MAX_CHARS`] could pass it, and the pull request would not open. Such a description is cut at a line with
+/// [`DESCRIPTION_CONTINUED`] after it, and the rest goes, headed [`DESCRIPTION_REST`], into comments before the others; a comment past
+/// [`COMMENT_MAX_CHARS`] is split in the same way. Every piece is text the scan already cleaned. A pull request with no commits takes no
+/// comment (CodeCommit refuses them), so there the rest of such a description stays in the run's events and record only.
+fn fit_cleaned(description: &str, comments: &[String]) -> (String, Vec<String>) {
+    let mut moved: Vec<String> = Vec::new();
+    let description = if description.chars().count() <= PR_DESCRIPTION_MAX_CHARS {
+        description.to_string()
+    } else {
+        let room = PR_DESCRIPTION_MAX_CHARS - DESCRIPTION_CONTINUED.chars().count() - 2;
+        let mut parts = pieces(description, room).into_iter();
+        let first = parts.next().unwrap_or_default();
+        let rest: String = parts.collect();
+        let head_room = COMMENT_MAX_CHARS - DESCRIPTION_REST.chars().count() - 2;
+        moved.extend(
+            pieces(&rest, head_room)
+                .into_iter()
+                .map(|p| format!("{DESCRIPTION_REST}\n\n{p}")),
+        );
+        format!("{}\n\n{DESCRIPTION_CONTINUED}", first.trim_end())
+    };
+    for c in comments {
+        if c.chars().count() <= COMMENT_MAX_CHARS {
+            moved.push(c.clone());
+        } else {
+            moved.extend(pieces(c, COMMENT_MAX_CHARS));
+        }
+    }
+    moved.retain(|c| !c.trim().is_empty());
+    (description, moved)
 }
 
 pub struct Gateway<C, A, B, R> {
@@ -512,6 +590,8 @@ pub struct Gateway<C, A, B, R> {
     pub bucket: String,
     /// Parent of the per-invocation scratch directories.
     pub work_root: PathBuf,
+    /// Issue 470 review: the pinned gitleaks (`GITLEAKS_BIN`) that scans the engine's text before it leaves (`crate::outgoing`).
+    pub gitleaks_bin: PathBuf,
     /// Unix seconds.
     pub clock: fn() -> u64,
     /// The stage's repository-name rule (`HAMH_REPO_NAMES`; default `hamh-e2e-*`): a target must be covered by it, besides being on the allowlist.
@@ -1204,7 +1284,67 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             .map(|f| CheckedFollowUp::new(r, f, &self.repo_names))
             .transpose()?;
         let (name, _) = self.resolve(&r.target).await?;
+        // Issue 470 review, second review N1: the description and the comments carry the engine's own words. They are scanned with the
+        // pinned gitleaks before anything is pushed or opened; what the scan flags is left out, with the harness sentence in its place,
+        // and the code is delivered. A scan that cannot run is an error, never a clean scan.
+        let mut texts = vec![crate::outgoing::Outgoing::text(
+            "pull request description",
+            r.description.as_str(),
+        )];
+        for (i, c) in r.comments.iter().enumerate() {
+            texts.push(crate::outgoing::Outgoing::text(
+                format!("pull request comment {}", i + 1),
+                c.as_str(),
+            ));
+        }
+        let left =
+            crate::outgoing::leave_out_flagged(&self.gitleaks_bin, &self.work_root, &texts).await?;
+        let left_out = crate::outgoing::summary(&texts, &left);
+        let cleaned;
+        let r = if left.iter().any(Option::is_some) {
+            if let Some(line) = crate::outgoing::log_line("repo-gateway", &r.run_id, &left) {
+                eprintln!("{line}");
+            }
+            let mut copy = r.clone();
+            for (i, l) in left.into_iter().enumerate() {
+                let Some(l) = l else { continue };
+                let body = String::from_utf8_lossy(&l.body).into_owned();
+                match i {
+                    0 => copy.description = body,
+                    n => copy.comments[n - 1] = body,
+                }
+            }
+            // Issue 1226 (F3): the sentence can make a text longer than CodeCommit allows; the texts are fitted, never refused.
+            (copy.description, copy.comments) = fit_cleaned(&copy.description, &copy.comments);
+            check_pr_text(&copy.title, &copy.description)?;
+            for c in &copy.comments {
+                check_comment(c)?;
+            }
+            cleaned = copy;
+            &cleaned
+        } else {
+            r
+        };
         let work = scratch(&self.work_root, "push-pr-")?;
+        // Issue 470: a run whose history the validator flattened pushes the export it published: one commit whose only parent is the
+        // verified target base.
+        let (head, _) = crate::export::delivered_head(
+            &self.git,
+            &self.blobs,
+            work.path(),
+            &r.run_id,
+            &r.head_sha,
+        )
+        .await?;
+        let flattened;
+        let r = if head != r.head_sha {
+            let mut copy = r.clone();
+            copy.head_sha = head;
+            flattened = copy;
+            &flattened
+        } else {
+            r
+        };
         let loaded = load_verified(
             &self.git,
             &self.blobs,
@@ -1382,6 +1522,7 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             approval_rules: rules.iter().map(|(n, _)| (*n).to_string()).collect(),
             comments: comments.len() + note + usize::from(based.is_some() && has_commits),
             follow_up,
+            left_out,
         })
     }
 

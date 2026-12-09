@@ -87,6 +87,9 @@ fn an_unconfined_process_opens_a_connection_with_fast_open() {
         eprintln!("NOT RUN: TCP Fast Open is not enabled for clients on this machine");
         return;
     }
+    if common::not_run(common::fast_open()) {
+        return;
+    }
     let report = run_probe("ipc-net-open");
     assert_eq!(
         status(&report, "fast-open-agentd-port"),

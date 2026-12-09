@@ -23,6 +23,10 @@ mod b1035_copy_notice;
 
 mod b1053_update_hold;
 
+mod b458_repair_review;
+
+mod b458_secret_repair;
+
 mod b668_help_prompt;
 
 mod b759_pinned_delivery;
@@ -140,6 +144,8 @@ mod i1174_goal_stop_stalled;
 mod i1193_prepare_fetch_branches;
 
 mod i1213_after_done;
+
+mod i1226_repair_claims;
 
 mod i906_detail_words;
 

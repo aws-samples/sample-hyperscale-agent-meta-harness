@@ -224,6 +224,9 @@ fn a_deployment_can_move_or_switch_off_the_rust_directory() {
 
 #[test]
 fn the_placed_directory_and_file_belong_to_the_engine_user_and_the_engine_can_work_in_them() {
+    if common::not_run(common::chown_to(me())) {
+        return;
+    }
     let home = engine_home("cargo-modes");
     let dir = home.join(".cargo");
     cargo::place_config(&dir, "[net]\nretry = 3\n", Some(me())).unwrap();
@@ -326,6 +329,9 @@ fn a_hard_link_at_config_toml_is_replaced_and_the_other_name_keeps_its_bytes() {
 
 #[test]
 fn an_earlier_config_file_is_replaced_whatever_its_mode() {
+    if common::not_run(common::chown_to(me())) {
+        return;
+    }
     let home = engine_home("cargo-replace");
     let dir = home.join(".cargo");
     std::fs::create_dir(&dir).unwrap();
@@ -451,6 +457,9 @@ fn the_target_folder_is_made_beside_the_runs_other_folders_and_checkout_has_none
 
 #[test]
 fn the_placed_target_folder_is_a_plain_directory_the_engine_owns_and_cargo_is_told_where_it_is() {
+    if common::not_run(common::chown_to(me())) {
+        return;
+    }
     let base = common::scratch("cargo-target-place");
     let dir = base.join("cargo-target");
     let vars = cargo::place_target_dir(&dir, Some(me())).unwrap();

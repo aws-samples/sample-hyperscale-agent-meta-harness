@@ -220,7 +220,7 @@ describe("the run-session role is least privilege", () => {
     expect(sids(runSession).sort()).toEqual([
       "AgentOutputs", "DataKeyThroughServices", "DeployLockParameter", "Evidence", "HarnessTable", "InvokeUtilityModel", "InvokeWorkers", "ListForAbsentKeys", "MintWorkerSessions", "OwnLogs",
       "PackageRead", "PackageToken", "PackageTokenBearer", "PinnedAgentOutputs", "RecoveryCopies", "RemoveRunUploads", "ResearchPolicyRow", "RunCreatedEvent", "RunInputs", "RunMessages", "RuntimeArn",
-      "SessionNonce", "SessionNonceKey", "SliceRecords", "TagVocabulary", "TestReportEvidence", "Tracing", "TurnTokens",
+      "SessionNonce", "SessionNonceKey", "SetAsideDecision", "SliceRecords", "TagVocabulary", "TestReportEvidence", "Tracing", "TurnTokens",
     ]);
   });
 
@@ -237,7 +237,27 @@ describe("the run-session role is least privilege", () => {
     const deletes = runSession
       .filter((s) => s.Effect === "Allow" && actions(s).some((a) => /^s3:Delete/.test(a)))
       .map((s) => s.Sid);
-    expect(deletes).toEqual(["RemoveRunUploads"]);
+    expect(deletes).toEqual(["RemoveRunUploads", "SetAsideDecision"]);
+  });
+
+  // Issue 470: plan-repair deletes the delivery decision of a refused head (crates/run-session/src/repair.rs), and the record of a run
+  // blocked for secrets alone goes under the slice records, which the role already writes. Without the delete every repair attempt fails.
+  test("issue 470: run-session deletes the delivery decision of one run and nothing else, and writes the secret-block record", () => {
+    const x = byId(runSession, "SetAsideDecision");
+    expect(actions(x)).toEqual(["s3:DeleteObject"]);
+    const bucket = `arn:aws:s3:::hamh-direct-harness-${ACCOUNT}`;
+    expect(resources(x)).toEqual([`${bucket}/runs/${"?".repeat(26)}/evidence/direct.json`]);
+    expect(x.Condition).toBeUndefined();
+    // IAM's match: `*` any run of characters, `?` one character.
+    const match = (pattern: string, value: string) =>
+      new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`).test(value);
+    const allows = (action: string, arn: string) =>
+      runSession.some((st) => st.Effect === "Allow" && actions(st).some((a) => match(a, action)) && resources(st).some((r) => match(r, arn)));
+    const key = `${bucket}/runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9`;
+    expect(allows("s3:DeleteObject", `${key}/evidence/direct.json`)).toBe(true);
+    expect(allows("s3:DeleteObject", `${key}/evidence/test-report.json`)).toBe(false);
+    expect(allows("s3:PutObject", `${key}/slices/secret-block.json`)).toBe(true);
+    expect(allows("s3:PutObject", `${key}/slices/repair.json`)).toBe(true);
   });
 
   // The hold's look reads the stage's deploy lock before it starts a held run, as control-api reads it before a start: GetParameter on that one
@@ -321,7 +341,7 @@ describe("the run-session role is least privilege", () => {
     // current object under a run's upload prefix (its own test pins the prefix), never of a version.
     for (const x of runSession) {
       const forbidden = actions(x).filter((a) => /^s3:(Delete|ListBucketVersions|PutBucketVersioning)/.test(a));
-      expect(forbidden, x.Sid).toEqual(x.Sid === "RemoveRunUploads" ? ["s3:DeleteObject"] : []);
+      expect(forbidden, x.Sid).toEqual(["RemoveRunUploads", "SetAsideDecision"].includes(x.Sid) ? ["s3:DeleteObject"] : []);
     }
   });
 
@@ -373,7 +393,7 @@ describe("the run-session role is least privilege", () => {
     expect(resources(byId(runSession, "ListForAbsentKeys"))).toEqual([bucket]);
     for (const x of runSession) {
       // Issue 1157: RemoveRunUploads alone deletes, and only under a run's upload prefix (its own test pins it).
-      if (x.Sid !== "RemoveRunUploads") expect(actions(x), x.Sid).not.toContain("s3:DeleteObject");
+      if (x.Sid !== "RemoveRunUploads" && x.Sid !== "SetAsideDecision") expect(actions(x), x.Sid).not.toContain("s3:DeleteObject");
       expect(actions(x)).not.toContain("s3:*");
     }
   });

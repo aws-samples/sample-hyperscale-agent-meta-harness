@@ -152,6 +152,7 @@ fn world(workflow: bool) -> World {
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: root.join("scratch"),
+        gitleaks_bin: common_gitleaks_bin(),
     };
     p.blobs
         .insert(&verified_bundle_key(RUN), std::fs::read(&f).unwrap());
@@ -286,6 +287,7 @@ fn chain(first: &[(&str, &str)], a: &[(&str, Option<&str>)], b: &[(&str, Option<
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: root.join("scratch"),
+        gitleaks_bin: common_gitleaks_bin(),
     };
     p.blobs
         .insert(&verified_bundle_key(RUN), std::fs::read(&f).unwrap());

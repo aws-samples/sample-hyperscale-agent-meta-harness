@@ -4,9 +4,9 @@
 //! to write its findings at the end. The harness ended it: "Cline made no progress in 20 minutes: only the records changed and 10 of 75 tool calls
 //! counted as no progress" (CPU idle). 65 of the window's calls had brought something new; the window stopped because 10 calls reached the
 //! least number of calls (`min_calls`, 10), however many of the others were new work. The window now stops only when the calls counted as no
-//! progress are at least one sixth of the window's calls (`WINDOW_SHARE`): below the recorded runs without the hold (23 percent counted at
-//! the least) and their live stop of 12 of 62 (19 percent), above the issue's 10 of 75 (13 percent). A window above the share stops with the words
-//! of before.
+//! progress are at least a share of the window's calls (`WINDOW_SHARE`). Issue 1221 set the share to one half from the measured stops (new work
+//! up to 32.7 percent counted, polling loops 95 percent and up; `i1221_window_cutoff.rs`): the issue's 10 of 75 (13 percent) and the reviewer
+//! window of 12 of 62 (19 percent) go on. A window at the share or above stops with the words of before.
 //! Pure: the tests move the clock, the CPU readings and the tree by hand.
 #![allow(clippy::unwrap_used)]
 
@@ -24,23 +24,23 @@ fn limits() -> WatchLimits {
     }
 }
 
-struct Clock(Instant);
+pub(crate) struct Clock(pub(crate) Instant);
 
 impl Clock {
-    fn at(&self, s: u64) -> Instant {
+    pub(crate) fn at(&self, s: u64) -> Instant {
         self.0 + Duration::from_secs(s)
     }
 }
 
 /// The watch of a run with the stage defaults: the allowance of 100 calls that bring something new, and the CPU signal on at 50 percent.
-fn watch(c: &Clock) -> Watch {
+pub(crate) fn watch(c: &Clock) -> Watch {
     Watch::new(limits(), c.at(0), Some("t0".into()))
         .with_new_calls(100)
         .with_busy_pct(50)
 }
 
 /// A reading of an idle session every 5 s from `from_s` to `to_s`: the stop says "CPU idle." as the issue's did.
-fn idle_cpu(w: &mut Watch, c: &Clock, from_s: u64, to_s: u64) {
+pub(crate) fn idle_cpu(w: &mut Watch, c: &Clock, from_s: u64, to_s: u64) {
     for s in (from_s..=to_s).step_by(5) {
         w.cpu(c.at(s), Some(0));
     }
@@ -74,7 +74,7 @@ fn no_progress(w: &mut Watch, c: &Clock, n: u64, at_s: u64) {
 
 /// `credited` calls of new work and `counted` calls of no progress spread over the window (the no-progress calls among the others), with
 /// the model's text after every tenth call, as a review that reads, checks and says what it found does. Returns the second of the last call.
-fn window_of(w: &mut Watch, c: &Clock, credited: u64, counted: u64) -> u64 {
+pub(crate) fn window_of(w: &mut Watch, c: &Clock, credited: u64, counted: u64) -> u64 {
     let total = credited + counted;
     let step = (20 * 60 - 30) / total;
     let (mut n_new, mut n_old) = (0u64, 0u64);
@@ -160,7 +160,7 @@ fn i1215_a_window_whose_calls_are_half_no_progress_is_stopped() {
 #[test]
 fn i1215_a_loop_of_checks_after_the_new_work_is_still_stopped() {
     // After the issue's window the model only checks (one line, the same each time) and writes a line of text between the checks, so 30 in a
-    // row is never reached: the window stops once the checks are one sixth of its calls.
+    // row is never reached: the window stops once the checks are half of its calls.
     let c = Clock(Instant::now());
     let mut w = watch(&c);
     window_of(&mut w, &c, 65, 10);
@@ -178,56 +178,49 @@ fn i1215_a_loop_of_checks_after_the_new_work_is_still_stopped() {
         }
     }
     let (k, b) = stopped.expect("the checks are stopped");
-    // 10 checks in the window and 3 after it: 13 of 78 is one sixth
-    assert_eq!(k, 2, "{}", b.detail);
+    // 10 checks in the window and 55 after it (k counts from 0): 65 of 130 is half, the checks have caught up with the 65 credits
+    assert_eq!(k, 54, "{}", b.detail);
     assert_eq!(
         b.detail,
         format!(
-            "{HARNESS_STOP_PREFIX} Cline made no progress in 20 minutes: no file changed and 13 of 78 tool calls counted as no progress. CPU idle."
+            "{HARNESS_STOP_PREFIX} Cline made no progress in 20 minutes: no file changed and 65 of 130 tool calls counted as no progress. CPU idle."
         )
     );
 }
 
 #[test]
-fn i1215_the_share_is_one_sixth_of_the_window_calls() {
-    assert_eq!(WINDOW_SHARE, 6);
-    // 11 of 66 is one sixth: stopped
+fn i1215_the_share_is_one_half_of_the_window_calls() {
+    assert_eq!(WINDOW_SHARE, 2);
+    // 11 of 22 is one half: stopped
     let c = Clock(Instant::now());
     let mut w = watch(&c);
-    window_of(&mut w, &c, 55, 11);
+    window_of(&mut w, &c, 11, 11);
     idle_cpu(&mut w, &c, 0, 21 * 60);
     let b = w
         .look(c.at(21 * 60), Some("t0".into()))
-        .expect("11 of 66 calls counted as no progress");
+        .expect("11 of 22 calls counted as no progress");
     assert!(
         b.detail
-            .contains("no file changed and 11 of 66 tool calls counted as no progress"),
+            .contains("no file changed and 11 of 22 tool calls counted as no progress"),
         "{}",
         b.detail
     );
-    // 11 of 67 is less: the run goes on
+    // 11 of 23 is less: the run goes on
     let mut w = watch(&c);
-    window_of(&mut w, &c, 56, 11);
+    window_of(&mut w, &c, 12, 11);
     idle_cpu(&mut w, &c, 0, 21 * 60);
     assert_eq!(w.look(c.at(21 * 60), Some("t0".into())), None);
 }
 
 #[test]
-fn i1215_the_live_stop_of_b728_is_still_a_stop() {
-    // The words of the live run that the judges of the live rows read: 12 of 62 (19 percent)
+fn i1215_the_reviewer_window_of_the_live_stop_of_b728_goes_on() {
+    // The words of the live run that the judges of the live rows read: 12 of 62 (19 percent). Those calls were reviewer work, new
+    // work, recorded before the helper hold existed; below one half the window goes on (issue 1221).
     let c = Clock(Instant::now());
     let mut w = watch(&c);
     window_of(&mut w, &c, 50, 12);
     idle_cpu(&mut w, &c, 0, 21 * 60);
-    let b = w
-        .look(c.at(21 * 60), Some("t0".into()))
-        .expect("12 of 62 calls counted as no progress");
-    assert!(
-        b.detail
-            .contains("no file changed and 12 of 62 tool calls counted as no progress"),
-        "{}",
-        b.detail
-    );
+    assert_eq!(w.look(c.at(21 * 60), Some("t0".into())), None);
 }
 
 #[test]

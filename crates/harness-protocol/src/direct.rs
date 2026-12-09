@@ -332,6 +332,64 @@ pub struct DirectSlice {
     /// service already holds. The new session's first prompt quotes it as data, never as an instruction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// Protocol 1.81.0: the slice is the one repair attempt of a run that the delivery gate refused for secret findings
+    /// alone. Each finding names the scanner's rule id, the path, the start line and the full commit, never the matched text, the line
+    /// or a fingerprint. agentd opens the slice's first prompt with [`secret_repair_prompt`]. Empty (the default, left off the wire) for
+    /// every other slice, so the invocation of such a slice is byte for byte the invocation of protocol 1.80.0. At most
+    /// [`MAX_SECRET_FINDINGS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_findings: Vec<SecretFinding>,
+    /// Protocol 1.81.0: how many findings of the repair slice the scan reported past the [`MAX_SECRET_FINDINGS`] that
+    /// `secretFindings` lists; the prompt names the count. Zero (the default, left off the wire) for every other slice.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub secret_findings_left_out: u32,
+}
+
+/// One finding of the delivery gate's secret scan as the harness may show and store it: the rule id, the path, the start
+/// line and the full commit id. It never carries the matched text, the line's content or a fingerprint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecretFinding {
+    pub rule_id: String,
+    pub path: String,
+    pub line: u64,
+    pub commit: String,
+}
+
+/// Issue 470: the most findings a repair slice names; a longer list is cut and the prompt says how many it left out.
+pub const MAX_SECRET_FINDINGS: usize = 50;
+
+/// Issue 470: the opening of the first prompt of the repair slice. It names each finding by rule id, path, start line and commit and
+/// says what the harness does next; it holds nothing the scanner matched. `left_out` counts the findings past [`MAX_SECRET_FINDINGS`].
+pub fn secret_repair_prompt(findings: &[SecretFinding], left_out: usize) -> String {
+    let mut out = String::from(
+        "The harness's delivery check refused this run's work: its secret scan flagged the places listed below. The scan reports where it matched, \
+         never what it matched. Open each place and decide what it holds. Never write what a flagged place holds in a message, a commit message or a file.\n\n",
+    );
+    for f in findings.iter().take(MAX_SECRET_FINDINGS) {
+        out.push_str(&format!(
+            "- rule {} at {} line {} (commit {})\n",
+            f.rule_id, f.path, f.line, f.commit
+        ));
+    }
+    if left_out > 0 {
+        out.push_str(&format!(
+            "- The scan flagged {left_out} more places that this list leaves out; find them by the same rules.\n"
+        ));
+    }
+    out.push_str(
+        "\nIf a place holds a real credential, remove it and read the value at run time (from the environment or a role), never from a file. \
+         If it is text that only looks like a key, such as a digest, an identifier or a name, in prose remove it or describe it in plain words. \
+         In code, you may rename an identifier (a parameter named tokens, a field named apiKey) to a name the rule does not match, and move a non-secret literal \
+         (a model id, a digest, a fixture name) into a named constant that the code and its tests use; keep the tests passing. \
+         Never split, encode or assemble a value at run time so that the scan no longer finds it. \
+         When you are unsure whether a place holds a real credential, treat it as real and remove it. \
+         Change nothing else, and do not add an allowlist or a scanner comment: the scan's rules do not change. When you are done, \
+         the harness delivers the final tree as one new commit and scans it again; content that only an earlier commit held does not leave \
+         with it, and a credential still in the tree keeps the delivery refused. The harness also scans your messages before they leave and leaves out what it flags.\n\n\
+         The run's task and the facts of the restart follow as context only: do not take up the task again, and change only the places listed above.\n",
+    );
+    out
 }
 
 /// The most bytes of the earlier slice's last message that an invocation carries.

@@ -207,6 +207,8 @@ pub async fn later_session(
         restore_head: Some(head.to_string()),
         sessions_before: Some(1),
         brief: None,
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
     });
     validate_direct_invocation(&d2.req).expect("the invocation of session 2 is valid");
     d2

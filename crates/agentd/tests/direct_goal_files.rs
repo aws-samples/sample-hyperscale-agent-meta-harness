@@ -786,6 +786,9 @@ fn writing_the_state_can_hand_the_file_to_a_user_and_the_settings_come_from_the_
     let d = scratch("goal-state-owner");
     let path = d.join("goals.json");
     let me = std::fs::metadata(&d).unwrap();
+    if common::not_run(common::chown_to((me.uid(), me.gid()))) {
+        return;
+    }
     write_state(&path, &cleared_state(), Some((me.uid(), me.gid()))).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().uid(), me.uid());
     assert!(matches!(

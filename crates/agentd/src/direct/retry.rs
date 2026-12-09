@@ -26,7 +26,10 @@ use crate::direct::failover::{
 use crate::direct::local_fault::{self, Tally};
 use crate::direct::storage_watch::{Seen, StorageWatch, StorageWrite};
 use crate::engine::config::acp_model_value;
-use crate::engine::faults::{idle_limit_value, is_idle_timeout};
+use crate::engine::direct::{
+    MODEL_IDLE_MARGIN_S, MODEL_IDLE_MAX_MS, MODEL_IDLE_MIN_MS, ModelIdleLimit,
+};
+use crate::engine::faults::{header_wait_ms, idle_limit_value, is_idle_timeout};
 use crate::logging::LogSink;
 use crate::time::{format_rfc3339, now_unix};
 use harness_protocol::common::Usage;
@@ -48,10 +51,35 @@ pub const RESUME_PROMPT: &str = "A previous attempt on this work tree was interr
 pub const RESUME_PROMPT_INTERRUPTED: &str = "A previous attempt on this work tree was interrupted. Inspect the work tree and continue the task.";
 
 /// Issue 1130: the words agentd puts after the engine's own request-timeout text (`crate::engine::faults::is_idle_timeout`). Issue 1142:
-/// they say whose limit it is (the engine's: the harness sets no limit on one model request and does not change the engine's) and that
-/// the provider returned no error (the engine's error carries no status of the provider).
+/// they say whose limit it is (the engine's: the launch carried no limit of the harness on one model request) and that the provider
+/// returned no error (the engine's error carries no status of the provider). Issue 1195: a launch of the first engine in a direct run carries the
+/// harness's limit, and its tries get [`idle_limit_set_words`] in their place; these words stay for a plan that carries no limit.
 pub const IDLE_LIMIT_WORDS: &str = "The engine gives this text when its own time limit ends one model request; the harness set no such \
                                     limit, and the provider returned no error.";
+
+/// Issue 1195: how the words of a try begin when the launch carried the harness's own idle limit of one model request
+/// (`CLINE_MODEL_IDLE_TIMEOUT_MS`, [`crate::engine::direct::model_idle_limit`]); [`idle_limit_set_words`] goes on with the value.
+pub const IDLE_LIMIT_SET_HEAD: &str = "The engine gives this text when its own time limit ends one model request; the harness set this limit to ";
+
+/// Issue 1195: the words in place of [`IDLE_LIMIT_WORDS`] and of the measurement of another case when the launch carried `limit`: the
+/// value the harness set, the silence limit it was made from, and that the provider returned no error.
+pub fn idle_limit_set_words(limit: ModelIdleLimit) -> String {
+    let set_s = limit.ms() / 1_000;
+    let silence = limit.silence_s();
+    let held = if set_s + MODEL_IDLE_MARGIN_S == silence {
+        String::new()
+    } else {
+        format!(
+            ", held to the engine's {} to {} s",
+            MODEL_IDLE_MIN_MS / 1_000,
+            MODEL_IDLE_MAX_MS / 1_000
+        )
+    };
+    format!(
+        "{IDLE_LIMIT_SET_HEAD}{set_s} s for this run (its silence limit, {silence} s, less {MODEL_IDLE_MARGIN_S} s{held}), and the \
+         provider returned no error."
+    )
+}
 
 /// [`IDLE_LIMIT_WORDS`], the limit's value ([`crate::engine::faults::idle_limit_value`] of the run's engine and the engine's text
 /// `message`) and what agentd
@@ -59,14 +87,31 @@ pub const IDLE_LIMIT_WORDS: &str = "The engine gives this text when its own time
 /// [`crate::acp::Activity::error_gap`]; left out when it is zero, as while a tool call ran) and how long the attempt ran. The files the
 /// attempt changed stay in the work tree: a failed try resets nothing.
 pub fn idle_limit_note(engine: &str, message: &str, silent: Duration, ran: Duration) -> String {
+    idle_limit_note_with(engine, message, silent, ran, None)
+}
+
+/// [`idle_limit_note`] for a launch that carried `limit` (issue 1195): with a limit, and an engine text that names no value of its own,
+/// the words name the limit the harness set ([`idle_limit_set_words`]) in place of [`IDLE_LIMIT_WORDS`] and the measurement of another
+/// case; the silence and the try's length stay. The engine's error carries no start time of the request; the silence before the error is
+/// the measure of the request's silent span. Without a limit the words are [`idle_limit_note`]'s, byte for byte.
+pub fn idle_limit_note_with(
+    engine: &str,
+    message: &str,
+    silent: Duration,
+    ran: Duration,
+    limit: Option<ModelIdleLimit>,
+) -> String {
     let ran = ran.as_secs();
-    let value = idle_limit_value(engine, message);
+    let head = match limit {
+        Some(l) if header_wait_ms(message).is_none() => idle_limit_set_words(l),
+        _ => format!("{IDLE_LIMIT_WORDS} {}", idle_limit_value(engine, message)),
+    };
     match silent.as_secs() {
-        0 => format!(
-            "{IDLE_LIMIT_WORDS} {value} This attempt ran {ran} s; the files it changed stay in the work tree."
-        ),
+        0 => {
+            format!("{head} This attempt ran {ran} s; the files it changed stay in the work tree.")
+        }
         s => format!(
-            "{IDLE_LIMIT_WORDS} {value} The engine sent nothing for the last {s} s of this attempt, which ran {ran} s; the \
+            "{head} The engine sent nothing for the last {s} s of this attempt, which ran {ran} s; the \
              files it changed stay in the work tree."
         ),
     }
@@ -137,6 +182,9 @@ pub struct RetryPolicy {
     /// Issue 1198: a content filter at the reasoning effort `xhigh` or `max` first gets one more try on the same model at `high`
     /// ([`crate::direct::failover::LadderPolicy::lower_effort`]); `false` from the request's `contentFilterLowerEffort: false`.
     lower_effort: bool,
+    /// Issue 1195: the idle limit of one model request the launch carried (`CLINE_MODEL_IDLE_TIMEOUT_MS`); the detail of a try that the
+    /// engine's limit ended names it ([`idle_limit_note_with`]). `None`: the launch carried none, and the detail says so.
+    model_idle: Option<ModelIdleLimit>,
 }
 
 impl RetryPolicy {
@@ -156,6 +204,7 @@ impl RetryPolicy {
             disk: None,
             storage: None,
             lower_effort: true,
+            model_idle: None,
         }
     }
 
@@ -197,6 +246,13 @@ impl RetryPolicy {
     /// Issue 1198: whether a content filter at `xhigh` or `max` first gets one more try on the same model at `high`.
     pub fn lower_effort(&self) -> bool {
         self.lower_effort
+    }
+
+    /// Issue 1195: the idle limit of one model request that the launch carried (`engine::direct::model_idle_limit`, the same call that
+    /// wrote the variable), which the detail of a try that the engine's limit ended names. `None` keeps the words of a launch with none.
+    pub fn with_model_idle_limit(mut self, limit: Option<ModelIdleLimit>) -> Self {
+        self.model_idle = limit;
+        self
     }
 
     /// The worker's own test write beside a fresh measurement: whether the storage refused it. `false` without a watch.
@@ -939,7 +995,13 @@ where
         {
             detail = scrub_detail(&format!(
                 "{detail} {}",
-                idle_limit_note(&plan.engine, message, activity.error_gap(), ran)
+                idle_limit_note_with(
+                    &plan.engine,
+                    message,
+                    activity.error_gap(),
+                    ran,
+                    policy.model_idle
+                )
             ));
             // Issue 1142: the summary's timing sums the length of such tries.
             record.timed_out = Some(record.timed_out.unwrap_or_default() + ran);

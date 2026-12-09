@@ -478,7 +478,82 @@
           "Next": "HasPr"
         }
       ],
+      "Default": "Repair"
+    },
+    "Repair": {
+      "Type": "Task",
+      "Comment": "A validation refused for secret findings alone gets one repair session of the same run, whose first prompt names each finding (rule, path, line, commit; never the match). run-session answers repair true with the loop state of that session, or false: then, and on any failure here, the run ends blocked as before.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${RunSessionArn}",
+        "Payload": {
+          "op": "plan-repair",
+          "runId.$": "$.runId",
+          "staged.$": "$.staged.result",
+          "validated.$": "$.validated.result",
+          "loop.$": "$.loop"
+        }
+      },
+      "ResultSelector": {
+        "repair.$": "$.Payload.repair",
+        "loop.$": "$.Payload.loop"
+      },
+      "ResultPath": "$.repair",
+      "TimeoutSeconds": 330,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "RunSessionConflict",
+            "RunSessionUnavailable",
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.repairFailure",
+          "Next": "Blocked"
+        }
+      ],
+      "Next": "RepairChoice"
+    },
+    "RepairChoice": {
+      "Type": "Choice",
+      "Comment": "The repair session is planned: start it as the next slice. Otherwise the run ends blocked with the violations.",
+      "Choices": [
+        {
+          "Variable": "$.repair.repair",
+          "BooleanEquals": true,
+          "Next": "RepairSession"
+        }
+      ],
       "Default": "Blocked"
+    },
+    "RepairSession": {
+      "Type": "Pass",
+      "Comment": "Clears the result of the refused delivery and goes on with the loop state of the repair session.",
+      "Parameters": {
+        "runId.$": "$.runId",
+        "prep.$": "$.prep",
+        "staged.$": "$.staged",
+        "loop.$": "$.repair.loop",
+        "session": {
+          "turn": {},
+          "failure": {}
+        },
+        "prOut": {},
+        "prFailure": {}
+      },
+      "Next": "StartSession"
     },
     "HasPr": {
       "Type": "Choice",
@@ -608,6 +683,7 @@
           "validated.$": "$.validated.result",
           "packaged.$": "$.packaged.result",
           "prLink.$": "$.prLink",
+          "prOut.$": "$.prOut",
           "prFailure.$": "$.prFailure"
         }
       },

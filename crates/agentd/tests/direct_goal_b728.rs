@@ -12,7 +12,9 @@
 #![allow(clippy::unwrap_used)]
 
 use agentd::direct::goal::machine::Rule;
-use agentd::direct::goal::watch::{Command, Watch, WatchLimits, WireTools, feed_update};
+use agentd::direct::goal::watch::{
+    Command, WINDOW_SHARE, Watch, WatchLimits, WireTools, feed_update,
+};
 use agentd::engine::tools::{TitleStyle, calls_tool};
 use harness_protocol::direct::{DirectOutcome, HARNESS_STOP_PREFIX};
 use serde_json::{Value, json};
@@ -53,13 +55,13 @@ fn tools(delegate: bool) -> WireTools<'static> {
 
 // ---- replay of the recorded runs --------------------------------------------------------------------------------------------------
 
-const TRACES: [(&str, &str); 4] = [
+pub(crate) const TRACES: [(&str, &str); 4] = [
     ("web1", include_str!("b728_traces/web1.json")),
     ("web2", include_str!("b728_traces/web2.json")),
     ("events2", include_str!("b728_traces/events2.json")),
     ("ent2", include_str!("b728_traces/ent2.json")),
 ];
-const DONE_TRACE: &str = include_str!("b728_traces/ent1.json");
+pub(crate) const DONE_TRACE: &str = include_str!("b728_traces/ent1.json");
 
 /// One event of a recorded stretch: the second, the order among events of the same second, and the update the engine sent.
 fn events(trace: &Value) -> Vec<(u64, u8, Value)> {
@@ -122,10 +124,16 @@ fn events(trace: &Value) -> Vec<(u64, u8, Value)> {
 }
 
 /// Plays a recorded stretch with an unchanged tree (the idle session: no CPU readings) and looks at it every 5 seconds, the beat of the module,
-/// until `until` seconds. Returns the second of the brake and its words.
-fn replay(trace: &Value, delegate: bool, until: u64) -> Option<(u64, String)> {
+/// until `until` seconds, with the window share `share` ([`Watch::with_window_share`]: `None` is the rule the runs were recorded under, before
+/// issue 1215). Returns the second of the brake and its words.
+pub(crate) fn replay(
+    trace: &Value,
+    delegate: bool,
+    share: Option<u32>,
+    until: u64,
+) -> Option<(u64, String)> {
     let c = Clock(Instant::now());
-    let mut w = watch(&c);
+    let mut w = watch(&c).with_window_share(share);
     let ev = events(trace);
     let mut next = 0;
     for s in 0..=until {
@@ -144,7 +152,7 @@ fn replay(trace: &Value, delegate: bool, until: u64) -> Option<(u64, String)> {
     None
 }
 
-fn trace(src: &str) -> Value {
+pub(crate) fn trace(src: &str) -> Value {
     serde_json::from_str(src).unwrap()
 }
 
@@ -154,7 +162,7 @@ fn b728_replay_without_the_hold_ends_each_recorded_run_before_its_reviewers_retu
     for (name, src) in TRACES {
         let t = trace(src);
         let stop = t["stopAt"].as_u64().unwrap();
-        let (at, detail) = replay(&t, false, stop + 600)
+        let (at, detail) = replay(&t, false, None, stop + 600)
             .unwrap_or_else(|| panic!("{name}: the old rule ends the run"));
         assert!(
             (1200..=stop + 5).contains(&at),
@@ -170,7 +178,7 @@ fn b728_replay_with_the_hold_does_not_end_any_recorded_run_while_the_reviewers_w
         let t = trace(src);
         let stop = t["stopAt"].as_u64().unwrap();
         // Through the recorded end, and for ten minutes after the reviewers were answered.
-        let got = replay(&t, true, stop + 600);
+        let got = replay(&t, true, Some(WINDOW_SHARE), stop + 600);
         assert_eq!(got, None, "{name}");
     }
 }
@@ -181,11 +189,11 @@ fn b728_the_hold_never_ends_a_recorded_run_sooner_than_the_old_rule_did() {
     // at the window; with the hold it is ended no sooner.
     let t = trace(DONE_TRACE);
     let stop = t["stopAt"].as_u64().unwrap();
-    let old = replay(&t, false, stop)
+    let old = replay(&t, false, None, stop)
         .expect("TRIGGER PRESENT: the old rule ends the replay at the window")
         .0;
     assert!((1200..1300).contains(&old), "{old}");
-    if let Some((new, _)) = replay(&t, true, stop) {
+    if let Some((new, _)) = replay(&t, true, Some(WINDOW_SHARE), stop) {
         assert!(new >= old, "{new} before {old}");
     }
 }

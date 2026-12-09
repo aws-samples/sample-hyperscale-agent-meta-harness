@@ -42,6 +42,8 @@ fn restored(brief: Option<&str>, read_back_from: Option<u32>) -> Restored {
         sessions_before: 1,
         brief: brief.map(str::to_string),
         read_back_from,
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
     }
 }
 
@@ -476,6 +478,8 @@ async fn restart_prompt_received(engine: &'static str, brief: Option<&str>) -> S
         restore_head: Some(head),
         sessions_before: Some(1),
         brief: brief.map(str::to_string),
+        secret_findings: Vec::new(),
+        secret_findings_left_out: 0,
     });
     validate_direct_invocation(&d2.req).expect("the invocation of session 2 is valid");
     assert_eq!(d2.req.engine, engine, "the invocation names the engine");
@@ -659,4 +663,48 @@ async fn a_fresh_session_of_a_cline_run_reads_the_words_of_before() {
         "{prompt}"
     );
     assert!(notes.contains("\n## 6. Cline's last message\n"), "{notes}");
+}
+
+/// Issue 470: the first prompt of the repair slice of a run refused for secret findings alone opens with the findings, by rule id, path,
+/// start line and commit, and then the facts of a restart. It holds nothing the scanner matched: the slice member carries no such text.
+#[tokio::test]
+async fn b458_the_repair_slice_opens_with_the_findings_and_no_matched_value() {
+    use harness_protocol::direct::SecretFinding;
+    let data = common::scratch("repair");
+    let wt = Worktree {
+        root: data.clone(),
+        repo: data.join("repo"),
+        branch: "work".into(),
+    };
+    let mut r = restored(Some(BRIEF), None);
+    r.secret_findings = vec![SecretFinding {
+        rule_id: "generic-api-key".into(),
+        path: "docs/lifecycle/GOAL.md".into(),
+        line: 3,
+        commit: "2".repeat(40),
+    }];
+    let p = first_prompt(&data, &wt, &r.base_sha, TASK, &r, Vec::new(), "cline").await;
+    assert!(
+        p.starts_with("The harness's delivery check refused this run's work"),
+        "{p}"
+    );
+    assert!(
+        p.contains(&format!(
+            "- rule generic-api-key at docs/lifecycle/GOAL.md line 3 (commit {})",
+            "2".repeat(40)
+        )),
+        "{p}"
+    );
+    assert!(p.contains(TASK), "the task stays in the prompt: {p}");
+    assert!(!p.contains("more places that this list leaves out"), "{p}");
+    // Issue 470 review, finding 5: the count of the findings past the list rides in the slice and the prompt names it.
+    r.secret_findings_left_out = 7;
+    let counted = first_prompt(&data, &wt, &r.base_sha, TASK, &r, Vec::new(), "cline").await;
+    assert!(
+        counted.contains("- The scan flagged 7 more places that this list leaves out; find them by the same rules."),
+        "{counted}"
+    );
+    // A slice that is no repair keeps its prompt byte for byte.
+    let plain = restart("cline", Some(BRIEF), None).await;
+    assert!(!plain.contains("delivery check refused"), "{plain}");
 }

@@ -30,6 +30,7 @@ pub mod sandbox;
 pub mod secrets;
 pub mod server;
 pub mod time;
+pub mod toolchains;
 pub mod turn;
 pub mod workspace;
 

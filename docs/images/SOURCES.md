@@ -58,7 +58,7 @@ The facts come from these files: `infra/lib/stacks/{network,security,data,packag
 
 - API Gateway: regional REST API `hamh-direct-v1`, one `ANY /v1/{proxy+}` route, `AWS_IAM` authorization, resource policy limited to the stage account. A second, private REST API (`/internal`, reachable only through the VPC execute-api endpoint) serves worker-api.
 - Lambda functions drawn (6): control-api, worker-api (control stack), run-session (orchestration), repo-gateway, bundle-validator, packager (delivery, one container image). The stage has eight Lambda functions of the product: research-api and research-job, the functions of the research route, are not drawn. CDK custom resources add helper functions that carry no name of the product (a synthesized stage holds one in the network stack and one in the runtimes stack).
-- Step Functions: `hamh-direct-run` (20 states) and `hamh-direct-run-ended` (started by an EventBridge rule when a run ends ABORTED, FAILED or TIMED_OUT).
+- Step Functions: `hamh-direct-run` (28 states) and `hamh-direct-run-ended` (started by an EventBridge rule when a run ends ABORTED, FAILED or TIMED_OUT).
 - AgentCore: one runtime in VPC mode on the private subnets, session storage mounted at /mnt/workspace, images from ECR.
 - Network: VPC 10.50.0.0/16, private, public and firewall subnets, NAT, AWS Network Firewall with a strict-order domain allowlist (Bedrock endpoints of the other Regions, Mantle endpoints, api.osv.dev), interface endpoints for Bedrock, ECR, CodeArtifact, logs and execute-api, and an S3 gateway endpoint.
 - The picture leaves out the four CloudWatch alarms on the stored Tavily key of a stage that uses Tavily, KMS keys, EventBridge and SSM, to save icons.

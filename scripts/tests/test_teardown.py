@@ -1817,6 +1817,53 @@ class InvocationLoggingRestore(TeardownCase):
         self.assertEqual(self.writes(), [])
 
 
+class ToolchainStore(TeardownCase):
+    """Issue 1188: the packages stack holds the toolchain store hamh-<stage>-toolchain-<account> beside the Go module store. It is versioned and has no Object Lock,
+    so stack_storage empties every version and delete marker of it without --bypass-governance-retention, CloudFormation deletes it with the stack, and while it
+    exists the inventory names it."""
+
+    BUCKET = f"hamh-direct-toolchain-{ACCOUNT}"
+
+    def setUp(self) -> None:
+        super().setUp()
+        state = self.get()
+        w = "us-west-2"
+        state["resources"].append({
+            "type": "bucket", "region": w, "stack": "hamh-direct-packages", "tags": tags(self.STAGE), "name": self.BUCKET, "logical": "ToolchainStore",
+            "arn": f"arn:aws:s3:::{self.BUCKET}",
+            "versions": [{"Key": f"archives/{'a' * 64}.tar.zst", "VersionId": "t1"}, {"Key": f"archives/{'a' * 64}.json", "VersionId": "t2"},
+                         {"Key": f"archives/{'b' * 64}.tar.zst", "VersionId": "t3"}],
+            "markers": [{"Key": f"archives/{'b' * 64}.json", "VersionId": "t4"}]})
+        self.put(state)
+
+    def test_the_store_is_emptied_of_every_version_and_marker_without_the_governance_bypass_and_goes_with_its_stack(self) -> None:
+        proc = self.full()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn(self.BUCKET, self.names("bucket"))
+        flags = [f for f in self.get()["delete_flags"] if f["bucket"] == self.BUCKET]
+        self.assertTrue(flags, "the store was emptied")
+        self.assertFalse(any(f["bypass"] for f in flags), flags)
+        empty = self.index(lambda c: c["args"][:2] == ["s3api", "delete-objects"] and self.BUCKET in c["args"])
+        self.assertNotIn("--bypass-governance-retention", self.log()[empty]["args"])
+        self.assertNotIn("hamh-direct-packages", self.get()["stacks"])
+        self.assertEqual(self.last(proc), "TEARDOWN-INVENTORY 0 resources stage=direct kms-pending=3")
+
+    def test_the_inventory_names_the_store_while_it_exists(self) -> None:
+        proc = self.run_teardown("--stage", "direct", "--dry-run")
+        self.assertIn(f"plan empty s3://{self.BUCKET} (3 versions, 1 delete markers)", proc.stdout)
+        self.assertIn(f"arn:aws:s3:::{self.BUCKET}", "\n".join(self.inventory(proc)))
+
+    def test_a_store_that_cannot_be_emptied_stays_in_the_inventory(self) -> None:
+        state = self.get()
+        r = next(x for x in state["resources"] if x.get("name") == self.BUCKET)
+        r["locked"] = "COMPLIANCE"  # S3 refuses every version: the delete fails per object
+        self.put(state)
+        proc = self.full()
+        self.assertIn(self.BUCKET, self.names("bucket"))
+        self.assertIn(f"arn:aws:s3:::{self.BUCKET}", "\n".join(self.inventory(proc)))
+        self.assertNotRegex(self.last(proc), r"^TEARDOWN-INVENTORY 0 resources")
+
+
 class Inventory(TeardownCase):
     def test_the_inventory_covers_the_three_regions_and_every_source(self) -> None:
         self.run_teardown("--stage", "direct", "--dry-run")

@@ -65,7 +65,8 @@ fn reason(e: DeliveryError) -> String {
         DeliveryError::Unavailable(m)
         | DeliveryError::Invalid(m)
         | DeliveryError::Refused(m)
-        | DeliveryError::AccessDenied(m) => m,
+        | DeliveryError::AccessDenied(m)
+        | DeliveryError::StillFlagged(m) => m,
     }
 }
 

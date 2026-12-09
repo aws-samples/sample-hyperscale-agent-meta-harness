@@ -6,6 +6,7 @@
 // per stage with an approved, create-only GOPROXY tree. The operator fills it as the filler role;
 // workers only read it, anonymously and only through the stage's S3 gateway endpoint. No credential enters a microVM, the
 // Network Firewall allowlist does not change, and the endpoint policy (`hamh-<stage>-*`) already admits the bucket.
+// The toolchain store (issue 1188) sits beside it in the same shape: an operator-filled, create-only bucket of pinned toolchain archives.
 import { CfnOutput, Stack, type StackProps } from "aws-cdk-lib";
 import * as ca from "aws-cdk-lib/aws-codeartifact";
 import * as iam from "aws-cdk-lib/aws-iam";
@@ -35,6 +36,8 @@ export class PackagesStack extends Stack {
   readonly repositoryName = "packages";
   readonly gomodBucketName: string;
   readonly gomodProxyUrl: string;
+  readonly toolchainBucketName: string;
+  readonly toolchainStoreUrl: string;
 
   constructor(scope: Construct, id: string, props: PackagesStackProps) {
     super(scope, id, props);
@@ -60,6 +63,9 @@ export class PackagesStack extends Stack {
     this.gomodBucketName = names.gomodBucket(cfg);
     this.gomodProxyUrl = names.gomodProxyUrl(cfg);
     this.goModuleStore(cfg, network);
+    this.toolchainBucketName = names.toolchainBucket(cfg);
+    this.toolchainStoreUrl = names.toolchainStoreUrl(cfg);
+    this.toolchainStore(cfg, network);
   }
 
   /**
@@ -161,5 +167,91 @@ export class PackagesStack extends Stack {
 
     new CfnOutput(this, "GomodBucketName", { value: name, description: "the Go module store bucket" });
     new CfnOutput(this, "GomodProxyUrl", { value: names.gomodProxyUrl(cfg), description: "GOPROXY for the workers of this stage" });
+  }
+
+  /**
+   * The toolchain store (issue 1188): per stage one S3 bucket of pinned toolchain archives that the package proxy does not serve (Lean and Mathlib, for one), each
+   * `archives/<sha256>.tar.zst` with its record `archives/<sha256>.json`, the record put last. An operator fills it as the filler role with
+   * `scripts/toolchain-store.sh fill`; agentd reads the archives a run's `.ham/toolchains` names, anonymously and only through the stage's S3 gateway endpoint,
+   * as for the Go module store above. Unlike that store it has no Object Lock: an archive is named by its own digest and every put is create-only, so the
+   * bucket policy alone keeps a stored object, and teardown empties the bucket without a governance bypass. The deploy creates the bucket empty and never fills it.
+   */
+  private toolchainStore(cfg: StageConfig, network: NetworkStack): void {
+    const name = names.toolchainBucket(cfg);
+    const arn = `arn:aws:s3:::${name}`;
+    const objects = `${arn}/*`;
+    const filler = `arn:aws:iam::${ACCOUNT}:role/${names.toolchainFillerRole(cfg)}`;
+    const viaGateway = { StringEquals: { "aws:SourceVpce": [network.s3EndpointId] } };
+
+    const bucket = new s3.CfnBucket(this, "ToolchainStore", {
+      bucketName: name,
+      // SSE-S3, never KMS: an anonymous reader cannot decrypt an SSE-KMS object. The bytes are public toolchains.
+      bucketEncryption: { serverSideEncryptionConfiguration: [{ serverSideEncryptionByDefault: { sseAlgorithm: "AES256" } }] },
+      versioningConfiguration: { status: "Enabled" },
+      publicAccessBlockConfiguration: { blockPublicAcls: true, blockPublicPolicy: true, ignorePublicAcls: true, restrictPublicBuckets: true },
+      ownershipControls: { rules: [{ objectOwnership: "BucketOwnerEnforced" }] },
+      // Nothing expires: an archive stays for as long as the stage does. Only unfinished uploads are cleaned.
+      lifecycleConfiguration: { rules: [{ id: "abort-incomplete-uploads", status: "Enabled", abortIncompleteMultipartUpload: { daysAfterInitiation: 1 } }] },
+    });
+    const policy = new s3.CfnBucketPolicy(this, "ToolchainStorePolicy", {
+      bucket: bucket.ref,
+      policyDocument: {
+        Version: "2012-10-17",
+        Statement: [
+          { Sid: "DenyInsecureTransport", Effect: "Deny", Principal: "*", Action: "s3:*", Resource: [arn, objects],
+            Condition: { Bool: { "aws:SecureTransport": "false" } } },
+          // Anonymous reads of public toolchain bytes, only for requests that came through this stage's S3 gateway endpoint.
+          // Block Public Access treats a fixed aws:SourceVpce as non-public. ListBucket makes a missing key a 404 that agentd reads
+          // as "not in the store" instead of a 403 it would call an infrastructure fault.
+          { Sid: "ReadFromTheWorkerVpc", Effect: "Allow", Principal: "*", Action: "s3:GetObject", Resource: objects, Condition: viaGateway },
+          { Sid: "ListFromTheWorkerVpc", Effect: "Allow", Principal: "*", Action: "s3:ListBucket", Resource: arn, Condition: viaGateway },
+          // Every object is create-only: an archive is named by the digest of its bytes and its record is put once, after it.
+          { Sid: "DenyPutWithoutIfNoneMatch", Effect: "Deny", Principal: "*", Action: "s3:PutObject", Resource: objects,
+            Condition: { Null: { "s3:if-none-match": "true" } } },
+          { Sid: "DenyEncryptionOtherThanSseS3", Effect: "Deny", Principal: "*", Action: "s3:PutObject", Resource: objects,
+            Condition: { StringNotEquals: { "s3:x-amz-server-side-encryption": "AES256" }, Null: { "s3:x-amz-server-side-encryption": "false" } } },
+          { Sid: "DenyCustomerKeyEncryption", Effect: "Deny", Principal: "*", Action: "s3:PutObject", Resource: objects,
+            Condition: { Null: { "s3:x-amz-server-side-encryption-customer-algorithm": "false" } } },
+          // Writes: the filler role only. Deletes: the deploying principal only (the IAM role Admin, or the accounts.json entry's operator and the setup
+          // runner's role, the identities that empty the stage's buckets at teardown).
+          { Sid: "DenyWritesFromOtherPrincipals", Effect: "Deny", Principal: "*", Resource: objects,
+            Action: ["s3:PutObject", "s3:PutObjectTagging", "s3:PutObjectVersionTagging"],
+            Condition: { ArnNotLike: { "aws:PrincipalArn": [filler] } } },
+          { Sid: "DenyDeletesFromOtherPrincipals", Effect: "Deny", Principal: "*", Resource: objects,
+            Action: ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:DeleteObjectTagging", "s3:DeleteObjectVersionTagging"],
+            Condition: { ArnNotLike: { "aws:PrincipalArn": deployingPrincipalArns({ runner: true }) } } },
+        ],
+      },
+    });
+    // cfn_nag F16 (wildcard principal): the Deny statements use it to apply to everyone; the two Allow statements are anonymous reads
+    // of public toolchain bytes that agentd makes without credentials, and each requires aws:SourceVpce to equal this stage's gateway endpoint.
+    policy.addMetadata("cfn_nag", { rules_to_suppress: [{
+      id: "F16",
+      reason: "Wildcard principal in two Allow statements (s3:GetObject, s3:ListBucket) that require aws:SourceVpce to equal this stage's S3 gateway endpoint, for anonymous reads of public toolchain archives by agentd in the worker VM. Block Public Access is on for all four settings, so the bucket is not public. The other wildcard-principal statements are Deny statements.",
+    }] });
+
+    // The operator's role, never a user or a key: the deploying principal assumes it (its sessions carry a source identity, so the trust allows
+    // sts:SetSourceIdentity). deployingTrust() without the runner, unlike the Go module store's filler (deployingTrust({ runner: true })), because the setup
+    // runner never fills this store. The role writes create-only and reads back; it cannot delete, and no other role of the app names the bucket.
+    new iam.CfnRole(this, "ToolchainFillerRole", {
+      roleName: names.toolchainFillerRole(cfg), maxSessionDuration: 3600,
+      assumeRolePolicyDocument: {
+        Version: "2012-10-17",
+        Statement: [{ Sid: "DeployingPrincipalOnly", Effect: "Allow", ...deployingTrust(), Action: ["sts:AssumeRole", "sts:SetSourceIdentity"] }],
+      },
+      policies: [{
+        policyName: "toolchain-filler",
+        policyDocument: {
+          Version: "2012-10-17",
+          Statement: [
+            { Sid: "PutAndReadStoreObjects", Effect: "Allow", Action: ["s3:PutObject", "s3:GetObject"], Resource: objects },
+            { Sid: "ListTheStore", Effect: "Allow", Action: "s3:ListBucket", Resource: arn },
+          ],
+        },
+      }],
+    });
+
+    new CfnOutput(this, "ToolchainBucketName", { value: name, description: "the toolchain store bucket" });
+    new CfnOutput(this, "ToolchainStoreUrl", { value: names.toolchainStoreUrl(cfg), description: "the toolchain store URL the workers of this stage read archives from" });
   }
 }

@@ -3,8 +3,11 @@
 # usage: scripts/setup/empty-bucket.sh hamh-setup-<account>-<Region>
 #        AWS_REGION=<Region> scripts/setup/empty-bucket.sh hamh-direct-harness-<account>
 #        AWS_REGION=<Region> scripts/setup/empty-bucket.sh hamh-direct-gomod-<account>
-#        (and the same three names under the first word of the previous names, for a stage that was deployed before the rename; see FIRST_WORDS below)
-#        Issue 1168: the stage name is a setting, so a stage bucket of the current names is hamh-<stage>-harness-<account> or hamh-<stage>-gomod-<account>, where
+#        AWS_REGION=<Region> scripts/setup/empty-bucket.sh hamh-direct-toolchain-<account>
+#        (and the first three names under the first word of the previous names, for a stage that was deployed before the rename; see FIRST_WORDS below; the toolchain
+#        store of issue 1188 came after the rename, so it has the current first word only)
+#        Issue 1168: the stage name is a setting, so a stage bucket of the current names is hamh-<stage>-harness-<account>, hamh-<stage>-gomod-<account> or
+#        hamh-<stage>-toolchain-<account>, where
 #        <stage> is direct or another stage name (a lowercase letter and at most 10 lowercase letters or digits, not live or drill and no reserved word: scripts/lib/aws_target.py STAGE_NAME, RESERVED_STAGE_WORDS).
 #
 # The buckets of infra/setup-runner.yaml and of the stage are versioned, and CloudFormation cannot delete a bucket that holds an object version or a delete marker.
@@ -14,9 +17,9 @@
 # counts only the versions against that limit and adds every delete marker of the pages it read, so a bucket with delete markers can give more than the 1,000 keys that
 # DeleteObjects accepts. A delete that S3 answers with an Errors entry, a page that comes back unchanged after its delete, and a page of more than 1,000 entries are
 # failures. The Go module store (hamh-direct-gomod-<account>) keeps S3 Object Lock in governance mode so that this step can remove it: its delete calls carry
-# --bypass-governance-retention, and no other bucket is sent the flag. Its bucket policy lets only the stage operator (and the setup runner's role) delete or bypass, so
+# --bypass-governance-retention, and no other bucket is sent the flag (the toolchain store has no Object Lock). Its bucket policy lets only the stage operator (and the setup runner's role) delete or bypass, so
 # another identity gets a refusal per version, which this script reports as a failure.
-# It accepts only those three kinds of name, each under the current first word or under the previous one, and every call names the account of the name as the expected bucket owner, so it cannot empty a bucket of another account
+# It accepts only those kinds of name, each under the current first word or (but for the toolchain store) under the previous one, and every call names the account of the name as the expected bucket owner, so it cannot empty a bucket of another account
 # or of another name. The name of a stage bucket holds no Region, so AWS_REGION must name it (setup.sh passes the Region of its run). It uses only the AWS CLI and the
 # shell tools of macOS and Linux. AWS_CLI_PROG names the AWS CLI program (default aws), as it does for setup.sh. The credentials are whatever the AWS CLI resolves;
 # HAMH_EMPTY_BUCKET_PROFILE, when set, is passed as --profile (setup.sh sets it to the profile of its run, so that this step and the plan use one identity even when access
@@ -29,14 +32,14 @@
 # A name that is not a setup bucket, or a wrong number of arguments, exits 2 with a message on stderr and calls nothing.
 set -uo pipefail
 
-usage() { echo "usage: empty-bucket.sh hamh-setup-<account>-<Region> | AWS_REGION=<Region> empty-bucket.sh hamh-<stage>-harness-<account> | hamh-<stage>-gomod-<account>" >&2; exit 2; }
+usage() { echo "usage: empty-bucket.sh hamh-setup-<account>-<Region> | AWS_REGION=<Region> empty-bucket.sh hamh-<stage>-harness-<account> | hamh-<stage>-gomod-<account> | hamh-<stage>-toolchain-<account>" >&2; exit 2; }
 [ $# -eq 1 ] || usage
 BUCKET=$1
 # The first word of the names setup gives its buckets: the current one first, then the one that releases before the rename used (the generation table of lib.sh holds both
 # rows). A name-shape check is a guard that refuses everything it does not know, never the permission to delete.
 FIRST_WORDS="hamh cah"  # COMPAT-CAH-STAGE: the second word is the first word of the previous names
 # bash 3.2 of macOS: no [[ =~ ]]; case, grep and parameter expansion read the name.
-not_ours() { echo "empty-bucket.sh: '$BUCKET' is not a setup bucket (hamh-setup-<12 digit account>-<Region>) or a bucket of the stage (hamh-<stage>-harness-<12 digit account>, hamh-<stage>-gomod-<12 digit account>; <stage> is direct or another stage name), under one of the first words: $FIRST_WORDS" >&2; exit 2; }
+not_ours() { echo "empty-bucket.sh: '$BUCKET' is not a setup bucket (hamh-setup-<12 digit account>-<Region>) or a bucket of the stage (hamh-<stage>-harness-<12 digit account>, hamh-<stage>-gomod-<12 digit account>, hamh-<stage>-toolchain-<12 digit account>; <stage> is direct or another stage name), under one of the first words: $FIRST_WORDS" >&2; exit 2; }
 case "$BUCKET" in
   *[!A-Za-z0-9-]*) not_ours ;;
 esac
@@ -57,8 +60,9 @@ for _w in $_words; do
     WORD=$_w
     break
   fi
-  # Issue 1168: a stage of another name has the current first word only (the previous names had no stage setting).
-  if [ "$_w" = hamh ] && grep -Eq "^$_w-[a-z][a-z0-9]{0,10}-(harness|gomod)-[0-9]{12}$" <<<"$BUCKET"; then
+  # Issue 1168: a stage of another name has the current first word only (the previous names had no stage setting). Issue 1188: so has the toolchain store, of every
+  # stage name (direct included), which came after the rename.
+  if [ "$_w" = hamh ] && grep -Eq "^$_w-[a-z][a-z0-9]{0,10}-(harness|gomod|toolchain)-[0-9]{12}$" <<<"$BUCKET"; then
     case "$BUCKET" in
       "$_w"-live-*|"$_w"-drill-*|"$_w"-setup-*) ;;
       # The first words of names that are no stage's (scripts/lib/aws_target.py RESERVED_STAGE_WORDS): no stage bucket begins with one.

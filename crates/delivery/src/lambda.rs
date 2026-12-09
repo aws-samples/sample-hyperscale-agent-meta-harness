@@ -197,6 +197,7 @@ pub fn gateway(cfg: &Config, aws: &SdkConfig) -> Result<AwsGateway, DeliveryErro
         repo_names: cfg.repo_names.clone(),
         bucket: cfg.bucket.clone(),
         work_root: cfg.work_root.clone(),
+        gitleaks_bin: cfg.gitleaks_bin.clone(),
         clock: now_unix,
     })
 }
@@ -222,6 +223,7 @@ pub fn packager(cfg: &Config, aws: &SdkConfig) -> Result<AwsPackager, DeliveryEr
         git: Git::new(&cfg.git_bin, cfg.home()?),
         bucket: cfg.bucket.clone(),
         work_root: cfg.work_root.clone(),
+        gitleaks_bin: cfg.gitleaks_bin.clone(),
     })
 }
 

@@ -29,7 +29,7 @@ describe("the finalize-time indexer", () => {
     // It cannot write or delete anything in the transcript prefix: the only object writes are the evidence file, the checked test report (also under evidence/), the session nonce and the records of a run's slices (runs/<run>/slices/).
     const writes = rs.filter((s) => actions(s).some((a) => /^s3:(Put|Delete)/.test(a)));
     // Issue 1157: RemoveRunUploads deletes under a run's upload prefix at the run's end, never in the transcript prefix.
-    expect(writes.map((s) => s.Sid).sort()).toEqual(["Evidence", "RemoveRunUploads", "SessionNonce", "SliceRecords", "TestReportEvidence"]);
+    expect(writes.map((s) => s.Sid).sort()).toEqual(["Evidence", "RemoveRunUploads", "SessionNonce", "SetAsideDecision", "SliceRecords", "TestReportEvidence"]);
     expect(JSON.stringify(rs.find((s) => s.Sid === "RemoveRunUploads")!.Resource)).toContain("/input/upload/*");
   });
 

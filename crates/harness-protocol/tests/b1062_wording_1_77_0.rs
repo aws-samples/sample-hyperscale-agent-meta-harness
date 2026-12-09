@@ -8,7 +8,7 @@
 //!
 //! The wording edit changes no member, type or rule. The second change of 1.77.0 adds members (a start during a stage's update:
 //! the query word `duringUpdate`, `StartRunResponse.waitsForUpdate`, `RunSummary.updateWaitSince` and the Run item's `updateWait`), so
-//! 1.77.0 as a whole is no wording-only version. The version test reads the current protocol version, 1.80.0.
+//! 1.77.0 as a whole is no wording-only version. The version test reads the current protocol version, 1.81.0.
 
 #![allow(clippy::unwrap_used)]
 
@@ -35,11 +35,11 @@ fn folded(v: &Value) -> String {
 }
 
 #[test]
-fn b1062_the_protocol_is_1_80_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.80.0");
+fn b1062_the_protocol_is_1_81_0_in_both_openapi_documents() {
+    assert_eq!(PROTOCOL_VERSION, "1.81.0");
     let d = docs();
-    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.80.0");
-    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.80.0");
+    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.81.0");
+    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.81.0");
 }
 
 #[test]

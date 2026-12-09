@@ -950,6 +950,16 @@ const FROZEN: &[(&str, &str)] = &[
         "1.80.0",
         "6893761771d5a0cd2a6d3ca4e802174a6785823cfab9c3aac268923ec383deca",
     ),
+    // 1.81.0: `DirectSlice.secretFindings` (runtime.schema.json, the `SecretFinding` type: ruleId, path, line, commit), the
+    // findings the one repair slice of a run refused for secret findings alone is told, and `StartDirectRunRequest.secretRepair`
+    // (openapi-v1.json), the switch of that attempt, and `DirectSlice.secretFindingsLeftOut`, the count of the findings past
+    // the listed ones. All optional and left out when absent. Both OpenAPI documents change their info.version. Issue 470 was first
+    // pinned as a second 1.80.0 on a branch cut from the 5.60 integration; release 5.60 published another 1.80.0 (fetchBranches, issue
+    // 1193), so the change is this version and the line above keeps its hash. The wire format of every other member is unchanged.
+    (
+        "1.81.0",
+        "9f0b5f79435fc24608ca2eff1a7222b252671087a1ac26f7161fec06d7e69ad3",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -2285,8 +2295,8 @@ fn i1198_frozen_1_79_0_is_a_new_line_and_the_1_78_0_line_did_not_move() {
 }
 
 /// 1.80.0 (issue 1193: `StartDirectRunRequest.fetchBranches`) follows the 1.79.0 line, which release 5.59 published: that line keeps
-/// its hash, the new line differs from it, and it is the newest. Issue 1193 was first pinned as a second 1.79.0 on a branch cut from
-/// release 5.58; one version number names one protocol, so the change is the next version.
+/// its hash, the new line differs from it, and it was the newest until 1.81.0 followed it. Issue 1193 was first pinned as a second
+/// 1.79.0 on a branch cut from release 5.58; one version number names one protocol, so the change is the next version.
 #[test]
 fn i1193_frozen_1_80_0_is_a_new_line_and_the_released_1_79_0_line_did_not_move() {
     let v179: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.79.0").collect();
@@ -2302,7 +2312,30 @@ fn i1193_frozen_1_80_0_is_a_new_line_and_the_released_1_79_0_line_did_not_move()
     );
     assert_ne!(v179[0].1, v180[0].1);
     assert_eq!(next_line_after("1.79.0"), Some("1.80.0"));
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.80.0"));
+    // 1.81.0 followed it: the line after it is that one's.
+    assert_eq!(next_line_after("1.80.0"), Some("1.81.0"));
+}
+
+/// 1.81.0
+/// follows the 1.80.0 line, which release 5.60 published: that line keeps its hash, the new line differs from it, and it is the newest.
+/// Issue 470 was first pinned as a second 1.80.0 on a branch cut from the 5.60 integration; one version number names one protocol, so
+/// the change is the next version.
+#[test]
+fn b458_frozen_1_81_0_is_a_new_line_and_the_released_1_80_0_line_did_not_move() {
+    let v180: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.80.0").collect();
+    let v181: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.81.0").collect();
+    assert_eq!(
+        (v180.len(), v181.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v180[0].1,
+        "6893761771d5a0cd2a6d3ca4e802174a6785823cfab9c3aac268923ec383deca"
+    );
+    assert_ne!(v180[0].1, v181[0].1);
+    assert_eq!(next_line_after("1.80.0"), Some("1.81.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.81.0"));
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.

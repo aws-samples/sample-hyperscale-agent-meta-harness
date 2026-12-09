@@ -130,8 +130,8 @@ const OLD_CHECK_SKILL_1_23_0: &str =
 const PINS: [(LifecycleFlow, usize, &str); 3] = [
     (
         LifecycleFlow::Full,
-        9619,
-        "e76e54736726cf8c1bc00ac461e99593e6f9bc026a812ce32ae50bac08ff0e39",
+        9667,
+        "aa221c192beef4535eaeba4e453ed94715ad4ada3f6ae3f2d8093b7e547f77f3",
     ),
     (
         LifecycleFlow::Quick,
@@ -140,8 +140,8 @@ const PINS: [(LifecycleFlow, usize, &str); 3] = [
     ),
     (
         LifecycleFlow::Auto,
-        12287,
-        "013a79d860c2da60d3dcd8debda7daa10b6f4b4aa5983aa6fa1f95d5791bce8a",
+        12331,
+        "ed5d1e576634d43fb170c0a766a99bf75da8352ed4a84bc8534e82f8b0879826",
     ),
 ];
 
@@ -191,9 +191,9 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_final_message_row() {
-    assert_eq!(Key::ALL.len(), 63);
-    assert_eq!(ROWS.len(), 63);
-    assert_eq!(KEYS.len(), 63);
+    assert_eq!(Key::ALL.len(), 64);
+    assert_eq!(ROWS.len(), 64);
+    assert_eq!(KEYS.len(), 64);
     assert_eq!(Key::ALL[21], Key::RunFinalMessage);
     assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
     let row = Key::RunLifecycleFlow.row();
@@ -391,7 +391,7 @@ fn the_texts_differ_and_stay_inside_their_caps() {
     assert!(auto != full && auto != quick && full != quick);
     assert!(full.len() <= 9700, "{}", full.len());
     assert!(quick.len() <= 7100, "{}", quick.len());
-    assert!(auto.len() <= 12300, "{}", auto.len());
+    assert!(auto.len() <= 12400, "{}", auto.len());
     // Rendering is a pure function of the setting: the same word, the same bytes.
     for flow in LifecycleFlow::ALL {
         assert_eq!(pack::contract_text(flow), pack::contract_text(flow));
@@ -593,8 +593,8 @@ fn the_history_names_the_1_2_0_contract_and_an_install_of_any_flow_replaces_it()
 }
 
 #[test]
-fn the_pack_is_version_1_24_0_and_its_contract_is_the_auto_text() {
-    assert_eq!(pack::version(), "1.24.0");
+fn the_pack_is_version_1_25_0_and_its_contract_is_the_auto_text() {
+    assert_eq!(pack::version(), "1.25.0");
     let lock: serde_json::Value = serde_json::from_str(pack::LOCK).unwrap();
     assert_eq!(
         lock["files"]["AGENTS.md"].as_str(),

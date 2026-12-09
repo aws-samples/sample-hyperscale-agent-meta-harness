@@ -109,6 +109,19 @@ pub struct ValidateRequest {
     /// release sends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_run_ids: Vec<String>,
+    /// Issue 470 (design record 0280): `true` once the run's repair attempt has ended. The validator then builds the export itself from
+    /// the final tree (`crate::export`), judges exactly that export and publishes it only when it passed. `false`, the default, is left
+    /// off the wire: the history `base..head` is judged and delivered as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flatten: bool,
+}
+
+/// What [`Validator::judge`] found over one range.
+pub(crate) struct Judged {
+    pub changes: Vec<Change>,
+    pub violations: Vec<Violation>,
+    pub findings: Vec<Violation>,
+    pub secret_findings: Vec<Finding>,
 }
 
 /// The most runs `ValidateRequest.sourceRunIds` may name. run-session follows a chain of follow-up runs this far back and judges
@@ -193,6 +206,13 @@ pub struct ValidateOutput {
     /// zip holds, then the third-party copies of `thirdParty: allow`; empty and off the wire otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<Violation>,
+    /// Issue 470: each finding of the `secret` rule, typed (rule id, path, start line, full commit id), in the scanner's order; the
+    /// `secret` violations say the same in words. Never the matched text, the line or a fingerprint. Empty and off the wire otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_findings: Vec<Finding>,
+    /// Issue 470: the flattened export the validator built, judged and published; present only when it passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<crate::export::ExportRecord>,
     /// The verified bundle that was validated (the one `push-pr` and `packager` read).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_bundle_uri: Option<String>,
@@ -399,10 +419,13 @@ pub fn evaluate_for(
     found
 }
 
-/// One gitleaks finding, without the secret.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One gitleaks finding, without the secret: the rule id, the path, the start line and the full commit id. It carries no
+/// matched text, no line content and no fingerprint, so it may be shown, stored and named in a repair prompt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Finding {
     pub rule_id: String,
+    #[serde(rename = "path")]
     pub file: String,
     pub line: u64,
     pub commit: String,
@@ -431,13 +454,46 @@ struct GitleaksFinding {
     rule_id: String,
     file: String,
     start_line: u64,
+    /// The last line of the match; a report without it is read as one line.
+    #[serde(default)]
+    end_line: u64,
     commit: String,
 }
 
 impl SecretScanner for Gitleaks {
     async fn scan(&self, repo: &Path, range: &str) -> Result<Vec<Finding>, DeliveryError> {
-        let cwd = scratch(&self.home, "gitleaks-")?;
         let log_opts = format!("--log-opts={range}");
+        self.report("git", &[log_opts.as_str()], repo).await
+    }
+}
+
+impl Gitleaks {
+    /// Runs the pinned binary with the flags of every scan (`--redact`, `--ignore-gitleaks-allow`, the default rules) as `mode`
+    /// (`git` or `dir`) over `target`, in an empty scratch directory with an empty environment, and reads its JSON report. An empty or
+    /// unreadable report says the scan did not finish, which is an error and never a clean scan.
+    pub(crate) async fn report(
+        &self,
+        mode: &str,
+        extra: &[&str],
+        target: &Path,
+    ) -> Result<Vec<Finding>, DeliveryError> {
+        Ok(self
+            .report_spans(mode, extra, target)
+            .await?
+            .into_iter()
+            .map(|(f, _)| f)
+            .collect())
+    }
+
+    /// [`Gitleaks::report`] with the last line of each match (never before its start line), so that a match over several lines can be
+    /// left out whole.
+    pub(crate) async fn report_spans(
+        &self,
+        mode: &str,
+        extra: &[&str],
+        target: &Path,
+    ) -> Result<Vec<(Finding, u64)>, DeliveryError> {
+        let cwd = scratch(&self.home, "gitleaks-")?;
         let out = tokio::process::Command::new(&self.bin)
             .current_dir(cwd.path())
             .env_clear()
@@ -446,7 +502,7 @@ impl SecretScanner for Gitleaks {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .args([
-                "git",
+                mode,
                 "--no-banner",
                 "--no-color",
                 "--log-level=error",
@@ -455,9 +511,9 @@ impl SecretScanner for Gitleaks {
                 "--exit-code=0",
                 "--report-format=json",
                 "--report-path=-",
-                &log_opts,
             ])
-            .arg(repo)
+            .args(extra)
+            .arg(target)
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .output()
@@ -472,21 +528,33 @@ impl SecretScanner for Gitleaks {
                 String::from_utf8_lossy(&out.stderr).trim()
             )));
         }
+        // Issue 470: the report is a JSON list (`[]` when nothing was found). An empty or unreadable report says the scan did not finish,
+        // which is an error and never a clean scan.
         let text = String::from_utf8_lossy(&out.stdout);
         let json = text.trim();
-        let findings: Vec<GitleaksFinding> = if json.is_empty() {
-            Vec::new()
-        } else {
-            serde_json::from_str(json)
-                .map_err(|e| DeliveryError::unavailable(format!("gitleaks report: {e}")))?
-        };
+        if json.is_empty() {
+            return Err(DeliveryError::unavailable(
+                "gitleaks wrote no report; the scan is not counted as clean",
+            ));
+        }
+        let findings: Vec<GitleaksFinding> = serde_json::from_str(json).map_err(|e| {
+            DeliveryError::unavailable(format!(
+                "the gitleaks report cannot be read ({e}); the scan is not counted as clean"
+            ))
+        })?;
         Ok(findings
             .into_iter()
-            .map(|f| Finding {
-                rule_id: f.rule_id,
-                file: f.file,
-                line: f.start_line,
-                commit: f.commit,
+            .map(|f| {
+                let end = f.end_line.max(f.start_line);
+                (
+                    Finding {
+                        rule_id: f.rule_id,
+                        file: f.file,
+                        line: f.start_line,
+                        commit: f.commit,
+                    },
+                    end,
+                )
             })
             .collect())
     }
@@ -667,6 +735,8 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
             changed_files,
             violations,
             findings,
+            secret_findings: Vec::new(),
+            export: None,
             verified_bundle_uri: verified
                 .then(|| format!("s3://{}/{}", self.bucket, verified_bundle_key(&r.run_id))),
         };
@@ -740,10 +810,83 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
             }
             None => EMPTY_TREE,
         };
-        let changes = self.git.diff_tree(repo, base, &r.head_sha).await?;
+        let base_sha = (base != EMPTY_TREE).then_some(base);
+        let judged = self
+            .judge(repo, work.path(), r, base_sha, &r.head_sha, base_sha)
+            .await?;
+        violations.extend(judged.violations);
+        if !r.flatten {
+            let mut out = done(
+                judged.changes.len() as u64,
+                violations,
+                judged.findings,
+                true,
+            );
+            out.secret_findings = judged.secret_findings;
+            if out.pass {
+                self.publish_changes(work.path(), r, &r.head_sha, base_sha, &judged.changes)
+                    .await;
+            }
+            return Ok(out);
+        }
+        // Issue 470 (design record 0280 item 2): the export is built from the final tree and judged alone. A violation of the original
+        // history other than a secret (a protected path, a size, a copy) is a property of the final tree too and is judged again there.
+        let history: Vec<Violation> = violations
+            .into_iter()
+            .filter(|v| {
+                matches!(
+                    v.rule,
+                    Rule::Bundle | Rule::Branch | Rule::History | Rule::BundleSize
+                )
+            })
+            .collect();
+        if !history.is_empty() {
+            return Ok(done(
+                judged.changes.len() as u64,
+                history,
+                judged.findings,
+                true,
+            ));
+        }
+        crate::export::flatten(self, repo, work.path(), r).await
+    }
+
+    /// The rules that read the judged range: the per-path rules and the third-party copies over `base..head` (`base` `None`: the empty
+    /// tree), the secret scan over the commits of `scan_base..head` (`None`: every commit of `head`). The two differ only for the zip
+    /// export, one root commit judged by path from the run's base. The verified bundle's own checks (bundle, branch, history,
+    /// bundle size) are the caller's.
+    pub(crate) async fn judge(
+        &self,
+        repo: &Path,
+        work: &Path,
+        r: &ValidateRequest,
+        base_sha: Option<&str>,
+        head: &str,
+        scan_base: Option<&str>,
+    ) -> Result<Judged, DeliveryError> {
+        self.judge_scan(repo, work, r, base_sha, head, scan_base, head)
+            .await
+    }
+
+    /// [`Self::judge`] with the secret scan over `scan_base..scan_head`, where `scan_head` holds the same tree as `head`.
+    #[allow(clippy::too_many_arguments)] // the judged range and the scanned range, each of two commits
+    pub(crate) async fn judge_scan(
+        &self,
+        repo: &Path,
+        work: &Path,
+        r: &ValidateRequest,
+        base_sha: Option<&str>,
+        head: &str,
+        scan_base: Option<&str>,
+        scan_head: &str,
+    ) -> Result<Judged, DeliveryError> {
+        let changes = self
+            .git
+            .diff_tree(repo, base_sha.unwrap_or(EMPTY_TREE), head)
+            .await?;
         let tree: BTreeMap<String, TreeEntry> = self
             .git
-            .ls_tree(repo, &r.head_sha)
+            .ls_tree(repo, head)
             .await?
             .into_iter()
             .map(|e| (e.path.clone(), e))
@@ -756,12 +899,13 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
             &r.allowed_globs,
             &r.limits,
         );
-        violations.extend(judged.violations);
-        let range = match &r.base_sha {
-            Some(b) => format!("{b}..{}", r.head_sha),
-            None => r.head_sha.clone(),
+        let mut violations = judged.violations;
+        let range = match scan_base {
+            Some(b) => format!("{b}..{scan_head}"),
+            None => scan_head.to_string(),
         };
-        for f in self.scanner.scan(repo, &range).await? {
+        let secret_findings = self.scanner.scan(repo, &range).await?;
+        for f in &secret_findings {
             let commit = &f.commit[..f.commit.len().min(12)];
             violations.push(violation(
                 Rule::Secret,
@@ -784,10 +928,10 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
             &self.blobs,
             &self.git,
             repo,
-            work.path(),
+            work,
             &item_runs,
-            r.base_sha.as_deref(),
-            &r.head_sha,
+            base_sha,
+            head,
             &tree,
             r.limits.max_file_bytes,
         )
@@ -798,18 +942,26 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
             ThirdPartyMode::Block => violations.extend(copies),
             ThirdPartyMode::Allow => findings.extend(copies),
         }
-        let out = done(changes.len() as u64, violations, findings, true);
-        if out.pass {
-            self.publish_changes(work.path(), r, &changes).await;
-        }
-        Ok(out)
+        Ok(Judged {
+            changes,
+            violations,
+            findings,
+            secret_findings,
+        })
     }
 
     /// Writes `runs/<run>/deliverable/changes.json` beside the verified bundle: the changes this validation checked, for
     /// the follow-up digest. It describes a delivery that passed and is an aid to the person's next prompt, so a write that fails is logged and
     /// never fails the delivery.
-    async fn publish_changes(&self, work: &Path, r: &ValidateRequest, changes: &[Change]) {
-        let bytes = crate::changes::record(&r.run_id, &r.head_sha, r.base_sha.as_deref(), changes);
+    pub(crate) async fn publish_changes(
+        &self,
+        work: &Path,
+        r: &ValidateRequest,
+        head: &str,
+        base_sha: Option<&str>,
+        changes: &[Change],
+    ) {
+        let bytes = crate::changes::record(&r.run_id, head, base_sha, changes);
         let file = work.join("changes.json");
         let Ok(()) = std::fs::write(&file, &bytes) else {
             return;

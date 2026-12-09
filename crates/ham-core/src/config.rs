@@ -296,6 +296,10 @@ pub struct RunTable {
     /// `max`; the request carries only `false`, as `contentFilterLowerEffort`. Unset and `true` leave it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_filter_lower_effort: Option<bool>,
+    /// Issue 470: the switch of the one repair attempt the harness starts itself when its delivery gate refused a run for secret findings
+    /// alone; the request carries only `false`, as `secretRepair`. Unset and `true` leave it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_repair: Option<bool>,
     /// Issue 1114: the switch of where the pull request of a run started from another branch than `main` points; the request carries only
     /// `false`, as `prIntoBase`. Unset and `true` aim it at the branch the run started from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -470,7 +474,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 63] = [
+pub const KEYS: [(&str, &str); 64] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -537,6 +541,7 @@ pub const KEYS: [(&str, &str); 63] = [
     ("run.pr_into_base", "run.pr_into_base"),
     ("run.wait_for_stage_update", "run.wait_for_stage_update"),
     ("run.keep_uploads", "run.keep_uploads"),
+    ("run.secret_repair", "run.secret_repair"),
 ];
 
 /// Whether a start asks the stage to queue it while the stage is being updated: `run.wait_for_stage_update`, on unless the file says

@@ -24,7 +24,8 @@
 # What CloudFormation cannot do, this does first, with the AWS CLI alone:
 #   - stop what is running (EventBridge rules, Step Functions executions, AgentCore sessions) so that nothing starts again or keeps billing;
 #   - delete the `v<N>` endpoints that a deploy made on the stage's AgentCore runtimes (CloudFormation did not create them, and a runtime that has them cannot go);
-#   - empty the versioned buckets of the stage (the Go module store with the governance bypass) and delete the images in its repositories;
+#   - empty the versioned buckets of the stage (the Go module store with the governance bypass; the toolchain store has no Object Lock and needs none) and delete the
+#     images in its repositories;
 #   - delete the research secret without its 30-day recovery window, which would keep its fixed name from a new deploy. It goes right after its stack: CloudFormation cannot delete
 #     the resource policy of a secret that is marked for deletion, and the secret stays marked for about 30 seconds after the delete. The result waits until it is gone.
 #   - put the Bedrock model invocation logging setting of the Region back to the state a deploy in the mode enable-and-restore recorded at <root>/<stage>/invocation-logging-prior, before the
@@ -77,6 +78,7 @@ TD_IMPORTERS=""
 TD_UNTRUSTED=0
 TD_OPERATOR=""
 TD_OPERATOR_NOTE=""
+TD_UNTRUSTED_STORES=""
 TD_PROVIDER=""
 TD_PROVIDER_READ=0
 TD_NO_MANAGED=0
@@ -318,7 +320,7 @@ td_cat_phrase() {
     runner) printf 'the runner stack %s' "$SETUP_RUNNER_STACK" ;;
     vpcs) printf 'the VPCs that carry the stage tags' ;;
     runtimes) printf 'the AgentCore runtimes named %s_%s_*' "$GEN_PREFIX" "$STAGE" ;;
-    buckets) printf 'the stage buckets %s-%s-harness-<account> and %s-%s-gomod-<account>' "$GEN_PREFIX" "$STAGE" "$GEN_PREFIX" "$STAGE" ;;
+    buckets) printf 'the stage buckets %s-%s-harness-<account>, %s-%s-gomod-<account> and %s-%s-toolchain-<account>' "$GEN_PREFIX" "$STAGE" "$GEN_PREFIX" "$STAGE" "$GEN_PREFIX" "$STAGE" ;;
     logs) printf 'the log groups of the stage'"'"'s functions, projects and runtimes' ;;
     params) printf 'the SSM parameters under %s/%s/' "$GEN_ROOT" "$STAGE" ;;
   esac
@@ -832,13 +834,13 @@ td_read_runtimes() {
   done <<<"$listing"
 }
 
-# td_read_buckets: the two buckets of the stage by their exact names, when no stack of the stage lists them. TD_BUCKETS_ORPHAN carry the stage tags (they are emptied and
-# deleted); TD_BUCKETS_OTHER do not (they are never touched).
+# td_read_buckets: the buckets of the stage by their exact names (the harness bucket, the Go module store and, issue 1188, the toolchain store), when no stack of the
+# stage lists them. TD_BUCKETS_ORPHAN carry the stage tags (they are emptied and deleted); TD_BUCKETS_OTHER do not (they are never touched).
 td_read_buckets() {
   local b tags
   TD_BUCKETS_ORPHAN=""
   TD_BUCKETS_OTHER=""
-  for b in "$GEN_PREFIX-$STAGE-harness-$ACCOUNT" "$GEN_PREFIX-$STAGE-gomod-$ACCOUNT"; do
+  for b in "$GEN_PREFIX-$STAGE-harness-$ACCOUNT" "$GEN_PREFIX-$STAGE-gomod-$ACCOUNT" "$GEN_PREFIX-$STAGE-toolchain-$ACCOUNT"; do
     if td_res_ids AWS::S3::Bucket | grep -Fqx -- "$b"; then continue; fi
     td_read buckets "the bucket $b" s3api head-bucket --bucket "$b" --expected-bucket-owner "$ACCOUNT" || continue
     # a bucket without a tag set answers "does not exist", which td_read takes as "not there": it carries no tags, so it is not the stage's
@@ -1131,26 +1133,31 @@ td_busy() {
   return 0
 }
 
-# td_check_go_store: the Go module store lets only the stage operator (and the runner's role) delete its objects. Whether this caller is named in the policy decides
-# what the plan says; the delete is tried either way, because the policy, not this guess, decides. Sets TD_UNTRUSTED and TD_OPERATOR (the identity the policy names).
+# td_check_go_store: the Go module store and the toolchain store (issue 1188) let only the stage operator (and the runner's role) delete their objects. Whether this caller
+# is named in a store's policy decides what the plan says; the delete is tried either way, because the policy, not this guess, decides. Sets TD_UNTRUSTED (1 when a store
+# that a stack of the stage lists does not name the caller), TD_UNTRUSTED_STORES (those buckets, one per line) and TD_OPERATOR (the identity a policy names).
 td_check_go_store() {
-  local bucket=$GEN_PREFIX-$STAGE-gomod-$ACCOUNT kind="" name="" rest policy
+  local bucket kind="" name="" rest policy op
   TD_UNTRUSTED=0
+  TD_UNTRUSTED_STORES=""
   TD_OPERATOR=""
   TD_OPERATOR_NOTE=""
-  td_res_ids AWS::S3::Bucket | grep -Fqx -- "$bucket" || return 0
-  td_try s3api head-bucket --bucket "$bucket" --expected-bucket-owner "$ACCOUNT" || return 0
-  td_try s3api get-bucket-policy --bucket "$bucket" --expected-bucket-owner "$ACCOUNT" --query Policy --output text || return 0
-  policy=$AWS_OUT
-  TD_OPERATOR=$(printf '%s\n' "$policy" | grep -oE "arn:aws:iam::$ACCOUNT:(user|role)/[A-Za-z0-9+=,.@_/-]+" | grep -v "/$GEN_SETUP-runner-role\$" | grep -v '/\*/' | sed "s|^arn:aws:iam::$ACCOUNT:||" | sort -u | head -n 1)
-  if [ -n "$TD_OPERATOR" ]; then TD_OPERATOR_NOTE="($TD_OPERATOR)"; fi
   case $CALLER_ARN in
     arn:aws:sts::*:assumed-role/*/*) rest=${CALLER_ARN#*:assumed-role/}; name=${rest%%/*}; kind=role ;;
     arn:aws:iam::*:user/*) name=${CALLER_ARN##*/}; kind=user ;;
   esac
-  if [ -z "$kind" ] || ! printf '%s\n' "$policy" | grep -Fq "\"arn:aws:iam::$ACCOUNT:$kind/$name\""; then
-    TD_UNTRUSTED=1
-  fi
+  for bucket in "$GEN_PREFIX-$STAGE-gomod-$ACCOUNT" "$GEN_PREFIX-$STAGE-toolchain-$ACCOUNT"; do
+    td_res_ids AWS::S3::Bucket | grep -Fqx -- "$bucket" || continue
+    td_try s3api head-bucket --bucket "$bucket" --expected-bucket-owner "$ACCOUNT" || continue
+    td_try s3api get-bucket-policy --bucket "$bucket" --expected-bucket-owner "$ACCOUNT" --query Policy --output text || continue
+    policy=$AWS_OUT
+    op=$(printf '%s\n' "$policy" | grep -oE "arn:aws:iam::$ACCOUNT:(user|role)/[A-Za-z0-9+=,.@_/-]+" | grep -v "/$GEN_SETUP-runner-role\$" | grep -v '/\*/' | sed "s|^arn:aws:iam::$ACCOUNT:||" | sort -u | head -n 1)
+    if [ -z "$TD_OPERATOR" ] && [ -n "$op" ]; then TD_OPERATOR=$op; TD_OPERATOR_NOTE="($op)"; fi
+    if [ -z "$kind" ] || ! printf '%s\n' "$policy" | grep -Fq "\"arn:aws:iam::$ACCOUNT:$kind/$name\""; then
+      TD_UNTRUSTED=1
+      TD_UNTRUSTED_STORES="$TD_UNTRUSTED_STORES$bucket$NL"
+    fi
+  done
 }
 
 # td_again_text: what a second run does, said wherever a run leaves something for it.
@@ -1332,7 +1339,7 @@ td_plan_head() {
 
 # td_plan: what the teardown removes of the generation in use. The text of one generation, said under a heading that names it.
 td_plan() {
-  local line name b r ends who rid reason vpcs_left bare=""
+  local line name b r ends who rid reason store vpcs_left bare=""
   say "  The plan covers the generation using $GEN_LABEL:"
   # a stack that an interrupted deploy left shows no tag (td_left_bare, td_runner_left): when the plan names one, the sentence names that kind of stack too
   if [ -n "$TD_LEFT_BARE" ] || td_runner_left; then bare=", the stacks below that show no tag (setup's own by their exact name and their state)"; fi
@@ -1417,9 +1424,14 @@ td_plan() {
   if [ "$TD_UNTRUSTED" = 1 ] && [ -n "$TD_STACKS" ]; then
     who="the identity that ran setup"
     ends=""
-    reason=""
-    if [ -n "$TD_OPERATOR" ]; then who=$TD_OPERATOR; ends="; it names $TD_OPERATOR"; reason="If that identity no longer exists, its owner can replace the policy with: aws s3api delete-bucket-policy --bucket $GEN_PREFIX-$STAGE-gomod-$ACCOUNT"; fi
-    warn "the bucket policy of the Go module store does not name your identity ($CALLER_ARN)$ends. That bucket and the packages stack stay. You run teardown as $who to remove them. $reason"
+    [ -z "$TD_OPERATOR" ] || { who=$TD_OPERATOR; ends="; it names $TD_OPERATOR"; }
+    for b in $TD_UNTRUSTED_STORES; do
+      store="Go module store"
+      case $b in *-toolchain-*) store="toolchain store" ;; esac
+      reason=""
+      [ -z "$TD_OPERATOR" ] || reason="If that identity no longer exists, its owner can replace the policy with: aws s3api delete-bucket-policy --bucket $b"
+      warn "the bucket policy of the $store does not name your identity ($CALLER_ARN)$ends. That bucket and the packages stack stay. You run teardown as $who to remove them. $reason"
+    done
   fi
 }
 
@@ -1747,6 +1759,7 @@ td_prepare_stack() {
           td_fail_once "bucket:$id" "could not empty the bucket $id: ${AWS_ERR:-no answer}"
           case $id in
             "$GEN_PREFIX"-*-gomod-*) say "      The Go module store permits object deletion by the setup identity $TD_OPERATOR_NOTE and the runner role. You run ./setup.sh --teardown as the setup identity." ;;
+            "$GEN_PREFIX"-*-toolchain-*) say "      The toolchain store permits object deletion by the setup identity $TD_OPERATOR_NOTE and the runner role. You run ./setup.sh --teardown as the setup identity." ;;
           esac
           td_reason "$1" "the bucket $id could not be emptied"
           ok=1

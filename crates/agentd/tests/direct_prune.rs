@@ -667,6 +667,9 @@ fn the_files_of_a_unit_in_examples_go_with_it() {
 #[test]
 fn nothing_is_pruned_while_a_program_runs_from_the_target_folder() {
     // A test run starts its binaries from deps/ after cargo has given its locks back: removing a binary between two of its starts would fail it.
+    if common::not_run(common::runs_as_itself(Path::new("/bin/sleep"))) {
+        return;
+    }
     let now = SystemTime::now();
     let t = target("runs-from");
     let p = profile(&t, "debug");

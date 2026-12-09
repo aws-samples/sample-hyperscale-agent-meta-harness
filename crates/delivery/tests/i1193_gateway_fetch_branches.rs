@@ -45,6 +45,7 @@ fn world() -> World {
         owner: "team-a".into(),
         bucket: BUCKET.into(),
         work_root: work,
+        gitleaks_bin: common_gitleaks_bin(),
         clock: || AT,
         repo_names: Default::default(),
     };

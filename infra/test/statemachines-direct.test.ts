@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 
 // Direct run: the structure of statemachines/direct.asl.json, the run machine of stage `direct`.
-// The machine is 25 states and 13 Tasks (the last a Fail state); run-session decides every step and the machine only routes. After each session
+// The machine is 28 states and 14 Tasks (the last a Fail state); run-session decides every step and the machine only routes. After each session
 // `NextSlice` asks run-session whether another follows, and the one cycle of the graph (StartSession, HasResult, Recover, NextSlice, SliceChoice,
 // ResetSession) is that loop. A session that left no result passes `Recover` on its way to `NextSlice`.
 // The behavior of the paths is tested in crates/run-session/tests/machine.rs and slice_loop.rs, which walk this same file over fakes of its four Lambdas.
@@ -23,9 +23,9 @@ function targets(st: any): string[] {
 }
 
 describe("direct.asl.json: shape", () => {
-  test("25 states, 13 of them Tasks, and the machine has a timeout of the longest total a run may ask for plus the delivery", () => {
-    expect(names.length).toBe(25);
-    expect(names.filter((n) => states[n].Type === "Task").length).toBe(13);
+  test("28 states, 14 of them Tasks, and the machine has a timeout of the longest total a run may ask for plus the delivery", () => {
+    expect(names.length).toBe(28);
+    expect(names.filter((n) => states[n].Type === "Task").length).toBe(14);
     expect(def.StartAt).toBe("Name");
     // 30 days (MAX_MAX_RUN_S) and ten hours for the stage preparation and the delivery
     expect(def.TimeoutSeconds).toBe(30 * 24 * 3600 + 36_000);
@@ -44,20 +44,34 @@ describe("direct.asl.json: shape", () => {
     expect([...seen].sort()).toEqual([...names].sort());
   });
 
-  test("the only cycle is the slice loop, and the machine has no Wait state: a lost session is the heartbeat's to find, not a poll loop", () => {
+  test("the only cycles are the slice loop and the one repair session, and the machine has no Wait state: a lost session is the heartbeat's to find, not a poll loop", () => {
     expect(names.filter((n) => states[n].Type === "Wait")).toEqual([]);
     const color = new Map<string, number>();
     const visit = (n: string) => {
       if (color.get(n) === 1) throw new Error(`cycle through ${n}`);
       if (color.get(n) === 2) return;
       color.set(n, 1);
-      // the edge that closes the loop is the one from ResetSession back to StartSession
-      targets(states[n]).filter((t) => !(n === "ResetSession" && t === "StartSession")).forEach(visit);
+      // the edges that close a loop: ResetSession back to StartSession, and RepairSession back to StartSession
+      targets(states[n]).filter((t) => !((n === "ResetSession" || n === "RepairSession") && t === "StartSession")).forEach(visit);
       color.set(n, 2);
     };
     expect(() => visit(def.StartAt)).not.toThrow();
     expect(states.ResetSession.Next).toBe("StartSession");
     expect(states.ResetSession.Type).toBe("Pass");
+    expect(states.RepairSession.Next).toBe("StartSession");
+    expect(states.RepairSession.Type).toBe("Pass");
+  });
+
+  test("issue 470: a failed validation asks run-session plan-repair, whose answer starts one repair session or ends the run blocked", () => {
+    expect(states.ValidationOutcome.Default).toBe("Repair");
+    expect(states.Repair.Parameters.Payload).toEqual({
+      op: "plan-repair", "runId.$": "$.runId", "staged.$": "$.staged.result", "validated.$": "$.validated.result", "loop.$": "$.loop",
+    });
+    expect(states.Repair.ResultPath).toBe("$.repair");
+    expect(states.Repair.Catch).toEqual([{ ErrorEquals: ["States.ALL"], ResultPath: "$.repairFailure", Next: "Blocked" }]);
+    expect(states.RepairChoice.Choices).toEqual([{ Variable: "$.repair.repair", BooleanEquals: true, Next: "RepairSession" }]);
+    expect(states.RepairChoice.Default).toBe("Blocked");
+    expect(states.RepairSession.Parameters["loop.$"]).toBe("$.repair.loop");
   });
 
   test("a state ends the execution only when it has End or no successor: Finalize and Blocked, and the Fail state after a Blocked that could not run", () => {
@@ -266,7 +280,7 @@ describe("direct.asl.json: retries, catches and timeouts", () => {
   test("the run-session ops retry its conflict, its unavailability and Lambda's errors; the delivery Lambdas their Unavailable", () => {
     const rs = ["RunSessionConflict", "RunSessionUnavailable", "Lambda.ServiceException", "Lambda.TooManyRequestsException", "Lambda.SdkClientException"];
     const rd = ["Unavailable", "Lambda.ServiceException", "Lambda.TooManyRequestsException", "Lambda.SdkClientException"];
-    for (const n of ["Prepare", "NextSlice", "Plan", "Finalize", "Blocked"]) {
+    for (const n of ["Prepare", "NextSlice", "Repair", "Plan", "Finalize", "Blocked"]) {
       expect(states[n].Retry, n).toEqual([expect.objectContaining({ ErrorEquals: rs, IntervalSeconds: 2, MaxAttempts: 6, BackoffRate: 2 })]);
     }
     for (const n of ["CreateRepo", "StageRepo", "ValidateBundle", "PushPullRequest"]) {
@@ -277,12 +291,12 @@ describe("direct.asl.json: retries, catches and timeouts", () => {
 
   test("which function each Task calls", () => {
     const fn = (n: string) => states[n].Parameters.FunctionName;
-    expect(["Name", "Prepare", "StartSession", "Recover", "NextSlice", "Plan", "Finalize", "Blocked"].map(fn)).toEqual(Array(8).fill("${RunSessionArn}"));
+    expect(["Name", "Prepare", "StartSession", "Recover", "NextSlice", "Repair", "Plan", "Finalize", "Blocked"].map(fn)).toEqual(Array(9).fill("${RunSessionArn}"));
     expect(["CreateRepo", "StageRepo", "PushPullRequest"].map(fn)).toEqual(Array(3).fill("${RepoGatewayArn}"));
     expect(fn("ValidateBundle")).toBe("${BundleValidatorArn}");
     expect(fn("Package")).toBe("${PackagerArn}");
-    const ops = Object.fromEntries(["Name", "Prepare", "StartSession", "Recover", "NextSlice", "Plan", "Finalize", "Blocked"].map((n) => [n, states[n].Parameters.Payload.op]));
-    expect(ops).toEqual({ Name: "name-run", Prepare: "prepare", StartSession: "start-session", Recover: "recover", NextSlice: "next-slice", Plan: "plan-delivery", Finalize: "finalize", Blocked: "mark-blocked" });
+    const ops = Object.fromEntries(["Name", "Prepare", "StartSession", "Recover", "NextSlice", "Repair", "Plan", "Finalize", "Blocked"].map((n) => [n, states[n].Parameters.Payload.op]));
+    expect(ops).toEqual({ Name: "name-run", Prepare: "prepare", StartSession: "start-session", Recover: "recover", NextSlice: "next-slice", Repair: "plan-repair", Plan: "plan-delivery", Finalize: "finalize", Blocked: "mark-blocked" });
   });
 });
 

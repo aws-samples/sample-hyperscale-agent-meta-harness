@@ -35,6 +35,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true
+zstd.workspace = true
 thiserror.workspace = true
 # `signal`: the termination signals `agentd serve` answers with a copy of the work. It adds no package: `process` has its parts.
 tokio = { workspace = true, features = ["signal"] }

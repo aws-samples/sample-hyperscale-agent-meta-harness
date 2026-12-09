@@ -551,9 +551,15 @@ async fn read_answer(resp: http::Response<Incoming>) -> Result<HttpResponse, Htt
 /// receiving side may hold that acknowledgement back for its delayed-acknowledgement time; two uploads at the end of a turn waited
 /// that way. No setting changes this: it is not a behaviour a user chooses.
 pub fn connector() -> HttpsConnector<HttpConnector> {
+    connector_with_connect_timeout(None)
+}
+
+/// [`connector`] with a limit on opening a connection (`None`: no limit, as [`connector`]).
+pub fn connector_with_connect_timeout(connect: Option<Duration>) -> HttpsConnector<HttpConnector> {
     let mut http = HttpConnector::new();
     http.enforce_http(false);
     http.set_nodelay(true);
+    http.set_connect_timeout(connect);
     // An explicit provider: in workspace builds another crate enables rustls' aws-lc-rs too, and
     // with two providers compiled in rustls cannot choose a process default.
     hyper_rustls::HttpsConnectorBuilder::new()
@@ -562,6 +568,16 @@ pub fn connector() -> HttpsConnector<HttpConnector> {
         .https_or_http()
         .enable_http1()
         .wrap_connector(http)
+}
+
+/// The unsigned client of the toolchain store (issue 1188, `crate::toolchains::fetch`): the worker's connector with `connect` as the limit
+/// to open a connection. It carries no credential, no cookie store and no redirect policy.
+pub fn unsigned_client<B>(connect: Duration) -> Client<HttpsConnector<HttpConnector>, B>
+where
+    B: Body + Send + 'static,
+    B::Data: Send,
+{
+    Client::builder(TokioExecutor::new()).build(connector_with_connect_timeout(Some(connect)))
 }
 
 pub struct SignedHttp {

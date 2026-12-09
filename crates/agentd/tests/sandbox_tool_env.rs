@@ -146,6 +146,27 @@ async fn agentds_own_state_is_declared_private_so_no_grant_can_cover_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn i1188_the_toolchains_work_folders_are_declared_private() {
+    // Issue 1188: the download folder, the staging folder and the record of what agentd published are agentd's own, beside issue 1207's
+    // branch bundles; no grant may cover them.
+    let (d, policy, _) = landlock_run().await;
+    let private = paths(&policy, "private");
+    let agent_data = d.agent_data();
+    for name in [
+        agentd::toolchains::FILES_DIR,
+        agentd::toolchains::STAGE_DIR,
+        agentd::toolchains::PUBLISHED,
+    ] {
+        let p = agent_data.join(name);
+        assert!(
+            private.iter().any(|x| Path::new(x) == p),
+            "{} is agentd's own and private: {private:?}",
+            p.display()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_java_tool_finds_its_home_and_its_temp_directory_where_the_engine_may_write() {
     let (d, _, probe) = landlock_run().await;
     let agent_data = d.agent_data();

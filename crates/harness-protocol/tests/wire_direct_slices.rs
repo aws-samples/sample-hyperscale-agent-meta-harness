@@ -77,6 +77,8 @@ fn b688_a_first_slice_that_is_not_the_last_says_so() {
             restore_head: None,
             sessions_before: None,
             brief: None,
+            secret_findings: Vec::new(),
+            secret_findings_left_out: 0,
         })
     );
     assert_eq!(validate_direct_invocation(&req), Ok(()));

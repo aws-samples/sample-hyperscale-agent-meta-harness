@@ -103,6 +103,18 @@ success-output = 'immediate'
 filter = 'binary(=b923_tree_question) & (test(=b923_a_look_late_at_600_ms_asks_its_tree_at_400_ms_and_is_given_up_at_5400_ms) | test(=b923_a_look_that_was_not_asked_to_end_asks_its_tree_at_1500_ms_before_its_late_limit_of_3000_ms) | test(=b923_the_look_after_a_first_look_of_200_ms_that_a_request_to_end_overtook_is_late_at_600_ms) | test(=b923_the_look_after_a_look_of_100_ms_that_a_request_to_end_overtook_is_late_at_400_ms) | test(=b923_a_look_late_at_400_ms_with_a_question_every_400_ms_is_said_late_at_400_ms_and_given_up_at_5400_ms) | test(=b923_ticks_while_a_look_stores_its_copy_ask_the_tree_nothing_and_the_copy_is_stored) | test(=b923_the_look_after_a_look_that_a_request_to_end_overtook_asks_its_tree_at_400_ms_and_is_given_up_at_5400_ms) | test(=b923_the_look_after_a_look_that_a_request_to_end_overtook_and_its_git_limit_gave_up_is_late_at_600_ms) | test(=b923_a_look_late_at_8700_ms_with_a_git_limit_of_8500_ms_asks_its_tree_at_3000_ms_and_is_given_up_at_8000_ms) | test(=b923_twelve_looks_in_a_row_late_at_400_ms_with_a_question_every_400_ms_are_each_said_late_before_their_question) | test(=b923_a_look_that_ends_at_its_late_limit_and_a_tick_of_5000_ms_is_not_said_late_and_does_not_ask_its_tree) | test(=b923_a_look_that_ends_at_a_tick_of_5000_ms_before_its_late_limit_of_6000_ms_does_not_ask_its_tree) | test(=b923_a_request_to_end_that_comes_with_a_tick_while_a_question_waits_is_taken_up_when_the_question_ends))'
 success-output = 'immediate'
 
+# Issue 1228: nine tests of the worker need something of the machine that a ham session lacks (a chown that names the test's own uid, an
+# ELF `/bin/sleep`, TCP fast open outside any filter of the test). Each checks it first (`crates/agentd/tests/common/mod.rs` `not_run`) and,
+# without it, prints `NOT RUN: <test>: <the missing precondition>` and passes. These rows keep that line in the log of a full run, so a run
+# that did not run them says so; where the precondition holds the log shows their captured output, as for the other rows of this kind.
+[[profile.default.overrides]]
+filter = 'binary(=all) & (test(=direct_cargo::an_earlier_config_file_is_replaced_whatever_its_mode) | test(=direct_cargo::the_placed_directory_and_file_belong_to_the_engine_user_and_the_engine_can_work_in_them) | test(=direct_cargo::the_placed_target_folder_is_a_plain_directory_the_engine_owns_and_cargo_is_told_where_it_is) | test(=direct_goal_files::writing_the_state_can_hand_the_file_to_a_user_and_the_settings_come_from_the_environment) | test(=direct_prune::nothing_is_pruned_while_a_program_runs_from_the_target_folder) | test(=direct_tools_register::the_file_is_rendered_after_the_port_is_bound_and_given_to_the_engine) | test(=direct_tools_register::a_restored_file_belongs_to_the_engine_again) | test(=direct_tools_register::a_file_the_engine_made_unreadable_or_gave_to_another_group_is_replaced))'
+success-output = 'immediate'
+
+[[profile.default.overrides]]
+filter = 'binary(=sandbox_ipc_network) & (test(=an_unconfined_process_opens_a_connection_with_fast_open))'
+success-output = 'immediate'
+
 # Nothing but a time limit of the product ends the worker test below: its module asks to be asked again for ever, so the run of its scenario ends only at
 # its time limit of 5 s. A worker whose driver no longer ends a run at that limit is still caught by the worker itself: its guard ends the run 60 s past
 # the limit, and the test fails on the run's outcome after about 65 s. Only when that guard stops nothing either does the test never end, and nextest ends

@@ -612,10 +612,18 @@ async fn test_report_summary<B: Blobs>(
     let Ok(body) = serde_json::to_vec_pretty(&report) else {
         return (None, None);
     };
-    match blobs
-        .put_if_absent(&s3::evidence_test_report_key(run_id), &body)
-        .await
-    {
+    let key = s3::evidence_test_report_key(run_id);
+    // Issue 470 review, finding 9: the checked copy is keyed by the head it describes. It is written once per head; a copy of another
+    // head (the refused head of a run whose repair attempt ran) is replaced, so the zip holds the report of the head it delivers. The
+    // role's grant on this one key allows the write; the bucket keeps the earlier version.
+    let other_head = matches!(blobs.get(&key).await, Ok(Some(old))
+        if serde_json::from_slice::<TestReport>(&old).is_ok_and(|o| o.head_sha != head_sha));
+    let written = if other_head {
+        blobs.put(&key, &body).await.map(|()| true)
+    } else {
+        blobs.put_if_absent(&key, &body).await
+    };
+    match written {
         Ok(_) => (Some(summary), skipped),
         Err(e) => (None, Some(report_fault(run_id, "save-copy", &e, NOTE_COPY))),
     }
@@ -1052,6 +1060,22 @@ where
                 )),
                 _ => detail,
             };
+            // Issue 470 review, finding 7: the session of the repair attempt was told only to remove what the scan flagged; its outcome
+            // is the run's label, and the detail says so. Second review, N5: so is a session that replaced a lost repair session (the
+            // repair session is the run's last, so a later slice is only ever its replacement). Issue 1226 (F1): only when that session
+            // was invoked; a repair slice whose start was refused ran nothing.
+            let detail = if crate::repair::repair_slice(&deps.blobs, run_id)
+                .await?
+                .is_some_and(|r| slice >= r)
+                && crate::repair::attempted(&deps.store, &deps.blobs, run_id).await?
+            {
+                Some(with_snapshot_sentence(
+                    detail.as_deref(),
+                    crate::repair::REPAIR_OUTCOME_SENTENCE,
+                ))
+            } else {
+                detail
+            };
             let file = EvidenceFile {
                 schema_version: 1,
                 run_id: run_id.to_string(),
@@ -1203,6 +1227,14 @@ where
     // a finding and the run passes. The default (`block`, or no member) stays off the payload.
     if request.third_party == Some(ThirdPartyMode::Allow) {
         validate["thirdParty"] = json!("allow");
+    }
+    // Issue 470 (design record 0280 item 2): after the run's repair attempt, and for a follow-up of a run the delivery gate refused for
+    // secret findings alone, the validator builds the export itself from the final tree and judges exactly that export: content that
+    // only an earlier commit held does not leave with it.
+    if crate::repair::attempted(&deps.store, &deps.blobs, run_id).await?
+        || crate::repair::continues_secret_block(&deps.blobs, &judged.sources).await?
+    {
+        validate["flatten"] = json!(true);
     }
 
     let mut ev = evidence(

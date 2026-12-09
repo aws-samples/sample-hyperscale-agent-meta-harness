@@ -309,6 +309,50 @@ impl Git {
         .map(|_| ())
     }
 
+    /// A commit by the harness identity at `unix` seconds whose tree is `tree` and whose only parent is `parent`, or a root commit when
+    /// `parent` is `None`.
+    pub async fn commit_tree(
+        &self,
+        repo: &Path,
+        tree: &str,
+        parent: Option<&str>,
+        message: &str,
+        unix: u64,
+    ) -> Result<String, DeliveryError> {
+        let date = format!("@{unix} +0000");
+        let envs = [
+            ("GIT_AUTHOR_NAME", HARNESS_NAME.to_string()),
+            ("GIT_AUTHOR_EMAIL", HARNESS_EMAIL.to_string()),
+            ("GIT_AUTHOR_DATE", date.clone()),
+            ("GIT_COMMITTER_NAME", HARNESS_NAME.to_string()),
+            ("GIT_COMMITTER_EMAIL", HARNESS_EMAIL.to_string()),
+            ("GIT_COMMITTER_DATE", date),
+        ];
+        let mut args = vec!["commit-tree", tree];
+        if let Some(p) = parent {
+            args.extend(["-p", p]);
+        }
+        args.extend(["-m", message]);
+        self.run_env(repo, &args, &envs).await
+    }
+
+    pub async fn message_and_parent(
+        &self,
+        repo: &Path,
+        rev: &str,
+    ) -> Result<(String, Option<String>), DeliveryError> {
+        let parents = self
+            .run(repo, None, &["show", "-s", "--format=%P", rev])
+            .await?;
+        let message = self
+            .run(repo, None, &["show", "-s", "--format=%B", rev])
+            .await?;
+        Ok((
+            message,
+            parents.split_whitespace().next().map(str::to_string),
+        ))
+    }
+
     /// A parentless commit of the empty tree by the harness identity at `unix` seconds.
     pub async fn empty_commit(
         &self,

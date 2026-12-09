@@ -474,6 +474,16 @@ pub trait Blobs: Send + Sync {
     }
     /// Writes the object unless the key exists; `false` when it existed.
     fn put_if_absent(&self, key: &str, body: &[u8]) -> impl Future<Output = Res<bool>> + Send;
+    /// Writes the object, replacing what the key held. The bucket keeps
+    /// versions, so the earlier object stays as an earlier version. A client that cannot write reports itself unavailable.
+    fn put(&self, key: &str, body: &[u8]) -> impl Future<Output = Res<()>> + Send {
+        let _ = (key, body);
+        async {
+            Err(RunSessionError::Unavailable(
+                "this client cannot replace an object".into(),
+            ))
+        }
+    }
     /// At most `max_keys` (1 to 1,000) objects under `prefix` whose keys sort after `start_after`, in key order. A client that
     /// cannot list reports itself unavailable.
     fn list(

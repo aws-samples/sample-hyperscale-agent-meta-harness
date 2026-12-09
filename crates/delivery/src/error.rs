@@ -1,6 +1,6 @@
 //! The one error type of the delivery Lambdas. Its kind becomes the Lambda `errorType`, so the
-//! state machine can catch `Refused`, `Invalid` and `AccessDenied` (the run is blocked with the
-//! message as the reason) and retry `Unavailable`.
+//! state machine can catch `Refused`, `Invalid`, `AccessDenied` and `StillFlagged` (the run is blocked with
+//! the message as the reason, or for push-pr the pull request is not opened) and retry `Unavailable`.
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DeliveryError {
@@ -18,6 +18,10 @@ pub enum DeliveryError {
     /// does not exist, so the message names the operation and the key.
     #[error("access denied: {0}")]
     AccessDenied(String),
+    /// Issue 1226 (F4): a text that would leave beside the code is still flagged by the secret scan after the harness put its own
+    /// sentence in place of what was flagged. The same text and rules flag it on every try, so the machine does not retry it.
+    #[error("{0}")]
+    StillFlagged(String),
 }
 
 impl DeliveryError {
@@ -27,6 +31,7 @@ impl DeliveryError {
             DeliveryError::Invalid(_) => "Invalid",
             DeliveryError::Unavailable(_) => "Unavailable",
             DeliveryError::AccessDenied(_) => "AccessDenied",
+            DeliveryError::StillFlagged(_) => "StillFlagged",
         }
     }
 

@@ -96,7 +96,7 @@ describe("the stacks", () => {
     expect(runtime.Properties!.LifecycleConfiguration).toEqual({ IdleRuntimeSessionTimeout: 1800, MaxLifetime: 28800 });
     expect(runtime.Properties!.EnvironmentVariables.HAMH_STAGE).toBe("direct");
     expect(Object.keys(runtime.Properties!.EnvironmentVariables).sort()).toEqual([
-      "AGENTD_ENGINE_SANDBOX", "AGENTD_GOPROXY", "AGENTD_PACKAGES_DOMAIN", "AGENTD_PACKAGES_OWNER", "AGENTD_PACKAGES_REPOSITORY", "AGENTD_TOOLS_MODE", "HAMH_STAGE", "HAMH_WORKER_REVISION"]);
+      "AGENTD_ENGINE_SANDBOX", "AGENTD_GOPROXY", "AGENTD_PACKAGES_DOMAIN", "AGENTD_PACKAGES_OWNER", "AGENTD_PACKAGES_REPOSITORY", "AGENTD_TOOLCHAIN_STORE", "AGENTD_TOOLS_MODE", "HAMH_STAGE", "HAMH_WORKER_REVISION"]);
   });
 
   // First deploy, 2026-10-14: hamh-direct-observability rolled back with "User: 700000000011 already has 5 trails in us-east-1". Stage
