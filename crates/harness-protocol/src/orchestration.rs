@@ -199,4 +199,6 @@ pub struct OrchestrationContract {
     pub session_started: SessionStartedPayload,
     /// `session.capabilities` (1.38.0): written by agentd, an agent-authority event.
     pub session_capabilities: crate::transcript::SessionCapabilitiesPayload,
+    /// `decision.records` (1.83.0, issue 1262): written by agentd, an agent-authority event.
+    pub decision_records: crate::decisions::DecisionRecordsPayload,
 }

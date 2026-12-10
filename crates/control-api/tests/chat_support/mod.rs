@@ -261,6 +261,10 @@ pub struct World {
     pub quota_reads: Mutex<Vec<(String, String)>>,
     /// Issue 1212: a quota read never answers.
     pub quota_hangs: AtomicBool,
+    /// Issue 1262: the decision items by run (`RUN#<run>` / `DECISIONS#direct`).
+    pub decisions: Mutex<BTreeMap<String, harness_protocol::decisions::DecisionsItem>>,
+    /// Issue 1262: the reads of a decision item fail for this run.
+    pub decisions_down_for: Mutex<Option<String>>,
 }
 
 impl World {
@@ -485,6 +489,16 @@ impl Store for &World {
         Ok(self.goals.lock().unwrap().get(run_id).cloned())
     }
     /// GSI1: the owner's Run items newest first, `PAGE` per call, the token bound to the caller.
+    async fn decisions_of(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
+        self.log(format!("decisions_of {run_id}"));
+        if self.decisions_down_for.lock().unwrap().as_deref() == Some(run_id) {
+            return Err(unavailable("decisions read"));
+        }
+        Ok(self.decisions.lock().unwrap().get(run_id).cloned())
+    }
     async fn list_runs(
         &self,
         owner: &str,

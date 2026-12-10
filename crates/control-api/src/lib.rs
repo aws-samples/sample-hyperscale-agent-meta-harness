@@ -25,6 +25,7 @@ pub mod chat_events;
 pub mod controls;
 pub mod cost;
 pub mod cursor;
+pub mod decisions;
 pub mod direct;
 pub mod direct_models;
 pub mod handler;

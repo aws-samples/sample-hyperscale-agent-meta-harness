@@ -623,7 +623,10 @@ pub async fn execute<P: ControlPlane>(
             )
             .await
         }
-        Command::Runs { probes } => cmd_runs(api, *probes, json, out).await,
+        Command::Runs { probes, no_runway } => {
+            let ask_below = ham_core::config::runway_ask_hours(ctx.cfg);
+            cmd_runs(api, *probes, (!*no_runway).then_some(ask_below), json, out).await
+        }
         Command::Cancel { run_id, discard } => {
             commands::cmd_cancel(api, run_id, *discard, json, out).await
         }
@@ -707,6 +710,10 @@ pub async fn execute<P: ControlPlane>(
         }
         Command::ModelsServer => cmd_models_server(api, ctx.cfg, ctx.env, json, out).await,
         Command::Pr { run_id } => commands::cmd_pr(api, run_id, json, out).await,
+        // Issue 1262: the open decision records of the user's runs.
+        Command::Decisions { download } => {
+            crate::decisions_cmd::run(api, download.as_deref(), json, out).await
+        }
         Command::Doctor {
             catalog_max_age_hours,
         } => {
@@ -790,8 +797,14 @@ pub async fn run_captured<P: ControlPlane>(
 }
 
 /// The shell: `watch` and a new run keep the terminal and print through their own writers; every other command is [`execute`] with
-/// a live output.
-async fn dispatch(inv: Invocation, api: &CliApi, cfg: &Config, dir: PathBuf, chunk: u64) -> i32 {
+/// a live output. Public so a test runs the dispatch of a parsed command in process (issue 1251), with an `Api` it built itself.
+pub async fn dispatch(
+    inv: Invocation,
+    api: &CliApi,
+    cfg: &Config,
+    dir: PathBuf,
+    chunk: u64,
+) -> i32 {
     let json = inv.json;
     if let Command::Update {
         check,
@@ -838,10 +851,12 @@ async fn dispatch(inv: Invocation, api: &CliApi, cfg: &Config, dir: PathBuf, chu
             }
             let opts = crate::session_watch::SessionWatchOptions::of(w, json);
             let out = std::io::stdout();
-            match (&w.ack, w.once) {
-                (Some(a), _) => crate::session_watch::ack(api, &w.session, a, json, out).await,
-                (None, true) => crate::session_watch::once(api, &opts, out).await,
-                (None, false) => crate::session_watch::follow(api, &opts, out).await,
+            match (&w.ack, w.once, w.oldest) {
+                (Some(a), _, _) => crate::session_watch::ack(api, &w.session, a, json, out).await,
+                (None, true, _) => crate::session_watch::once(api, &opts, out).await,
+                // Issue 1251: the oldest outstanding transition, once, for a coordinator that acts on one at a time.
+                (None, false, true) => crate::session_watch::oldest(api, &opts, out).await,
+                (None, false, false) => crate::session_watch::follow(api, &opts, out).await,
             }
         }
         _ => {
@@ -2104,16 +2119,38 @@ pub async fn configured_api() -> Result<Api<HttpsPlane>, String> {
     connect_single(&cfg, &shown).await
 }
 
-/// `ham runs [--probes]`: the caller's runs, newest first. The runs a probe wrote
+/// `ham runs [--probes] [--no-runway]`: the caller's runs, newest first. The runs a probe wrote
 /// (`kind: probe`) are left out, with a count on stderr, unless
 /// `--probes` asks for them; then their line ends `  probe`. The runs are read as rows: a run that has a name prints it
 /// after its creation time, and `--json` gives that run `name` and `nameSource`. Since a run with tags prints them after the name as
 /// ` [a b c]`, and `--json` gives a run `tags` when its row has the member (an empty list too).
-async fn cmd_runs<P: ControlPlane>(api: &Api<P>, probes: bool, json: bool, out: &Output) -> i32 {
+/// Issue 1263: unless `--no-runway`, the runway of the deployment ([`ham_core::runway`], from every row read, probe runs included in
+/// the read and left out of the count) goes to standard error after the hidden-probes note and before the backend banners, and `--json`
+/// carries it as `runway` beside `runs`; standard output keeps one line per run. With two backends or more each backend that answered
+/// gets its own line, `runway <alias>: ...`, and `--json` a list `runways` of the objects with `backend`.
+/// Issue 1264: `runway` is `None` for `--no-runway`, else the setting `run.runway_ask_hours`. When a runway's shown hours are below it
+/// ([`ham_core::runway::ask`]), the ask line follows that runway's line on standard error, and `--json` carries it as `runwayAsk` beside
+/// `runway` (inside each entry of `runways` with two backends or more). 0 asks nothing.
+async fn cmd_runs<P: ControlPlane>(
+    api: &Api<P>,
+    probes: bool,
+    runway: Option<u32>,
+    json: bool,
+    out: &Output,
+) -> i32 {
     let mut rows = match api.list_run_rows().await {
         Ok(r) => r,
         Err(e) => return fail_out(out, e),
     };
+    let runways = runway.map(|below| {
+        runways_of(api, &rows)
+            .into_iter()
+            .map(|(alias, r)| {
+                let ask = ham_core::runway::ask(&r, below);
+                (alias, r, ask)
+            })
+            .collect::<Vec<_>>()
+    });
     let all = rows.len();
     if !probes {
         rows.retain(|r| !r.summary.is_probe());
@@ -2136,7 +2173,35 @@ async fn cmd_runs<P: ControlPlane>(api: &Api<P>, probes: bool, json: bool, out: 
                 v
             })
             .collect();
-        out.out_line(json!({ "runs": runs }));
+        let mut body = json!({ "runs": runs });
+        match (runways.as_deref(), body.as_object_mut()) {
+            (Some([(None, r, ask)]), Some(obj)) => {
+                obj.insert("runway".into(), r.json());
+                if let Some(a) = ask {
+                    obj.insert("runwayAsk".into(), a.json());
+                }
+            }
+            (Some(list), Some(obj)) if multi => {
+                let each: Vec<serde_json::Value> = list
+                    .iter()
+                    .map(|(alias, r, ask)| {
+                        let mut v = r.json();
+                        if let Some(o) = v.as_object_mut() {
+                            if let Some(alias) = alias {
+                                o.insert("backend".into(), json!(alias));
+                            }
+                            if let Some(a) = ask {
+                                o.insert("runwayAsk".into(), a.json());
+                            }
+                        }
+                        v
+                    })
+                    .collect();
+                obj.insert("runways".into(), json!(each));
+            }
+            _ => {}
+        }
+        out.out_line(body);
     } else {
         for r in &rows {
             let line = runs_row_line(r);
@@ -2156,6 +2221,12 @@ async fn cmd_runs<P: ControlPlane>(api: &Api<P>, probes: bool, json: bool, out: 
                 "{hidden} probe {runs_word} hidden; ham runs --probes shows {pronoun}"
             ));
         }
+        for (alias, r, ask) in runways.iter().flatten() {
+            out.err_line(r.line_for(alias.as_deref(), crate::link::local_date_clock));
+            if let Some(a) = ask {
+                out.err_line(a.line_for(alias.as_deref()));
+            }
+        }
     }
     // One line for each backend that did not answer, with the way forward.
     if let Some(view) = api.plane().backend_view() {
@@ -2164,6 +2235,33 @@ async fn cmd_runs<P: ControlPlane>(api: &Api<P>, probes: bool, json: bool, out: 
         }
     }
     0
+}
+
+/// Issue 1263: the runway of each deployment in `rows` at the time now of the system clock. With one backend, one runway of every row
+/// and no alias. With two or more, one runway for each backend that answered, in config order, each of that backend's rows alone
+/// (`backend_of`); a backend that did not answer gets none (its banner says why).
+fn runways_of<P: ControlPlane>(
+    api: &Api<P>,
+    rows: &[ham_core::run_index::RunRow],
+) -> Vec<(Option<String>, ham_core::runway::Runway)> {
+    let now = i64::try_from(crate::doctor::unix_now()).unwrap_or(i64::MAX);
+    let Some(view) = api.plane().backend_view() else {
+        return vec![(None, ham_core::runway::of(rows, now))];
+    };
+    view.backends
+        .iter()
+        .filter(|b| b.health == ham_core::backends::Health::Up)
+        .map(|b| {
+            let own: Vec<ham_core::run_index::RunRow> = rows
+                .iter()
+                .filter(|r| {
+                    api.plane().backend_of(&r.summary.run_id).as_deref() == Some(b.alias.as_str())
+                })
+                .cloned()
+                .collect();
+            (Some(b.alias.clone()), ham_core::runway::of(&own, now))
+        })
+        .collect()
 }
 
 /// A `ham runs` line with the backend of the run as its second field; the run id stays first.
@@ -2286,13 +2384,18 @@ pub const HELD_PHASE: &str = "held";
 /// the members and its `did not start` trailer), reads `stored(r)`. The status is never changed. `render::phase_listed` stays as it is:
 /// `ham watch` and the terminal app use it.
 fn listed_phase(r: &RunSummary, stored: impl FnOnce(&RunSummary) -> String) -> String {
-    let held = r.status == harness_protocol::goal::GoalStatus::Active
-        && (r.start_when.is_some() || r.update_wait_since.is_some());
-    if held {
+    if is_held(r) {
         HELD_PHASE.to_string()
     } else {
         stored(r)
     }
+}
+
+/// Issue 1220: whether the stage holds `r`: it is `active` and carries `startWhen` or `updateWaitSince` (only the stage's launch takes
+/// them off). Issue 1257: `ham say --next` to such a run queues the text for its first prompt.
+pub fn is_held(r: &RunSummary) -> bool {
+    r.status == harness_protocol::goal::GoalStatus::Active
+        && (r.start_when.is_some() || r.update_wait_since.is_some())
 }
 
 /// Issue 1145: what a run the stage holds waits for, from the service's member alone. A run that is `active` and has a start condition

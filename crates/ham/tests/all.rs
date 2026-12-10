@@ -313,15 +313,23 @@ mod i1212_quota_views;
 
 mod i1213_after_reason;
 
+mod i1220_held_phase;
+
 mod i1233_retry_words;
 
 mod i1233_sealed_message_client;
 
-mod i1220_held_phase;
-
 mod i1235_goal_stop_list;
 
 mod i1236_signed_links;
+
+mod i1257_held_run_say;
+
+mod i1262_decisions_cli;
+
+mod i1263_runs_runway;
+
+mod i1264_runs_ask;
 
 mod i883_old_client_cancel;
 
@@ -420,6 +428,8 @@ mod stage_unresolved;
 mod stand_in_event_order;
 
 mod start;
+
+mod test_session_watch_replay;
 
 mod transcript;
 

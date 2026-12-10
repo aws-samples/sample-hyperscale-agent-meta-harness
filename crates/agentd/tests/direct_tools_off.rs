@@ -38,9 +38,9 @@ use std::sync::Arc;
 use tools_support::echo::Echo;
 use tools_support::{refuses, request, rpc};
 
-/// The modules of the product without the tool layer, in the order they are asked: the nine that were there before it, and `toolchains`
-/// (issue 1188), which came after it, right after `attachments`.
-const BEFORE: [&str; 10] = [
+/// The modules of the product without the tool layer, in the order they are asked: the nine that were there before it, `toolchains`
+/// (issue 1188), which came after it, right after `attachments`, and `decisions` (issue 1262), right after `continue_from`.
+const BEFORE: [&str; 11] = [
     "transcript",
     "goal",
     "research",
@@ -49,6 +49,7 @@ const BEFORE: [&str; 10] = [
     "engine_config",
     "skills",
     "continue_from",
+    "decisions",
     "report",
     "messages",
 ];
@@ -81,7 +82,7 @@ async fn with_the_module_off_the_product_list_is_the_nine_it_was() {
     // Switched on, the module sits right after research.
     let on = Hooks::standard_with_tools(&env, goal_with_plugins(), Settings::default());
     let names = on.names();
-    assert_eq!(names.len(), 11, "{names:?}");
+    assert_eq!(names.len(), 12, "{names:?}");
     let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
     assert_eq!(at("tools"), at("research") + 1, "{names:?}");
     // The word `off` is not the only one that reads as off: a typo in the switch is off too, and the list agrees.

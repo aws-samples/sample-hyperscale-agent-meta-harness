@@ -6,7 +6,8 @@
 //! (it exists for the caller, it is not finished, its Agent registered `message.next`, no question waits for the answer), the mapping of a
 //! refusal to its status and code, and the order of those checks. The order matters in one place: an id the ledger has seen is answered
 //! from the ledger BEFORE the run's state is looked at, so the retry of a message that was accepted just before the run finished returns
-//! the stored message, not 409 `run-finished`.
+//! the stored message, not 409 `run-finished`. A run the stage holds (issue 1257: `startWhen`, no Agent item yet) takes a `next` message
+//! for its first prompt and refuses a `now` message.
 
 use crate::body::parse_body;
 use crate::handler::{
@@ -87,6 +88,25 @@ pub(crate) async fn send<S: Store, B: Blobs, E: Execution>(
         Ok(a) => a,
         Err(e) => return unavailable(&e, "retry"),
     };
+    // Issue 1257: a run the stage holds (`startWhen`, an active run that waits for a time or another run) has no session yet. A `next`
+    // message to it is stored for the session the launch starts: the ledger gives a message written before the first session to that
+    // session, and the run's first prompt carries it. A `now` message has no turn to interrupt and is refused, naming `--next`. A held
+    // run that already has an Agent item of its own goes through the checks below like any run.
+    let held = run.status == GoalStatus::Active
+        && run.start_when.is_some()
+        && !agents.iter().any(|a| a.agent_id == DIRECT_AGENT_ID);
+    if held {
+        if body.mode == MessageMode::Now {
+            return error(
+                409,
+                "no-live-session",
+                &format!(
+                    "run {run_id} has not started yet, so there is no {engine} turn to interrupt; --next queues the text for the run's first prompt"
+                ),
+            );
+        }
+        return question_then_admit(run_id, caller, &body, deps, &engine).await;
+    }
     let Some(agent) = agents
         .iter()
         .find(|a| a.agent_id == DIRECT_AGENT_ID && live(a))
@@ -110,6 +130,18 @@ pub(crate) async fn send<S: Store, B: Blobs, E: Execution>(
             ),
         );
     }
+    question_then_admit(run_id, caller, &body, deps, &engine).await
+}
+
+/// The last checks of a message: an open question takes the text as its answer (409 `question-open`), and a failed read of the question is
+/// logged and does not stop the message; then the ledger admits it.
+async fn question_then_admit<S: Store, B: Blobs, E: Execution>(
+    run_id: &str,
+    caller: &str,
+    body: &SendMessageRequest,
+    deps: &Deps<S, B, E>,
+    engine: &str,
+) -> Reply {
     // While a question waits, the text is its answer; a message would sit behind the question for the whole window.
     let mut logs = Vec::new();
     match input::active_tail(&deps.store, run_id).await {
@@ -126,7 +158,7 @@ pub(crate) async fn send<S: Store, B: Blobs, E: Execution>(
         Ok((None, _)) => {}
         Err(e) => logs.push(format!("question check of run {run_id}: {e}")),
     }
-    let (resp, mut more) = admit(run_id, caller, &body, deps, &engine).await;
+    let (resp, mut more) = admit(run_id, caller, body, deps, engine).await;
     more.splice(0..0, logs);
     (resp, more)
 }

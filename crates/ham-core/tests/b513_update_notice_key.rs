@@ -22,9 +22,9 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> +
 
 #[test]
 fn b513_the_switch_is_a_row_of_the_registry() {
-    assert_eq!(Key::ALL.len(), 65);
-    assert_eq!(ROWS.len(), 65);
-    assert_eq!(KEYS.len(), 65);
+    assert_eq!(Key::ALL.len(), 66);
+    assert_eq!(ROWS.len(), 66);
+    assert_eq!(KEYS.len(), 66);
     assert_eq!(Key::ALL[50], Key::UiUpdateNotice);
     assert_eq!(KEYS[50], ("ui.update_notice", "ui.update_notice"));
     assert_eq!(Key::lookup("ui.update_notice"), Some(Key::UiUpdateNotice));
@@ -69,15 +69,15 @@ fn b513_the_switch_is_a_row_of_the_registry() {
     );
 
     // The line `ham config docs` prints for it, which the user guide holds between its two markers.
-    // It is the fifteenth row from the end: added the row of the earlier run's records after it the row of the prompt as
+    // It is the sixteenth row from the end: added the row of the earlier run's records after it the row of the prompt as
     // the goal after that the row of prompt help the three rows of the memory guard, the row of the retries after
     // the engine's idle timeout (issues 1130 and 1138), the row of the content filter switch (issue 1151), the row of the try at high
     // after a content filter (issue 1198), the row of where the
     // pull request of a run started from another branch points (issue 1114), the row of the wait in the stage's queue, and the row
-    // that keeps uploads (issue 1176), and the row of the repair attempt after a secret finding, and the row of the signed links (issue 1236) last.
+    // that keeps uploads (issue 1176), and the row of the repair attempt after a secret finding, the row of the signed links (issue 1236), and the row of the runway ask (issue 1264) last.
     let table = reference_markdown();
     assert_eq!(
-        table.lines().rev().nth(14).unwrap(),
+        table.lines().rev().nth(15).unwrap(),
         "| `ui.update_notice` | true or false | on | none | `HAMH_NO_UPDATE_NOTICE` (forces off) | now |"
     );
 }

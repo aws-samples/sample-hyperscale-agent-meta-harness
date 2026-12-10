@@ -27,8 +27,8 @@ use crate::http::ControlPlane;
 use ham_core::exit::ERROR;
 use ham_core::session_watch::{
     Counts, Printed, Transition, ack_json, ack_plain, empty_sentence, heartbeat_json,
-    heartbeat_plain, outstanding, registered_json, registered_plain, stale_json, stale_plain,
-    summary_json, summary_plain, transitions,
+    heartbeat_plain, oldest_of, outstanding, registered_json, registered_plain, stale_json,
+    stale_plain, summary_json, summary_plain, transitions,
 };
 use harness_protocol::api::v1::RunSummary;
 use harness_protocol::goal::GoalStatus;
@@ -440,6 +440,85 @@ pub async fn follow<P: ControlPlane>(
                     {
                         known.finished.insert(id.clone());
                     }
+                }
+                beat.counts = counts(&r);
+                beat.silent = silent(&r);
+                beat.last_read = Some((Instant::now(), now_text()));
+                beat.last_error = None;
+            }
+            Err(why) => {
+                beat.last_error = Some(why.clone());
+                if Instant::now() >= beat.stale_at(started, o.stale_after) {
+                    beat.stale(&mut out, o);
+                    return ERROR;
+                }
+                eprintln!("ham: session {}: {why}; reading again", o.session);
+            }
+        }
+        if beat.due(o.heartbeat).is_some_and(|t| t <= Instant::now()) {
+            beat.beat(&mut out, o);
+        }
+        if o.max_cycles.is_some_and(|m| cycle >= m) {
+            return ERROR;
+        }
+        let waiting = tokio::time::sleep(o.interval);
+        if tend(&mut out, o, &mut beat, started, waiting)
+            .await
+            .is_none()
+        {
+            return ERROR;
+        }
+    }
+}
+
+/// `ham watch --session <name> --oldest` (issue 1251): the waiter of a coordinator. It reads the stage as a follow does (the same reads, the
+/// same bounds, the same heartbeats and stale line) and prints nothing of a run but, once, the oldest outstanding transition of the
+/// session, as the one `transition` line a follow prints, then returns 0. It picks only once every run of the session that the list names
+/// was read in this call, so a run that one read's bound left out cannot hide an older transition, and it prints the oldest only when it
+/// is settled (its records came, or `settle` passed since this call first saw it): until then it waits and prints no newer one, so a
+/// transition whose zip lands late cannot be passed by a newer one. Every call starts afresh from the stage: a call before the `--ack` of
+/// that transition prints it again, a call after it the next oldest. It never acknowledges; it ends stale with 1 as a follow does, or (a test) after
+/// `max_cycles` reads with 1.
+pub async fn oldest<P: ControlPlane>(
+    api: &Api<P>,
+    o: &SessionWatchOptions,
+    mut out: impl Write,
+) -> i32 {
+    let mut known = Known::default();
+    // The settled outstanding transitions of each run, from the run's latest read in this call.
+    let mut settled: BTreeMap<String, Vec<Transition>> = BTreeMap::new();
+    let mut beat = Beat::default();
+    let started = Instant::now();
+    let mut cycle: u32 = 0;
+    loop {
+        cycle += 1;
+        let reading = read(api, &o.session, &mut known, Some(MAX_RUN_READS), o.settle);
+        let Some(got) = tend(&mut out, o, &mut beat, started, reading).await else {
+            return ERROR;
+        };
+        match got {
+            Ok(r) => {
+                for id in &r.fresh {
+                    let of_run = r.settled.iter().filter(|t| &t.run_id == id).cloned();
+                    settled.insert(id.clone(), of_run.collect());
+                }
+                settled.retain(|id, _| known.last.contains_key(id));
+                let every_run_read = known.runs.iter().all(|id| known.read_in.contains_key(id));
+                // The oldest of every outstanding transition, settled or not; printed once it is settled, in its settled form.
+                let open: Vec<Transition> = known
+                    .last
+                    .values()
+                    .flat_map(|(_, all)| all.iter().cloned())
+                    .collect();
+                let ready = oldest_of(&open).and_then(|first| {
+                    settled
+                        .get(&first.run_id)?
+                        .iter()
+                        .find(|t| t.transition_id == first.transition_id)
+                });
+                if every_run_read && let Some(t) = ready {
+                    transition(&mut out, o, t);
+                    return 0;
                 }
                 beat.counts = counts(&r);
                 beat.silent = silent(&r);

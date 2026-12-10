@@ -1,6 +1,6 @@
 ---
 name: lifecycle-delivery
-description: Leave the repository ready for hand-over. Use when all checks pass or the loop has stopped, before your last message. Covers the root AGENTS.md with its DOX docs tree, the README, the final commit message and the closing message.
+description: Leave the repository ready for hand-over. Use when all checks pass or the loop has stopped, before your last message. Covers the root AGENTS.md with its DOX docs tree, the README, the final commit message and the closing message. Also use when the work meets a decision only the user can make, whose record step 10 gives.
 ---
 # Deliver
 
@@ -38,9 +38,20 @@ description: Leave the repository ready for hand-over. Use when all checks pass 
    for you as harness: turn N, without a message of yours. Do not commit generated files, logs outside the records folder (.ham/records, lifecycle-loop), or
    secrets, and do not rewrite published history. Run the repository's docs gate (lifecycle-loop) once more before the last commit; a record it rejects is deleted, never fitted by editing the gate, and your last message says "records not written: <the gate command or the ignore rule>".
 7. Last message: the NOT DONE lines of the contract, then the goal card with PASS or FAIL for each check, its command and its counts; then what else is not done and why.
+   Name each open decision record by its path (step 10), with its Needed by: time.
    Write "Not run: <reason>" for anything unrun. Add one DOX line outside the goal card and before any BLOCKED: line:
    "DOX: root and <n> child docs written, <m> updated" when step 3 ran (0 and 0 allowed), otherwise the sentence of step 1 or 2 if there is one.
    If you stopped early, end with the BLOCKED: line naming what in this checkout cannot go on; do not call the work done.
 8. Do not push or handle credentials unless the request says to. Leave delivery to the mechanism your session is configured
    with, and do not assume that an archive or a pull request will be made.
 9. Run lifecycle-check (step 8 of the contract) before the last message.
+10. Decision record (the contract, Decisions). One file per decision, .ham/decisions/<slug>.md (slug: a-z, 0-9 and -), with these lines in this
+   order, each at the start of its line in the file (the indent below is only for this list):
+     Question: <one sentence>
+     Options:
+     - <option>: <what it changes>
+     Pick: <the option you work on now>
+     Needed by: <YYYY-MM-DDTHH:MMZ, in UTC: when the work needs the answer; write the record about 24 hours before that>
+     Without an answer: <what you do if no answer comes by then>
+   The user's answer comes as a message. When it reaches you, add the line "Answer: <the answer in a few words>" at the end and follow it; a record
+   with an Answer: line is closed. Write no record for a how-question and never wait for an answer.

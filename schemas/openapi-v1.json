@@ -545,6 +545,73 @@
         ],
         "type": "object"
       },
+      "DecisionRow": {
+        "description": "One open record in the answer of `GET /v1/decisions`.",
+        "properties": {
+          "cut": {
+            "description": "The record was longer than the harness keeps and was cut.",
+            "type": "boolean"
+          },
+          "neededBy": {
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          },
+          "pick": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "runStatus": {
+            "$ref": "#/components/schemas/GoalStatus",
+            "description": "The status of the run when the stage answered: an `active` run takes the answer as a message."
+          },
+          "withoutAnswer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "runStatus",
+          "path",
+          "question",
+          "options",
+          "pick",
+          "neededBy",
+          "withoutAnswer"
+        ],
+        "type": "object"
+      },
+      "DecisionsResponse": {
+        "description": "The answer of `GET /v1/decisions`: the open records of the caller's runs in [`sort_rows`] order.",
+        "properties": {
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionRow"
+            },
+            "type": "array"
+          },
+          "partial": {
+            "description": "Rows or runs were left out ([`MAX_ROWS`], [`MAX_RUN_PAGES`], a run whose records could not be read).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "decisions"
+        ],
+        "type": "object"
+      },
       "DownloadUrlResponse": {
         "properties": {
           "expiresAt": {
@@ -678,6 +745,7 @@
           "route.changed",
           "run.waiting",
           "hidden.admission",
+          "decision.records",
           "session.capabilities"
         ],
         "type": "string"
@@ -3152,7 +3220,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.82.0"
+    "version": "1.83.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
@@ -3198,6 +3266,39 @@
           }
         ],
         "summary": "Allow or deny a repository (ham-admin repos; operator principal only)"
+      }
+    },
+    "/v1/decisions": {
+      "get": {
+        "operationId": "listDecisions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sigv4": []
+          }
+        ],
+        "summary": "The open decision records of the caller's runs, needed-by time first (issue 1262); a record moves no run"
       }
     },
     "/v1/direct/models": {

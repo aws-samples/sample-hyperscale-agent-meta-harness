@@ -151,15 +151,24 @@ fn bad_option_values_are_usage_errors() {
 #[test]
 fn explicit_prompt_flag_allows_prompts_that_look_like_commands() {
     assert_eq!(start(&["--prompt", "runs", "--s3-only"]).prompt, "runs");
-    assert_eq!(cmd(&["runs"]), Command::Runs { probes: false });
+    assert_eq!(
+        cmd(&["runs"]),
+        Command::Runs {
+            probes: false,
+            no_runway: false
+        }
+    );
 }
 
 #[test]
 fn runs_leaves_out_probe_runs_unless_probes_asks_for_them() {
-    assert_eq!(format!("{:?}", cmd(&["runs"])), "Runs { probes: false }");
+    assert_eq!(
+        format!("{:?}", cmd(&["runs"])),
+        "Runs { probes: false, no_runway: false }"
+    );
     assert_eq!(
         format!("{:?}", cmd(&["runs", "--probes"])),
-        "Runs { probes: true }"
+        "Runs { probes: true, no_runway: false }"
     );
     assert!(parse(&["runs", "--probes", "R1"]).is_err());
     assert!(parse(&["runs", "--all"]).is_err());
@@ -332,8 +341,14 @@ fn missing_arguments_are_usage_errors() {
 #[test]
 fn every_command_variant_round_trips_through_to_argv() {
     let all = vec![
-        Command::Runs { probes: false },
-        Command::Runs { probes: true },
+        Command::Runs {
+            probes: false,
+            no_runway: false,
+        },
+        Command::Runs {
+            probes: true,
+            no_runway: false,
+        },
         Command::Watch {
             run_id: Some("R1".into()),
             no_download: false,
@@ -522,7 +537,10 @@ fn direct_args() -> impl Strategy<Value = DirectArgs> {
 fn command() -> impl Strategy<Value = Command> {
     prop_oneof![
         direct_args().prop_map(Command::StartDirect),
-        any::<bool>().prop_map(|probes| Command::Runs { probes }),
+        any::<bool>().prop_map(|probes| Command::Runs {
+            probes,
+            no_runway: false
+        }),
         (proptest::option::of(id()), any::<bool>(), any::<bool>()).prop_map(
             |(run_id, no_download, once)| Command::Watch {
                 run_id,

@@ -70,7 +70,7 @@ pub const COPY_SUBJECTS: [&str; 3] = [
 /// The most characters of a subject that are read: the longest subject a copy can have (its words and the ten digits of the largest
 /// number). git cuts a longer subject and marks the cut, so a longer subject never reads as a copy's, and the read stays small whatever
 /// an engine wrote into a subject.
-const SUBJECT_CHARS: usize = {
+pub(crate) const SUBJECT_CHARS: usize = {
     let mut longest = 0;
     let mut i = 0;
     while i < COPY_SUBJECTS.len() {
@@ -85,7 +85,7 @@ const SUBJECT_CHARS: usize = {
 
 /// The most commits read from the head down. A run has at most [`MAX_SLICES`] sessions, and a session leaves at most two copies on the
 /// chain (what the engine left at its end, and the copy saved from that); the commit below them is the one that is looked for.
-const MOST_COMMITS: usize = 2 * MAX_SLICES as usize + 1;
+pub(crate) const MOST_COMMITS: usize = 2 * MAX_SLICES as usize + 1;
 
 /// The most files the section of EVIDENCE.md names: the most names the file's own list of files holds, its Rules row
 /// (`harness_protocol::direct::MAX_RULE_FILES`). The count is exact whatever this is.

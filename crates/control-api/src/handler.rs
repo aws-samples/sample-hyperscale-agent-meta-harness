@@ -147,6 +147,16 @@ pub trait Store: Send + Sync {
             ))
         }
     }
+    /// Issue 1262: the newest decision records the run's direct agent posted (`RUN#<run>` / `DECISIONS#direct`), one `GetItem`; `None` when it
+    /// posted none. Defaults to `None`: a store that keeps no such item has no records.
+    fn decisions_of(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError>>
+    + Send {
+        let _ = run_id;
+        async { Ok(None) }
+    }
     /// The owner's runs, newest first, one page at a time.
     fn list_runs(
         &self,
@@ -957,6 +967,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
             .await
         }
         (["v1", "runs"], "GET") => crate::run_index::list(&req, &caller, deps).await,
+        (["v1", "decisions"], "GET") => crate::decisions::list(&caller, deps).await,
         (["v1", "runs", "index"], "POST") => crate::run_index::backfill(&req, &caller, deps).await,
         (["v1", "runs", id], "GET") => get_run(id, &caller, deps).await,
         (["v1", "runs", id, "events"], "GET") => {
@@ -1028,7 +1039,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
             | ["v1", "runs", _, "messages"]
             | ["v1", "runs", _, "messages", _]
             | ["v1", "runs", _, "messages", _, "withdraw"]
-            | ["v1", "models" | "whoami" | "repos" | "search"]
+            | ["v1", "models" | "whoami" | "repos" | "search" | "decisions"]
             | ["v1", "tags", "edit"]
             | ["v1", "prompt-help"]
             | ["v1", "admin", "repos"],

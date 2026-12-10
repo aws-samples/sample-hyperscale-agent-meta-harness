@@ -19,10 +19,10 @@ ham · Settings · config.toml (no file yet)
    Prompt help          on                                default  next run
    Wait for update      on                                default  next run
    Keep uploads         off                               default  next run
+   Runway ask           24 hours                          default  now
  Cline engine
    Reasoning effort     model default                     default  next run
    Command time limit   600 s                             default  next run
    Compaction           agentic                           default  next run
-   Compaction trigger   0.90                              default  next run
  no config.toml yet: every setting is at its default; a change makes the file
 Enter change · u use the default · e edit the file · Esc back · q quit

@@ -12,6 +12,8 @@ pub mod api;
 pub mod bundle_header;
 pub mod catalog;
 pub mod common;
+/// Issue 1262: decisions raised ahead, their record, event, item and route (protocol 1.83.0).
+pub mod decisions;
 pub mod direct;
 pub mod direct_attachments;
 pub mod direct_build;

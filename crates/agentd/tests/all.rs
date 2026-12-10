@@ -662,6 +662,8 @@ mod i1232_toolchains_review;
 
 mod i1252_toolchain_entry;
 
+mod i1262_decisions_hook;
+
 mod i1193_fetch_branches;
 
 mod i1194_large_listings;
@@ -705,6 +707,9 @@ mod i1233_resume_message;
 
 #[cfg(target_os = "linux")]
 mod i1233_sealed_message;
+
+#[cfg(target_os = "linux")]
+mod i1257_first_prompt_message;
 
 mod i1238_no_command_reason;
 

@@ -368,6 +368,46 @@ impl Store for DynamoStore {
         }
     }
 
+    async fn put_decisions(
+        &self,
+        item: &harness_protocol::decisions::DecisionsItem,
+    ) -> Result<(), StoreError> {
+        // One UpdateItem (the role holds UpdateItem, not PutItem) that sets the item's members unless the stored item came from a later event.
+        let key = item.key();
+        let records = serde_dynamo::to_attribute_value(&item.records).map_err(unavailable)?;
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(key.pk))
+            .key("SK", s(key.sk))
+            .update_expression(
+                "SET #run = :run, #agent = :agent, #event = :event, #records = :records",
+            )
+            .condition_expression("attribute_not_exists(#event) OR #event < :event")
+            .expression_attribute_names("#run", "runId")
+            .expression_attribute_names("#agent", "agentId")
+            .expression_attribute_names("#event", "eventId")
+            .expression_attribute_names("#records", "records")
+            .expression_attribute_values(":run", s(&item.run_id))
+            .expression_attribute_values(":agent", s(&item.agent_id))
+            .expression_attribute_values(":event", s(&item.event_id))
+            .expression_attribute_values(":records", records)
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(()),
+            // A newer set is stored already: this one is older and is not kept.
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|se| se.is_conditional_check_failed_exception()) =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+
     async fn record_heartbeat(&self, run: &str, agent: &str, _turn: u32) -> Result<(), StoreError> {
         self.client
             .update_item()

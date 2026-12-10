@@ -196,7 +196,7 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
 
 /// The height of the window that holds the whole list of the Settings screen.
 // Added one row, the delivery note one, reading a stopped session's storage back one, the update notice. Added one row, the earlier records. Added one row, the prompt as the goal, and one more, prompt help.
-const WHOLE_LIST_ROWS: u16 = 80;
+const WHOLE_LIST_ROWS: u16 = 81;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -510,7 +510,7 @@ fn the_locked_line_text_equals_the_harness_protocol_table() {
         assert_eq!((client.label, client.reason), (table.label, table.reason));
     }
     // The screen's registry rows are untouched by the new group.
-    assert_eq!(ROWS.len(), 65);
+    assert_eq!(ROWS.len(), 66);
 }
 
 // ---- the OpenCode group -------------------------------------------------------------------------------------------------------

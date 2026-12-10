@@ -849,6 +849,14 @@ impl Keyed for EventItem {
         )
     }
 }
+impl Keyed for crate::decisions::DecisionsItem {
+    fn key(&self) -> Key {
+        key(
+            keys::run_pk(&self.run_id),
+            crate::decisions::decisions_sk(&self.agent_id),
+        )
+    }
+}
 impl Keyed for ArtifactItem {
     fn key(&self) -> Key {
         key(
@@ -894,6 +902,8 @@ pub enum StoreItem {
     MessageCtl(Box<MessageCtlItem>),
     /// Protocol 1.38.0: an owner's admissions in one clock minute.
     OwnerRate(OwnerRateItem),
+    /// Protocol 1.83.0 (issue 1262): the newest decision records an agent of the run posted (`DECISIONS#<agent>`).
+    Decisions(Box<crate::decisions::DecisionsItem>),
 }
 
 impl Keyed for StoreItem {
@@ -911,6 +921,7 @@ impl Keyed for StoreItem {
             StoreItem::Message(i) => i.key(),
             StoreItem::MessageCtl(i) => i.key(),
             StoreItem::OwnerRate(i) => i.key(),
+            StoreItem::Decisions(i) => i.key(),
         }
     }
 }

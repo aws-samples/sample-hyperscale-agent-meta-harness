@@ -30,7 +30,7 @@ fn lock() -> serde_json::Value {
 fn the_contract_rule_asset_is_byte_for_byte_the_pack_contract() {
     let on_disk = std::fs::read_to_string(repo().join("lifecycle/pack/AGENTS.md")).unwrap();
     assert_eq!(pack::CONTRACT, on_disk);
-    assert!(pack::CONTRACT.len() <= 12400, "the contract limit");
+    assert!(pack::CONTRACT.len() <= 12900, "the contract limit");
 }
 
 #[test]
@@ -260,10 +260,11 @@ fn the_skills_member_stays_inside_the_requests_limits() {
     // gained the words for a starter the harness writes before the first prompt (pack 1.14.0, about 131,400 bytes), 133 KiB since the scanner step
     // of the check skill starts the kit in a process group of its own and waits with a command that also ends when the kit is gone (pack 1.18.0,
     // about 135,500 bytes), 141 KiB since the self-check judges the last test run of the log and the scanner kit counts only findings on changed lines (pack 1.21.0, about
-    // 143,300 bytes). The skills have no
+    // 143,300 bytes), 142 KiB since the delivery skill holds the lines of a decision record and names decisions in its description (pack 1.26.0,
+    // issue 1262, 145,185 bytes). The skills have no
     // size of their own in the protocol; the pack stays small so that it leaves the request room for the user's own files.
     assert!(
-        total < 141 * 1024,
+        total < 142 * 1024,
         "the pack is small enough to travel in every start request: {total} bytes"
     );
 }

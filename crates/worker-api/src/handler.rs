@@ -64,6 +64,16 @@ pub trait Store: Send + Sync {
         agent: &str,
         events: &[Envelope],
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    /// Issue 1262: keeps `item` as the newest decision records of its run's agent (`RUN#<run>` / `DECISIONS#<agent>`), unless the stored item
+    /// came from a later event (its `eventId` is greater): one conditional write, so a batch that arrives late never replaces a newer set.
+    /// Defaults to doing nothing: a store without the item keeps no records, and the events are stored all the same.
+    fn put_decisions(
+        &self,
+        item: &harness_protocol::decisions::DecisionsItem,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let _ = item;
+        async { Ok(()) }
+    }
     fn record_heartbeat(
         &self,
         run: &str,
@@ -809,6 +819,16 @@ async fn events<S: Store, M: Minter, C: Callbacks>(
     {
         return store_failure(&e);
     }
+    // Issue 1262: the newest `decision.records` of the batch is kept as the run's decision item, beside the events. The event moves no run; a
+    // payload that is no record set is stored as an event and nothing else, and a failed write of the item is a diagnostic: the events are stored.
+    if let Some(item) = newest_decisions(&req)
+        && let Err(e) = deps.store.put_decisions(&item).await
+    {
+        log.push(format!(
+            "decision records of {}/{} not kept: {e}",
+            req.run_id, req.agent_id
+        ));
+    }
     // The batch of a fenced generation is stored and answered with no control and no message notice. Nothing is taken for it:
     // a control that waits (the user's cancel) stays queued for the session the run goes on in, and stored events move no run state.
     if is_fenced {
@@ -871,6 +891,32 @@ async fn events<S: Store, M: Minter, C: Callbacks>(
             pending,
         },
     )
+}
+
+/// Issue 1262: the item of the newest `decision.records` event of `req` whose payload is a record set, if any.
+fn newest_decisions(
+    req: &EventsBatchRequest,
+) -> Option<harness_protocol::decisions::DecisionsItem> {
+    req.events
+        .iter()
+        .filter(|e| e.event_type == harness_protocol::envelope::EventType::DecisionRecords)
+        .filter_map(|e| match &e.payload {
+            harness_protocol::envelope::Payload::Inline { value } => serde_json::from_value::<
+                harness_protocol::decisions::DecisionRecordsPayload,
+            >(value.clone())
+            .ok()
+            .map(|records| (e.event_id.clone(), records)),
+            harness_protocol::envelope::Payload::ClaimCheck { .. } => None,
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(
+            |(event_id, records)| harness_protocol::decisions::DecisionsItem {
+                run_id: req.run_id.clone(),
+                agent_id: req.agent_id.clone(),
+                event_id,
+                records,
+            },
+        )
 }
 
 /// A ledger error as the answer: a refusal keeps its status and code (409 `stale-generation` tells this agentd to stop acting on

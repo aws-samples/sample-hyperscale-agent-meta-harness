@@ -21,6 +21,7 @@ pub mod compat;
 pub mod context;
 pub mod continue_from;
 pub mod creds_fn;
+pub mod decisions;
 pub mod delivery_word;
 pub mod disk;
 pub mod dox;

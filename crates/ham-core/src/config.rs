@@ -300,6 +300,10 @@ pub struct RunTable {
     /// alone; the request carries only `false`, as `secretRepair`. Unset and `true` leave it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_repair: Option<bool>,
+    /// Issue 1264: `ham runs` asks for more work when the runway it shows is below this many whole hours (0 to 720); 0 switches the ask
+    /// off; unset is [`RUNWAY_ASK_HOURS_DEFAULT`]. It rides in no request; [`runway_ask_hours`] is its reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runway_ask_hours: Option<u32>,
     /// Issue 1114: the switch of where the pull request of a run started from another branch than `main` points; the request carries only
     /// `false`, as `prIntoBase`. Unset and `true` aim it at the branch the run started from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -478,7 +482,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 65] = [
+pub const KEYS: [(&str, &str); 66] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -547,7 +551,20 @@ pub const KEYS: [(&str, &str); 65] = [
     ("run.keep_uploads", "run.keep_uploads"),
     ("run.secret_repair", "run.secret_repair"),
     ("ui.signed_links", "ui.signed_links"),
+    ("run.runway_ask_hours", "run.runway_ask_hours"),
 ];
+
+/// The default of `run.runway_ask_hours` (issue 1264): `ham runs` asks for more work when the runway is below 24 hours.
+pub const RUNWAY_ASK_HOURS_DEFAULT: u32 = 24;
+
+/// The hours below which `ham runs` asks for more work (issue 1264): `run.runway_ask_hours` of the file, [`RUNWAY_ASK_HOURS_DEFAULT`] when
+/// unset, 0 for no ask. This is the one place that holds the default; `ham runs` is its one reader.
+pub fn runway_ask_hours(cfg: &Config) -> u32 {
+    cfg.run
+        .as_ref()
+        .and_then(|r| r.runway_ask_hours)
+        .unwrap_or(RUNWAY_ASK_HOURS_DEFAULT)
+}
 
 /// Whether a start asks the stage to queue it while the stage is being updated: `run.wait_for_stage_update`, on unless the file says
 /// `false`.

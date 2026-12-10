@@ -72,6 +72,11 @@ pub enum EventType {
     // names and counts, never test text.
     #[serde(rename = "hidden.admission")]
     HiddenAdmission,
+    // The decision records of the run's work tree (issue 1262, protocol 1.83.0, `DecisionRecordsPayload` in `decisions`). Agent authority:
+    // agentd posts it at a turn end and at the run's end when the set changed; it changes no status and shows no link.
+    // It stands before `session.capabilities`, which stays the last of the table (`wire_transcript.rs`).
+    #[serde(rename = "decision.records")]
+    DecisionRecords,
     // What the engine says it can do in one session.
     // Agent authority: agentd posts it once per session; it changes no status and shows no link.
     #[serde(rename = "session.capabilities")]
@@ -100,6 +105,7 @@ impl EventType {
         EventType::RouteChanged,
         EventType::RunWaiting,
         EventType::HiddenAdmission,
+        EventType::DecisionRecords,
         EventType::SessionCapabilities,
     ];
 
@@ -126,6 +132,7 @@ impl EventType {
             EventType::RunWaiting => "run.waiting",
             EventType::HiddenAdmission => "hidden.admission",
             EventType::SessionCapabilities => "session.capabilities",
+            EventType::DecisionRecords => "decision.records",
         }
     }
 
@@ -138,7 +145,8 @@ impl EventType {
             | EventType::TurnEnded
             | EventType::AgentFlagBlocked
             | EventType::PermissionRequested
-            | EventType::SessionCapabilities => Authority::Agent,
+            | EventType::SessionCapabilities
+            | EventType::DecisionRecords => Authority::Agent,
             _ => Authority::Harness,
         }
     }

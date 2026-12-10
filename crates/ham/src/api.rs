@@ -1956,6 +1956,15 @@ impl<P: ControlPlane> Api<P> {
             .await
     }
 
+    /// `GET /v1/decisions` (issue 1262, `ham decisions`): the open decision records of the caller's runs. A read, retried like the others. A stage
+    /// that predates the route answers 404 `no such route` ([`check_route_missing`]).
+    pub async fn list_decisions(
+        &self,
+    ) -> Result<harness_protocol::decisions::DecisionsResponse, ApiError> {
+        self.retried("DecisionsResponse", "GET", "/v1/decisions", &[], &[])
+            .await
+    }
+
     /// The repository allowlist.
     pub async fn list_repos(&self) -> Result<Vec<RepoAllowView>, ApiError> {
         let r: ListReposResponse = self

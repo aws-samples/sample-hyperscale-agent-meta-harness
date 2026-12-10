@@ -1,4 +1,5 @@
-//! The local-time text of a download link's expiry for the dashboard's `Link` line: `06:12 MDT`. The zone's abbreviation comes from
+//! The local-time text of a download link's expiry for the dashboard's `Link` line: `06:12 MDT`, and (issue 1263) the local date and time
+//! of the end of the runway of `ham runs`: `2026-12-09 20:40 MST`. The zone's abbreviation comes from
 //! the operating system's `date`, which reads `TZ` and the system zone (`date -r <seconds>` on macOS, `date -d @<seconds>` elsewhere), so
 //! the client carries no zone database. When `date` cannot be run the text is the UTC time, which is still a time the reader can use.
 
@@ -10,8 +11,33 @@ pub fn local_clock(epoch: i64) -> String {
     local_clock_with("date", epoch, None)
 }
 
-/// [`local_clock`] with another `date` program and, optionally, another zone (`TZ`): for tests.
-pub fn local_clock_with(date_program: &str, epoch: i64, tz: Option<&str>) -> String {
+/// Issue 1263: `YYYY-MM-DD HH:MM ZONE` for Unix seconds in the operating system's local zone, through the same `date` program as
+/// [`local_clock`]: the end of the runway line of `ham runs`, which is often on another day. When `date` cannot be run the text is the
+/// UTC date and time ([`ham_core::runway::utc_date_clock`]).
+pub fn local_date_clock(epoch: i64) -> String {
+    local_date_clock_with("date", epoch, None)
+}
+
+/// [`local_date_clock`] with another `date` program and, optionally, another zone (`TZ`): for tests.
+pub fn local_date_clock_with(date_program: &str, epoch: i64, tz: Option<&str>) -> String {
+    run_date(date_program, epoch, tz, "+%Y-%m-%d %H:%M %Z")
+        .filter(|s| {
+            s.split_once(' ').is_some_and(|(day, clock)| {
+                let b = day.as_bytes();
+                b.len() == 10
+                    && b[4] == b'-'
+                    && b[7] == b'-'
+                    && b.iter()
+                        .enumerate()
+                        .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+                    && looks_like_clock(clock)
+            })
+        })
+        .unwrap_or_else(|| ham_core::runway::utc_date_clock(epoch))
+}
+
+/// The trimmed output of `date` for `epoch` in `format`, when it ran and succeeded.
+fn run_date(date_program: &str, epoch: i64, tz: Option<&str>, format: &str) -> Option<String> {
     let at = if cfg!(target_os = "macos") {
         vec!["-r".to_string(), epoch.to_string()]
     } else {
@@ -19,7 +45,7 @@ pub fn local_clock_with(date_program: &str, epoch: i64, tz: Option<&str>) -> Str
     };
     let mut c = Command::new(date_program);
     c.args(at)
-        .arg("+%H:%M %Z")
+        .arg(format)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     if let Some(tz) = tz {
@@ -30,6 +56,11 @@ pub fn local_clock_with(date_program: &str, epoch: i64, tz: Option<&str>) -> Str
         .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
+}
+
+/// [`local_clock`] with another `date` program and, optionally, another zone (`TZ`): for tests.
+pub fn local_clock_with(date_program: &str, epoch: i64, tz: Option<&str>) -> String {
+    run_date(date_program, epoch, tz, "+%H:%M %Z")
         .filter(|s| looks_like_clock(s))
         .unwrap_or_else(|| utc_clock(epoch))
 }

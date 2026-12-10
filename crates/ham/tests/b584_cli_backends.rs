@@ -432,7 +432,13 @@ async fn b584_two_backends_with_one_address_are_refused_and_a_lone_backend_print
         "{}",
         r.out
     );
-    assert_eq!(r.err, "");
+    // Issue 1263: standard error holds the runway line of this listing and nothing else, so no backend banner with one backend. The one
+    // run is working, no run has delivered (the ceiling) and it was created more than 24 hours ago, so its line has no clock.
+    // Issue 1264: 0.0 h is below the default of `run.runway_ask_hours` (24), so the ask follows, naming the one run, with no `--backend`.
+    assert_eq!(
+        r.err,
+        "runway: about 0.0 h (1 queued and working run, counted at the 24 h limit of a run: no delivered run to measure); the queue runs out now\nrunway below 24 h: queue more work (ham \"<prompt>\" <target> --direct --after 01K6A0000000000000000000D9 to start when it ends)\n"
+    );
     let j = ham(&h, &["runs", "--json"]).await;
     assert!(!j.out.contains("\"backend\""), "{}", j.out);
     // Naming the only backend changes nothing.

@@ -26,6 +26,7 @@ use crate::checks::{
     pull_request_id_in, push_ref,
 };
 use crate::credential::rfc3339;
+use crate::end_commit::EndCommit;
 use crate::error::DeliveryError;
 use crate::files::{scratch, sha256_file};
 use crate::follow_up::{
@@ -1387,6 +1388,8 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             (None, Some((a, BaseAim::Branch))) => a.branch_ref.as_str(),
             _ => DESTINATION_REF,
         };
+        // Issue 1259: the description names what the end commit took in when the delivered head is one, read before anything is pushed.
+        let description = self.with_end_commit(r, &loaded.repo, follow.as_ref()).await;
         self.git
             .push(&loaded.repo, &remote, &r.head_sha, &hr)
             .await?;
@@ -1395,7 +1398,7 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             .create_pull_request(&NewPullRequest {
                 repository: name.clone(),
                 title: r.title.clone(),
-                description: r.description.clone(),
+                description,
                 source_ref: hr.as_str().into(),
                 destination_ref: destination_ref.into(),
                 client_request_token: format!("hamh-pr-{}", r.run_id),
@@ -1527,6 +1530,72 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             follow_up,
             left_out,
         })
+    }
+
+    /// Issue 1259: the description with the section on what the end commit took in ([`EndCommit`]) after it, when the delivered head is
+    /// an end commit (`harness: turn <n>`) with changes on top of the commit below it. The gateway has no record of the session and does
+    /// not know the engine's name, so the text says "the engine". The commit below counts as the run's start when it has a start subject or
+    /// is (an ancestor of) the head a follow-up continues or the commit of `aimBase`; every input is the request's or the bundle's, so a
+    /// retried request opens the pull request with the same description (CodeCommit refuses a retry whose parameters differ). The
+    /// description is the request's own, unchanged, when the head is no end commit, when any read fails (logged), when the scan flags the
+    /// section or cannot run, and when the section would pass [`PR_DESCRIPTION_MAX_CHARS`]: nothing is guessed and the pull request opens
+    /// as before.
+    async fn with_end_commit(
+        &self,
+        r: &PushPrRequest,
+        repo: &Path,
+        follow: Option<&CheckedFollowUp<'_>>,
+    ) -> String {
+        let starts: Vec<&str> = [
+            follow.map(|f| f.f.head_sha.as_str()),
+            r.aim_base.as_ref().map(|a| a.sha.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let read = EndCommit::read(&self.git, repo, &r.head_sha, &starts);
+        let section = match read.await {
+            Ok(Some(end)) => end.section("the engine"),
+            Ok(None) => return r.description.clone(),
+            Err(e) => {
+                eprintln!(
+                    "repo-gateway: run {}: what the end commit took in was not read, so the description names no file of it: {e}",
+                    r.run_id
+                );
+                return r.description.clone();
+            }
+        };
+        // The paths are the engine's names: the section is scanned like the description, and a section the scan flags is left out whole.
+        let text = [crate::outgoing::Outgoing::text(
+            "pull request description",
+            &section,
+        )];
+        match crate::outgoing::leave_out_flagged(&self.gitleaks_bin, &self.work_root, &text).await {
+            Ok(left) if left.iter().all(Option::is_none) => {}
+            Ok(_) => {
+                eprintln!(
+                    "repo-gateway: run {}: the scan flagged the section on what the end commit took in, so the description leaves it out",
+                    r.run_id
+                );
+                return r.description.clone();
+            }
+            Err(e) => {
+                eprintln!(
+                    "repo-gateway: run {}: the section on what the end commit took in was not scanned, so the description leaves it out: {e}",
+                    r.run_id
+                );
+                return r.description.clone();
+            }
+        }
+        let whole = format!("{}\n\n{section}", r.description);
+        if whole.chars().count() > PR_DESCRIPTION_MAX_CHARS {
+            eprintln!(
+                "repo-gateway: run {}: the section on what the end commit took in would make the description longer than CodeCommit allows, so it is left out",
+                r.run_id
+            );
+            return r.description.clone();
+        }
+        whole
     }
 
     /// Whether the pull request already carries the check rule (`GetPullRequest`).

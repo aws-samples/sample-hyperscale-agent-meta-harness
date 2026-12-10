@@ -5,13 +5,13 @@
     ".agents/skills/lifecycle-check/scripts/lifecycle_check.py": "7a136b3943a64fb4d00020197b58010eb8bc108466656e1938e9c5ab550cf111",
     ".agents/skills/lifecycle-check/scripts/scanner_kit.py": "f8958d622a3bb964114ae522f03b58d1db9a9c6c1b7530b55dab9a0ad6824371",
     ".agents/skills/lifecycle-context/SKILL.md": "6fa65be06d892fb4d0ae32b1b43aa69fec77ab973287f00eb2dd2e32faa31e29",
-    ".agents/skills/lifecycle-delivery/SKILL.md": "0285ba2569db939619173f844f82d611af1ff80e6cb04f0684e83a6cc94a7fb9",
+    ".agents/skills/lifecycle-delivery/SKILL.md": "f0f2c4de1fe0b3bfa6e5695909cdaa7721ad825a2e16e1e406b842c1ec9b321b",
     ".agents/skills/lifecycle-delivery/references/dox-notice.md": "7ff5732faba87a06ce37306b6fffeb1614d480afe716a2598efeeb651923c1fa",
     ".agents/skills/lifecycle-delivery/references/dox-root.md": "07e648cd043f1ebac311a67acf717a7a13fda764df236a86113db20d60e12e50",
     ".agents/skills/lifecycle-loop/SKILL.md": "463d4b15b4d4a35e45d5090d6630e23a6d5c21a0097fb1d440a3da96281b8334",
     ".agents/skills/lifecycle-research/SKILL.md": "273440420e126a48e66c07b6417bf8a38b648f96554a92b03fd6c1edaf408e30",
     ".agents/skills/lifecycle-tdd/SKILL.md": "9bf5e4694f07871c18bef3dff559a49359600ddac61706a2de17b68d0b56afc6",
-    "AGENTS.md": "ed5d1e576634d43fb170c0a766a99bf75da8352ed4a84bc8534e82f8b0879826"
+    "AGENTS.md": "d2a78cadd906eafbc171d97a00f56bceb7a787cc7a34226b6f068742b05464e5"
   },
-  "version": "1.25.0"
+  "version": "1.26.0"
 }

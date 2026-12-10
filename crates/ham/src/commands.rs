@@ -814,6 +814,17 @@ async fn say_message<P: ControlPlane>(
     if let Err(e) = check_text_for(Some(engine.id), text) {
         return fail(out, e);
     }
+    // Issue 1257: a run the stage holds has no session yet. Its `--next` message waits for the run's first prompt; it has no turn to
+    // interrupt. Only a run whose events show no session is asked, and a read that fails leaves the message to the service's checks.
+    let held = view.engine_started_unix.is_none() && held_run(api, run_id).await;
+    if held && mode == MessageMode::Now {
+        return fail(
+            out,
+            format!(
+                "run {id} has not started yet: there is no turn to interrupt; --next queues the text for the run's first prompt"
+            ),
+        );
+    }
     if mode == MessageMode::Now
         && !ham_core::engines::Capabilities::from_state(&state)
             .offers(ham_core::engines::NOW_CONTROL)
@@ -829,10 +840,28 @@ async fn say_message<P: ControlPlane>(
         Ok(sent) => {
             let m = &sent.message;
             if json {
-                out.out_line(
-                    json!({"runId": run_id, "messageId": m.message_id, "mode": mode.word(),
-                    "state": m.state, "outcome": sent.outcome}),
-                );
+                let mut line = json!({"runId": run_id, "messageId": m.message_id, "mode": mode.word(),
+                    "state": m.state, "outcome": sent.outcome});
+                // Issue 1257: the line of a message to a held run says, in the words of `ham say --status`, that it waits for the run's
+                // first prompt.
+                if held && let Some(o) = line.as_object_mut() {
+                    o.insert(
+                        "status".into(),
+                        json!(ham_core::messages::held_status_line(
+                            Some(engine.id),
+                            m,
+                            m.epoch_no
+                        )),
+                    );
+                }
+                out.out_line(line);
+            } else if held {
+                out.out_line(format!(
+                    "message {} for run {id} is {}: {}",
+                    m.message_id,
+                    m.state.word(),
+                    ham_core::messages::held_status_line(Some(engine.id), m, m.epoch_no)
+                ));
             } else {
                 // Issue 1233: a `--next` message that waits while the run's turn retries after a provider failure names the retry chain.
                 out.out_line(format!(
@@ -874,6 +903,14 @@ async fn say_message<P: ControlPlane>(
     }
 }
 
+/// Issue 1257: whether the stage holds run `run_id` (`crate::cli::is_held` of its summary). A read that fails is no hold: the service's
+/// own checks answer the message then.
+async fn held_run<P: ControlPlane>(api: &Api<P>, run_id: &str) -> bool {
+    api.get_run(run_id)
+        .await
+        .is_ok_and(|d| crate::cli::is_held(&d.summary))
+}
+
 /// Issue 1233: `ham say <runId> --status`: each message the user sent to the run, as the control plane holds it (`GET
 /// /v1/runs/{runId}/messages`), with its state, the reason the control plane stored with it and the client's words for that state (the
 /// words of the TUI's row). It works on a run that has ended, which `--next` refuses: a message the run's end rejected shows here as
@@ -892,10 +929,18 @@ pub async fn cmd_message_status<P: ControlPlane>(
     };
     // The run's engine names the words; a run whose events cannot be read names the default engine.
     let mut state = RunState::new(run_id);
-    let engine = match api.poll(&mut state).await {
-        Ok(_) => ham_core::engines::of_view(&state.view_at(Some(now_unix()))).id,
-        Err(_) => ham_core::engines::default_engine().id,
+    let (engine, started) = match api.poll(&mut state).await {
+        Ok(_) => {
+            let view = state.view_at(Some(now_unix()));
+            (
+                ham_core::engines::of_view(&view).id,
+                view.engine_started_unix.is_some(),
+            )
+        }
+        Err(_) => (ham_core::engines::default_engine().id, true),
     };
+    // Issue 1257: a run the stage holds says of its waiting messages that they go out with its first prompt.
+    let held = !started && held_run(api, run_id).await;
     if page.messages.is_empty() {
         if json {
             out.out_line(json!({"runId": run_id, "messages": []}));
@@ -905,7 +950,11 @@ pub async fn cmd_message_status<P: ControlPlane>(
         return 0;
     }
     for m in &page.messages {
-        let words = ham_core::messages::status_line_for(Some(engine), m, page.epoch_no);
+        let words = if held {
+            ham_core::messages::held_status_line(Some(engine), m, page.epoch_no)
+        } else {
+            ham_core::messages::status_line_for(Some(engine), m, page.epoch_no)
+        };
         if json {
             let mut line = json!({"runId": run_id, "messageId": m.message_id, "mode": m.mode.word(),
                 "state": m.state, "status": words});

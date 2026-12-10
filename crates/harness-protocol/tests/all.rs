@@ -180,6 +180,8 @@ mod i1217_fetch_base;
 mod i1235_run_completed_goal_stop;
 mod i1250_maxfail_collection;
 
+mod i1262_decisions;
+
 mod i775_no_stand_in;
 
 mod i888_records_at_start;

@@ -15,6 +15,8 @@ mod creds;
 
 mod handler;
 
+mod i1262_decision_item;
+
 mod lambda_glue;
 
 mod messages;

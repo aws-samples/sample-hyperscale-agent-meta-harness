@@ -25,6 +25,7 @@ use std::fmt;
 /// Subcommand names; a first argument equal to one of these is never a prompt.
 pub const SUBCOMMANDS: &[&str] = &[
     "runs",
+    "decisions",
     "watch",
     "cancel",
     "models",
@@ -87,10 +88,12 @@ pub enum Command {
     /// `ham engine <name> init|show|check|edit|set <key> <value>|unset <key>|import <file> [--replace]`: the settings file of one engine,
     /// `~/.config/ham/engines/<name>.toml` (the configuration program). The engine name is an argument; the parser names no engine.
     Engine(EngineCommand),
-    /// `ham runs [--probes]`: `probes` also lists the runs a probe wrote
+    /// `ham runs [--probes] [--no-runway]`: `probes` also lists the runs a probe wrote
     /// (`kind: probe`), which are left out by default.
     Runs {
         probes: bool,
+        /// Issue 1263: `--no-runway` leaves out the runway line of standard error and the `runway` member of `--json`.
+        no_runway: bool,
     },
     /// `ham watch [<runId>] [--no-download] [--once]`: follows the run (the newest when none is named) until it ends and downloads its zip.
     Watch {
@@ -134,6 +137,11 @@ pub enum Command {
         older: String,
         newer: String,
         base: Option<String>,
+    },
+    /// `ham decisions [--download <file>]` (issue 1262): the open decision records of the user's runs, needed-by time first; `--download`
+    /// writes them all to one Markdown file and writes nothing else. The global `--json` prints the stage's answer.
+    Decisions {
+        download: Option<String>,
     },
     /// `ham push <runId> <git-url> [--branch <name>]`: the run's branch, built from the delivered zip, pushed to `url` with the user's
     /// own git. `branch` is the remote branch name; `None` means the run's own branch (`harness/<runId>`).
@@ -306,6 +314,9 @@ pub struct WatchSessionArgs {
     pub session: String,
     /// `--once`: one complete read, the outstanding transitions and a last line with the counts.
     pub once: bool,
+    /// `--oldest` (issue 1251): read like a follow until the oldest outstanding transition of the session is settled, print it and
+    /// return 0. Never with `--once` or `--ack`.
+    pub oldest: bool,
     /// `--heartbeat <seconds>`: the seconds between two heartbeat lines of a follow (1 to 86,400); `None` is 60.
     pub heartbeat_s: Option<u32>,
     /// `--stale-after <seconds>`: the seconds without a complete read after which a follow says it is stale and exits 1 (1 to 86,400);
@@ -325,9 +336,10 @@ pub struct WatchAck {
 /// The most seconds of `--heartbeat` and `--stale-after` (one day).
 pub const MAX_WATCH_SECONDS: u32 = 86_400;
 
-/// `ham `-relative form lines of the session watch (issue 1245), for the help and the usage errors.
-pub const WATCH_SESSION_FORMS: [&str; 2] = [
+/// `ham `-relative form lines of the session watch (issues 1245, 1251), for the help and the usage errors.
+pub const WATCH_SESSION_FORMS: [&str; 3] = [
     "ham watch --session <name> [--once] [--heartbeat <seconds>] [--stale-after <seconds>]",
+    "ham watch --session <name> --oldest [--heartbeat <seconds>] [--stale-after <seconds>]",
     "ham watch --session <name> --ack <runId>:<transitionId>",
 ];
 
@@ -1152,6 +1164,9 @@ impl Sub {
 pub const RESUME_KEEPS: &str =
     "ham resume keeps the compute, model and settings of the run it resumes";
 
+/// Issue 1262: the form of `ham decisions`, the text of every refusal of its arguments.
+pub const DECISIONS_USAGE: &str = "ham decisions [--json] [--download <file>] lists the open decision records of your runs and takes no other word or option";
+
 /// Issue 923: the form of `ham emptied`, the text of its usage error and of `ham emptied --help`.
 pub const EMPTIED_USAGE: &str = "ham emptied <older copy> <newer copy> [--base <file>] takes the files of two copies that ham pull downloaded";
 
@@ -1565,7 +1580,7 @@ fn parse_answer(name: &str, a: Args) -> Result<Command, ParseError> {
 /// `--session` beside what only a watch of one run takes are usage errors.
 fn watch_command(s: &Sub) -> Result<Command, ParseError> {
     let Some(session) = s.opt("--session") else {
-        for f in ["--ack", "--heartbeat", "--stale-after"] {
+        for f in ["--ack", "--heartbeat", "--stale-after", "--oldest"] {
             if s.has(f) {
                 return err(format!(
                     "{f} is an option of ham watch --session <name>; give the session"
@@ -1602,12 +1617,18 @@ fn watch_command(s: &Sub) -> Result<Command, ParseError> {
     };
     let heartbeat_s = seconds("--heartbeat")?;
     let stale_after_s = seconds("--stale-after")?;
+    let oldest = s.has("--oldest");
+    if oldest && s.has("--once") {
+        return err(
+            "--oldest waits for one transition and --once reads the session once and returns; give one of them",
+        );
+    }
     let ack = match s.opt("--ack") {
         None => None,
         Some(v) => {
-            if s.has("--once") || heartbeat_s.is_some() || stale_after_s.is_some() {
+            if s.has("--once") || oldest || heartbeat_s.is_some() || stale_after_s.is_some() {
                 return err(
-                    "--ack records one acknowledgment and returns; it takes no --once, --heartbeat or --stale-after",
+                    "--ack records one acknowledgment and returns; it takes no --once, --oldest, --heartbeat or --stale-after",
                 );
             }
             match v.split_once(':') {
@@ -1631,6 +1652,7 @@ fn watch_command(s: &Sub) -> Result<Command, ParseError> {
     Ok(Command::WatchSession(WatchSessionArgs {
         session,
         once: s.has("--once"),
+        oldest,
         heartbeat_s,
         stale_after_s,
         ack,
@@ -1642,15 +1664,19 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
         scan(name, a, &[], &[], 1)?.pos(0, name, "runId")
     };
     Ok(match name {
-        "runs" => Command::Runs {
-            probes: scan(name, a, &[], &["--probes"], 0)?.has("--probes"),
-        },
+        "runs" => {
+            let s = scan(name, a, &[], &["--probes", "--no-runway"], 0)?;
+            Command::Runs {
+                probes: s.has("--probes"),
+                no_runway: s.has("--no-runway"),
+            }
+        }
         "watch" => {
             let twice = |f: &str| a.tokens[a.pos..].iter().filter(|t| *t == f).count() > 1;
             if twice("--session") {
                 return err("--session is given twice; one watch reads one session");
             }
-            for f in ["--ack", "--heartbeat", "--stale-after"] {
+            for f in ["--ack", "--heartbeat", "--stale-after", "--oldest"] {
                 if twice(f) {
                     return err(format!("{f} is given twice; give it once"));
                 }
@@ -1659,7 +1685,7 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                 name,
                 a,
                 &["--session", "--heartbeat", "--stale-after", "--ack"],
-                &["--no-download", "--once"],
+                &["--no-download", "--once", "--oldest"],
                 1,
             )?;
             watch_command(&s)?
@@ -1752,6 +1778,24 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                 run_id: s.pos(0, name, "runId")?,
                 dir,
             }
+        }
+        "decisions" => {
+            // Issue 1262: one optional file; a second --download, a word, an empty name or another option is refused in one sentence.
+            if a.tokens[a.pos..]
+                .iter()
+                .filter(|t| *t == "--download")
+                .count()
+                > 1
+            {
+                return err(DECISIONS_USAGE);
+            }
+            let s = scan(name, a, &["--download"], &[], 0)
+                .map_err(|_| ParseError(DECISIONS_USAGE.into()))?;
+            let download = s.opt("--download");
+            if download.as_deref().is_some_and(|f| f.trim().is_empty()) {
+                return err(DECISIONS_USAGE);
+            }
+            Command::Decisions { download }
         }
         "emptied" => {
             let s = scan(name, a, &["--base"], &[], 2)?;
@@ -2339,10 +2383,13 @@ impl Invocation {
                     }
                 }
             },
-            Command::Runs { probes } => {
+            Command::Runs { probes, no_runway } => {
                 push(&["runs"]);
                 if *probes {
                     push(&["--probes"]);
+                }
+                if *no_runway {
+                    push(&["--no-runway"]);
                 }
             }
             Command::Watch {
@@ -2365,6 +2412,9 @@ impl Invocation {
                 push(&["watch", "--session", &w.session]);
                 if w.once {
                     push(&["--once"]);
+                }
+                if w.oldest {
+                    push(&["--oldest"]);
                 }
                 if let Some(n) = w.heartbeat_s {
                     push(&["--heartbeat", &n.to_string()]);
@@ -2440,6 +2490,12 @@ impl Invocation {
                 push(&["clone", run_id]);
                 if let Some(d) = dir {
                     push(&[d]);
+                }
+            }
+            Command::Decisions { download } => {
+                push(&["decisions"]);
+                if let Some(f) = download {
+                    push(&["--download", f]);
                 }
             }
             Command::Emptied { older, newer, base } => {

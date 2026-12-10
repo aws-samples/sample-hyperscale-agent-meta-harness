@@ -119,6 +119,10 @@ fn operation_types(g: &mut SchemaGenerator, operation_id: &str) -> (Option<Schem
         ),
         "listDirectModels" => (None, g.subschema_for::<ModelList>()),
         "listRuns" => (None, g.subschema_for::<ListRunsResponse>()),
+        "listDecisions" => (
+            None,
+            g.subschema_for::<crate::decisions::DecisionsResponse>(),
+        ),
         "getRun" => (None, g.subschema_for::<RunDetail>()),
         "cancelRun" => (None, g.subschema_for::<RunControlResponse>()),
         "answerInput" => (

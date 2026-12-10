@@ -70,6 +70,10 @@
 //! `ham watch` outside the dashboard. It is on (the whole link, as before) unless the file says `false`; `HAMH_NO_SIGNED_LINKS` turns it off
 //! whatever the file says. It adds no member to a request, and `ham link` prints the whole link either way.
 //!
+//! The row `run.runway_ask_hours` (issue 1264) is the threshold of the ask for new work: when the runway `ham runs` shows is below that many
+//! hours, it prints one more line on standard error that says what to type to queue more work (`runwayAsk` in `--json`). Whole hours from 0
+//! to the longest time one run may be given, 24 by default; 0 switches the ask off. It adds no member to a request; `ham runs` is its one reader.
+//!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
 //! `run.report_command_minutes`) live in the tables `[run]`,
@@ -172,11 +176,12 @@ pub enum Key {
     RunKeepUploads,
     RunSecretRepair,
     UiSignedLinks,
+    RunRunwayAskHours,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 65] = [
+    pub const ALL: [Key; 66] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -242,6 +247,7 @@ impl Key {
         Key::RunKeepUploads,
         Key::RunSecretRepair,
         Key::UiSignedLinks,
+        Key::RunRunwayAskHours,
     ];
 
     /// The row of this key.
@@ -497,6 +503,12 @@ impl Key {
             Key::UiSignedLinks => {
                 Slot::Bool(&mut cfg.ui.get_or_insert_with(UiTable::default).signed_links)
             }
+            Key::RunRunwayAskHours => Slot::Number(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .runway_ask_hours,
+            ),
         }
     }
 }
@@ -816,7 +828,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 65] = [
+pub static ROWS: [Row; 66] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1890,6 +1902,25 @@ pub static ROWS: [Row; 65] = [
             Kind::Bool,
             "Signed links",
             "On, ham pull, ham pull --json and ham watch outside the dashboard print the zip's whole download link, which anyone who holds it can use until it expires. Off, they print the link without its signed query: the Link row and the JSON url keep the address of the zip and its expiry, the zip is still downloaded and checked, and each such command says once on standard error that ham link <runId> prints the whole link. ham link <runId> prints the whole link either way. HAMH_NO_SIGNED_LINKS=1 turns it off whatever the file says, for output that a script or a log keeps.",
+        )
+    },
+    Row {
+        default: DefaultValue::Number(crate::config::RUNWAY_ASK_HOURS_DEFAULT),
+        default_text: "24 hours",
+        applies: Applies::Now,
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunRunwayAskHours,
+            ("run", "runway_ask_hours"),
+            "run.runway_ask_hours",
+            Kind::Number {
+                min: 0,
+                max: harness_protocol::direct::MAX_MAX_RUN_S / 3600,
+                unit: "hours",
+            },
+            "Runway ask",
+            "When the runway that ham runs shows (how many hours the queued and working runs are expected to last) is below this many hours, ham runs prints one more line after it on standard error that asks for more work and names what to type: ham \"<prompt>\" <target> --direct --after <runId> to start behind the run that ends last, or ham \"<prompt>\" <target> --direct when nothing is queued. ham runs --json carries it as runwayAsk. 0 switches the ask off. ham runs --no-runway leaves out the runway and the ask.",
         )
     },
 ];

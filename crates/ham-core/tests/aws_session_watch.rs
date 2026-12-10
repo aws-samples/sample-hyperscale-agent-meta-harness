@@ -7,7 +7,7 @@
 use ham_core::command::{Command, DirectArgs, WatchAck, WatchSessionArgs, parse};
 use ham_core::models::ModelPrefs;
 use ham_core::request::{DirectInputs, direct_run_request};
-use ham_core::session_watch::{Counts, Kind, Printed, outstanding, transitions};
+use ham_core::session_watch::{Counts, Kind, Printed, oldest_of, outstanding, transitions};
 use harness_protocol::api::v1::RunSummary;
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};
 use serde_json::{Value, json};
@@ -93,6 +93,7 @@ fn i1245_watch_session_parses_to_its_own_command() {
         Command::WatchSession(WatchSessionArgs {
             session: "s1".into(),
             once: false,
+            oldest: false,
             heartbeat_s: None,
             stale_after_s: None,
             ack: None,
@@ -114,6 +115,7 @@ fn i1245_watch_session_parses_to_its_own_command() {
         Command::WatchSession(WatchSessionArgs {
             session: "s1".into(),
             once: true,
+            oldest: false,
             heartbeat_s: Some(5),
             stale_after_s: Some(30),
             ack: None,
@@ -127,6 +129,7 @@ fn i1245_watch_session_parses_to_its_own_command() {
         Command::WatchSession(WatchSessionArgs {
             session: "s1".into(),
             once: false,
+            oldest: false,
             heartbeat_s: None,
             stale_after_s: None,
             ack: Some(WatchAck {
@@ -505,6 +508,104 @@ fn i1245_ack_heartbeat_and_stale_after_given_twice_are_refused() {
     ] {
         let e = usage(&args);
         assert!(e.contains("twice"), "{args:?}: {e}");
+    }
+}
+
+/// Issue 1251: the pick of `--oldest`: of the outstanding transitions, the one with the smallest transition id (a ULID: the oldest
+/// change), ties by run id; none from none. The order they come in does not matter.
+#[test]
+fn i1251_the_oldest_is_the_smallest_transition_id_then_run_id() {
+    let other = "01M5A2R7K3C9XJ4D8E6FQ0WT1A";
+    let t = |run: &str, n: u32| {
+        let mut x =
+            transitions(&summary(json!({"status": "complete"})), &completed(1), true).remove(0);
+        x.run_id = run.into();
+        x.transition_id = id(n);
+        x
+    };
+    let all = vec![t(RUN, 9), t(RUN, 3), t(other, 7), t(RUN, 5)];
+    let got = oldest_of(&all).unwrap();
+    assert_eq!(
+        (got.run_id.as_str(), got.transition_id.clone()),
+        (RUN, id(3))
+    );
+    let mut rev = all.clone();
+    rev.reverse();
+    assert_eq!(oldest_of(&rev), oldest_of(&all));
+    // The same id in two runs: the smaller run id.
+    let tie = vec![t(RUN, 2), t(other, 2)];
+    assert_eq!(oldest_of(&tie).unwrap().run_id, other);
+    assert!(oldest_of(&[]).is_none());
+}
+
+/// Issue 1251: `ham watch --session <name> --oldest` parses to the session watch with `--oldest`, keeps `--heartbeat` and `--stale-after`,
+/// round-trips through the argv the terminal app rebuilds, and is a read.
+#[test]
+fn i1251_oldest_parses_as_a_read_of_the_session() {
+    let inv = parse(&[
+        "watch",
+        "--session",
+        "s1",
+        "--oldest",
+        "--heartbeat",
+        "5",
+        "--stale-after",
+        "30",
+    ])
+    .unwrap();
+    let argv = inv.to_argv();
+    assert!(argv.iter().any(|a| a == "--oldest"), "{argv:?}");
+    assert_eq!(parse(&argv).unwrap(), inv, "{argv:?}");
+    assert_eq!(
+        ham_core::registry::effects_of(&inv.command),
+        ham_core::registry::Effects::NONE,
+        "--oldest only reads"
+    );
+    let text = ham_core::help::command_text("watch").unwrap();
+    assert!(
+        text.contains(
+            "ham watch --session <name> --oldest [--heartbeat <seconds>] [--stale-after <seconds>]"
+        ),
+        "{text}"
+    );
+}
+
+/// Issue 1251: `--oldest` needs `--session`, and is refused beside `--once` or `--ack` and when given twice, each with words that name it.
+#[test]
+fn i1251_oldest_is_refused_without_session_with_once_or_ack_and_twice() {
+    let ack = format!("{RUN}:{T}");
+    let cases: [(Vec<&str>, &[&str]); 5] = [
+        (vec!["watch", "--oldest"], &["--oldest", "--session"]),
+        (
+            vec!["watch", "--session", "s1", "--oldest", "--once"],
+            &["--oldest", "--once"],
+        ),
+        (
+            vec!["watch", "--session", "s1", "--once", "--oldest"],
+            &["--oldest", "--once"],
+        ),
+        (
+            vec![
+                "watch",
+                "--session",
+                "s1",
+                "--oldest",
+                "--ack",
+                ack.as_str(),
+            ],
+            &["--oldest", "--ack"],
+        ),
+        (
+            vec!["watch", "--session", "s1", "--oldest", "--oldest"],
+            &["--oldest", "twice"],
+        ),
+    ];
+    for (args, words) in cases {
+        let e = usage(&args);
+        assert!(!e.contains("unknown option"), "{args:?}: {e}");
+        for w in words {
+            assert!(e.contains(w), "{args:?} names {w}: {e}");
+        }
     }
 }
 

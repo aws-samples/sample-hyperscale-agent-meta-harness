@@ -12,9 +12,14 @@ use ham_core::settings::{
 #[test]
 fn i1236_the_switch_is_the_last_row_of_the_registry() {
     let key = Key::lookup("ui.signed_links").expect("the registry knows ui.signed_links");
-    assert_eq!(Key::ALL.last(), Some(&key), "the newest key is last");
-    assert_eq!(ROWS.last().map(|r| r.key), Some(key));
-    assert_eq!(KEYS.last(), Some(&("ui.signed_links", "ui.signed_links")));
+    // The row of the runway ask (issue 1264) follows it.
+    assert_eq!(
+        Key::ALL[Key::ALL.len() - 2],
+        key,
+        "the row before the newest"
+    );
+    assert_eq!(ROWS[ROWS.len() - 2].key, key);
+    assert_eq!(KEYS[KEYS.len() - 2], ("ui.signed_links", "ui.signed_links"));
     let row = key.row();
     assert_eq!(row.name, "ui.signed_links");
     assert_eq!(row.file, ("ui", "signed_links"));
@@ -64,7 +69,8 @@ fn i1236_the_key_is_written_read_and_listed_in_the_user_guide() {
     assert!(set_key(&Default::default(), "ui.signed_links", "maybe").is_err());
 
     let line = "| `ui.signed_links` | true or false | on | none | `HAMH_NO_SIGNED_LINKS` (forces off) | now |";
-    assert_eq!(reference_markdown().lines().last(), Some(line));
+    // The row of the runway ask (issue 1264) is the last line; this one is before it.
+    assert_eq!(reference_markdown().lines().rev().nth(1), Some(line));
     let guide = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/user-guide.md"),
     )

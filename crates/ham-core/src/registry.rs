@@ -254,9 +254,17 @@ const CONTINUE_NAME: &str = "continue";
 pub const ENTRIES: &[Entry] = &[
     sub(
         "runs",
-        "[--probes]",
+        "[--probes] [--no-runway]",
         "List your runs, newest first",
         Fx::NONE,
+        NoRun,
+        0,
+    ),
+    sub(
+        "decisions",
+        "[--download <file>]",
+        "List the open decisions your runs wait on, needed-by time first",
+        Fx::LOCAL_WRITE,
         NoRun,
         0,
     ),
@@ -828,6 +836,9 @@ pub fn effects_of(command: &Command) -> Effects {
         | Command::MessageStatus { .. }
         | Command::Emptied { .. }
         | Command::Doctor { .. } => Effects::NONE,
+        // Issue 1262: the list reads; `--download` writes one file on this machine.
+        Command::Decisions { download: None } => Effects::NONE,
+        Command::Decisions { download: Some(_) } => Effects::LOCAL_WRITE,
         Command::Pull { .. } | Command::Clone { .. } => Effects::LOCAL_WRITE,
         Command::Push { .. } => Effects::DATA_LEAVES
             .union(Effects::LOCAL_WRITE)

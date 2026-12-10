@@ -25,6 +25,11 @@ skill and check (LC-n). Without skills, follow the steps as written.
 
 Records. A first prompt line naming the records folder replaces .ham below. Read .ham/records first if present (lifecycle-loop): `off` writes none; a folder replaces .ham in the paths below.
 
+Decisions. When the work meets a choice only the user can make (product, scope, a trade-off between the user's goals, an access or account only
+the user has), write .ham/decisions/<slug>.md as soon as you see it coming: Question:, Options:, Pick:, Needed by: (the UTC time the work
+needs the answer; write it about 24 hours before) and Without an answer: (lifecycle-delivery). Then keep working on your pick; a record never stops or slows the run.
+A how-question (design, tooling, test approach) is no record: decide it and note it in .ham/research/.
+
 1. Goal card. Write .ham/lifecycle/GOAL.md from the request with the labels SPECIFIC, MEASURABLE (numbered checks, each "1. `command` -> expected result"), ACHIEVABLE
    (scope, what must not change), TIME-BOUND (`Estimate: <N> cycles.` then the stop rule of step 6) and VERIFY. Map each requirement to a check; write the part of one that needs something outside this
    checkout on the ACHIEVABLE line as out of scope, not as a check. If the session gave you a goal text,

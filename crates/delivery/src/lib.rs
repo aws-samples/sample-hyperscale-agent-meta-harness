@@ -5,7 +5,8 @@
 //! - `bundle-validator` (no secrets): branch, path, workflow, buildspec, engine-config, size,
 //!   gitleaks and third-party-copy checks over `base..head`, and the record of what a passing delivery changed (`changes`).
 //! - `packager` (no secrets): the zip with `MANIFEST.sha256` and SHA-256 metadata; for a delivery from a saved copy of the
-//!   work tree it also says which files of the copy differ from the engine's last commit (`copy_differs`).
+//!   work tree it also says which files of the copy differ from the engine's last commit (`copy_differs`), and for a head the end of a
+//!   session committed it names what that commit took in (`end_commit`, issue 1259; `push-pr` names it in the pull request description).
 //!
 //! Handlers are independent of the Lambda event types; CodeCommit, S3 and DynamoDB sit behind
 //! traits, and `git` and `gitleaks` run as child processes.
@@ -16,6 +17,7 @@ pub mod changes;
 pub mod checks;
 pub mod copy_differs;
 pub mod credential;
+pub mod end_commit;
 pub mod error;
 pub mod export;
 pub mod files;

@@ -285,6 +285,14 @@ pub fn outstanding(summary: &RunSummary, all: Vec<Transition>) -> Vec<Transition
         .collect()
 }
 
+/// The transition `--oldest` prints (issue 1251): of `open` (the outstanding transitions of the session), the one with the smallest
+/// transition id, a ULID and so the oldest change, ties by run id. `None` when there is none. The pick depends on the ids alone, so every
+/// call over the same stage picks the same transition until it is acknowledged; the caller prints it once it is settled.
+pub fn oldest_of(open: &[Transition]) -> Option<&Transition> {
+    open.iter()
+        .min_by(|a, b| (&a.transition_id, &a.run_id).cmp(&(&b.transition_id, &b.run_id)))
+}
+
 /// The transitions one process printed, by run and id, with whether the line had every record (`missing` empty). A transition is printed
 /// once; one printed while a record was not there yet is printed once more, once, when every record it named has come ([`Printed::offer`]).
 #[derive(Clone, Debug, Default)]

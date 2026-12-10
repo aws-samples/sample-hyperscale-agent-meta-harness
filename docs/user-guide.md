@@ -1121,7 +1121,7 @@ Print every config key.
 ham config
 ```
 
-The keys are `api_endpoint`, `region`, `aws_profile`, `default_repo`, `download_dir`, `default_model`, `input_wait_minutes`, `mouse`, `report_tests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `default_backend`, `customer_content`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib` and `run.container_signals`, `default_engine`, `update_source`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.content_filter_lower_effort`, `run.pr_into_base`, `run.wait_for_stage_update`, `run.keep_uploads`, `run.secret_repair`, `ui.signed_links`.
+The keys are `api_endpoint`, `region`, `aws_profile`, `default_repo`, `download_dir`, `default_model`, `input_wait_minutes`, `mouse`, `report_tests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `default_backend`, `customer_content`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib` and `run.container_signals`, `default_engine`, `update_source`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.content_filter_lower_effort`, `run.pr_into_base`, `run.wait_for_stage_update`, `run.keep_uploads`, `run.secret_repair`, `ui.signed_links`, `run.runway_ask_hours`.
 
 Create your rules file and `continue.md`, the continuation file.
 
@@ -1220,10 +1220,10 @@ You need to change nothing to use the defaults.
 With no file, a run sends the same request as before.
 The file that `setup.sh` writes also leaves that request unchanged.
 
-The file has 65 keys: `apiEndpoint`, `region`, `awsProfile`, `defaultRepo`, `downloadDir`, `defaultModel`, `inputWaitMinutes`, `mouse`, `reportTests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib`, `run.container_signals`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.content_filter_lower_effort`, `run.pr_into_base`, `run.wait_for_stage_update`, `run.keep_uploads`, `run.secret_repair`, `ui.signed_links`, `defaultEngine`, `defaultBackend`, `customerContent` and `updateSource`.
+The file has 66 keys: `apiEndpoint`, `region`, `awsProfile`, `defaultRepo`, `downloadDir`, `defaultModel`, `inputWaitMinutes`, `mouse`, `reportTests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib`, `run.container_signals`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.content_filter_lower_effort`, `run.pr_into_base`, `run.wait_for_stage_update`, `run.keep_uploads`, `run.secret_repair`, `ui.signed_links`, `run.runway_ask_hours`, `defaultEngine`, `defaultBackend`, `customerContent` and `updateSource`.
 The first nine and the last four are top-level keys in camelCase.
-The fifty-two between them sit inside tables.
-The `[run]` table holds `goal`, `rules`, `skills`, `report_command_minutes`, `stall_calls`, `stall_window_minutes`, `stall_min_calls`, `command_grace_minutes`, `final_message`, `lifecycle_flow`, `review_round`, `compute`, `stall_new_calls`, `cargo_no_debug_info`, `cargo_no_incremental`, `exclude_target_dir`, `outside_checkout_note`, `max_run_hours`, `provider_sharing`, `max_interrupts`, `max_questions`, `max_fresh_sessions`, `container_signals`, `copy_every_minutes`, `copy_every_seconds`, `delivery_note`, `recover_after_stop`, `remove_earlier_records`, `prompt_as_goal`, `prompt_help`, `memory_guard`, `memory_guard_floor_mib`, `memory_guard_every_ms`, `idle_timeout_retries`, `content_filter_switch`, `content_filter_lower_effort`, `pr_into_base`, `wait_for_stage_update`, `keep_uploads` and `secret_repair`.
+The fifty-three between them sit inside tables.
+The `[run]` table holds `goal`, `rules`, `skills`, `report_command_minutes`, `stall_calls`, `stall_window_minutes`, `stall_min_calls`, `command_grace_minutes`, `final_message`, `lifecycle_flow`, `review_round`, `compute`, `stall_new_calls`, `cargo_no_debug_info`, `cargo_no_incremental`, `exclude_target_dir`, `outside_checkout_note`, `max_run_hours`, `provider_sharing`, `max_interrupts`, `max_questions`, `max_fresh_sessions`, `container_signals`, `copy_every_minutes`, `copy_every_seconds`, `delivery_note`, `recover_after_stop`, `remove_earlier_records`, `prompt_as_goal`, `prompt_help`, `memory_guard`, `memory_guard_floor_mib`, `memory_guard_every_ms`, `idle_timeout_retries`, `content_filter_switch`, `content_filter_lower_effort`, `pr_into_base`, `wait_for_stage_update`, `keep_uploads`, `secret_repair` and `runway_ask_hours`.
 The `[research]` table holds `enabled`, `max_file_mib`, `max_unpacked_mib` and `max_run_mib`.
 The `[ui]` table holds `notify`, `bell`, `mascot`, `deprecation_notices`, `mascot_motion`, `copy_limit_kib`, `update_notice` and `signed_links`.
 Commands name a key of a table with the table name and a dot, as in the list above.
@@ -1347,6 +1347,7 @@ The Takes effect column says when a change applies.
 | `run.keep_uploads` | true or false | off | `--keep-uploads` | none | next run |
 | `run.secret_repair` | true or false | on | none | none | next run |
 | `ui.signed_links` | true or false | on | none | `HAMH_NO_SIGNED_LINKS` (forces off) | now |
+| `run.runway_ask_hours` | whole hours, 0 to 720 | 24 hours | none | none | now |
 <!-- ham-settings:end -->
 
 The key `ui.deprecation_notices` controls every compatibility notice that `ham` prints and defaults to on.
@@ -1569,7 +1570,7 @@ Run `ham config check` afterwards.
 
 ### Older and newer versions of ham
 
-Setting any of the fifty-two table keys adds a table.
+Setting any of the fifty-three table keys adds a table.
 It also adds `configVersion`, and so do `defaultBackend`, `customerContent` and a `[[backend]]` table.
 Older ham builds refuse a file that holds a table.
 They report `unknown field`.
@@ -6138,7 +6139,10 @@ ham "Write the release notes" --s3-only --direct --after 01K6A000000000000000000
   not deliver for the run behind it.
 - `ham runs` lists a waiting run as `active (held)` with what it waits for: `waits to start at 2027-01-05T09:00:00Z`, `waits to start when run <runId> delivers`, or `waits for the stage's update (since <time>)`. A run that never started is listed as `blocked`, or as `cleared` when you cancelled it, with what it waited for: `did not start (waited for <time>)`, `did not start (waited for run <runId>)`, or `did not start (waited for the stage's update)`. `ham runs --json` carries the run's own condition as `startWhen` while it waits and after it ends without starting; a run the stage queued for its update carries the time of its start there. It carries `updateWaitSince` while the run waits for the update and after it ends without starting. A run that has started carries neither member. While a run waits, `ham runs --json` writes its `phase` as `held` and its `status` stays `active`; a run that never started keeps its stored phase. `ham watch <runId> --once --json` carries no `startWhen` and writes the stored phase, `planning`.
 - A held run waits for the update if its start time comes or the run it waits for delivers while the stage is closed for the update.
+- The runway line at the end of `ham runs` counts each held run from what it waits for, so it shows how long your queue lasts; see [The runway of your queue](#the-runway-of-your-queue). When the runway is below `run.runway_ask_hours` (24 hours by default), the next line asks for more work and names the run to start behind with `--after`.
 - `ham cancel <runId>` ends a waiting run, and nothing starts.
+- `ham say <runId> '<text>' --next` corrects a waiting run without a cancel that loses its place (issue 1257): the stage stores the
+  message, and the coding agent gets it with the run's first prompt. See "A message to a run that waits to start" under `ham say`.
 - When the run it waits for delivers, the stage starts the waiting run at once, as part of that delivery (issue 1205), unless a deploy
   holds the stage. While the run it waits for still works, the stage also looks again every 120 seconds for about the first 23 hours of
   the wait, and about once an hour after that. These looks start a run that the delivery did not start, for example after a failed call,
@@ -6487,12 +6491,12 @@ These figures are estimates at 4 bytes per token.
 Cline puts the root `AGENTS.md` that exists when a prompt starts into the system prompt of every request of that prompt.
 The starter alone is about 4,300 bytes and adds about 4,300 bytes, about 1,100 tokens. A root file of about 7 KB, the starter plus a 3 KB project part, adds about 7,100 bytes, about 1,800 tokens.
 Five child index lines raise that to about 7,300 bytes.
-A folder set up with `ham lifecycle init` has the lifecycle contract as its root. With the starter appended, that root adds about 10,300 bytes, about 2,600 tokens.
+A folder set up with `ham lifecycle init` has the lifecycle contract as its root. With the starter appended, that root adds about 17,200 bytes, about 4,300 tokens.
 Because the harness writes the starter before the first prompt, every run pays this cost from its first request, unless the first line of the starter is `DOX off`.
 A child doc of 15 to 25 lines is about 250 tokens, and a run pays that only when it opens the doc.
-The delivery skill's `SKILL.md` is about 6,800 bytes, about 1,700 tokens, and Cline reads it once, near the end of the run.
+The delivery skill's `SKILL.md` is about 7,800 bytes, about 1,950 tokens, and Cline reads it once, near the end of the run.
 The two reference files cost nothing unless Cline opens them.
-The skill's description is 229 characters, about 60 tokens, and it is in the skill list on every request.
+The skill's description is 321 characters, about 80 tokens, and it is in the skill list on every request.
 
 #### Check a delivered project
 
@@ -7226,6 +7230,7 @@ Current statuses are `active`, `complete`, `blocked` and `cleared`. Direct runs 
 The Runs screen and the run screen of the terminal app show a phase only while a run is `active`, and, for a `blocked` run, where it stopped.
 A run that is `complete` or `cleared` shows no phase there, because the service keeps the last phase a run reached when it ends.
 `ham runs` and `ham watch` print `delivered` for a run that delivered (`complete`, `paused` or `stalled`) whose stored phase is `delivering`, and every other pair as stored, except that `ham runs` prints `held` for an `active` run the stage holds (it waits for a time, another run or the stage's update). `ham watch --json` and `ham runs --json` write `delivered` as the lines do, and `ham runs --json` writes `held` as its line does.
+After its list, `ham runs` prints the runway of your queue on standard error, and when the runway is below `run.runway_ask_hours` (24 hours by default) one more line that asks for more work; see [The runway of your queue](#the-runway-of-your-queue).
 
 A blocked run prints:
 
@@ -7309,12 +7314,61 @@ ham clone <runId>
 
 A direct run has no Evidence block. The Outcome line carries the label.
 
+### The runway of your queue
+
+After its list, `ham runs` prints one line on standard error that says how many hours of work your deployment has left and when that work is expected to run out (issue 1263). For example:
+
+```text
+runway: about 6.5 h (4 queued and working runs, each counted at 1.6 h, the measured median of the last 12 delivered runs from start request to end); the queue runs out at about <YYYY-MM-DD> 20:40 MST
+```
+
+The number is an estimate from the measured times of earlier runs, not a promise. `ham` works it out from the list it has just read, with no extra request and nothing stored:
+
+- The runs it counts are your `active` runs: the ones that work, and the ones that are held. A probe run and a run whose cancel is recorded are not counted.
+- Each counted run is counted at the median time of your last delivered runs (`complete`, `paused` or `stalled`), at most the 20 that ended last, probe runs left out. A run's time runs from its start request to its end, so a time the run was held or waited for the stage's update counts too. The line says how many runs the median was measured from.
+- When no run has delivered yet, each run is counted at the 24-hour limit of a run, and the line says so: the list does not carry a run's own `--max-run-hours`.
+- A working run counts that time less what it has already run, never less than nothing. A run held until a time counts from that time. A run held after another run counts from that run's expected end; it counts from now when that run has delivered, and is not counted when that run ended without delivering, because the stage will not start it.
+- The stage starts every run that is ready at once, so the runs run side by side: the runway ends at the latest expected end, and is not the sum of the runs' times.
+- The end is written in your local date and time. A runway of `0.0 h` says `the queue runs out now`, and a list with no queued or working run prints `runway: none queued`.
+- With two backends or more, each backend that answered gets its own line, `runway <alias>: ...`, counted from its own runs.
+
+`ham runs --json` carries the same numbers as a `runway` object beside `runs`: `hours` (one decimal, the number of the line), `endsAt` (the expected end, written with `Z`; left out when none is queued), `runs` (the runs counted), `basis` (`median`, or `ceiling` for the limit of a run), `basisRuns` (the delivered runs measured, 0 for `ceiling`) and `basisSeconds` (the time each run is counted at). With two backends or more it carries a list `runways` of those objects, each with its `backend`, in place of `runway`. Neither holds the time it was read.
+
+`ham runs --no-runway` leaves out the line and the JSON member, and prints what `ham runs` printed before the runway existed.
+
+#### When the runway is short, `ham runs` asks for more work
+
+When the runway is below `run.runway_ask_hours` hours (24 by default), `ham runs` prints one more line on standard error, right after the runway line (issue 1264). It compares the hours the runway line shows, so a runway of `about 24.0 h` asks nothing at 24. ham proposes no work: the line says what to type, and the prompt is yours. With queued or working runs it names the counted run that ends last:
+
+```text
+runway below 24 h: queue more work (ham "<prompt>" <target> --direct --after <runId> to start when it ends)
+```
+
+With nothing queued it reads:
+
+```text
+runway below 24 h: nothing queued: queue work (ham "<prompt>" <target> --direct)
+```
+
+Every such line starts with `runway below <N> h:`, so a script finds it by its first words; none starts with a run id.
+
+To answer it, start the work with your own prompt and its target: in the line, `<target>` stands for `--repo cc:<name>`, `--new-repo cc:<name>` or `--s3-only`. With `--s3-only`:
+
+- `ham "<prompt>" --s3-only --direct --after <runId>` starts the new run when that run delivers with the outcome its engine reported done. If that run ends any other way, the new run does not start and ends blocked with `did not start: ...` (see [Start a run later](#start-a-run-later)).
+- `ham "<prompt>" --s3-only --direct --start-at <time>` does not depend on another run, and the same command without `--after` or `--start-at` starts now.
+- With two backends or more, each backend gets its own ask after its own runway line, `runway <alias> below 24 h: ...`, and the command names `--backend <alias>`.
+
+To change when it asks, set the hours: `ham config set run.runway_ask_hours 12`, or the Runway ask row of the Settings screen. `0` switches the ask off; the most is 720. `ham runs` reads the setting each time it runs.
+
+`ham runs --json` carries the ask as `runwayAsk` beside `runway` when the line would be printed: `belowHours` (the setting), `hours` (the runway's shown hours) and `after` (the id of the run that ends last; left out when nothing is queued). With two backends or more each entry of `runways` carries its own `runwayAsk`. `ham runs --no-runway` leaves out the runway, the ask and both members.
+
 ### Watching a session's runs
 
 A coordinator that starts many runs, a person or an agent that acts for one, follows them all with one watch: start each run with `--session <name>`, then run
 
 ```bash
 ham watch --session <name> [--once] [--heartbeat <seconds>] [--stale-after <seconds>]
+ham watch --session <name> --oldest [--heartbeat <seconds>] [--stale-after <seconds>]
 ham watch --session <name> --ack <runId>:<transitionId>
 ```
 
@@ -7358,7 +7412,23 @@ The lines, one per line; with `--json` each is one object `{"session": <name>, <
 - `ack`: the answer of `--ack`, with `recorded` (false when the id was acknowledged before) and the run's `acks`.
 
 Every text from the stage is cleaned like every other string from the API.
-A harness that reads a command's lines as they come is woken by each line of the follow; one that waits for a command's end runs `--once` instead.
+A harness that reads a command's lines as they come is woken by each line of the follow; one that waits for a command's end runs `--once` or `--oldest` instead.
+
+`--oldest` (issue 1251) is the form for a coordinator that acts on one transition at a time.
+It reads the stage as a follow does, with the same reads, bounds, heartbeat lines and stale line, and prints no `registered` line.
+As soon as the session holds a transition nobody acknowledged, it takes the oldest by its id (ties by run id); once that one's records came or 30 seconds passed since this call first saw it, it prints that one transition as one `transition` line, the object a follow prints with `--json`, and exits 0.
+While the oldest waits for its records it prints no newer one, so the next call prints the same transition.
+It picks only after it read every run of the session that the list names, so a session of more than 20 runs takes more than one read before it picks.
+Until then it prints heartbeat lines; a session no run carries yet is waited for the same way, and its heartbeat says so.
+It never prints a second transition and never acknowledges, so the loop is:
+
+1. `ham watch --session <name> --oldest --json`: wait for a transition and read it;
+2. act on it (its `next` names the command);
+3. `ham watch --session <name> --ack <runId>:<transitionId>`;
+4. back to 1.
+
+A call before the `--ack` prints the same transition again; a call after it prints the next oldest.
+Nothing has to be armed again: a run that ended before the call, a pause while no call ran and several runs that ended together each come with a call, oldest first.
 
 `--ack <runId>:<transitionId>` records on the stage that you read that transition: later watches of the session, yours or another's, leave it out.
 Before it sends the acknowledgment, `ham` reads the run and refuses an id that is no transition of that run as the stage answers it (exit 1, nothing recorded), so a mistyped id takes none of the run's 256 places.
@@ -7372,11 +7442,11 @@ In the terminal app's chat box, `watch --session` starts nothing and says it is 
 
 Empty, stale and unreachable watches never exit 0:
 
-| Exit | `ham watch --session <name> --once` | `ham watch --session <name>` | `--ack` |
-| --- | --- | --- | --- |
-| 0 | the session has a run and every read succeeded | never: a follow runs until it is stale | the stage recorded it, or knew it |
-| 1 | no run carries the session (the line names `--session <name>` on a start), or a read failed (the line names what could not be read) | no complete read for `--stale-after` seconds | the id is no transition of the run, or the stage refused it, with its sentence |
-| 2 | a usage error: `--session` with a run id, with `--no-download`, or with a bad name; `--session`, `--ack`, `--heartbeat` or `--stale-after` given twice; `--ack` without `--session` or with `--once`; `--heartbeat` or `--stale-after` outside 1 to 86,400 | the same | the same |
+| Exit | `ham watch --session <name> --once` | `ham watch --session <name>` | `ham watch --session <name> --oldest` | `--ack` |
+| --- | --- | --- | --- | --- |
+| 0 | the session has a run and every read succeeded | never: a follow runs until it is stale | it printed the oldest transition nobody acknowledged | the stage recorded it, or knew it |
+| 1 | no run carries the session (the line names `--session <name>` on a start), or a read failed (the line names what could not be read) | no complete read for `--stale-after` seconds | no complete read for `--stale-after` seconds | the id is no transition of the run, or the stage refused it, with its sentence |
+| 2 | a usage error: `--session` with a run id, with `--no-download`, or with a bad name; `--session`, `--ack`, `--heartbeat`, `--stale-after` or `--oldest` given twice; `--ack` or `--oldest` without `--session`; `--ack` with `--once` or `--oldest`; `--oldest` with `--once`; `--heartbeat` or `--stale-after` outside 1 to 86,400 | the same | the same | the same |
 
 A stage that predates session watches answers the acknowledgment with `no such route`; `ham` says the stage needs `ham update`.
 
@@ -7670,8 +7740,8 @@ It must be one of the models the question lists.
 | `--request <id>` | Names the question. By default, the command reads events to find the open question. |
 | `--text <text>` | Gives the text when it starts with a dash. `ham say`, `ham new-session` and `ham try-model` take it. |
 | `--no-wait` | Returns once the answer is queued. |
-| `--next` | With no open question on an active run, sends the text as a message for after the current turn. `ham say` takes it. |
-| `--now` | With no open question on an active run, sends the text as a message that interrupts the current turn. `ham say` takes it. |
+| `--next` | With no open question on an active run, sends the text as a message for after the current turn. On a run that waits to start (`--start-at`, `--after`), it queues the text for the run's first prompt. `ham say` takes it. |
+| `--now` | With no open question on an active run, sends the text as a message that interrupts the current turn. A run that waits to start has no turn to interrupt: `ham say` refuses it there and names `--next`. `ham say` takes it. |
 | `--json` | Prints one JSON line. |
 
 Each command finds the open question and sends your answer.
@@ -7700,9 +7770,11 @@ ham: run 01M4ZHFBV5SDX7J92E6YRH4QTW is not waiting for you. Its last question wa
 ```
 
 **A message while Cline works.** When no question is open on a run that has not ended, `ham say <runId> '<text>' --next` sends the text to Cline as a message for after its current turn, as the app's chat does.
+The same message answers a decision the run raised ahead (see "Decisions a run raises ahead"); `ham decisions` lists the open ones with the command for each.
 Use `--now` instead to interrupt the current turn, as `/now` does; there is no preview, so write the message in full.
 The command prints `message <messageId> for run <runId> is pending: waiting for Cline to finish its turn` (with `--now`: `waiting to interrupt Cline`), or with `--json` one line with `runId`, `messageId`, `mode`, `state` and `outcome`, and exits 0.
 While the run's turn retries after a provider failure, the `--next` line goes on: `waiting for Cline to finish its turn; the turn retries after a provider failure (try <n> of <m>), and the message goes out with the next try`. The message goes out with that next try, after the service's sentence that asks Cline to continue; it does not wait for the whole chain of tries.
+**A message to a run that waits to start.** A run started with `--start-at` or `--after` that has not started yet takes `--next` too (issue 1257): the service stores the message, and the run's first prompt carries it after the task, under a line that says you sent it before the run started. The command prints `message <messageId> for run <runId> is pending: waiting for the run to start: the run has not started, and Cline gets it with its first prompt`, its `--json` line adds `status` with the same words, and `ham say <runId> --status` shows them too. One message goes out with the first prompt; a second one goes out after the first turn, as on any run. You can withdraw a waiting message, and a run that never starts ends its waiting messages `rejected`. `--now` to such a run exits 1 with `run <runId> has not started yet: there is no turn to interrupt; --next queues the text for the run's first prompt` and sends nothing. Between the moment the stage starts the run and the moment its session is up, the service has no session to give the message to yet and refuses it with `no-live-session`; send it again a moment later.
 `ham say` with the run's id followed by the switch `--status` (and no text) shows each message you sent to the run, also after the run has ended: one line `message <messageId> for run <runId> is <state>: <words>` for each, where `<state>` is the state the control plane stored and, after it in brackets, the reason it stored (for example `is rejected (run-sealed): not sent: the run was ending` for a message the run's end rejected before it went out). With `--json` it prints one line for each message with `runId`, `messageId`, `mode`, `state`, `reason` (when the control plane stored one) and `status`, the words of the line. It takes no text and no other option, and a run with no message prints `run <runId> has no message`.
 Without `--next` or `--now`, `ham say` only answers a question: with none open it exits 1 with `run <runId> is not waiting for you.` and sends nothing, so an answer sent twice reaches Cline once.
 When the run's session takes messages, that line ends with the switches to use, unless the last question ended the run.
@@ -7908,6 +7980,74 @@ Keep the dashboard or `ham watch` open.
 You can also check `ham runs`.
 
 A run that ends is over: you cannot type a new prompt into the same session. To go on from the delivered code, start a follow-up run with `ham continue <runId> '<prompt>'`, or type your text in the run screen of the finished run and press Enter twice (see "The message box" and "Start a follow-up run"). A follow-up run is a new run.
+
+## Decisions a run raises ahead
+
+A run asks you a question only when Cline stops (see "When Cline gets stuck").
+Some choices are yours long before that: what the product does, what is in scope, a trade-off between your own goals, or an access or account that only you have.
+With the lifecycle pack (issue 1262, pack 1.26.0), Cline writes such a choice down as soon as it sees it coming, and keeps working on its own pick.
+A record never stops, pauses or slows the run.
+A question of how to do the work (the design, the tools, the tests) is no decision of yours: Cline settles it and notes it in `.ham/research/`.
+
+### The record
+
+Each decision is one file, `.ham/decisions/<slug>.md` in the run's repository (`<slug>` is lower-case letters, digits and `-`).
+It follows the records folder like every record (see "Where the lifecycle records go"): a folder that `.ham/records` names takes the place of `.ham`, and `off` writes none.
+The file holds these lines, in this order, each at the start of its line:
+
+```text
+Question: Ship the export as CSV or as JSON first?
+Options:
+- csv: the finance team can open it today
+- json: the API clients get it first
+Pick: csv
+Needed by: 2026-12-11T09:00Z
+Without an answer: the run ships CSV and leaves JSON for a follow-up
+```
+
+`Pick:` is the option the run works on now.
+`Needed by:` is the time, in UTC, when the work needs your answer; Cline aims to write the record about 24 hours before that.
+`Without an answer:` says what the run does if no answer comes by then.
+When your answer reaches the run, Cline adds a line `Answer: <your answer in a few words>` and follows it.
+A record with an `Answer:` line is closed.
+
+agentd reads the folder at each turn end and once more when the engine has stopped, and sends the records to the stage when they changed.
+The stage keeps the newest set of each run: at most 16 records, each at most 768 bytes of text.
+A longer record is cut and shows that it was cut; the file in the run's repository has all of it.
+A record is Cline's text: it changes no status, makes no link and no outcome label.
+
+### Read the open decisions
+
+```bash
+ham decisions
+ham decisions --json
+ham decisions --download open-decisions.md
+```
+
+`ham decisions` lists the open decisions of your runs, the earliest `Needed by:` time first, then by run id and path.
+A record whose time is not a UTC time of the form above comes after the timed ones, shown as written.
+Each row names the run, the record's path, the question, the options, the pick, the time, what happens without an answer and how to answer it.
+`--json` prints the stage's answer as one JSON document.
+`--download <file>` writes every open decision to that one Markdown file and writes no other file.
+A stage that predates the list says so in one sentence that names `ham update`, and the command exits 1.
+
+### Answer a decision
+
+The answer is a message to the run, the same as any other:
+
+```bash
+ham say <runId> '<your answer>'
+```
+
+This works while the run works (see "A message while Cline works"); Cline takes the message at the end of its turn, adds the `Answer:` line and follows it.
+A run that has ended has no session to take a message, so `ham decisions` shows `ham continue <runId> '<your answer>'` for it: a follow-up run starts from the delivered work with your answer as its prompt.
+
+### Turn it off
+
+The rule and the record's lines are in the pack's files on your machine: `10-lifecycle.md` (the paragraph `Decisions.`) and the `lifecycle-delivery` skill.
+Edit or remove the paragraph to change or stop it; `ham rules init` keeps a file you edited.
+`ham rules init --pack none` installs no pack, and a run then raises no decisions.
+The quick flow (`run.lifecycle_flow quick`) writes no records and raises none.
 
 ## The goal loop
 
@@ -8266,6 +8406,10 @@ The harness hosted the session, committed what Cline left in the tree, scanned t
 ```
 
 The words `committed what Cline left in the tree` stand there only when the run summary in `evidence/direct.json` says that the end of the session made a commit (`git.committedByHarness` is `true`). When the summary says it made none, the line says `made no commit at the end of the session` in their place. When the zip holds no run summary, as after a lost session, or the harness could not read `evidence/direct.json`, the line names no commit.
+
+The end commit (`harness: turn <n>`) stages the whole work tree with `git add -A`, so it takes in every file Cline left untracked and every edit it did not commit, on top of Cline's last commit (issue 1259). `EVIDENCE.md` then names what that commit took in, in the section `What the end commit took in` after `What the harness did` and its paragraphs: how many files are new, changed and removed, the paths (at most 20, then `and <k> more`), the commit below it, and that these changes came after Cline's last commit. The section is there only when the run summary says the end of the session made a commit and names the delivered head as the head it left (`git.headSha`), for a delivery of the final bundle. In every other case the file reads as before. The pull request description ends with the same section when the delivered head is such a commit; it says "the engine" in place of Cline's name, and it is left out when it would make the description longer than CodeCommit allows. The run's status and its outcome label do not change because of it.
+
+To keep a file untracked on purpose, such as a generated report, list it in the repository's `.gitignore`: `git add -A` leaves ignored files out, so the end commit does not take it in.
 
 To check the files, unpack the zip, change into its top folder and run:
 
@@ -8713,7 +8857,7 @@ Find your symptom below, then follow the fix in that row.
 | `Run: aws sso login --profile <name>` | Your IAM Identity Center sign-in has ended. | Run that command, then repeat the command that failed. |
 | `the AWS CLI was not found` or `older than 2.9.0` | SSO and assume-role profiles are read through the AWS CLI. It must be version 2.9.0 or later. | [Install or upgrade the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html). You can also set `HAMH_AWS_CLI` to a newer program's path. |
 | `did not answer within 30 seconds` | The AWS CLI took longer than the 30 seconds `ham` allows. `ham` stopped it. | Run `aws sts get-caller-identity --profile <name>` in a terminal to see why. Sign in again if needed. Then retry. |
-| `ham: config.toml: ...` or `unknown config key "<key>"; the keys are api_endpoint, region, aws_profile, default_repo, download_dir, default_model, input_wait_minutes, mouse, report_tests, run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, default_backend, customer_content, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, default_engine, update_source, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal, run.prompt_help, run.memory_guard, run.memory_guard_floor_mib, run.memory_guard_every_ms, run.idle_timeout_retries, run.content_filter_switch, run.content_filter_lower_effort, run.pr_into_base, run.wait_for_stage_update, run.keep_uploads, run.secret_repair, ui.signed_links` | The file has an unknown key or bad TOML, or you typed the wrong key. `ham config set` never overwrites an unreadable file. | Fix ~/.config/ham/config.toml by hand. The thirteen top-level file keys use camelCase: apiEndpoint, region, awsProfile, defaultRepo, downloadDir, defaultModel, defaultEngine, inputWaitMinutes, mouse, reportTests, defaultBackend, customerContent and updateSource. The fifty-two table keys use the table name and a dot: run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal, run.prompt_help, run.memory_guard, run.memory_guard_floor_mib, run.memory_guard_every_ms, run.idle_timeout_retries, run.content_filter_switch, run.content_filter_lower_effort, run.pr_into_base, run.wait_for_stage_update, run.keep_uploads, run.secret_repair and ui.signed_links. |
+| `ham: config.toml: ...` or `unknown config key "<key>"; the keys are api_endpoint, region, aws_profile, default_repo, download_dir, default_model, input_wait_minutes, mouse, report_tests, run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, default_backend, customer_content, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, default_engine, update_source, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal, run.prompt_help, run.memory_guard, run.memory_guard_floor_mib, run.memory_guard_every_ms, run.idle_timeout_retries, run.content_filter_switch, run.content_filter_lower_effort, run.pr_into_base, run.wait_for_stage_update, run.keep_uploads, run.secret_repair, ui.signed_links, run.runway_ask_hours` | The file has an unknown key or bad TOML, or you typed the wrong key. `ham config set` never overwrites an unreadable file. | Fix ~/.config/ham/config.toml by hand. The thirteen top-level file keys use camelCase: apiEndpoint, region, awsProfile, defaultRepo, downloadDir, defaultModel, defaultEngine, inputWaitMinutes, mouse, reportTests, defaultBackend, customerContent and updateSource. The fifty-three table keys use the table name and a dot: run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal, run.prompt_help, run.memory_guard, run.memory_guard_floor_mib, run.memory_guard_every_ms, run.idle_timeout_retries, run.content_filter_switch, run.content_filter_lower_effort, run.pr_into_base, run.wait_for_stage_update, run.keep_uploads, run.secret_repair, ui.signed_links and run.runway_ask_hours. |
 | `config.toml was written by a newer ham (configVersion 2); update ham (run ham update) to change it. Nothing was written`, or `ham models` or `ham runs` refusing a file with "written by a newer ham" | The file's `configVersion` is higher than your ham knows. A command wants to change the file, or a run would use keys your ham does not know. | Update ham with `ham update`. If someone else runs your stage, update ham the way you installed it (see "Client only"). Or run `ham config check`, which still runs, and remove the keys your ham does not know. |
 | `config.toml changed on disk; reloaded; nothing written` | Another program or another ham changed the file after ham read it and before ham replaced it. | Run the command again. Nothing was lost. When two writers meet, the last write wins. |
 | ``line 5, column 1: unknown key `goall` in [run]; did you mean `goal`?`` or `line 6, column 2: unknown table [serch]; did you mean [research]?` from `ham config check`, `ham doctor`, `ham models` or a start | ham does not know a key or table in the file, often because of a typo. A top-level key typed below a `[table]` line belongs to that table. | Correct the line the message names, or run `ham config unset <key>` or `ham config edit`. `ham config get`, `show`, `check`, `edit`, `docs` and `ham doctor` still run on a file with a bad key. |

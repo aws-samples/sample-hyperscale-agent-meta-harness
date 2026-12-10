@@ -50,6 +50,12 @@ pub const V1_ROUTES: &[Route] = &[
         "The models a direct run may name, the default marked (direct stage only)",
     ),
     route("GET", "/v1/runs", "listRuns", "List the caller's runs"),
+    route(
+        "GET",
+        "/v1/decisions",
+        "listDecisions",
+        "The open decision records of the caller's runs, needed-by time first (issue 1262); a record moves no run",
+    ),
     route("GET", "/v1/runs/{runId}", "getRun", "Read one run"),
     route(
         "POST",

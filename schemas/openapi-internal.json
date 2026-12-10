@@ -462,6 +462,7 @@
           "route.changed",
           "run.waiting",
           "hidden.admission",
+          "decision.records",
           "session.capabilities"
         ],
         "type": "string"
@@ -2491,7 +2492,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness internal API",
-    "version": "1.82.0"
+    "version": "1.83.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

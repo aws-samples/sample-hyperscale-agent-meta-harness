@@ -254,14 +254,31 @@ builds the payloads of all three.
   characters of each SHA-256), `Wall time`, `Tokens` and `Delivered from` (`final bundle`, `last snapshot`, or `files read back` when the plan's record says `readBack`), then `## Objective` and
   `## Cline's last message` as block quotes (a message cannot start a heading or a table), `## What the harness did` (one sentence: it
   hosted the session, committed what Cline left, scanned the commits for secrets and packaged the zip, and made no judgment; without a test
-  report it says it ran no test, with a report whose step ran it says it also ran the repository's own test commands in a clean checkout) and
-  `## Contents`. The clause about the commit follows the zip's own copy of the plan's record (issue 1112; `RecordFacts`,
+  report it says it ran no test, with a report whose step ran it says it also ran the repository's own test commands in a clean checkout),
+  `## What the end commit took in` (issue 1259, below) and `## Contents`. The clause about the commit follows the zip's own copy of the plan's record (issue 1112; `RecordFacts`,
   `render_evidence_read`; tests `tests/i1112_commit_sentence.rs`): `committed what Cline left in the tree` only when its summary says
   `git.committedByHarness` is true, `made no commit at the end of the session` when it says false, and no clause about a commit when the
   record holds no summary (`"summary": null` after a lost session). The packager writes EVIDENCE.md after it has fetched the evidence
   objects. `plan-delivery` writes the record before the packager runs; without a record the packager can read (a missing object, one over
   16 MiB, a text that is no JSON object), and from the renderer called with the request alone, the sentence names no commit either and the rest of the file is the one of earlier releases. No text of it for any outcome contains a word of
   `harness_protocol::direct::BANNED_CLAIM_WORDS` (`tests/packager_direct.rs`).
+- What the end commit took in (issue 1259; `end_commit.rs`, `EndCommit`, `Packager::end_commit`, `Gateway::with_end_commit`, `RecordFacts.head_sha`; tests
+  `tests/i1259_end_commit_files.rs`): the worker's end commit `harness: turn <n>` stages the tree with `git add -A`, so it takes in what the engine left
+  untracked or uncommitted. When the delivered head is such a commit, `EndCommit::read` walks the first parents past every copy subject to the commit
+  below (the engine's last, or the run's start: a start subject, the staged base, the commit the session counts from, a follow-up's earlier head, the
+  commit of `aimBase`, or an ancestor of one) and reads `git diff-tree --no-renames` to the head. EVIDENCE.md gets the section `## What the end commit took in`
+  after "What the harness did" (also after its paragraph on copies that could not be saved, issue 1129) and before `## Contents`: the counts (`<n> new file(s)`, `changed`, `removed`), the first seven characters of the commit below,
+  that the changes came after the engine's last commit, the paths one on a line with `new`, `changed` or `removed` (at most `MOST_NAMES`, 20, then
+  `- and <k> more`, each by `shown_path`) and `end_commit::GITIGNORE` (a file kept untracked on purpose belongs in `.gitignore`, which `git add -A`
+  leaves out). Only when the zip's record holds a summary with `git.committedByHarness` true and `git.headSha` equal to the delivered head, the head source
+  is `final`, the plan's record does not say `readBack` and the export is not flattened; otherwise, and when a read fails (logged), the file is byte for
+  byte what it was (golden files `tests/fixtures/i1259-*.txt`). `push-pr` appends the same section to the description (the engine named "the engine": the
+  gateway has no record) before it pushes, when the head is such a commit, from the request and the bundle only, so a retry sends the same text; the section is scanned with gitleaks first and is left out whole when the scan
+  flags it, cannot run, a read fails, or the description would pass `PR_DESCRIPTION_MAX_CHARS`. Nothing changes the end commit, the label or the status.
+  The tests named `i1259_cov_` of the same file run, in process so the coverage build counts them, the reads that find no end commit (only copies below
+  it, no file changed), the run whose engine made no commit, a read that fails (a git that refuses `--first-parent`) in the packager and in `push-pr`,
+  a section the scan flags (a key-shaped path built at run time) and a scan that cannot run (a wrapper that runs the pinned gitleaks for the description, then a gitleaks path that does not exist); the unit test
+  `end_commit::tests::i1259_cov_counts_and_capital` runs the private `counts` and `capital`.
 - The `Tokens` row reads `total <n> = input <n> (not cached) + output <n> + cache read <n> + cache write <n>`. The four figures are `DirectEvidence.usage` (the shared `Usage`), the
   total is their sum with saturating addition, the same sum `ham` prints on the run card and control-api prices, so the row and the card agree. A run with no usage has no row. Tests:
   `tests/packager_direct.rs`.

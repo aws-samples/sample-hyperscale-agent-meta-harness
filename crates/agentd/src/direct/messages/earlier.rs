@@ -334,7 +334,7 @@ fn tail(s: &str, max: usize) -> &str {
 }
 
 /// The longest run of backticks in `s`: a fence one longer cannot be closed by the text inside it.
-fn longest_backtick_run(s: &str) -> usize {
+pub(crate) fn longest_backtick_run(s: &str) -> usize {
     let mut best = 0;
     let mut run = 0;
     for c in s.chars() {

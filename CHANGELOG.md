@@ -6,6 +6,23 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.63] - 2026-12-09
+
+### Added
+
+- With the lifecycle pack, a run records upcoming choices only you can make, aims for about 24 hours' notice, and keeps working on its own pick. Records go in `.ham/decisions/<slug>.md` by default, with the folder named in `.ham/records` replacing `.ham`; runs write none in the quick flow or when `.ham/records` says `off`. An `Answer:` line closes the record.
+- `ham decisions` lists open decisions from your runs, earliest `Needed by:` time first. `--json` prints one JSON document, and `--download <file>` saves all open decisions to one Markdown file. The stage keeps up to 16 records per run, each at most 768 bytes.
+- `ham watch --session <name> --oldest` waits for an unacknowledged transition, prints the oldest one, and exits. Each call prints the same transition until you acknowledge it with `--ack`. You cannot combine `--oldest` with `--once` or `--ack`.
+- `ham runs` prints the estimated hours left for queued and working runs and when the queue will run out in local time. The estimate goes to standard error, and `ham runs --json` includes it as `runway`, or `runways` with multiple backends. `--no-runway` leaves it out.
+- When the runway's shown hours are below `run.runway_ask_hours`, `ham runs` suggests a command to queue work. The setting takes 0 to 720 whole hours (24 by default, 0 off), and `--no-runway` leaves the ask out in either format. In `ham runs --json`, `runwayAsk` holds `belowHours` (the setting), `hours` (the shown hours), and `after` (the run expected to end last, left out when nothing is queued).
+- `EVIDENCE.md` adds `What the end commit took in` only for a final bundle delivery whose run summary reports a harness commit at session end and records the delivered head as the session's final head. It counts new, changed and removed files, lists up to 20 paths, and names the commit below it. The pull request description includes the same section if it fits.
+
+### Changed
+
+- `ham say <run> '<text>' --next` now works on a run waiting to start with `--start-at` or `--after`. The stage stores the message for the coding agent's first prompt. On such a run, `--now` exits 1 and sends nothing.
+
+### Fixed
+
 ## [5.62] - 2026-12-09
 
 ### Added

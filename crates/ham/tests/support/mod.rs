@@ -175,6 +175,8 @@ pub struct Inner {
     /// Issue 1245: the list of runs is served from this copy of the Run items when set ([`Mem::freeze_list`]), as the owner index GSI1
     /// serves it a moment after a write: a run's `watchAcks` there are the ones from before the copy. The read of one run reads the table.
     pub list_copy: Option<BTreeMap<String, RunItem>>,
+    /// Issue 1262: the decision items by run (`RUN#<run>` / `DECISIONS#direct`).
+    pub decisions: BTreeMap<String, harness_protocol::decisions::DecisionsItem>,
 }
 
 /// A query component with its `%XX` escapes decoded, as API Gateway hands it to the function (a client sends a space as `%20`); a sequence that is
@@ -374,6 +376,12 @@ impl Store for Mem {
     }
     async fn get_run(&self, run_id: &str) -> Result<Option<RunItem>, StoreError> {
         Ok(self.inner.lock().unwrap().runs.get(run_id).cloned())
+    }
+    async fn decisions_of(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
+        Ok(self.inner.lock().unwrap().decisions.get(run_id).cloned())
     }
     async fn queue_for_update(&self, run_id: &str) -> Result<Option<String>, StoreError> {
         let mut g = self.inner.lock().unwrap();
@@ -1616,6 +1624,8 @@ pub struct Faults {
     pub predates_watch_session: std::sync::atomic::AtomicBool,
     /// Issue 1245: `POST /v1/runs/{id}/watch/ack` is answered as a stage of a release before the route: 404 `no such route`.
     pub ack_route_missing: std::sync::atomic::AtomicBool,
+    /// Issue 1262: `GET /v1/decisions` is answered as a stage of a release before the route: 404 `no such route`.
+    pub decisions_missing: std::sync::atomic::AtomicBool,
     /// Events reads: answer 503 this many times.
     pub events_503: AtomicU32,
     /// The read of one run (`GET /v1/runs/{id}`, not its events): answer 500 this many times.
@@ -1825,6 +1835,9 @@ impl Fake {
             && v1_path.ends_with("/watch/ack")
             && self.faults.ack_route_missing.load(Ordering::SeqCst)
         {
+            return api_error(404, "not-found", "no such route");
+        }
+        if v1_path == "/v1/decisions" && self.faults.decisions_missing.load(Ordering::SeqCst) {
             return api_error(404, "not-found", "no such route");
         }
         if v1_path == "/v1/direct/runs/check" && self.faults.check_missing.load(Ordering::SeqCst) {

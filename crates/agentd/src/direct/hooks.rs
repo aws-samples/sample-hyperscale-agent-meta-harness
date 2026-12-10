@@ -18,6 +18,7 @@
 //! | [`DirectHook::on_turn_end`] | a prompt (with its retries) ended: is the run done? (also after a module's [`DriverCtl::interrupt`]) | the next prompt, the end of the run, or a hold ([`TurnVote::Wait`], [`TurnVote::WaitIdle`]) |
 //! | [`DirectHook::on_seal`] | everything else says the run is over: the one atomic last question | the next prompt |
 //! | [`DirectHook::on_resume`] | the retry ladder is about to send its resume sentence, the next prompt of a retry chain (issue 1233) | words sent after the sentence in the same prompt |
+//! | [`DirectHook::on_first_prompt`] | the run's first prompt is about to go out, in turn 1 only (issue 1257) | words sent after the prompt in the same prompt |
 //! | [`DirectHook::round_open`] | the user's cancel is up and no vote came back (no module was asked for one, or the cancel came up while the modules were asked and no work wait was heard), at the first stop of a run or of a fresh session or, at a later stop, beside a hold that was not the engine at work, about a prompt that the engine answered by itself and that no cancel was written to; the question carries the count of prompts the driver has begun in the engine process that runs now, started from the highest run of [`DirectHook::highest_run`] when a fresh session kept the process (issue 1035) | nothing; a `true` makes the stop the user's |
 //! | [`DirectHook::highest_run`] | a fresh session keeps the engine process (issue 1035): the highest run number of the engine's runs the module sees, which starts the count the question about an open round is put with | nothing |
 //! | [`DirectHook::usage_outside_prompts`] | the engine is reaped, before the run's usage is set | adds to the run's usage |
@@ -775,6 +776,21 @@ pub fn resume_with(resume: &str, words: &str) -> String {
     format!("{resume}\n\n{words}")
 }
 
+/// Issue 1257: the run's first prompt is about to go out (turn 1, the first session of the run): the user's task, byte for byte. A module
+/// may hand the driver words to send after it in the same prompt ([`DirectHook::on_first_prompt`]).
+#[derive(Debug)]
+pub struct FirstPromptAsk<'a> {
+    /// The prompt the driver sends.
+    pub prompt: &'a str,
+    /// What is left of the run's deadline.
+    pub time_left: Duration,
+}
+
+/// The first prompt that carries `words` ([`DirectHook::on_first_prompt`]): the prompt, a blank line, then the words.
+pub fn first_prompt_with(prompt: &str, words: &str) -> String {
+    format!("{prompt}\n\n{words}")
+}
+
 /// `on_shutdown`: the engine is gone and nothing else writes the work tree.
 #[derive(Debug)]
 pub struct Shutdown<'a> {
@@ -910,6 +926,16 @@ pub trait DirectHook: Send + Sync {
     /// Issue 1233: the retry ladder is about to send its resume sentence: words to send after it in the same prompt ([`resume_with`]), or
     /// `None`. Only the first module that answers is heard; past [`Limits::decision`] the module is switched off and counts as `None`.
     fn on_resume<'a>(&'a self, _ask: &'a ResumeAsk<'a>) -> BoxFuture<'a, Option<String>> {
+        ready(None)
+    }
+
+    /// Issue 1257: the run's first prompt is about to go out: words to send after it in the same prompt ([`first_prompt_with`]), or
+    /// `None`. Asked once per run, only in turn 1, before the first prompt of its first session. Only the first module that answers is
+    /// heard; past [`Limits::decision`] the module is switched off and counts as `None`.
+    fn on_first_prompt<'a>(
+        &'a self,
+        _ask: &'a FirstPromptAsk<'a>,
+    ) -> BoxFuture<'a, Option<String>> {
         ready(None)
     }
 
@@ -1188,6 +1214,7 @@ impl Hooks {
             crate::direct::engine_config::hook(env),
             crate::direct::skills::hook(env),
             crate::direct::continue_from::hook(env),
+            crate::direct::decisions::hook(env),
             crate::direct::report::hook(env),
             crate::direct::messages::hook_telling(env, feed.clone()),
         ];
@@ -1379,6 +1406,26 @@ impl Hooks {
             }
         }
         resume.to_string()
+    }
+
+    /// Issue 1257: the run's first prompt: `prompt` itself, or [`first_prompt_with`] the words of the first module that answers
+    /// [`DirectHook::on_first_prompt`]. With no module it awaits nothing.
+    pub async fn first_prompt(&self, prompt: &str, time_left: Duration) -> String {
+        let i = &self.inner;
+        let ask = FirstPromptAsk { prompt, time_left };
+        for slot in i.live() {
+            match i
+                .call("on_first_prompt", i.limits.decision, || {
+                    slot.hook.on_first_prompt(&ask)
+                })
+                .await
+            {
+                Ok(Some(words)) => return first_prompt_with(prompt, &words),
+                Ok(None) => {}
+                Err(why) => i.disable(slot, &why),
+            }
+        }
+        prompt.to_string()
     }
 
     pub async fn turn_end(&self, end: &TurnEnd<'_>) -> TurnVote {

@@ -214,6 +214,7 @@ const OPT_WATCH_SESSION: &str = "Watch every run started with --session <name> i
 const OPT_WATCH_HEARTBEAT: &str =
     "With --session: the seconds between two heartbeat lines, 1 to 86400; the default is 60.";
 const OPT_WATCH_STALE_AFTER: &str = "With --session: the seconds without a complete read after which the watch says it is stale and exits 1, 1 to 86400; the default is 300.";
+const OPT_WATCH_OLDEST: &str = "With --session: wait until the session holds a transition nobody acknowledged, print the oldest one as one line and exit 0; until then heartbeat lines, and the stale line and exit 1 as a watch does. The next call prints the same transition until you acknowledge it with --ack, then the next one. It only reads.";
 const OPT_WATCH_ACK: &str = "With --session: record on the stage that you read the transition with this id, so later watches of the session leave it out; the same id twice is recorded once.";
 const OPT_WATCH_NO_DOWNLOAD: &str = "Follow the run in lines until it ends and download nothing; the exit code is still the run's. ham pull <runId> downloads the zip later.";
 const OPT_WATCH_ONCE: &str = "Read the run once, print the line a follow prints first and return with the exit code of the run's state; nothing is downloaded. With --json the line is the run's state as JSON, with the time and number of its newest saved copy and the turns of each agent.";
@@ -235,8 +236,9 @@ const EXIT_STALLED: &str = "The run is stalled: it lost its progress (the sessio
 const EXIT_NOTE: &str =
     "Exit codes 10 to 16 describe the run states returned by ham watch and a start line.";
 const MORE: &str = "Read command help with ham help <command> or ham <command> --help.\nPrint the ham version with ham --version.\nOpen the terminal app with ham and no arguments.";
-const ABOUT_RUNS: &str = "Each row shows the run id, state and phase, target, start time, and any run name and tags. Runs started by automated checks are hidden unless you request them.";
+const ABOUT_RUNS: &str = "Each row shows the run id, state and phase, target, start time, and any run name and tags. Runs started by automated checks are hidden unless you request them. A line on standard error after the list shows the runway: the hours until the queued and working runs are expected to end, and when. Each run is counted at the measured median time of your last delivered runs (at most 20), or at the 24-hour limit of a run when none has delivered; it is an estimate, not a promise. With run.runway_ask_hours (24 by default, 0 off), ham runs also asks for more work when the runway is below that many hours: one more line names what to type to queue it.";
 const OPT_RUNS_PROBES: &str = "Include runs started by automated checks.";
+const OPT_RUNS_NO_RUNWAY: &str = "Leave out the runway line and the runway member of --json.";
 const OPT_RESUME_ALL: &str =
     "Resume every paused and stalled run in your list that has not been resumed already.";
 const OPT_RESUME_DRY_RUN: &str =
@@ -248,6 +250,9 @@ const ABOUT_MODELS: &str =
     "The built-in model list works offline. The list marks the default model.";
 const OPT_MODELS_SERVER: &str =
     "Ask the service in your AWS account for its model list instead of the built-in list.";
+const ABOUT_DECISIONS: &str = "A run writes a choice only you can make to .ham/decisions/<slug>.md with a needed-by time and works on with its own pick. Each row names the run, the question, the pick, the time and what the run does without an answer. Answer a run that works with ham say <runId> '<text>'; answer a run that ended with ham continue <runId> '<text>'.";
+const OPT_DECISIONS_DOWNLOAD: &str =
+    "Write every open decision to this one Markdown file and write nothing else.";
 const ABOUT_PR: &str = "Use this for runs that target a CodeCommit repository.";
 const ABOUT_PULL: &str = "The default download is the zip. Files go to download_dir when set, otherwise your current folder.";
 const OPT_PULL_ARTIFACT: &str = "Choose zip (default), evidence (a zip without source), or partial. The partial option finds nothing for runs started with --direct.";
@@ -287,10 +292,10 @@ const OPT_CONFIG_DRY_RUN: &str = "List the files that would be copied and write 
 const ABOUT_ENGINE: &str = "Each coding engine keeps its settings in ~/.config/ham/engines/<name>.toml. Use ham engine <name> init for a template with every key commented out; ham engine <name> check validates the file without sending anything.";
 const OPT_ENGINE_REPLACE: &str =
     "Replace an existing coding-agent settings file with the imported file.";
-const ABOUT_SAY: &str = "Use ham say <runId> <text>, or give - as the text to read standard input. The text is your answer to the coding agent's open question, and the command waits up to 20 seconds for the agent to take it. When no question is open on an active run, --next sends the text to the agent as a message after its current turn, and --now sends it as an interrupt of the turn.";
-const OPT_SAY_NEXT: &str = "With no open question on an active run, send the text to the coding agent as a message after its current turn.";
+const ABOUT_SAY: &str = "Use ham say <runId> <text>, or give - as the text to read standard input. The text is your answer to the coding agent's open question, and the command waits up to 20 seconds for the agent to take it. When no question is open on an active run, --next sends the text to the agent as a message after its current turn, and --now sends it as an interrupt of the turn. A run that waits to start (--after or --start-at) takes --next: the coding agent gets the text with its first prompt.";
+const OPT_SAY_NEXT: &str = "With no open question on an active run, send the text to the coding agent as a message after its current turn. On a run that waits to start, it queues the text for the run's first prompt.";
 const OPT_SAY_STATUS: &str = "Show each message you sent to the run with the state and the reason the control plane stored, also after the run has ended; it takes no text.";
-const OPT_SAY_NOW: &str = "With no open question on an active run, send the text as a message that interrupts the coding agent's current turn.";
+const OPT_SAY_NOW: &str = "With no open question on an active run, send the text as a message that interrupts the coding agent's current turn. A run that waits to start has no turn to interrupt; use --next.";
 const OPT_REQUEST: &str =
     "Choose the question id to answer; by default, ham finds the open question.";
 const OPT_NO_WAIT: &str = "Return as soon as your answer is queued.";
@@ -425,7 +430,8 @@ fn forms(name: &str) -> Vec<String> {
         "lifecycle" => split(LIFECYCLE_FORMS),
         "config" => split(CONFIG_FORMS),
         "engine" => split(ENGINE_FORMS),
-        "runs" => fixed(&["ham runs [--probes]"]),
+        "runs" => fixed(&["ham runs [--probes] [--no-runway]"]),
+        "decisions" => fixed(&["ham decisions [--json] [--download <file>]"]),
         "watch" => {
             let mut all = fixed(&["ham watch [<runId>] [--no-download] [--once]"]);
             all.extend(fixed(&crate::command::WATCH_SESSION_FORMS));
@@ -477,6 +483,7 @@ fn forms(name: &str) -> Vec<String> {
 fn about(name: &str) -> &'static str {
     match name {
         "runs" => ABOUT_RUNS,
+        "decisions" => ABOUT_DECISIONS,
         "watch" => ABOUT_WATCH,
         "cancel" => ABOUT_CANCEL,
         "models" => ABOUT_MODELS,
@@ -516,11 +523,15 @@ fn sections(name: &str) -> Vec<Section> {
         vec![("Options:".to_string(), all)]
     };
     match name {
-        "runs" => with_json(&[("--probes", OPT_RUNS_PROBES)]),
+        "runs" => with_json(&[
+            ("--probes", OPT_RUNS_PROBES),
+            ("--no-runway", OPT_RUNS_NO_RUNWAY),
+        ]),
         "watch" => with_json(&[
             ("--no-download", OPT_WATCH_NO_DOWNLOAD),
             ("--once", OPT_WATCH_ONCE),
             ("--session <name>", OPT_WATCH_SESSION),
+            ("--oldest", OPT_WATCH_OLDEST),
             ("--heartbeat <seconds>", OPT_WATCH_HEARTBEAT),
             ("--stale-after <seconds>", OPT_WATCH_STALE_AFTER),
             ("--ack <runId>:<transitionId>", OPT_WATCH_ACK),
@@ -533,6 +544,7 @@ fn sections(name: &str) -> Vec<Section> {
             ("--wait <minutes>", OPT_UPDATE_WAIT),
         ]),
         "cancel" => with_json(&[("--discard", OPT_CANCEL_DISCARD)]),
+        "decisions" => with_json(&[("--download <file>", OPT_DECISIONS_DOWNLOAD)]),
         "models" => with_json(&[("--server", OPT_MODELS_SERVER)]),
         "pull" => with_json(&[
             ("--artifact zip|partial|evidence", OPT_PULL_ARTIFACT),

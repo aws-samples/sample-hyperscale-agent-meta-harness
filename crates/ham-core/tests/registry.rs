@@ -23,6 +23,8 @@ const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 fn samples() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
     vec![
         ("runs", vec![vec![], vec!["--probes"]]),
+        // Issue 1262: the list reads; `--download` writes one file.
+        ("decisions", vec![vec![], vec!["--download", "open.md"]]),
         (
             "watch",
             vec![

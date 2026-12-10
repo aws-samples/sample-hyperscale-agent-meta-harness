@@ -35,13 +35,13 @@ fn start(extra: Value) -> Result<StartDirectRunRequest, serde_json::Error> {
 }
 
 #[test]
-fn b866_the_protocol_is_1_82_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.82.0");
+fn b866_the_protocol_is_1_83_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.83.0");
     let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
         .into_iter()
         .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.82.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.82.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.83.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.83.0");
 }
 
 #[test]

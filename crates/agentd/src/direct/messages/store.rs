@@ -514,13 +514,20 @@ impl MemoryStore {
                 return Err(StoreError::fatal("stale worker generation"));
             }
             if s.epoch.as_deref() != Some(epoch) {
+                // Issue 1257: the first session is not a change of session: a message written before any session (no epoch) belongs
+                // to it, as the message ledger's session report gives it; every other message of another session is held.
+                let first = s.epoch.is_none();
                 s.epoch = Some(epoch.to_string());
                 for i in s
                     .items
                     .iter_mut()
                     .filter(|i| i.state == State::Pending && i.msg.epoch != epoch)
                 {
-                    i.set(State::Held);
+                    if first && i.msg.epoch.is_empty() {
+                        i.msg.epoch = epoch.to_string();
+                    } else {
+                        i.set(State::Held);
+                    }
                 }
             }
         }

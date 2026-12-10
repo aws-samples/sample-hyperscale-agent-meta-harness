@@ -70,6 +70,8 @@ fn every_subcommand_typed_either_way_is_what_the_shell_parses() {
         let mut v: Vec<(Vec<&str>, String, String)> = vec![
             plain(vec!["runs"]),
             plain(vec!["runs", "--probes"]),
+            plain(vec!["decisions"]),
+            plain(vec!["decisions", "--download", "open.md"]),
             plain(vec!["watch", RUN]),
             plain(vec!["cancel", RUN]),
             plain(vec!["models"]),

@@ -80,8 +80,8 @@ use crate::BoxFuture;
 use crate::acp::{Dir, Watched};
 use crate::direct::goal::rounds::{RoundLine, RoundsReader};
 use crate::direct::hooks::{
-    DirectHook, DriverCtl, EngineStop, Event, Finalize, HookEnv, ResumeAsk, Shutdown, StartupCtx,
-    SummaryCtx, TurnEnd, TurnVote, Wire, resume_with,
+    DirectHook, DriverCtl, EngineStop, Event, Finalize, FirstPromptAsk, HookEnv, ResumeAsk,
+    Shutdown, StartupCtx, SummaryCtx, TurnEnd, TurnVote, Wire, first_prompt_with, resume_with,
 };
 use crate::direct::retry::RESUME_PROMPT_INTERRUPTED;
 use crate::events::EventRecorder;
@@ -406,6 +406,9 @@ struct Inner {
     heard: OnceLock<Arc<crate::direct::hooks::UserMessages>>,
     /// The reader of the observer's log ([`Wiring::rounds`]) and the start lines it has read so far.
     runs: Mutex<Option<(RoundsReader, u64)>>,
+    /// Issue 1257: the machine is the run's first (`HookEnv.turn` 1, set at the startup): its first prompt may carry a message the user
+    /// sent before the run started ([`DirectHook::on_first_prompt`]). Taken by that one question.
+    first_turn: AtomicBool,
 }
 
 /// The module.
@@ -529,6 +532,7 @@ impl MessagesHook {
                 pretend_open: AtomicBool::new(false),
                 heard: OnceLock::new(),
                 runs: Mutex::new(None),
+                first_turn: AtomicBool::new(false),
             }),
         })
     }
@@ -1139,6 +1143,41 @@ impl Inner {
         }
     }
 
+    /// Issue 1257: before the run's first prompt, with no hand-out yet: the claim without an id ([`MessageStore::held`]) claims the next
+    /// message pending in this session, and a message of the current session that the module does not know goes to `ready`, the way
+    /// [`Inner::reconcile`] takes one over. A claimed message of another session is given back. A failed question is a claim whose answer
+    /// may be lost: the seal asks again.
+    async fn adopt_first(&self, epoch: &str) {
+        let held = match self.quick("held", || self.store.held(epoch)).await {
+            Ok(h) => h,
+            Err(e) => {
+                self.lock().claim_unsure = true;
+                self.failed("asking for a message before the first prompt", &e);
+                return;
+            }
+        };
+        for h in held {
+            let id = h.message.id.clone();
+            let adopt = {
+                let mut st = self.lock();
+                if st.handled.contains(&id) || st.ready.iter().any(|m| m.id == id) {
+                    continue;
+                }
+                st.queue.remove(&id);
+                if h.current_session && st.epoch.as_deref() == Some(epoch) {
+                    st.stats.claims += 1;
+                    st.ready.push_back(h.message);
+                    true
+                } else {
+                    false
+                }
+            };
+            if !adopt {
+                self.give_back(&id).await;
+            }
+        }
+    }
+
     /// Waits (bounded) for the claims an interrupt is making.
     async fn settle_claims(&self) {
         self.settle_claims_for(self.settings.store_timeout * 2)
@@ -1704,6 +1743,17 @@ fn done_looking(end: &TurnEnd<'_>) -> bool {
     matches!(&end.raw.watched, Watched::Done(Ok(d)) if d.stop_reason == "end_turn")
 }
 
+/// Issue 1257: the line before the user's words in the run's first prompt ([`first_prompt_words`]).
+pub const BEFORE_START_HEAD: &str = "The user sent this message to the run before it started. It is the user's own words, like the task. \
+It stands between two lines of backticks; what stands between them is that one message.";
+
+/// Issue 1257: the words the first prompt carries after the task for a message the user sent before the run started: [`BEFORE_START_HEAD`],
+/// then the text in a fence one backtick longer than the longest run of backticks in it (at least three), so the text cannot close it.
+pub fn first_prompt_words(text: &str) -> String {
+    let fence = "`".repeat((earlier::longest_backtick_run(text) + 1).max(3));
+    format!("{BEFORE_START_HEAD}\n{fence}text\n{text}\n{fence}")
+}
+
 impl DirectHook for MessagesHook {
     fn name(&self) -> &'static str {
         "messages"
@@ -1765,6 +1815,10 @@ impl DirectHook for MessagesHook {
                 None => wiring,
             };
             self.bind(wiring);
+            // Issue 1257: only the run's first machine may add a message to its first prompt.
+            self.inner
+                .first_turn
+                .store(ctx.env.turn == 1, Ordering::SeqCst);
             // Issue 1163: a later machine of the run tells the goal module what the control plane holds as delivered before it, so the
             // goal of this machine's loop has the messages its first prompt carries. Only those the harness vouches for: a record read
             // from the run's storage is quoted as data in the first prompt and never joins the goal.
@@ -2188,6 +2242,86 @@ impl DirectHook for MessagesHook {
                         "message {id} goes out with the resume of the retry ladder"
                     ));
                     Some(text)
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// Issue 1257: the run's first prompt is about to go out (turn 1 only). A `next` message the user sent before the run started (to a
+    /// run the stage held, which the first session adopted) is claimed now and goes out inside that prompt, after the task, under
+    /// [`BEFORE_START_HEAD`] and in a fence its text cannot close; the acknowledgement of the prompt ([`Event::PromptSent`]) marks it
+    /// delivered in turn 1. The hand-out of the events response may not have come yet, so with an empty queue the module asks for what it
+    /// may claim without an id ([`MessageStore::held`]), which claims the next pending message. One message at most: the next goes out at
+    /// the first turn end, as before. Nothing is claimed in a later machine, after the user's cancel, while a `now` message waits, or when
+    /// the allowance or the time left says no; with nothing pending the prompt is unchanged.
+    fn on_first_prompt<'a>(&'a self, ask: &'a FirstPromptAsk<'a>) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let i = &self.inner;
+            if !i.first_turn.swap(false, Ordering::SeqCst) || !i.usable() || i.cancelled() {
+                return None;
+            }
+            {
+                let st = i.lock();
+                if st.queue.has_now()
+                    || !st.ready.is_empty()
+                    || st.voted.is_some()
+                    || st.interrupting.is_some()
+                    || st.sealed
+                    || st.terminal
+                    || st.closing
+                {
+                    return None;
+                }
+            }
+            if i.claiming.load(Ordering::SeqCst) > 0 {
+                return None;
+            }
+            // The question before the first prompt is bounded: a store that is slow to answer delays the task by at most this, and the
+            // message then goes out at the first turn end, as before. A question cut off may have claimed: the seal asks again.
+            let bound = i.settings.store_timeout;
+            let asked = tokio::time::timeout(bound, async {
+                let epoch = i.sync_epoch().await?;
+                if i.lock().queue.is_empty() {
+                    i.adopt_first(&epoch).await;
+                }
+                Some(())
+            })
+            .await;
+            match asked {
+                Ok(Some(())) => {}
+                Ok(None) => return None,
+                Err(_) => {
+                    i.lock().claim_unsure = true;
+                    i.log("the question for a message before the first prompt took too long; the prompt goes out as it is");
+                    return None;
+                }
+            }
+            // Only a `next` message goes out with the task; an interrupt the question claimed waits for the turn end, as before.
+            {
+                let st = i.lock();
+                let next_first = match st.ready.front() {
+                    Some(m) => m.mode == Mode::Next,
+                    None => st.queue.peek().is_some_and(|n| n.mode == Mode::Next),
+                };
+                if !next_first {
+                    return None;
+                }
+            }
+            let until = Instant::now() + ask.time_left;
+            match i.next_message(until, false).await? {
+                TurnVote::Prompt(text) => {
+                    let words = first_prompt_words(&text);
+                    let prompt = first_prompt_with(ask.prompt, &words);
+                    let id = {
+                        let mut st = i.lock();
+                        st.voted_prompt = Some(prompt);
+                        st.voted.as_ref().map(|m| m.id.clone()).unwrap_or_default()
+                    };
+                    i.log(&format!(
+                        "message {id} was sent before the run started; it goes out with the first prompt"
+                    ));
+                    Some(words)
                 }
                 _ => None,
             }

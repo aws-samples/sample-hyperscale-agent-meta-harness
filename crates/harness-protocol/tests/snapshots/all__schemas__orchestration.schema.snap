@@ -96,6 +96,47 @@ expression: value
       },
       "type": "object"
     },
+    "DecisionFile": {
+      "description": "One file of the folder as agentd read it: its path relative to the repository and its text (cut to [`MAX_RECORD_BYTES`]).",
+      "properties": {
+        "cut": {
+          "description": "The text was longer and was cut; it ends with [`CUT_MARKER`].",
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "text"
+      ],
+      "type": "object"
+    },
+    "DecisionRecordsPayload": {
+      "description": "The payload of `decision.records` (agent authority): every record of the folder at the moment agentd read it, in path order.",
+      "properties": {
+        "omitted": {
+          "description": "Files of the folder left out by [`MAX_RECORDS`], [`MAX_PATH_BYTES`] or [`MAX_PAYLOAD_BYTES`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "records": {
+          "items": {
+            "$ref": "#/$defs/DecisionFile"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "records"
+      ],
+      "type": "object"
+    },
     "DeliveryPrPayload": {
       "description": "`delivery.pr`.",
       "properties": {
@@ -608,6 +649,10 @@ expression: value
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The `orchestration.schema.json` contract document.",
   "properties": {
+    "decision_records": {
+      "$ref": "#/$defs/DecisionRecordsPayload",
+      "description": "`decision.records` (1.83.0, issue 1262): written by agentd, an agent-authority event."
+    },
     "delivery_pr": {
       "$ref": "#/$defs/DeliveryPrPayload"
     },
@@ -642,7 +687,8 @@ expression: value
     "run_completed",
     "run_aborted",
     "session_started",
-    "session_capabilities"
+    "session_capabilities",
+    "decision_records"
   ],
   "title": "OrchestrationContract",
   "type": "object"

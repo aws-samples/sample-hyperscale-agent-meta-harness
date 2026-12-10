@@ -35,6 +35,7 @@ expression: value
         "route.changed",
         "run.waiting",
         "hidden.admission",
+        "decision.records",
         "session.capabilities"
       ],
       "type": "string"

@@ -95,6 +95,8 @@ mod i1226_outgoing_follow_ups;
 
 mod i1233_messages_not_delivered;
 
+mod i1259_end_commit_files;
+
 mod i683_build_stop_evidence;
 
 mod lambda_glue;

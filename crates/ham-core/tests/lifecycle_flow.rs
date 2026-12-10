@@ -130,8 +130,8 @@ const OLD_CHECK_SKILL_1_23_0: &str =
 const PINS: [(LifecycleFlow, usize, &str); 3] = [
     (
         LifecycleFlow::Full,
-        9667,
-        "aa221c192beef4535eaeba4e453ed94715ad4ada3f6ae3f2d8093b7e547f77f3",
+        10219,
+        "1e1423fbd3fc837c69e2e31464c47d4161df3bec3be0981c7991c839f66b04f9",
     ),
     (
         LifecycleFlow::Quick,
@@ -140,8 +140,8 @@ const PINS: [(LifecycleFlow, usize, &str); 3] = [
     ),
     (
         LifecycleFlow::Auto,
-        12331,
-        "ed5d1e576634d43fb170c0a766a99bf75da8352ed4a84bc8534e82f8b0879826",
+        12883,
+        "d2a78cadd906eafbc171d97a00f56bceb7a787cc7a34226b6f068742b05464e5",
     ),
 ];
 
@@ -191,9 +191,9 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_final_message_row() {
-    assert_eq!(Key::ALL.len(), 65);
-    assert_eq!(ROWS.len(), 65);
-    assert_eq!(KEYS.len(), 65);
+    assert_eq!(Key::ALL.len(), 66);
+    assert_eq!(ROWS.len(), 66);
+    assert_eq!(KEYS.len(), 66);
     assert_eq!(Key::ALL[21], Key::RunFinalMessage);
     assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
     let row = Key::RunLifecycleFlow.row();
@@ -389,9 +389,9 @@ fn the_texts_differ_and_stay_inside_their_caps() {
         pack::contract_text(LifecycleFlow::Quick),
     );
     assert!(auto != full && auto != quick && full != quick);
-    assert!(full.len() <= 9700, "{}", full.len());
+    assert!(full.len() <= 10300, "{}", full.len());
     assert!(quick.len() <= 7100, "{}", quick.len());
-    assert!(auto.len() <= 12400, "{}", auto.len());
+    assert!(auto.len() <= 12900, "{}", auto.len());
     // Rendering is a pure function of the setting: the same word, the same bytes.
     for flow in LifecycleFlow::ALL {
         assert_eq!(pack::contract_text(flow), pack::contract_text(flow));
@@ -593,8 +593,8 @@ fn the_history_names_the_1_2_0_contract_and_an_install_of_any_flow_replaces_it()
 }
 
 #[test]
-fn the_pack_is_version_1_25_0_and_its_contract_is_the_auto_text() {
-    assert_eq!(pack::version(), "1.25.0");
+fn the_pack_is_version_1_26_0_and_its_contract_is_the_auto_text() {
+    assert_eq!(pack::version(), "1.26.0");
     let lock: serde_json::Value = serde_json::from_str(pack::LOCK).unwrap();
     assert_eq!(
         lock["files"]["AGENTS.md"].as_str(),
@@ -1372,6 +1372,81 @@ fn i700_the_history_names_the_1_23_0_texts_and_an_install_of_any_flow_replaces_t
             );
         }
     }
+}
+
+// The `auto` and `full` texts of pack 1.25.0 and its delivery skill, before a decision only the user can make was raised ahead as a record
+// (issue 1262, pack 1.26.0): the pack lists `auto` and the skill, and `lock.py --earlier` lists `full`. The `quick` text did not change.
+const OLD_AUTO_1_25_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.25.0-AGENTS.md.txt");
+const OLD_FULL_1_25_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.25.0-AGENTS-full.md.txt");
+const OLD_DELIVERY_SKILL_1_25_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.25.0-lifecycle-delivery-SKILL.md.txt");
+
+#[test]
+fn i1262_rules_init_replaces_an_unedited_1_25_0_copy_and_keeps_an_edited_one() {
+    assert_eq!(pack::version(), "1.26.0");
+    for (label, old) in [("auto", OLD_AUTO_1_25_0), ("full", OLD_FULL_1_25_0)] {
+        assert_eq!(
+            History::pack().earlier_version("AGENTS.md", old.as_bytes()),
+            Some("1.25.0"),
+            "{label}"
+        );
+        assert!(!old.contains(".ham/decisions"), "{label}");
+        for flow in LifecycleFlow::ALL {
+            let rule = scratch(&format!("rule-1-25-0-{label}-{}", flow.word()));
+            std::fs::write(rule.join(pack::CONTRACT_RULE), old).unwrap();
+            assert_eq!(
+                pack::install_rule(&rule, pack::CONTRACT_RULE, pack::contract_text(flow)).unwrap(),
+                Installed::Updated {
+                    was: "1.25.0".to_string()
+                },
+                "{label} to {}",
+                flow.word()
+            );
+            let now = std::fs::read_to_string(rule.join(pack::CONTRACT_RULE)).unwrap();
+            assert_eq!(now, pack::contract_text(flow));
+            assert_eq!(
+                now.contains(".ham/decisions/<slug>.md"),
+                flow != LifecycleFlow::Quick,
+                "{label} to {}",
+                flow.word()
+            );
+            let edited = format!("{old}\n- my own line\n");
+            std::fs::write(rule.join(pack::CONTRACT_RULE), &edited).unwrap();
+            assert_eq!(
+                pack::install_rule(&rule, pack::CONTRACT_RULE, pack::contract_text(flow)).unwrap(),
+                Installed::KeptEdited,
+                "{label} to {}",
+                flow.word()
+            );
+        }
+    }
+    let path = ".agents/skills/lifecycle-delivery/SKILL.md";
+    let old = OLD_DELIVERY_SKILL_1_25_0;
+    assert_eq!(
+        History::pack().earlier_version(path, old.as_bytes()),
+        Some("1.25.0")
+    );
+    let current = pack::files().iter().find(|f| f.path == path).unwrap();
+    assert!(current.content.contains(".ham/decisions/"));
+    let skills = scratch("i1262-delivery-skill");
+    let file = skills.join("lifecycle-delivery").join("SKILL.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, old).unwrap();
+    assert_eq!(
+        pack::install_skill_file(&skills, "lifecycle-delivery", "SKILL.md", current.content)
+            .unwrap(),
+        Installed::Updated {
+            was: "1.25.0".to_string()
+        }
+    );
+    std::fs::write(&file, format!("{old}\n# my own line\n")).unwrap();
+    assert_eq!(
+        pack::install_skill_file(&skills, "lifecycle-delivery", "SKILL.md", current.content)
+            .unwrap(),
+        Installed::KeptEdited
+    );
 }
 
 #[test]

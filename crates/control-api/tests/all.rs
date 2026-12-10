@@ -143,6 +143,9 @@ mod i1212_model_quota;
 
 mod i1217_fetch_base;
 
+mod i1257_held_run_message;
+mod i1262_decisions_route;
+
 mod input;
 
 mod input_aws;

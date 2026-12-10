@@ -95,6 +95,27 @@ fn rejected_words(engine: Option<&str>, reason: Option<RejectReason>) -> String 
     .to_string()
 }
 
+/// Issue 1257: the words of a pending `next` message to a run the stage holds, stored before its first session
+/// ([`held_status_line`]; `{engine}` is the engine's name).
+pub const FIRST_PROMPT_WORDS: &str = "waiting for the run to start: the run has not started, and {engine} gets it with its first prompt";
+
+/// Issue 1257: whether `m` was stored before any session of the run took it: the control plane names no session for it (`epoch` absent,
+/// session number 0).
+pub fn before_first_session(m: &MessageView) -> bool {
+    m.epoch.is_none() && m.epoch_no == 0
+}
+
+/// Issue 1257: [`status_line_for`] for a run the stage holds (an active run with a start condition: `--after`, `--start-at` or the
+/// stage's update). A pending `next` message that no session has taken goes out with the run's first prompt, and the words say so
+/// ([`FIRST_PROMPT_WORDS`]); every other message keeps the words of [`status_line_for`]. The caller knows the run is held from the run's
+/// summary (`startWhen`, `updateWaitSince`); a message with no session on a run that has started keeps the words of a turn end.
+pub fn held_status_line(engine: Option<&str>, m: &MessageView, current_epoch_no: u32) -> String {
+    if m.state == MessageState::Pending && m.mode == MessageMode::Next && before_first_session(m) {
+        return crate::engines::say_for(engine, FIRST_PROMPT_WORDS);
+    }
+    status_line_for(engine, m, current_epoch_no)
+}
+
 /// What the pending row says of a message. `current_epoch_no` is the number of the run's current session (`MessagesPage::epoch_no`), for
 /// the words of a held message. The words name the default engine; a run on another engine goes through [`status_line_for`].
 pub fn status_line(m: &MessageView, current_epoch_no: u32) -> String {

@@ -78,6 +78,8 @@ struct Fake {
     usage: Mutex<BTreeMap<String, RunUsage>>,
     /// Reading them fails.
     usage_down: bool,
+    /// Issue 1262: the decision items by run.
+    decisions: Mutex<BTreeMap<String, harness_protocol::decisions::DecisionsItem>>,
 }
 
 fn take(n: &Mutex<u32>) -> bool {
@@ -231,6 +233,13 @@ impl Store for &Fake {
             .get(run_id)
             .cloned()
             .unwrap_or_default())
+    }
+    async fn decisions_of(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
+        self.up()?;
+        Ok(self.decisions.lock().unwrap().get(run_id).cloned())
     }
     async fn put_control(&self, control: &ControlItem) -> Result<(), StoreError> {
         if self.controls_down {
@@ -1601,6 +1610,8 @@ fn walk_rows(id: &str, art: &str, msg: &str) -> Vec<WalkRow> {
             cont.to_string(),
         ),
         get("GET /v1/runs", "/v1/runs".to_string(), vec![]),
+        // Issue 1262: the open decisions of the caller's runs; a stranger lists none of the owner's.
+        get("GET /v1/decisions", "/v1/decisions".to_string(), vec![]),
         get("GET /v1/search", "/v1/search".to_string(), vec![("q", "percent_change")]),
     ]
 }
@@ -1720,6 +1731,19 @@ async fn b633_every_run_scoped_route_refuses_a_caller_who_does_not_own_the_run()
     let msg = "01M5A2R7K3C9XJ4D8E6FQ0WT1N";
     let zip = s3::deliverable_key(&id, "python-calc", "abc1234");
     add_artifact(&f, artifact(&id, art, ArtifactKind::Zip, &zip));
+    // Issue 1262: one open decision of the owner's run, so the owner's list holds a row and the stranger's does not.
+    f.decisions.lock().unwrap().insert(
+        id.clone(),
+        harness_protocol::decisions::DecisionsItem {
+            run_id: id.clone(),
+            agent_id: "direct".into(),
+            event_id: "01K5ZQ4T8M3N6P7R9S0V1W2X43".into(),
+            records: harness_protocol::decisions::bounded(vec![(
+                ".ham/decisions/walk.md".into(),
+                b"Question: Which way?\nPick: a\nNeeded by: 2026-12-10T09:00Z\nWithout an answer: a\n".to_vec(),
+            )]),
+        },
+    );
     let d = deps(&f);
     let mine = walk_rows(&id, art, msg);
     let gone = walk_rows(missing, art, msg);
@@ -1766,6 +1790,9 @@ async fn b633_every_run_scoped_route_refuses_a_caller_who_does_not_own_the_run()
                     && v["results"][0]["tags"].as_array().is_none_or(Vec::is_empty)
             }
             "GET /v1/runs" => *os == 200 && v["runs"].as_array().is_some_and(Vec::is_empty),
+            "GET /v1/decisions" => {
+                *os == 200 && v["decisions"].as_array().is_some_and(Vec::is_empty)
+            }
             // A search is partitioned by the caller, not by run id: the stranger gets no hit; a store with no search table answers 503 to both callers.
             "GET /v1/search" => {
                 (*os == 200 && v["hits"].as_array().is_some_and(Vec::is_empty)) || *os == 503
@@ -1784,7 +1811,10 @@ async fn b633_every_run_scoped_route_refuses_a_caller_who_does_not_own_the_run()
         }
         // 2. The stranger cannot tell my run from a run that does not exist (same status, same body once the id is masked).
         let mask = |b: &str, run: &str| b.replace(run, "<ID>");
-        let run_scoped = !matches!(r.route, "GET /v1/search" | "GET /v1/runs");
+        let run_scoped = !matches!(
+            r.route,
+            "GET /v1/search" | "GET /v1/runs" | "GET /v1/decisions"
+        );
         if run_scoped && (os != gs || mask(ob, &id) != mask(gb, missing)) {
             failures.push(format!(
                 "OTHER on my run differs from ME on a missing run on {}: {} vs {}",
@@ -1839,6 +1869,10 @@ async fn b633_every_run_scoped_route_refuses_a_caller_who_does_not_own_the_run()
     assert!(
         me[at("GET /v1/runs")].1.contains(&id),
         "the owner's list holds the run"
+    );
+    assert!(
+        me[at("GET /v1/decisions")].1.contains("Which way?"),
+        "the owner's list of decisions holds the record"
     );
     // Negative control: the leak detector fires on the maintainers' own answers, so no leak for the stranger is a real absence.
     let flagged = |body: &str| {

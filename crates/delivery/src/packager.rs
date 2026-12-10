@@ -28,6 +28,7 @@
 use crate::checks::{check_head_sha, harness_ref};
 use crate::copy_differs::{CopyAnswer, CopyDiffers, HEADING};
 use crate::credential::civil;
+use crate::end_commit::EndCommit;
 use crate::error::DeliveryError;
 use crate::files::{scratch, sha256_file, sha256_hex};
 use crate::git::EMPTY_TREE;
@@ -274,7 +275,7 @@ pub fn render_evidence_all(
     record: Option<&RecordFacts>,
     zip: ZipKind,
 ) -> String {
-    render_evidence_flat(r, zip_holds, copy, plan, record, zip, None)
+    render_evidence_flat(r, zip_holds, copy, plan, record, zip, None, None)
 }
 
 /// Issue 1223 (first review, finding 14): what EVIDENCE.md says of a flattened export, which the packager read from the
@@ -361,7 +362,10 @@ fn flattened_lines(r: &PackageRequest, f: &Flattened) -> Vec<String> {
     ]
 }
 
-/// [`render_evidence_all`] with the section on a flattened export ([`Flattened`], issue 1223), which stands before "What the harness did".
+/// [`render_evidence_all`] with the section on a flattened export ([`Flattened`], issue 1223), which stands before "What the harness did",
+/// and the section on what the end commit took in ([`EndCommit`], issue 1259), which stands after it. The packager passes `end` only when
+/// the zip's record says the end of the session made the delivered head ([`Packager::end_commit`]); `None` adds nothing.
+#[allow(clippy::too_many_arguments)] // the request and each fact the packager read are named by the callers; a struct would only rename them
 pub fn render_evidence_flat(
     r: &PackageRequest,
     zip_holds: Option<&str>,
@@ -370,6 +374,7 @@ pub fn render_evidence_flat(
     record: Option<&RecordFacts>,
     zip: ZipKind,
     flat: Option<&Flattened>,
+    end: Option<&EndCommit>,
 ) -> String {
     let d = &r.direct;
     // The engine that ran the session: every line that says who reported, left, stopped or worked takes its name from here.
@@ -691,6 +696,16 @@ pub fn render_evidence_flat(
         line(copies_sentence(c, &r.run_id));
         line(String::new());
     }
+    // Issue 1259: the files the end commit took in after the engine's last commit, when the record says the end made the delivered head;
+    // after every paragraph of "What the harness did".
+    if let Some(end) = end {
+        line(crate::end_commit::HEADING.into());
+        line(String::new());
+        for l in end.lines(&name) {
+            line(l);
+        }
+        line(String::new());
+    }
     // Issue 1116: each zip lists what it holds. The evidence zip holds no source and names the zip that does; the session summary is
     // named only when the zip's record holds one (without a record the list names it, as earlier releases did).
     line("## Contents".into());
@@ -1006,6 +1021,8 @@ pub struct RecordFacts {
     pub summary: bool,
     /// `summary.git.committedByHarness`: the end of the session made a commit for what the engine left uncommitted.
     pub committed_by_harness: Option<bool>,
+    /// Issue 1259: `summary.git.headSha`, the head the session's end left (present only when its bundle was stored).
+    pub head_sha: Option<String>,
     /// `summary.goalRounds` (protocol 1.73.0, issue 1110): the rounds of the goal loop; `None` when the summary lists none or the member is
     /// not of its form.
     pub goal_rounds: Option<DirectGoalRounds>,
@@ -1063,6 +1080,11 @@ impl RecordFacts {
                 .get("git")
                 .and_then(|g| g.get("committedByHarness"))
                 .and_then(serde_json::Value::as_bool),
+            head_sha: summary
+                .get("git")
+                .and_then(|g| g.get("headSha"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
             goal_rounds: summary
                 .get("goalRounds")
                 .and_then(|g| serde_json::from_value(g.clone()).ok()),
@@ -1306,6 +1328,10 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 rest.insert(rel, body);
             }
         }
+        // Issue 1259: what the end commit took in, read only when the record says the end of the session made the delivered head.
+        let end = self
+            .end_commit(repo, r, &plan, record.as_ref(), flat.as_ref())
+            .await;
         // Issue 1112: EVIDENCE.md says what the zip's own copy of the plan's record says, so it is written after the record is read.
         // Issue 1116: the evidence zip has its own, whose list names what this zip holds and the source zip for `src/` and `repo.bundle`.
         let render = |zip: ZipKind| {
@@ -1317,6 +1343,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 record.as_ref(),
                 zip,
                 flat.as_ref(),
+                end.as_ref(),
             )
             .into_bytes()
         };
@@ -1411,6 +1438,41 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
             )
             .await,
         )
+    }
+
+    /// Issue 1259: what the end commit took in on top of the engine's last commit ([`EndCommit`]), for EVIDENCE.md. Read only when the
+    /// zip's record holds a summary that says the end of the session made a commit (`git.committedByHarness`) and names the delivered
+    /// head as the head it left (`git.headSha`), for a delivery of the final bundle that is not a flattened export; `None` otherwise, and
+    /// when the head is no end commit. A read that fails is logged and says nothing: it never fails the package.
+    async fn end_commit(
+        &self,
+        repo: &Path,
+        r: &PackageRequest,
+        plan: &PlanFacts,
+        record: Option<&RecordFacts>,
+        flat: Option<&Flattened>,
+    ) -> Option<EndCommit> {
+        let rec = record?;
+        let named = rec.summary
+            && rec.committed_by_harness == Some(true)
+            && rec.head_sha.as_deref() == Some(r.head_sha.as_str());
+        if !named || flat.is_some() || r.direct.head_source != HeadSource::Final || plan.read_back {
+            return None;
+        }
+        let starts: Vec<&str> = [r.base_sha.as_deref(), plan.measured_from.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        match EndCommit::read(&self.git, repo, &r.head_sha, &starts).await {
+            Ok(end) => end,
+            Err(e) => {
+                eprintln!(
+                    "packager: run {}: what the end commit took in was not read, so EVIDENCE.md names no file of it: {e}",
+                    r.run_id
+                );
+                None
+            }
+        }
     }
 
     /// The sentence on a workflow file or a root build specification that the zip of a zip-only run holds
