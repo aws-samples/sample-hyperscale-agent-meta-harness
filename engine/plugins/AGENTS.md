@@ -36,7 +36,7 @@ fetches, bundles and verifies it. The code that places the plugins and supervise
   the bundler, the SHA-256 of the two inputs (the plugin source and `create.ts`), of esbuild's metafile and of the recipe files, and the bundle size.
   agentd reads only `version` and `files`: it checks the files in the image at startup and a mismatch switches the goal loop off for that run. Only
   `scripts/engine-fetch update goal-plugin` writes the goal entries and the record; `build/lock.py --write` rewrites the observer entries.
-- `build/` is never copied into the image. `lock.py` checks the observer entries and the format of the goal entries; `plugin-unit.mjs` (the 14 checks of
+- `build/` is never copied into the image. `lock.py` checks the observer entries and the format of the goal entries; `plugin-unit.mjs` (the 15 checks of
   the goal plugin's state machine) and `observer-unit.mjs` drive the plugins by hand. The buildspec runs both against the shipped files inside the built
   image, with the image's own Node.
 - No file here may hold a network call, a telemetry call or a child process; `node_modules` never appears.
@@ -48,7 +48,7 @@ fetches, bundles and verifies it. The code that places the plugins and supervise
 
 - Change a shipped file test first (`scripts/tests/test_goal_plugin.py`). For the observer run `build/lock.py --write`. To move the goal plugin to a new
   upstream commit run `scripts/engine-fetch update goal-plugin --to-head` (or `--to-tag`, `--to-commit`; `--dry-run` writes nothing) on a host with
-  network access, review the diff of the source file and the lock, and run the 14 checks on the result. After a change of a recipe file run
+  network access, review the diff of the source file and the lock, and run the 15 checks on the result. After a change of a recipe file run
   `scripts/engine-fetch update goal-plugin` (no reference) to refresh the lock.
 - The observer changes only by a decision: agentd's supervisor reads exactly the fields listed above.
 

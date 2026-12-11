@@ -293,6 +293,7 @@ fn pathological_text_costs_work_in_proportion_to_its_length() {
         ("quotes", "secret=\"".repeat(n / 8)),
         ("begin markers", "-----BEGIN ".repeat(n / 11)),
         ("one long run", "a".repeat(n)),
+        ("github dots", ["g", "hs_."].concat().repeat(n / 5)),
     ];
     for (name, text) in cases {
         let (out, work) = redact_with_work(&text);
@@ -342,4 +343,136 @@ proptest! {
         prop_assert!(!out.contains(&t));
         prop_assert!(out.contains(REDACTED));
     }
+}
+
+// ---- a GitHub token of the JWT form ---------------------------------------------------------------------------------------
+
+/// `n` characters of letters of both cases, digits, `-` and `_`, starting at `seed` in the pattern.
+fn i1274_body(n: usize, seed: usize) -> String {
+    const SET: &str = "aB3-dE5_gH7jK9mN1pQ3-sT5vW7_yZ2cF4hJ6kL8";
+    SET.chars().cycle().skip(seed % SET.len()).take(n).collect()
+}
+
+/// Two stand-ins of GitHub's stateless installation token: the `ghs_` prefix and a JWT of three segments (two dots), 524 characters.
+/// In the first the header segment is letters and digits only; in the second it holds `-` and `_` too. Built from pieces at run
+/// time: no source line holds a token-shaped string.
+fn i1274_stand_ins() -> Vec<String> {
+    let head = ["ey", "J"].concat();
+    let prefix = ["g", "hs_"].concat();
+    let header = format!("{}{}{}", rep('Q', 11), rep('w', 11), rep('4', 11));
+    vec![
+        format!(
+            "{prefix}{head}{header}.{head}{}.{}",
+            i1274_body(137, 1),
+            i1274_body(342, 2)
+        ),
+        format!(
+            "{prefix}{head}{}.{head}{}.{}",
+            i1274_body(33, 3),
+            i1274_body(137, 4),
+            i1274_body(342, 5)
+        ),
+    ]
+}
+
+/// What `out` shows of `tok`, in lengths and positions only: `None` when no 8-character piece of it is in `out`.
+fn i1274_visible(out: &str, tok: &str) -> Option<String> {
+    let hits: Vec<usize> = (0..=tok.len() - 8)
+        .filter(|k| out.contains(&tok[*k..*k + 8]))
+        .collect();
+    let (first, last) = (hits.first()?, hits.last()?);
+    Some(format!(
+        "{} of {} 8-character pieces of the {}-character stand-in are visible, covering offsets {first} to {}",
+        hits.len(),
+        tok.len() - 7,
+        tok.len(),
+        last + 8
+    ))
+}
+
+#[test]
+fn i1274_a_github_token_of_the_jwt_form_is_hidden_whole_wherever_it_stands() {
+    let mut wrong = Vec::new();
+    for (n, tok) in i1274_stand_ins().iter().enumerate() {
+        assert!(tok.len() > 500 && tok.matches('.').count() == 2);
+        for (place, text, want) in [
+            (
+                "prose",
+                format!("the app token {tok} was sent to the runner"),
+                format!("the app token {REDACTED} was sent to the runner"),
+            ),
+            (
+                "url query",
+                format!("GET https://api.example.com/repos/o/r?token={tok}&page=2"),
+                format!("GET https://api.example.com/repos/o/r?token={REDACTED}&page=2"),
+            ),
+            (
+                "json string",
+                format!("{{\"text\": \"{tok}\", \"n\": 1}}"),
+                format!("{{\"text\": \"{REDACTED}\", \"n\": 1}}"),
+            ),
+            (
+                "full stop",
+                format!("the runner pushed with {tok}."),
+                format!("the runner pushed with {REDACTED}."),
+            ),
+        ] {
+            let out = redact_tokens(&text);
+            if let Some(v) = i1274_visible(&out, tok) {
+                wrong.push(format!("stand-in {n}, {place}: {v}"));
+            } else if out != want {
+                wrong.push(format!(
+                    "stand-in {n}, {place}: hidden, but the text around it changed (length {} for {})",
+                    out.len(),
+                    want.len()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("; "));
+}
+
+#[test]
+fn i1274_classic_github_tokens_are_hidden_as_before_and_the_text_around_them_stays() {
+    let mut tokens: Vec<String> = ["p", "o", "u", "s", "r"].iter().map(|k| gh(k)).collect();
+    tokens.push(format!(
+        "{}_{}_{}",
+        "github_pat",
+        rep('A', 22),
+        rep('b', 59)
+    ));
+    for tok in &tokens {
+        for (text, want) in [
+            (format!("use {tok} now"), format!("use {REDACTED} now")),
+            (
+                format!("pushed with {tok}."),
+                format!("pushed with {REDACTED}."),
+            ),
+            (format!("({tok}), then"), format!("({REDACTED}), then")),
+            (format!("\"{tok}\""), format!("\"{REDACTED}\"")),
+            (format!("{tok}. Next"), format!("{REDACTED}. Next")),
+        ] {
+            assert_eq!(
+                redact_tokens(&text),
+                want,
+                "a classic token of {} characters",
+                tok.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn i1274_a_github_run_longer_than_its_cap_is_scanned_once() {
+    // Each unit is the prefix, a run that fills the cap and a `_`, so the scan restarts on a prefix inside the same long run after
+    // every hidden piece; a scan that read the rest of the run again each time would cost the square of the length.
+    let unit = format!("{}{}_", ["g", "hs_"].concat(), rep('a', 4095));
+    let text = unit.repeat(250);
+    let (out, work) = redact_with_work(&text);
+    assert!(
+        work <= 64 * text.len() as u64 + 4096,
+        "{work} steps for {} characters",
+        text.len()
+    );
+    assert!(!out.contains(&rep('a', 40)), "a part of the run is visible");
 }

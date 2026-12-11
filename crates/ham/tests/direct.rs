@@ -332,6 +332,9 @@ async fn the_servers_refusal_of_a_model_is_shown_verbatim_and_not_retried() {
         base: std::time::Duration::from_millis(10),
     });
     let request = harness_protocol::api::v1::StartDirectRunRequest {
+        tags: Vec::new(),
+        schedule: None,
+        external_ref: None,
         pr_into_base: None,
         input_wait_s: None,
         research: None,

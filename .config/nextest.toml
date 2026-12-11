@@ -2,8 +2,9 @@
 # Run every test and report every failure. A failing test still fails the run (exit code 100).
 fail-fast = false
 
-# Tests that put a seccomp filter on a child process, and the tests that stop every process which has more filters than their own (the reap of a sandboxed run), must not overlap: the reap would stop the other
-# test's child. They run one at a time.
+# Tests that put a seccomp filter on a child process, and the tests that reap a sandboxed run, must not overlap: the reap stops a process of the test's own user with more filters than its own that started after
+# the test and whose filtered parents end at the test, process 1 or an ancestor of the test (issue 1287), so a filtered process another test leaves to process 1 or to a subreaper above the test, or that an
+# ancestor of the test started, is stopped too. They run one at a time.
 [test-groups]
 seccomp-children = { max-threads = 1 }
 
@@ -85,6 +86,28 @@ priority = 100
 # processes of the host do is still part of it.
 [[profile.default.overrides]]
 filter = 'binary(=all) & test(=b890_cost::b890_the_checked_write_of_both_files_stays_under_its_bound)'
+threads-required = 'num-test-threads'
+priority = 100
+
+# Issue 854: three tests with a bound on the wall clock failed every try of an export check on a build host at load 56 to 72 and passed
+# when it was quiet: the quiet window of the watch of the client (its count of the old loop's reads in 1,500 ms), the first draw of a
+# transcript of 100,000 lines (under 3 s) and the reading of 16,000 short keys of an engine file (under 5 s). Beside 64 busy threads on 16
+# processors each failed here too, on the wall clock (416 reads against 640; 6.4 s; 10.3 s). Their bounds stay as they are. Each now times
+# its work on the clock of its own thread, the wall clock less the thread's wait for a processor, as the draw test of 5,000 agents does,
+# and each gets every test thread of the run, as the timed tests above do: what the other tests of a run do to the caches and the memory
+# of the processors is still part of that clock. Each row costs a run the length of its test: 3.1 s, 14.1 s and 2.4 s alone.
+[[profile.default.overrides]]
+filter = 'binary(=all) & test(=poll_load::a_quiet_watch_reads_at_least_five_times_fewer_shards_than_the_all_shards_loop)'
+threads-required = 'num-test-threads'
+priority = 100
+
+[[profile.default.overrides]]
+filter = 'binary(=all) & test(=tui_draw_budget::a_transcript_of_a_hundred_thousand_lines_draws_within_the_budget)'
+threads-required = 'num-test-threads'
+priority = 100
+
+[[profile.default.overrides]]
+filter = 'binary(=all) & test(=engine_hostile::size_shape_and_type_caps)'
 threads-required = 'num-test-threads'
 priority = 100
 

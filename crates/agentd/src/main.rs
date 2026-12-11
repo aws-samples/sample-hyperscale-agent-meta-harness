@@ -140,9 +140,13 @@ fn serve_cmd(args: &[String]) -> ExitCode {
         if let Some(line) = test_switch_start_line(&cfg.direct) {
             eprintln!("{line}");
         }
-        let app = App::new(cfg, Arc::new(StderrLog));
+        let app = App::starting(cfg, Arc::new(StderrLog));
         // A signal that asks agentd to end is answered with a copy of the work first.
         tokio::spawn(end_on_signals(app.clone(), stops));
+        // Issue 774: start-up has finished (the settings, the signals, the listener and the App); `/ping` reports healthy from here on. AgentCore
+        // Runtime V2 takes its snapshot at the first healthy answer and needs it within 120 s of the start; everything above reads the environment and
+        // binds one port. Every value a session owns is made when its invocation arrives (`direct::run_with`, `time::session_start`).
+        app.health.mark_ready();
         match serve(app, listener).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

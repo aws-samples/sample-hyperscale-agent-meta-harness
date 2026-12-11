@@ -29,13 +29,18 @@
 //!   notice with the count. One lock is held from before a write until its result is applied, so results are applied in the order the
 //!   writes ran. The walk of the first notice is the one step that runs with the lock free: it is given up after
 //!   [`TREE_ANSWER_LIMIT`], and a marker write or a test write made meanwhile does not wait for it. The write that is itself the
-//!   session's first refusal waits for the walk, for at most that limit, whoever made it. What those writes meet while
+//!   session's first refusal waits for the walk, for at most that limit, whoever made it. After the measurement, that write takes
+//!   the watch's lock once more to record the notice, behind each write made meanwhile, which holds the lock for 5 s at the most:
+//!   with one such write it comes back at most 10 s after the measurement began. What those writes meet while
 //!   the files are measured belongs to that first notice: a refusal brings no notice of its own and starts no second walk, and
 //!   after a write the storage took the notice is recorded for a stretch that is closed. A caller that is dropped while it waits
 //!   for the walk (the watch's task at a session's end) leaves the next refusal its walk and its notice.
 //!   The log line of a stretch that closes gives the seconds from its first refused write to the worker's own write that closed
 //!   it, and says so: the worker makes no write of its own while nothing asks for one, so those seconds are not the
-//!   length of the refusal.
+//!   length of the refusal. The line after it gives the stretch's account: how many refused writes the stretch saw,
+//!   which the stretch's one notice covers (or none, for a stretch that brought no notice), the seconds from its last refused write to
+//!   that write, the worker's next own write (within that time the refusal ended) and the seconds from its first refused write, an upper bound of the refusal from that
+//!   write on. A refused write that meets an open stretch writes no line of its own; the account counts it.
 //! * **The copy named.** The copy task writes the marker of each stored copy through the watch ([`StorageWatch::marker_write_for`])
 //!   and hands it the copy with the version the bucket gave its bundle ([`CopyRef`]). The newest copy of this session whose marker
 //!   write the storage took before the session's first refusal is frozen at that refusal, and every notice of the session names it. A
@@ -52,7 +57,8 @@
 //!   nothing can turn it into a prompt for the engine.
 //!
 //! The switch of the live test row ([`WatchSetup::test_refusal`]) answers one test write with errno 28 without touching the storage:
-//! the first one a tool result asks for after a copy of the session was marked, so that the notice of the row names a copy. The log
+//! the first one a tool result asks for, or finds pending as the write of something else, after a copy of the session
+//! was marked, so that the notice of the row names a copy. The log
 //! line and the event say that the switch made the answer. The switch also answers the first write of the git settings at the
 //! session's end with errno 28 at its sync, once, without writing its data: the worker
 //! then repeats the write as it does after a refusal of the storage. The log says that the switch made the answer, and no notice
@@ -69,7 +75,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Instant;
+use tokio::time::Instant;
 
 /// The reason word of the notice.
 pub const REASON: &str = "storage_refused";
@@ -96,6 +102,11 @@ pub const TEST_SWITCH_SENTENCE: &str =
 /// only at its next own write, so the seconds run from the first refused write of the stretch to that write, and the refusal can
 /// have ended long before it.
 const COUNTED: &str = "(counted from the worker's first refused write to this write of its own, the first the storage took; the refusal can have ended earlier)";
+/// Issue 940: what the line that follows the line of a closed stretch says of its two numbers. Five real refusals showed the seconds of
+/// the line at 603 to 878 s while the session's own probe saw the refusal last 0 to 19.5 s: the worker learns of the end only
+/// at its next own write. The first number runs from the stretch's last refused write, the second from its first.
+const TO_NEXT: &str = "from the stretch's last refused write to this write of the worker's own, its next one: the refusal ended within that time, and the number is not the length of the refusal";
+const UPPER: &str = "from the stretch's first refused write to this write: an upper bound of the refusal from that write on";
 
 /// A write to the session's storage that failed: at which step, with which errno when the system gave one, and the error's text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -246,7 +257,8 @@ pub struct CopyRef {
     pub session: u32,
     /// Its number within the run.
     pub count: u32,
-    /// When it was saved (RFC 3339, UTC).
+    /// When the copy began (RFC 3339, UTC): the last whole second before its look began to read the tree, as in the `savedCopy`
+    /// event (`snapshot::cut_unix`), a few seconds before the copy was stored.
     pub at: String,
     /// The commit it holds.
     pub head_sha: String,
@@ -351,7 +363,7 @@ pub struct WatchSetup {
     /// The disk rule's two numbers: a notice needs room below [`Limits::storage_warn_mb`].
     pub limits: Limits,
     /// The switch of the live test row (`crate::config::STORAGE_TEST_REFUSAL_VAR`, read only by a worker built for an account entry with
-    /// the role `active` or `test`, from its own environment): the first test write that a tool result asks for after a copy of the session was marked is answered with
+    /// the role `active` or `test`, from its own environment): the first test write that a tool result asks for, or finds pending, after a copy of the session was marked is answered with
     /// errno 28, once in the session, without touching the storage. The log line and the event say that the switch made the answer.
     /// The first write of the git settings at the session's end is answered the same way, once
     /// ([`StorageWatch::settings_calls`]).
@@ -404,6 +416,9 @@ struct Open {
     /// The number of the notice that announced it; 0 for a stretch that brought none (the files were at the warning mark).
     n: u32,
     since: Instant,
+    /// Issue 940: the refused writes the stretch saw, and when the newest of them was answered.
+    refused: u32,
+    last: Instant,
 }
 
 #[derive(Debug, Default)]
@@ -427,6 +442,12 @@ struct State {
     /// The newest result applied was a write the storage took. It says whether a stretch is open when the walk of the
     /// session's first notice answers, because other writes are applied while the files are measured.
     took_last: bool,
+    /// Issue 940: the refused writes applied while the files of the session's first notice are measured, the newest one's time, and
+    /// whether the storage took a write meanwhile. They belong to the stretch of that notice.
+    walk_refused: u32,
+    walk_first: Option<Instant>,
+    walk_last: Option<Instant>,
+    walk_took: bool,
 }
 
 /// Issue 1129: what asked for a look at the root volume.
@@ -792,11 +813,11 @@ impl Inner {
     /// this write, which `seen` had asked for, had not started. `failed`: such a tool result was of a call that failed.
     async fn test(&self, seen: Seen, tool_named: bool, failed: bool) -> StorageWrite {
         let mut st = self.state.lock().await;
-        // The switch of the live test row: one answer, to a test write that a tool result asked for once a copy of the session is
-        // marked, so that the notice names a copy and the row can download it.
+        // The switch of the live test row: one answer, to a test write that a tool result asked for, or found pending, once
+        // a copy of the session is marked, so that the notice names a copy and the row can download it.
         if self.setup.test_refusal
             && !st.switch_spent
-            && seen == Seen::ToolResult
+            && (seen == Seen::ToolResult || tool_named)
             && st.candidate.is_some()
         {
             st.switch_spent = true;
@@ -984,16 +1005,34 @@ impl Inner {
         match result {
             StorageWrite::Took => {
                 st.took_last = true;
+                // Issue 940: a refused write made during the walk before this one is no part of a stretch that is still open.
+                st.walk_refused = 0;
+                st.walk_first = None;
+                st.walk_last = None;
+                st.walk_took = true;
+                // Issue 940: one read of the clock for both closing lines, so the seconds the line gives and the
+                // upper bound of the account are the same number.
+                let now = Instant::now();
                 match st.open.take() {
-                Some(open) if open.n == 0 => log.line(&format!(
-                    "direct turn storage takes writes again after {} s {COUNTED}",
-                    open.since.elapsed().as_secs()
-                )),
-                Some(open) => log.line(&format!(
-                    "direct turn storage takes writes again after {} s {COUNTED}; stretch {} closed",
-                    open.since.elapsed().as_secs(),
-                    open.n
-                )),
+                Some(open) if open.n == 0 => {
+                    log.line(&format!(
+                        "direct turn storage takes writes again after {} s {COUNTED}",
+                        now.duration_since(open.since).as_secs()
+                    ));
+                    log.line(&account("a stretch with no notice closed", &open, now));
+                }
+                Some(open) => {
+                    log.line(&format!(
+                        "direct turn storage takes writes again after {} s {COUNTED}; stretch {} closed",
+                        now.duration_since(open.since).as_secs(),
+                        open.n
+                    ));
+                    log.line(&account(
+                        &format!("stretch {} closed with one notice", open.n),
+                        &open,
+                        now,
+                    ));
+                }
                 None if seen == Seen::ToolResult => log.line(
                     "direct turn storage: a tool result named no space left on device; a test write to the session's storage worked",
                 ),
@@ -1011,7 +1050,11 @@ impl Inner {
             )),
             StorageWrite::Refused => {
                 st.took_last = false;
-                if st.open.is_some() {
+                // Issue 940: a refused write that meets an open stretch writes no line; the stretch counts it, and the line that
+                // closes the stretch gives the count.
+                if let Some(open) = st.open.as_mut() {
+                    open.refused += 1;
+                    open.last = Instant::now();
                     return;
                 }
                 // The copy a notice names is the one that stood at the session's first refusal.
@@ -1021,7 +1064,12 @@ impl Inner {
                     // A later stretch: the short notice, with no walk.
                     st.notices += 1;
                     let n = st.notices;
-                    st.open = Some(Open { n, since });
+                    st.open = Some(Open {
+                        n,
+                        since,
+                        refused: 1,
+                        last: since,
+                    });
                     log.line(&format!(
                         "direct turn storage refused a write (seen at {}): {NO_SPACE}; stretch {n}",
                         seen.log_words()
@@ -1032,9 +1080,18 @@ impl Inner {
                 // The session's first notice: the files are measured once, with the lock free. A refusal that finds a walk out
                 // starts no second one: the notice of that walk tells of it.
                 if self.measuring.swap(true, Ordering::SeqCst) {
+                    // Issue 940: the stretch of that walk's notice counts this write.
+                    let now = Instant::now();
+                    st.walk_refused += 1;
+                    st.walk_first.get_or_insert(now);
+                    st.walk_last = Some(now);
                     return;
                 }
                 let _walk_out = WalkOut(&self.measuring);
+                st.walk_refused = 0;
+                st.walk_first = None;
+                st.walk_last = None;
+                st.walk_took = false;
                 drop(st);
                 let walked =
                     tokio::time::timeout(TREE_ANSWER_LIMIT, self.setup.probe.storage_used()).await;
@@ -1043,9 +1100,21 @@ impl Inner {
                 let (used, partial) = walked.unwrap_or((None, false));
                 // What the newest write met while the files were measured says whether the stretch is still open.
                 let still_open = !st.took_last;
+                // Issue 940: the refused writes of the open stretch: this one, unless the storage took a write meanwhile, and those
+                // made during the walk after the newest write the storage took; the stretch then began at the first of those.
+                let opened = |n: u32, st: &State| Open {
+                    n,
+                    since: if st.walk_took {
+                        st.walk_first.unwrap_or(since)
+                    } else {
+                        since
+                    },
+                    refused: st.walk_refused + u32::from(!st.walk_took),
+                    last: st.walk_last.unwrap_or(since),
+                };
                 if used.is_some_and(|u| u >= self.setup.limits.storage_warn_mb()) {
                     if still_open {
-                        st.open = Some(Open { n: 0, since });
+                        st.open = Some(opened(0, &st));
                     }
                     log.line(&format!(
                         "direct turn storage refused a write while its files add up to {} MiB: the disk notices cover it",
@@ -1057,7 +1126,7 @@ impl Inner {
                 let n = st.notices;
                 // The stretch this notice tells of is open, unless the storage took a write while the files were measured.
                 if still_open {
-                    st.open = Some(Open { n, since });
+                    st.open = Some(opened(n, &st));
                 }
                 log.line(&format!(
                     "direct turn storage refused a write (seen at {}): {NO_SPACE}; stretch {n}, files {}{}",
@@ -1151,6 +1220,18 @@ impl Inner {
                 })
             })
     }
+}
+
+/// Issue 940: the line that follows the line of a closed stretch: what closed, how many refused writes the stretch saw (one notice, or
+/// none, for all of them), the seconds from its last refused write and from its first to the write the storage took at `now`, each with
+/// what it is.
+fn account(what: &str, open: &Open, now: Instant) -> String {
+    format!(
+        "direct turn storage: {what}; refused writes in the stretch: {}; {} s {TO_NEXT}; {} s {UPPER}",
+        open.refused,
+        now.duration_since(open.last).as_secs(),
+        now.duration_since(open.since).as_secs()
+    )
 }
 
 /// The sentence of the newest copy, which every form of the notice ends with.

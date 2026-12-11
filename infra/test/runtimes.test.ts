@@ -73,7 +73,9 @@ describe("runtimes stack", () => {
     expect(JSON.stringify(groups[0])).toContain("hamh-direct-network");
   });
 
-  test("a custom resource re-applies requireMMDSV2 and platform V1 with the full configuration", () => {
+  test("a custom resource re-applies requireMMDSV2 and the default platform V1 with the full configuration", () => {
+    // Issue 774: the platform version is the stage's `runtimePlatform` (lib/config.ts), V1 when the entry names none, as here; test/i774-runtime-platform.test.ts
+    // holds V2 and the byte-for-byte V1 of an entry that names V1.
     const t = withImage();
     const crs = Object.values(t.findResources("Custom::AWS")).map((r: any) => r.Properties);
     expect(crs).toHaveLength(1);
@@ -169,5 +171,29 @@ describe("runtimes stack outputs", () => {
     expect(p.Type).toBe("String");
     expect(JSON.stringify(p.Value)).toContain("AgentRuntimeArn");
     template("direct", "runtimes").resourceCountIs("AWS::SSM::Parameter", 0);
+  });
+});
+
+// Issue 1247 part B (design (c), step 3): an update under --allow-active-runs makes the new version with `live` held where it was (the context
+// liveVersions of scripts/lib/deploy.py), writes the new version's protocol and its `v<N>`, then moves `live` in a second pass. The stack outputs the version
+// it made; without the context `live` serves that version, as before.
+describe("issue 1247: the version the stack makes, and live held on another for one pass", () => {
+  const live = (t: Template) => (Object.values(resourcesOf(t, "AWS::BedrockAgentCore::RuntimeEndpoint")).find((e: any) => e.Properties.Name === "live") as any).Properties;
+  test("the stack outputs the version it makes, and live serves it without the context", () => {
+    const t = withImage();
+    // The version the requireMMDSV2 custom resource makes (its logical id carries the hash CDK adds).
+    const mmds = Object.keys(t.findResources("Custom::AWS")).find((id) => id.startsWith("WorkerPythonMmdsV2"))!;
+    const made = { "Fn::GetAtt": [mmds, "agentRuntimeVersion"] };
+    expect(t.toJSON().Outputs.WorkerPythonVersion.Value).toEqual(made);
+    expect(live(t).AgentRuntimeVersion).toEqual(made);
+  });
+  test("with liveVersions, live stays on the version it names and the rest of the stack is the same", () => {
+    const app = buildApp({ stage: "direct", workerImage: IMAGE, liveVersions: { WorkerPython: "7" } });
+    const held = Template.fromStack(app.node.children.find((c: any) => c.stackName === "hamh-direct-runtimes") as any);
+    expect(live(held).AgentRuntimeVersion).toBe("7");
+    const a = withImage().toJSON();
+    const b = held.toJSON();
+    for (const [id, r] of Object.entries(a.Resources)) if (id !== "WorkerPythonLive") expect(b.Resources[id], id).toEqual(r);
+    expect(() => buildApp({ stage: "direct", workerImage: IMAGE, liveVersions: { WorkerPython: "07" } })).toThrow(/runtime version number/);
   });
 });

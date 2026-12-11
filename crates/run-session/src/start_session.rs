@@ -26,7 +26,7 @@ use crate::prepare::{failover_specs_for, model_spec_for, read_request};
 use crate::slices;
 use dispatcher::endpoints::{LIVE, Pin, choose_pin, version_endpoint};
 use dispatcher::ids::{role_session_name, runtime_session_id};
-use dispatcher::items::{Dispatch, agent_item, mint_plan, rfc3339};
+use dispatcher::items::{Dispatch, agent_item_for, mint_plan, rfc3339};
 use dispatcher::policy::session_policy_for_routes;
 use harness_core::engine_profile::bundled_profile;
 use harness_protocol::common::{Engine, Transport};
@@ -355,23 +355,15 @@ where
     // chose the microVM. That pin names the other runtime's endpoint: the microVM run is pinned to its own runtime's endpoint in its place.
     let stale_default = compute == Compute::Microvm
         && run.runtime_endpoint.as_deref() == Some(compute::QUALIFIER_DEFAULT);
+    // Issue 1247 (design (a) and (b)): the stored request as the image reads it. A run is pinned only to an image that reads its request.
+    let stored =
+        serde_json::to_value(&request).map_err(|e| invalid(format!("the stored request: {e}")))?;
     let pin = match run.runtime_endpoint.as_deref().filter(|_| !stale_default) {
         Some(e) => Pin {
             version: run.runtime_version.clone().unwrap_or_default(),
             endpoint: e.to_string(),
         },
         None => match (deps.sessions.endpoint(arn, LIVE).await?, compute) {
-            (Some(live), _) if stale_default => {
-                let versioned = match live.live_version.as_deref().and_then(version_endpoint) {
-                    Some(name) => deps.sessions.endpoint(arn, &name).await?,
-                    None => None,
-                };
-                let choice =
-                    choose_pin(&live, versioned.as_ref()).map_err(RunSessionError::Unavailable)?;
-                deps.store
-                    .repin_runtime(run_id, compute::QUALIFIER_DEFAULT, &choice.pin)
-                    .await?
-            }
             (Some(live), _) => {
                 let versioned = match live.live_version.as_deref().and_then(version_endpoint) {
                     Some(name) => deps.sessions.endpoint(arn, &name).await?,
@@ -379,7 +371,20 @@ where
                 };
                 let choice =
                     choose_pin(&live, versioned.as_ref()).map_err(RunSessionError::Unavailable)?;
-                deps.store.pin_runtime(run_id, &choice.pin).await?
+                let protocol = deps
+                    .sessions
+                    .image_protocol(compute == Compute::Instances, &choice.pin.version)
+                    .await?;
+                refuse_unread_request(run_id, &stored, protocol.as_deref(), false)?;
+                if stale_default {
+                    deps.store
+                        .repin_runtime(run_id, compute::QUALIFIER_DEFAULT, &choice.pin)
+                        .await?
+                } else {
+                    deps.store
+                        .pin_runtime(run_id, &choice.pin, protocol.as_deref())
+                        .await?
+                }
             }
             // An Instances runtime need not have endpoints; AgentCore's default endpoint always exists.
             (None, Compute::Instances) => {
@@ -387,7 +392,7 @@ where
                     version: String::new(),
                     endpoint: compute::QUALIFIER_DEFAULT.to_string(),
                 };
-                deps.store.pin_runtime(run_id, &pin).await?
+                deps.store.pin_runtime(run_id, &pin, None).await?
             }
             (None, Compute::Microvm) => {
                 return Err(RunSessionError::Unavailable(format!(
@@ -396,6 +401,23 @@ where
             }
         },
     };
+    // The image this session gets: a `v<N>` pin stays on version N, so its image is the one recorded at the pin; `live` and `DEFAULT` take
+    // the version they serve now, and the Run item records that version's image protocol again.
+    let image = session_image(deps, run_id, arn, compute, &pin).await?;
+    let row = harness_protocol::image_rows::row_for(image.as_deref()).ok_or_else(|| {
+        invalid(format!(
+            "run {run_id} is pinned to {}, whose worker (protocol {}) is older than the oldest the stage serves ({})",
+            pin.endpoint,
+            image.as_deref().unwrap_or("unknown"),
+            harness_protocol::image_rows::OLDEST
+        ))
+    })?;
+    refuse_unread_request(
+        run_id,
+        &stored,
+        image.as_deref(),
+        dispatcher::endpoints::endpoint_version(&pin.endpoint).is_some(),
+    )?;
     let qualifier = pin.endpoint.clone();
     let session = runtime_session_id(run_id, DIRECT_AGENT_ID, n);
     let plan = if n == 1 {
@@ -543,7 +565,8 @@ where
             tenant: cfg.tenant.clone(),
             mode: target_mode(&run),
         };
-        let mut agent = agent_item(&d, &nonce, &session_policy);
+        // Issue 1247: the controls, features and output pins of the run's image.
+        let mut agent = agent_item_for(&d, &nonce, &session_policy, row);
         agent.pool = "direct".into();
         agent.generation = 1;
         agent.transport = Transport::Acp;
@@ -649,6 +672,10 @@ where
     }
     validate_direct_invocation(&req).map_err(|e| invalid(format!("invocation: {e}")))?;
     let body = serde_json::to_vec(&req).map_err(|e| invalid(e.to_string()))?;
+    // Issue 1247 (design (b)): the body is checked against the row of the run's image before it is sent. A member the image does not read
+    // means the session is not started: the run records the older-worker words once and goes on without it (the machine's catch takes the
+    // refusal to the end of the slice, and the run delivers what it has).
+    refuse_unread_invocation(deps, run_id, n, &body, row, image.as_deref(), now_ms).await?;
     if body.len() > MAX_DIRECT_BODY_BYTES {
         return Err(invalid(format!(
             "the invocation is {} bytes; the limit is {MAX_DIRECT_BODY_BYTES}",
@@ -812,6 +839,163 @@ where
             "the Agent item of run {run_id} is at slice {other:?}; slice {n} cannot start from it"
         ))),
     }
+}
+
+/// Issue 1247: the protocol of the image the session of `pin` gets. A `v<N>` pin stays on version N: the protocol the Run item recorded at
+/// the pin, else the parameter of version N (a run pinned before the member existed), which is then recorded. A `live` or `DEFAULT` pin
+/// gets the version `live` serves now: its parameter, recorded again on the Run item. `None`: the deploy recorded no protocol for it.
+async fn session_image<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    arn: &str,
+    compute: Compute,
+    pin: &Pin,
+) -> Res<Option<String>>
+where
+    S: Store,
+    R: Sessions,
+{
+    let instances = compute == Compute::Instances;
+    if dispatcher::endpoints::endpoint_version(&pin.endpoint).is_some() {
+        if let Some(p) = deps.store.image_protocol_of_run(run_id).await? {
+            return Ok(Some(p));
+        }
+        let p = deps
+            .sessions
+            .image_protocol(instances, &pin.version)
+            .await?;
+        if let Some(p) = &p {
+            deps.store
+                .set_image_protocol(run_id, &pin.endpoint, p)
+                .await?;
+        }
+        return Ok(p);
+    }
+    let serves = match deps.sessions.endpoint(arn, LIVE).await? {
+        Some(live) => live.live_version,
+        None => None,
+    };
+    let p = match serves {
+        Some(v) => deps.sessions.image_protocol(instances, &v).await?,
+        None => None,
+    };
+    if let Some(p) = &p {
+        deps.store
+            .set_image_protocol(run_id, &pin.endpoint, p)
+            .await?;
+    }
+    Ok(p)
+}
+
+/// Issue 1247 (design (b)): the stored request of the run against the row of the image of `protocol`. A member the image does not read
+/// means it cannot start the run. On a `v<N>` pin (`pinned`) the image never changes, so the start is `Invalid`; otherwise the run waits for
+/// `live` to serve an image that reads it (`Unavailable`, which the machine retries; the hold keeps a held run waiting the same way).
+pub fn refuse_unread_request(
+    run_id: &str,
+    stored: &Value,
+    protocol: Option<&str>,
+    pinned: bool,
+) -> Res<()> {
+    use harness_protocol::image_rows::{OLDEST, row_for, unread_request};
+    let Some(row) = row_for(protocol) else {
+        return Err(RunSessionError::Invalid(format!(
+            "run {run_id}: the worker of protocol {} is older than the oldest the stage serves ({OLDEST})",
+            protocol.unwrap_or("unknown")
+        )));
+    };
+    let unread = unread_request(stored, row);
+    if unread.is_empty() {
+        return Ok(());
+    }
+    let why = format!(
+        "run {run_id}: its stored request names {}, which the worker of protocol {} does not read; the run waits until the stage serves a worker that reads it",
+        unread.join(", "),
+        row.protocol
+    );
+    Err(if pinned {
+        RunSessionError::Invalid(why)
+    } else {
+        RunSessionError::Unavailable(why)
+    })
+}
+
+/// The seed number of the event of the older-worker words: past every slice number, so its id never meets another `run.waiting` of the slice.
+const OLDER_WORKER_EVENT: u32 = MAX_SLICES + 1;
+
+/// What the older-worker words name for the members a session needed and its image does not read.
+pub fn older_worker_what(unread: &[String]) -> String {
+    if unread.iter().any(|m| m.starts_with("slice.secretFindings")) {
+        "the repair of secret findings".to_string()
+    } else {
+        format!("the members {} of its session", unread.join(", "))
+    }
+}
+
+/// Review of issue 1247 part B (finding 2): whether a failed start of a slice was the refusal of [`refuse_unread_invocation`], made again from
+/// what `next-slice` and `plan-delivery` can read: the error name `RunSessionInvalid` and the older-worker words, a slice `plan` that names the findings
+/// of the repair, and no Turn item of the slice that was invoked (`invoked`). Such a start, like a start refused for its machine (issue 1206), is no lost
+/// session: its image never reads the slice, so another session of the same slice would be refused the same way. The run then ends as without the repair.
+pub fn older_worker_refusal(
+    failure_error: Option<&str>,
+    failure_message: &str,
+    plan: Option<&slices::SlicePlan>,
+    invoked: bool,
+) -> bool {
+    let words = harness_protocol::image_rows::older_worker_sentence(&older_worker_what(&[
+        "slice.secretFindings".to_string(),
+    ]));
+    failure_error == Some("RunSessionInvalid")
+        && !invoked
+        && failure_message.starts_with(&words)
+        && plan.is_some_and(|p| !p.secret_findings.is_empty())
+}
+
+/// Issue 1247 (design (b)): the invocation `body` against `row`. A member the image does not read: the session is not started, and the run
+/// records the older-worker words once (a `run.waiting` event of the harness whose `kind` is the code `older-worker`), then the start ends
+/// `Invalid` with the same words, which the machine does not retry.
+async fn refuse_unread_invocation<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    n: u32,
+    body: &[u8],
+    row: &harness_protocol::image_rows::Row,
+    image: Option<&str>,
+    now_ms: u64,
+) -> Res<()>
+where
+    S: Store,
+{
+    use harness_protocol::image_rows::{
+        OLDER_WORKER_CODE, older_worker_sentence, unread_invocation,
+    };
+    let wire: Value =
+        serde_json::from_slice(body).map_err(|e| RunSessionError::Invalid(e.to_string()))?;
+    let unread = unread_invocation(&wire, row);
+    if unread.is_empty() {
+        return Ok(());
+    }
+    let sentence = older_worker_sentence(&older_worker_what(&unread));
+    deps.store
+        .put_event(&events::harness_event(
+            run_id,
+            now_ms,
+            OLDER_WORKER_EVENT,
+            harness_protocol::envelope::EventType::RunWaiting,
+            None,
+            &serde_json::json!({
+                "kind": OLDER_WORKER_CODE,
+                "text": sentence,
+                "session": n,
+                "imageProtocol": image.unwrap_or(row.protocol),
+                "members": unread,
+            }),
+        ))
+        .await?;
+    Err(RunSessionError::Invalid(format!(
+        "{sentence} (session {n} was not started: the worker of protocol {} does not read {})",
+        image.unwrap_or(row.protocol),
+        unread.join(", ")
+    )))
 }
 
 /// Rows 2 and 3 of the event table: Cline is working (the caller has set the Run item's phase).

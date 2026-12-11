@@ -228,6 +228,9 @@ pub struct AwsState {
     ending_notices: Mutex<Vec<(HeartbeatRequest, Option<String>, usize)>>,
     /// The next this-many heartbeats with `ending: true` answer 503 (`u32::MAX`: every one).
     ending_failures: Mutex<u32>,
+    /// Issue 308: the `shardTail` a plain heartbeat's answer carries (`FakeAws::answer_shard_tail`); `None` answers `{"ok":true}`, as
+    /// worker-api answers for an empty shard and as a worker-api of an earlier release always does.
+    shard_tail: Mutex<Option<String>>,
     /// `(substring of bucket/key, bytes)`: the body of the next PUT whose key contains the substring is read up to that many
     /// bytes and then held (`FakeAws::hold_put_body`).
     put_body_hold: Mutex<Option<(String, usize)>>,
@@ -1286,7 +1289,12 @@ async fn api_heartbeat(
         return axum::Json(serde_json::json!({"ok": true})).into_response();
     }
     s.heartbeats.lock().unwrap().push(beat);
-    axum::Json(serde_json::json!({"ok": true})).into_response()
+    match s.shard_tail.lock().unwrap().clone() {
+        Some(tail) => {
+            axum::Json(serde_json::json!({"ok": true, "shardTail": tail})).into_response()
+        }
+        None => axum::Json(serde_json::json!({"ok": true})).into_response(),
+    }
 }
 
 /// Records the completion key header of a guarded route (the real plane refuses a request without the run's key).
@@ -1924,6 +1932,11 @@ impl FakeAws {
     /// The next `times` heartbeats with `ending: true` answer 503 (`u32::MAX`: every one).
     pub fn fail_ending_notices(&self, times: u32) {
         *self.state.ending_failures.lock().unwrap() = times;
+    }
+
+    /// Issue 308: every plain heartbeat from now on is answered with `shardTail` (the newest stored event id of the caller's shard).
+    pub fn answer_shard_tail(&self, tail: &str) {
+        *self.state.shard_tail.lock().unwrap() = Some(tail.to_string());
     }
 
     pub fn complete(&self) -> Vec<TurnCompleteRequest> {

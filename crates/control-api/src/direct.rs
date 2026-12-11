@@ -17,6 +17,7 @@ use crate::handler::{
 };
 use crate::head::MAX_EVIDENCE_BYTES;
 use crate::ids::{new_ulid, now_rfc3339, sha256_hex};
+use ham_core::runtag::edit::{TagState, inherit, start_tag_refusal, start_tags};
 use harness_protocol::api::v1::{
     StartCheckAsRepo, StartCheckReason, StartCheckResponse, StartCheckRule, StartDirectRunRequest,
     StartRunResponse,
@@ -232,6 +233,12 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
     {
         return Some(error(400, "bad-request", &why));
     }
+    // Protocol 1.84.0: the three members declared before their features are built. Each one's
+    // own check first (a 400 with its sentence, as when the member is served), then the 422 of a member this stage does not serve yet;
+    // nothing is written for a request that holds one.
+    if let Some(reply) = planned_refusal(r) {
+        return Some(reply);
+    }
     // The container signals of the `compute` member: the one check `ham` also calls.
     if let Some(list) = r
         .compute
@@ -306,6 +313,16 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
     // attachments of the same request (a name used twice among both is refused), and the words of an attachment.
     if let Err(e) = harness_protocol::direct::check_uploads(&r.uploads, &r.attachments) {
         return Some(error(400, "invalid-attachments", &e.to_string()));
+    }
+    // Row R43 (review): a series cannot carry uploads. The files go under the first run's own input, the next run of the series copies the
+    // request with its `uploads` list, and its worker reads them under its own id, where none exists: every later run would fail before its
+    // prompt. Refused with the code of the retry and the resume (issue 1146), before anything is written.
+    if r.schedule.is_some() && !r.uploads.is_empty() {
+        return Some(error(
+            409,
+            ham_core::attachments::UPLOADS_NOT_CARRIED,
+            ham_core::attachments::SERIES_UPLOADS_NOT_CARRIED,
+        ));
     }
     // The engine settings (protocol 1.39.0): the one check that `ham` and agentd also call. The reply names the problem, the key (when it is plain
     // text) and the rule, and never a value; nothing is written.
@@ -520,6 +537,7 @@ async fn resolve_continue<S: Store, B: Blobs, E: Execution>(
             head_sha: Some(head),
         },
         status: source.status,
+        external_ref: source.external_ref.map(|x| *x),
     })
 }
 
@@ -529,6 +547,8 @@ struct ResolvedContinue {
     from: ContinueFrom,
     /// The status of the source run.
     status: GoalStatus,
+    /// Issue 757: the ticket of the source run (its Run item's `externalRef`), which a follow-up that names none carries.
+    external_ref: Option<harness_protocol::api::v1::ExternalRef>,
 }
 
 /// Why a follow-up keeps the lifecycle records of the run it continues in the work tree, or `None` when the worker takes them
@@ -660,6 +680,7 @@ pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
         .continue_from
         .as_ref()
         .map(|c| c.run_id.clone());
+    let link = linked_to.as_deref().map_or(Link::None, Link::FollowUp);
     // The client asks to wait in the stage's queue when a deploy holds the stage.
     let wait_during_update = req
         .query
@@ -669,7 +690,7 @@ pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
         &prepared,
         key,
         claim_sha256,
-        linked_to.as_deref(),
+        link,
         caller,
         deps,
         wait_during_update,
@@ -985,22 +1006,34 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
                 )),
             }
         }
+        // Issue 757: a follow-up started by run id (`ham continue <runId>`, the terminal app's follow-up) is a run of the same ticket: it
+        // carries the source run's `externalRef` when the request names none, so the ticket's history and `ham continue --ref` see it. A
+        // request that names a ticket keeps its own. A resume sends the stored request, which holds what the first start stored.
+        if request.external_ref.is_none() {
+            request.external_ref = source.external_ref;
+        }
         request.continue_from = Some(source.from);
     }
     // Issue 1145: the stored request object holds no `startWhen` (the worker never reads it; the Run item holds it), so the bytes of a
-    // held run are those of the same run started at once.
-    let canonical = match request.start_when {
-        None => serde_json::to_vec(&request),
-        Some(_) => {
+    // held run are those of the same run started at once. Row R43: nor does it hold `schedule`, which the Run item holds too, so the stage
+    // copies the object byte for byte for the next run of a series and every run of it reads the same request.
+    let canonical = match (&request.start_when, &request.schedule) {
+        (None, None) => serde_json::to_vec(&request),
+        _ => {
             let mut stored = request.clone();
             stored.start_when = None;
+            stored.schedule = None;
             serde_json::to_vec(&stored)
         }
     };
     // The bytes the claim is compared over: the request without the member this service decides (see `Prepared::claim`), with its
-    // start condition (issue 1145), so the same key with another condition is another request.
-    let claim = match (request.remove_earlier_records, &request.start_when) {
-        (None, None) => canonical.as_ref().ok().cloned().ok_or(()),
+    // start condition (issue 1145) and its schedule (row R43), so the same key with another condition or schedule is another request.
+    let claim = match (
+        request.remove_earlier_records,
+        &request.start_when,
+        &request.schedule,
+    ) {
+        (None, None, None) => canonical.as_ref().ok().cloned().ok_or(()),
         _ => {
             let mut without = request.clone();
             without.remove_earlier_records = None;
@@ -1029,19 +1062,20 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
 
 /// The write side of a start, after [`prepare`]: the idempotency claim, the request in S3, the Run item, the root Goal and `run.created`,
 /// one execution named after the run, and the run's search item. `claim_sha256` is what the claim compares for `key` (a fresh start hashes
-/// the request, [`Prepared::claim`]; a retry hashes the blocked run's id with it, so a key cannot return the run of another start). `linked_to` is the run the new
-/// Run item names in `continueFrom`: the source of a follow-up, or the blocked run a retry starts again. `wait_during_update`
+/// the request, [`Prepared::claim`]; a retry hashes the blocked run's id with it, so a key cannot return the run of another start). `link` names the run the new
+/// Run item names in `continueFrom` ([`Link::run_id`]): the source of a follow-up, or the run a retry or a resume starts again. `wait_during_update`
 /// lets a new run that arrives while a
 /// deploy holds the stage wait in the stage's queue in place of the 409.
 pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
     prepared: &Prepared,
     key: &str,
     claim_sha256: String,
-    linked_to: Option<&str>,
+    link: Link<'_>,
     caller: &str,
     deps: &Deps<S, B, E>,
     wait_during_update: bool,
 ) -> Reply {
+    let linked_to = link.run_id();
     let Prepared {
         request,
         canonical,
@@ -1059,6 +1093,11 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
     let deployed = match deps.execution.deployment().await {
         Ok(d) => d,
         Err(e) => return unavailable(&e, RETRY),
+    };
+    // Issue 567: the person's lists a start with tags leaves on the run, planned before anything is written. A refusal writes nothing.
+    let tag_plan = match plan_start_tags(request, link, caller, deps).await {
+        Ok(plan) => plan,
+        Err(reply) => return reply,
     };
     // The compute choice: `instances` needs the stage's Instances worker runtime. The stage is asked only for that word, and
     // before anything is written; `microvm`, `auto` and no member are never refused. The stage decides what `auto` means (run-session).
@@ -1193,6 +1232,29 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
         }
         Err(e) => return unavailable(&e, RETRY),
     };
+    // Issue 567: the tags of the start, on the run's search item before anything of the run runs, so the run's tag branch and the person's
+    // first edit find them. A write that lost its condition is a repeat of this start, or the person edited first: both stand. A store error
+    // starts nothing; the same start again writes the tags and starts the run.
+    if let Some(plan) = &tag_plan {
+        let spec = ham_core::runtag::dynamo::start_update(
+            &run.run_id,
+            &run.created_at,
+            &plan.state.user,
+            &plan.state.off,
+            plan.inherited_from.as_deref(),
+        );
+        match deps.store.put_run_tags(caller, &run, &spec).await {
+            Ok(()) | Err(StoreError::Conflict) => {}
+            Err(e) => {
+                let (resp, mut logs) = unavailable(
+                    &e,
+                    &format!("run {run_id} is recorded but did not start; {RETRY}"),
+                );
+                logs.extend(notes);
+                return (resp, logs);
+            }
+        }
+    }
     // Issue 1146 (protocol 1.74.0): a run whose request lists files to upload starts only when every one is under its own input with its
     // size. Until then the answer is 202 with the first missing file (in the order of the request) and a presigned PUT, and nothing is
     // started; the same start again (the same key and body) looks again. A run whose first session pinned a runtime has started and is not
@@ -1490,6 +1552,16 @@ pub(crate) async fn check_direct_run<S: Store, B: Blobs, E: Execution>(
         Ok(p) => p,
         Err(reply) => return reply,
     };
+    // Review of D567b: the tags of a follow-up are held to its parent's lists as the start holds them, so the check never takes a list the
+    // start then refuses. It reads the parent's search item and writes nothing.
+    let link = prepared
+        .request
+        .continue_from
+        .as_ref()
+        .map_or(Link::None, |c| Link::FollowUp(&c.run_id));
+    if let Err(reply) = plan_start_tags(&prepared.request, link, caller, deps).await {
+        return reply;
+    }
     let target = prepared.request.target.clone();
     let (reasons, as_repo) = match target_reasons(&target, deps).await {
         Ok(r) => r,
@@ -1513,6 +1585,126 @@ pub(crate) async fn check_direct_run<S: Store, B: Blobs, E: Execution>(
     };
     let (resp, _) = json(200, &answer);
     (resp, vec![line])
+}
+
+/// Protocol 1.84.0: the answer to a start that sets `tags`, `schedule` or `externalRef`, or `None`. A value that breaks the member's own check
+/// (`harness_protocol::planned`) is a 400 `invalid-request` with the check's sentence. Tags are served: a list the protocol's check
+/// takes is held to the rules of a tag edit next ([`ham_core::runtag::edit::start_tags`] on a run with no tags, which also scans for a
+/// credential shape), and a tag those rules refuse is a 422 [`INVALID_TAGS`] with the rule's text. Row R43: `schedule` is served, so a
+/// schedule that passes its check gets `None` and the start goes on as a held run. Issue 757: `externalRef` is served, so a ticket key that
+/// passes its check gets `None` and the start goes on (the Run item and the search item keep it). A request without the three members gets
+/// `None` and is answered as before.
+fn planned_refusal(r: &StartDirectRunRequest) -> Option<Reply> {
+    use harness_protocol::planned::{check_start_tags, external_ref_refusal, schedule_refusal};
+    let invalid = |why: &str| error(400, "invalid-request", why);
+    if !r.tags.is_empty() {
+        if let Err(why) = check_start_tags(&r.tags) {
+            return Some(invalid(&why));
+        }
+        if let Err(e) = start_tags(&TagState::default(), "", &r.tags) {
+            return Some(error(422, INVALID_TAGS, &start_tag_refusal(&e)));
+        }
+    }
+    if let Some(s) = &r.schedule {
+        // Row R43: the member is served. Its own check is the one refusal; a schedule that passes it starts a held run (`create_run`).
+        if let Some(why) = schedule_refusal(s, r.start_when.is_some(), now_epoch_s()) {
+            return Some(invalid(&why));
+        }
+    }
+    if let Some(why) = r.external_ref.as_ref().and_then(external_ref_refusal) {
+        return Some(invalid(&why));
+    }
+    None
+}
+
+/// Issue 567: the code of a start whose tags the rules of a tag edit refuse (422, with the rule's text).
+pub const INVALID_TAGS: &str = "invalid-tags";
+
+/// Issue 567: the person's lists a start with tags leaves on the run, and the run whose lists it took in.
+struct StartTagPlan {
+    state: TagState,
+    inherited_from: Option<String>,
+}
+
+/// Issue 567: how a new run is linked to the run it names in `continueFrom`, which decides what its request's `tags` are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Link<'a> {
+    /// A run that continues no run: its tags are new.
+    None,
+    /// A follow-up (`continueFrom` of `POST /v1/direct/runs`, `ham continue`): it starts with the source run's lists, and its tags are new.
+    FollowUp(&'a str),
+    /// The retry of a blocked run or the resume of a stopped one (review of D567b): the route sends the run's stored request, whose tags
+    /// were put on that run at its start and may have been edited since, so they are no new tags. The new run takes that run's lists as
+    /// they are, the person's removals included.
+    Again(&'a str),
+}
+
+impl<'a> Link<'a> {
+    /// The run the new Run item names in `continueFrom`.
+    pub(crate) fn run_id(self) -> Option<&'a str> {
+        match self {
+            Link::None => None,
+            Link::FollowUp(id) | Link::Again(id) => Some(id),
+        }
+    }
+}
+
+/// Issue 567: the plan of a start's tags, before anything is written; `None` for a start without them. The state the run starts with is empty
+/// for a new run; a follow-up, a retry and a resume start with what the run they name gives them (`runtag::edit::inherit` of its search item,
+/// the copy the tag branch makes for a run without tags). The tags of a new run and of a follow-up are added to it by [`start_tags`], the
+/// rules of a tag edit, so a list past its cap is refused here with the rule's text (422 [`INVALID_TAGS`]). A retry and a resume
+/// ([`Link::Again`]) add nothing: the plan is the copy alone, so a tag the person removed stays removed and a run that already holds the most tags (12) can still be retried or resumed;
+/// with nothing to copy the plan is `None` and the tag branch makes its copy as for a run without tags. A store error is the retry answer.
+async fn plan_start_tags<S: Store, B: Blobs, E: Execution>(
+    request: &StartDirectRunRequest,
+    link: Link<'_>,
+    caller: &str,
+    deps: &Deps<S, B, E>,
+) -> Result<Option<StartTagPlan>, Reply> {
+    if request.tags.is_empty() {
+        return Ok(None);
+    }
+    let mut base = TagState::default();
+    let mut inherited_from = None;
+    if let Some(parent_id) = link.run_id() {
+        let parent = owned(&deps.store, parent_id, caller)
+            .await
+            .map_err(|e| unavailable(&e, RETRY))?;
+        if let Some(parent) = parent {
+            let read = deps
+                .store
+                .get_run_tag_state(caller, &parent)
+                .await
+                .map_err(|e| unavailable(&e, RETRY))?;
+            if let Some(read) = read {
+                let lists = inherit(&TagState {
+                    auto: Vec::new(),
+                    user: read.item.run_tags_user.unwrap_or_default(),
+                    off: read.item.run_tags_off.unwrap_or_default(),
+                });
+                base.user = lists.user;
+                base.off = lists.off;
+                inherited_from = Some(parent_id.to_string());
+            }
+        }
+    }
+    if let Link::Again(_) = link {
+        if inherited_from.is_none() || (base.user.is_empty() && base.off.is_empty()) {
+            return Ok(None);
+        }
+        return Ok(Some(StartTagPlan {
+            state: base,
+            inherited_from,
+        }));
+    }
+    let repository = ham_core::run_index::target_text(&request.target);
+    match start_tags(&base, &repository, &request.tags) {
+        Ok(state) => Ok(Some(StartTagPlan {
+            state,
+            inherited_from,
+        })),
+        Err(e) => Err(error(422, INVALID_TAGS, &start_tag_refusal(&e))),
+    }
 }
 
 /// The clock of the shape check of a start condition (issue 1145), in Unix seconds.
@@ -1598,13 +1790,18 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         // the stage's update alone holds the time of its request (`updateWait.since`, a time already reached), so the hold of this release
         // waits for the update (the rule of a held run whose time comes during an update), and the hold of a release that predates the
         // queue, which ignores `updateWait`, starts it at once as before. The hold, the cancel and the launch treat it as every held run.
-        start_when: match (&request.start_when, &update_wait) {
-            (Some(w), _) => Some(Box::new(w.clone())),
-            (None, Some(wait)) => Some(Box::new(harness_protocol::api::v1::StartWhen {
+        start_when: match (&request.start_when, &request.schedule, &update_wait) {
+            (Some(w), _, _) => Some(Box::new(w.clone())),
+            // Row R43: the first run of a series waits for its first start; the hold starts it then and holds the next run.
+            (None, Some(s), _) => Some(Box::new(harness_protocol::api::v1::StartWhen {
+                at: Some(s.first_at.clone()),
+                after_run: None,
+            })),
+            (None, None, Some(wait)) => Some(Box::new(harness_protocol::api::v1::StartWhen {
                 at: Some(wait.since.clone()),
                 after_run: None,
             })),
-            (None, None) => None,
+            (None, None, None) => None,
         },
         update_wait,
         // Issue 1157: the number of files the request lists in `uploads`, for the run's summary and its end; none for a request without.
@@ -1614,6 +1811,14 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         // starts with no acknowledgment.
         watch_session: request.watch_session.clone(),
         watch_acks: Vec::new(),
+        // Protocol 1.84.0: the person's tags of the start, as the request gave them, for the run's summary (`startTags`). Row R43:
+        // the schedule of the first run of a series, which run-session copies onto every next run of it.
+        start_tags: request.tags.clone(),
+        schedule: request.schedule.clone().map(Box::new),
+        scheduled_from: None,
+        // Issue 757: the ticket the request names, as it named it (checked by `planned::external_ref_refusal`), written once in the
+        // creation; the run's summary and the search item carry it. A retry and a resume send the stored request, so they keep it.
+        external_ref: request.external_ref.clone().map(Box::new),
     };
     let goal = GoalItem {
         run_id: run_id.to_string(),

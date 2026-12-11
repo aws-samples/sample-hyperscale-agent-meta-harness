@@ -1,0 +1,32 @@
+{
+  "transcripts": "gave_up_no_change",
+  "gap_ms": 300,
+  "rounds": [
+    {
+      "text": "Tried a fraction first.",
+      "edit": {
+        "path": "src/calc.py",
+        "text": "\"\"\"Small calculator used by the E2E fixture.\"\"\"\n\n\ndef add(a, b):\n    return a + b\n\n\ndef percent_change(a, b):\n    return (b - a) / a\n"
+      },
+      "edit_first": true,
+      "iterations": 2
+    },
+    {
+      "text": "Put the file back as it was.",
+      "edit": {
+        "path": "src/calc.py",
+        "text": "\"\"\"Small calculator used by the E2E fixture.\"\"\"\n\n\ndef add(a, b):\n    return a + b\n"
+      },
+      "edit_first": true,
+      "iterations": 2
+    },
+    {
+      "text": "I need a decision first.\nBLOCKED: should percent_change return a fraction or a percent?",
+      "iterations": 1
+    },
+    {
+      "text": "BLOCKED: should percent_change return a fraction or a percent?",
+      "iterations": 1
+    }
+  ]
+}

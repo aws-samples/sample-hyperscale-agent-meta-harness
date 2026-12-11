@@ -557,6 +557,68 @@ fn run_check(
     i32::from(failed)
 }
 
+/// Issue 1273: the backends `ham config` and `ham config show` list, in config order (`ham_core::backends::backend_defs`: the top-level
+/// backend `default` first when the file sets `apiEndpoint`, then each `[[backend]]` table), or `None` for a file with no `[[backend]]`
+/// table, whose output stays what it was. Read from the file alone; no network.
+fn listed_backends(cfg: &Config) -> Option<Vec<ham_core::backends::BackendDef>> {
+    cfg.backend
+        .as_deref()
+        .is_some_and(|t| !t.is_empty())
+        .then(|| ham_core::backends::backend_defs(cfg))
+}
+
+/// True for the backend `defaultBackend` names.
+fn is_default_backend(cfg: &Config, alias: &str) -> bool {
+    cfg.default_backend.as_deref() == Some(alias)
+}
+
+/// One backend as a line: `<alias>[ (default)]: apiEndpoint = ..., region = ..., awsProfile = ..., customerContent = ...`, each value made
+/// safe for the terminal and `(not set)` for a key the file does not set. A table without `alias` (which `ham config check` flags) reads
+/// `(no alias)`.
+fn backend_line(cfg: &Config, d: &ham_core::backends::BackendDef) -> String {
+    let shown = |v: &Option<String>| {
+        v.as_deref()
+            .map_or_else(|| "(not set)".to_string(), sanitize_line)
+    };
+    let alias = if d.alias.is_empty() {
+        "(no alias)".to_string()
+    } else {
+        sanitize_line(&d.alias)
+    };
+    format!(
+        "{}{}: apiEndpoint = {}, region = {}, awsProfile = {}, customerContent = {}",
+        alias,
+        if is_default_backend(cfg, &d.alias) {
+            " (default)"
+        } else {
+            ""
+        },
+        shown(&d.api_endpoint),
+        shown(&d.region),
+        shown(&d.aws_profile),
+        d.customer_content
+    )
+}
+
+/// The `backends` member of `--json`: one object per backend with `alias`, `apiEndpoint`, `region`, `awsProfile`, `customerContent` and
+/// `default`. `alias` is null for a table without one.
+fn backends_json(cfg: &Config, defs: &[ham_core::backends::BackendDef]) -> Value {
+    Value::Array(
+        defs.iter()
+            .map(|d| {
+                json!({
+                    "alias": (!d.alias.is_empty()).then_some(&d.alias),
+                    "apiEndpoint": d.api_endpoint,
+                    "region": d.region,
+                    "awsProfile": d.aws_profile,
+                    "customerContent": d.customer_content,
+                    "default": is_default_backend(cfg, &d.alias),
+                })
+            })
+            .collect(),
+    )
+}
+
 fn run_show(env: Env<'_>, json_out: bool, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let loaded = match load_for_reading(env, err) {
         Ok(l) => l,
@@ -589,6 +651,9 @@ fn run_show(env: Env<'_>, json_out: bool, out: &mut dyn Write, err: &mut dyn Wri
         if let (Some(path), Some(obj)) = (&unread, doc.as_object_mut()) {
             obj.insert("earlierFolderNotRead".into(), json!(path));
         }
+        if let (Some(defs), Some(obj)) = (listed_backends(cfg), doc.as_object_mut()) {
+            obj.insert("backends".into(), backends_json(cfg, &defs));
+        }
         let _ = writeln!(out, "{doc}");
         return 0;
     }
@@ -604,6 +669,12 @@ fn run_show(env: Env<'_>, json_out: bool, out: &mut dyn Write, err: &mut dyn Wri
     }
     if let Some(path) = &unread {
         let _ = writeln!(out, "\n{path} also exists and is not read.");
+    }
+    if let Some(defs) = listed_backends(cfg) {
+        let _ = writeln!(out, "\nBackends:");
+        for d in &defs {
+            let _ = writeln!(out, "  {}", backend_line(cfg, d));
+        }
     }
     let _ = writeln!(out, "\nLocked by the harness (no file changes these):");
     for c in &LOCKED {
@@ -748,9 +819,18 @@ pub fn run_config(
                     let _ = writeln!(out, "{snake_key} = {}", v.as_deref().unwrap_or("(not set)"));
                 }
             }
+            // Issue 1273: with `[[backend]]` tables, one line per backend after the keys, and `backends` in the JSON.
+            let backends = listed_backends(cfg);
             if json_out {
                 obj.insert("path".into(), json!(loaded.shown()));
+                if let Some(defs) = &backends {
+                    obj.insert("backends".into(), backends_json(cfg, defs));
+                }
                 let _ = writeln!(out, "{}", Value::Object(obj));
+            } else {
+                for d in backends.iter().flatten() {
+                    let _ = writeln!(out, "backend {}", backend_line(cfg, d));
+                }
             }
             0
         }
@@ -835,6 +915,7 @@ pub fn print_models(
         selected(env, cfg),
         harness_protocol::common::Engine::DEFAULT,
         json_out,
+        false,
         out,
         err,
     )
@@ -877,6 +958,7 @@ pub fn print_stage_models(
         choice,
         run_engine.unwrap_or(harness_protocol::common::Engine::DEFAULT),
         json_out,
+        true,
         out,
         err,
     );
@@ -913,6 +995,7 @@ fn print_models_choosing(
     choice: Result<(String, ModelSource), ModelError>,
     engine: harness_protocol::common::Engine,
     json_out: bool,
+    routes: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
@@ -930,11 +1013,19 @@ fn print_models_choosing(
             if let Err(e) = &choice {
                 o.insert("error".into(), json!(e.to_string()));
             }
+            // Issue 135: the stage's routes in its order, and what its list lacks.
+            if routes {
+                o.insert("routes".into(), ham_core::route_list::routes_json(list));
+                o.insert("routesGap".into(), json!(ham_core::route_list::ROUTES_GAP));
+            }
         }
         let _ = writeln!(out, "{v}");
     } else {
         // Issue 892: the stage's list holds a row of the same model for each engine; the mark goes on the row of the next run's engine.
         let _ = write!(out, "{}", render_models_on(list, sel, engine));
+        if routes {
+            let _ = write!(out, "{}", ham_core::route_list::routes_block(list));
+        }
     }
     match choice {
         Ok(_) => 0,

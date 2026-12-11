@@ -165,7 +165,7 @@ fn i1151_the_run_screen_of_a_run_the_provider_stopped_says_so() {
         "objective": "Repair the parser", "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    app.update(Msg::Detail(Ok(detail)));
+    app.update(Msg::Detail(Ok(Box::new(detail))));
     let text = flat(&screen(&app, 160, 40));
     assert!(text.contains("stalled (by provider)"), "{text}");
     // A later event makes the screen build its view again: the reason of the detail stays.

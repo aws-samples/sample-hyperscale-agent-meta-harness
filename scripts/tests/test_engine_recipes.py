@@ -610,8 +610,8 @@ class LauncherCase(unittest.TestCase):
     def test_the_launcher_lists_the_sources_of_the_repository(self) -> None:
         out = subprocess.run([str(self.LAUNCHER), "list"], capture_output=True, text=True, cwd=str(ROOT))  # nosec B603: argument list, no shell, repository script under test
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertRegex(out.stdout.strip().splitlines()[-1], r"^ENGINE-FETCH PASS list 4 source\(s\)$")
-        for name in ("cline", "goal-plugin", "esbuild", "opencode"):
+        self.assertRegex(out.stdout.strip().splitlines()[-1], r"^ENGINE-FETCH PASS list 6 source\(s\)$")
+        for name in ("cline", "goal-plugin", "esbuild", "opencode", "codex", "codex-acp"):
             self.assertIn(name, out.stdout)
 
     def test_the_launcher_passes_the_exit_code_of_a_failure_through(self) -> None:

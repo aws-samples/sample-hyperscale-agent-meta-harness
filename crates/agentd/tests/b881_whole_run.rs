@@ -4,7 +4,7 @@
 //! no notice: the worker tests the storage itself, and the test's storage takes the write. With the switch of the live test row the
 //! worker's one test write is answered with errno 28, and the run says so once, and stays the engine's.
 //!
-//! The switch answers the first test write that a tool result asks for once a copy of the session is marked, so the runs that use it
+//! The switch answers the first test write that a tool result asks for (or finds pending) once a copy of the session is marked, so the runs that use it
 //! step the engine (`FAKE_ACP_STEP_FILE`): the two edits first, then, once the copy task has stored a copy of them with its record
 //! and written its marker through the watch, the command whose result names no space. The notice then names that copy with the
 //! version the bucket answered for its bundle.

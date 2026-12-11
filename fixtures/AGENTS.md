@@ -43,6 +43,17 @@ Owned by the root contract. `engines/<name>/` is owned with the matching `engine
     a new page under `docs/` and a note under `.ham/` and ends with a message. The whole-run test of the delivered paths in `crates/agentd/tests/direct_review_run.rs` reads it.
   - `engines/fake-acp/transcripts/direct/four_edits/`: `writes_files` with two more edits, each a new file under `docs/`, so four tool calls end one after the other. The whole-turn test
     `crates/agentd/tests/b860_no_wait.rs` steps the engine through them with `FAKE_ACP_STEP_FILE` while a look of the copy task is held.
+  - `engines/fake-acp/transcripts/direct/goal_question_*/`: goal-loop scenarios whose first prompt is served by `gave_up_no_change` (a
+    turn that ends with a message and changes no file), so a brake of the loop is a stop with no changed file: `goal_question_blocked` (two rounds that end with the same
+    `BLOCKED: <question>` line, then the rounds after the person's message: one that edits the calculator file of the test repository, one that calls the completion tool), `goal_question_blocked_again` (the
+    same line for ever, also after a message), `goal_question_plain` (the question in plain words in text-only rounds), `goal_question_no_progress` (the question with a read call
+    each round), `goal_question_dead_loop` (one round with a read call and the question, then no round: the loop stops and the continues change nothing) and
+    `goal_question_then_polling` (the two `BLOCKED:` rounds of `goal_question_blocked`, then after the message one round of the 60 varied calls of `goal_round_polling`).
+    Issue 461 also has `goal_question_changed_max_tokens`, `goal_question_changed_refusal` and `goal_question_changed_max_turn_requests` (a scripted first run that writes the
+    calculator file and answers the prompt `max_tokens`, `refusal` or `max_turn_requests`, then the two `BLOCKED:` rounds), `goal_question_max_tokens` (the same first run with
+    no edit, answered `max_tokens`), `goal_question_restored` (a round writes the calculator file, the next puts it back as it was, then the two `BLOCKED:` rounds),
+    `goal_question_changed_in_round` (a round writes the calculator file, then the two `BLOCKED:` rounds) and `goal_question_no_message` (the first prompt served by
+    `end_turn_empty`, a turn that ends `end_turn` with no final message, then rounds that read the calculator file and say nothing until the `no-progress` brake).
   - `engines/fake-acp/transcripts/direct/oc_goal_*/`: the scenarios of the goal loop the harness drives. Each is a handshake and one `turn-N.jsonl` per prompt, in the shape
     OpenCode v2.2.6 puts on the wire (tool calls with `name`, shell calls titled by their command, the helper tool `subagent`); the claim lines carry the nonce `TESTNONCE0000000` that the test gives the module.
     `oc_goal_hand_over_2` is the scenario of the restarted process (session `fake-session-0002`).
@@ -71,6 +82,7 @@ Owned by the root contract. `engines/<name>/` is owned with the matching `engine
 ```bash
 cargo nextest run -p agentd --test all direct_invocation::
 uv run --no-project --python 3.12 python -m unittest
+python3 -m unittest discover -s scripts/tests -p
 ```
 
 ## Child DOX Index
@@ -83,8 +95,10 @@ uv run --no-project --python 3.12 python -m unittest
 | `rules-clash/AGENTS.md` | Name-clash fixture: the `hamh-e2e-rules-clash` repo whose managed rule in `.cline` takes the name of the user's canary rule, PR-check buildspec and pins |
 | `ntier/AGENTS.md` | See that file. |
 | `direct-probe/AGENTS.md` | Isolation probe sources that the agentd sandbox tests read |
+| `adr-repo/AGENTS.md` | See that file. |
 | `direct-input/AGENTS.md` | The golden files of the user correction path: the `needs-input` question, its acknowledgements, the answer, the `instruct` control, the run-list member and the summary members |
 | `direct-messages/AGENTS.md` | The golden files of message control: the send request and answers, the messages page, the hand-out notice, the session report, the claim, seal and outcome calls and the stored message items |
+| `fault-rig/AGENTS.md` | See that file. |
 | `containers/AGENTS.md` | See that file. |
 | `lifecycle/AGENTS.md` | The live lifecycle validation: the baseline arm's rule files and the real output of the research judges that the driver's parser is tested on |
 | `research/AGENTS.md` | Row DIRECT-RESEARCH: the prompt of both arms (the pinned is-plain-obj repository and commit, the `ham-research` steps, one `curl` and `limits`) and the record-directory contract the judges read (`record.json`, the stored research objects, the placement listing, the delivered trees) |

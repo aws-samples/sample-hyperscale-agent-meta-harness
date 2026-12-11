@@ -1,0 +1,3574 @@
+{
+ "internal": {
+  "routes": {
+   "POST /internal/creds": {
+    "answer": "CredsResponse",
+    "request": "CredsRequest"
+   },
+   "POST /internal/events": {
+    "answer": "EventsBatchResponse",
+    "request": "EventsBatchRequest"
+   },
+   "POST /internal/heartbeat": {
+    "answer": "HeartbeatResponse",
+    "request": "HeartbeatRequest"
+   },
+   "POST /internal/message-claim": {
+    "answer": "ClaimResponse",
+    "request": "ClaimRequest"
+   },
+   "POST /internal/message-history": {
+    "answer": "HistoryResponse",
+    "request": "HistoryRequest"
+   },
+   "POST /internal/message-outcome": {
+    "answer": "OutcomeResponse",
+    "request": "OutcomeRequest"
+   },
+   "POST /internal/message-seal": {
+    "answer": "SealResponse",
+    "request": "SealRequest"
+   },
+   "POST /internal/message-session": {
+    "answer": "SessionAck",
+    "request": "SessionReport"
+   },
+   "POST /internal/research/fetch": {
+    "answer": "FetchResponse",
+    "request": "FetchRequest"
+   },
+   "POST /internal/research/job": {
+    "answer": "JobResponse",
+    "request": "JobRequest"
+   },
+   "POST /internal/research/limits": {
+    "answer": "LimitsResponse",
+    "request": "LimitsRequest"
+   },
+   "POST /internal/research/repo": {
+    "answer": "JobResponse",
+    "request": "RepoRequest"
+   },
+   "POST /internal/research/search": {
+    "answer": "SearchResponse",
+    "request": "SearchRequest"
+   },
+   "POST /internal/turn-complete": {
+    "answer": "TurnCompleteResponse",
+    "request": "TurnCompleteRequest"
+   }
+  },
+  "types": {
+   "Admission": {
+    "enum": [
+     "open",
+     "closed"
+    ],
+    "type": "string"
+   },
+   "ApprovalDecision": {
+    "enum": [
+     "allow",
+     "deny"
+    ],
+    "type": "string"
+   },
+   "Authority": {
+    "enum": [
+     "harness",
+     "agent"
+    ],
+    "type": "string"
+   },
+   "ClaimRefusal": {
+    "oneOf": [
+     {
+      "const": "cancel-queued",
+      "type": "string"
+     },
+     {
+      "const": "admission-closed",
+      "type": "string"
+     }
+    ]
+   },
+   "ClaimRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "agentId": {
+      "type": "string"
+     },
+     "epoch": {
+      "type": "string"
+     },
+     "generation": {
+      "type": "string"
+     },
+     "limit": {
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "messageId": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "runId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "runId",
+     "agentId",
+     "generation",
+     "epoch"
+    ],
+    "type": "object"
+   },
+   "ClaimResponse": {
+    "oneOf": [
+     {
+      "properties": {
+       "messages": {
+        "items": {
+         "$ref": "#/components/schemas/ClaimedMessage"
+        },
+        "maxItems": 3,
+        "type": "array"
+       },
+       "outcome": {
+        "const": "claimed",
+        "type": "string"
+       },
+       "redelivered": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "outcome",
+       "messages"
+      ],
+      "type": "object"
+     },
+     {
+      "properties": {
+       "admission": {
+        "$ref": "#/components/schemas/Admission"
+       },
+       "outcome": {
+        "const": "nothing",
+        "type": "string"
+       }
+      },
+      "required": [
+       "outcome",
+       "admission"
+      ],
+      "type": "object"
+     },
+     {
+      "properties": {
+       "outcome": {
+        "const": "not-pending",
+        "type": "string"
+       },
+       "state": {
+        "$ref": "#/components/schemas/MessageState"
+       }
+      },
+      "required": [
+       "outcome",
+       "state"
+      ],
+      "type": "object"
+     },
+     {
+      "properties": {
+       "outcome": {
+        "const": "refused",
+        "type": "string"
+       },
+       "reason": {
+        "$ref": "#/components/schemas/ClaimRefusal"
+       }
+      },
+      "required": [
+       "outcome",
+       "reason"
+      ],
+      "type": "object"
+     }
+    ]
+   },
+   "ClaimedMessage": {
+    "properties": {
+     "acceptedAt": {
+      "type": "string"
+     },
+     "attempt": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "epochNo": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "messageId": {
+      "type": "string"
+     },
+     "mode": {
+      "$ref": "#/components/schemas/MessageMode"
+     },
+     "seq": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "messageId",
+     "seq",
+     "mode",
+     "epochNo",
+     "attempt",
+     "text",
+     "acceptedAt"
+    ],
+    "type": "object"
+   },
+   "CompletenessEntry": {
+    "properties": {
+     "count": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "fromSeq": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "kind": {
+      "$ref": "#/components/schemas/CompletenessKind"
+     },
+     "toSeq": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "kind"
+    ],
+    "type": "object"
+   },
+   "CompletenessKind": {
+    "oneOf": [
+     {
+      "const": "excluded",
+      "type": "string"
+     },
+     {
+      "const": "truncated",
+      "type": "string"
+     },
+     {
+      "const": "shed",
+      "type": "string"
+     },
+     {
+      "const": "suppressed",
+      "type": "string"
+     },
+     {
+      "const": "failed",
+      "type": "string"
+     },
+     {
+      "const": "conflict",
+      "type": "string"
+     },
+     {
+      "const": "unsupported",
+      "type": "string"
+     },
+     {
+      "const": "tail-unknown",
+      "type": "string"
+     }
+    ]
+   },
+   "CredsRequest": {
+    "properties": {
+     "agentId": {
+      "type": "string"
+     },
+     "nonce": {
+      "type": "string"
+     },
+     "runId": {
+      "type": "string"
+     },
+     "runtimeSessionId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "runId",
+     "agentId",
+     "runtimeSessionId",
+     "nonce"
+    ],
+    "type": "object"
+   },
+   "CredsResponse": {
+    "properties": {
+     "credentials": {
+      "$ref": "#/components/schemas/ProcessCredentials"
+     },
+     "nextNonce": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "credentials",
+     "nextNonce"
+    ],
+    "type": "object"
+   },
+   "DeliveredMessage": {
+    "properties": {
+     "deliveredTurn": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "messageId": {
+      "type": "string"
+     },
+     "seq": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "messageId",
+     "seq",
+     "text"
+    ],
+    "type": "object"
+   },
+   "Envelope": {
+    "additionalProperties": false,
+    "properties": {
+     "agentId": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "authority": {
+      "$ref": "#/components/schemas/Authority"
+     },
+     "eventId": {
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "type": "string"
+     },
+     "payload": {
+      "$ref": "#/components/schemas/Payload"
+     },
+     "runId": {
+      "type": "string"
+     },
+     "schemaVersion": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "seq": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "taskId": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "ts": {
+      "format": "date-time",
+      "type": "string"
+     },
+     "type": {
+      "$ref": "#/components/schemas/EventType"
+     }
+    },
+    "required": [
+     "schemaVersion",
+     "eventId",
+     "runId",
+     "seq",
+     "ts",
+     "type",
+     "authority",
+     "payload"
+    ],
+    "type": "object"
+   },
+   "EventType": {
+    "enum": [
+     "run.created",
+     "session.started",
+     "turn.started",
+     "turn.progress",
+     "tool.summary",
+     "turn.ended",
+     "agent.flag_blocked",
+     "permission.requested",
+     "gate.result",
+     "evaluator.verdict",
+     "merge.result",
+     "goal.status",
+     "goal.blocked",
+     "delivery.pr",
+     "delivery.ready",
+     "run.completed",
+     "run.aborted",
+     "route.changed",
+     "run.waiting",
+     "hidden.admission",
+     "decision.records",
+     "session.capabilities"
+    ],
+    "type": "string"
+   },
+   "EventsBatchRequest": {
+    "properties": {
+     "agentId": {
+      "type": "string"
+     },
+     "events": {
+      "items": {
+       "$ref": "#/components/schemas/Envelope"
+      },
+      "type": "array"
+     },
+     "runId": {
+      "type": "string"
+     },
+     "takeControls": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "runId",
+     "agentId",
+     "events"
+    ],
+    "type": "object"
+   },
+   "EventsBatchResponse": {
+    "properties": {
+     "accepted": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "pending": {
+      "default": [],
+      "items": {
+       "$ref": "#/components/schemas/PendingControl"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "accepted"
+    ],
+    "type": "object"
+   },
+   "FaultHint": {
+    "additionalProperties": false,
+    "properties": {
+     "awsErrorType": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "code": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "httpStatus": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "retryAfterS": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "silentS": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "transport": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/FaultTransport"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "FaultTransport": {
+    "oneOf": [
+     {
+      "const": "rpc-32603",
+      "type": "string"
+     },
+     {
+      "const": "io",
+      "type": "string"
+     },
+     {
+      "const": "closed",
+      "type": "string"
+     }
+    ]
+   },
+   "FetchFailure": {
+    "properties": {
+     "code": {
+      "$ref": "#/components/schemas/ResearchErrorCode"
+     },
+     "message": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "url": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "url",
+     "code"
+    ],
+    "type": "object"
+   },
+   "FetchRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "idempotencyKey": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "query": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "urls": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "urls"
+    ],
+    "type": "object"
+   },
+   "FetchResponse": {
+    "properties": {
+     "failed": {
+      "items": {
+       "$ref": "#/components/schemas/FetchFailure"
+      },
+      "type": "array"
+     },
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/ItemRef"
+      },
+      "type": "array"
+     },
+     "requestId": {
+      "type": "string"
+     },
+     "usage": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ResearchUsage"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "items",
+     "requestId"
+    ],
+    "type": "object"
+   },
+   "HeartbeatRequest": {
+    "properties": {
+     "agentId": {
+      "type": "string"
+     },
+     "ending": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "runId": {
+      "type": "string"
+     },
+     "turn": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "runId",
+     "agentId",
+     "turn"
+    ],
+    "type": "object"
+   },
+   "HeartbeatResponse": {
+    "properties": {
+     "ok": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "ok"
+    ],
+    "type": "object"
+   },
+   "HistoryRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "agentId": {
+      "type": "string"
+     },
+     "runId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "runId",
+     "agentId"
+    ],
+    "type": "object"
+   },
+   "HistoryResponse": {
+    "properties": {
+     "cut": {
+      "default": 0,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "messages": {
+      "items": {
+       "$ref": "#/components/schemas/DeliveredMessage"
+      },
+      "type": "array"
+     },
+     "unconfirmed": {
+      "items": {
+       "$ref": "#/components/schemas/UnconfirmedMessage"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "messages"
+    ],
+    "type": "object"
+   },
+   "InstructAction": {
+    "enum": [
+     "continue_with_prompt",
+     "new_session_with_prompt",
+     "try_model",
+     "finish"
+    ],
+    "type": "string"
+   },
+   "InstructOrigin": {
+    "enum": [
+     "user",
+     "analyzer"
+    ],
+    "type": "string"
+   },
+   "ItemKind": {
+    "enum": [
+     "page",
+     "repo",
+     "attachment"
+    ],
+    "type": "string"
+   },
+   "ItemRef": {
+    "properties": {
+     "bodyKey": {
+      "type": "string"
+     },
+     "bodySha256": {
+      "type": "string"
+     },
+     "bytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "dropped": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "files": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "id": {
+      "type": "string"
+     },
+     "kind": {
+      "$ref": "#/components/schemas/ItemKind"
+     },
+     "licence": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "manifestKey": {
+      "type": "string"
+     },
+     "manifestSha256": {
+      "type": "string"
+     },
+     "origin": {
+      "type": "string"
+     },
+     "truncated": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "id",
+     "kind",
+     "origin",
+     "manifestKey",
+     "manifestSha256",
+     "bodyKey",
+     "bodySha256",
+     "bytes",
+     "truncated"
+    ],
+    "type": "object"
+   },
+   "JobRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "jobId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "jobId"
+    ],
+    "type": "object"
+   },
+   "JobResponse": {
+    "properties": {
+     "error": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ResearchError"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "item": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ItemRef"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "jobId": {
+      "type": "string"
+     },
+     "pollAfterMs": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "state": {
+      "$ref": "#/components/schemas/JobState"
+     },
+     "usage": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ResearchUsage"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "jobId",
+     "state"
+    ],
+    "type": "object"
+   },
+   "JobState": {
+    "enum": [
+     "queued",
+     "running",
+     "succeeded",
+     "failed"
+    ],
+    "type": "string"
+   },
+   "LimitsRequest": {
+    "additionalProperties": false,
+    "type": "object"
+   },
+   "LimitsResponse": {
+    "properties": {
+     "enabled": {
+      "type": "boolean"
+     },
+     "expiresAt": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "limits": {
+      "$ref": "#/components/schemas/ResearchLimits"
+     },
+     "provider": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ResearchProvider"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "usage": {
+      "$ref": "#/components/schemas/ResearchUsage"
+     }
+    },
+    "required": [
+     "enabled",
+     "limits",
+     "usage"
+    ],
+    "type": "object"
+   },
+   "MessageMode": {
+    "oneOf": [
+     {
+      "const": "next",
+      "type": "string"
+     },
+     {
+      "const": "now",
+      "type": "string"
+     }
+    ]
+   },
+   "MessageNotice": {
+    "properties": {
+     "acceptedAt": {
+      "type": "string"
+     },
+     "bytes": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "epoch": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "messageId": {
+      "type": "string"
+     },
+     "mode": {
+      "$ref": "#/components/schemas/MessageMode"
+     },
+     "seq": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "messageId",
+     "seq",
+     "mode",
+     "bytes",
+     "acceptedAt"
+    ],
+    "type": "object"
+   },
+   "MessageOutcome": {
+    "oneOf": [
+     {
+      "properties": {
+       "kind": {
+        "const": "submitted",
+        "type": "string"
+       },
+       "turn": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+       }
+      },
+      "required": [
+       "kind",
+       "turn"
+      ],
+      "type": "object"
+     },
+     {
+      "properties": {
+       "detail": {
+        "type": "string"
+       },
+       "kind": {
+        "const": "failed",
+        "type": "string"
+       }
+      },
+      "required": [
+       "kind",
+       "detail"
+      ],
+      "type": "object"
+     },
+     {
+      "properties": {
+       "kind": {
+        "const": "released",
+        "type": "string"
+       }
+      },
+      "required": [
+       "kind"
+      ],
+      "type": "object"
+     },
+     {
+      "properties": {
+       "kind": {
+        "const": "rejected",
+        "type": "string"
+       },
+       "reason": {
+        "$ref": "#/components/schemas/RejectReason"
+       }
+      },
+      "required": [
+       "kind",
+       "reason"
+      ],
+      "type": "object"
+     }
+    ]
+   },
+   "MessageState": {
+    "oneOf": [
+     {
+      "const": "pending",
+      "type": "string"
+     },
+     {
+      "const": "held",
+      "type": "string"
+     },
+     {
+      "const": "dispatching",
+      "type": "string"
+     },
+     {
+      "const": "delivered",
+      "type": "string"
+     },
+     {
+      "const": "withdrawn",
+      "type": "string"
+     },
+     {
+      "const": "rejected",
+      "type": "string"
+     },
+     {
+      "const": "superseded",
+      "type": "string"
+     },
+     {
+      "const": "failed",
+      "type": "string"
+     },
+     {
+      "const": "delivery-unknown",
+      "type": "string"
+     }
+    ]
+   },
+   "OutcomeRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "agentId": {
+      "type": "string"
+     },
+     "attempt": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "epoch": {
+      "type": "string"
+     },
+     "generation": {
+      "type": "string"
+     },
+     "messageId": {
+      "type": "string"
+     },
+     "outcome": {
+      "$ref": "#/components/schemas/MessageOutcome"
+     },
+     "runId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "runId",
+     "agentId",
+     "generation",
+     "epoch",
+     "messageId",
+     "attempt",
+     "outcome"
+    ],
+    "type": "object"
+   },
+   "OutcomeResponse": {
+    "properties": {
+     "messageId": {
+      "type": "string"
+     },
+     "state": {
+      "$ref": "#/components/schemas/MessageState"
+     }
+    },
+    "required": [
+     "messageId",
+     "state"
+    ],
+    "type": "object"
+   },
+   "OutputPin": {
+    "additionalProperties": false,
+    "properties": {
+     "sha256": {
+      "type": "string"
+     },
+     "versionId": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "sha256"
+    ],
+    "type": "object"
+   },
+   "OutputPins": {
+    "additionalProperties": false,
+    "properties": {
+     "bundle": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/OutputPin"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "summary": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/OutputPin"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "testReport": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/OutputPin"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "Payload": {
+    "oneOf": [
+     {
+      "properties": {
+       "kind": {
+        "const": "inline",
+        "type": "string"
+       },
+       "value": true
+      },
+      "required": [
+       "kind",
+       "value"
+      ],
+      "type": "object"
+     },
+     {
+      "properties": {
+       "kind": {
+        "const": "claimCheck",
+        "type": "string"
+       },
+       "s3Uri": {
+        "pattern": "^s3://[^/]+/.+$",
+        "type": "string"
+       },
+       "sha256": {
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+       },
+       "sizeBytes": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+       }
+      },
+      "required": [
+       "kind",
+       "s3Uri",
+       "sha256",
+       "sizeBytes"
+      ],
+      "type": "object"
+     }
+    ]
+   },
+   "PendingControl": {
+    "oneOf": [
+     {
+      "properties": {
+       "kind": {
+        "const": "steer",
+        "type": "string"
+       },
+       "now": {
+        "type": "boolean"
+       },
+       "text": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "kind",
+       "text",
+       "now"
+      ],
+      "type": "object"
+     },
+     {
+      "properties": {
+       "kind": {
+        "const": "cancel",
+        "type": "string"
+       }
+      },
+      "required": [
+       "kind"
+      ],
+      "type": "object"
+     },
+     {
+      "properties": {
+       "approvalId": {
+        "type": "string"
+       },
+       "decision": {
+        "$ref": "#/components/schemas/ApprovalDecision"
+       },
+       "kind": {
+        "const": "approvalAnswer",
+        "type": "string"
+       }
+      },
+      "required": [
+       "kind",
+       "approvalId",
+       "decision"
+      ],
+      "type": "object"
+     },
+     {
+      "properties": {
+       "action": {
+        "$ref": "#/components/schemas/InstructAction"
+       },
+       "kind": {
+        "const": "instruct",
+        "type": "string"
+       },
+       "model": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "origin": {
+        "$ref": "#/components/schemas/InstructOrigin",
+        "default": "user"
+       },
+       "requestId": {
+        "type": "string"
+       },
+       "text": {
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "kind",
+       "requestId",
+       "action"
+      ],
+      "type": "object"
+     },
+     {
+      "$ref": "#/components/schemas/MessageNotice",
+      "properties": {
+       "kind": {
+        "const": "message",
+        "type": "string"
+       }
+      },
+      "required": [
+       "kind"
+      ],
+      "type": "object"
+     }
+    ]
+   },
+   "ProcessCredentials": {
+    "properties": {
+     "AccessKeyId": {
+      "type": "string"
+     },
+     "Expiration": {
+      "type": "string"
+     },
+     "SecretAccessKey": {
+      "type": "string"
+     },
+     "SessionToken": {
+      "type": "string"
+     },
+     "Version": {
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "Version",
+     "AccessKeyId",
+     "SecretAccessKey",
+     "SessionToken",
+     "Expiration"
+    ],
+    "type": "object"
+   },
+   "Refusal": {
+    "properties": {
+     "action": {
+      "type": "string"
+     },
+     "count": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "reason": {
+      "type": "string"
+     },
+     "tool": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "tool",
+     "action",
+     "reason",
+     "count"
+    ],
+    "type": "object"
+   },
+   "RejectReason": {
+    "oneOf": [
+     {
+      "const": "run-sealed",
+      "type": "string"
+     },
+     {
+      "const": "run-cancelled",
+      "type": "string"
+     },
+     {
+      "const": "engine-busy",
+      "type": "string"
+     },
+     {
+      "const": "no-message-control",
+      "type": "string"
+     },
+     {
+      "const": "continuation-limit",
+      "type": "string"
+     },
+     {
+      "const": "limit",
+      "type": "string"
+     }
+    ]
+   },
+   "RepoRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "idempotencyKey": {
+      "type": "string"
+     },
+     "paths": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "ref": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "url": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "url",
+     "idempotencyKey"
+    ],
+    "type": "object"
+   },
+   "ResearchError": {
+    "properties": {
+     "code": {
+      "$ref": "#/components/schemas/ResearchErrorCode"
+     },
+     "message": {
+      "type": "string"
+     },
+     "requestId": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "retryAfterS": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "code",
+     "message"
+    ],
+    "type": "object"
+   },
+   "ResearchErrorCode": {
+    "enum": [
+     "usage",
+     "conflict",
+     "disabled",
+     "no_key",
+     "refused_secret",
+     "refused_url",
+     "refused_unseen_url",
+     "refused_host",
+     "limit_calls",
+     "limit_bytes",
+     "limit_rate",
+     "too_large",
+     "upstream_error",
+     "upstream_rate_limited",
+     "not_found",
+     "not_started",
+     "timeout",
+     "internal"
+    ],
+    "type": "string"
+   },
+   "ResearchLimits": {
+    "additionalProperties": false,
+    "properties": {
+     "callsPerMinute": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "contextBytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "fetchedUrls": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "outboundBytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "pageBytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "queryChars": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "repoCompressedBytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "repoDownloadBytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "repoFiles": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "repoReadBytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "repoReadEntries": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "repoUnpackedBytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "repos": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "searches": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "urlBytes": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "searches",
+     "fetchedUrls",
+     "repos",
+     "callsPerMinute",
+     "queryChars",
+     "urlBytes",
+     "outboundBytes",
+     "pageBytes",
+     "repoDownloadBytes",
+     "repoReadBytes",
+     "repoReadEntries",
+     "repoCompressedBytes",
+     "repoUnpackedBytes",
+     "repoFiles",
+     "contextBytes"
+    ],
+    "type": "object"
+   },
+   "ResearchProvider": {
+    "enum": [
+     "tavily",
+     "tavily-keyless",
+     "agentcore",
+     "fixture",
+     "github-archive",
+     "user"
+    ],
+    "type": "string"
+   },
+   "ResearchUsage": {
+    "properties": {
+     "contextBytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "fetchedUrls": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "outboundBytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "repos": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "searches": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "searches",
+     "fetchedUrls",
+     "repos",
+     "outboundBytes",
+     "contextBytes"
+    ],
+    "type": "object"
+   },
+   "RuleDelivery": {
+    "oneOf": [
+     {
+      "enum": [
+       "systemPrompt"
+      ],
+      "type": "string"
+     },
+     {
+      "const": "native",
+      "type": "string"
+     },
+     {
+      "const": "compiled",
+      "type": "string"
+     }
+    ]
+   },
+   "RuleEntry": {
+    "additionalProperties": false,
+    "properties": {
+     "delivery": {
+      "$ref": "#/components/schemas/RuleDelivery"
+     },
+     "layer": {
+      "$ref": "#/components/schemas/RuleLayer"
+     },
+     "sha256": {
+      "type": "string"
+     },
+     "source": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "layer",
+     "source",
+     "sha256",
+     "delivery"
+    ],
+    "type": "object"
+   },
+   "RuleLayer": {
+    "oneOf": [
+     {
+      "const": "harness",
+      "type": "string"
+     },
+     {
+      "const": "tenant",
+      "type": "string"
+     },
+     {
+      "const": "repository",
+      "type": "string"
+     },
+     {
+      "const": "role",
+      "type": "string"
+     }
+    ]
+   },
+   "RulesManifest": {
+    "additionalProperties": false,
+    "properties": {
+     "compiledSha256": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "entries": {
+      "items": {
+       "$ref": "#/components/schemas/RuleEntry"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "entries"
+    ],
+    "type": "object"
+   },
+   "SealMode": {
+    "oneOf": [
+     {
+      "const": "normal",
+      "type": "string"
+     },
+     {
+      "const": "limit-reached",
+      "type": "string"
+     },
+     {
+      "const": "terminal",
+      "type": "string"
+     }
+    ]
+   },
+   "SealRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "agentId": {
+      "type": "string"
+     },
+     "epoch": {
+      "type": "string"
+     },
+     "generation": {
+      "type": "string"
+     },
+     "mode": {
+      "$ref": "#/components/schemas/SealMode",
+      "default": "normal"
+     },
+     "runId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "runId",
+     "agentId",
+     "generation",
+     "epoch"
+    ],
+    "type": "object"
+   },
+   "SealResponse": {
+    "oneOf": [
+     {
+      "properties": {
+       "messages": {
+        "items": {
+         "$ref": "#/components/schemas/MessageNotice"
+        },
+        "maxItems": 20,
+        "type": "array"
+       },
+       "outcome": {
+        "const": "pending",
+        "type": "string"
+       }
+      },
+      "required": [
+       "outcome",
+       "messages"
+      ],
+      "type": "object"
+     },
+     {
+      "properties": {
+       "deliveryUnknown": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "outcome": {
+        "const": "sealed",
+        "type": "string"
+       },
+       "rejected": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "watermark": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+       }
+      },
+      "required": [
+       "outcome",
+       "watermark",
+       "rejected",
+       "deliveryUnknown"
+      ],
+      "type": "object"
+     }
+    ]
+   },
+   "SearchDepth": {
+    "enum": [
+     "basic",
+     "advanced"
+    ],
+    "type": "string"
+   },
+   "SearchRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "depth": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/SearchDepth"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "idempotencyKey": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "includeDomains": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "maxResults": {
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "query": {
+      "type": "string"
+     },
+     "timeRange": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/TimeRange"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "SearchResponse": {
+    "properties": {
+     "credits": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "id": {
+      "type": "string"
+     },
+     "provider": {
+      "$ref": "#/components/schemas/ResearchProvider"
+     },
+     "requestId": {
+      "type": "string"
+     },
+     "results": {
+      "items": {
+       "$ref": "#/components/schemas/SearchResult"
+      },
+      "type": "array"
+     },
+     "usage": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ResearchUsage"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "provider",
+     "results",
+     "requestId"
+    ],
+    "type": "object"
+   },
+   "SearchResult": {
+    "properties": {
+     "published": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "score": {
+      "format": "double",
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "snippet": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "url",
+     "snippet"
+    ],
+    "type": "object"
+   },
+   "SessionAck": {
+    "properties": {
+     "admission": {
+      "$ref": "#/components/schemas/Admission"
+     },
+     "deliveryUnknown": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "epochNo": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "held": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "epochNo",
+     "held",
+     "deliveryUnknown",
+     "admission"
+    ],
+    "type": "object"
+   },
+   "SessionReport": {
+    "additionalProperties": false,
+    "properties": {
+     "agentId": {
+      "type": "string"
+     },
+     "epoch": {
+      "type": "string"
+     },
+     "generation": {
+      "type": "string"
+     },
+     "number": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "runId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "runId",
+     "agentId",
+     "generation",
+     "epoch",
+     "number"
+    ],
+    "type": "object"
+   },
+   "TimeRange": {
+    "enum": [
+     "day",
+     "week",
+     "month",
+     "year"
+    ],
+    "type": "string"
+   },
+   "TranscriptSummary": {
+    "properties": {
+     "answeredTokens": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "entries": {
+      "default": [],
+      "items": {
+       "$ref": "#/components/schemas/CompletenessEntry"
+      },
+      "type": "array"
+     },
+     "lastTranscriptSeq": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "TurnCompleteRequest": {
+    "properties": {
+     "agentId": {
+      "type": "string"
+     },
+     "bundleUri": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "error": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "faultHint": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/FaultHint"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "finishReason": {
+      "type": "string"
+     },
+     "handoff": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "lastCommitSha": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "maxSilentGapS": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "outcome": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/TurnOutcome"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "outputPins": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/OutputPins"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "refused": {
+      "items": {
+       "$ref": "#/components/schemas/Refusal"
+      },
+      "type": "array"
+     },
+     "refusedTruncated": {
+      "type": "boolean"
+     },
+     "reverted": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "revertedTruncated": {
+      "type": "boolean"
+     },
+     "rulesDigest": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "rulesManifest": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/RulesManifest"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "runId": {
+      "type": "string"
+     },
+     "snapshotUri": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "summary": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "transcript": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/TranscriptSummary"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "turn": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "usage": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Usage"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "runId",
+     "agentId",
+     "turn",
+     "finishReason"
+    ],
+    "type": "object"
+   },
+   "TurnCompleteResponse": {
+    "properties": {
+     "accepted": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "accepted"
+    ],
+    "type": "object"
+   },
+   "TurnOutcome": {
+    "enum": [
+     "completed",
+     "failed",
+     "cancelled",
+     "timed_out"
+    ],
+    "type": "string"
+   },
+   "UnconfirmedMessage": {
+    "properties": {
+     "messageId": {
+      "type": "string"
+     },
+     "seq": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "messageId",
+     "seq",
+     "text"
+    ],
+    "type": "object"
+   },
+   "Usage": {
+    "properties": {
+     "cacheReadInputTokens": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "cacheWriteInputTokens": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "inputTokens": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "outputTokens": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "inputTokens",
+     "outputTokens",
+     "cacheReadInputTokens",
+     "cacheWriteInputTokens"
+    ],
+    "type": "object"
+   }
+  }
+ },
+ "invocation": {
+  "DirectDelivery": {
+   "additionalProperties": false,
+   "properties": {
+    "kind": {
+     "$ref": "#/$defs/DirectDeliveryKind"
+    },
+    "repo": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "type": "object"
+  },
+  "DirectDeliveryKind": {
+   "enum": [
+    "zip",
+    "pull-request"
+   ],
+   "type": "string"
+  },
+  "DirectInvocationRequest": {
+   "additionalProperties": false,
+   "properties": {
+    "agentId": {
+     "type": "string"
+    },
+    "credentials": {
+     "$ref": "#/$defs/ProcessCredentials"
+    },
+    "delivery": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/DirectDelivery"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "engine": {
+     "type": "string"
+    },
+    "failover": {
+     "items": {
+      "$ref": "#/$defs/DirectModelSpec"
+     },
+     "type": "array"
+    },
+    "inputWaitS": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "internalApiUrl": {
+     "type": "string"
+    },
+    "kind": {
+     "$ref": "#/$defs/DirectKind"
+    },
+    "model": {
+     "$ref": "#/$defs/DirectModelSpec"
+    },
+    "nonce": {
+     "type": "string"
+    },
+    "packagesToken": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PackagesToken"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "packagesTokenExpiresAt": {
+     "format": "uint64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "providerSilenceS": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "region": {
+     "type": "string"
+    },
+    "repo": {
+     "$ref": "#/$defs/RepoSource"
+    },
+    "request": {
+     "$ref": "#/$defs/InputRef"
+    },
+    "runId": {
+     "type": "string"
+    },
+    "runtimeSessionId": {
+     "type": "string"
+    },
+    "slice": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/DirectSlice"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "snapshotEveryS": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "timeoutS": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "turn": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "kind",
+    "runId",
+    "agentId",
+    "turn",
+    "runtimeSessionId",
+    "credentials",
+    "nonce",
+    "internalApiUrl",
+    "region",
+    "engine",
+    "model",
+    "request",
+    "repo",
+    "timeoutS"
+   ],
+   "type": "object"
+  },
+  "DirectKind": {
+   "enum": [
+    "direct"
+   ],
+   "type": "string"
+  },
+  "DirectModelSpec": {
+   "additionalProperties": false,
+   "properties": {
+    "contextTokens": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "defaultReasoningEffort": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "id": {
+     "type": "string"
+    },
+    "maxOutputTokens": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "protocol": {
+     "$ref": "#/$defs/Protocol"
+    },
+    "region": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "region",
+    "protocol",
+    "contextTokens",
+    "maxOutputTokens"
+   ],
+   "type": "object"
+  },
+  "DirectSlice": {
+   "additionalProperties": false,
+   "properties": {
+    "baseSha": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "brief": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "last": {
+     "type": "boolean"
+    },
+    "restoreHead": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "secretFindings": {
+     "items": {
+      "$ref": "#/$defs/SecretFinding"
+     },
+     "type": "array"
+    },
+    "secretFindingsLeftOut": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "sessionsBefore": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "last"
+   ],
+   "type": "object"
+  },
+  "InputRef": {
+   "additionalProperties": false,
+   "properties": {
+    "sha256": {
+     "type": "string"
+    },
+    "uri": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "uri",
+    "sha256"
+   ],
+   "type": "object"
+  },
+  "PackagesToken": {
+   "type": "string"
+  },
+  "ProcessCredentials": {
+   "properties": {
+    "AccessKeyId": {
+     "type": "string"
+    },
+    "Expiration": {
+     "type": "string"
+    },
+    "SecretAccessKey": {
+     "type": "string"
+    },
+    "SessionToken": {
+     "type": "string"
+    },
+    "Version": {
+     "format": "uint8",
+     "maximum": 255,
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "Version",
+    "AccessKeyId",
+    "SecretAccessKey",
+    "SessionToken",
+    "Expiration"
+   ],
+   "type": "object"
+  },
+  "Protocol": {
+   "oneOf": [
+    {
+     "enum": [
+      "converse",
+      "converse-relay",
+      "mantle-responses"
+     ],
+     "type": "string"
+    },
+    {
+     "const": "mantle-chat",
+     "type": "string"
+    }
+   ]
+  },
+  "RepoSource": {
+   "oneOf": [
+    {
+     "properties": {
+      "kind": {
+       "const": "s3Bundle",
+       "type": "string"
+      },
+      "uri": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "kind",
+      "uri"
+     ],
+     "type": "object"
+    },
+    {
+     "properties": {
+      "kind": {
+       "const": "local",
+       "type": "string"
+      },
+      "path": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "kind",
+      "path"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "SecretFinding": {
+   "additionalProperties": false,
+   "properties": {
+    "commit": {
+     "type": "string"
+    },
+    "line": {
+     "format": "uint64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "path": {
+     "type": "string"
+    },
+    "ruleId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "ruleId",
+    "path",
+    "line",
+    "commit"
+   ],
+   "type": "object"
+  }
+ },
+ "protocol": "1.83.0",
+ "request": {
+  "Attachment": {
+   "additionalProperties": false,
+   "properties": {
+    "content": {
+     "type": "string"
+    },
+    "encoding": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/AttachmentEncoding"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "sha256": {
+     "type": "string"
+    },
+    "size": {
+     "format": "uint64",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "name",
+    "sha256",
+    "size",
+    "content"
+   ],
+   "type": "object"
+  },
+  "AttachmentEncoding": {
+   "oneOf": [
+    {
+     "const": "base64",
+     "type": "string"
+    }
+   ]
+  },
+  "BuildOptions": {
+   "additionalProperties": false,
+   "properties": {
+    "cargoNoDebugInfo": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "cargoNoIncremental": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "excludeTargetDir": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    }
+   },
+   "type": "object"
+  },
+  "ComputeMode": {
+   "oneOf": [
+    {
+     "const": "auto",
+     "type": "string"
+    },
+    {
+     "const": "microvm",
+     "type": "string"
+    },
+    {
+     "const": "instances",
+     "type": "string"
+    }
+   ]
+  },
+  "ComputeOptions": {
+   "additionalProperties": false,
+   "properties": {
+    "containerSignals": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "mode": {
+     "$ref": "#/components/schemas/ComputeMode"
+    }
+   },
+   "required": [
+    "mode"
+   ],
+   "type": "object"
+  },
+  "ContinueFrom": {
+   "additionalProperties": false,
+   "properties": {
+    "headSha": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "runId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "runId"
+   ],
+   "type": "object"
+  },
+  "ContinueSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "maxNudges": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "sha256": {
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "text",
+    "sha256",
+    "maxNudges"
+   ],
+   "type": "object"
+  },
+  "Engine": {
+   "pattern": "^[a-z][a-z0-9-]{0,31}$",
+   "type": "string"
+  },
+  "EngineConfig": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "type": "string"
+    },
+    "schema": {
+     "format": "uint64",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "settings": {
+     "additionalProperties": true,
+     "type": "object"
+    }
+   },
+   "required": [
+    "engine",
+    "schema",
+    "settings"
+   ],
+   "type": "object"
+  },
+  "GoalOptions": {
+   "additionalProperties": false,
+   "properties": {
+    "commandGraceS": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "enabled": {
+     "type": "boolean"
+    },
+    "finalMessage": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "newCalls": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "outsideCheckoutNote": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "promptAsGoal": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "roundCalls": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "roundMinCalls": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "roundWindowS": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "enabled"
+   ],
+   "type": "object"
+  },
+  "MemoryGuardOptions": {
+   "additionalProperties": false,
+   "properties": {
+    "enabled": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "floorMib": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "intervalMs": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    }
+   },
+   "type": "object"
+  },
+  "ReadRepo": {
+   "additionalProperties": false,
+   "properties": {
+    "ref": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "repo": {
+     "$ref": "#/components/schemas/RepoTarget"
+    }
+   },
+   "required": [
+    "repo"
+   ],
+   "type": "object"
+  },
+  "RepoTarget": {
+   "pattern": "^(cc:[A-Za-z0-9._-]{1,100}|gh:[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}|gl:[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)+)$",
+   "type": "string"
+  },
+  "ResearchOptions": {
+   "additionalProperties": false,
+   "properties": {
+    "enabled": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "enabled"
+   ],
+   "type": "object"
+  },
+  "ReviewMode": {
+   "oneOf": [
+    {
+     "const": "auto",
+     "type": "string"
+    },
+    {
+     "const": "off",
+     "type": "string"
+    }
+   ]
+  },
+  "ReviewOptions": {
+   "additionalProperties": false,
+   "properties": {
+    "guardS": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "mode": {
+     "$ref": "#/components/schemas/ReviewMode"
+    },
+    "sha256": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "text": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "mode"
+   ],
+   "type": "object"
+  },
+  "RuleFile": {
+   "properties": {
+    "content": {
+     "type": "string"
+    },
+    "path": {
+     "type": "string"
+    },
+    "sha256": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path",
+    "sha256",
+    "content"
+   ],
+   "type": "object"
+  },
+  "RunLimits": {
+   "additionalProperties": false,
+   "properties": {
+    "freshSessions": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "interrupts": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "questions": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "researchFileBytes": {
+     "format": "uint64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "researchRunBytes": {
+     "format": "uint64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "researchUnpackedBytes": {
+     "format": "uint64",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    }
+   },
+   "type": "object"
+  },
+  "RunTarget": {
+   "oneOf": [
+    {
+     "properties": {
+      "mode": {
+       "const": "repo",
+       "type": "string"
+      },
+      "repo": {
+       "$ref": "#/components/schemas/RepoTarget"
+      }
+     },
+     "required": [
+      "mode",
+      "repo"
+     ],
+     "type": "object"
+    },
+    {
+     "properties": {
+      "mode": {
+       "const": "new-repo",
+       "type": "string"
+      },
+      "repo": {
+       "$ref": "#/components/schemas/RepoTarget"
+      }
+     },
+     "required": [
+      "mode",
+      "repo"
+     ],
+     "type": "object"
+    },
+    {
+     "properties": {
+      "mode": {
+       "const": "s3-only",
+       "type": "string"
+      }
+     },
+     "required": [
+      "mode"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "Skill": {
+   "additionalProperties": false,
+   "properties": {
+    "files": {
+     "items": {
+      "$ref": "#/components/schemas/SkillFile"
+     },
+     "type": "array"
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "files"
+   ],
+   "type": "object"
+  },
+  "SkillFile": {
+   "additionalProperties": false,
+   "properties": {
+    "content": {
+     "type": "string"
+    },
+    "path": {
+     "type": "string"
+    },
+    "sha256": {
+     "type": "string"
+    },
+    "size": {
+     "format": "uint64",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "path",
+    "sha256",
+    "size",
+    "content"
+   ],
+   "type": "object"
+  },
+  "StartDirectRunRequest": {
+   "additionalProperties": false,
+   "properties": {
+    "attachments": {
+     "items": {
+      "$ref": "#/components/schemas/Attachment"
+     },
+     "type": "array"
+    },
+    "baseRef": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "build": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/BuildOptions"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "compute": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ComputeOptions"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "contentFilterLowerEffort": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "contentFilterSwitch": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "continueFrom": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ContinueFrom"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "deliveryNote": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "engine": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/Engine"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "engineConfig": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/EngineConfig"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "fetchBranches": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "goal": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/GoalOptions"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "idleTimeoutRetries": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "inputWaitS": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "keepUploads": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "limits": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/RunLimits"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "maxRunS": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "memoryGuard": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/MemoryGuardOptions"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "model": {
+     "type": "string"
+    },
+    "nudge": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ContinueSettings"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "prIntoBase": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "prompt": {
+     "type": "string"
+    },
+    "providerSharing": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "readRepos": {
+     "items": {
+      "$ref": "#/components/schemas/ReadRepo"
+     },
+     "type": "array"
+    },
+    "recoverAfterStop": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "removeEarlierRecords": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "reportStepS": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "reportTests": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "research": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ResearchOptions"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "review": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ReviewOptions"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "rules": {
+     "default": [],
+     "items": {
+      "$ref": "#/components/schemas/RuleFile"
+     },
+     "type": "array"
+    },
+    "secretRepair": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "skills": {
+     "items": {
+      "$ref": "#/components/schemas/Skill"
+     },
+     "type": "array"
+    },
+    "snapshotEveryS": {
+     "format": "uint32",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "startWhen": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/StartWhen"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "target": {
+     "$ref": "#/components/schemas/RunTarget"
+    },
+    "testCommand": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "thirdParty": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ThirdPartyMode"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "uploads": {
+     "items": {
+      "$ref": "#/components/schemas/Upload"
+     },
+     "type": "array"
+    },
+    "watchSession": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "prompt",
+    "target",
+    "model"
+   ],
+   "type": "object"
+  },
+  "StartWhen": {
+   "additionalProperties": false,
+   "properties": {
+    "afterRun": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "at": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "type": "object"
+  },
+  "ThirdPartyMode": {
+   "oneOf": [
+    {
+     "const": "block",
+     "type": "string"
+    },
+    {
+     "const": "allow",
+     "type": "string"
+    }
+   ]
+  },
+  "Upload": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "sha256": {
+     "type": "string"
+    },
+    "size": {
+     "format": "uint64",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "name",
+    "size",
+    "sha256"
+   ],
+   "type": "object"
+  }
+ }
+}

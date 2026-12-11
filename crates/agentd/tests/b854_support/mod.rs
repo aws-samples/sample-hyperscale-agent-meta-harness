@@ -3,9 +3,9 @@
 //!
 //! Session 1 of a run works in one agentd (the old machine) and ends; a file is then written and closed in its work tree, after the
 //! last stored copy ([`stopped_session`]). A second agentd with a disk of its own and the same storage root is the new machine the
-//! platform starts for the stopped session's id: in the test's process ([`new_machine`], [`machine_at`]; [`machine_app`] without a
-//! server, for a test that calls the read itself) or as a real
-//! `agentd serve` process whose search path a test can lead with a stand-in program ([`process_machine`]).
+//! platform starts for the stopped session's id, in the test's process ([`new_machine`], [`machine_at`]; [`machine_app`] without a
+//! server, for a test that calls the read itself). A test that needs a stand-in program on the search path starts its own process
+//! (`i933_git_held.rs`).
 #![allow(dead_code, clippy::unwrap_used)]
 
 use super::common::{creds, git};
@@ -186,27 +186,4 @@ impl Machine {
         no_secrets(&text);
         serde_json::from_str(&text).unwrap()
     }
-}
-
-/// A new machine that is a real `agentd serve` process: its disk is its own, its storage is the stopped session's, its store is that
-/// session's bucket, and `bin` leads its search path, so a test can put a stand-in for a program there.
-pub async fn process_machine(s: &Stopped, bin: &Path) -> Direct {
-    let (storage, store) = (s.storage(), s.d.aws.base.clone());
-    Direct::start_process(Opts {
-        edit_cfg: Some(Box::new(move |cfg| {
-            cfg.workspace_root = storage;
-            cfg.s3_endpoint = Some(store);
-        })),
-        agentd_env: vec![("PATH", format!("{}:/usr/bin:/bin", bin.display()))],
-        ..Opts::default()
-    })
-    .await
-}
-
-/// Asks a machine that is a process to read the storage back and returns its answer.
-pub async fn recover_on(machine: &Direct, req: &RecoveryInvocationRequest) -> RecoveryAnswer {
-    let (code, text) = machine.post_raw(serde_json::to_string(req).unwrap()).await;
-    assert_eq!(code, 200, "{text}");
-    no_secrets(&text);
-    serde_json::from_str(&text).unwrap()
 }

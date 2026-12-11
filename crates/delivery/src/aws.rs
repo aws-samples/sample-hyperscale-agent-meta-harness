@@ -3,11 +3,12 @@
 
 use crate::credential::{AwsKeys, git_credential, repo_url};
 use crate::error::DeliveryError;
+use crate::follow_up::{FollowUpIntent, intent_pk};
 use crate::gateway::{
     CodeCommit, Created, NewComment, NewPullRequest, PullRequestInfo, Remotes, RepoMeta,
 };
 use crate::git::Remote;
-use crate::ports::{Allowlist, Artifacts, Blobs, PutMeta};
+use crate::ports::{Allowlist, Artifacts, Blobs, FollowUpIntents, PutMeta};
 use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider};
 use aws_sdk_codecommit::error::{ProvideErrorMetadata, SdkError};
 use aws_sdk_codecommit::operation::create_branch::CreateBranchError;
@@ -675,6 +676,51 @@ impl Artifacts for DynamoTable {
                         key.pk, key.sk
                     )))
                 }
+            }
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+}
+
+/// Issue 455: the follow-up intent record `FOLLOWUP#<runId>` / `META`, a conditional put like the harness's allowlist entry; the grant is
+/// the repo-gateway's `FollowUpIntents` (`dynamodb:GetItem` and `dynamodb:PutItem` on that key family only).
+impl FollowUpIntents for DynamoTable {
+    async fn follow_up_intent(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<FollowUpIntent>, DeliveryError> {
+        self.get(intent_pk(run_id), keys::META.into()).await
+    }
+
+    async fn put_follow_up_intent(
+        &self,
+        item: &FollowUpIntent,
+    ) -> Result<Option<FollowUpIntent>, DeliveryError> {
+        let mut av: Item =
+            serde_dynamo::to_item(item).map_err(|e| DeliveryError::unavailable(e.to_string()))?;
+        av.insert("PK".into(), s(intent_pk(&item.run_id)));
+        av.insert("SK".into(), s(keys::META));
+        let res = self
+            .client
+            .put_item()
+            .table_name(&self.table)
+            .set_item(Some(av))
+            .condition_expression("attribute_not_exists(PK)")
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(None),
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|se| se.is_conditional_check_failed_exception()) =>
+            {
+                let stored = self.follow_up_intent(&item.run_id).await?;
+                Ok(Some(stored.ok_or_else(|| {
+                    DeliveryError::unavailable(format!(
+                        "{} failed its condition but reads as absent",
+                        intent_pk(&item.run_id)
+                    ))
+                })?))
             }
             Err(e) => Err(unavailable(e)),
         }

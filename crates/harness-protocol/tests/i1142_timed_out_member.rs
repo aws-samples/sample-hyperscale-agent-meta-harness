@@ -39,8 +39,8 @@ fn i1142_a_run_with_no_timed_out_try_leaves_the_member_out() {
 }
 
 #[test]
-fn i1142_the_protocol_is_1_83_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.83.0");
+fn i1142_the_protocol_is_1_84_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.84.0");
 }
 
 #[test]

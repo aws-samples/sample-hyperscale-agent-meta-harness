@@ -313,6 +313,378 @@ pub fn decide(outcomes: &[(String, Probe)]) -> Decision {
     }
 }
 
+/// How a new run follows a run (issue 1268): it continues it (`continueFrom`, `ham continue`) or waits for it to end (`startWhen.afterRun`,
+/// `--after`). Either way it starts on the backend that holds that run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    Continues,
+    WaitsFor,
+}
+
+/// The runs a new run follows (issue 1268): the one it continues and the one it waits for, each optional. A start that follows none is a plain
+/// start, whose backend is `--backend` or `default_backend`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Followed<'a> {
+    pub continues: Option<&'a str>,
+    pub waits_for: Option<&'a str>,
+}
+
+impl<'a> Followed<'a> {
+    /// A start that continues `run_id` (a follow-up, a resume, a retry).
+    pub fn continues(run_id: &'a str) -> Self {
+        Self {
+            continues: Some(run_id),
+            waits_for: None,
+        }
+    }
+
+    /// The runs, the continued one first.
+    pub fn runs(&self) -> Vec<(&'a str, Follow)> {
+        let mut out = Vec::new();
+        if let Some(c) = self.continues.filter(|c| !c.is_empty()) {
+            out.push((c, Follow::Continues));
+        }
+        if let Some(w) = self.waits_for.filter(|w| !w.is_empty()) {
+            out.push((w, Follow::WaitsFor));
+        }
+        out
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.runs().is_empty()
+    }
+}
+
+/// Issue 1268: the one backend a start goes to from the backends of the runs it follows (`(run, how, owner)`), or the refusal of a start that
+/// continues a run of one backend and waits for a run of another.
+pub fn one_owner(owners: &[(String, Follow, String)]) -> Result<Option<String>, Local> {
+    let Some((_, _, first)) = owners.first() else {
+        return Ok(None);
+    };
+    match owners.iter().find(|(_, _, o)| o != first) {
+        None => Ok(Some(first.clone())),
+        Some(_) => {
+            let pick = |want: Follow| {
+                owners
+                    .iter()
+                    .find(|(_, f, _)| *f == want)
+                    .map(|(r, _, o)| (r.clone(), o.clone()))
+                    .unwrap_or_default()
+            };
+            Err(Local::FollowsTwoBackends {
+                continues: pick(Follow::Continues),
+                waits_for: pick(Follow::WaitsFor),
+            })
+        }
+    }
+}
+
+/// The refusal of a start aimed at `named` when `owner` holds the run it follows.
+pub fn elsewhere(run_id: &str, owner: &str, named: &str, follow: Follow) -> Local {
+    let (run_id, owner, named) = (run_id.to_string(), owner.to_string(), named.to_string());
+    match follow {
+        Follow::Continues => Local::ContinueElsewhere {
+            run_id,
+            owner,
+            named,
+        },
+        Follow::WaitsFor => Local::HeldElsewhere {
+            run_id,
+            owner,
+            named,
+        },
+    }
+}
+
+// ---- the placement of a repository start (issue 1269) -------------------------------------------------------------------------------
+
+/// What one backend's allowlist read said about the repository of a start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AllowRead {
+    /// An entry of the allowlist is the start's repository.
+    Holds,
+    /// The allowlist was read and holds no entry for it.
+    Lacks,
+    /// The allowlist could not be read; the reason is for the person.
+    NotRead(String),
+}
+
+/// Where a repository start that names no backend goes, from the allowlist reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// One backend holds the repository: the start goes there.
+    One(String),
+    /// Several backends hold it: the start is refused, naming them in config order.
+    Several(Vec<String>),
+    /// None was found: the start goes where it went before (`default_backend`).
+    None,
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+impl Placement {
+    /// The line on standard error of a start placed by its repository.
+    pub fn chosen_line(&self, repo: &str) -> Option<String> {
+        match self {
+            Placement::One(alias) => Some(format!(
+                "ham: {repo} is on the allowlist of backend {alias}, so the run starts there; --backend <alias> starts it elsewhere"
+            )),
+            _ => None,
+        }
+    }
+
+    /// The refusal of a start whose repository several backends hold.
+    pub fn refusal(&self, repo: &str) -> Option<String> {
+        match self {
+            Placement::Several(aliases) => Some(format!(
+                "{repo} is on the allowlist of backends {}; name the one to start on with --backend <alias>",
+                and_list(aliases)
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// Issue 1273: the message of the not-found of a run command with several backends, when every backend answered that it does not hold the run.
+pub fn not_found_message(run_id: &str, asked: &[String]) -> String {
+    format!("no run {run_id} on any backend (asked {})", and_list(asked))
+}
+
+/// Issue 1269: the placement of a repository start from each backend's allowlist read (whether it holds the start's repository), in config order.
+/// One holder wins even when another backend could not be read; nothing here places a run by load.
+pub fn place_by_allowlist(reads: &[(String, AllowRead)]) -> Placement {
+    let holders: Vec<String> = reads
+        .iter()
+        .filter(|(_, r)| *r == AllowRead::Holds)
+        .map(|(a, _)| a.clone())
+        .collect();
+    match holders.len() {
+        0 => Placement::None,
+        1 => Placement::One(holders[0].clone()),
+        _ => Placement::Several(holders),
+    }
+}
+
+/// One line for each backend whose allowlist could not be read.
+pub fn not_read_lines(reads: &[(String, AllowRead)]) -> Vec<String> {
+    reads
+        .iter()
+        .filter_map(|(a, r)| match r {
+            AllowRead::NotRead(why) => Some(format!("ham: {a}: allowlist not read: {why}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The hint on standard error when a stage refused `repo` and the backend `alias` holds it.
+pub fn holder_hint(repo: &str, alias: &str) -> String {
+    format!(
+        "ham: {repo} is on the allowlist of backend {alias}; start the run there with --backend {alias}"
+    )
+}
+
+// ---- a start one backend cannot take now (issue 1276) -------------------------------------------------------------------------------
+
+/// The code of control-api's 422 for a start whose model has a tokens-per-minute quota of 0 in the stage's account (issue 1212).
+pub const MODEL_QUOTA_ZERO: &str = "model-quota-zero";
+
+/// The first sentence of the reason run-session writes for a run whose start found no EC2 capacity (its `CAPACITY_REASON`). The client knows a run's
+/// reason only as text; `tests/r4b_capacity_rule.rs` holds this sentence to run-session's constant.
+pub const CAPACITY_SENTENCE: &str =
+    "EC2 had no free capacity for the machine this --compute instances run asked for.";
+
+/// Whether a blocked run's reason (the event's text, or the summary's `blocked: <reason>`) is the capacity reason of run-session.
+pub fn is_capacity_reason(reason: &str) -> bool {
+    let reason = reason.trim_start();
+    reason
+        .strip_prefix("blocked: ")
+        .unwrap_or(reason)
+        .starts_with(CAPACITY_SENTENCE)
+}
+
+/// Why one backend cannot take a run now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unable {
+    /// The start was refused with 422 `model-quota-zero`: the tokens-per-minute quota of `model` is 0 in that account.
+    QuotaZero { model: String },
+    /// The run ended blocked because EC2 had no free capacity for the machine of `--compute instances`.
+    Capacity,
+}
+
+/// What one other backend can say about taking the run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelRead {
+    /// It can take the run, as far as its model list says (or, for the capacity cause, without a read).
+    Takes,
+    /// Its model list shows the same model's quota as 0.
+    QuotaZero,
+    /// Its model list offers no selectable row of the model on the run's engine.
+    Unlisted,
+    /// Its model list could not be read; the reason is for the person.
+    NotRead(String),
+    /// The capacity case (issue 1276): the health the view holds says the backend is `Down` or `SignedOut`, so it cannot take
+    /// the run now; the reason is the health's own text.
+    Unreachable(String),
+}
+
+/// What one backend's model list says about `model` on `engine` (`None`: the default engine): a selectable row whose quota is 0 is `QuotaZero`, any
+/// other selectable row `Takes` (a quota the stage could not read does not refuse a run), and no such row `Unlisted`.
+pub fn model_read_of(
+    list: &crate::models::ModelList,
+    model: &str,
+    engine: Option<harness_protocol::common::Engine>,
+) -> ModelRead {
+    let engine = harness_protocol::common::Engine::or_default(engine);
+    let row = list.models.iter().find(|r| {
+        r.id == model
+            && r.selectable
+            && harness_protocol::common::Engine::or_default(r.engine) == engine
+    });
+    match row {
+        None => ModelRead::Unlisted,
+        Some(r) => match r.tpm_quota.as_ref().map(|q| q.state) {
+            Some(crate::models::QuotaState::Zero) => ModelRead::QuotaZero,
+            _ => ModelRead::Takes,
+        },
+    }
+}
+
+/// `a`, `a or b`, `a, b or c`.
+fn or_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+/// Issue 1276: what the capacity case knows of each backend of `view` but `refused`, in config order. It reads no model list (the cause is the
+/// account's EC2 capacity, not a model) and makes no call: a backend whose health in the view is `Down` or `SignedOut` is
+/// [`ModelRead::Unreachable`] with the health's text (issue 1276), every other one can take the run.
+pub fn capacity_reads(view: &BackendView, refused: &str) -> Vec<(String, ModelRead)> {
+    view.backends
+        .iter()
+        .filter(|b| b.alias != refused)
+        .map(|b| {
+            let read = match &b.health {
+                Health::Down(why) => ModelRead::Unreachable(why.clone()),
+                Health::SignedOut { fix } => ModelRead::Unreachable(fix.clone()),
+                _ => ModelRead::Takes,
+            };
+            (b.alias.clone(), read)
+        })
+        .collect()
+}
+
+/// Issue 1276: the lines on standard error when the backend `refused` cannot take a run now (`why`), from what each other backend can say (`others`,
+/// in config order, without `refused`). The first line names the backends that can take the run and the `--backend` to start there, or says that
+/// none can and why; then one line for each backend whose model list was not read. `follows` is a run that follows another (`ham continue`,
+/// `--after`): it starts where that run is, so it cannot move, and the line says so. No other backend: no line. Nothing here moves a run.
+pub fn cannot_take_lines(
+    refused: &str,
+    why: &Unable,
+    others: &[(String, ModelRead)],
+    follows: bool,
+) -> Vec<String> {
+    if others.is_empty() {
+        return Vec::new();
+    }
+    let cause = match why {
+        Unable::QuotaZero { model } => {
+            format!("the tokens-per-minute quota of model {model} is 0 in its account")
+        }
+        Unable::Capacity => {
+            "EC2 had no free capacity for the machine of --compute instances".to_string()
+        }
+    };
+    let takers: Vec<String> = others
+        .iter()
+        .filter(|(_, r)| *r == ModelRead::Takes)
+        .map(|(a, _)| a.clone())
+        .collect();
+    let flag = match takers.as_slice() {
+        [one] => format!("--backend {one}"),
+        _ => "--backend <alias>".to_string(),
+    };
+    let way = if takers.is_empty() {
+        let why_not: Vec<String> = others
+            .iter()
+            .map(|(a, r)| {
+                let w = match r {
+                    ModelRead::QuotaZero => "the quota of the model is 0 there too",
+                    ModelRead::Unlisted => "its model list does not offer the model",
+                    ModelRead::NotRead(_) => "its model list was not read",
+                    ModelRead::Unreachable(_) => "it is not reachable now",
+                    ModelRead::Takes => "",
+                };
+                format!("{a}: {w}")
+            })
+            .collect();
+        format!("no other backend can take it now ({})", why_not.join("; "))
+    } else if follows {
+        format!(
+            "a run that follows another (ham continue, --after) starts where that run is, so this one cannot move; a new start without them can go to {} with {flag}",
+            or_list(&takers)
+        )
+    } else {
+        format!("you can start it on {} with {flag}", or_list(&takers))
+    };
+    let mut lines = vec![format!(
+        "ham: backend {refused} cannot take this run now ({cause}); {way}. Nothing moves a run by itself."
+    )];
+    lines.extend(others.iter().filter_map(|(a, r)| match r {
+        ModelRead::NotRead(why) => Some(format!(
+            "ham: could not tell whether backend {a} can take this run: its model list was not read ({why})"
+        )),
+        ModelRead::Unreachable(why) => Some(format!(
+            "ham: backend {a} is not reachable now, so it cannot take this run: {why}"
+        )),
+        _ => None,
+    }));
+    lines
+}
+
+/// Issue 1268: whether a start that names the backend `named` may go there, from every backend's answer about the run it follows. The named
+/// backend holding the run settles it, also when another backend answers for the same id (two aliases of one stage). Otherwise the start is
+/// refused: with the backend that holds the run, with every backend asked when none holds it, or with what could not be checked.
+pub fn judge_named(
+    run_id: &str,
+    named: &str,
+    follow: Follow,
+    outcomes: &[(String, Probe)],
+) -> Result<(), Local> {
+    if outcomes.iter().any(|(a, p)| a == named && *p == Probe::Has) {
+        return Ok(());
+    }
+    Err(match decide(outcomes) {
+        Decision::Owner(owner) => elsewhere(run_id, &owner, named, follow),
+        Decision::Ambiguous(aliases) => Local::Ambiguous {
+            run_id: run_id.to_string(),
+            aliases,
+        },
+        Decision::NotFound => Local::CannotTell {
+            run_id: run_id.to_string(),
+            checked: outcomes.iter().map(|(a, _)| a.clone()).collect(),
+            unresolved: Vec::new(),
+        },
+        Decision::CannotTell {
+            checked,
+            unresolved,
+        } => Local::CannotTell {
+            run_id: run_id.to_string(),
+            checked,
+            unresolved,
+        },
+    })
+}
+
 // ---- the merge of list pages -----------------------------------------------------------------------------------------------------
 
 /// One backend's page of its run list: `(createdAt, run id, payload)` for each row, newest first as the backend sent them, and whether a
@@ -460,13 +832,50 @@ pub enum Health {
     Slow,
     /// It could not be built or reached: the reason is the transport's.
     Down(String),
-    /// The login behind its profile has lapsed or is missing; `fix` is the command that signs in again.
+    /// Its credentials failed: the login behind its profile has lapsed or is missing, or the profile cannot be used at all (issue 1272: a
+    /// profile the AWS files do not define, one without credentials, no Region). `fix` is the failure's own text, or the command that signs in
+    /// again; [`credentials_cause`] reads which of the two it is, and the banner says "sign in needed" only for a sign-in matter.
     SignedOut {
         fix: String,
     },
     /// The gateway of the stage answered and refused the caller (HTTP 401 or 403 that the service did not send): a wrong profile or a role
     /// without access. The text is the answer's own, with what to check; signing in again does not help, so it is no `SignedOut`.
     Refused(String),
+}
+
+/// What a person does about a credentials failure (issue 1272).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialsCause {
+    /// A login that lapsed or is missing, or a credential source that failed: signing in again is the fix.
+    SignIn,
+    /// The profile cannot be used: the AWS files do not define it, it holds no credentials, or no Region is set. Signing in does not help.
+    NotUsable,
+}
+
+/// What a banner of a backend whose profile cannot be used tells a person to check.
+pub const PROFILE_NOT_USABLE_FIX: &str =
+    "check awsProfile and region of this backend in config.toml";
+
+/// The words of the AWS SDK for its credentials errors `CredentialsNotLoaded` ("the credential provider was not enabled": no source of
+/// credentials, a profile the files do not define) and `InvalidConfiguration` (a profile it cannot build). The SDK writes them for the error
+/// kind, whatever the profile; a test of the `ham` crate holds them to the SDK's own types.
+pub const SDK_NOT_USABLE_WORDS: [&str; 2] = [
+    "the credential provider was not enabled",
+    "the credentials provider was not properly configured",
+];
+
+/// The signer's words when no Region is found for a profile: the SDK has no error type for it.
+pub const NO_REGION_WORDS: &str = "no Region: ";
+
+/// Whether the text of a credentials failure is a sign-in matter or a profile that cannot be used (issue 1272). The text is the signer's: the
+/// SDK error's own words, which are fixed by its kind ([`SDK_NOT_USABLE_WORDS`]), or the signer's [`NO_REGION_WORDS`]. Every other failure,
+/// such as an expired login or a credential process that failed, stays a sign-in matter. The profile's name decides nothing.
+pub fn credentials_cause(text: &str) -> CredentialsCause {
+    if SDK_NOT_USABLE_WORDS.iter().any(|w| text.contains(w)) || text.contains(NO_REGION_WORDS) {
+        CredentialsCause::NotUsable
+    } else {
+        CredentialsCause::SignIn
+    }
 }
 
 /// What the screens show about one backend.
@@ -500,7 +909,13 @@ impl BackendView {
                     b.alias
                 )),
                 Health::Down(why) => Some(format!("{}: not reachable: {why}", b.alias)),
-                Health::SignedOut { fix } => Some(format!("{}: sign in needed: {fix}", b.alias)),
+                Health::SignedOut { fix } => Some(match credentials_cause(fix) {
+                    CredentialsCause::SignIn => format!("{}: sign in needed: {fix}", b.alias),
+                    CredentialsCause::NotUsable => format!(
+                        "{}: profile not usable: {fix}; {PROFILE_NOT_USABLE_FIX}",
+                        b.alias
+                    ),
+                }),
                 Health::Refused(why) => Some(format!("{}: access refused: {why}", b.alias)),
             })
             .collect()
@@ -732,6 +1147,17 @@ pub enum Local {
         owner: String,
         named: String,
     },
+    /// Issue 1268: a held start (`--after`) was aimed at a backend other than the one that holds the run it waits for.
+    HeldElsewhere {
+        run_id: String,
+        owner: String,
+        named: String,
+    },
+    /// Issue 1268: a start continues a run of one backend and waits for a run of another; one run starts on one backend.
+    FollowsTwoBackends {
+        continues: (String, String),
+        waits_for: (String, String),
+    },
     /// The backend could not be built or reached and the client is not trying it again yet.
     BackendDown {
         alias: String,
@@ -799,6 +1225,22 @@ impl std::fmt::Display for Local {
             } => write!(
                 f,
                 "run {run_id} is in backend {owner}; a follow-up starts where its run is, not on {named}. Leave out --backend, or name {owner}"
+            ),
+            Local::HeldElsewhere {
+                run_id,
+                owner,
+                named,
+            } => write!(
+                f,
+                "run {run_id} is in backend {owner}; a held run starts where the run it waits for is, not on {named}. Leave out --backend, or name {owner}"
+            ),
+            Local::FollowsTwoBackends {
+                continues,
+                waits_for,
+            } => write!(
+                f,
+                "this run continues run {}, which is in backend {}, and waits for run {}, which is in backend {}; one run starts on one backend, so start it after a run of the same backend",
+                continues.0, continues.1, waits_for.0, waits_for.1
             ),
             Local::CustomerContent { alias } => write!(
                 f,

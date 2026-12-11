@@ -42,7 +42,7 @@ fn finished_on(target: Value) -> App {
         "summary": summary(RUN, target), "objective": "add percent_change", "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    app.update(Msg::Detail(Ok(detail)));
+    app.update(Msg::Detail(Ok(Box::new(detail))));
     app
 }
 

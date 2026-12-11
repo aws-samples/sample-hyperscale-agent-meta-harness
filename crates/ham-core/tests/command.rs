@@ -408,6 +408,7 @@ fn every_command_variant_round_trips_through_to_argv() {
             engine: None,
             provider_sharing: None,
             start_when: None,
+            schedule: None,
             no_follow: false,
             review: false,
             test_command_file: None,
@@ -415,6 +416,8 @@ fn every_command_variant_round_trips_through_to_argv() {
             fetch_branches: Vec::new(),
             keep_uploads: false,
             watch_session: None,
+            tags: Vec::new(),
+            ticket: None,
         }),
         Command::Say {
             run_id: "R1".into(),
@@ -524,6 +527,7 @@ fn direct_args() -> impl Strategy<Value = DirectArgs> {
                 engine: None,
                 provider_sharing: None,
                 start_when: None,
+                schedule: None,
                 no_follow: false,
                 review: false,
                 test_command_file: None,
@@ -531,6 +535,8 @@ fn direct_args() -> impl Strategy<Value = DirectArgs> {
                 fetch_branches: Vec::new(),
                 keep_uploads: false,
                 watch_session: None,
+                tags: Vec::new(),
+                ticket: None,
             },
         )
 }

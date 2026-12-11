@@ -5,11 +5,12 @@
 
 use delivery::checks::codecommit_arn;
 use delivery::error::DeliveryError;
+use delivery::follow_up::FollowUpIntent;
 use delivery::gateway::{
     CodeCommit, Created, NewComment, NewPullRequest, PullRequestInfo, Remotes, RepoMeta,
 };
 use delivery::git::Remote;
-use delivery::ports::{Allowlist, Artifacts, Blobs, PutMeta};
+use delivery::ports::{Allowlist, Artifacts, Blobs, FollowUpIntents, PutMeta};
 use harness_protocol::store::{ArtifactItem, RepoAllowItem};
 use harness_protocol::target::RepoTarget;
 /// The home account and Region of the `accounts.json` entry the build selected.
@@ -17,7 +18,7 @@ pub use harness_protocol::target::{E2E_ACCOUNT as ACCOUNT, E2E_REGION as REGION}
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub const RUN: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3Y";
 pub const BUCKET: &str = "hamh-live-harness-800000000022";
@@ -313,6 +314,13 @@ pub struct FakeAllowlist {
     pub reads: Mutex<u32>,
     /// Items `add_repo_allow` wrote (the harness's own entries for `--new-repo`).
     pub written: Mutex<Vec<RepoAllowItem>>,
+    /// Issue 455: the follow-up intent records of the table (`FOLLOWUP#<runId>`), by the run id.
+    pub intents: Mutex<BTreeMap<String, FollowUpIntent>>,
+    /// Issue 455: every write of an intent record fails with a transient error (a throttle, a missing grant answered as unavailable).
+    pub intent_writes_fail: Mutex<bool>,
+    /// Issue 455: a call log shared with another fake (the CodeCommit fake's `calls`), so a test sees the order of the record's reads and
+    /// writes against the CodeCommit calls: `GetFollowUpIntent <run>`, `PutFollowUpIntent <run>`.
+    pub journal: Mutex<Option<Arc<Mutex<Vec<String>>>>>,
 }
 
 impl FakeAllowlist {
@@ -365,6 +373,47 @@ impl Allowlist for FakeAllowlist {
         }
         entries.insert(t);
         self.written.lock().unwrap().push(item.clone());
+        Ok(None)
+    }
+}
+
+impl FakeAllowlist {
+    /// Issue 455: the record reads and writes go into `calls` as well, beside the calls of the other fake.
+    pub fn journal_into(&self, calls: &Arc<Mutex<Vec<String>>>) {
+        *self.journal.lock().unwrap() = Some(calls.clone());
+    }
+    fn note(&self, line: String) {
+        if let Some(j) = self.journal.lock().unwrap().as_ref() {
+            j.lock().unwrap().push(line);
+        }
+    }
+}
+
+/// Issue 455: the item `FOLLOWUP#<runId>` / `META` of the harness table, written only when its key is absent (`attribute_not_exists(PK)`).
+impl FollowUpIntents for FakeAllowlist {
+    async fn follow_up_intent(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<FollowUpIntent>, DeliveryError> {
+        self.note(format!("GetFollowUpIntent {run_id}"));
+        Ok(self.intents.lock().unwrap().get(run_id).cloned())
+    }
+
+    async fn put_follow_up_intent(
+        &self,
+        item: &FollowUpIntent,
+    ) -> Result<Option<FollowUpIntent>, DeliveryError> {
+        self.note(format!("PutFollowUpIntent {}", item.run_id));
+        if *self.intent_writes_fail.lock().unwrap() {
+            return Err(DeliveryError::unavailable(
+                "dynamodb PutItem FOLLOWUP#: ProvisionedThroughputExceededException (injected)",
+            ));
+        }
+        let mut intents = self.intents.lock().unwrap();
+        if let Some(existing) = intents.get(&item.run_id) {
+            return Ok(Some(existing.clone()));
+        }
+        intents.insert(item.run_id.clone(), item.clone());
         Ok(None)
     }
 }
@@ -424,7 +473,8 @@ pub struct FakeCodeCommit {
     pub root: PathBuf,
     /// name -> (arn, account id) returned by GetRepository instead of the real place.
     pub place: Mutex<BTreeMap<String, (String, String)>>,
-    pub calls: Mutex<Vec<String>>,
+    /// Shared, so another fake can write into the same log.
+    pub calls: Arc<Mutex<Vec<String>>>,
     pub created: Mutex<Vec<CreatedRepo>>,
     pub prs: Mutex<Vec<(NewPullRequest, PullRequestInfo)>>,
     pub rules: Mutex<BTreeMap<(String, String), String>>,
@@ -432,6 +482,9 @@ pub struct FakeCodeCommit {
     pub default_branch: Mutex<BTreeMap<String, String>>,
     /// Repository descriptions, set by CreateRepository or [`FakeCodeCommit::seed`].
     pub descriptions: Mutex<BTreeMap<String, String>>,
+    /// Issue 455: operations (`CreatePullRequest`, `PostCommentForPullRequest`) whose next call fails once with a transient error, after
+    /// it is logged, as a throttle or a 5xx does; the adapter answers those `Unavailable` and the machine retries the delivery.
+    pub fail_once: Mutex<Vec<String>>,
 }
 
 impl FakeCodeCommit {
@@ -439,13 +492,30 @@ impl FakeCodeCommit {
         Self {
             root: root.to_path_buf(),
             place: Mutex::default(),
-            calls: Mutex::default(),
+            calls: Arc::default(),
             created: Mutex::default(),
             prs: Mutex::default(),
             rules: Mutex::default(),
             comments: Mutex::default(),
             default_branch: Mutex::default(),
             descriptions: Mutex::default(),
+            fail_once: Mutex::default(),
+        }
+    }
+    /// The next call of `operation` fails once with a transient error.
+    pub fn fail_next(&self, operation: &str) {
+        self.fail_once.lock().unwrap().push(operation.into());
+    }
+    fn injected(&self, operation: &str) -> Result<(), DeliveryError> {
+        let mut f = self.fail_once.lock().unwrap();
+        match f.iter().position(|o| o == operation) {
+            Some(i) => {
+                f.remove(i);
+                Err(DeliveryError::unavailable(format!(
+                    "CodeCommit {operation}: ThrottlingException (injected once)"
+                )))
+            }
+            None => Ok(()),
         }
     }
     /// A repository someone else created: an empty bare repository with this description.
@@ -574,6 +644,7 @@ impl CodeCommit for FakeCodeCommit {
         pr: &NewPullRequest,
     ) -> Result<PullRequestInfo, DeliveryError> {
         self.call(format!("CreatePullRequest {}", pr.repository));
+        self.injected("CreatePullRequest")?;
         let mut prs = self.prs.lock().unwrap();
         // CreatePullRequest API reference: the token "ensures the request cannot be repeated with a changed parameter"
         // (IdempotencyParameterMismatchException, a 400 no retry can change); the same parameters return the first request's pull request.
@@ -671,6 +742,7 @@ impl CodeCommit for FakeCodeCommit {
 
     async fn post_comment(&self, c: &NewComment) -> Result<(), DeliveryError> {
         self.call(format!("PostCommentForPullRequest {}", c.pull_request_id));
+        self.injected("PostCommentForPullRequest")?;
         // CodeCommit refuses a comment on a pull request with no commits,
         // and the adapter answers it as `Invalid`.
         if c.before_commit_id == c.after_commit_id {

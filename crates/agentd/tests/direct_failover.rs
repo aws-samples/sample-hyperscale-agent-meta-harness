@@ -240,6 +240,12 @@ fn four() -> Vec<Route> {
     ]
 }
 
+/// The plan with no vendor on the Region rule's list.
+fn without_region_rule(mut f: FailoverPlan) -> FailoverPlan {
+    f.region_bound_vendors.clear();
+    f
+}
+
 fn plan(routes: Vec<Route>) -> PromptPlan {
     PromptPlan {
         cwd: TOP.into(),
@@ -757,7 +763,9 @@ async fn a_route_the_probe_finds_refused_is_not_asked_again_and_not_used() {
     ]);
     let script = all_fail_then(10, "Used the other profile.");
     let mut p = plan(four());
-    p.failover = Some(FailoverPlan::new(four()).with_probe(probes.clone()));
+    p.failover = Some(without_region_rule(
+        FailoverPlan::new(four()).with_probe(probes.clone()),
+    ));
     let run = drive(script, p, None).await;
     assert_eq!(
         models_by_prompt(&run).last().map(String::as_str),
@@ -1324,7 +1332,9 @@ async fn switches_that_achieve_nothing_put_the_run_on_hold_on_the_chosen_route_w
     // 10 failures in pass 1, one more on the other profile (the hold begins), then the user's route answers.
     let script = all_fail_then(11, "Back on the chosen route.");
     let mut p = plan(four());
-    p.failover = Some(FailoverPlan::new(four()).with_probe(probes.clone()));
+    p.failover = Some(without_region_rule(
+        FailoverPlan::new(four()).with_probe(probes.clone()),
+    ));
     let run = drive(script, p, None).await;
     assert_eq!(run.end.raw.message, "Back on the chosen route.");
     assert_eq!(

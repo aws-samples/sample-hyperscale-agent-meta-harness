@@ -61,6 +61,7 @@ fn summary(steps: Vec<TestStep>) -> TestReportSummary {
 
 fn md(s: TestReportSummary) -> String {
     let d = DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         copies: None,
         backend_version: None,

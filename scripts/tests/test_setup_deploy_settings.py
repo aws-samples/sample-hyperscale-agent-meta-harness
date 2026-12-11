@@ -82,6 +82,8 @@ CONTRACT_ROWS = {
     "HAMH_TEST_STORAGE_REFUSAL": ("no", "free"),
     # Addendum 3 (A3.1): the keep tag and the kind of the stage, which the role of the account entry gave until a stage could keep them.
     "HAMH_KEEP_TAG": ("yes", "remove"), "HAMH_STAGE_KIND": ("yes", "free"),
+    # Issue 859, point 4: the limit of control-api's read of the release label.
+    "HAMH_RELEASE_LABEL_READ_MS": ("yes", "free"),
 }
 
 
@@ -179,6 +181,9 @@ if short == "control":
                           "Environment": {"Variables": {"RESEARCH_PROVIDER": provider, "HAMH_STAGE_KIND": KIND}}}}
     res["ResearchJob"] = {"Type": "AWS::Lambda::Function", "Properties": {"FunctionName": "hamh-direct-research-job",
                           "Environment": {"Variables": {"HAMH_STAGE_KIND": KIND}}}}
+    # Issue 859, point 4: the limit of the release-label read, only when the deploy gives one.
+    res["ControlApi"] = {"Type": "AWS::Lambda::Function", "Properties": {"FunctionName": "hamh-direct-control-api", "Environment": {"Variables": (
+        {"RELEASE_LABEL_READ_MS": str(int(word("HAMH_RELEASE_LABEL_READ_MS")))} if word("HAMH_RELEASE_LABEL_READ_MS") else {})}}}
     if provider in ("tavily", "auto") and word("HAMH_TAVILY_ALARMS", "on").lower() != "off":
         topic = word("HAMH_RESEARCH_ALARM_TOPIC_ARN")
         for which in ("key-age", "key-refused", "rate-limited", "plan-limit"):
@@ -493,6 +498,7 @@ class CodeModel:
         self.idle = (ts_ints(ts_const("MIN_INSTANCES_IDLE_S", cfg))[0], self.lifetime[1])
         m = re.search(r'"HAMH_PROVIDER_SILENCE_S", ([0-9_]+), ([0-9_]+)', cfg)
         self.silence = (ts_ints(m.group(1))[0], ts_ints(m.group(2))[0])
+        self.label_read = (ts_ints(ts_const("MIN_RELEASE_LABEL_READ_MS", cfg))[0], ts_ints(ts_const("MAX_RELEASE_LABEL_READ_MS", cfg))[0])
         m = re.search(r"n < ([0-9_]+) \|\| n > ([0-9_]+)", cfg)
         self.slice = (ts_ints(m.group(1))[0], ts_ints(m.group(2))[0])
         m = re.search(r"count >= ([0-9]+) && count <= ([0-9]+)", cfg)
@@ -560,6 +566,8 @@ class CodeModel:
             return bool(parts) and all((m := self.storage.fullmatch(p)) is not None and m.group(1) in self.regions for p in parts)
         if name == "HAMH_PROVIDER_SILENCE_S":
             return self.number(v, *self.silence)
+        if name == "HAMH_RELEASE_LABEL_READ_MS":
+            return self.number(v, *self.label_read)
         if name == "HAMH_SLICE_DEADLINE_S":
             return self.number(v, *self.slice, shape=r"[0-9]+")
         if name == "HAMH_TEST_STORAGE_REFUSAL":
@@ -627,6 +635,8 @@ class CodeModel:
                           f"us-east-1={a} us-west-2={b}", f"us-east-2={a}", ",", " , "]
         if name == "HAMH_PROVIDER_SILENCE_S":
             return bad + nums(*self.silence)
+        if name == "HAMH_RELEASE_LABEL_READ_MS":
+            return bad + nums(*self.label_read)
         if name == "HAMH_SLICE_DEADLINE_S":
             return bad + nums(*self.slice) + ["0060", "000000300", "028800", "028801"]
         if name == "HAMH_TEST_STORAGE_REFUSAL":
@@ -742,7 +752,7 @@ class RegistryCase(unittest.TestCase):
             "HAMH_RESEARCH_PROVIDER": ts_words(ts_const("DEFAULT_RESEARCH_PROVIDER", cfg))[0], "HAMH_RESEARCH_ALARM_TOPIC_ARN": "", "HAMH_TAVILY_ALARMS": "on",
             "HAMH_TAVILY_KEY_MAX_AGE_DAYS": ts_const("DEFAULT_TAVILY_KEY_MAX_AGE_DAYS", cfg), "HAMH_LOG_RETENTION_DAYS": ts_const("DEFAULT_LOG_RETENTION_DAYS", cfg),
             "HAMH_PR_CHECK_MINUTES": ts_const("DEFAULT_PR_CHECK_MINUTES", cfg), "HAMH_PR_CHECK_COMPUTE": ts_words(ts_const("DEFAULT_PR_CHECK_COMPUTE", cfg))[0],
-            "HAMH_AGENTCORE_STORAGE_ACCOUNTS": "", "HAMH_PROVIDER_SILENCE_S": "", "HAMH_SLICE_DEADLINE_S": "",
+            "HAMH_AGENTCORE_STORAGE_ACCOUNTS": "", "HAMH_PROVIDER_SILENCE_S": "", "HAMH_SLICE_DEADLINE_S": "", "HAMH_RELEASE_LABEL_READ_MS": "",
             "HAMH_TEST_STORAGE_REFUSAL": ts_words(ts_const("TEST_STORAGE_REFUSAL_WORDS", cfg))[0],
         }
         inst = re.search(r"instances: \{\s*instanceTypes: \[\.\.\.DEFAULT_INSTANCE_TYPES\], vcpus: [0-9]+, rootFreeGiB: ([0-9_]+), workspaceGiB: ([0-9_]+),[^}]*?"
@@ -1075,6 +1085,26 @@ class KeepCase(SettingsBase):
         back = self.ok(HAMH_PROVIDER_SILENCE_S="default")
         self.assertEqual(self.settings(back)["HAMH_PROVIDER_SILENCE_S"], {"value": "default", "source": "explicit", "old": "900", "new": "none", "class": "free"})
         self.assertTrue(all("HAMH_PROVIDER_SILENCE_S" not in c for c in self.cdk_calls(mark)))
+
+    def test_i859_update_keeps_the_release_label_read_limit_and_default_takes_it_off(self) -> None:
+        # Issue 859, point 4: the limit reaches the control-api function as RELEASE_LABEL_READ_MS; an update without it keeps the stage's value,
+        # and `default` takes the variable off, so the function's own 500 ms applies.
+        self.ok(HAMH_RELEASE_LABEL_READ_MS="2000")
+        self.assertEqual(self.resource("control", "ControlApi")["Properties"]["Environment"]["Variables"], {"RELEASE_LABEL_READ_MS": "2000"})
+        for with_record in (True, False):
+            with self.subTest(record=with_record):
+                if not with_record:
+                    self.drop_record()
+                mark = self.mark()
+                again = self.ok()
+                self.assert_kept(again, {"HAMH_RELEASE_LABEL_READ_MS": "2000"}, "kept" if with_record else "live", mark)
+        change = self.ok(HAMH_RELEASE_LABEL_READ_MS="750")
+        self.assertEqual(self.settings(change)["HAMH_RELEASE_LABEL_READ_MS"], {"value": "750", "source": "explicit", "old": "2000", "new": "750", "class": "free"})
+        mark = self.mark()
+        back = self.ok(HAMH_RELEASE_LABEL_READ_MS="default")
+        self.assertEqual(self.settings(back)["HAMH_RELEASE_LABEL_READ_MS"], {"value": "default", "source": "explicit", "old": "750", "new": "none", "class": "free"})
+        self.assertTrue(all("HAMH_RELEASE_LABEL_READ_MS" not in c for c in self.cdk_calls(mark)))
+        self.assertNotIn("RELEASE_LABEL_READ_MS", self.resource("control", "ControlApi")["Properties"]["Environment"]["Variables"])
 
     def test_b812_a_release_that_replaces_the_capacity_provider_stops_for_consent(self) -> None:
         self.ok(HAMH_COMPUTE_INSTANCES="on")

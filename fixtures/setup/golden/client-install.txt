@@ -13,7 +13,7 @@ ok    checksum of <TMP>/artifact/ham matches (fba1667b6a91d07e575bd5b87711662afb
   binary:  install <TMP>/artifact/ham to <TMP>/home/.local/bin/ham
   link:    <TMP>/home/.local/bin/<earlier command> to ham, a relative link with the earlier command name
   config:  set api_endpoint aws_profile region in <TMP>/home/.config/ham/config.toml
-  rules:   ham rules init (the default rules when you have none, the lifecycle rules and its seven skills; it replaces only an unedited earlier default or pack file)
+  rules:   ham rules init (the default rules when you have none, the lifecycle rules and its eight skills; it replaces only an unedited earlier default or pack file)
   checks:  ham models, ham --version, and ham doctor when an endpoint is set
 
 == Installing ham

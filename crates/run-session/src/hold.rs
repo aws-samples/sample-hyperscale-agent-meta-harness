@@ -300,6 +300,7 @@ async fn gated<S, T, M, R, B, P>(
 where
     S: Store,
     R: Sessions,
+    B: Blobs,
 {
     if own != Look::Start {
         return Ok(own);
@@ -315,7 +316,62 @@ where
     } else {
         Ahead::None
     };
+    // Issue 1247 (design (b)): a run whose stored request the image `live` serves cannot read waits, as a run waits for an update, until
+    // `live` serves an image that reads it.
+    let stage = if stage == Stage::Open && !live_reads_request(deps, &held.run_id).await? {
+        Stage::Closed
+    } else {
+        stage
+    };
     Ok(gate(own, now_s, look, stage, ahead))
+}
+
+/// Issue 1247: whether the image the stage's `live` serves now reads the held run's stored request. The request is read only when `live`
+/// serves an image older than this build (its protocol is recorded and has a row other than this build's): a newer control-api wrote
+/// the request, and this build's row reads every member it writes. A stage that names no runtime, no `live` or no protocol, and a request
+/// that cannot be read, are left to `start-session`, which checks the request again before it pins or invokes anything.
+async fn live_reads_request<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+) -> Res<bool>
+where
+    S: Store,
+    R: Sessions,
+    B: Blobs,
+{
+    use harness_protocol::image_rows::{row_for, this_build, unread_request};
+    let arn = if deps.cfg.runtime_arn.is_empty() {
+        deps.sessions.runtime_arn().await?
+    } else {
+        Some(deps.cfg.runtime_arn.clone())
+    };
+    let Some(arn) = arn else {
+        return Ok(true);
+    };
+    let serves = deps
+        .sessions
+        .endpoint(&arn, dispatcher::endpoints::LIVE)
+        .await?
+        .and_then(|e| e.live_version);
+    let protocol = match serves {
+        Some(v) => deps.sessions.image_protocol(false, &v).await?,
+        None => None,
+    };
+    let Some(row) = row_for(protocol.as_deref()) else {
+        // Older than the oldest row: no request reads as that image's; the start refuses it with the reason.
+        return Ok(true);
+    };
+    if std::ptr::eq(row, this_build()) {
+        return Ok(true);
+    }
+    let request = match crate::prepare::read_request(&deps.store, &deps.blobs, run_id).await {
+        Ok((request, _)) => request,
+        Err(RunSessionError::Invalid(_)) => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    let stored = serde_json::to_value(&request)
+        .map_err(|e| RunSessionError::Invalid(format!("the stored request: {e}")))?;
+    Ok(unread_request(&stored, row).is_empty())
 }
 
 /// The op: one look at `run_id`, the `checks`th look before this one.
@@ -374,18 +430,24 @@ where
         Look::Wait(t) => Ok(answer("wait", rfc3339_of_unix(t), checks, None)),
         Look::Start => {
             // The one write a cancel competes with: the condition comes off only while the run is `active` and holds it.
-            if held.start_when.is_some() && !deps.store.launch_held(&held).await? {
+            let launched = if held.start_when.is_some() && !deps.store.launch_held(&held).await? {
                 let now = deps.store.get_run(run_id).await?;
-                let launched =
-                    now.is_some_and(|r| r.status == GoalStatus::Active && r.start_when.is_none());
-                return Ok(answer(
-                    if launched { "start" } else { "done" },
-                    rfc3339_of_unix(now_s),
-                    checks,
-                    None,
-                ));
+                now.is_some_and(|r| r.status == GoalStatus::Active && r.start_when.is_none())
+            } else {
+                true
+            };
+            // Row R43: a run of a series holds the next run of it once it is launched, so a cancel that came first holds none, and a retry
+            // after a try that launched it and failed before this step still holds it (the same id, written once). A failure here never
+            // keeps this run from starting.
+            if launched && held.schedule.is_some() {
+                crate::series::hold_next(deps, &held, now_s).await;
             }
-            Ok(answer("start", rfc3339_of_unix(now_s), checks, None))
+            Ok(answer(
+                if launched { "start" } else { "done" },
+                rfc3339_of_unix(now_s),
+                checks,
+                None,
+            ))
         }
         Look::Never(reason) | Look::NotDone(reason) => {
             // The frozen label of a run that ended before its prompt: `<engine> did not start`, with the reason as its detail.

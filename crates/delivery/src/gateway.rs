@@ -30,10 +30,12 @@ use crate::end_commit::EndCommit;
 use crate::error::DeliveryError;
 use crate::files::{scratch, sha256_file};
 use crate::follow_up::{
-    Aim, Facts, FollowUp, FollowUpOpened, Landed, Plan, decide, link_note, target_note,
+    Aim, Facts, FollowUp, FollowUpIntent, FollowUpOpened, Landed, Plan, decide,
+    intent_destination_gone, intent_mismatch, link_note, retry_moved_branch_conflict,
+    squash_description, target_note,
 };
 use crate::git::{Git, Remote};
-use crate::ports::{Allowlist, Blobs, PutMeta};
+use crate::ports::{Allowlist, Blobs, FollowUpIntents, PutMeta};
 use crate::repo_names::RepoNames;
 use harness_protocol::direct::{
     ReadRepo, check_fetch_base, check_fetch_run, check_read_repos, clone_base, fetch_branch_name,
@@ -622,7 +624,7 @@ fn same_rule(a: &str, b: &str) -> bool {
     }
 }
 
-impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
+impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
     pub async fn handle(&self, req: GatewayRequest) -> Result<Value, DeliveryError> {
         match req {
             // Boxed: the operation futures nest deep enough to overflow the layout query depth
@@ -1369,8 +1371,12 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             .is_some_and(is_build_file);
         let remote = self.remotes.remote(&name).await?;
         // A follow-up run decides where its pull request points before anything is pushed; a conflict leaves the repository untouched.
+        // Issue 455: the first attempt writes its decision before the push, and a retry reads it instead of deciding again.
         let aim = match &follow {
-            Some(f) => Some(self.aim_follow_up(f, &name, &remote, &loaded.repo).await?),
+            Some(f) => Some(
+                self.aim_follow_up_once(f, &r.run_id, &r.head_sha, &name, &remote, &loaded.repo)
+                    .await?,
+            ),
             None => None,
         };
         // Issue 1114: a run that is no follow-up and started from another branch than main aims at that branch while it holds the commit the run
@@ -1390,6 +1396,19 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
         };
         // Issue 1259: the description names what the end commit took in when the delivered head is one, read before anything is pushed.
         let description = self.with_end_commit(r, &loaded.repo, follow.as_ref()).await;
+        // Issue 457: after a squash merge of the earlier pull request the description says that the list repeats its changes; every input is
+        // the request's or the aim's, so a retry that reads the same aim writes the same description.
+        let description = match (&follow, &aim) {
+            (Some(f), Some(a)) => squash_description(
+                &description,
+                &f.run_id,
+                &a.destination_ref,
+                a.aim,
+                a.landed,
+                PR_DESCRIPTION_MAX_CHARS,
+            ),
+            _ => description,
+        };
         self.git
             .push(&loaded.repo, &remote, &r.head_sha, &hr)
             .await?;
@@ -1627,15 +1646,140 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
             .await
     }
 
-    /// Where the pull request of a follow-up run points: the facts are read from the repository and from the old run's pull
-    /// request, `follow_up::decide` chooses, and a conflict is a `Refused` that the run reports as "pull request not opened".
-    async fn aim_follow_up(
+    /// Issue 455: where the pull request of a follow-up run points, decided once. The run's record `FOLLOWUP#<runId>` is read first: a
+    /// retry takes its destination, aim and landing instead of deciding again from the repository as it is now, so `CreatePullRequest`
+    /// is asked for the same pull request under the run's token. A record that names another earlier run, earlier commit, earlier link or
+    /// head is refused before anything is pushed. Without a record the facts are read and decided ([`Self::aim_follow_up`]) and the
+    /// decision is written with a write that succeeds only when the run has none; a write that fails is returned (`Unavailable`: the
+    /// machine retries the delivery), before anything is pushed or opened, and a record another attempt wrote meanwhile is compared and
+    /// taken. A conflict writes no record.
+    async fn aim_follow_up_once(
         &self,
         f: &CheckedFollowUp<'_>,
+        run_id: &str,
+        head_sha: &str,
         name: &str,
         remote: &Remote,
         repo: &Path,
     ) -> Result<Aimed, DeliveryError> {
+        let mut own = FollowUpIntent {
+            run_id: run_id.to_string(),
+            old_run_id: f.run_id.clone(),
+            recorded_head: f.f.head_sha.clone(),
+            old_pull_request_url: f.f.pull_request_url.clone(),
+            head_sha: head_sha.to_string(),
+            destination_ref: String::new(),
+            aim: Aim::OldBranch,
+            pr_merged: false,
+            in_history: false,
+            written_at: rfc3339((self.clock)()),
+        };
+        let stored = match self.allowlist.follow_up_intent(run_id).await? {
+            Some(stored) => stored,
+            None => {
+                let aimed = self.aim_follow_up(f, name, remote, repo).await?;
+                own.destination_ref = aimed.destination_ref.clone();
+                own.aim = aimed.aim;
+                own.pr_merged = aimed.landed.pr_merged;
+                own.in_history = aimed.landed.in_history;
+                match self.allowlist.put_follow_up_intent(&own).await? {
+                    None => return Ok(aimed),
+                    Some(stored) => stored,
+                }
+            }
+        };
+        if let Some((member, recorded, requested)) = stored.differs_from(&own) {
+            return Err(DeliveryError::Refused(intent_mismatch(
+                run_id, member, &recorded, &requested,
+            )));
+        }
+        let is_branch = stored
+            .destination_ref
+            .strip_prefix("refs/heads/")
+            .and_then(|b| normalize_base_ref(b).ok())
+            .is_some_and(|n| n == stored.destination_ref);
+        if !is_branch {
+            return Err(DeliveryError::Refused(intent_mismatch(
+                run_id,
+                "destinationRef",
+                &stored.destination_ref,
+                "a branch",
+            )));
+        }
+        // The branch the first attempt chose can be gone by now (deleted by the user): `CreatePullRequest` would answer that as a missing
+        // reference, which is retried until the machine gives up. It is the conflict the first attempt would have reported.
+        let Some(tip) = self
+            .git
+            .ls_remote(repo, remote, &stored.destination_ref)
+            .await?
+        else {
+            return Err(DeliveryError::Refused(intent_destination_gone(
+                run_id,
+                &stored.destination_ref,
+            )));
+        };
+        // A pull request stacked on the earlier run's branch lists its changes from the recorded commit, so the branch must still hold it:
+        // a push between the attempts is the moved-branch conflict of a first attempt (review of run D457). A pull request the first attempt
+        // may already have opened stays open, and the words say so. Issue 457: a moved tip that lies between the recorded commit and this
+        // run's head (the recorded commit is in its history, and it is in the history of this run's head: a fast-forward merge of the first
+        // attempt's pull request, or a push of part of this run) holds nothing but the recorded commit and this run's work, so the retry goes
+        // on. Any other tip is the conflict, also one reset to a commit before the recorded one.
+        if stored.aim == Aim::OldBranch
+            && tip != stored.recorded_head
+            && !self
+                .tip_on_this_head(
+                    repo,
+                    remote,
+                    &stored.destination_ref,
+                    &tip,
+                    &stored.recorded_head,
+                    head_sha,
+                )
+                .await?
+        {
+            return Err(DeliveryError::Refused(retry_moved_branch_conflict(
+                &stored.old_run_id,
+                &stored.recorded_head,
+                &tip,
+            )));
+        }
+        let old_pr = self.old_pull_request(f, name, repo).await?;
+        Ok(Aimed {
+            destination_ref: stored.destination_ref.clone(),
+            aim: stored.aim,
+            old_pr,
+            landed: stored.landed(),
+        })
+    }
+
+    /// Issue 457: whether the moved tip `tip` of `destination_ref` lies between `recorded_head`, the earlier run's commit the record names,
+    /// and `head_sha`, the head this run delivers: `recorded_head` is in the history of `tip`, and `tip` is in the history of `head_sha`. The
+    /// branch is fetched first, so the tip is a commit of `repo`; a tip that is not there after the fetch is not between them.
+    async fn tip_on_this_head(
+        &self,
+        repo: &Path,
+        remote: &Remote,
+        destination_ref: &str,
+        tip: &str,
+        recorded_head: &str,
+        head_sha: &str,
+    ) -> Result<bool, DeliveryError> {
+        let refspec = format!("+{destination_ref}:refs/hamh/follow-up-moved");
+        self.git.fetch(repo, remote, &[refspec.as_str()]).await?;
+        Ok(self.git.rev_parse(repo, tip).await?.is_some()
+            && self.git.rev_parse(repo, recorded_head).await?.is_some()
+            && self.git.is_ancestor(repo, recorded_head, tip).await?
+            && self.git.is_ancestor(repo, tip, head_sha).await?)
+    }
+
+    /// The checks of a follow-up's earlier run that every attempt makes: the recorded commit is in the history of the head being delivered,
+    /// and the earlier pull request, when there is one, is that run's in this repository (read with `GetPullRequest`).
+    async fn old_pull_request(
+        &self,
+        f: &CheckedFollowUp<'_>,
+        name: &str,
+        repo: &Path,
+    ) -> Result<Option<PullRequestInfo>, DeliveryError> {
         // The changes of the new pull request are listed since the recorded commit, so that commit must be in the history of the head being delivered.
         let recorded = self.git.rev_parse(repo, &f.f.head_sha).await?;
         let descends = match recorded {
@@ -1653,7 +1797,7 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
                 short_sha(&f.head_sha)
             )));
         }
-        let old_pr = match &f.old_pr_id {
+        match &f.old_pr_id {
             Some(id) => {
                 let info = self.codecommit.get_pull_request(id).await?;
                 // `GetPullRequest` takes only an id, and ids are shared by every repository of the account.
@@ -1663,10 +1807,22 @@ impl<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
                         f.run_id, info.source_ref, info.repository
                     )));
                 }
-                Some(info)
+                Ok(Some(info))
             }
-            None => None,
-        };
+            None => Ok(None),
+        }
+    }
+
+    /// Where the pull request of a follow-up run points: the facts are read from the repository and from the old run's pull
+    /// request, `follow_up::decide` chooses, and a conflict is a `Refused` that the run reports as "pull request not opened".
+    async fn aim_follow_up(
+        &self,
+        f: &CheckedFollowUp<'_>,
+        name: &str,
+        remote: &Remote,
+        repo: &Path,
+    ) -> Result<Aimed, DeliveryError> {
+        let old_pr = self.old_pull_request(f, name, repo).await?;
         let destination_ref = match &old_pr {
             Some(p) => {
                 // A destination read back from AWS is a branch of this repository before it is used as a ref.

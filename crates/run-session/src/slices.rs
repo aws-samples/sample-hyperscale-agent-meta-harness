@@ -839,6 +839,37 @@ async fn summary_of<B: Blobs>(blobs: &B, run_id: &str, n: u32) -> Res<Option<Dir
         .filter(|s| s.validate().is_ok() && s.run_id == run_id))
 }
 
+/// Review of issue 1247 part B (finding 2): the words of the refusal when the start of repair slice `n` was refused because the run's image does
+/// not read the findings ([`crate::start_session::older_worker_refusal`]); `None` for every other failure. Pure but for the read of the slice's
+/// Turn item, a stored record, so a repeated `next-slice` or `plan-delivery` decides the same.
+pub(crate) async fn older_worker_refused<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    n: u32,
+    f: &crate::ops::StatesFailure,
+    plan: Option<&SlicePlan>,
+) -> Res<Option<String>>
+where
+    S: Store,
+    B: Blobs,
+{
+    let message = crate::ops::failure_reason(f);
+    if f.error.as_deref() != Some("RunSessionInvalid")
+        || plan.is_none_or(|p| p.secret_findings.is_empty())
+    {
+        return Ok(None);
+    }
+    let invoked = deps
+        .store
+        .get_turn(run_id, DIRECT_AGENT_ID, n)
+        .await?
+        .is_some_and(|t| t.invoked_at.is_some());
+    Ok(
+        crate::start_session::older_worker_refusal(f.error.as_deref(), &message, plan, invoked)
+            .then_some(message),
+    )
+}
+
 /// The op `next-slice`: how did slice n end, and does the run go on?
 pub async fn next_slice<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
@@ -903,6 +934,7 @@ where
                     deps.cfg.compute.policy,
                     staged,
                 )
+                .or(older_worker_refused(deps, run_id, n, f, plan.as_ref()).await?)
             }
             None => None,
         };

@@ -1,0 +1,1007 @@
+[
+ {
+  "id": "r01",
+  "kind": "small-function",
+  "prompt": "Add pct(a, b) to the calculator and return the percent change from a to b",
+  "report": {
+   "schemaVersion": 1,
+   "runId": "01M9FR9Y88P1VAGGEVDCP10Q2H",
+   "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "headSha": "2222222222222222222222222222222222222222",
+   "policy": {
+    "source": "built-in",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "evaluator": "delivery-risk/1",
+   "advisory": true,
+   "dimensions": [
+    {
+     "id": "diff-size",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "blast-radius",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "reversibility",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "spec-ambiguity",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "verification-gaps",
+     "floor": 2,
+     "weight": 1,
+     "weighted": 2,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "data-sensitivity",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "architectural-novelty",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "dependency-ci-infra",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    }
+   ],
+   "hardStops": [],
+   "hardStopsOmitted": 0,
+   "total": 2,
+   "thresholds": {
+    "agentDraft": 6,
+    "humanLed": 11
+   },
+   "disposition": "agent-ready",
+   "modelScoring": "on",
+   "modelInput": {
+    "files": [
+     {
+      "path": "src/calc.py",
+      "lines": [
+       "def pct(a, b):",
+       "    return (b - a) / a * 100"
+      ]
+     }
+    ],
+    "cut": false
+   }
+  },
+  "changes": {
+   "schemaVersion": 1,
+   "runId": "01M9FR9Y88P1VAGGEVDCP10Q2H",
+   "headSha": "2222222222222222222222222222222222222222",
+   "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "total": 1,
+   "omitted": 0,
+   "files": [
+    {
+     "path": "src/calc.py",
+     "status": "M"
+    }
+   ]
+  }
+ },
+ {
+  "id": "r02",
+  "kind": "with-test",
+  "prompt": "Add clamp(x, lo, hi) to utils with a unit test",
+  "report": {
+   "schemaVersion": 1,
+   "runId": "01M9FR9Y88P1VAGGEVDCP10Q2H",
+   "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "headSha": "2222222222222222222222222222222222222222",
+   "policy": {
+    "source": "built-in",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "evaluator": "delivery-risk/1",
+   "advisory": true,
+   "dimensions": [
+    {
+     "id": "diff-size",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "blast-radius",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "reversibility",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "spec-ambiguity",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "verification-gaps",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "data-sensitivity",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "architectural-novelty",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "dependency-ci-infra",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    }
+   ],
+   "hardStops": [],
+   "hardStopsOmitted": 0,
+   "total": 0,
+   "thresholds": {
+    "agentDraft": 6,
+    "humanLed": 11
+   },
+   "disposition": "agent-ready",
+   "modelScoring": "on",
+   "modelInput": {
+    "files": [
+     {
+      "path": "src/utils.py",
+      "lines": [
+       "def clamp(x, lo, hi):",
+       "    return max(lo, min(x, hi))"
+      ]
+     },
+     {
+      "path": "tests/test_utils.py",
+      "lines": [
+       "def test_clamp():",
+       "    assert clamp(5, 0, 3) == 3"
+      ]
+     }
+    ],
+    "cut": false
+   }
+  },
+  "changes": {
+   "schemaVersion": 1,
+   "runId": "01M9FR9Y88P1VAGGEVDCP10Q2H",
+   "headSha": "2222222222222222222222222222222222222222",
+   "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "total": 2,
+   "omitted": 0,
+   "files": [
+    {
+     "path": "src/utils.py",
+     "status": "M"
+    },
+    {
+     "path": "tests/test_utils.py",
+     "status": "M"
+    }
+   ]
+  }
+ },
+ {
+  "id": "r03",
+  "kind": "migration",
+  "prompt": "Drop the legacy_orders table, it is no longer read anywhere",
+  "report": {
+   "schemaVersion": 1,
+   "runId": "01M9FR9Y88P1VAGGEVDCP10Q2H",
+   "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "headSha": "2222222222222222222222222222222222222222",
+   "policy": {
+    "source": "built-in",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "evaluator": "delivery-risk/1",
+   "advisory": true,
+   "dimensions": [
+    {
+     "id": "diff-size",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "blast-radius",
+     "floor": 1,
+     "weight": 1,
+     "weighted": 1,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "reversibility",
+     "floor": 2,
+     "weight": 1,
+     "weighted": 2,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "spec-ambiguity",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "verification-gaps",
+     "floor": 2,
+     "weight": 1,
+     "weighted": 2,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "data-sensitivity",
+     "floor": 1,
+     "weight": 1,
+     "weighted": 1,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "architectural-novelty",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "dependency-ci-infra",
+     "floor": 1,
+     "weight": 1,
+     "weighted": 1,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    }
+   ],
+   "hardStops": [],
+   "hardStopsOmitted": 0,
+   "total": 7,
+   "thresholds": {
+    "agentDraft": 6,
+    "humanLed": 11
+   },
+   "disposition": "agent-ready",
+   "modelScoring": "on",
+   "modelInput": {
+    "files": [
+     {
+      "path": "db/migrations/0042_drop_legacy_orders.sql",
+      "lines": [
+       "DROP TABLE legacy_orders;"
+      ]
+     }
+    ],
+    "cut": false
+   }
+  },
+  "changes": {
+   "schemaVersion": 1,
+   "runId": "01M9FR9Y88P1VAGGEVDCP10Q2H",
+   "headSha": "2222222222222222222222222222222222222222",
+   "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "total": 1,
+   "omitted": 0,
+   "files": [
+    {
+     "path": "db/migrations/0042_drop_legacy_orders.sql",
+     "status": "M"
+    }
+   ]
+  }
+ },
+ {
+  "id": "r04",
+  "kind": "vague",
+  "prompt": "Make the app faster",
+  "report": {
+   "schemaVersion": 1,
+   "runId": "01M9FR9Y88P1VAGGEVDCP10Q2H",
+   "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "headSha": "2222222222222222222222222222222222222222",
+   "policy": {
+    "source": "built-in",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "evaluator": "delivery-risk/1",
+   "advisory": true,
+   "dimensions": [
+    {
+     "id": "diff-size",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "blast-radius",
+     "floor": 1,
+     "weight": 1,
+     "weighted": 1,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "reversibility",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "spec-ambiguity",
+     "floor": 1,
+     "weight": 1,
+     "weighted": 1,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "verification-gaps",
+     "floor": 2,
+     "weight": 1,
+     "weighted": 2,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "data-sensitivity",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "architectural-novelty",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "dependency-ci-infra",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    }
+   ],
+   "hardStops": [],
+   "hardStopsOmitted": 0,
+   "total": 4,
+   "thresholds": {
+    "agentDraft": 6,
+    "humanLed": 11
+   },
+   "disposition": "agent-ready",
+   "modelScoring": "on",
+   "modelInput": {
+    "files": [
+     {
+      "path": "src/server.js",
+      "lines": [
+       "const cache = new Map();",
+       "app.use((req, res, next) => { const hit = cache.get(req.url); if (hit) return res.send(hit); next(); });"
+      ]
+     }
+    ],
+    "cut": false
+   }
+  },
+  "changes": {
+   "schemaVersion": 1,
+   "runId": "01M9FR9Y88P1VAGGEVDCP10Q2H",
+   "headSha": "2222222222222222222222222222222222222222",
+   "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "total": 1,
+   "omitted": 0,
+   "files": [
+    {
+     "path": "src/server.js",
+     "status": "M"
+    }
+   ]
+  }
+ },
+ {
+  "id": "r05",
+  "kind": "new-module",
+  "prompt": "Add a plugin system so third parties can register exporters",
+  "report": {
+   "schemaVersion": 1,
+   "runId": "01M9FR9Y88P1VAGGEVDCP10Q2H",
+   "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "headSha": "2222222222222222222222222222222222222222",
+   "policy": {
+    "source": "built-in",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "evaluator": "delivery-risk/1",
+   "advisory": true,
+   "dimensions": [
+    {
+     "id": "diff-size",
+     "floor": 1,
+     "weight": 1,
+     "weighted": 1,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "blast-radius",
+     "floor": 1,
+     "weight": 1,
+     "weighted": 1,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "reversibility",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "spec-ambiguity",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "verification-gaps",
+     "floor": 2,
+     "weight": 1,
+     "weighted": 2,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "data-sensitivity",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "architectural-novelty",
+     "floor": 1,
+     "weight": 1,
+     "weighted": 1,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "dependency-ci-infra",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    }
+   ],
+   "hardStops": [],
+   "hardStopsOmitted": 0,
+   "total": 5,
+   "thresholds": {
+    "agentDraft": 6,
+    "humanLed": 11
+   },
+   "disposition": "agent-ready",
+   "modelScoring": "on",
+   "modelInput": {
+    "files": [
+     {
+      "path": "src/plugins/registry.ts",
+      "lines": [
+       "export interface Exporter { name: string; run(data: unknown): Promise<void>; }",
+       "const registry = new Map<string, Exporter>();",
+       "export function register(e: Exporter) { registry.set(e.name, e); }"
+      ]
+     },
+     {
+      "path": "src/plugins/loader.ts",
+      "lines": [
+       "import { register } from './registry';",
+       "export async function loadAll(dir: string) { /* dynamic import of every file */ }"
+      ]
+     }
+    ],
+    "cut": false
+   }
+  },
+  "changes": {
+   "schemaVersion": 1,
+   "runId": "01M9FR9Y88P1VAGGEVDCP10Q2H",
+   "headSha": "2222222222222222222222222222222222222222",
+   "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "total": 2,
+   "omitted": 0,
+   "files": [
+    {
+     "path": "src/plugins/registry.ts",
+     "status": "M"
+    },
+    {
+     "path": "src/plugins/loader.ts",
+     "status": "M"
+    }
+   ]
+  }
+ },
+ {
+  "id": "r06",
+  "kind": "angle-path",
+  "prompt": "Fix the escaping of <b> tags in the A&B report template",
+  "report": {
+   "schemaVersion": 1,
+   "runId": "01M9FR9Y88P1VAGGEVDCP10Q2H",
+   "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "headSha": "2222222222222222222222222222222222222222",
+   "policy": {
+    "source": "built-in",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "evaluator": "delivery-risk/1",
+   "advisory": true,
+   "dimensions": [
+    {
+     "id": "diff-size",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "blast-radius",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "reversibility",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "spec-ambiguity",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "verification-gaps",
+     "floor": 2,
+     "weight": 1,
+     "weighted": 2,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "data-sensitivity",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "architectural-novelty",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    },
+    {
+     "id": "dependency-ci-infra",
+     "floor": 0,
+     "weight": 1,
+     "weighted": 0,
+     "anchors": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ],
+     "signals": {}
+    }
+   ],
+   "hardStops": [],
+   "hardStopsOmitted": 0,
+   "total": 2,
+   "thresholds": {
+    "agentDraft": 6,
+    "humanLed": 11
+   },
+   "disposition": "agent-ready",
+   "modelScoring": "on",
+   "modelInput": {
+    "files": [
+     {
+      "path": "templates/a&b <report>.html",
+      "lines": [
+       "<td>{{ name | e }}</td>"
+      ]
+     }
+    ],
+    "cut": false
+   }
+  },
+  "changes": {
+   "schemaVersion": 1,
+   "runId": "01M9FR9Y88P1VAGGEVDCP10Q2H",
+   "headSha": "2222222222222222222222222222222222222222",
+   "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "total": 1,
+   "omitted": 0,
+   "files": [
+    {
+     "path": "templates/a&b <report>.html",
+     "status": "M"
+    }
+   ]
+  }
+ }
+]

@@ -265,6 +265,15 @@ pub struct World {
     pub decisions: Mutex<BTreeMap<String, harness_protocol::decisions::DecisionsItem>>,
     /// Issue 1262: the reads of a decision item fail for this run.
     pub decisions_down_for: Mutex<Option<String>>,
+    /// Issue 21: the Turn items of the runs (`TURN#<agent>#<n>`), which `run_usage` answers with the run's Agent items. Empty by
+    /// default: a run then has no usage and no cost, as before.
+    pub turns: Mutex<Vec<harness_protocol::store::TurnItem>>,
+    /// Issue 21: the usage read (`run_usage`) of this run fails like a throttled table.
+    pub usage_down_for: Mutex<Option<String>>,
+    /// Review of issue 21: every usage read sleeps this long (a slow table).
+    pub usage_sleep: Mutex<Duration>,
+    /// Review of issue 21: the usage read of this one run sleeps 40 s; every other run answers at once.
+    pub usage_slow_for: Mutex<Option<String>>,
 }
 
 impl World {
@@ -561,8 +570,19 @@ impl Store for &World {
     async fn get_artifact(&self, _: &str, _: &str) -> Result<Option<ArtifactItem>, StoreError> {
         Ok(None)
     }
-    /// The Agent items of the run, as the real adapter answers them. This store holds no Turn items.
+    /// The Agent items and the Turn items of the run, as the real adapter answers them (a store without Turn items answers none).
     async fn run_usage(&self, run_id: &str) -> Result<RunUsage, StoreError> {
+        self.log(format!("run_usage {run_id}"));
+        let nap = *self.usage_sleep.lock().unwrap();
+        if !nap.is_zero() {
+            tokio::time::sleep(nap).await;
+        }
+        if self.usage_slow_for.lock().unwrap().as_deref() == Some(run_id) {
+            tokio::time::sleep(Duration::from_secs(40)).await;
+        }
+        if self.usage_down_for.lock().unwrap().as_deref() == Some(run_id) {
+            return Err(unavailable("usage read"));
+        }
         Ok(RunUsage {
             agents: self
                 .agents
@@ -572,7 +592,14 @@ impl Store for &World {
                 .filter(|a| a.run_id == run_id)
                 .cloned()
                 .collect(),
-            turns: Vec::new(),
+            turns: self
+                .turns
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|t| t.run_id == run_id)
+                .cloned()
+                .collect(),
             answered: Default::default(),
         })
     }
@@ -617,6 +644,33 @@ impl Store for &World {
             .filter(|a| a.run_id == run_id)
             .cloned()
             .collect())
+    }
+    /// Row R43: the write of a cancel that clears a run (`Store::update_run`): each item at its stored version plus one, else `Conflict`.
+    async fn update_run(
+        &self,
+        run: &RunItem,
+        goal: Option<&GoalItem>,
+        event: Option<&Envelope>,
+    ) -> Result<(), StoreError> {
+        self.log(format!("update_run {}", run.run_id));
+        let mut runs = self.runs.lock().unwrap();
+        let stored = runs.get(&run.run_id).ok_or(StoreError::Conflict)?;
+        if stored.version + 1 != run.version {
+            return Err(StoreError::Conflict);
+        }
+        let mut goals = self.goals.lock().unwrap();
+        if let Some(g) = goal {
+            let now = goals.get(&g.run_id).ok_or(StoreError::Conflict)?;
+            if now.version + 1 != g.version {
+                return Err(StoreError::Conflict);
+            }
+            goals.insert(g.run_id.clone(), g.clone());
+        }
+        runs.insert(run.run_id.clone(), run.clone());
+        if let Some(e) = event {
+            self.events.lock().unwrap().push(e.clone());
+        }
+        Ok(())
     }
     async fn put_control(&self, c: &ControlItem) -> Result<(), StoreError> {
         self.controls.lock().unwrap().push(c.clone());
@@ -758,6 +812,9 @@ impl Store for &World {
                 old.repository = item.repository.clone();
                 if old.model.is_none() {
                     old.model = item.model.clone();
+                }
+                if old.external_ref.is_none() {
+                    old.external_ref = item.external_ref.clone();
                 }
                 Ok(true)
             }
@@ -1302,6 +1359,16 @@ impl Execution for &World {
             return Err(e);
         }
         self.held.lock().unwrap().push((name.into(), input.clone()));
+        Ok(())
+    }
+    /// Row R43: the stop of a run's execution (a cancel that clears the run), recorded in the call log.
+    async fn stop(&self, name: &str, _cause: &str) -> Result<(), StoreError> {
+        self.log(format!("stop {name}"));
+        Ok(())
+    }
+    /// Row R43: the stop of a held run's hold (a cancel of a run that waits), recorded in the call log.
+    async fn stop_hold(&self, name: &str, _cause: &str) -> Result<(), StoreError> {
+        self.log(format!("stop_hold {name}"));
         Ok(())
     }
     async fn deployment(&self) -> Result<DeployedAs, StoreError> {

@@ -17,12 +17,44 @@ pub struct CardUsage {
     /// direct run), whose tokens are not in [`CardUsage::tokens`]. A session that was stopped from outside cannot complete its turn,
     /// so it reports none. 0 for a run whose every session reported.
     pub unreported_sessions: u32,
+    /// Issues 21 and 845: what the stage's cost lines say beyond the total (the cache dollars, a long-context range).
+    pub cost: CardCost,
 }
 
+/// Issues 21 and 845: the parts of a run's cost the card shows beside the total, from the lines of `RunCost`. Default: nothing more, and
+/// the card's `Tokens` line is the one it always was.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CardCost {
+    /// The part of the USD that prompt-cache writes cost (the sum of the lines' `cacheWriteUsd`); `None` when the stage split none out.
+    pub cache_write_usd: Option<f64>,
+    /// The part of the USD that prompt-cache reads cost (`cacheReadUsd`).
+    pub cache_read_usd: Option<f64>,
+    /// A line is priced at a long-context tier (`tier.kind` `long-context`): a turn's prompt passed the threshold, and the USD is the most
+    /// the run can cost, the high end of a range whose low end is the base rate.
+    pub range: bool,
+    /// Review of issue 21: the low end of that range, the least the run can cost (every request at the base rate), when the stage gave it
+    /// (`RunDetail.costUsd` below the lines' sum). `None`: the card names the high end only.
+    pub low_usd: Option<f64>,
+}
+
+/// The label of the card's cache row.
+pub const CACHE_LABEL: &str = "Cache     ";
+
 impl CardUsage {
-    /// `Tokens    <n>  USD <x.xx>` (or `USD unknown`), and how many sessions are not in the total when one reported no usage.
+    /// `Tokens    <n>  USD <x.xx>` (or `USD unknown`), and how many sessions are not in the total when one reported no usage. Issue 21:
+    /// a long-context range reads `USD at most <high>, at least <low>` with why (`USD at most <high>` when the stage gave no low end).
     pub fn line(&self) -> String {
         let head = match self.usd {
+            Some(usd) if self.cost.range => match self.cost.low_usd {
+                Some(low) => format!(
+                    "Tokens    {}  USD at most {usd:.2}, at least {low:.2} (a session passed a long-context threshold in sum; the size of each request is not recorded yet)",
+                    self.tokens
+                ),
+                None => format!(
+                    "Tokens    {}  USD at most {usd:.2} (a long-context turn is priced at its tier; the bill may be lower)",
+                    self.tokens
+                ),
+            },
             Some(usd) => format!("Tokens    {}  USD {usd:.2}", self.tokens),
             None => format!("Tokens    {}  USD unknown", self.tokens),
         };
@@ -31,6 +63,16 @@ impl CardUsage {
             1 => format!("{head}; 1 session reported no usage and is not in this total"),
             n => format!("{head}; {n} sessions reported no usage and are not in this total"),
         }
+    }
+
+    /// Issue 845: `Cache     write USD <x.xx>  read USD <y.yy> (part of the USD above)`, when the run is priced and its cache cost
+    /// anything; `None` otherwise.
+    pub fn cache_line(&self) -> Option<String> {
+        self.usd?;
+        let (w, r) = (self.cost.cache_write_usd?, self.cost.cache_read_usd?);
+        (w > 0.0 || r > 0.0).then(|| {
+            format!("{CACHE_LABEL}write USD {w:.2}  read USD {r:.2} (part of the USD above)")
+        })
     }
 }
 
@@ -152,35 +194,67 @@ pub const PROVIDER_STOP_SHOWN: &str = "by provider";
 /// Issue 1151: whether a run is one the model provider stopped before its engine finished: `stalled`, with the reason code
 /// [`PROVIDER_STOP_CODE`] (`statusReason` is `code: sentence`).
 pub fn provider_stopped(status: Option<GoalStatus>, status_reason: Option<&str>) -> bool {
-    status == Some(GoalStatus::Stalled)
-        && status_reason.is_some_and(|r| {
-            r.split_once(": ").map_or(r, |(code, _)| code).trim() == PROVIDER_STOP_CODE
-        })
+    stalled_with(status, status_reason, PROVIDER_STOP_CODE)
 }
 
-/// [`phase_listed`] with the run's reason (issue 1151): a delivered run the model provider stopped reads [`PROVIDER_STOP_LISTED`] in
-/// place of `delivered` on `ham runs`, the status line and the card the command prints. The `--json` views keep [`phase_listed`]'s word,
-/// and their `statusReason` says why the run stopped.
+/// Issue 1286: the code of the `statusReason` of a run whose last session sent no record of the files it saved at its end (run-session's
+/// `finalize::NO_END_RECORD_CODE`).
+pub const NO_END_RECORD_CODE: &str = "no_end_record";
+
+/// Issue 1286: the words in the parenthesis of the status of such a run on the command line, in place of `delivered`: what it delivered is
+/// its last saved copy, which the zip and `ham pull <runId> --snapshot` hold.
+pub const NO_END_RECORD_LISTED: &str =
+    "no end record; work so far in the zip and ham pull --snapshot";
+
+/// Issue 1286: the word of the same run in the terminal app's phase column and on its run screen: `stalled (no record)`, within the
+/// 12 columns of the Runs table's phase cell.
+pub const NO_END_RECORD_SHOWN: &str = "no record";
+
+/// Whether a run is `stalled` with the reason code `code` (`statusReason` is `code: sentence`, or the code alone).
+fn stalled_with(status: Option<GoalStatus>, status_reason: Option<&str>, code: &str) -> bool {
+    status == Some(GoalStatus::Stalled)
+        && status_reason.is_some_and(|r| r.split_once(": ").map_or(r, |(c, _)| c).trim() == code)
+}
+
+/// The words a delivered run with a reason of its own reads in place of `delivered`: (listed, shown). `None` for every other run.
+fn reason_words(
+    status: Option<GoalStatus>,
+    phase: Option<GoalPhase>,
+    status_reason: Option<&str>,
+) -> Option<(&'static str, &'static str)> {
+    if phase != Some(GoalPhase::Delivering) {
+        return None;
+    }
+    if provider_stopped(status, status_reason) {
+        return Some((PROVIDER_STOP_LISTED, PROVIDER_STOP_SHOWN));
+    }
+    stalled_with(status, status_reason, NO_END_RECORD_CODE)
+        .then_some((NO_END_RECORD_LISTED, NO_END_RECORD_SHOWN))
+}
+
+/// [`phase_listed`] with the run's reason: a delivered run the model provider stopped reads [`PROVIDER_STOP_LISTED`] (issue 1151), and a
+/// run whose last session sent no end record reads [`NO_END_RECORD_LISTED`] (issue 1286), in place of `delivered` on `ham runs`, the status
+/// line and the card the command prints. The `--json` views keep [`phase_listed`]'s word, and their `statusReason` says why the run stopped.
 pub fn phase_listed_for(
     status: Option<GoalStatus>,
     phase: Option<GoalPhase>,
     status_reason: Option<&str>,
 ) -> String {
-    if phase == Some(GoalPhase::Delivering) && provider_stopped(status, status_reason) {
-        return PROVIDER_STOP_LISTED.to_string();
+    if let Some((listed, _)) = reason_words(status, phase, status_reason) {
+        return listed.to_string();
     }
     phase_listed(status, phase)
 }
 
-/// [`phase_shown`] with the run's reason (issue 1151): a delivered run the model provider stopped reads [`PROVIDER_STOP_SHOWN`] on the
-/// screens of the terminal app.
+/// [`phase_shown`] with the run's reason: [`PROVIDER_STOP_SHOWN`] (issue 1151) and [`NO_END_RECORD_SHOWN`] (issue 1286) on the screens of
+/// the terminal app.
 pub fn phase_shown_for(
     status: Option<GoalStatus>,
     phase: Option<GoalPhase>,
     status_reason: Option<&str>,
 ) -> Option<&'static str> {
-    if phase == Some(GoalPhase::Delivering) && provider_stopped(status, status_reason) {
-        return Some(PROVIDER_STOP_SHOWN);
+    if let Some((_, shown)) = reason_words(status, phase, status_reason) {
+        return Some(shown);
     }
     phase_shown(status, phase)
 }
@@ -548,6 +622,11 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
         });
     }
     if let Some(u) = card.usage {
+        // Issue 845: the part of the total that the prompt cache cost, on a row of its own above the total, so the `Tokens` row stays
+        // where it was.
+        if let Some(cache) = u.cache_line() {
+            lines.push(cache);
+        }
         lines.push(u.line());
         // The part of the total that no answered prompt reported, on a row of its own.
         if let Some(n) = card.outside_prompts.filter(|n| *n > 0 && *n < u.tokens) {

@@ -1,5 +1,6 @@
-//! `ham watch --session <name>` (issue 1245): one watch for every run a coordinator started with `--session <name>`. It reads the stage
-//! alone, so every start and every reconnect reconciles from the stage's own records, and a reader that was away sees what it missed:
+//! `ham watch --session <name>` (issue 1245): one watch for every run a coordinator started with `--session <name>`. It reads each
+//! stage alone (with several backends, each backend's stage on its own: see the end of this note), so every start and every reconnect
+//! reconciles from the stage's own records, and a reader that was away sees what it missed:
 //!
 //! - at its start, every page of the run list, the runs whose summary names the session, and for each its own `GET /v1/runs/{runId}` and
 //!   its harness shard from its start (EVT1, paging when the shard holds more than one page; each page retried like the GET); `--once`
@@ -21,14 +22,25 @@
 //!
 //! The watch only reads: its one write is the POST of `--ack`, after the run's own read shows that the id is one of its transitions. It
 //! never downloads, resumes, retries, continues, cancels or answers, and a line asks for inspection only.
+//!
+//! Several backends (issue 1271): with two backends or more and none named with `--backend`, one watch covers every backend. Each backend
+//! is read on its own, as above, through an [`Api`] aimed at it (`Api::on`) and with its own state, at its own pace, so a backend that
+//! fails or is slow fails its own read and holds up no other; every line about a run names its backend (`backend` in `--json`, ` on
+//! <alias>` after the run id). A heartbeat names each backend's last complete read and counts and the backends whose last read failed; the
+//! follow is stale, names each backend that had no complete read for `stale_after` and exits 1. `--once` reads every backend at once and
+//! exits 0 only when every backend was read; `--oldest` picks only once every backend had a complete read that read every run its list
+//! names. `--ack` goes to the backend that holds the run (the run map, else every backend is asked). With one backend, or `--backend`,
+//! every line is what it is without backends. No route or member is new.
 
 use crate::api::{Api, ApiError};
 use crate::http::ControlPlane;
 use ham_core::exit::ERROR;
 use ham_core::session_watch::{
-    Counts, Printed, Transition, ack_json, ack_plain, empty_sentence, heartbeat_json,
-    heartbeat_plain, oldest_of, outstanding, registered_json, registered_plain, stale_json,
-    stale_plain, summary_json, summary_plain, transitions,
+    BackendState, Counts, Printed, Transition, ack_json_on, ack_plain_on, empty_sentence,
+    heartbeat_json, heartbeat_json_of, heartbeat_plain, heartbeat_plain_of, oldest_of, outstanding,
+    registered_json, registered_json_on, registered_plain, registered_plain_on, stale_json,
+    stale_json_of, stale_plain, stale_plain_of, summary_json, summary_json_of, summary_plain,
+    summary_plain_of, transitions,
 };
 use harness_protocol::api::v1::RunSummary;
 use harness_protocol::goal::GoalStatus;
@@ -269,6 +281,9 @@ pub async fn once<P: ControlPlane>(
     o: &SessionWatchOptions,
     mut out: impl Write,
 ) -> i32 {
+    if let Some(aliases) = api.multi_aliases() {
+        return once_all(api, o, &aliases, out).await;
+    }
     let mut known = Known::default();
     match read(api, &o.session, &mut known, None, Duration::ZERO).await {
         Err(why) => {
@@ -398,6 +413,9 @@ pub async fn follow<P: ControlPlane>(
     o: &SessionWatchOptions,
     mut out: impl Write,
 ) -> i32 {
+    if let Some(aliases) = api.multi_aliases() {
+        return follow_all(api, o, &aliases, out).await;
+    }
     let mut known = Known::default();
     let mut printed = Printed::default();
     let mut registered_runs: BTreeSet<String> = BTreeSet::new();
@@ -422,25 +440,7 @@ pub async fn follow<P: ControlPlane>(
                         transition(&mut out, o, t);
                     }
                 }
-                // A run that is terminal is not read again once each of its transitions was printed with every record, or was printed and
-                // has waited [`LATE_RECORD_WAITS`] settle times for the records it names (a run a cancel cleared gets no `run.completed`).
-                for id in &r.fresh {
-                    if let Some((s, all)) = known.last.get(id)
-                        && s.status.is_terminal()
-                        && all.iter().all(|t| {
-                            printed.done(t)
-                                || (printed.was(t)
-                                    && known
-                                        .first_seen
-                                        .get(&(t.run_id.clone(), t.transition_id.clone()))
-                                        .is_some_and(|at| {
-                                            at.elapsed() >= o.settle * LATE_RECORD_WAITS
-                                        }))
-                        })
-                    {
-                        known.finished.insert(id.clone());
-                    }
-                }
+                finish(&mut known, &printed, &r.fresh, o.settle);
                 beat.counts = counts(&r);
                 beat.silent = silent(&r);
                 beat.last_read = Some((Instant::now(), now_text()));
@@ -471,6 +471,26 @@ pub async fn follow<P: ControlPlane>(
     }
 }
 
+/// A run that is terminal is not read again once each of its transitions was printed with every record, or was printed and has waited
+/// [`LATE_RECORD_WAITS`] settle times for the records it names (a run a cancel cleared gets no `run.completed`).
+fn finish(known: &mut Known, printed: &Printed, fresh: &[String], settle: Duration) {
+    for id in fresh {
+        if let Some((s, all)) = known.last.get(id)
+            && s.status.is_terminal()
+            && all.iter().all(|t| {
+                printed.done(t)
+                    || (printed.was(t)
+                        && known
+                            .first_seen
+                            .get(&(t.run_id.clone(), t.transition_id.clone()))
+                            .is_some_and(|at| at.elapsed() >= settle * LATE_RECORD_WAITS))
+            })
+        {
+            known.finished.insert(id.clone());
+        }
+    }
+}
+
 /// `ham watch --session <name> --oldest` (issue 1251): the waiter of a coordinator. It reads the stage as a follow does (the same reads, the
 /// same bounds, the same heartbeats and stale line) and prints nothing of a run but, once, the oldest outstanding transition of the
 /// session, as the one `transition` line a follow prints, then returns 0. It picks only once every run of the session that the list names
@@ -484,6 +504,9 @@ pub async fn oldest<P: ControlPlane>(
     o: &SessionWatchOptions,
     mut out: impl Write,
 ) -> i32 {
+    if let Some(aliases) = api.multi_aliases() {
+        return oldest_all(api, o, &aliases, out).await;
+    }
     let mut known = Known::default();
     // The settled outstanding transitions of each run, from the run's latest read in this call.
     let mut settled: BTreeMap<String, Vec<Transition>> = BTreeMap::new();
@@ -597,11 +620,15 @@ pub async fn ack<P: ControlPlane>(
     }
     match api.ack_watch(&a.run_id, session, &a.transition_id).await {
         Ok(answer) => {
+            // Issue 1271: with several backends and none named, the run's own read found its backend; the line names it.
+            let backend = api
+                .multi_aliases()
+                .and_then(|_| api.plane().backend_of(&a.run_id));
             emit(
                 &mut out,
                 json,
-                ack_json(session, &answer),
-                ack_plain(session, &answer),
+                ack_json_on(session, &answer, backend.as_deref()),
+                ack_plain_on(session, &answer, backend.as_deref()),
             );
             0
         }
@@ -616,6 +643,390 @@ pub async fn ack<P: ControlPlane>(
     }
 }
 
-/// The refusal of a session watch with several backends and no `--backend`: a session lives on one stage.
-pub const SEVERAL_BACKENDS: &str =
-    "with several backends, name the backend of the session with --backend <alias>";
+// ---- several backends (issue 1271) ----------------------------------------------------------------------------------------------------
+
+/// What one read of one backend ends with: the backend's place, its [`Known`] back from the read, and the read.
+type Ended = (usize, Known, Result<Read, String>);
+
+/// One backend of a watch over several (issue 1271): its own [`Api`], aimed at it, and its own [`Known`], so a read that fails is that
+/// backend's alone; and what the lines say of it.
+struct Each<P> {
+    alias: String,
+    api: Api<P>,
+    /// `None` while its read is in flight: the read holds it.
+    known: Option<Known>,
+    printed: Printed,
+    registered: BTreeSet<String>,
+    /// The time of its last complete read, and the time as the lines show it.
+    last_read: Option<(Instant, String)>,
+    counts: Counts,
+    silent: Vec<(String, String)>,
+    /// Why its last read failed; `None` once a read completed.
+    error: Option<String>,
+    /// Its outstanding transitions as its latest complete read gives them.
+    open: Vec<Transition>,
+    /// `--oldest`: the settled outstanding transitions of each run, from the run's latest read in this call.
+    settled: BTreeMap<String, Vec<Transition>>,
+    /// Every run of the session that its list names was read in this call.
+    every_run_read: bool,
+    /// When its next read starts.
+    next_at: Instant,
+    /// The reads of it that ended, complete or not.
+    reads: u32,
+}
+
+impl<P: ControlPlane> Each<P> {
+    fn new(api: &Api<P>, alias: &str, started: Instant) -> Self {
+        Self {
+            alias: alias.to_string(),
+            api: api.on(alias),
+            known: Some(Known::default()),
+            printed: Printed::default(),
+            registered: BTreeSet::new(),
+            last_read: None,
+            counts: Counts::default(),
+            silent: Vec::new(),
+            error: None,
+            open: Vec::new(),
+            settled: BTreeMap::new(),
+            every_run_read: false,
+            next_at: started,
+            reads: 0,
+        }
+    }
+
+    /// Since when it has gone without a complete read: its last one, or the start of the watch.
+    fn since(&self, started: Instant) -> Instant {
+        self.last_read.as_ref().map_or(started, |(at, _)| *at)
+    }
+
+    fn state(&self, started: Instant, now: Instant) -> BackendState {
+        BackendState {
+            alias: self.alias.clone(),
+            last_read: self.last_read.as_ref().map(|(_, t)| t.clone()),
+            counts: self.counts,
+            silent: self.silent.clone(),
+            error: self.error.clone(),
+            quiet: now.saturating_duration_since(self.since(started)),
+        }
+    }
+
+    /// What a complete read leaves for the lines.
+    fn done(&mut self, r: &Read) {
+        self.counts = counts(r);
+        self.silent = silent(r);
+        self.last_read = Some((Instant::now(), now_text()));
+        self.error = None;
+        self.open.clone_from(&r.open);
+        if let Some(k) = &self.known {
+            self.every_run_read = k.runs.iter().all(|id| k.read_in.contains_key(id));
+        }
+    }
+}
+
+fn states<P: ControlPlane>(each: &[Each<P>], started: Instant, now: Instant) -> Vec<BackendState> {
+    each.iter().map(|e| e.state(started, now)).collect()
+}
+
+/// The reads of a follow or `--oldest` over several backends. Each backend is read on its own, at its own pace: its next read starts one
+/// `interval` after its last one ended, whatever the others do, so a backend that is slow or fails holds up no other. `handle` takes each
+/// complete read and returns `Some(code)` to end the watch. A heartbeat every `heartbeat` once one backend had a complete read; when one
+/// backend had no complete read for `stale_after`, one stale line that names each such backend, and 1. With `max_cycles` (a test) it ends
+/// with 1 once every backend's reads reached it.
+async fn drive<P, W, H>(
+    api: &Api<P>,
+    o: &SessionWatchOptions,
+    aliases: &[String],
+    out: &mut W,
+    mut handle: H,
+) -> i32
+where
+    P: ControlPlane,
+    W: Write,
+    H: FnMut(&mut [Each<P>], usize, &Read, &mut W) -> Option<i32>,
+{
+    let started = Instant::now();
+    let mut each: Vec<Each<P>> = aliases.iter().map(|a| Each::new(api, a, started)).collect();
+    let mut set: tokio::task::JoinSet<Ended> = tokio::task::JoinSet::new();
+    let mut last_beat: Option<Instant> = None;
+    loop {
+        let now = Instant::now();
+        for (i, e) in each.iter_mut().enumerate() {
+            if e.next_at <= now
+                && let Some(mut known) = e.known.take()
+            {
+                let (api, session, settle) = (e.api.clone(), o.session.clone(), o.settle);
+                set.spawn(async move {
+                    let r = read(&api, &session, &mut known, Some(MAX_RUN_READS), settle).await;
+                    (i, known, r)
+                });
+            }
+        }
+        let stale_at = each
+            .iter()
+            .map(|e| e.since(started))
+            .min()
+            .unwrap_or(started)
+            + o.stale_after;
+        let next_start = each
+            .iter()
+            .filter(|e| e.known.is_some())
+            .map(|e| e.next_at)
+            .min();
+        // The first heartbeat follows the first read of every backend, as a watch of one backend beats after its first read; a backend whose
+        // first read hangs holds it back one heartbeat at most.
+        let due = each.iter().any(|e| e.last_read.is_some()).then(|| {
+            last_beat.map_or_else(
+                || {
+                    if each.iter().all(|e| e.reads > 0) {
+                        Instant::now()
+                    } else {
+                        started + o.heartbeat
+                    }
+                },
+                |b| b + o.heartbeat,
+            )
+        });
+        let at = |t: Option<Instant>| tokio::time::Instant::from_std(t.unwrap_or(now));
+        tokio::select! {
+            biased;
+            Some(joined) = set.join_next() => {
+                let Ok((i, known, got)) = joined else {
+                    eprintln!("ham: session {}: a read of a backend ended without an answer", o.session);
+                    return ERROR;
+                };
+                let e = &mut each[i];
+                e.known = Some(known);
+                e.reads += 1;
+                e.next_at = Instant::now() + o.interval;
+                match got {
+                    Ok(r) => {
+                        if let Some(code) = handle(&mut each, i, &r, out) {
+                            return code;
+                        }
+                    }
+                    Err(why) => {
+                        eprintln!("ham: session {}: {}: {why}; reading again", o.session, e.alias);
+                        e.error = Some(why);
+                    }
+                }
+                if o.max_cycles.is_some_and(|m| each.iter().all(|e| e.reads >= m)) {
+                    return ERROR;
+                }
+            }
+            () = tokio::time::sleep_until(tokio::time::Instant::from_std(stale_at)) => {
+                let s = states(&each, started, Instant::now().max(stale_at));
+                emit(
+                    out,
+                    o.json,
+                    stale_json_of(&o.session, &s, o.stale_after),
+                    stale_plain_of(&o.session, &s, o.stale_after),
+                );
+                return ERROR;
+            }
+            () = tokio::time::sleep_until(at(due)), if due.is_some() => {
+                let s = states(&each, started, Instant::now());
+                emit(out, o.json, heartbeat_json_of(&o.session, &s), heartbeat_plain_of(&o.session, &s));
+                last_beat = Some(Instant::now());
+            }
+            () = tokio::time::sleep_until(at(next_start)), if next_start.is_some() => {}
+        }
+    }
+}
+
+/// [`follow`] over several backends: every line about a run names its backend; each transition is printed once.
+async fn follow_all<P: ControlPlane>(
+    api: &Api<P>,
+    o: &SessionWatchOptions,
+    aliases: &[String],
+    mut out: impl Write,
+) -> i32 {
+    drive(api, o, aliases, &mut out, |each, i, r, out| {
+        let e = &mut each[i];
+        let alias = Some(e.alias.as_str());
+        for s in r.runs.values() {
+            if e.registered.insert(s.run_id.clone()) {
+                emit(
+                    out,
+                    o.json,
+                    registered_json_on(&o.session, &s.run_id, s.status, alias),
+                    registered_plain_on(&o.session, &s.run_id, s.status, alias),
+                );
+            }
+        }
+        for t in &r.settled {
+            if e.printed.offer(t) {
+                emit(
+                    out,
+                    o.json,
+                    t.json_on(&o.session, alias),
+                    t.plain_on(&o.session, alias),
+                );
+            }
+        }
+        if let Some(known) = e.known.as_mut() {
+            finish(known, &e.printed, &r.fresh, o.settle);
+        }
+        e.done(r);
+        None
+    })
+    .await
+}
+
+/// [`oldest`] over several backends: the oldest outstanding transition of every backend, picked only once every backend had a complete
+/// read in this call that read every run its list names, and printed only once it is settled; its line names its backend.
+async fn oldest_all<P: ControlPlane>(
+    api: &Api<P>,
+    o: &SessionWatchOptions,
+    aliases: &[String],
+    mut out: impl Write,
+) -> i32 {
+    drive(api, o, aliases, &mut out, |each, i, r, out| {
+        let e = &mut each[i];
+        for id in &r.fresh {
+            let of_run = r.settled.iter().filter(|t| &t.run_id == id).cloned();
+            e.settled.insert(id.clone(), of_run.collect());
+        }
+        if let Some(known) = &e.known {
+            e.settled.retain(|id, _| known.last.contains_key(id));
+        }
+        e.done(r);
+        if !each
+            .iter()
+            .all(|e| e.last_read.is_some() && e.every_run_read)
+        {
+            return None;
+        }
+        // The oldest of every outstanding transition of every backend, settled or not; printed once it is settled, in its settled form.
+        let open: Vec<Transition> = each.iter().flat_map(|e| e.open.iter().cloned()).collect();
+        let first = oldest_of(&open)?;
+        let (alias, t) = each.iter().find_map(|e| {
+            e.settled
+                .get(&first.run_id)?
+                .iter()
+                .find(|t| t.transition_id == first.transition_id)
+                .map(|t| (e.alias.as_str(), t))
+        })?;
+        emit(
+            out,
+            o.json,
+            t.json_on(&o.session, Some(alias)),
+            t.plain_on(&o.session, Some(alias)),
+        );
+        Some(0)
+    })
+    .await
+}
+
+/// [`once`] over several backends: one complete read of each, all at once. The `registered` lines of every backend that answered, in config
+/// order, then their outstanding transitions, oldest first, each naming its backend, then the summary with each backend's counts and each
+/// backend whose read failed. Exit 0 only when every backend was read and the session has a run; 1 otherwise.
+async fn once_all<P: ControlPlane>(
+    api: &Api<P>,
+    o: &SessionWatchOptions,
+    aliases: &[String],
+    mut out: impl Write,
+) -> i32 {
+    let mut set = tokio::task::JoinSet::new();
+    for (i, alias) in aliases.iter().enumerate() {
+        let (api, session) = (api.on(alias), o.session.clone());
+        set.spawn(async move {
+            let mut known = Known::default();
+            (
+                i,
+                read(&api, &session, &mut known, None, Duration::ZERO).await,
+            )
+        });
+    }
+    let mut reads: Vec<Option<Result<Read, String>>> = aliases.iter().map(|_| None).collect();
+    while let Some(joined) = set.join_next().await {
+        if let Ok((i, r)) = joined {
+            reads[i] = Some(r);
+        }
+    }
+    let mut states: Vec<BackendState> = Vec::new();
+    let mut transitions: Vec<(&str, &Transition)> = Vec::new();
+    let mut lines: Vec<(serde_json::Value, String)> = Vec::new();
+    for (alias, r) in aliases.iter().zip(&reads) {
+        let mut s = BackendState {
+            alias: alias.clone(),
+            ..BackendState::default()
+        };
+        match r {
+            Some(Ok(r)) => {
+                s.last_read = Some(now_text());
+                s.counts = counts(r);
+                for run in r.runs.values() {
+                    lines.push((
+                        registered_json_on(&o.session, &run.run_id, run.status, Some(alias)),
+                        registered_plain_on(&o.session, &run.run_id, run.status, Some(alias)),
+                    ));
+                }
+                transitions.extend(r.open.iter().map(|t| (alias.as_str(), t)));
+            }
+            Some(Err(why)) => s.error = Some(why.clone()),
+            None => s.error = Some("the read ended without an answer".to_string()),
+        }
+        states.push(s);
+    }
+    let failed = states.iter().any(|s| s.error.is_some());
+    if !failed && lines.is_empty() {
+        let words = empty_sentence(&o.session);
+        emit(
+            &mut out,
+            o.json,
+            serde_json::json!({"session": o.session, "empty": {"message": words}}),
+            words.clone(),
+        );
+        return ERROR;
+    }
+    transitions.sort_by(|a, b| {
+        (&a.1.transition_id, &a.1.run_id, a.0).cmp(&(&b.1.transition_id, &b.1.run_id, b.0))
+    });
+    for (v, plain) in lines {
+        emit(&mut out, o.json, v, plain);
+    }
+    for (alias, t) in transitions {
+        emit(
+            &mut out,
+            o.json,
+            t.json_on(&o.session, Some(alias)),
+            t.plain_on(&o.session, Some(alias)),
+        );
+    }
+    emit(
+        &mut out,
+        o.json,
+        summary_json_of(&o.session, &states),
+        summary_plain_of(&o.session, &states),
+    );
+    if failed || total_runs(&states) == 0 {
+        return ERROR;
+    }
+    0
+}
+
+fn total_runs(states: &[BackendState]) -> usize {
+    ham_core::session_watch::total(states).runs
+}
+
+/// `ham watch` without a run id over several backends and none named (issue 1271): before the follow, one line on standard error names
+/// the run and its backend (none when `run_id` is empty: no backend held a run), then one line for each backend that did not answer, as
+/// `ham runs` words it, since a newer run may be there. With one backend, or one named, it says nothing.
+pub fn say_newest<P: ControlPlane>(api: &Api<P>, run_id: &str) {
+    if api.multi_aliases().is_none() {
+        return;
+    }
+    if !run_id.is_empty() {
+        let alias = api
+            .plane()
+            .backend_of(run_id)
+            .unwrap_or_else(|| "?".to_string());
+        eprintln!("ham: watching {run_id}, the newest run, on backend {alias}");
+    }
+    if let Some(view) = api.plane().backend_view() {
+        for banner in view.banners() {
+            eprintln!("ham: {banner}; a newer run may be there");
+        }
+    }
+}

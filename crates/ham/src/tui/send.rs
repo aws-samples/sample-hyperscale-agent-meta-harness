@@ -1404,7 +1404,8 @@ impl App {
         let engine = Some(self.follow_up_engine().id.to_string());
         // The stage's default models the session read when it started: the follow-up takes the one of its engine, as
         // the composer does.
-        let stage_models = self.direct.stage_models.clone();
+        // With several backends the New run form's pick lays another backend's defaults over the form's (issue 1271); a follow-up keeps these.
+        let stage_models = self.follow_up_stage_models();
         match repo {
             Some(repo) => Job::StartRepoFollowUp {
                 run_id,

@@ -575,6 +575,9 @@ where
     W: AsyncWrite + Unpin + Send,
     S: Respawn<R = R, W = W>,
 {
+    // Issue 274: an engine that runs a call it announces `pending` (the qualified engine under `--auto-approve true`) holds the silence clock
+    // while such a call is open, as `in_progress` does for the others.
+    activity.set_pending_runs(crate::engine::tools::engine_tools(&plan.engine).pending_runs);
     // A run that can ask its user what to do asks at the ladder's cap of fruitless prompts instead of holding until the deadline.
     let capped;
     let plan = if input.as_ref().is_some_and(|w| !w.policy.wait.is_zero())
@@ -944,6 +947,23 @@ where
                     hook_stop = Some(detail);
                     break raw;
                 }
+                // Issue 461: the stop a module hands to the question rule. A run that cannot ask (no answer window) ends here as for a
+                // `Stop`, and so does a stage that does not classify as `stopped_no_changes`.
+                // A run that can ask goes on to `after_stage`, which asks when its rule asks, and the seal ends the run otherwise.
+                Some(TurnVote::StopUnlessAsked { detail })
+                    if machine.as_ref().is_none_or(|m| m.w.policy.wait.is_zero())
+                        || classify_stage(
+                            &raw,
+                            files,
+                            collector,
+                            inner.failover.stage.disk_full.as_ref(),
+                        )
+                        .outcome
+                            != DirectOutcome::StoppedNoChanges =>
+                {
+                    hook_stop = Some(detail);
+                    break raw;
+                }
                 _ => {}
             }
         }
@@ -1006,6 +1026,19 @@ where
                     continue;
                 }
                 Some(TurnVote::Stop { detail }) => hook_stop = Some(detail),
+                // Issue 461: the module's stop that the question rule went before. The run ends with the module's words alone, as a run with
+                // no answer window ends: the lead sentence of the question's end (the person's finish, a window nobody answered) is left out.
+                Some(TurnVote::StopUnlessAsked { detail }) => {
+                    hook_stop = Some(detail);
+                    if let Some(m) = machine.as_mut()
+                        && matches!(
+                            m.note,
+                            Some(InputNote::ChoseFinish | InputNote::NobodyAnswered { .. })
+                        )
+                    {
+                        m.note = None;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1569,6 +1602,8 @@ where
         }));
     }
     let p = reply?;
+    // Issue 1289: the compactions the engine did in this prompt come with its answer; each is said as a notice of the run.
+    crate::direct::compaction::say(collector, &p);
     let reported = read_usage(&p);
     Ok((
         PromptDone {

@@ -52,6 +52,18 @@ check("mark_goal_complete after the verification prompt completes the goal", don
 check("goal leaves the state file", Object.keys(state().activeGoals).length === 0 && state().pendingGoal === undefined, JSON.stringify(state()));
 plugin.hooks.afterRun({ result: { status: "completed" } });
 check("no further prompt after completion", queued.length === 6, String(queued.length));
+// a later claim: run 1 of a session claims a goal, the harness clears the state file and writes a new pending goal (as agentd
+// does when it sets the goal again after an answer), and run 2 of the same session claims the new goal and is asked about it
+const writePending = (goal) => writeFileSync(join(dataDir, "plugins/goal/goals.json"), JSON.stringify({ version: 1, pendingGoal: { goal, createdAt: new Date().toISOString() }, activeGoals: {} }, null, 2) + "\n");
+writePending("make hello.txt contain 41");
+plugin.hooks.beforeRun();
+writePending("make hello.txt contain 43");
+plugin.hooks.beforeRun();
+const s2 = state();
+const before2 = queued.length;
+plugin.hooks.afterRun({ result: { status: "completed" } });
+check("a later run of the same session claims the goal the harness wrote again", s2.pendingGoal === undefined && s2.activeGoals[SESSION]?.goal === "make hello.txt contain 43" && Object.keys(s2.activeGoals).length === 1 && queued.length === before2 + 1 && /completed the goal: make hello.txt contain 43/.test(queued[queued.length - 1].payload.prompt), JSON.stringify({ s2, last: queued[queued.length - 1] }).slice(0, 300));
+writeFileSync(join(dataDir, "plugins/goal/goals.json"), JSON.stringify({ version: 1, activeGoals: {} }, null, 2) + "\n");
 // slash command forms
 const cmd = reg.commands[0];
 const r = cmd.handler("status");

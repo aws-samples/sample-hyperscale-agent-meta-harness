@@ -60,6 +60,8 @@ export const VARIABLES: Readonly<Record<string, VariableRule>> = {
   // The second limits wave: stage settings that were constants (lib/config.ts `resolveStageSettings`).
   LOG_RETENTION_DAYS: setting,
   PROVIDER_SILENCE_S: setting,
+  // Issue 859, point 4: the limit of control-api's read of the release label (lib/config.ts `resolveStageSettings`).
+  RELEASE_LABEL_READ_MS: setting,
   PR_CHECK_MINUTES: setting,
   PR_CHECK_COMPUTE: setting,
   INSTANCES_TYPES: setting,

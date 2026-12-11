@@ -866,6 +866,20 @@ async fn b884_a_tool_result_that_finds_the_test_write_of_a_prompt_boundary_pendi
     assert_eq!(n.len(), 1, "{:?}", r.log.lines());
     assert_eq!(n[0].1["storage"]["seen"], "prompt");
     assert_eq!(worked(&r.log).len(), 2, "{:?}", r.log.lines());
+    // Issue 930: that refusal left its stretch open. A tool result that finds the test write of a prompt boundary pending while the
+    // stretch is open gets no line that a test write worked: the write the storage takes closes the stretch, and the line of the
+    // closed stretch says so. The count stays at 2.
+    r.watch.wake(Seen::PromptBoundary);
+    r.watch.wake(Seen::ToolResult);
+    r.until("the test write", |r| r.script.tests() == 5).await;
+    r.settle().await;
+    assert_eq!(r.script.tests(), 5);
+    assert!(
+        r.log_has("direct turn storage takes writes again after "),
+        "{:?}",
+        r.log.lines()
+    );
+    assert_eq!(worked(&r.log).len(), 2, "{:?}", r.log.lines());
     r.stop().await;
 }
 
@@ -883,7 +897,7 @@ async fn b881_the_test_switch_answers_one_tool_result_test_and_never_again() {
     r.wake(Seen::PromptBoundary).await;
     assert_eq!(r.script.tests(), 1);
     assert!(r.notices().is_empty());
-    // The first test that a tool result asks for once a copy of the session is marked is answered by the switch, without a write.
+    // The first test that a tool result asks for (or finds pending) once a copy of the session is marked is answered by the switch, without a write.
     r.watch
         .marker_write(b"{}".to_vec(), Some(copy(1)))
         .await
@@ -1618,5 +1632,206 @@ async fn b1000_the_line_of_a_stretch_that_brought_no_notice_says_it_too() {
     assert_eq!(r.notices().len(), 0, "{:?}", r.log.lines());
     let (_, after) = b1000_took_again(&r.log);
     assert_eq!(after, format!(" {B1000_COUNTED}"));
+    r.stop().await;
+}
+
+/// What the line after the line of a closed stretch says of its two numbers.
+const I940_TO_NEXT: &str = "from the stretch's last refused write to this write of the worker's own, its next one: the refusal ended within that time, and the number is not the length of the refusal";
+const I940_UPPER: &str = "from the stretch's first refused write to this write: an upper bound of the refusal from that write on";
+
+/// The lines of the log that begin with `prefix`.
+fn i940_lines(log: &MemoryLog, prefix: &str) -> Vec<String> {
+    log.lines()
+        .into_iter()
+        .filter(|l| l.starts_with(prefix))
+        .collect()
+}
+
+/// Five real refusals showed the seconds of the line at 603 to 878 s while the session's own probe saw the refusal last 0 to 19.5 s:
+/// the number is the time to the worker's next own write. Right after the line, which stays as it was, the worker writes
+/// the account of the stretch: how many refused writes it saw, the seconds from its last refused write to the write that closed it,
+/// and the seconds from its first refused write, labelled as an upper bound of the refusal. One notice and N refusals read from one
+/// line, and no line is written for a refused write that meets an open stretch.
+#[tokio::test(start_paused = true)]
+async fn i940_the_account_of_a_closed_stretch_names_its_two_numbers_and_counts_the_refused_writes()
+{
+    let mut r = rig(vec![
+        Ans::Errno(28),
+        Ans::Errno(28),
+        Ans::Errno(28),
+        Ans::Took,
+    ]);
+    r.wake(Seen::ToolResult).await;
+    tokio::time::advance(Duration::from_secs(100)).await;
+    let quiet = r.log.lines().len();
+    r.wake(Seen::PromptBoundary).await;
+    tokio::time::advance(Duration::from_secs(200)).await;
+    r.wake(Seen::PromptBoundary).await;
+    assert_eq!(
+        r.log.lines().len(),
+        quiet,
+        "a refused write that met an open stretch wrote a line: {:?}",
+        r.log.lines()
+    );
+    tokio::time::advance(Duration::from_secs(30)).await;
+    r.wake(Seen::PromptBoundary).await;
+    assert_eq!(r.notices().len(), 1, "{:?}", r.log.lines());
+    // The account follows the line, which is unchanged: its seconds run from the first refused write and its clause says so.
+    let lines = r.log.lines();
+    assert_eq!(
+        lines.last().cloned().unwrap(),
+        format!(
+            "direct turn storage: stretch 1 closed with one notice; refused writes in the stretch: 3; 30 s {I940_TO_NEXT}; 330 s {I940_UPPER}"
+        ),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines[lines.len() - 2],
+        format!(
+            "direct turn storage takes writes again after 330 s {B1000_COUNTED}; stretch 1 closed"
+        ),
+        "{lines:?}"
+    );
+    // The next stretch counts its own refused writes from one.
+    r.script.push(Ans::Errno(28));
+    r.wake(Seen::PromptBoundary).await;
+    tokio::time::advance(Duration::from_secs(7)).await;
+    r.wake(Seen::PromptBoundary).await;
+    assert_eq!(
+        i940_lines(&r.log, "direct turn storage: stretch "),
+        vec![
+            format!(
+                "direct turn storage: stretch 1 closed with one notice; refused writes in the stretch: 3; 30 s {I940_TO_NEXT}; 330 s {I940_UPPER}"
+            ),
+            format!(
+                "direct turn storage: stretch 2 closed with one notice; refused writes in the stretch: 1; 7 s {I940_TO_NEXT}; 7 s {I940_UPPER}"
+            ),
+        ],
+        "{:?}",
+        r.log.lines()
+    );
+    r.stop().await;
+}
+
+/// Issue 940: a stretch that brought no notice (the files were at the warning mark) has its account too, in words of its own.
+#[tokio::test(start_paused = true)]
+async fn i940_a_stretch_that_brought_no_notice_has_its_account_too() {
+    let mut r = rig_with(
+        vec![Ans::Errno(28), Ans::Errno(28), Ans::Took],
+        Sized::new(Some(864), false),
+        Limits::default(),
+        false,
+    );
+    r.wake(Seen::PromptBoundary).await;
+    tokio::time::advance(Duration::from_secs(4)).await;
+    r.wake(Seen::PromptBoundary).await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    r.wake(Seen::PromptBoundary).await;
+    assert_eq!(r.notices().len(), 0, "{:?}", r.log.lines());
+    assert_eq!(
+        r.log.lines().last().cloned().unwrap(),
+        format!(
+            "direct turn storage: a stretch with no notice closed; refused writes in the stretch: 2; 2 s {I940_TO_NEXT}; 6 s {I940_UPPER}"
+        ),
+        "{:?}",
+        r.log.lines()
+    );
+    r.stop().await;
+}
+
+/// Issue 940: the writes refused while the files of the first notice are measured belong to that notice's stretch: they write no line
+/// of their own, and the account of the stretch counts them.
+#[tokio::test(start_paused = true)]
+async fn i940_the_account_counts_the_refused_writes_met_while_the_files_were_measured() {
+    let walk = HungWalk::new(Some(165), false);
+    let mut r = rig_walk(vec![Ans::Errno(28), Ans::Errno(28)], walk.clone());
+    r.watch.wake(Seen::ToolResult);
+    in_real_time("the walk of the first notice", || walk.walks() == 1).await;
+    // A marker write meets the refusal while the files are measured: no line of its own.
+    let before = r.log.lines().len();
+    let marker = r.watch.marker_write(b"{}".to_vec(), Some(copy(7))).await;
+    assert!(marker.unwrap_err().refused());
+    assert_eq!(r.log.lines().len(), before, "{:?}", r.log.lines());
+    walk.let_go.notify_one();
+    in_real_time("the notice", || {
+        r.log
+            .lines()
+            .iter()
+            .any(|l| l.contains("refused a write (seen at a tool result)"))
+    })
+    .await;
+    r.settle().await;
+    assert_eq!(r.log.lines().len(), before + 1, "{:?}", r.log.lines());
+    r.wake(Seen::PromptBoundary).await;
+    let account = i940_lines(&r.log, "direct turn storage: stretch 1 closed");
+    assert_eq!(account.len(), 1, "{:?}", r.log.lines());
+    assert!(
+        account[0].starts_with("direct turn storage: stretch 1 closed with one notice; refused writes in the stretch: 2; "),
+        "{:?}",
+        r.log.lines()
+    );
+    r.stop().await;
+}
+
+/// The clause that the module comment, the worker's contract and the architecture page state of that second wait.
+const I930_CLAUSE: &str = "After the measurement, that write takes the watch's lock once more to record the notice, behind each write made meanwhile, which holds the lock for 5 s at the most: with one such write it comes back at most 10 s after the measurement began.";
+
+/// The write that is the session's first refusal waits for the walk, then takes the lock again to record the notice (`step`). A test
+/// write made late in the walk holds the lock until it is given up, so that caller came back after 9 s where the texts said 5 s. With
+/// one write meanwhile it comes back after twice the limit at the most, as the texts now say.
+#[tokio::test(start_paused = true)]
+async fn i930_the_first_refusal_takes_the_lock_once_more_after_the_walk_and_comes_back_within_the_stated_bound()
+ {
+    let comment: String = include_str!("../src/direct/storage_watch.rs")
+        .lines()
+        .filter_map(|l| l.strip_prefix("//!"))
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        comment.contains(I930_CLAUSE),
+        "the module comment does not state the second wait of the first refusal"
+    );
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let walk = HungWalk::new(Some(165), false);
+    let mut r = rig_walk(vec![Ans::Errno(28), Ans::Hold(gate.clone())], walk.clone());
+    let began = tokio::time::Instant::now();
+    let watch = r.watch.clone();
+    let marker =
+        tokio::spawn(async move { watch.marker_write(b"{}".to_vec(), Some(copy(7))).await });
+    in_real_time("the walk of the first notice", || walk.walks() == 1).await;
+    // Late in the walk a test write after an engine error takes the free lock, and its write does not answer.
+    tokio::time::advance(Duration::from_secs(4)).await;
+    let watch = r.watch.clone();
+    let held = tokio::spawn(async move { watch.test_now(Seen::EngineError).await });
+    in_real_time("the held test write", || r.script.tests() == 1).await;
+    println!(
+        "I930 TRIGGER PRESENT: a test write holds the lock while the walk of the first refusal is out"
+    );
+    // The walk is given up at its limit; the caller then waits for the lock, which the held write keeps until it is given up.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !marker.is_finished(),
+        "I930 TRIGGER ABSENT: the first refusal did not wait for the lock after the walk"
+    );
+    tokio::time::advance(Duration::from_secs(4)).await;
+    in_real_time("the first refusal's call", || marker.is_finished()).await;
+    let waited = began.elapsed();
+    assert!(marker.await.unwrap().unwrap_err().refused());
+    assert_eq!(held.await.unwrap(), StorageWrite::NoAnswer);
+    assert!(waited > TREE_ANSWER_LIMIT, "{waited:?}");
+    assert!(
+        waited <= TREE_ANSWER_LIMIT * 2,
+        "with one write meanwhile the first refusal came back after {waited:?}, past twice the limit of {TREE_ANSWER_LIMIT:?}"
+    );
+    assert_eq!(r.notices().len(), 1, "{:?}", r.log.lines());
+    {
+        let (open, cv) = &*gate;
+        *open.lock().unwrap() = true;
+        cv.notify_all();
+    }
     r.stop().await;
 }

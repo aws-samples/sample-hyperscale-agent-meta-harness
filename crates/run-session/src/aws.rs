@@ -294,6 +294,17 @@ impl DynamoStore {
             .map_err(|e| unavailable(context(e)))?;
         Ok(TransactWriteItem::builder().put(put).build())
     }
+
+    /// Row R43: a put of `item` that holds only while no item has its key.
+    fn create_only<T: Serialize + Keyed>(&self, item: &T) -> Res<TransactWriteItem> {
+        let put = Put::builder()
+            .table_name(&self.table)
+            .set_item(Some(item_of(item)?))
+            .condition_expression("attribute_not_exists(PK)")
+            .build()
+            .map_err(|e| unavailable(context(e)))?;
+        Ok(TransactWriteItem::builder().put(put).build())
+    }
 }
 
 impl Store for DynamoStore {
@@ -646,19 +657,25 @@ impl Store for DynamoStore {
             .map_err(|e| unavailable(context(e)))
     }
 
-    async fn pin_runtime(&self, run_id: &str, pin: &Pin) -> Res<Pin> {
-        let res = self
+    async fn pin_runtime(&self, run_id: &str, pin: &Pin, protocol: Option<&str>) -> Res<Pin> {
+        // Issue 1247: the image protocol of the pinned version, in the same conditional write as the pin; none when the deploy recorded none.
+        let mut req = self
             .client
             .update_item()
             .table_name(&self.table)
             .key("PK", s(keys::run_pk(run_id)))
             .key("SK", s(keys::META))
-            .update_expression("SET runtimeVersion = :v, runtimeEndpoint = :e")
+            .update_expression(match protocol {
+                Some(_) => "SET runtimeVersion = :v, runtimeEndpoint = :e, imageProtocol = :p",
+                None => "SET runtimeVersion = :v, runtimeEndpoint = :e",
+            })
             .condition_expression("attribute_exists(PK) AND attribute_not_exists(runtimeEndpoint)")
             .expression_attribute_values(":v", s(&pin.version))
-            .expression_attribute_values(":e", s(&pin.endpoint))
-            .send()
-            .await;
+            .expression_attribute_values(":e", s(&pin.endpoint));
+        if let Some(p) = protocol {
+            req = req.expression_attribute_values(":p", s(p));
+        }
+        let res = req.send().await;
         match res {
             Ok(_) => Ok(pin.clone()),
             Err(e) if conditional_failed(&e) => {
@@ -676,6 +693,44 @@ impl Store for DynamoStore {
             }
             Err(e) => Err(unavailable(context(e))),
         }
+    }
+
+    async fn set_image_protocol(&self, run_id: &str, endpoint: &str, protocol: &str) -> Res<()> {
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::META))
+            .update_expression("SET imageProtocol = :p")
+            .condition_expression("runtimeEndpoint = :e")
+            .expression_attribute_values(":p", s(protocol))
+            .expression_attribute_values(":e", s(endpoint))
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(()),
+            // The pin moved (a repin) or the run is gone: the protocol of this session's image is not the run's to record.
+            Err(e) if conditional_failed(&e) => Ok(()),
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
+    async fn image_protocol_of_run(&self, run_id: &str) -> Res<Option<String>> {
+        let out = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::META))
+            .consistent_read(true)
+            .projection_expression("imageProtocol")
+            .send()
+            .await
+            .map_err(|e| unavailable(context(e)))?;
+        Ok(out
+            .item
+            .and_then(|i| i.get("imageProtocol").and_then(|v| v.as_s().ok()).cloned()))
     }
 
     async fn repin_runtime(&self, run_id: &str, from: &str, pin: &Pin) -> Res<Pin> {
@@ -850,6 +905,29 @@ impl Store for DynamoStore {
         }
     }
 
+    async fn create_series_run(
+        &self,
+        run: &RunItem,
+        goal: &GoalItem,
+        created: &Envelope,
+    ) -> Res<bool> {
+        // Row R43: the Run item, the root Goal and `run.created` of the next run of a series, as control-api's start writes a run, in one
+        // transaction of three create-only puts: a second look finds the run there and writes nothing.
+        let res = self
+            .client
+            .transact_write_items()
+            .transact_items(self.create_only(run)?)
+            .transact_items(self.create_only(goal)?)
+            .transact_items(self.event_put(created)?)
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(true),
+            Err(e) if transaction_conflict(&e) => Ok(false),
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
     async fn waiting_for(&self, named: &RunItem) -> Res<Vec<String>> {
         // Issue 1205: control-api accepts `afterRun` only for a run of the same caller, created before the run that names it, so every
         // waiter is in the delivered run's owner partition of GSI1 from its `createdAt` on. The index is eventually consistent; the
@@ -1012,6 +1090,46 @@ impl Store for DynamoStore {
             .expression_attribute_values(":r", s(&run.run_id))
             .expression_attribute_values(":c", s(&run.created_at))
             .expression_attribute_values(":b", s(base_sha))
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(|e| unavailable(context(e)))
+    }
+
+    async fn put_run_index_start(
+        &self,
+        owner: &str,
+        item: &ham_core::run_index::RunIndexItem,
+    ) -> Res<()> {
+        // Row R43 (review): the start fields of the search item of the next run of a series, as control-api's `put_run_index` sets them:
+        // each only where it is not set, so a repeat and the backfill change nothing. The key carries no `ownerPrincipalArn` (GSI1 is sparse
+        // on it). The role holds UpdateItem on the table (HarnessTable).
+        let mut sets = vec![
+            "runId = if_not_exists(runId, :r)",
+            "createdAt = if_not_exists(createdAt, :c)",
+            "promptHead = if_not_exists(promptHead, :p)",
+            "promptTruncated = if_not_exists(promptTruncated, :pt)",
+            "repository = if_not_exists(repository, :repo)",
+            "lastActivity = if_not_exists(lastActivity, :la)",
+        ];
+        let mut update = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(owner_pk(owner)))
+            .key("SK", s(search_sk(&item.created_at, &item.run_id)))
+            .expression_attribute_values(":r", s(&item.run_id))
+            .expression_attribute_values(":c", s(&item.created_at))
+            .expression_attribute_values(":p", s(&item.prompt_head))
+            .expression_attribute_values(":pt", AttributeValue::Bool(item.prompt_truncated))
+            .expression_attribute_values(":repo", s(&item.repository))
+            .expression_attribute_values(":la", s(&item.last_activity));
+        if let Some(m) = &item.model {
+            sets.push("model = if_not_exists(model, :m)");
+            update = update.expression_attribute_values(":m", s(m));
+        }
+        update
+            .update_expression(format!("SET {}", sets.join(", ")))
             .send()
             .await
             .map(|_| ())
@@ -1881,6 +1999,17 @@ impl Sessions for AgentCoreSessions {
         }
     }
 
+    async fn start_hold(
+        &self,
+        machine_arn: &str,
+        name: &str,
+        input: &serde_json::Value,
+    ) -> Res<()> {
+        // Row R43: the hold of the next run of a series, as control-api starts the hold of a held run; the same name and input on every
+        // try, so an execution of that name, running or closed, is this run's hold.
+        self.start_run(machine_arn, name, input).await
+    }
+
     async fn deploy_lock(&self) -> Res<crate::ports::StageLock> {
         use aws_sdk_ssm::error::ProvideErrorMetadata as _;
         let Some(p) = &self.deploy_lock_parameter else {
@@ -1922,6 +2051,34 @@ impl Sessions for AgentCoreSessions {
             Some(p) => resolve_instances_runtime_arn(&p.client, &p.name)
                 .await
                 .map(Some),
+        }
+    }
+
+    async fn image_protocol(&self, instances: bool, version: &str) -> Res<Option<String>> {
+        // Issue 1247: the parameter beside the runtime ARN parameter of the runtime the run is on (the microVM or the Instances one).
+        let parameter = if instances {
+            &self.instances_parameter
+        } else {
+            &self.runtime_parameter
+        };
+        let Some(p) = parameter else {
+            return Ok(None);
+        };
+        let Some(name) = protocol_parameter(&p.name, version) else {
+            return Ok(None);
+        };
+        match p.client.get_parameter().name(&name).send().await {
+            Ok(out) => Ok(out
+                .parameter
+                .and_then(|x| x.value)
+                .filter(|v| harness_protocol::image_rows::is_protocol(v))),
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|se| se.is_parameter_not_found()) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(unavailable(context(e))),
         }
     }
 
@@ -2010,6 +2167,16 @@ impl Sessions for AgentCoreSessions {
         .await
         .map_err(session_error(RunSessionError::Unavailable))
     }
+}
+
+/// Issue 1247: the SSM parameter that names the protocol version of the image of runtime version `version`, beside the runtime ARN
+/// parameter `arn_parameter` (`/hamh/<stage>/<runtime>-runtime-arn` gives `/hamh/<stage>/<runtime>-protocol/v<version>`). The deploy writes
+/// it once, before `live` moves to the version. `None` for a parameter name of another form or a version that is no number.
+pub fn protocol_parameter(arn_parameter: &str, version: &str) -> Option<String> {
+    let endpoint = dispatcher::endpoints::version_endpoint(version)?;
+    arn_parameter
+        .strip_suffix("-runtime-arn")
+        .map(|base| format!("{base}-protocol/{endpoint}"))
 }
 
 /// The runtime ARN the runtimes stack published as an SSM parameter. A parameter that does not exist, or holds no runtime ARN, is

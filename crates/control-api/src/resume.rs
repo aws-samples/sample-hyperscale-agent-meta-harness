@@ -160,7 +160,16 @@ pub(crate) async fn resume<S: Store, B: Blobs, E: Execution>(
         Err(reply) => return reply,
     };
     let claim = claim_hash(run_id, &prepared.claim);
-    direct::start_prepared(&prepared, key, claim, Some(run_id), caller, deps, false).await
+    direct::start_prepared(
+        &prepared,
+        key,
+        claim,
+        direct::Link::Again(run_id),
+        caller,
+        deps,
+        false,
+    )
+    .await
 }
 
 /// 422 for a request that is missing, too large, or not a request this build reads; the answer names the run and nothing of the content.

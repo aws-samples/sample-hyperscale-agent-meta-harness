@@ -388,12 +388,12 @@ async fn make_report(
     )
     .await;
     let base_log = run::base_log(&checkout_dir, log_base.as_deref()).await;
-    let (planned, notes) = plan::plan_for_run(
+    let (planned, mut notes) = plan::plan_for_run(
         &checkout_dir,
         kept.test_command.as_deref(),
         base_log.as_deref(),
     );
-    let steps = match planned {
+    let mut steps = match planned {
         Plan::Steps(s) => s,
         Plan::NoCommand(why) => {
             let mut r =
@@ -415,6 +415,9 @@ async fn make_report(
     // The services the repository declares and the report has a local server for are started before the steps and stopped after the last one,
     // whatever the steps did.
     let declared = services::declared(&checkout_dir);
+    // One service step for each declared service stands in front of the plan within the same step bound: the plan of a test command file
+    // makes room for them and counts the commands that gives way (second review of issue 1278).
+    plan::leave_room(&mut steps, &mut notes, declared.len());
     let mut service_steps: Vec<TestStep> = Vec::new();
     let mut live: Vec<services::Live> = Vec::new();
     if !declared.is_empty() {

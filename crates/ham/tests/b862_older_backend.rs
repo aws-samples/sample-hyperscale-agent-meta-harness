@@ -490,3 +490,99 @@ fn b862_a_model_this_client_does_not_offer_gets_the_services_words_alone() {
         None
     );
 }
+
+// ---- a test command file over the bounds of an older stage (issue 1278) -------------------------------------------------------------------
+
+/// The sentence `ham` adds when an older stage refuses a test command file that this client's check let through.
+fn file_line(runs: &str) -> String {
+    format!(
+        "This stage runs {runs}, which takes at most 12 test commands and 32 commands from a test command file. Update the stage (run ham update; ask the person who runs the stage if that is not you), or shorten the file."
+    )
+}
+
+fn invalid_file() -> ApiError {
+    ApiError::Http {
+        status: 400,
+        error: WireError {
+            code: "invalid-test-command".into(),
+            message: "the test command file names 18 test commands; the report runs at most 12"
+                .into(),
+            request_id: None,
+        },
+    }
+}
+
+fn with_file(tests: usize, setups: usize) -> StartDirectRunRequest {
+    let mut text = "setup: true\n".repeat(setups);
+    for i in 0..tests {
+        text.push_str(&format!("pytest -q tests/part{i}\n"));
+    }
+    let mut req = request();
+    req.test_command = Some(text);
+    req
+}
+
+#[test]
+fn i1278_an_older_stage_that_refuses_a_file_of_18_test_commands_is_named_with_its_bound() {
+    let req = with_file(18, 0);
+    assert_eq!(
+        older_backend_line(&invalid_file(), &req, "5.64", Some("5.63")),
+        Some(file_line("backend v5.63"))
+    );
+    assert_eq!(
+        older_backend_line(&invalid_file(), &req, "5.64", None),
+        Some(file_line("an older backend"))
+    );
+    // More than 32 commands in all, with no more than 12 test commands.
+    assert_eq!(
+        older_backend_line(&invalid_file(), &with_file(2, 31), "5.64", Some("5.63")),
+        Some(file_line("backend v5.63"))
+    );
+}
+
+#[test]
+fn i1278_nothing_is_added_for_a_stage_that_is_not_older_a_file_within_its_bounds_or_another_refusal()
+ {
+    let req = with_file(18, 0);
+    for backend in ["5.64", "5.65", "6.00", "mixed", ""] {
+        assert_eq!(
+            older_backend_line(&invalid_file(), &req, "5.64", Some(backend)),
+            None,
+            "backend {backend:?}"
+        );
+    }
+    // A file within 12 test commands and 32 commands: the older stage refused it for another reason.
+    for within in [with_file(12, 0), with_file(12, 20), request()] {
+        assert_eq!(
+            older_backend_line(&invalid_file(), &within, "5.64", Some("5.63")),
+            None
+        );
+        assert_eq!(
+            older_backend_line(&invalid_file(), &within, "5.64", None),
+            None
+        );
+    }
+    for other in [
+        refusal(400, "bad-request"),
+        refusal(400, "invalid-review"),
+        refusal(422, "invalid-test-command"),
+        refusal(409, "invalid-test-command"),
+    ] {
+        assert_eq!(
+            older_backend_line(&other, &req, "5.64", Some("5.63")),
+            None,
+            "{other}"
+        );
+    }
+}
+
+/// Review of issue 1278: the sentence for an older stage reads "takes at most", once, and names both bounds of such a stage.
+#[test]
+fn d1278fix_the_older_stage_sentence_says_what_the_stage_takes_from_a_file() {
+    assert_eq!(
+        older_backend_line(&invalid_file(), &with_file(18, 0), "5.64", Some("5.63")).as_deref(),
+        Some(
+            "This stage runs backend v5.63, which takes at most 12 test commands and 32 commands from a test command file. Update the stage (run ham update; ask the person who runs the stage if that is not you), or shorten the file."
+        )
+    );
+}

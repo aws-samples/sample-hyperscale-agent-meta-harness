@@ -6,8 +6,9 @@
 //! (it exists for the caller, it is not finished, its Agent registered `message.next`, no question waits for the answer), the mapping of a
 //! refusal to its status and code, and the order of those checks. The order matters in one place: an id the ledger has seen is answered
 //! from the ledger BEFORE the run's state is looked at, so the retry of a message that was accepted just before the run finished returns
-//! the stored message, not 409 `run-finished`. A run the stage holds (issue 1257: `startWhen`, no Agent item yet) takes a `next` message
-//! for its first prompt and refuses a `now` message.
+//! the stored message, not 409 `run-finished`. An active run whose first session has not started (issue 1257: no Agent item yet, a run
+//! the stage holds with `startWhen` or one whose session is starting) takes a `next` message for its first prompt and refuses a `now`
+//! message.
 
 use crate::body::parse_body;
 use crate::handler::{
@@ -88,20 +89,21 @@ pub(crate) async fn send<S: Store, B: Blobs, E: Execution>(
         Ok(a) => a,
         Err(e) => return unavailable(&e, "retry"),
     };
-    // Issue 1257: a run the stage holds (`startWhen`, an active run that waits for a time or another run) has no session yet. A `next`
-    // message to it is stored for the session the launch starts: the ledger gives a message written before the first session to that
-    // session, and the run's first prompt carries it. A `now` message has no turn to interrupt and is refused, naming `--next`. A held
-    // run that already has an Agent item of its own goes through the checks below like any run.
-    let held = run.status == GoalStatus::Active
-        && run.start_when.is_some()
-        && !agents.iter().any(|a| a.agent_id == DIRECT_AGENT_ID);
-    if held {
+    // Issue 1257: an active run whose first session has not started has no Agent item of the direct agent yet: a run the stage holds
+    // (`startWhen`: it waits for a time or another run), and a run the stage has started whose session is starting (run-session's
+    // `start-session` writes the Agent item before it invokes the session, seconds after the run was created). A `next` message to it is
+    // stored for that first session: the ledger gives a message written before the first session to that session, and the run's first
+    // prompt carries it. A `now` message has no turn to interrupt and is refused, naming `--next`. A run that has an Agent item goes
+    // through the checks below like any run, so one whose Agent stopped or failed keeps its refusal.
+    let before_first_session =
+        run.status == GoalStatus::Active && !agents.iter().any(|a| a.agent_id == DIRECT_AGENT_ID);
+    if before_first_session {
         if body.mode == MessageMode::Now {
             return error(
                 409,
                 "no-live-session",
                 &format!(
-                    "run {run_id} has not started yet, so there is no {engine} turn to interrupt; --next queues the text for the run's first prompt"
+                    "run {run_id} has not started its first session yet, so there is no {engine} turn to interrupt; --next queues the text for the run's first prompt"
                 ),
             );
         }

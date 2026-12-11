@@ -220,13 +220,22 @@ fn b787_an_opencode_row_has_the_route_facts_of_the_cline_row_of_the_same_model()
             "{}",
             row.id
         );
-        // The output limit is the model's. The window of an OpenCode row is the maker's figure. The Cline row of an OpenAI model carries the
-        // input Bedrock accepts instead: the Cline engine reads the figure as the most input it may send, and OpenCode is told the
-        // window and the output limit as two figures.
+        // The output limit is the model's. The window of an OpenCode row is the maker's figure, except for the OpenAI models. Their Cline
+        // rows carry the input Bedrock accepts: the Cline engine reads the figure as the most input it may send. The OpenCode rows
+        // carry 900,000; the bound below keeps that window, less the 1,024-token output floor of
+        // OpenCode's summary request, within the Cline figure. It is no cap on that request: the summary request carries the whole
+        // conversation when the shortening turn ends, so the room is the point (765,000) plus one turn, up to 156,553 tokens before Bedrock
+        // refuses (`d897fix_every_opencode_gpt_row_keeps_a_whole_turn_and_the_margin_past_its_point`).
         assert_eq!(row.max_output_tokens, cline.max_output_tokens, "{}", row.id);
         if row.vendor == "openai" {
             assert_eq!(cline.context_tokens, 920_000, "{}", row.id);
-            assert!(row.context_tokens > cline.context_tokens, "{}", row.id);
+            assert!(
+                row.context_tokens - 1_024 <= cline.context_tokens,
+                "{}: OpenCode's largest request on a window of {} is above the {} of the Cline row",
+                row.id,
+                row.context_tokens,
+                cline.context_tokens
+            );
         } else {
             assert_eq!(row.context_tokens, cline.context_tokens, "{}", row.id);
         }

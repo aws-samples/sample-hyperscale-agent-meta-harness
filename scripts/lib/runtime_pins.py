@@ -30,14 +30,16 @@ REASON_CHARS = 120
 MARKERS = re.compile(r"DEPLOY-[A-Z]+")
 
 
-def pin_line(run: str, endpoint: str | None, version: str | None) -> str:
-    """The sentence after `deploy: ` for a run whose Run item names `endpoint` (runtimeEndpoint) and `version` (runtimeVersion); either may be None."""
+def pin_line(run: str, endpoint: str | None, version: str | None, protocol: str | None = None) -> str:
+    """The sentence after `deploy: ` for a run whose Run item names `endpoint` (runtimeEndpoint) and `version` (runtimeVersion); either may be None.
+    Issue 1247 part B: `protocol`, the image protocol the Run item records (imageProtocol), joins the version of a `v<N>` pin when it is given."""
     if not endpoint:
         return f"run {run} has no pin: it has no session yet, and its first session takes the version live serves then"
     m = VERSION_ENDPOINT.fullmatch(endpoint)
     if m:
         n = m.group(1)
-        return f"run {run} is pinned to {endpoint} (version {n}): it stays on version {n}, and the deploy keeps {endpoint} while the run runs"
+        worker = f", worker protocol {protocol}" if protocol else ""
+        return f"run {run} is pinned to {endpoint} (version {n}{worker}): it stays on version {n}, and the deploy keeps {endpoint} while the run runs"
     if endpoint == "live":
         first = f" (version {version} at its first session)" if version else ""
         return f"run {run} is pinned to live{first}: it takes the new version at its next session"

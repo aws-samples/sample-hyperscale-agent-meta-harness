@@ -285,6 +285,7 @@ async fn a_reported_done_run_with_a_pull_request_completes_with_the_label() {
             "HasWork",
             "ValidateBundle",
             "ValidationOutcome",
+            "ScoreRisk",
             "HasPr",
             "PushPullRequest",
             "WithPrUrl",
@@ -881,8 +882,8 @@ async fn a_function_that_dies_before_finalize_fails_the_execution_and_the_run_is
  {
     let mem = seeded(repo_target());
     let mut w = World::new(&mem, Ending::Done(DirectOutcome::ReportedDone));
-    // Prepare, StartSession, NextSlice and Plan answered; Finalize is the fifth call.
-    dead_from(&mut w, 4);
+    // Prepare, StartSession, NextSlice, Plan and ScoreRisk answered; Finalize is the sixth call.
+    dead_from(&mut w, 5);
     let out = walk(&direct_definition(), input(), &mut w);
     assert_eq!(
         out.trace
@@ -1067,8 +1068,9 @@ async fn name_is_first_and_never_blocks_the_run() {
     );
     // ResultPath null: the state Prepare is entered with is the input of the execution.
     assert_eq!(out.entered[1], ("Prepare".to_string(), input()));
-    // The synchronous calls are the five of a finished run (Prepare, StartSession, NextSlice, Plan, Finalize); the event is not one of them.
-    assert_eq!(w.rs_calls, 5);
+    // The synchronous calls are the six of a finished run; the event
+    // is not one of them.
+    assert_eq!(w.rs_calls, 6);
     assert!(out.retries.is_empty() && out.caught.is_empty());
     assert_eq!(mem.run().status, GoalStatus::Complete);
     // The function ran the event with the naming switched off: it answered and changed nothing.
@@ -1169,7 +1171,8 @@ async fn a_naming_failure_inside_the_function_is_not_the_machines() {
     let mut w = World::new(&mem, Ending::Done(DirectOutcome::ReportedDone));
     let out = walk(&direct_definition(), input(), &mut w);
     assert_eq!(out.trace.last().unwrap(), "Finalize");
-    assert_eq!(w.rs_calls, 5);
+    // The six synchronous calls of a finished run, ScoreRisk among them.
+    assert_eq!(w.rs_calls, 6);
     assert_eq!(mem.run().status, GoalStatus::Complete);
     assert!(out.caught.is_empty() && out.retries.is_empty());
     assert_eq!(w.event_results.len(), 1);
@@ -1184,4 +1187,85 @@ async fn a_naming_failure_inside_the_function_is_not_the_machines() {
         "the write failed before it happened"
     );
     assert!(!mem.search_item().unwrap().contains_key("runName"));
+}
+
+// ---- the ScoreRisk state -------------------------------------------------------------------
+
+/// A passing validation goes to `ScoreRisk`, which asks run-session for the model part of the risk report of the head the plan validated, and
+/// then to the delivery. The walk sends the real op to the real handler: with no utility model it answers `off` and the run is delivered as
+/// before. The state's answer is dropped, so `HasPr` is entered with the data `ValidationOutcome` had.
+#[tokio::test(flavor = "multi_thread")]
+async fn d762fix_a_passing_validation_asks_score_risk_for_the_validated_head_before_the_delivery() {
+    let mem = seeded(repo_target());
+    let mut w = World::new(&mem, Ending::Done(DirectOutcome::ReportedDone));
+    let out = walk(&direct_definition(), input(), &mut w);
+    let at = |s: &str| out.trace.iter().position(|t| t == s);
+    let score = at("ScoreRisk").unwrap_or_else(|| panic!("no ScoreRisk in {:?}", out.trace));
+    assert_eq!(at("ValidationOutcome"), Some(score - 1), "{:?}", out.trace);
+    assert_eq!(at("HasPr"), Some(score + 1), "{:?}", out.trace);
+    assert_eq!(out.trace.last().unwrap(), "Finalize");
+    assert!(
+        out.retries.is_empty() && out.caught.is_empty(),
+        "{:?} {:?}",
+        out.retries,
+        out.caught
+    );
+    // ResultPath null: the data of HasPr is the data of ScoreRisk.
+    let entered = |s: &str| {
+        out.entered
+            .iter()
+            .find(|(n, _)| n == s)
+            .map(|(_, v)| v.clone())
+            .unwrap()
+    };
+    assert_eq!(entered("HasPr"), entered("ScoreRisk"));
+    // The op ran in the function, for the head the validator was asked about, and answered without a model.
+    let validated: ValidateRequest =
+        serde_json::from_value(w.called("bundle-validator")[0].clone()).unwrap();
+    let logs = mem.0.name_logs.lock().unwrap().clone();
+    let line: Value = logs
+        .iter()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["op"] == "score-risk")
+        .unwrap_or_else(|| panic!("no score-risk line in {logs:?}"));
+    assert_eq!(line["runId"], RUN);
+    assert_eq!(line["scored"], "off", "{line}");
+    assert!(!validated.head_sha.is_empty());
+    assert_eq!(mem.run().status, GoalStatus::Complete);
+}
+
+/// The model part never blocks a delivery: a ScoreRisk whose Lambda keeps failing is retried for Lambda's own errors, then caught into
+/// `HasPr`, and the run is packaged and completes as it would have. An error of the function itself is not retried and is caught the same way.
+#[tokio::test(flavor = "multi_thread")]
+async fn d762fix_a_score_risk_that_fails_goes_on_to_the_delivery_and_the_run_completes() {
+    // Prepare, StartSession, NextSlice and Plan answered; ScoreRisk is the fifth call. (error, calls that fail)
+    for (error, failing) in [
+        ("Lambda.ServiceException", 3),
+        ("States.TaskFailed", 1),
+        ("States.Timeout", 1),
+    ] {
+        let mem = seeded(repo_target());
+        let mut w = World::new(&mem, Ending::Done(DirectOutcome::ReportedDone));
+        w.dead = Some((
+            4..4 + failing,
+            error.into(),
+            format!("{error}: the function failed"),
+        ));
+        let out = walk(&direct_definition(), input(), &mut w);
+        assert_eq!(
+            out.caught,
+            [("ScoreRisk".to_string(), error.to_string())],
+            "{error}"
+        );
+        let i = out.trace.iter().position(|t| t == "ScoreRisk").unwrap();
+        assert_eq!(out.trace[i + 1], "HasPr", "{error}: {:?}", out.trace);
+        assert_eq!(out.trace.last().unwrap(), "Finalize", "{error}");
+        assert_eq!(out.failed, None, "{error}");
+        assert_eq!(
+            w.called("packager").len(),
+            1,
+            "{error}: the zip is packaged"
+        );
+        assert_eq!(mem.run().status, GoalStatus::Complete, "{error}");
+    }
 }

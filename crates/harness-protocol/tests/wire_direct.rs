@@ -101,6 +101,9 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         keep_uploads: None,
         fetch_branches: Vec::new(),
         watch_session: None,
+        tags: Vec::new(),
+        schedule: None,
+        external_ref: None,
     };
     let v = serde_json::to_value(&r).unwrap();
     assert_eq!(v["baseRef"], "main");

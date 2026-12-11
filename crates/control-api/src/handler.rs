@@ -15,7 +15,8 @@ use crate::repo_names::RepoNames;
 /// Re-exported because the [`Store`] methods of the run index take and return it: an implementor in a crate that does not depend on
 /// `ham-core` (the shared test stand-in is built into `ham-admin`'s tests) must be able to name it.
 pub use ham_core::run_index::RunIndexItem;
-use ham_core::runtag::dynamo::UpdateSpec;
+/// Re-exported for the same reason: the tag writers' [`Store::put_run_tags`] takes a spec, and the shared test stand-in applies it.
+pub use ham_core::runtag::dynamo::{Av, UpdateSpec};
 use harness_protocol::api::ApiError;
 use harness_protocol::api::v1::{
     ArtifactView, DownloadUrlResponse, ListArtifactsResponse, ListReposResponse, RepoAdminAction,
@@ -931,6 +932,27 @@ fn not_allowed(method: &str) -> Reply {
     )
 }
 
+/// Protocol 1.84.0: the 422 of a feature this stage declares and does not serve yet (`harness_protocol::planned::not_served`).
+fn not_served(what: harness_protocol::planned::NotServed) -> Reply {
+    let (code, sentence) = harness_protocol::planned::not_served(what);
+    error(harness_protocol::planned::NOT_SERVED_STATUS, code, sentence)
+}
+
+/// Protocol 1.84.0: the answer to `GET /v1/runs` with the filter `externalRef`, or `None` for a list without it. A value that
+/// breaks the filter's check is a 400 `bad-request`; one that passes it is the 422 `external-ref-not-served`, because this stage stores no
+/// ticket key yet and a list that ignored the filter would show every run as one of the ticket's.
+fn external_ref_filter(req: &V1Request) -> Option<Reply> {
+    let value = req
+        .query
+        .get(harness_protocol::planned::EXTERNAL_REF_QUERY)?;
+    Some(
+        match harness_protocol::planned::external_ref_filter_refusal(value) {
+            Some(why) => error(400, "bad-request", &why),
+            None => not_served(harness_protocol::planned::NotServed::ExternalRefFilter),
+        },
+    )
+}
+
 pub async fn handle<S: Store, B: Blobs, E: Execution>(
     req: V1Request,
     deps: &Deps<S, B, E>,
@@ -966,7 +988,12 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
             )
             .await
         }
-        (["v1", "runs"], "GET") => crate::run_index::list(&req, &caller, deps).await,
+        (["v1", "runs"], "GET") => match external_ref_filter(&req) {
+            Some(reply) => reply,
+            None => crate::run_index::list(&req, &caller, deps).await,
+        },
+        // Issue 21: the caller's cost totals by run, model and day.
+        (["v1", "costs"], "GET") => crate::costs::list(&req, &caller, deps).await,
         (["v1", "decisions"], "GET") => crate::decisions::list(&caller, deps).await,
         (["v1", "runs", "index"], "POST") => crate::run_index::backfill(&req, &caller, deps).await,
         (["v1", "runs", id], "GET") => get_run(id, &caller, deps).await,
@@ -996,7 +1023,13 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         }
         (["v1", "runs", id, "cancel"], "POST") => {
             let discard = req.query.get("discard").map(String::as_str) == Some("true");
-            controls::cancel(id, &caller, discard, deps).await
+            // Row R43: the client says it knows schedules (`schedule=1`); a cancel of a series run without it is the 409 of an older `ham`.
+            let knows_schedules = req
+                .query
+                .get(harness_protocol::planned::SCHEDULE_QUERY)
+                .map(String::as_str)
+                == Some(harness_protocol::planned::SCHEDULE_QUERY_VALUE);
+            controls::cancel(id, &caller, discard, knows_schedules, deps).await
         }
         (["v1", "runs", id, "input"], "POST") => {
             controls::answer_input(&req, id, &caller, deps).await
@@ -1039,7 +1072,10 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
             | ["v1", "runs", _, "messages"]
             | ["v1", "runs", _, "messages", _]
             | ["v1", "runs", _, "messages", _, "withdraw"]
-            | ["v1", "models" | "whoami" | "repos" | "search" | "decisions"]
+            | [
+                "v1",
+                "models" | "whoami" | "repos" | "search" | "decisions" | "costs",
+            ]
             | ["v1", "tags", "edit"]
             | ["v1", "prompt-help"]
             | ["v1", "admin", "repos"],
@@ -1225,6 +1261,12 @@ pub fn run_summary(run: RunItem) -> RunSummary {
         // Issue 1245: the watch session the run joined and what its readers acknowledged; both left out for a run without a session.
         watch_session: run.watch_session,
         watch_acks: run.watch_acks,
+        // Protocol 1.84.0: the person's tags of the start, from the Run item. No start of this stage stores a schedule or a ticket (the
+        // start refuses those members with 422), so they are empty; the scheduler and the ticket index carry them from the Run item.
+        start_tags: run.start_tags,
+        schedule: run.schedule,
+        scheduled_from: run.scheduled_from,
+        external_ref: run.external_ref,
     }
 }
 
@@ -1286,7 +1328,10 @@ async fn get_run<S: Store, B: Blobs, E: Execution>(
         objective,
         budget,
         tokens_used,
-        cost_usd: cost.as_ref().map_or(0.0, crate::cost::total_usd),
+        // Review of issue 21: the least the run can cost. A `long-context` line holds the most; the client shows both ends.
+        cost_usd: cost.as_ref().map_or(0.0, |c| {
+            crate::cost::total_low_usd(c, crate::cost::pinned())
+        }),
         links: RunLinks::default(),
         cost: cost.map(Box::new),
     };

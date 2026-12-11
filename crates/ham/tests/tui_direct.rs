@@ -219,7 +219,7 @@ fn run_detail(with_cost: bool) -> Msg {
             "usage": {"inputTokens": 100_000, "outputTokens": 100_000,
                       "cacheReadInputTokens": 1_000_000, "cacheWriteInputTokens": 0}}]});
     }
-    Msg::Detail(Ok(serde_json::from_value(v).unwrap()))
+    Msg::Detail(Ok(Box::new(serde_json::from_value(v).unwrap())))
 }
 
 /// The stage reported no usage for the turn (it ended without engine-reported usage): the card has no Tokens line, not a "0  USD 0.00".

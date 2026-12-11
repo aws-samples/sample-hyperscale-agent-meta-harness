@@ -44,6 +44,12 @@ pub fn repair_key(run_id: &str) -> String {
     format!("runs/{run_id}/slices/repair.json")
 }
 
+/// Review of issue 1247 part B (finding 2): `runs/<run>/slices/before-repair.json`, the decision of the delivery plan the attempt set aside (the
+/// bytes of `evidence/direct.json` as they were), written once. Under `slices/`, the one prefix run-session writes its records to.
+pub fn before_repair_key(run_id: &str) -> String {
+    format!("runs/{run_id}/slices/before-repair.json")
+}
+
 /// The record of the decision: the slice of the attempt, the head it restores and the findings it names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -353,7 +359,13 @@ where
         .await?;
     }
     // The decision of the earlier delivery plan is set aside: the next `plan-delivery` decides from the slice of the attempt, and replaces
-    // the checked copy of the refused head's test report with the repaired head's (review finding 9).
+    // the checked copy of the refused head's test report with the repaired head's (review finding 9). Review of issue 1247 part B (finding 2): it is
+    // kept first, written once, so a repair slice whose start the run's older worker refuses is delivered as the run was before the attempt.
+    if let Some(bytes) = deps.blobs.get(&s3::evidence_key(run_id)).await? {
+        deps.blobs
+            .put_if_absent(&before_repair_key(run_id), &bytes)
+            .await?;
+    }
     deps.blobs.delete(&s3::evidence_key(run_id)).await?;
     deps.store
         .put_event(&crate::events::harness_event(

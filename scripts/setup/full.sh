@@ -250,6 +250,62 @@ full_minutes() {
   if [ "$1" = 1 ]; then printf '1 minute'; else printf '%s minutes' "$1"; fi
 }
 
+# full_measured_duration <none|image|rebuilt>: the plan's duration line from the last update of this stage that this machine followed, when it was of the same kind:
+# the receipt keeps the kind (lastUpdateKind: none, the worker image kept; image, a new worker image; rebuilt, a rebuild of the Cline binary), the
+# seconds of the build's phases (lastUpdateSeconds), the phases with their seconds (lastUpdatePhases, `name seconds` separated by commas), the day (lastUpdateAt) and
+# the wall-clock seconds of the whole update, from the start of setup to the end of the client install (lastUpdateWholeSeconds, full_installed, kept beside the
+# phases). Returns 1, and says nothing, when the receipt holds no such update: the plan keeps its measured range. The time is the build's phases only; the runner
+# install, the upload and the client install add a few minutes around them.
+full_measured_duration() {
+  local kind secs phases at mins
+  kind=$(st_get lastUpdateKind)
+  secs=$(st_get lastUpdateSeconds)
+  phases=$(st_get lastUpdatePhases)
+  at=$(st_get lastUpdateAt)
+  [ "$kind" = "$1" ] && [ -n "$phases" ] || return 1
+  case $secs in ''|*[!0-9]*) return 1 ;; esac
+  # "about": the nearest whole minute, at least one
+  mins=$(((secs + 30) / 60))
+  [ "$mins" -ge 1 ] || mins=1
+  say "  duration:      about $(full_minutes "$mins"), from the phases of the last update of this stage on this machine (${at%%T*}): ${phases//,/, }; the runner install, the upload and the client install come on top"
+}
+
+# full_measure_update: after a build of an update that changed the stage, the receipt keeps its kind and the seconds of each phase that ran (result.json, phases.N),
+# for the plan of the next update of the same kind (full_measured_duration). Only a build whose deploy phase ran is measured: a retry whose deploy was skipped (an
+# earlier build finished it) keeps the record as it was, and so does a result with no seconds. A phase other than the deploy that was skipped counts nothing.
+full_measure_update() {
+  local n=0 name state secs total=0 list="" kind deployed=0
+  [ "${FULL_ACTION:-full}" = update ] && [ "${SETUP_CLIENT_ONLY:-0}" != 1 ] || return 0
+  case ${IMG_PLAN:-unknown} in
+    none|image) kind=$IMG_PLAN ;;
+    fork) kind=rebuilt ;;
+    *) return 0 ;;
+  esac
+  while :; do
+    name=$(rn_res "phases.$n.name")
+    [ -n "$name" ] || break
+    state=$(rn_res "phases.$n.state")
+    secs=$(rn_res "phases.$n.seconds")
+    n=$((n + 1))
+    [ "$state" = ok ] || continue
+    # a build whose deploy did not run (an earlier build finished it, a retry) took minutes, not the time of an update: it is no measured update
+    [ "$name" != deploy ] || deployed=1
+    case $secs in ''|*[!0-9]*) return 0 ;; esac
+    setup_safe_word "$name" || return 0
+    total=$((total + secs))
+    list="$list${list:+,}$name $secs s"
+  done
+  [ -n "$list" ] && [ "$deployed" = 1 ] || return 0
+  st_set lastUpdateKind "$kind" || true
+  st_set lastUpdateSeconds "$total" || true
+  st_set lastUpdatePhases "$list" || true
+  st_set lastUpdateAt "$(setup_now)" || true
+  # the whole time is set when the client is installed (full_installed); a record without it is an update whose client install has not ended yet
+  st_set lastUpdateWholeSeconds "" || true
+  FULL_MEASURED=1
+  st_save || true
+}
+
 # full_first_runs: the names of the first 20 running runs, separated by spaces, and how many more there are.
 full_first_runs() {
   local _name n=0 shown=""
@@ -547,13 +603,15 @@ full_plan() {
     fi
     say "  update:        $how"
     # An update that deploys nothing builds no image and runs no deploy, so its plan names neither the image nor a deploy's duration.
+    # Issue 864: the last update of the same kind that this machine followed on this stage gives the time from its measured phases (full_measured_duration);
+    # without one the ranges of two measured updates stay (and the parts table of docs/user-guide.md for the Cline binary).
     [ "${SETUP_CLIENT_ONLY:-0}" = 1 ] || case ${IMG_PLAN:-unknown} in
       none|image)
         say "  image:         $IMG_TEXT"
-        say "  duration:      about 30 minutes" ;;
+        full_measured_duration "$IMG_PLAN" || say "  duration:      about 30 minutes" ;;
       fork)
         say "  image:         $IMG_TEXT"
-        say "  duration:      about 51 to 57 minutes (about 21 to 27 of them to rebuild the Cline binary)" ;;
+        full_measured_duration rebuilt || say "  duration:      about 51 to 57 minutes (about 21 to 27 of them to rebuild the Cline binary)" ;;
       *)
         # A4.14: without a record the stage names no commit, so the pins of the two commits cannot be compared and the order of the commits is not known
         if [ "${REC_HAVE:-0}" != 1 ]; then
@@ -787,6 +845,7 @@ full_runner_flow() {
   st_set buildId "$RN_BUILD_ID" || true
   st_save || true
   ok "the backend is deployed: $ENDPOINT"
+  full_measure_update
   # The lock stays until the client is downloaded, checked and installed and the runner is removed (full_runner_end): a run that is interrupted in between finds the finished
   # build and goes on from here, and no other setup rewrites or removes the runner meanwhile.
   if ! cl_fetch "$RES_FLAT" "$RN_BUCKET" "$RN_BUILD_ID" "$CLIENT_PLATFORM"; then
@@ -972,8 +1031,8 @@ full_runs_gate() {
   [ "$minute" -ge 1 ] || minute=1
   [ -z "${WAIT_FOR_RUNS:-}" ] || limit=$((WAIT_FOR_RUNS * minute))
   trap "$FULL_GATE_INTERRUPTED_TRAP" INT TERM HUP
-  say_log "The stage starts no new runs while this update holds its deploy lock. Looking for runs that are still active ..."
-  [ "$settle" -eq 0 ] || sleep "$settle"
+  say_log "Looking for active runs on stage $STAGE ...; the stage already refuses new runs, because this update holds its deploy lock."
+  full_gate_pause "$settle" "the first look"
   while :; do
     pf_active_runs_look
     case $ACTIVE_RUNS_LOOK in
@@ -996,6 +1055,7 @@ full_runs_gate() {
         if [ "$ACTIVE_RUN_COUNT" -eq 0 ]; then
           empty=$((empty + 1))
           [ "$empty" -lt 2 ] || break
+          say_log "  no run found on stage $STAGE; looking once more to be sure"
         else
           empty=0
           if [ -z "${WAIT_FOR_RUNS:-}" ]; then
@@ -1028,7 +1088,11 @@ full_runs_gate() {
       [ "$pause" -le "$left" ] || pause=$left
     fi
     full_gate_keep || true
-    [ "$pause" -le 0 ] || sleep "$pause"
+    if [ "${ACTIVE_RUN_COUNT:-0}" -gt 0 ] && [ "$ACTIVE_RUNS_LOOK" != failed ]; then
+      FULL_GATE_QUIET=1 full_gate_pause "$pause" "the next look"
+    else
+      full_gate_pause "$pause" "the next look"
+    fi
   done
   # before the update goes on, a renewal that is due is made: the runner install and the upload take minutes before the build is recorded in the lock
   until full_gate_keep; do
@@ -1044,8 +1108,22 @@ full_runs_gate() {
   if [ "$waited" = 1 ]; then
     ok "the active runs have ended (waited $(full_minutes $(((SECONDS - started + minute - 1) / minute))))"
   else
-    log_line "no run is active on the stage"
+    say_log "  no run is active on stage $STAGE: the update goes on"
   fi
+}
+
+# full_gate_pause <seconds> <what>: a pause of the look for active runs, cut into pieces of at most FULL_GATE_SAY_SECONDS (10) seconds, with one line after each piece
+# that is not the last, so the screen never stays quiet for longer while the stage already refuses new runs. No pause at 0.
+FULL_GATE_SAY_SECONDS=10
+full_gate_pause() {
+  local left=$1 piece
+  while [ "$left" -gt 0 ]; do
+    piece=$FULL_GATE_SAY_SECONDS
+    [ "$piece" -le "$left" ] || piece=$left
+    sleep "$piece"
+    left=$((left - piece))
+    [ "$left" -le 0 ] || [ "${FULL_GATE_QUIET:-0}" = 1 ] || say_log "  still looking for active runs on stage $STAGE: $2 comes in ${left} s"
+  done
 }
 
 # full_gate_keep: while this run looks and waits it writes its lock again every HAMH_SETUP_LOCK_REFRESH_SECONDS seconds (600 by default), after it has read that the lock
@@ -1633,7 +1711,8 @@ full_run() {
         full_update_reuse_check
         full_reuse_runner_left
         # an update does not start while a run is active: found here, it costs seconds and leaves the account as it was. --allow-active-runs leaves the decision to the
-        # build's own deploy guard, which refuses only an update that changes the worker runtime; the runs are listed in the plan, and a new worker image is refused here.
+        # build's own deploy guard, which keeps each active run on its worker runtime version (issue 1247 part B); the runs are listed in the plan, and with
+        # --allow-new-runs a new worker image is refused here.
         if [ "${SETUP_CLIENT_ONLY:-0}" = 1 ]; then
           :
         elif [ "${ALLOW_ACTIVE_RUNS:-0}" = 1 ]; then
@@ -1825,9 +1904,16 @@ full_stage_in_region() {
 }
 
 # full_installed: the client is installed and runs (setup.sh calls it after `ham models`). The receipt says so.
+# Issue 864: after an update whose build this machine measured (full_measure_update), it records the wall-clock seconds of the whole update, from the start of
+# setup to the end of the client install (bash's SECONDS, which counts from the start of setup.sh), beside the phases, and prints that total.
+FULL_MEASURED=0
 full_installed() {
   if [ "$FULL_RAN" = 1 ]; then
     st_set state installed || true
+    if [ "$FULL_MEASURED" = 1 ]; then
+      st_set lastUpdateWholeSeconds "$SECONDS" || true
+      say "  the update took $SECONDS s from the start of setup to the end of the client install"
+    fi
     st_save || true
   fi
 }

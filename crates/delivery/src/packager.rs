@@ -10,8 +10,11 @@
 //!   EVIDENCE.md       what Cline reported and what the harness did (`PackageRequest.direct`)
 //!   evidence/         every object under runs/<run>/evidence/; the plan's record evidence/direct.json holds the session summary
 //!                     when the session wrote one
-//!   MANIFEST.sha256   `sha256sum -c` lines for every other file, sorted by path
+//!   MANIFEST.sha256   `sha256sum -c` lines for every other file except the links of src/, sorted by path
 //! ```
+//!
+//! An unzip program makes a link entry a link, which `sha256sum -c` reads through, so a link has no manifest line: LINKS.json, a
+//! regular file the manifest lists, carries its target, and `sha256sum -c --strict MANIFEST.sha256` passes after unzip.
 //!
 //! EVIDENCE.md shows what Cline reported and what the harness did: the harness checked nothing about the work and says
 //! so. A delivery from a saved copy of the work tree (a lost session) also says which files of the copy differ from the engine's last
@@ -275,7 +278,7 @@ pub fn render_evidence_all(
     record: Option<&RecordFacts>,
     zip: ZipKind,
 ) -> String {
-    render_evidence_flat(r, zip_holds, copy, plan, record, zip, None, None)
+    render_evidence_flat(r, zip_holds, copy, plan, record, zip, None, None, false)
 }
 
 /// Issue 1223 (first review, finding 14): what EVIDENCE.md says of a flattened export, which the packager read from the
@@ -364,7 +367,8 @@ fn flattened_lines(r: &PackageRequest, f: &Flattened) -> Vec<String> {
 
 /// [`render_evidence_all`] with the section on a flattened export ([`Flattened`], issue 1223), which stands before "What the harness did",
 /// and the section on what the end commit took in ([`EndCommit`], issue 1259), which stands after it. The packager passes `end` only when
-/// the zip's record says the end of the session made the delivered head ([`Packager::end_commit`]); `None` adds nothing.
+/// the zip's record says the end of the session made the delivered head ([`Packager::end_commit`]); `None` adds nothing. `links` says that
+/// the zip holds [`LINKS_FILE`], which `## Contents` then names.
 #[allow(clippy::too_many_arguments)] // the request and each fact the packager read are named by the callers; a struct would only rename them
 pub fn render_evidence_flat(
     r: &PackageRequest,
@@ -375,6 +379,27 @@ pub fn render_evidence_flat(
     zip: ZipKind,
     flat: Option<&Flattened>,
     end: Option<&EndCommit>,
+    links: bool,
+) -> String {
+    render_evidence_risk(
+        r, zip_holds, copy, plan, record, zip, flat, end, links, false,
+    )
+}
+
+/// [`render_evidence_flat`] for a zip that holds the risk report: `risk` adds the two lines of `RISK.md` and
+/// `evidence/risk.json` to `## Contents`, before the manifest line, after the `LINKS.json` line that `links` adds. Nothing else of the file changes.
+#[allow(clippy::too_many_arguments)] // the request and each fact the packager read are named by the callers; a struct would only rename them
+pub fn render_evidence_risk(
+    r: &PackageRequest,
+    zip_holds: Option<&str>,
+    copy: Option<&CopyDiffers>,
+    plan: &PlanFacts,
+    record: Option<&RecordFacts>,
+    zip: ZipKind,
+    flat: Option<&Flattened>,
+    end: Option<&EndCommit>,
+    links: bool,
+    risk: bool,
 ) -> String {
     let d = &r.direct;
     // The engine that ran the session: every line that says who reported, left, stopped or worked takes its name from here.
@@ -739,6 +764,23 @@ pub fn render_evidence_flat(
     if report.is_some_and(|s| s.status != TestReportStatus::Off) {
         line("- `evidence/test-report.json`: the clean-checkout test report, step by step".into());
     }
+    if links {
+        line(format!(
+            "- `{LINKS_FILE}`: the symbolic links of `src/` and their targets; `MANIFEST.sha256` lists this file and not the links"
+        ));
+    }
+    if risk {
+        line(format!(
+            "- `{}`: {}",
+            crate::risk::RISK_MD,
+            crate::risk::RISK_MD_LINE
+        ));
+        line(format!(
+            "- `{}`: {}",
+            crate::risk::RISK_JSON,
+            crate::risk::RISK_JSON_LINE
+        ));
+    }
     line("- `MANIFEST.sha256`: SHA-256 of every other file, `sha256sum -c` format".into());
     if zip == ZipKind::Evidence {
         line(String::new());
@@ -872,6 +914,8 @@ pub struct Packaged {
 
 /// The plan's record as the zip names it (`runs/<run>/evidence/direct.json` in the bucket).
 const PLAN_RECORD: &str = "evidence/direct.json";
+/// The clean-checkout test report as the zip names it; the risk report reads the commands the harness ran from it.
+const TEST_REPORT: &str = "evidence/test-report.json";
 
 /// The member of the zip's copy of the plan's record that holds the sentence of `harness_protocol::direct::zip_holds`.
 pub const ZIP_HOLDS_MEMBER: &str = "zipHolds";
@@ -1171,7 +1215,9 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
     ) -> Result<Option<crate::outgoing::LeftOutSummary>, DeliveryError> {
         let names: Vec<String> = rest
             .keys()
-            .filter(|k| k.as_str() != "repo.bundle")
+            // `repo.bundle` and LINKS.json are code the gate scanned; LINKS.json must keep each
+            // target exactly as the link entry of `src/` holds it.
+            .filter(|k| k.as_str() != "repo.bundle" && k.as_str() != LINKS_FILE)
             .cloned()
             .collect();
         let mut texts: Vec<crate::outgoing::Outgoing> = names
@@ -1266,7 +1312,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                     Some(b) => self.git.rev_parse(repo, b).await?.is_some(),
                     None => false,
                 },
-                judged_base,
+                judged_base: judged_base.clone(),
             }),
             None => None,
         };
@@ -1287,6 +1333,12 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         // Everything after src/, by path under the top directory.
         let mut rest: BTreeMap<String, Body> = BTreeMap::new();
         rest.insert("repo.bundle".into(), Body::File(bundle));
+        // Issue 158: the links of src/ get no manifest line; LINKS.json lists them with their targets and the manifest covers it.
+        let links = links_json(&src_links(&src_zip, &format!("{top}/"))?)?;
+        let has_links = links.is_some();
+        if let Some(bytes) = links {
+            rest.insert(LINKS_FILE.into(), Body::Bytes(bytes));
+        }
         // What the zip of a zip-only run holds that a repository would have refused, in the words of the run card.
         let zip_holds = self.zip_holds(repo, r).await;
         // What a delivered copy of the work tree holds beyond the engine's last commit.
@@ -1295,6 +1347,8 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         // issue 1112, [`RecordFacts`]).
         let mut plan = PlanFacts::default();
         let mut record: Option<RecordFacts> = None;
+        let mut report_bytes: Option<Vec<u8>> = None;
+        let mut model_record: Option<crate::risk_model::RecordRead> = None;
         let prefix = s3::evidence_prefix(&r.run_id);
         let mut keys = self.blobs.list(&prefix).await?;
         keys.sort();
@@ -1307,6 +1361,26 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 if rel == PLAN_RECORD {
                     plan = plan_facts(&file, &r.run_id);
                     record = RecordFacts::of_file(&file);
+                }
+                if rel == TEST_REPORT {
+                    report_bytes = std::fs::read(&file).ok();
+                }
+                // Issue 762: the utility model's record, merged into the risk report when it is bound to it.
+                if rel == crate::risk_model::RECORD {
+                    model_record = Some(match std::fs::metadata(&file) {
+                        Ok(m) if m.len() <= crate::risk_model::MAX_RECORD_BYTES => {
+                            std::fs::read(&file).map_or_else(
+                                |e| crate::risk_model::RecordRead::Unreadable(e.to_string()),
+                                |b| crate::risk_model::RecordRead::of_bytes(&b),
+                            )
+                        }
+                        Ok(m) => crate::risk_model::RecordRead::Unreadable(format!(
+                            "the record is {} bytes, over {}",
+                            m.len(),
+                            crate::risk_model::MAX_RECORD_BYTES
+                        )),
+                        Err(e) => crate::risk_model::RecordRead::Unreadable(e.to_string()),
+                    });
                 }
                 // The zip's copy of the plan's record also says what the zip holds; every other evidence object, and the record
                 // of a zip with no such file, is copied as the bucket holds it.
@@ -1332,10 +1406,26 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         let end = self
             .end_commit(repo, r, &plan, record.as_ref(), flat.as_ref())
             .await;
+        // Issue 761: the advisory risk report of the change, in both zips. It is computed after the evidence objects are read, because it
+        // names the commands the clean-checkout test report ran.
+        let risk = self
+            .risk(
+                repo,
+                r,
+                &judged_base,
+                flat.as_ref(),
+                report_bytes.as_deref(),
+                model_record.as_ref(),
+            )
+            .await;
+        if let Some((md, json)) = &risk {
+            rest.insert(crate::risk::RISK_MD.into(), Body::Bytes(md.clone()));
+            rest.insert(crate::risk::RISK_JSON.into(), Body::Bytes(json.clone()));
+        }
         // Issue 1112: EVIDENCE.md says what the zip's own copy of the plan's record says, so it is written after the record is read.
         // Issue 1116: the evidence zip has its own, whose list names what this zip holds and the source zip for `src/` and `repo.bundle`.
         let render = |zip: ZipKind| {
-            render_evidence_flat(
+            render_evidence_risk(
                 r,
                 zip_holds.as_deref(),
                 copy.as_ref(),
@@ -1344,6 +1434,8 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 zip,
                 flat.as_ref(),
                 end.as_ref(),
+                has_links && zip == ZipKind::Source,
+                risk.is_some(),
             )
             .into_bytes()
         };
@@ -1378,6 +1470,8 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         // The evidence tree alone: EVIDENCE.md, evidence/ and their manifest.
         let mut evidence = rest;
         evidence.remove("repo.bundle");
+        // Issue 158: LINKS.json describes src/, which the evidence zip does not hold.
+        evidence.remove(LINKS_FILE);
         evidence.insert("EVIDENCE.md".into(), evidence_md);
         let ev_top = format!("{top}-evidence");
         let ev_path = work.path().join(format!("{ev_top}.zip"));
@@ -1403,6 +1497,54 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
             copy_differs: copy.map(|c| c.answer()),
             left_out,
         })
+    }
+
+    /// Issue 761: the advisory risk report of the change this package delivers ([`crate::risk`]), by the policy of the base commit, with the
+    /// commands the harness ran in the clean checkout (`evidence/test-report.json`), as the bytes of `RISK.md` and `evidence/risk.json`.
+    /// The base is the commit the validator judged from: the export's parent, else `judgedBaseSha`, else `baseSha` (run-session sends
+    /// `judgedBaseSha` for a zip run only). `None` when that policy says `report = "off"`. A report that cannot be computed is logged and
+    /// its two files say so ([`crate::risk::unavailable`]); it never fails the package.
+    async fn risk(
+        &self,
+        repo: &Path,
+        r: &PackageRequest,
+        judged_base: &Option<String>,
+        flat: Option<&Flattened>,
+        test_report: Option<&[u8]>,
+        model_record: Option<&crate::risk_model::RecordRead>,
+    ) -> Option<(Vec<u8>, Vec<u8>)> {
+        let base = match flat {
+            Some(_) => judged_base.as_deref(),
+            None => r.judged_base_sha.as_deref().or(r.base_sha.as_deref()),
+        };
+        let verification = test_report
+            .map(crate::risk::Verification::from_test_report)
+            .unwrap_or_default();
+        match crate::risk::compute(
+            &self.git,
+            repo,
+            &r.run_id,
+            base,
+            &r.head_sha,
+            &verification,
+            Some(0),
+        )
+        .await
+        {
+            Ok(report) => report.map(|mut rep| {
+                rep.merge_model(model_record.unwrap_or(&crate::risk_model::RecordRead::Absent));
+                (rep.to_markdown().into_bytes(), rep.to_json())
+            }),
+            Err(e) => {
+                eprintln!(
+                    "packager: run {}: the risk report was not computed, so its files say so: {e}",
+                    r.run_id
+                );
+                let (md, json) =
+                    crate::risk::unavailable(&r.run_id, base, &r.head_sha, &e.to_string());
+                Some((md.into_bytes(), json))
+            }
+        }
     }
 
     /// Which files of the delivered head differ from the engine's last commit, for a run that is delivered from a saved copy of
@@ -1574,20 +1716,79 @@ fn write_zip(
     write_rest(zw, manifest, &top_slash, rest, when)
 }
 
+/// `S_IFMT` and `S_IFLNK` of a Unix mode.
+const IFMT: u32 = 0o170_000;
+const IFLNK: u32 = 0o120_000;
+
+/// The top-level file that lists the symbolic links of `src/`, written only when `src/` holds one.
+pub const LINKS_FILE: &str = "LINKS.json";
+
+/// One symbolic link of `src/` as [`LINKS_FILE`] lists it: its path below the top folder, written as the manifest writes
+/// paths (`src/link.py`), and its link text, exactly.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SrcLink {
+    pub path: String,
+    pub target: String,
+}
+
+/// The target of the link `name`: a zip entry holds it as text, so one that is not UTF-8 is refused by name.
+fn link_target(name: &str, body: Vec<u8>) -> Result<String, DeliveryError> {
+    String::from_utf8(body).map_err(|_| {
+        DeliveryError::invalid(format!(
+            "the symbolic link {name} has a target that is not UTF-8, which a zip entry cannot hold verbatim"
+        ))
+    })
+}
+
+/// The symbolic links among git's `src/` entries, sorted by path. A target that is not UTF-8 is refused as
+/// [`copy_src`] refuses it.
+fn src_links(src_zip: &Path, top_slash: &str) -> Result<Vec<SrcLink>, DeliveryError> {
+    let mut src = ZipArchive::new(File::open(src_zip)?).map_err(zip_err)?;
+    let mut links = Vec::new();
+    for i in 0..src.len() {
+        let mut f = src.by_index(i).map_err(zip_err)?;
+        if f.is_dir() || !f.unix_mode().is_some_and(|m| m & IFMT == IFLNK) {
+            continue;
+        }
+        let mut body = Vec::new();
+        f.read_to_end(&mut body)?;
+        let entry_name = f.name().map_err(zip_err)?.into_owned();
+        let name = entry_name
+            .strip_prefix(top_slash)
+            .unwrap_or(entry_name.as_str())
+            .to_string();
+        let target = link_target(&name, body)?;
+        links.push(SrcLink { path: name, target });
+    }
+    links.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(links)
+}
+
+/// The bytes of [`LINKS_FILE`]: one JSON array of `{"path", "target"}` objects in path order, pretty-printed with a final newline.
+/// They depend only on the links, so the same inputs give the same zip on every machine. `None` when `src/` holds no link: such a
+/// zip has no [`LINKS_FILE`].
+pub fn links_json(links: &[SrcLink]) -> Result<Option<Vec<u8>>, DeliveryError> {
+    if links.is_empty() {
+        return Ok(None);
+    }
+    let mut out = serde_json::to_vec_pretty(links)
+        .map_err(|e| DeliveryError::invalid(format!("{LINKS_FILE}: {e}")))?;
+    out.push(b'\n');
+    Ok(Some(out))
+}
+
 /// git's `src/` entries into the zip and the manifest. Entries are copied raw, which keeps git's bytes, compression, time and Unix
 /// attributes as git wrote them (zip 9 copies an entry's attributes unchanged): a plain file has none, so it has no mode and reads as
 /// 100644, and an executable keeps its mode. A link entry is written again with `add_symlink` (same name, target and time), so a
-/// link's mode (0120777) and target do not depend on the raw copy and `src/` is the head tree with its modes. The manifest line of a
-/// link covers the link text, as the entry's content.
+/// link's mode (0120777) and target do not depend on the raw copy and `src/` is the head tree with its modes. A link gets no manifest
+/// line: an unzip program makes it a link, which `sha256sum -c` would read through; [`LINKS_FILE`] lists it with its target
+/// and has a manifest line of its own.
 fn copy_src<W: Write + std::io::Seek>(
     zw: &mut ZipWriter<W>,
     manifest: &mut BTreeMap<String, String>,
     src_zip: &Path,
     top_slash: &str,
 ) -> Result<(), DeliveryError> {
-    // `S_IFMT` and `S_IFLNK` of a Unix mode.
-    const IFMT: u32 = 0o170_000;
-    const IFLNK: u32 = 0o120_000;
     let mut src = ZipArchive::new(File::open(src_zip)?).map_err(zip_err)?;
     for i in 0..src.len() {
         let mut link = None;
@@ -1600,14 +1801,11 @@ fn copy_src<W: Write + std::io::Seek>(
                 let name = entry_name
                     .strip_prefix(top_slash)
                     .unwrap_or(entry_name.as_str());
-                manifest.insert(name.to_string(), sha256_hex(&body));
                 if f.unix_mode().is_some_and(|m| m & IFMT == IFLNK) {
-                    let target = String::from_utf8(body).map_err(|_| {
-                        DeliveryError::invalid(format!(
-                            "the symbolic link {name} has a target that is not UTF-8, which a zip entry cannot hold verbatim"
-                        ))
-                    })?;
+                    let target = link_target(name, body)?;
                     link = Some((entry_name.clone(), target, f.last_modified()));
+                } else {
+                    manifest.insert(name.to_string(), sha256_hex(&body));
                 }
             }
         }

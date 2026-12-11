@@ -68,6 +68,30 @@ struct Directives {
     die_ms: Option<u64>,
     fail_times: u32,
     cancel_reply_ms: u64,
+    /// Issue 297: tool calls of the model, after the other work of the turn.
+    calls: Vec<Call>,
+    /// Issue 297: the stop reason the turn ends with when nothing else ended it (no final message then).
+    stop: Option<String>,
+    /// Issue 297: the JSON-RPC error that answers the prompt after the turn's work: code, message, data.
+    error: Option<(i64, String, Option<Value>)>,
+    /// Issue 297: the session's next prompts without a script of their own run this one again, this many times.
+    repeat: u32,
+}
+
+/// One entry of `calls`: `times` tool calls of the model.
+#[derive(Clone, Debug)]
+struct Call {
+    title: String,
+    kind: String,
+    /// How each call ends: `completed` or `failed`.
+    status: String,
+    times: u64,
+    /// The title carries the call's number (` #<n>`), so no two calls of the entry are the same call.
+    vary: bool,
+    /// How long each call runs.
+    step_ms: u64,
+    /// The call starts, runs and never ends; the engine sends nothing more until a cancel.
+    hang: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -185,7 +209,41 @@ fn directives(text: &str, generation: u32) -> Directives {
     d.die_ms = num("die_ms");
     d.fail_times = num("fail_times").map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX));
     d.cancel_reply_ms = num("cancel_reply_ms").unwrap_or(d.cancel_reply_ms);
+    d.calls = v
+        .get("calls")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(call_of).collect())
+        .unwrap_or_default();
+    d.stop = v.get("stop").and_then(Value::as_str).map(String::from);
+    d.error = v.get("error").and_then(|e| {
+        Some((
+            e.get("code").and_then(Value::as_i64).unwrap_or(-32603),
+            e.get("message")?.as_str()?.to_string(),
+            e.get("data").cloned(),
+        ))
+    });
+    d.repeat = num("repeat").map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX));
     d
+}
+
+/// Reads one entry of `calls`; an entry without a title is passed over.
+fn call_of(c: &Value) -> Option<Call> {
+    let text = |k: &str, default: &str| {
+        c.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or(default)
+            .to_string()
+    };
+    let flag = |k: &str| c.get(k).and_then(Value::as_bool).unwrap_or(false);
+    Some(Call {
+        title: c.get("title")?.as_str()?.to_string(),
+        kind: text("kind", "execute"),
+        status: text("status", "completed"),
+        times: c.get("times").and_then(Value::as_u64).unwrap_or(1),
+        vary: flag("vary"),
+        step_ms: c.get("step_ms").and_then(Value::as_u64).unwrap_or(20),
+        hang: flag("hang"),
+    })
 }
 
 /// What decides whether a prompt runs or waits. It is read and changed only under its lock.
@@ -209,9 +267,32 @@ struct Session {
     deaf: AtomicBool,
     cancel: AtomicBool,
     queue_used: AtomicBool,
+    /// Issue 297 (`repeat`): the script the session's next prompts without one of their own run, and how many of them are left.
+    kept: Mutex<Option<(String, u32)>>,
 }
 
 impl Session {
+    /// The text a prompt runs. A prompt with a script keeps that script for the next prompts when it says `repeat`, and
+    /// drops a script kept before; a prompt without one runs the kept script while some of its repeats are left. The second value is the
+    /// number of repeats left when the kept script was used.
+    fn scripted(&self, text: String, generation: u32) -> (String, Option<u32>) {
+        let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
+        if text.contains("@fake{") {
+            let n = directives(&text, generation).repeat;
+            *kept = (n > 0).then(|| (text.clone(), n));
+            return (text, None);
+        }
+        let Some((script, left)) = kept.as_mut() else {
+            return (text, None);
+        };
+        *left -= 1;
+        let out = (script.clone(), Some(*left));
+        if *left == 0 {
+            *kept = None;
+        }
+        out
+    }
+
     /// The marks of a turn that starts: no cancel is pending, whether the turn hears one, and whether it answers a prompt. The reader
     /// sets them for a prompt when it admits it, before it reads the next line, so a cancel that follows its prompt at once finds the
     /// prompt open; a turn drained from the queue sets its own.
@@ -255,6 +336,8 @@ struct Shared {
     model: Option<String>,
     fails: Mutex<HashMap<String, u32>>,
     calls: AtomicU32,
+    /// Issue 297: the tool calls of `calls` so far, for their ids.
+    tool_ids: AtomicU32,
 }
 
 impl Shared {
@@ -659,11 +742,90 @@ fn turn(sh: &Arc<Shared>, s: &Arc<Session>, req: Option<Value>, text: &str) -> O
             }
         }
     }
-    if stop == "end_turn" {
+    if stop == "end_turn" && !d.calls.is_empty() {
+        match run_calls(sh, s, &d, started) {
+            Waited::Died => return None,
+            Waited::Cancelled => {
+                cancelled(sh, None, &d);
+                stop = "cancelled";
+            }
+            Waited::Done => {}
+        }
+    }
+    // Issue 297: a scripted JSON-RPC error answers the prompt after the turn's work, in place of the final message.
+    if stop == "end_turn"
+        && let Some((code, message, data)) = &d.error
+    {
+        let _ = sh.calls.fetch_add(1, Ordering::SeqCst);
+        return s.end(|| {
+            sh.log(&format!(
+                "{} {} error={code}",
+                if drained { "drained-end" } else { "prompt-end" },
+                s.id
+            ));
+            if let Some(id) = &req {
+                sh.error(id, *code, message, data.clone());
+            }
+        });
+    }
+    // Issue 297: a scripted stop reason ends the turn with no final message (the engine's own brake ends a prompt `cancelled`).
+    if stop == "end_turn"
+        && let Some(scripted) = d.stop.as_deref()
+    {
+        stop = scripted;
+    } else if stop == "end_turn" {
         sh.chunk(&s.id, d.say.as_deref().unwrap_or("OK"));
     }
     let n = u64::from(sh.calls.fetch_add(1, Ordering::SeqCst));
     s.end(|| finish(stop, n + 1, drained, &req))
+}
+
+/// Issue 297: the tool calls of `calls`, one after the other: `tool_call` pending, `in_progress`, `step_ms` of work, then the entry's
+/// status. A call with `hang` runs and never ends: the engine sends nothing more until a cancel it acts on, which aborts the call.
+fn run_calls(sh: &Shared, s: &Session, d: &Directives, started: Instant) -> Waited {
+    let aborted = |id: &str| {
+        sh.update(
+            &s.id,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "rawOutput": {"error": "Command was aborted"}}),
+        );
+    };
+    for c in &d.calls {
+        for i in 1..=c.times {
+            let id = format!("call-r{}", sh.tool_ids.fetch_add(1, Ordering::SeqCst) + 1);
+            let title = if c.vary {
+                format!("{} #{i}", c.title)
+            } else {
+                c.title.clone()
+            };
+            sh.update(
+                &s.id,
+                json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": c.kind, "status": "pending"}),
+            );
+            sh.update(
+                &s.id,
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "in_progress"}),
+            );
+            if c.hang {
+                sh.log(&format!("call-hang {id}"));
+            }
+            loop {
+                match wait_ms(sh, s, d, started, if c.hang { 40 } else { c.step_ms }) {
+                    Waited::Done if c.hang => {}
+                    Waited::Done => break,
+                    Waited::Cancelled => {
+                        aborted(&id);
+                        return Waited::Cancelled;
+                    }
+                    Waited::Died => return Waited::Died,
+                }
+            }
+            sh.update(
+                &s.id,
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": c.status}),
+            );
+        }
+    }
+    Waited::Done
 }
 
 /// Runs what the queue holds, each text as a turn of its own, unattached to any prompt, until the queue is empty.
@@ -748,6 +910,7 @@ pub fn serve(
         model: cfg.model,
         fails: Mutex::new(HashMap::new()),
         calls: AtomicU32::new(0),
+        tool_ids: AtomicU32::new(0),
     });
     let mut sessions = 0u32;
     for line in input.lines().map_while(Result::ok) {
@@ -777,6 +940,7 @@ pub fn serve(
                         deaf: AtomicBool::new(false),
                         cancel: AtomicBool::new(false),
                         queue_used: AtomicBool::new(false),
+                        kept: Mutex::new(None),
                     }),
                 );
                 sh.log(&format!("sessions: new-session {sid} generation={}", sh.generation));
@@ -817,6 +981,10 @@ pub fn serve(
                     sh.error(&id, -32602, &format!("unknown session {sid}"), None);
                     continue;
                 };
+                let (text, repeated) = s.scripted(text, sh.generation);
+                if let Some(left) = repeated {
+                    sh.log(&format!("repeat {sid} left={left}"));
+                }
                 let d = directives(&text, sh.generation);
                 // Admission, under the session's lock: the prompt runs now and is open for its cancel, or it waits behind the turn that
                 // is executing. A turn that ends takes the same lock before its answer leaves.

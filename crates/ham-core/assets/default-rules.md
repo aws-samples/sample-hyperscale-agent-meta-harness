@@ -31,9 +31,13 @@
 
 ## Dated rules
 
-- End each rule you write or change in AGENTS.md, a rules file or a steering file with a stamp, `YYYY-MM-DD HH:MM TZ`, for when it was added or last confirmed by the user. Take the time from `date`. Here `date` prints UTC; use the zone the user's rules name.
+- End each rule you write or change in AGENTS.md, a rules file or a steering file with a stamp, `YYYY-MM-DD HH:MM TZ`, for when it was added or last confirmed by the user. A rule is a line that says what must, should or never be done (an instruction such as a `must`, `never` or `always` line): an index entry, a description or a list of child folders or files is no rule and gets no stamp. Where the repository's own rules forbid dated text (say, a date-refusing check), this rule yields to them: leave the stamp out and say so in your last message. Take the time from `date`. Here `date` prints UTC; use the zone the user's rules name.
 - When you read a rule, use its stamp to judge whether the rule is stale or conflicts with the user's current goals or a newer rule. If so, say so once and propose the update. Change, re-stamp or remove a rule only after the user confirms.
 - A rule without a stamp is undated, not stale: if its age matters, say so instead of guessing it.
+
+## Checks
+
+- Never add a marker, comment or setting whose job is to make a check pass a line it refused. A marker the repository documents for a case (a false positive, a plain fact) is for that case only. When a check refuses a sentence, rewrite the sentence so it passes or leave it out, and say in your last message which check refused which sentence. The environment section's rule for a scanner's false positive still applies: excuse it in the form the repository already uses.
 
 ## Commit identity
 

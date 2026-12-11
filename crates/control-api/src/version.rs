@@ -24,8 +24,35 @@ pub const LEGACY_VERSION_HEADER: &str = "x-cah-backend-version"; // COMPAT-CAH
 pub const LABEL_TTL: Duration = Duration::from_secs(30);
 /// How long the compiled version, reported because the label could not be used or read, is kept before the next read.
 pub const FALLBACK_TTL: Duration = Duration::from_secs(10);
-/// How long a read of the parameters may take: a slower store reports the compiled version and never holds an answer back.
+/// How long a read of the parameters may take when the stage sets no other limit: a slower store reports the compiled version and never holds an answer back.
 pub const READ_TIMEOUT: Duration = Duration::from_millis(500);
+/// The variable of the control-api function that sets the limit of the read in whole milliseconds. Unset or empty, the limit is
+/// [`READ_TIMEOUT`].
+pub const READ_TIMEOUT_VARIABLE: &str = "RELEASE_LABEL_READ_MS";
+/// The bounds of [`READ_TIMEOUT_VARIABLE`], in milliseconds: the API function's own limit is 28 seconds, so a read may take at most a few of them.
+pub const READ_TIMEOUT_MS_BOUNDS: (u64, u64) = (100, 5_000);
+
+/// The limit a value of [`READ_TIMEOUT_VARIABLE`] gives, and the JSON log line that says why a value that is not taken keeps [`READ_TIMEOUT`].
+/// No value, or only blanks, is no value: the default, with no line. A whole number of milliseconds inside [`READ_TIMEOUT_MS_BOUNDS`], with
+/// blanks around it or not, is taken.
+pub fn read_timeout_from(value: Option<&str>) -> (Duration, Option<String>) {
+    let Some(text) = value.map(str::trim).filter(|t| !t.is_empty()) else {
+        return (READ_TIMEOUT, None);
+    };
+    let (low, high) = READ_TIMEOUT_MS_BOUNDS;
+    match text.parse::<u64>() {
+        Ok(ms) if text.bytes().all(|b| b.is_ascii_digit()) && (low..=high).contains(&ms) => {
+            (Duration::from_millis(ms), None)
+        }
+        _ => {
+            let note = serde_json::json!({ "diagnostic": format!(
+                "{READ_TIMEOUT_VARIABLE}={text:?} is no whole number of milliseconds from {low} to {high}, so the release label read keeps its limit of {} ms",
+                READ_TIMEOUT.as_millis()
+            ) });
+            (READ_TIMEOUT, Some(note.to_string()))
+        }
+    }
+}
 
 /// `N.NN` as numbers: digits, a dot and exactly two digits. Anything else (a sign, a prefix, another counter width) is `None`.
 fn pair(text: &str) -> Option<(u32, u32)> {
@@ -84,13 +111,15 @@ pub trait LabelStore: Send + Sync {
 
 /// The version the backend reports now: [`reported_version`] over what the store holds, read at most once per interval and never waited for longer than the
 /// timeout. A read that fails or times out reports the compiled version, kept for the short fallback interval, so a store that is down is asked again soon and
-/// never turns every answer into a wait.
+/// never turns every answer into a wait. Each such miss writes one JSON line with the member `releaseLabelMiss` (`timeout` or `error`) and the limit in
+/// `limitMs`, so a log query can count the misses; a read that answers in time writes nothing.
 pub struct ReleaseLabel<S> {
     store: S,
     ttl: Duration,
     fallback_ttl: Duration,
     timeout: Duration,
     kept: Mutex<Option<(Instant, Duration, String)>>,
+    log: Box<dyn Fn(&str) + Send + Sync>,
 }
 
 impl<S> std::fmt::Debug for ReleaseLabel<S> {
@@ -104,8 +133,29 @@ impl<S> std::fmt::Debug for ReleaseLabel<S> {
 }
 
 impl<S: LabelStore> ReleaseLabel<S> {
+    /// The label of the Lambda: the limit of the read from [`READ_TIMEOUT_VARIABLE`] of the function's environment, the lines on standard output.
     pub fn new(store: S) -> Self {
-        Self::with_times(store, LABEL_TTL, FALLBACK_TTL, READ_TIMEOUT)
+        Self::configured(
+            store,
+            std::env::var(READ_TIMEOUT_VARIABLE).ok().as_deref(),
+            |line: &str| println!("{line}"),
+        )
+    }
+
+    /// The label with the limit that `value` of [`READ_TIMEOUT_VARIABLE`] gives ([`read_timeout_from`]) and the writer of its log lines. A value that is not
+    /// taken is said once, here.
+    pub fn configured(
+        store: S,
+        value: Option<&str>,
+        log: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
+        let (timeout, note) = read_timeout_from(value);
+        if let Some(note) = note {
+            log(&note);
+        }
+        let mut label = Self::with_times(store, LABEL_TTL, FALLBACK_TTL, timeout);
+        label.log = Box::new(log);
+        label
     }
 
     pub fn with_times(store: S, ttl: Duration, fallback_ttl: Duration, timeout: Duration) -> Self {
@@ -115,7 +165,18 @@ impl<S: LabelStore> ReleaseLabel<S> {
             fallback_ttl,
             timeout,
             kept: Mutex::new(None),
+            log: Box::new(|line: &str| println!("{line}")),
         }
+    }
+
+    /// The one line of a miss: the diagnostic text as before, the kind of the miss and the limit of the read.
+    fn miss(&self, kind: &str, why: String) {
+        let line = serde_json::json!({
+            "diagnostic": format!("release label not read: {why}"),
+            "releaseLabelMiss": kind,
+            "limitMs": u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX),
+        });
+        (self.log)(&line.to_string());
     }
 
     /// The version to put in the header of the answer being built.
@@ -138,16 +199,13 @@ impl<S: LabelStore> ReleaseLabel<S> {
                 (version, ttl)
             }
             Ok(Err(e)) => {
-                println!(
-                    "{}",
-                    serde_json::json!({ "diagnostic": format!("release label not read: {e}") })
-                );
+                self.miss("error", e);
                 (VERSION.to_string(), self.fallback_ttl)
             }
             Err(_) => {
-                println!(
-                    "{}",
-                    serde_json::json!({ "diagnostic": format!("release label not read: no answer within {} ms", self.timeout.as_millis()) })
+                self.miss(
+                    "timeout",
+                    format!("no answer within {} ms", self.timeout.as_millis()),
                 );
                 (VERSION.to_string(), self.fallback_ttl)
             }

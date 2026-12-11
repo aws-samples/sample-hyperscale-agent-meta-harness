@@ -1394,17 +1394,18 @@ fn i1069_the_test_command_member_is_left_out_when_unset_and_round_trips_when_set
 #[test]
 fn i1069_the_test_command_file_of_a_run_is_checked_in_the_form_of_ham_test_command() {
     use harness_protocol::direct::{MAX_TEST_STEPS, check_test_command};
+    let long = format!("pytest {}\n", "x".repeat(MAX_REPORT_COMMAND_CHARS));
+    let tests = "pytest -q\n".repeat(MAX_TEST_STEPS + 1);
+    let steps = format!("{}pytest -q\n", "setup: true\n".repeat(MAX_REPORT_STEPS));
     for ok in [
         "pytest -q\n",
         SENT,
         "setup: npm ci\r\nnpm test\r\n",
         "pytest -q",
+        tests.as_str(),
     ] {
         assert_eq!(check_test_command(ok), Ok(()), "{ok:?}");
     }
-    let long = format!("pytest {}\n", "x".repeat(MAX_REPORT_COMMAND_CHARS));
-    let tests = "pytest -q\n".repeat(MAX_TEST_STEPS + 1);
-    let steps = format!("{}pytest -q\n", "setup: true\n".repeat(MAX_REPORT_STEPS));
     for (bad, words) in [
         ("", "the test command file names no test command"),
         (
@@ -1428,17 +1429,362 @@ fn i1069_the_test_command_file_of_a_run_is_checked_in_the_form_of_ham_test_comma
             "line 1 of the test command file holds a control character",
         ),
         (
-            tests.as_str(),
-            "the test command file names 13 test commands; the report runs at most 12",
-        ),
-        (
             steps.as_str(),
-            "the test command file names 33 commands; the report runs at most 32",
+            "the test command file names 65 commands; the report runs at most 64",
         ),
     ] {
         let why = check_test_command(bad).unwrap_err();
         assert!(why.contains(words), "{bad:?}: {why}");
     }
+}
+
+// ---- a test command file runs every command up to the report's step bound (issue 1278) ------------------------------------------------
+
+/// The sentence of a file over the step bound: the count, the bound and why no setting raises it.
+fn over_the_bound(count: usize) -> String {
+    format!(
+        "the test command file names {count} commands; the report runs at most {MAX_REPORT_STEPS}: that many outputs of the default length fill one report, which the worker and the service hold in memory, so no setting raises the bound"
+    )
+}
+
+#[test]
+fn i1278_a_test_command_file_of_18_test_commands_passes_the_check() {
+    use harness_protocol::direct::check_test_command;
+    let mut text = String::from("setup: uv sync --frozen\n");
+    for i in 0..18 {
+        text.push_str(&format!("uv run --frozen pytest -q tests/part{i}\n"));
+    }
+    assert_eq!(check_test_command(&text), Ok(()));
+}
+
+#[test]
+fn i1278_a_file_of_as_many_test_commands_as_the_report_has_steps_passes_and_one_more_line_is_refused()
+ {
+    use harness_protocol::direct::check_test_command;
+    let full = "pytest -q\n".repeat(MAX_REPORT_STEPS);
+    assert_eq!(check_test_command(&full), Ok(()));
+    // Comments and blank lines are no commands.
+    let commented = format!("# the checks\n\n{full}# end\n");
+    assert_eq!(check_test_command(&commented), Ok(()));
+    for over in [
+        "pytest -q\n".repeat(MAX_REPORT_STEPS + 1),
+        format!("setup: uv sync --frozen\n{full}"),
+    ] {
+        assert_eq!(
+            check_test_command(&over),
+            Err(over_the_bound(MAX_REPORT_STEPS + 1))
+        );
+    }
+}
+
+#[test]
+#[allow(clippy::assertions_on_constants)] // the tests pin the values of constants on purpose
+fn i1278_the_step_bound_is_as_many_outputs_of_the_default_length_as_one_report_holds() {
+    use harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES;
+    // Runtime assertions, not a const block: on a tree whose bound is lower the test must fail as a test, not stop the test program's build.
+    assert!(MAX_REPORT_STEPS >= 64, "{MAX_REPORT_STEPS}");
+    assert!(
+        MAX_REPORT_STEPS * DEFAULT_REPORT_TAIL_BYTES <= MAX_REPORT_BYTES,
+        "{MAX_REPORT_STEPS} outputs of {DEFAULT_REPORT_TAIL_BYTES} bytes"
+    );
+}
+
+// ---- the step list of EVIDENCE.md never drops a step without saying so (review of issue 1278) --------------------------------------------
+
+/// A report of `n` test commands that each passed, named `tests/part<i>`.
+fn many_test_commands(n: usize) -> TestReport {
+    report(
+        (0..n)
+            .map(|i| {
+                step(
+                    TestStepRole::Test,
+                    &format!("python3 -m pytest -q tests/part{i}"),
+                    Some(0),
+                    Some((12, 0, 0)),
+                )
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn d1278fix_a_report_of_20_test_commands_lists_the_first_and_counts_the_others() {
+    use harness_protocol::direct::MAX_SUMMARY_DETAILS;
+    let s = many_test_commands(20).summary();
+    assert_eq!(s.details.len(), MAX_SUMMARY_DETAILS, "{:?}", s.details);
+    for (i, line) in s.details[..MAX_SUMMARY_DETAILS - 1].iter().enumerate() {
+        assert_eq!(
+            line,
+            &format!("`python3 -m pytest -q tests/part{i}`: exit 0, 12 passed, 0 failed."),
+            "{:?}",
+            s.details
+        );
+    }
+    assert_eq!(
+        s.details[MAX_SUMMARY_DETAILS - 1],
+        "5 more steps are not listed here; evidence/test-report.json lists every step."
+    );
+    // One step past the room: the count line takes the place of the 16th line, so it counts two.
+    let s = many_test_commands(MAX_SUMMARY_DETAILS + 1).summary();
+    assert_eq!(
+        s.details.last().map(String::as_str),
+        Some("2 more steps are not listed here; evidence/test-report.json lists every step.")
+    );
+    // A report whose lines fit lists every step and no count.
+    let s = many_test_commands(MAX_SUMMARY_DETAILS).summary();
+    assert_eq!(s.details.len(), MAX_SUMMARY_DETAILS);
+    assert!(
+        s.details.iter().all(|l| !l.contains("not listed here")),
+        "{:?}",
+        s.details
+    );
+}
+
+/// The head line agentd writes on the first step of a report whose test command file named 70 commands, of which it ran the first 64.
+const FILE_LEFT_OUT: &str = "PLAN NOTE: left out 6 of 70 commands of the test command file";
+
+#[test]
+fn d1278fix_commands_of_a_test_command_file_past_the_step_bound_are_counted_in_the_details() {
+    use harness_protocol::direct::MAX_SUMMARY_DETAILS;
+    let note = format!(
+        "The report took the first {MAX_REPORT_STEPS} of the 70 commands of the test command file and left out the other 6: one report holds at most {MAX_REPORT_STEPS} steps."
+    );
+    let mut r = many_test_commands(MAX_REPORT_STEPS);
+    r.steps[0].output_tail = format!("{FILE_LEFT_OUT}\n{}", r.steps[0].output_tail);
+    let s = r.summary();
+    assert_eq!(s.details.len(), MAX_SUMMARY_DETAILS, "{:?}", s.details);
+    assert_eq!(s.details[1], note, "{:?}", s.details);
+    assert_eq!(
+        s.details[MAX_SUMMARY_DETAILS - 1],
+        "50 more steps are not listed here; evidence/test-report.json lists every step."
+    );
+    // The line stays when the report is cut to its size: a cut takes the front of the longest outputs, the first step's among equals.
+    let mut big = many_test_commands(MAX_REPORT_STEPS);
+    for s in &mut big.steps {
+        s.output_tail = "x".repeat(300 * 1024);
+    }
+    big.steps[0].output_tail = format!("{FILE_LEFT_OUT}\n{}", big.steps[0].output_tail);
+    let b = big.bounded();
+    assert!(b.steps[0].output_truncated);
+    assert!(
+        b.steps[0]
+            .output_tail
+            .starts_with(&format!("{FILE_LEFT_OUT}\n"))
+    );
+    assert_eq!(b.validate(RUN, HEAD), Ok(()));
+    assert!(
+        b.summary().details.contains(&note),
+        "{:?}",
+        b.summary().details
+    );
+    // The line is read only at the head of a step that is no service step; further down it is the command's own output, and a line
+    // whose numbers do not add up is not agentd's.
+    let mut below = many_test_commands(2);
+    below.steps[1].output_tail = format!("ok\n{FILE_LEFT_OUT}\n");
+    let mut service = many_test_commands(2);
+    service.steps[0].role = TestStepRole::Setup;
+    service.steps[0].command = "ham-services postgres".into();
+    service.steps[0].output_tail = format!("{FILE_LEFT_OUT}\n");
+    let mut odd = many_test_commands(2);
+    odd.steps[0].output_tail =
+        "PLAN NOTE: left out 70 of 6 commands of the test command file\n".into();
+    let mut none = many_test_commands(2);
+    none.steps[0].output_tail =
+        "PLAN NOTE: left out 0 of 6 commands of the test command file\n".into();
+    let mut padded = many_test_commands(2);
+    padded.steps[0].output_tail =
+        "PLAN NOTE: left out 06 of 70 commands of the test command file\n".into();
+    for r in [below, service, odd, none, padded, many_test_commands(3)] {
+        let s = r.summary();
+        assert!(
+            s.details.iter().all(|l| !l.contains("test command file")),
+            "{:?}",
+            s.details
+        );
+    }
+}
+
+#[test]
+fn d1278fix_the_count_of_a_file_past_the_step_bound_survives_a_tail_over_the_tail_bound() {
+    // The first step printed more than one step may keep: the cut to the tail bound takes the front, and the line is put back inside it.
+    let mut r = many_test_commands(2);
+    r.steps[0].output_tail = format!(
+        "{FILE_LEFT_OUT}\n{}",
+        "y".repeat(MAX_REPORT_TAIL_BYTES + 10)
+    );
+    let b = r.bounded();
+    assert!(b.steps[0].output_truncated);
+    assert!(
+        b.steps[0].output_tail.len() <= MAX_REPORT_TAIL_BYTES,
+        "{}",
+        b.steps[0].output_tail.len()
+    );
+    assert!(
+        b.steps[0]
+            .output_tail
+            .starts_with(&format!("{FILE_LEFT_OUT}\ny"))
+    );
+    assert_eq!(b.validate(RUN, HEAD), Ok(()));
+    // A step whose line a cut did not reach keeps its output byte for byte.
+    let mut small = many_test_commands(2);
+    small.steps[0].output_tail = format!("{FILE_LEFT_OUT}\n12 passed in 0.31s\n");
+    let kept = small.steps[0].output_tail.clone();
+    assert_eq!(small.bounded().steps[0].output_tail, kept);
+}
+// ---- no command is dropped from the report without a line that says so, also beside service steps (second review of issue 1278) -------
+
+/// The detail line of the commands of a test command file that the report left out: it took the first `named - left`.
+fn file_left_out_detail(left: usize, named: usize) -> String {
+    format!(
+        "The report took the first {} of the {named} commands of the test command file and left out the other {left}: one report holds at most {MAX_REPORT_STEPS} steps.",
+        named - left
+    )
+}
+
+/// The sentence of the Tests line for the same commands.
+fn file_left_out_sentence(left: usize, named: usize) -> String {
+    format!(
+        "The report left out {left} of the {named} commands of the test command file; details are in EVIDENCE.md."
+    )
+}
+
+#[test]
+fn d1278fixfix_the_tests_line_counts_the_commands_of_a_test_command_file_left_out() {
+    let mut r = many_test_commands(MAX_REPORT_STEPS);
+    r.steps[0].output_tail = format!("{FILE_LEFT_OUT}\n{}", r.steps[0].output_tail);
+    let s = r.summary();
+    assert!(
+        s.details.contains(&file_left_out_detail(6, 70)),
+        "{:?}",
+        s.details
+    );
+    let sentence = s.sentence();
+    assert!(
+        sentence.contains(&file_left_out_sentence(6, 70)),
+        "{sentence}"
+    );
+    assert_eq!(banned_claim_word(&sentence), None, "{sentence}");
+    // A report that left nothing out says nothing of it.
+    let sentence = many_test_commands(3).summary().sentence();
+    assert!(!sentence.contains("left out"), "{sentence}");
+}
+
+/// A report of a service step and the 64 commands that a test command file of 70 gave, as agentd made it before the second review: the
+/// cut of `bounded()` drops the last command.
+fn service_and_file_steps(named_note: Option<&str>) -> TestReport {
+    let mut service = step(TestStepRole::Setup, "ham-services postgres", Some(0), None);
+    service.output_tail =
+        "STAND-IN: the local PostgreSQL server stands in for compose service db\n".into();
+    let mut steps = vec![service];
+    for i in 0..MAX_REPORT_STEPS {
+        let mut s = step(
+            TestStepRole::Test,
+            &format!("python3 -m pytest -q tests/part{i}"),
+            Some(0),
+            Some((12, 0, 0)),
+        );
+        s.source = TestCommandSource::TestCommandFile;
+        steps.push(s);
+    }
+    if let Some(note) = named_note {
+        steps[1].output_tail = format!("{note}\n{}", steps[1].output_tail);
+    }
+    report(steps)
+}
+
+#[test]
+fn d1278fixfix_a_cut_of_bounded_to_the_step_bound_counts_every_command_it_drops() {
+    // The file named 70: the plan took 64 and said so; the service step in front pushes the last of them past the bound.
+    let b = service_and_file_steps(Some(FILE_LEFT_OUT)).bounded();
+    assert_eq!(b.steps.len(), MAX_REPORT_STEPS);
+    assert_eq!(b.validate(RUN, HEAD), Ok(()));
+    let s = b.summary();
+    assert!(
+        s.details.contains(&file_left_out_detail(7, 70)),
+        "{:?}",
+        s.details
+    );
+    assert!(
+        s.sentence().contains(&file_left_out_sentence(7, 70)),
+        "{}",
+        s.sentence()
+    );
+    // A file of 64 with no line of its own: the cut writes one, which counts the command it dropped.
+    let b = service_and_file_steps(None).bounded();
+    assert_eq!(b.steps.len(), MAX_REPORT_STEPS);
+    let s = b.summary();
+    assert!(
+        s.details.contains(&file_left_out_detail(1, 64)),
+        "{:?}",
+        s.details
+    );
+    assert!(
+        s.sentence().contains(&file_left_out_sentence(1, 64)),
+        "{}",
+        s.sentence()
+    );
+    // Steps of no test command file: the cut counts the steps of the report it dropped.
+    let b = many_test_commands(MAX_REPORT_STEPS + 2).bounded();
+    assert_eq!(b.steps.len(), MAX_REPORT_STEPS);
+    assert_eq!(b.validate(RUN, HEAD), Ok(()));
+    let s = b.summary();
+    assert!(
+        s.details.contains(&format!(
+            "The report kept the first {MAX_REPORT_STEPS} of its {} steps and left out the other 2: one report holds at most {MAX_REPORT_STEPS} steps.",
+            MAX_REPORT_STEPS + 2
+        )),
+        "{:?}",
+        s.details
+    );
+    assert!(
+        s.sentence().contains(&format!(
+            "The report left out 2 of its {} steps; details are in EVIDENCE.md.",
+            MAX_REPORT_STEPS + 2
+        )),
+        "{}",
+        s.sentence()
+    );
+    // The line a cut wrote survives the second `bounded()` that run-session applies, byte for byte.
+    let again = b.clone().bounded();
+    assert_eq!(again, b);
+}
+
+#[test]
+fn d1278fixfix_the_cut_to_the_tail_bound_leaves_no_piece_of_the_count_line() {
+    // The output with the line is just under the tail bound: the command's own output fits beside the line, so nothing is cut.
+    let mut r = many_test_commands(2);
+    let rest = "y".repeat(MAX_REPORT_TAIL_BYTES - FILE_LEFT_OUT.len() - 1 - 10);
+    r.steps[0].output_tail = format!("{FILE_LEFT_OUT}\n{rest}");
+    let before = r.steps[0].output_tail.clone();
+    assert!(before.len() < MAX_REPORT_TAIL_BYTES);
+    let b = r.bounded();
+    assert_eq!(b.steps[0].output_tail, before);
+    assert!(
+        !b.steps[0].output_truncated,
+        "none of the command's output was cut"
+    );
+    // The command's own output is over the bound: it is cut, and the line stands once, whole, at the head.
+    let mut r = many_test_commands(2);
+    r.steps[0].output_tail = format!(
+        "{FILE_LEFT_OUT}\n{}",
+        "z".repeat(MAX_REPORT_TAIL_BYTES - 20)
+    );
+    let b = r.bounded();
+    assert!(b.steps[0].output_truncated);
+    assert!(b.steps[0].output_tail.len() <= MAX_REPORT_TAIL_BYTES);
+    assert!(
+        b.steps[0]
+            .output_tail
+            .starts_with(&format!("{FILE_LEFT_OUT}\nz"))
+    );
+    assert_eq!(
+        b.steps[0]
+            .output_tail
+            .matches("commands of the test command file")
+            .count(),
+        1
+    );
+    assert_eq!(b.validate(RUN, HEAD), Ok(()));
 }
 
 // ---- what the reading of pytest's files cannot tell keeps the largest, and the sentence of a stop speaks of its own command -----------------

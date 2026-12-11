@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 pub const DEFAULT_RESULT_CHARS: usize = 7_500;
 /// A cap below this is raised to it: a profile value that leaves no room for the notice would make every answer a notice.
 pub const MIN_RESULT_CHARS: usize = 256;
-/// A failure's detail is cut at this many characters.
-pub const DETAIL_MAX_CHARS: usize = 120;
+/// A failure's detail is cut at this many characters. A usage refusal names the member at fault and lists the eleven allowed members of
+/// `code_search` (up to 176 characters); at 120 the list lost its last members.
+pub const DETAIL_MAX_CHARS: usize = 240;
 
 /// A cut is made at the last line end of what fits when that keeps at least this share (4 of 5) of it.
 const LINE_CUT_KEEPS: (usize, usize) = (4, 5);

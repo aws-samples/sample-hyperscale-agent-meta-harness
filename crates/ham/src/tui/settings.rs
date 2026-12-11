@@ -386,6 +386,7 @@ fn shown_value(row: &Row, e: &Effective, models: &Models) -> String {
             | Kind::Flow
             | Kind::Review
             | Kind::Compute
+            | Kind::SameTicket
             | Kind::Signals => e.value.clone(),
         }
     };
@@ -978,6 +979,15 @@ impl SettingsState {
                     .and_then(|w| all.iter().position(|e| e.id == w))
                     .map_or(0, |i| i + 1);
                 let next = all[at % all.len().max(1)].id;
+                self.propose_now(key, Op::Set(next.to_string()), cx)
+            }
+            Kind::SameTicket => {
+                // warn, then refuse, then allow, then warn again.
+                let next = match view.in_file.as_deref() {
+                    None | Some("warn") => "refuse",
+                    Some("refuse") => "allow",
+                    Some(_) => "warn",
+                };
                 self.propose_now(key, Op::Set(next.to_string()), cx)
             }
             Kind::Compute => {

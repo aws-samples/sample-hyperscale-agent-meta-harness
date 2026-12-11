@@ -148,7 +148,7 @@ pub fn detail() -> Msg {
         "objective": PROMPT, "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    Msg::Detail(Ok(d))
+    Msg::Detail(Ok(Box::new(d)))
 }
 
 pub fn press(app: &mut App, clock: &mut Clock, code: KeyCode, wait_ms: u64) -> Vec<Effect> {

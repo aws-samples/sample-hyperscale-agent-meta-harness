@@ -83,7 +83,7 @@ pub fn scratch(label: &str) -> PathBuf {
     }
 }
 
-/// One request as the server saw it (names lowercase; no body kept except for `POST /v1/runs`).
+/// One request as the server saw it (names lowercase; no body kept except for `POST /v1/direct/runs` and its check `POST /v1/direct/runs/check`).
 #[derive(Clone, Debug)]
 pub struct Seen {
     pub method: String,
@@ -744,11 +744,102 @@ impl Store for Mem {
             format!("SRCH#{}#{}", item.created_at, item.run_id),
         );
         let mut g = self.inner.lock().unwrap();
-        if g.index.contains_key(&key) {
-            return Ok(false);
+        // Every field of the start is set where it is not set yet (`if_not_exists`), so an item a tag write made first
+        // is completed, and a whole item is kept as it is.
+        if let Some(old) = g.index.get_mut(&key) {
+            if !old.prompt_head.is_empty() {
+                return Ok(false);
+            }
+            old.prompt_head = item.prompt_head.clone();
+            old.prompt_truncated = item.prompt_truncated;
+            old.repository = item.repository.clone();
+            old.last_activity = item.last_activity.clone();
+            if old.model.is_none() {
+                old.model = item.model.clone();
+            }
+            return Ok(true);
         }
         g.index.insert(key, item.clone());
         Ok(true)
+    }
+    /// Issue 567: the tag state of a run's search item, as the consistent `GetItem` of a tag edit reads it: the ids, the repository, the three
+    /// lists and the revision. `None` when the run has no item yet.
+    async fn get_run_tag_state(
+        &self,
+        owner: &str,
+        run: &RunItem,
+    ) -> Result<Option<control_api::handler::TagRead>, StoreError> {
+        let key = (
+            owner.to_string(),
+            format!("SRCH#{}#{}", run.created_at, run.run_id),
+        );
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .index
+            .get(&key)
+            .map(|i| control_api::handler::TagRead {
+                item: RunIndexItem {
+                    run_id: i.run_id.clone(),
+                    created_at: i.created_at.clone(),
+                    repository: i.repository.clone(),
+                    run_tags: i.run_tags.clone(),
+                    run_tags_user: i.run_tags_user.clone(),
+                    run_tags_off: i.run_tags_off.clone(),
+                    run_tags_rev: i.run_tags_rev,
+                    ..RunIndexItem::default()
+                },
+                unreadable: Vec::new(),
+            }))
+    }
+    /// Issue 567: the tag writers' `UpdateItem` on the run's search item, for the two forms the service sends: the start's tags
+    /// (`attribute_not_exists(#runTagsRev)`) and an edit (`... OR #runTagsRev = :r`). A list value sets its attribute, a REMOVE takes it away,
+    /// and every write raises the revision; a condition that does not hold is a lost race and writes nothing.
+    async fn put_run_tags(
+        &self,
+        owner: &str,
+        run: &RunItem,
+        spec: &control_api::handler::UpdateSpec,
+    ) -> Result<(), StoreError> {
+        use control_api::handler::Av;
+        let key = (
+            owner.to_string(),
+            format!("SRCH#{}#{}", run.created_at, run.run_id),
+        );
+        let mut g = self.inner.lock().unwrap();
+        let mut item = g.index.get(&key).cloned().unwrap_or_else(|| RunIndexItem {
+            run_id: run.run_id.clone(),
+            created_at: run.created_at.clone(),
+            ..RunIndexItem::default()
+        });
+        let expected = match spec.values.get(":r") {
+            Some(Av::N(n)) => Some(u32::try_from(*n).unwrap()),
+            _ => None,
+        };
+        let holds =
+            item.run_tags_rev.is_none() || (expected.is_some() && item.run_tags_rev == expected);
+        if !holds {
+            return Err(StoreError::Conflict);
+        }
+        let list = |alias: &str| match spec.values.get(alias) {
+            Some(Av::L(v)) => Some(v.clone()),
+            _ => None,
+        };
+        let removes = spec.expression.split(" REMOVE ").nth(1).unwrap_or_default();
+        let set_or_remove = |now: Option<Vec<String>>, alias: &str, name: &str| match list(alias) {
+            Some(v) => Some(v),
+            None if removes.contains(name) => None,
+            None => now,
+        };
+        item.run_tags_user = set_or_remove(item.run_tags_user, ":user", "#runTagsUser");
+        item.run_tags_off = set_or_remove(item.run_tags_off, ":off", "#runTagsOff");
+        if let Some(Av::S(parent)) = spec.values.get(":inh") {
+            item.run_tags_inh = Some(parent.clone());
+        }
+        item.run_tags_rev = Some(item.run_tags_rev.unwrap_or(0) + 1);
+        g.index.insert(key, item);
+        Ok(())
     }
     /// A cancel that keeps the work is recorded on the Run item, once, with its event; only for a run that is active.
     async fn record_cancel(
@@ -1626,6 +1717,11 @@ pub struct Faults {
     pub ack_route_missing: std::sync::atomic::AtomicBool,
     /// Issue 1262: `GET /v1/decisions` is answered as a stage of a release before the route: 404 `no such route`.
     pub decisions_missing: std::sync::atomic::AtomicBool,
+    /// Issue 21: `GET /v1/costs` is answered as a stage of a release before the route: 404 `no such route`.
+    pub costs_missing: std::sync::atomic::AtomicBool,
+    /// Review of issue 21: `GET /v1/costs` is answered as a stage of the protocol raise that declares the route and does not serve it: 422
+    /// `costs-not-served`.
+    pub costs_not_served: std::sync::atomic::AtomicBool,
     /// Events reads: answer 503 this many times.
     pub events_503: AtomicU32,
     /// The read of one run (`GET /v1/runs/{id}`, not its events): answer 500 this many times.
@@ -1790,7 +1886,7 @@ impl Fake {
             path: v1_path.clone(),
             query: query.clone(),
             headers: lower.clone(),
-            body: if v1_path == "/v1/direct/runs" {
+            body: if v1_path == "/v1/direct/runs" || v1_path == "/v1/direct/runs/check" {
                 body.to_vec()
             } else {
                 vec![]
@@ -1839,6 +1935,14 @@ impl Fake {
         }
         if v1_path == "/v1/decisions" && self.faults.decisions_missing.load(Ordering::SeqCst) {
             return api_error(404, "not-found", "no such route");
+        }
+        if v1_path == "/v1/costs" && self.faults.costs_missing.load(Ordering::SeqCst) {
+            return api_error(404, "not-found", "no such route");
+        }
+        if v1_path == "/v1/costs" && self.faults.costs_not_served.load(Ordering::SeqCst) {
+            let (code, message) =
+                harness_protocol::planned::not_served(harness_protocol::planned::NotServed::Costs);
+            return api_error(422, code, message);
         }
         if v1_path == "/v1/direct/runs/check" && self.faults.check_missing.load(Ordering::SeqCst) {
             return api_error(404, "not-found", "no such route");

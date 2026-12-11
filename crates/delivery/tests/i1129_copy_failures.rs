@@ -16,6 +16,7 @@ const HEAD: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
 fn evidence(copies: Option<DirectSnapshots>) -> DirectEvidence {
     DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         outcome: DirectOutcome::ReportedDone,
         label: DirectOutcome::ReportedDone.label().into(),

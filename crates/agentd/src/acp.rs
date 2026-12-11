@@ -217,6 +217,9 @@ struct ActivityState {
     tool_stuck: Option<u32>,
     /// What the driver holds the run for now ([`Activity::holding`]). Only the log line of a read cancel reads it.
     held_for: HeldFor,
+    /// Issue 274: the engine runs a call it announces `pending` ([`Activity::set_pending_runs`]); `false`, the default, counts only
+    /// `in_progress` as running.
+    pending_runs: bool,
 }
 
 /// What the driver holds the run for, as the log line of a read cancel names it. It is a note for that line alone:
@@ -285,13 +288,15 @@ const MAX_TRACKED_TOOLS: usize = 4096;
 impl ActivityState {
     /// A tool is running, or a person is deciding: silence then is not the provider's. A call that
     /// is only `pending` (announced, its input still streaming or awaiting approval) is the model
-    /// still generating, which the stall budget is sized for.
+    /// still generating, which the stall budget is sized for, unless the engine runs a call it announces
+    /// `pending`.
     fn outstanding(&self) -> bool {
-        self.held
-            || self
-                .tools
-                .values()
-                .any(|t| t.open && t.rank == TOOL_RUNNING)
+        self.held || self.tools.values().any(|t| self.running(t))
+    }
+
+    /// The call is open and running: `in_progress`, or `pending` for an engine that runs a call it announces `pending`.
+    fn running(&self, t: &ToolState) -> bool {
+        t.open && (t.rank == TOOL_RUNNING || (self.pending_runs && t.rank == TOOL_PENDING))
     }
 }
 
@@ -311,6 +316,7 @@ impl Activity {
                 tool_idle: None,
                 tool_stuck: None,
                 held_for: HeldFor::Nothing,
+                pending_runs: false,
             }),
             memory_ends: AtomicU32::new(0),
         })
@@ -331,11 +337,19 @@ impl Activity {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Sets the tool-idle limit: while a tool call is running (`in_progress`) and the engine sends no line at all for this long, [`watch`] ends
+    /// Sets the tool-idle limit: while a tool call is running (`in_progress`, or an open `pending` call of an engine that runs it,
+    /// [`set_pending_runs`](Self::set_pending_runs)) and the engine sends no line at all for this long, [`watch`] ends
     /// the stage. The provider-silence clock does not run while a tool call runs (a long test run is not the provider being silent), so
     /// this is the only bound on an engine whose tool call never returns. `None` (the default) leaves the stage to the run's deadline, as it always was.
     pub fn set_tool_idle(&self, limit: Option<Duration>) {
         self.lock().tool_idle = limit;
+    }
+
+    /// Issue 274: whether the engine runs a call it announces `pending` (`crate::engine::tools::EngineTools::pending_runs`). With `true`
+    /// an open `pending` call holds the silence clock as an `in_progress` one does, and the tool-idle limit counts it as running; a silence
+    /// after the call ended counts as before. The driver sets it from the run's engine; it outlives [`reset_for_stage`](Self::reset_for_stage).
+    pub fn set_pending_runs(&self, on: bool) {
+        self.lock().pending_runs = on;
     }
 
     /// The silence so far when the tool-idle limit is set and has been reached: a prompt is open, no person is deciding, a tool call is
@@ -343,7 +357,7 @@ impl Activity {
     pub fn tool_idle_exceeded(&self) -> Option<Duration> {
         let s = self.lock();
         let limit = s.tool_idle?;
-        if !s.armed || s.held || !s.tools.values().any(|t| t.open && t.rank == TOOL_RUNNING) {
+        if !s.armed || s.held || !s.tools.values().any(|t| s.running(t)) {
             return None;
         }
         let silent = Instant::now().saturating_duration_since(s.last);
@@ -445,8 +459,9 @@ impl Activity {
         self.lock().interrupted
     }
 
-    /// Tracks tool calls from a `session/update` by id. Only a call that reached `in_progress` holds
-    /// the stall clock open; `pending` (and no status, which ACP reads as pending) does not, and a
+    /// Tracks tool calls from a `session/update` by id. A call that reached `in_progress` holds
+    /// the stall clock open; `pending` (and no status, which ACP reads as pending) does not, unless the
+    /// engine runs a call it announces `pending` ([`set_pending_runs`](Self::set_pending_runs)), and a
     /// status never goes back, so `completed` and `failed` close a call whatever order the updates
     /// arrive in. An update with no status changes nothing.
     pub fn observe_update(&self, update: &Value) {
@@ -537,13 +552,10 @@ impl Activity {
         armed.then(|| u32::try_from(self.max_silent_gap().as_secs()).unwrap_or(u32::MAX))
     }
 
-    /// Tool calls that are running (`in_progress`) now.
+    /// Tool calls that are running (`in_progress`, or `pending` for an engine that runs a call it announces `pending`) now.
     pub fn tools_in_flight(&self) -> usize {
-        self.lock()
-            .tools
-            .values()
-            .filter(|t| t.open && t.rank == TOOL_RUNNING)
-            .count()
+        let s = self.lock();
+        s.tools.values().filter(|t| s.running(t)).count()
     }
 
     /// A person is deciding: the silence clock stops. [`silent_for`](Self::silent_for) is zero until

@@ -38,9 +38,12 @@ pub mod envelope;
 pub mod evidence;
 pub mod export;
 pub mod goal;
+pub mod image_rows;
 pub mod messages;
 pub mod orchestration;
 pub mod output_pins;
+/// Protocol 1.84.0: the checks, codes and words of the members declared before their features are built.
+pub mod planned;
 pub mod research;
 /// The exact-copy rule for stored third-party files.
 pub mod research_copy;

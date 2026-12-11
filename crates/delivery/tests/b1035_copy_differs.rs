@@ -121,6 +121,7 @@ fn staged(w: &World) -> String {
 fn lost(source: HeadSource, engine: Option<Engine>) -> DirectEvidence {
     let name = Engine::or_default(engine).display_name().to_string();
     DirectEvidence {
+        refused_storage_writes: 0,
         outcome: DirectOutcome::StoppedSessionLost,
         label: format!("{name} stopped: the session was lost"),
         detail: Some(DETAIL.into()),
@@ -813,6 +814,19 @@ fn git_that_cannot(root: &std::path::Path, word: &str) -> PathBuf {
     bin
 }
 
+/// Issue 761: `md` with the two `## Contents` lines of the risk report before the manifest line, as the packager writes them when the zip
+/// holds the report; nothing else of the file changes.
+fn with_risk_lines(md: &str) -> String {
+    let manifest = "- `MANIFEST.sha256`: ";
+    md.replace(
+        manifest,
+        &format!(
+            "- `RISK.md`: the advisory risk report of this change: the eight dimensions and the hard stops, by the policy of the base commit\n\
+             - `evidence/risk.json`: the same report as data, with the signals behind each floor\n{manifest}"
+        ),
+    )
+}
+
 const NOT_READ: &str = "Which of its files differ from Cline's last commit could not be read.";
 
 #[tokio::test]
@@ -830,7 +844,8 @@ async fn b1035_a_chain_or_a_tree_that_cannot_be_read_is_one_sentence_and_the_zip
     let (good_answer, good) = packaged(&w.p, &r).await;
     assert_eq!(good_answer["copyDiffers"]["state"], "done", "{good_answer}");
     // What the packager wrote for this request before it compared anything: the file without the section.
-    let before = render_evidence(&r);
+    // Issue 761: and the two lines of the risk report under `## Contents`.
+    let before = with_risk_lines(&render_evidence(&r));
     assert!(!before.contains(HEADING));
 
     for word in ["--first-parent", "diff-tree"] {
@@ -934,7 +949,12 @@ async fn b1035_a_run_delivered_from_its_final_bundle_gets_no_section_and_no_memb
     let (answer, entries) = packaged(&w.p, &r).await;
     let md = evidence_md(&entries);
     assert!(!md.contains(HEADING) && !md.contains("differ"), "{md}");
-    assert_eq!(md, render_evidence(&r), "the file is the request's alone");
+    // Issue 761: and the two lines of the risk report under `## Contents`.
+    assert_eq!(
+        md,
+        with_risk_lines(&render_evidence(&r)),
+        "the file is the request's alone, with the two lines of the risk report"
+    );
     let members: Vec<&str> = answer
         .as_object()
         .unwrap()

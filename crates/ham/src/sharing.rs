@@ -13,6 +13,7 @@
 
 use crate::api::Api;
 use crate::http::ControlPlane;
+use ham_core::backends::Followed;
 use ham_core::models::Model;
 use ham_core::request::{Origin, ResolvedRun};
 use ham_core::settings::Key;
@@ -67,14 +68,27 @@ fn read_of(
     }
 }
 
-/// `api` aimed at the backend a start goes to: the one it is aimed at already, else the one that holds `source` (the run a follow-up, a resume
-/// or a retry continues), else the default one. A client with one backend comes back as it is. `Err` is the refusal of a start that has no
-/// backend to go to, or that names another backend than the one that holds `source`; nothing was read or changed for it.
-pub async fn aimed<P: ControlPlane>(api: &Api<P>, source: Option<&str>) -> Result<Api<P>, String> {
+/// `api` aimed at the backend a start goes to: the one it is aimed at already, else the one that holds the runs of `source` (the run a follow-up,
+/// a resume or a retry continues, and the run a held start waits for, issue 1268), else the default one. A client with one backend comes back as
+/// it is. `Err` is the refusal of a start that has no backend to go to, or that names another backend than the one that holds those runs; nothing
+/// was read or changed for it.
+pub async fn aimed<P: ControlPlane>(api: &Api<P>, source: Followed<'_>) -> Result<Api<P>, String> {
     match api.plane().start_backend(api.target(), source).await {
         Ok(Some(alias)) => Ok(api.on(&alias)),
         Ok(None) => Ok(api.clone()),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The runs `request` follows (issue 1268): the one it continues and the one it waits for. The account read and switched is the one of the backend
+/// the run starts on, which is the backend of those runs.
+fn followed_by(request: &StartDirectRunRequest) -> Followed<'_> {
+    Followed {
+        continues: request.continue_from.as_ref().map(|c| c.run_id.as_str()),
+        waits_for: request
+            .start_when
+            .as_ref()
+            .and_then(|w| w.after_run.as_deref()),
     }
 }
 
@@ -146,7 +160,7 @@ pub async fn question<P: ControlPlane>(
     name: &str,
     id: &str,
 ) -> Result<Question, String> {
-    let api = aimed(api, None).await?;
+    let api = aimed(api, Followed::default()).await?;
     let s = survey_or_none(&api).await;
     let shown = Shown::of(&s);
     Ok(Question {
@@ -240,8 +254,7 @@ pub async fn preflight<P: ControlPlane>(
     let Some(model) = sharing_model(request) else {
         return Ok(untouched(api));
     };
-    let source = request.continue_from.as_ref().map(|c| c.run_id.as_str());
-    let api = aimed(api, source).await?;
+    let api = aimed(api, followed_by(request)).await?;
     let Some(s) = survey(&api).await else {
         return Ok(Cleared { api, note: None });
     };
@@ -280,8 +293,7 @@ pub async fn preflight_agreed<P: ControlPlane>(
     let Some(model) = sharing_model(request) else {
         return Ok(Agreed::Go(untouched(api)));
     };
-    let source = request.continue_from.as_ref().map(|c| c.run_id.as_str());
-    let api = aimed(api, source).await?;
+    let api = aimed(api, followed_by(request)).await?;
     let s = survey_or_none(&api).await;
     let now = Shown::of(&s);
     if now != *shown {
@@ -352,7 +364,7 @@ pub async fn preflight_stored<P: ControlPlane>(
     model: StoredModel<'_>,
     setting_on: bool,
 ) -> Result<Cleared<P>, String> {
-    let Ok(owner) = aimed(api, Some(run_id)).await else {
+    let Ok(owner) = aimed(api, Followed::continues(run_id)).await else {
         return Ok(untouched(api));
     };
     let model = match model {

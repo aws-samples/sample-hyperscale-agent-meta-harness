@@ -31,6 +31,7 @@ use agentd::direct::tools::server::{self, ServerHandle, Shared};
 use agentd::direct::tools::stats::Counters;
 use agentd::engine::LaunchSpec;
 use agentd::logging::MemoryLog;
+use rustix::io::Errno;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
@@ -1459,6 +1460,356 @@ fn the_strategies_agree_on_every_entry_of_a_generated_set() {
     assert!(compared > 200);
 }
 
+/// The entries of issue 1285 and what the user-space walk says of each: an escape through `..`, an inside entry through `..`, a missing one.
+fn i1285_entries(c: &Confine) -> [(&'static str, Outcome); 3] {
+    [
+        ("src/../../outside/secret.txt", Err(Refusal::Outside)),
+        ("src/../src", Ok(c.work.join("src"))),
+        ("nope.rs", Err(Refusal::Missing)),
+    ]
+}
+
+#[test]
+fn i1285_an_eagain_on_every_attempt_gives_the_answer_of_the_walk() {
+    // The kernel may answer EAGAIN to RESOLVE_BENEATH when a rename anywhere on the machine races a `..` (openat2(2), ERRORS). The forced
+    // answers stand in for that race, on every attempt the confinement makes and more.
+    let c = confine_fixture();
+    let roots = Roots::new(&c.work, Some(&c.ctx)).unwrap();
+    for (entry, want) in i1285_entries(&c) {
+        let walk = roots.resolve(entry, Strategy::Walk).map(|r| r.path);
+        assert_eq!(&walk, &want, "the walk, entry {entry:?}");
+        for strategy in [Strategy::Openat2, Strategy::Auto] {
+            for forced in [confine::EAGAIN_ATTEMPTS, confine::EAGAIN_ATTEMPTS + 5] {
+                confine::force_eagain_for_tests(forced);
+                let got = roots.resolve(entry, strategy).map(|r| r.path);
+                assert_eq!(
+                    got, walk,
+                    "strategy {strategy:?}, entry {entry:?}, EAGAIN forced on {forced} attempts: the walk says {walk:?}"
+                );
+                assert_eq!(
+                    confine::attempts_for_tests(),
+                    confine::EAGAIN_ATTEMPTS,
+                    "strategy {strategy:?}, entry {entry:?}: the kernel is asked {} times before the walk decides",
+                    confine::EAGAIN_ATTEMPTS
+                );
+                assert_eq!(
+                    confine::force_eagain_for_tests(0),
+                    0,
+                    "one resolve spends the forced answers"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn i1285_an_eagain_on_fewer_attempts_than_the_limit_gives_the_kernels_answer() {
+    if !confine::openat2_available() {
+        eprintln!("SKIPPED: no openat2, the kernel cannot answer after the retries");
+        return;
+    }
+    let c = confine_fixture();
+    let roots = Roots::new(&c.work, Some(&c.ctx)).unwrap();
+    for (entry, want) in i1285_entries(&c) {
+        for strategy in [Strategy::Openat2, Strategy::Auto] {
+            for forced in [1, confine::EAGAIN_ATTEMPTS - 1] {
+                confine::force_eagain_for_tests(forced);
+                let got = roots.resolve(entry, strategy).map(|r| r.path);
+                assert_eq!(
+                    &got, &want,
+                    "strategy {strategy:?}, entry {entry:?}, EAGAIN forced on {forced} attempts: the kernel says {want:?}"
+                );
+                // At least one attempt past the forced ones reached the kernel (a real EAGAIN of a busy machine may add more).
+                assert!(
+                    confine::attempts_for_tests() > forced,
+                    "strategy {strategy:?}, entry {entry:?}: the attempt after the {forced} forced EAGAIN answers is the kernel's, made {}",
+                    confine::attempts_for_tests()
+                );
+                assert_eq!(confine::force_eagain_for_tests(0), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn i1285_a_forced_eagain_stays_on_its_thread_and_is_spent_by_one_resolve() {
+    let c = confine_fixture();
+    let roots = Roots::new(&c.work, Some(&c.ctx)).unwrap();
+    let escape = "src/../../outside/secret.txt";
+    let strategy = if confine::openat2_available() {
+        Strategy::Openat2
+    } else {
+        Strategy::Auto
+    };
+    let set = std::sync::Barrier::new(2);
+    let looked = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let forced = s.spawn(|| {
+            confine::force_eagain_for_tests(confine::EAGAIN_ATTEMPTS + 1);
+            set.wait();
+            looked.wait();
+            let first = roots.resolve(escape, strategy).map(|r| r.path);
+            let left = confine::force_eagain_for_tests(0);
+            let inside = roots.resolve("src", strategy).map(|r| r.path);
+            (first, left, inside)
+        });
+        set.wait();
+        // The other thread has its count set: this thread has none and resolves as the kernel does.
+        let mine = confine::force_eagain_for_tests(0);
+        let here = roots.resolve(escape, strategy).map(|r| r.path);
+        let inside = roots.resolve("src/../src", strategy).map(|r| r.path);
+        looked.wait();
+        assert_eq!(
+            mine, 0,
+            "a count set on another thread is not this thread's"
+        );
+        assert_eq!(here, Err(Refusal::Outside));
+        assert_eq!(inside, Ok(c.work.join("src")));
+        let (first, left, after) = forced.join().unwrap();
+        assert_eq!(
+            first,
+            Err(Refusal::Outside),
+            "the thread with the forced EAGAIN gets the walk's answer"
+        );
+        assert_eq!(left, 0, "one resolve spends the forced answers");
+        assert_eq!(
+            after,
+            Ok(c.work.join("src")),
+            "the next resolve asks the kernel again"
+        );
+    });
+}
+
+// ---- the review of issue 1285: the kernel's own answers on a host without openat2 ------------------------------------------------------
+//
+// The build machines' containers answer `openat2` with ENOSYS, EPERM or EINVAL, so there the kernel's own answers never run and the
+// `Openat2` cases above print SKIPPED. The hidden hook `confine::force_answer_for_tests` makes the next attempt of one resolution answer
+// with a given errno, or open the entry the plain way (no RESOLVE flags) so the read-back runs without `openat2`. Every case below runs with
+// and without `openat2` and holds each answer to the one the user-space walk gives for the same entry.
+
+/// The answer of `strategy` for `entry` with `forced` set for that one resolve, after checking that the resolve spent it.
+fn d1285fix_forced(
+    roots: &Roots,
+    entry: &str,
+    strategy: Strategy,
+    forced: confine::ForcedAnswer,
+) -> Outcome {
+    assert_eq!(
+        confine::force_answer_for_tests(Some(forced)),
+        None,
+        "no forced answer was left over"
+    );
+    let got = roots.resolve(entry, strategy).map(|r| r.path);
+    assert_eq!(
+        confine::force_answer_for_tests(None),
+        None,
+        "strategy {strategy:?}, entry {entry:?}, {forced:?}: one resolve spends the forced answer"
+    );
+    got
+}
+
+/// The arms `Kernel::Resolved(p) => p` of `Strategy::Openat2` and of `Strategy::Auto` in `Roots::resolve`, and the arm `Ok(fd) => {` of
+/// `openat2_beneath` (an attempt that opened the path: the link read back from `/proc/self/fd`), in `crates/agentd/src/direct/tools/confine.rs`:
+/// the forced plain open stands in for the kernel's open, and the path read back is the one the walk gives.
+#[test]
+fn d1285fix_an_attempt_that_opened_the_path_reads_back_the_walks_path() {
+    let c = confine_fixture();
+    let roots = Roots::new(&c.work, Some(&c.ctx)).unwrap();
+    let w = &c.work;
+    for (entry, want) in [
+        (".", Ok(w.clone())),
+        ("src", Ok(w.join("src"))),
+        ("src/", Ok(w.join("src"))),
+        ("src/../src", Ok(w.join("src"))),
+        ("src/lib.rs", Ok(w.join("src/lib.rs"))),
+        ("inside_link/lib.rs", Ok(w.join("src/lib.rs"))),
+        ("a & b;c $HOME dir", Ok(w.join("a & b;c $HOME dir"))),
+    ] {
+        let walk = roots.resolve(entry, Strategy::Walk).map(|r| r.path);
+        assert_eq!(walk, want, "entry {entry:?}: the walk says {want:?}");
+        for strategy in [Strategy::Openat2, Strategy::Auto] {
+            let got = d1285fix_forced(&roots, entry, strategy, confine::ForcedAnswer::PlainOpen);
+            assert_eq!(
+                got, walk,
+                "strategy {strategy:?}, entry {entry:?}: the path read back is the walk's"
+            );
+        }
+    }
+}
+
+/// The arm `Kernel::NotAvailable => return Err(Refusal::NoOpenat2)` of `Strategy::Openat2` in `Roots::resolve` and the arm
+/// `Err(Errno::NOSYS | Errno::PERM | Errno::INVAL) => Ok(Kernel::NotAvailable)` of `openat2_beneath`, in
+/// `crates/agentd/src/direct/tools/confine.rs`: `Openat2` refuses with `NoOpenat2`, and `Auto` gives the walk's answer for the same entry.
+#[test]
+fn d1285fix_an_unavailable_answer_is_no_openat2_or_the_walks_answer() {
+    let c = confine_fixture();
+    let roots = Roots::new(&c.work, Some(&c.ctx)).unwrap();
+    for errno in [Errno::NOSYS, Errno::PERM, Errno::INVAL] {
+        for entry in ["src/../src", "src/../../outside/secret.txt", "nope.rs"] {
+            let walk = roots.resolve(entry, Strategy::Walk).map(|r| r.path);
+            let forced = confine::ForcedAnswer::Errno(errno);
+            assert_eq!(
+                d1285fix_forced(&roots, entry, Strategy::Openat2, forced),
+                Err(Refusal::NoOpenat2),
+                "entry {entry:?}, {errno:?}: Openat2 alone has no answer"
+            );
+            assert_eq!(
+                d1285fix_forced(&roots, entry, Strategy::Auto, forced),
+                walk,
+                "entry {entry:?}, {errno:?}: Auto takes the walk's answer"
+            );
+        }
+    }
+}
+
+/// The arms `Err(Errno::XDEV | Errno::LOOP) => Err(Refusal::Outside)`, `Err(Errno::NOENT | Errno::NOTDIR) => Err(Refusal::Missing)` and
+/// `Err(_) => Err(Refusal::Unreadable)` of the attempt in `openat2_beneath` (`crates/agentd/src/direct/tools/confine.rs`), for `Openat2` and
+/// `Auto`: each forced errno is the kernel's answer for an entry, and the refusal is the one the walk gives for that entry. The over-long name
+/// is unreadable to the walk on every host.
+#[test]
+fn d1285fix_a_forced_errno_gives_the_walks_refusal() {
+    let c = confine_fixture();
+    let roots = Roots::new(&c.work, Some(&c.ctx)).unwrap();
+    let long = "n".repeat(300);
+    let cases: [(&str, Errno, Refusal); 9] = [
+        (
+            "src/../../outside/secret.txt",
+            Errno::XDEV,
+            Refusal::Outside,
+        ),
+        ("link_file", Errno::XDEV, Refusal::Outside),
+        ("loop_a", Errno::LOOP, Refusal::Outside),
+        ("nope.rs", Errno::NOENT, Refusal::Missing),
+        ("src/nope", Errno::NOENT, Refusal::Missing),
+        ("src/lib.rs/", Errno::NOTDIR, Refusal::Missing),
+        (&long, Errno::NAMETOOLONG, Refusal::Unreadable),
+        (&long, Errno::ACCESS, Refusal::Unreadable),
+        (&long, Errno::IO, Refusal::Unreadable),
+    ];
+    for (entry, errno, want) in cases {
+        let walk = roots.resolve(entry, Strategy::Walk).map(|r| r.path);
+        assert_eq!(walk, Err(want), "entry {entry:?}: the walk says {want:?}");
+        for strategy in [Strategy::Openat2, Strategy::Auto] {
+            let forced = confine::ForcedAnswer::Errno(errno);
+            assert_eq!(
+                d1285fix_forced(&roots, entry, strategy, forced),
+                walk,
+                "strategy {strategy:?}, entry {entry:?}, {errno:?}: the kernel's answer is the walk's refusal"
+            );
+        }
+    }
+}
+
+/// The arm `Err(_) => return Ok(Kernel::NotAvailable)` of the open of the root in `openat2_beneath` (`crates/agentd/src/direct/tools/confine.rs`:
+/// the root cannot be opened), with no forced answer: the work tree is replaced by a link to itself after the roots were made, so its open
+/// fails with ELOOP on every host. `Openat2` refuses with `NoOpenat2`, `Auto` gives the walk's answer, and a forced answer set before such
+/// a resolve is spent by it all the same.
+#[test]
+fn d1285fix_a_root_that_cannot_be_opened_is_no_openat2_or_the_walks_answer() {
+    let base = canon(&common::scratch("rg-confine-root"));
+    let work = base.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let roots = Roots::new(&work, None).unwrap();
+    std::fs::remove_dir(&work).unwrap();
+    std::os::unix::fs::symlink("work", &work).unwrap();
+    for entry in [".", "src", "../outside"] {
+        let walk = roots.resolve(entry, Strategy::Walk).map(|r| r.path);
+        assert_eq!(
+            roots.resolve(entry, Strategy::Openat2).map(|r| r.path),
+            Err(Refusal::NoOpenat2),
+            "entry {entry:?}: the root cannot be opened"
+        );
+        assert_eq!(
+            roots.resolve(entry, Strategy::Auto).map(|r| r.path),
+            walk,
+            "entry {entry:?}: Auto takes the walk's answer"
+        );
+    }
+    let forced = confine::ForcedAnswer::Errno(Errno::XDEV);
+    assert_eq!(
+        d1285fix_forced(&roots, "src", Strategy::Openat2, forced),
+        Err(Refusal::NoOpenat2)
+    );
+}
+
+/// The `Kernel::NotAvailable` side of `.map_or(Kernel::NotAvailable, Kernel::Resolved)` after the read-back in `openat2_beneath` (an opened path
+/// whose read-back cannot be trusted: `!p.to_string_lossy().ends_with(" (deleted)")` is false), and the arm
+/// `Kernel::NotAvailable => return Err(Refusal::NoOpenat2)` of `Strategy::Openat2` again, in `crates/agentd/src/direct/tools/confine.rs`:
+/// a file whose name ends in ` (deleted)` reads back like a deleted file, so `Openat2` refuses with `NoOpenat2` and `Auto` gives the walk's
+/// path, with the forced plain open and with no forced answer (the kernel's own `openat2` where it is offered, `NoOpenat2` and the walk where
+/// it is not).
+#[test]
+fn d1285fix_a_read_back_that_looks_deleted_is_no_openat2_or_the_walks_answer() {
+    let c = confine_fixture();
+    let roots = Roots::new(&c.work, Some(&c.ctx)).unwrap();
+    let entry = "gone (deleted)";
+    std::fs::write(c.work.join(entry), "x\n").unwrap();
+    let walk = roots.resolve(entry, Strategy::Walk).map(|r| r.path);
+    assert_eq!(
+        walk,
+        Ok(c.work.join(entry)),
+        "the walk takes the name as it is"
+    );
+    let forced = confine::ForcedAnswer::PlainOpen;
+    assert_eq!(
+        d1285fix_forced(&roots, entry, Strategy::Openat2, forced),
+        Err(Refusal::NoOpenat2)
+    );
+    assert_eq!(d1285fix_forced(&roots, entry, Strategy::Auto, forced), walk);
+    assert_eq!(
+        roots.resolve(entry, Strategy::Openat2).map(|r| r.path),
+        Err(Refusal::NoOpenat2)
+    );
+    assert_eq!(roots.resolve(entry, Strategy::Auto).map(|r| r.path), walk);
+}
+
+/// The hook itself: a forced answer set on one thread changes no answer on another and is spent by one resolve, and the forced `EAGAIN`
+/// answers of `force_eagain_for_tests` come before it.
+#[test]
+fn d1285fix_a_forced_answer_stays_on_its_thread_and_follows_the_forced_eagain() {
+    let c = confine_fixture();
+    let roots = Roots::new(&c.work, Some(&c.ctx)).unwrap();
+    let inside = "src/../src";
+    let set = std::sync::Barrier::new(2);
+    let looked = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let other = s.spawn(|| {
+            confine::force_answer_for_tests(Some(confine::ForcedAnswer::Errno(Errno::XDEV)));
+            set.wait();
+            looked.wait();
+            let first = roots.resolve(inside, Strategy::Openat2).map(|r| r.path);
+            (first, confine::force_answer_for_tests(None))
+        });
+        set.wait();
+        let mine = confine::force_answer_for_tests(None);
+        let here = roots.resolve(inside, Strategy::Auto).map(|r| r.path);
+        looked.wait();
+        assert_eq!(
+            mine, None,
+            "a forced answer set on another thread is not this thread's"
+        );
+        assert_eq!(here, Ok(c.work.join("src")));
+        let (first, left) = other.join().unwrap();
+        assert_eq!(
+            first,
+            Err(Refusal::Outside),
+            "the thread with the forced answer gets it"
+        );
+        assert_eq!(left, None, "one resolve spends the forced answer");
+    });
+    // Two forced EAGAIN answers, then the forced open: three attempts, and the walk's path.
+    confine::force_eagain_for_tests(2);
+    let got = d1285fix_forced(
+        &roots,
+        inside,
+        Strategy::Openat2,
+        confine::ForcedAnswer::PlainOpen,
+    );
+    assert_eq!(got, Ok(c.work.join("src")));
+    assert_eq!(confine::attempts_for_tests(), 3);
+    assert_eq!(confine::force_eagain_for_tests(0), 0);
+}
+
 #[tokio::test]
 async fn a_refused_path_never_starts_rg_and_names_no_path() {
     let f = Fake::script("echo started > '{BASE}/started.txt'\nexit 1");
@@ -1942,10 +2293,17 @@ async fn invalid_input_is_a_plain_usage_error() {
         let text = text_of(&answer);
         assert!(text.starts_with("error: usage:"), "{what}: {text}");
         assert_eq!(answer["result"]["isError"], true, "{what}");
-        assert!(
-            !text.contains("xxxxxxxxxx") && !text.contains("bogus"),
-            "{what}: {text}"
-        );
+        assert!(!text.contains("xxxxxxxxxx"), "{what}: {text}");
+        // Issue 602: an unknown member with a plain name (letters, digits, `_`, at most 40) is named, with every allowed member; a value never is.
+        if what == "an unknown member" {
+            assert!(
+                text.starts_with("error: usage: unknown member bogus (allowed: pattern, ")
+                    && text.ends_with("includeHidden, includeIgnored)"),
+                "{what}: {text}"
+            );
+        } else {
+            assert!(!text.contains("bogus"), "{what}: {text}");
+        }
     }
     assert!(s.fake.record("started.txt").is_none(), "rg never ran");
 }

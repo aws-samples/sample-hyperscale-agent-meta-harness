@@ -196,6 +196,8 @@ export class DeliveryStack extends Stack {
       // The record of what a passing delivery changed (crates/delivery/src/changes.rs), which control-api's head route reads for the follow-up
       // digest. One key, beside the verified bundle; control-api already reads runs/*/deliverable/*.
       { Sid: "WriteChangeRecord", Effect: "Allow", Action: "s3:PutObject", Resource: `${bucket}/runs/*/deliverable/changes.json` },
+      // Issue 761: the advisory risk record of a passing delivery (crates/delivery/src/risk.rs, `risk_key`), beside the change record.
+      { Sid: "WriteRiskRecord", Effect: "Allow", Action: "s3:PutObject", Resource: `${bucket}/runs/*/deliverable/risk.json` },
       // Issue 470: the record of a flattened export (crates/delivery/src/export.rs), beside the verified bundle it describes. push-pr and the
       // packager need no grant for it: they read the export commit from the verified bundle.
       { Sid: "WriteExportRecord", Effect: "Allow", Action: "s3:PutObject", Resource: `${bucket}/runs/*/deliverable/export.json` },
@@ -257,6 +259,21 @@ export class DeliveryStack extends Stack {
       });
     }
 
+    // Issue 455: the intent record of a follow-up run (FOLLOWUP#<runId> / META), written once with a conditional put before the pull
+    // request is created and read back by a retry; a key family of its own, so this grant reaches no Run item. It is a managed policy
+    // attached to repo-gateway alone, not a statement of the inline policy: the inline policies of a role share one IAM quota of 10,240
+    // characters, which the repository grants fill as the repository-name rule grows (test/delivery-repo-names.test.ts keeps them
+    // under 9,500), and a managed policy has a quota of its own (6,144 characters). A managed policy takes no tags in CloudFormation.
+    const followUp = new iam.CfnManagedPolicy(this, "RepoGatewayFollowUpPolicy", {
+      managedPolicyName: `${names.role(cfg, "repo-gateway")}-follow-up`,
+      roles: [(roles["repo-gateway"] as iam.CfnRole).ref],
+      policyDocument: {
+        Version: "2012-10-17",
+        Statement: [{ Sid: "FollowUpIntents", Effect: "Allow", Action: ["dynamodb:GetItem", "dynamodb:PutItem"], Resource: table,
+          Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["FOLLOWUP#*"] } } }],
+      },
+    });
+
     this.prCheck(cfg, granted);
 
     if (props.deliveryImage === undefined) return;
@@ -285,6 +302,8 @@ export class DeliveryStack extends Stack {
         } },
       });
       this.functionArns[name] = fn.attrArn;
+      // A follow-up's delivery needs the intent record: the gateway function is created only once its managed policy is attached.
+      if (name === "repo-gateway") fn.addResourceDependency(followUp);
       new CfnOutput(this, `${id}Arn`, { value: fn.attrArn, description: `${name} function (Step Functions task target)` });
     }
   }

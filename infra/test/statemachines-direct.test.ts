@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 
 // Direct run: the structure of statemachines/direct.asl.json, the run machine of stage `direct`.
-// The machine is 28 states and 14 Tasks (the last a Fail state); run-session decides every step and the machine only routes. After each session
+// The machine is 29 states and 15 Tasks (the last a Fail state); run-session decides every step and the machine only routes. After each session
 // `NextSlice` asks run-session whether another follows, and the one cycle of the graph (StartSession, HasResult, Recover, NextSlice, SliceChoice,
 // ResetSession) is that loop. A session that left no result passes `Recover` on its way to `NextSlice`.
 // The behavior of the paths is tested in crates/run-session/tests/machine.rs and slice_loop.rs, which walk this same file over fakes of its four Lambdas.
@@ -23,9 +23,9 @@ function targets(st: any): string[] {
 }
 
 describe("direct.asl.json: shape", () => {
-  test("28 states, 14 of them Tasks, and the machine has a timeout of the longest total a run may ask for plus the delivery", () => {
-    expect(names.length).toBe(28);
-    expect(names.filter((n) => states[n].Type === "Task").length).toBe(14);
+  test("29 states, 15 of them Tasks, and the machine has a timeout of the longest total a run may ask for plus the delivery", () => {
+    expect(names.length).toBe(29);
+    expect(names.filter((n) => states[n].Type === "Task").length).toBe(15);
     expect(def.StartAt).toBe("Name");
     // 30 days (MAX_MAX_RUN_S) and ten hours for the stage preparation and the delivery
     expect(def.TimeoutSeconds).toBe(30 * 24 * 3600 + 36_000);
@@ -107,6 +107,38 @@ describe("direct.asl.json: what it does not hold", () => {
     for (const banned of ["verified", "tested", "gated", "evaluated"]) {
       expect(new RegExp(`\\b${banned}\\b`, "i").test(comments), banned).toBe(false);
     }
+  });
+});
+
+// Issue 762 (review of run D762, finding 1): the model-scored part of the risk report runs between a passing validation and the delivery. The
+// run-session op `score-risk` reads the validator's fixed report and change record, asks the utility model once and writes the record the packager
+// merges. Its answer is dropped and every failure goes on to HasPr, so the step can never block or change a delivery.
+describe("direct.asl.json: the ScoreRisk state", () => {
+  test("d762fix_a_passing_validation_goes_to_ScoreRisk_and_ScoreRisk_goes_on_to_HasPr", () => {
+    expect(states.ValidationOutcome.Choices).toEqual([{ Variable: "$.validated.result.pass", BooleanEquals: true, Next: "ScoreRisk" }]);
+    expect(states.ValidationOutcome.Default).toBe("Repair");
+    const s = states.ScoreRisk;
+    expect(s.Type).toBe("Task");
+    expect(s.Resource).toBe("arn:aws:states:::lambda:invoke");
+    expect(s.Parameters).toEqual({
+      FunctionName: "${RunSessionArn}",
+      Payload: { op: "score-risk", "runId.$": "$.runId", "headSha.$": "$.plan.result.validate.headSha" },
+    });
+    expect(s.Next).toBe("HasPr");
+    // Only HasPr is reached from it: no other state names ScoreRisk, and HasPr is entered from ScoreRisk alone.
+    expect(names.filter((n) => targets(states[n]).includes("ScoreRisk"))).toEqual(["ValidationOutcome"]);
+    expect(names.filter((n) => targets(states[n]).includes("HasPr"))).toEqual(["ScoreRisk"]);
+  });
+
+  test("d762fix_ScoreRisk_drops_its_answer_retries_Lambda_errors_and_catches_everything_into_HasPr_within_about_90_s", () => {
+    const s = states.ScoreRisk;
+    expect(s.ResultPath).toBeNull();
+    expect(s.ResultSelector).toBeUndefined();
+    expect(s.TimeoutSeconds).toBeGreaterThanOrEqual(60);
+    expect(s.TimeoutSeconds).toBeLessThanOrEqual(120);
+    expect(s.Retry).toEqual([expect.objectContaining({ ErrorEquals: ["Lambda.ServiceException", "Lambda.TooManyRequestsException", "Lambda.SdkClientException"] })]);
+    expect(JSON.stringify(s.Retry)).not.toContain("States.ALL");
+    expect(s.Catch).toEqual([{ ErrorEquals: ["States.ALL"], ResultPath: null, Next: "HasPr" }]);
   });
 });
 
@@ -265,16 +297,17 @@ describe("direct.asl.json: retries, catches and timeouts", () => {
     expect(states.RunMachineFailed.Next).toBeUndefined();
   });
 
-  test("a failed pull request push does not block; every other catch lands in Blocked, Plan or the slice decision, except the one from Name into Prepare", () => {
+  test("a failed pull request push does not block; every other catch lands in Blocked, Plan or the slice decision, except the one from Name into Prepare and the one from ScoreRisk into HasPr", () => {
     expect(states.PushPullRequest.Catch[0].Next).toBe("PrFailed");
     expect(states.PushPullRequest.Catch[0].ResultPath).toBe("$.prFailure");
     for (const n of lambdaTasks) {
-      if (n === "PushPullRequest" || n === "StartSession" || n === "Recover" || n === "NextSlice" || n === "Blocked" || n === "Name") continue;
+      if (n === "PushPullRequest" || n === "StartSession" || n === "Recover" || n === "NextSlice" || n === "Blocked" || n === "Name" || n === "ScoreRisk") continue;
       for (const c of states[n].Catch ?? []) expect(c.Next, n).toBe("Blocked");
     }
     // The one exception: a label is not worth a blocked run, so a Name that fails goes on to Prepare with the input it had.
     const exceptions = lambdaTasks.flatMap((n) => (states[n].Catch ?? []).filter((c: any) => !["Blocked", "Plan", "HasResult", "NextSlice", "PrFailed", "RunMachineFailed"].includes(c.Next)).map((c: any) => `${n} -> ${c.Next}`));
-    expect(exceptions).toEqual(["Name -> Prepare"]);
+    // Issue 762: the model's part of the risk report is not worth a blocked run either, so a ScoreRisk that fails goes on to HasPr.
+    expect(exceptions).toEqual(["Name -> Prepare", "ScoreRisk -> HasPr"]);
   });
 
   test("the run-session ops retry its conflict, its unavailability and Lambda's errors; the delivery Lambdas their Unavailable", () => {

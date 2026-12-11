@@ -1,5 +1,5 @@
 // Orchestration stack of stage `direct`: the `run-session` Lambda, the Standard state
-// machine `hamh-direct-run` (statemachines/direct.asl.json, 28 states), and what clears a run whose execution ended ABORTED, FAILED or
+// machine `hamh-direct-run` (statemachines/direct.asl.json, 29 states), and what clears a run whose execution ended ABORTED, FAILED or
 // TIMED_OUT: the EventBridge rule `hamh-direct-run-ended` starts the small Standard machine `hamh-direct-run-ended`
 // (statemachines/direct-run-ended.asl.json), which calls run-session every five minutes until it answers. An asynchronous Lambda target
 // gives up after two retries in three minutes, so a run whose execution failed while the function could not start would stay `active`.
@@ -7,13 +7,14 @@
 // run-session is the only Lambda that invokes the worker runtime and mints `harness-worker-session` credentials. It holds no CodeBuild, CodeCommit or
 // Step Functions grant other than `StartWaitingRun` (issue 1205: StartExecution of the run machine alone, for a run held with --after the run that
 // finalize delivered, found with `WaitingRuns`, a Query of the index GSI1 alone), and one Bedrock grant: `InvokeUtilityModel`, `bedrock:InvokeModel` on the ARNs of the utility model that
-// `HAMH_UTILITY_MODEL` selects (config.ts `resolveUtilityModel`), for the run names; absent when the setting is `off`. The machine's first state
+// `HAMH_UTILITY_MODEL` selects (config.ts `resolveUtilityModel`), for the helper calls (run names, tags, prompt help, risk scoring); absent when the setting is `off`. The machine's first state
 // asks run-session to name the run without waiting, so the function has an event config (one retry, ten minutes). The machine's role may invoke
 // run-session and the three delivery Lambdas, which are
 // addressed by name so this stack has no reference to the delivery stack. When the utility model also writes run tags,
 // run-session holds one more statement, `TagVocabulary`: a Query of the owner partitions that can read the tag attributes only. The runtime ARN comes from the SSM parameter the runtimes
 // stack writes, read by `start-session` when a session starts (never at function start); the policy names the exact runtime ARN and its
-// endpoints (weak cross-stack reads).
+// endpoints (weak cross-stack reads). Issue 762: the state `ScoreRisk` asks run-session's op `score-risk` for the model part of the risk report; the role
+// reads `deliverable/risk.json` and `deliverable/changes.json` and writes `evidence/risk-model.json` (`RiskRecords`, `RiskModelRecord`).
 import { Annotations, CfnOutput, Stack, type StackProps } from "aws-cdk-lib";
 import * as events from "aws-cdk-lib/aws-events";
 import * as iam from "aws-cdk-lib/aws-iam";
@@ -127,6 +128,7 @@ export class DirectOrchestrationStack extends Stack {
 
     const runStateMachineName = names.stateMachine(cfg, "run");
     const runMachineArn = `arn:aws:states:${region}:${ACCOUNT}:stateMachine:${runStateMachineName}`;
+    const holdMachineArn = `arn:aws:states:${region}:${ACCOUNT}:stateMachine:${names.stateMachine(cfg, "hold")}`;
 
     const statements: Statement[] = [
       // The Run, Goal, Agent and Turn items and the events: Get, Put and Update (the status transactions are authorized item by item).
@@ -145,6 +147,13 @@ export class DirectOrchestrationStack extends Stack {
       { Sid: "StartWaitingRun", Effect: "Allow", Action: ["states:StartExecution"], Resource: runMachineArn },
       // The run's stored request (the prompt and the rules live there only).
       { Sid: "RunInputs", Effect: "Allow", Action: ["s3:GetObject"], Resource: `${bucketArn}/runs/*/input/request.json` },
+      // Row R43: the hold's look writes the next run of a series (crates/run-session/src/series.rs, write_next): the conditional put
+      // (If-None-Match: *) of the copy of the stored request, Blobs::put_if_absent. GetObject on the key is RunInputs; the data key through S3 is
+      // DataKeyThroughServices. The one key of a run's request: nothing else under input/.
+      { Sid: "SeriesRequestCopy", Effect: "Allow", Action: ["s3:PutObject"], Resource: `${bucketArn}/runs/*/input/request.json` },
+      // Row R43: the same write then starts the next run's hold execution (series.rs, write_next: Sessions::start_hold on the hold machine).
+      // The hold machine alone, its ARN built from its name as runMachineArn is (hold.attrArn would make a dependency cycle).
+      { Sid: "StartSeriesHold", Effect: "Allow", Action: ["states:StartExecution"], Resource: holdMachineArn },
       // Issue 1157: at a run's end the files ham uploaded into the run's own input are deleted, unless its start kept them. The prefix of one
       // run id (26 characters), as control-api's grant to write them names it; the listing is ListForAbsentKeys.
       { Sid: "RemoveRunUploads", Effect: "Allow", Action: ["s3:DeleteObject"], Resource: `${bucketArn}/runs/${"?".repeat(26)}/input/upload/*` },
@@ -171,6 +180,11 @@ export class DirectOrchestrationStack extends Stack {
       // The checked copy of the clean-checkout test report: plan-delivery writes it create-only and the packager zips it into evidence/.
       // One key, as narrow as the decision file's. Without it the write is refused in a deployed stage.
       { Sid: "TestReportEvidence", Effect: "Allow", Action: ["s3:PutObject", "s3:GetObject"], Resource: `${bucketArn}/runs/*/evidence/test-report.json` },
+      // Issue 762: the op score-risk (state ScoreRisk) reads the bundle validator's fixed risk report and change record of the run, and writes the
+      // model's record among the run's evidence objects, which the packager zips. These keys only: no write under deliverable/, no read of the record back.
+      { Sid: "RiskRecords", Effect: "Allow", Action: ["s3:GetObject"],
+        Resource: [`${bucketArn}/runs/*/deliverable/risk.json`, `${bucketArn}/runs/*/deliverable/changes.json`] },
+      { Sid: "RiskModelRecord", Effect: "Allow", Action: ["s3:PutObject"], Resource: `${bucketArn}/runs/*/evidence/risk-model.json` },
       { Sid: "DataKeyThroughServices", Effect: "Allow", Action: ["kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey"],
         Resource: security.dataKeyArn,
         Condition: { StringEquals: { "kms:ViaService": [`dynamodb.${region}.amazonaws.com`, `s3.${region}.amazonaws.com`] } } },
@@ -191,6 +205,13 @@ export class DirectOrchestrationStack extends Stack {
       ...runtimeStatements,
       ...instancesStatements,
       { Sid: "RuntimeArn", Effect: "Allow", Action: ["ssm:GetParameter"], Resource: parameterArn },
+      // Issue 1247 part B: the protocol of the image of each worker runtime version, which the deploy writes once per version it makes
+      // (`/hamh/<stage>/<runtime>-protocol/v<N>`, beside the runtime ARN parameter) and run-session reads when it pins a run (crates/run-session/src/aws.rs
+      // `protocol_parameter`). GetParameter on those names only; the same statement with or without the Instances part.
+      { Sid: "ImageProtocols", Effect: "Allow", Action: ["ssm:GetParameter"], Resource: [
+        `arn:aws:ssm:${region}:${ACCOUNT}:parameter${names.protocolParameterPrefix(cfg, "worker-python")}v*`,
+        `arn:aws:ssm:${region}:${ACCOUNT}:parameter${names.protocolParameterPrefix(cfg, "worker-python-instances")}v*`,
+      ] },
       // The hold's look reads the stage's deploy lock before it starts a held run (crates/run-session/src/hold.rs), as control-api reads it
       // before a start: GetParameter on that one parameter.
       { Sid: "DeployLockParameter", Effect: "Allow", Action: ["ssm:GetParameter"],

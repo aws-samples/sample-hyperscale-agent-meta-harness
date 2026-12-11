@@ -1,0 +1,18 @@
+# codex-acp, the ACP adapter of Codex: a stdio ACP agent server that starts the Codex App Server. It has no release binaries: the npm tarball is the artifact, and
+# its one bundle `package/dist/index.js` (esbuild, every dependency inside except @openai/codex) is platform-independent JavaScript, so one [assets.any] table serves
+# every platform. The worker image runs it with the image's pinned Node and points CODEX_PATH at the pinned Codex binary. The pin equals engine/lock.toml
+# [codex-acp]; `engine-fetch check` fails when they differ. Pair rule: this release declares @openai/codex ^0.172.0 and its package-lock resolves 0.172.0, so it
+# pairs with codex.toml at 0.172.0. The two pins move together, never one alone (engine/lock.toml [codex-acp] codexVersion equals [codex] version).
+schema = "1"
+name = "codex-acp"
+kind = "release-asset"
+license = "Apache-2.0"
+recipe = "none"
+version = "2.13.0"
+description = "codex-acp 2.13.0 npm tarball, the ACP adapter of Codex 0.172.0: the bundle dist/index.js for every platform"
+
+[assets.any]
+url = "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.13.0.tgz"
+sha256 = "e5a78d89c049708e8d38aa121e4dbdaf30f12e8caa0ab85c65cc31c1adab6d98"
+member = "package/dist/index.js"
+member_sha256 = "a1c465ed2667750c1edf30dd459889bb975f7e011a48ea5f64463687ffe4a23b"

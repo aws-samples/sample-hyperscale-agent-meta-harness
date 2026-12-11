@@ -9,8 +9,9 @@ use base64::Engine as _;
 use delivery::aws::{CodeCommitApi, CodeCommitRemotes, DynamoTable, S3Blobs};
 use delivery::credential::{AwsKeys, git_credential};
 use delivery::error::DeliveryError;
+use delivery::follow_up::{Aim, FollowUpIntent};
 use delivery::gateway::{CodeCommit, Created, NewComment, NewPullRequest, Remotes};
-use delivery::ports::{Allowlist, Artifacts, Blobs, PutMeta};
+use delivery::ports::{Allowlist, Artifacts, Blobs, FollowUpIntents, PutMeta};
 use harness_protocol::store::{ArtifactItem, ArtifactKind, RepoAllowItem};
 use harness_protocol::target::E2E_REGION;
 use serde_json::{Value, json};
@@ -899,6 +900,73 @@ async fn an_artifact_id_holding_another_item_is_an_error() {
         err.to_string().contains("ART#zip-0123456789abcdef0123"),
         "{err}"
     );
+}
+
+fn intent() -> FollowUpIntent {
+    FollowUpIntent {
+        run_id: RUN.into(),
+        old_run_id: "01K5ZQ4T8M3N6P7R9S0V1W2X4Z".into(),
+        recorded_head: "a".repeat(40),
+        old_pull_request_url: Some(format!(
+            "https://us-west-2.console.aws.amazon.com/codesuite/codecommit/repositories/{REPO}/pull-requests/1/details?region=us-west-2"
+        )),
+        head_sha: "b".repeat(40),
+        destination_ref: "refs/heads/harness/01K5ZQ4T8M3N6P7R9S0V1W2X4Z".into(),
+        aim: Aim::OldBranch,
+        pr_merged: false,
+        in_history: false,
+        written_at: "2026-09-25T12:00:00Z".into(),
+    }
+}
+
+#[tokio::test]
+async fn i455_the_intent_record_is_a_conditional_put_under_the_runs_own_key_and_an_existing_one_is_read_back()
+ {
+    let stored = json!({"Item": {
+        "PK": {"S": format!("FOLLOWUP#{RUN}")}, "SK": {"S": "META"}, "runId": {"S": RUN},
+        "oldRunId": {"S": "01K5ZQ4T8M3N6P7R9S0V1W2X4Z"}, "recordedHead": {"S": "a".repeat(40)},
+        "oldPullRequestUrl": {"S": intent().old_pull_request_url.unwrap()}, "headSha": {"S": "b".repeat(40)},
+        "destinationRef": {"S": "refs/heads/main"}, "aim": {"S": "merged"}, "prMerged": {"BOOL": true},
+        "inHistory": {"BOOL": false}, "writtenAt": {"S": "2026-09-25T11:00:00Z"}
+    }})
+    .to_string();
+    // A new record: the put; an existing one: the refused put and a consistent read; then a read of the run's record.
+    let r = replay(vec![
+        (200, J10, "{}"),
+        (400, J10, CCF),
+        (200, J10, &stored),
+        (200, J10, "{}"),
+    ]);
+    let t = table(&r);
+    assert_eq!(t.put_follow_up_intent(&intent()).await.unwrap(), None);
+    let existing = t.put_follow_up_intent(&intent()).await.unwrap().unwrap();
+    assert_eq!(existing.destination_ref, "refs/heads/main");
+    assert_eq!(existing.aim, Aim::Merged);
+    assert!(existing.pr_merged);
+    assert_eq!(t.follow_up_intent(RUN).await.unwrap(), None);
+    let b = bodies(&r);
+    assert_eq!(b[0]["ConditionExpression"], "attribute_not_exists(PK)");
+    assert_eq!(b[0]["Item"]["PK"]["S"], format!("FOLLOWUP#{RUN}"));
+    assert_eq!(b[0]["Item"]["SK"]["S"], "META");
+    assert_eq!(b[0]["Item"]["aim"]["S"], "old-branch");
+    assert_eq!(
+        b[0]["Item"]["destinationRef"]["S"],
+        "refs/heads/harness/01K5ZQ4T8M3N6P7R9S0V1W2X4Z"
+    );
+    for read in [&b[2], &b[3]] {
+        assert_eq!(read["Key"]["PK"]["S"], format!("FOLLOWUP#{RUN}"));
+        assert_eq!(read["Key"]["SK"]["S"], "META");
+        assert_eq!(read["ConsistentRead"], true);
+    }
+    assert_eq!(b.len(), 4);
+}
+
+#[tokio::test]
+async fn i455_an_intent_record_that_cannot_be_written_is_unavailable() {
+    let throttled = r#"{"__type":"com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException","message":"Rate exceeded"}"#;
+    let r = replay(vec![(400, J10, throttled)]);
+    let err = table(&r).put_follow_up_intent(&intent()).await.unwrap_err();
+    assert!(matches!(err, DeliveryError::Unavailable(_)), "{err:?}");
 }
 
 // ---- the pull request of a follow-up run --------------------------------------------------------------------

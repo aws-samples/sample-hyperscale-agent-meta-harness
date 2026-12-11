@@ -16,7 +16,7 @@ use crate::common;
 use common::*;
 use delivery::checks::{pr_console_url, pull_request_id_in};
 use delivery::error::DeliveryError;
-use delivery::follow_up::{Aim, Facts, FollowUp, FollowUpOpened, Plan, decide};
+use delivery::follow_up::{Aim, Facts, FollowUp, FollowUpIntent, FollowUpOpened, Plan, decide};
 use delivery::gateway::{
     AimBase, CodeCommit, Gateway, GatewayRequest, NewComment, NewPullRequest, PushPrOutput,
     PushPrRequest,
@@ -1494,5 +1494,677 @@ fn i1161_the_request_reads_the_link_of_the_earlier_pull_request_in_aim_base() {
     assert_eq!(
         p.aim_base.unwrap().pull_request_url,
         Some(pr_console_url(FIXTURE, "1"))
+    );
+}
+
+//
+// A fast-forward merge (the destination moves to the earlier run's commit), a three-way merge (a merge commit on a destination that took
+// other work meanwhile), a squash merge (one new commit that holds the earlier tree; the earlier commits are not in the destination's
+// history) and a branch deleted without a merge. Each case asserts where the pull request points, what its description says and what the
+// comment on it says. The gateway does not try to find the squash commit and stack on it.
+
+/// The part of the squash sentence that the description and the comment both carry.
+const I457_SQUASH: &str = "is merged by a squash";
+const I457_REPEATS: &str = "listed again";
+
+/// The follow-up note on the new pull request (the comment that names the earlier run).
+fn i457_note_of(w: &World, out: &PushPrOutput) -> String {
+    comments_on(w, &out.pull_request_id)
+        .into_iter()
+        .map(|c| c.content)
+        .find(|c| c.contains("Follow-up of run"))
+        .expect("the follow-up note")
+}
+
+async fn i457_deliver(w: &World, d: &Delivered) -> PushPrOutput {
+    w.gw.push_pr(&request(RUN, &d.new_head, Some(follow(d))))
+        .await
+        .unwrap()
+}
+
+/// The user merged pull request 1 with a merge commit after other work landed on `main`: `main` gets one commit of its own, then a merge
+/// commit whose parents are that commit and the earlier run's head; the pull request reports the merge.
+fn i457_merge_three_way(w: &World) {
+    let clone = w.root.join("three-way");
+    git(
+        &w.root,
+        &[
+            "clone",
+            "-q",
+            bare(w).to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    git(&clone, &["checkout", "-q", "main"]);
+    commit(&clone, &[("other.md", Some("other work\n"))], "other work");
+    git(
+        &clone,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge harness/OLD",
+            &format!("origin/harness/{OLD}"),
+        ],
+    );
+    git(&clone, &["push", "-q", "origin", "main"]);
+    w.gw.codecommit.edit_pull_request("1", |i| i.merged = true);
+}
+
+#[tokio::test]
+async fn i457_a_squash_merge_puts_the_repeat_sentence_in_the_description_and_the_comment() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    w.gw.codecommit.merge_pull_request("1", true);
+    let out = i457_deliver(&w, &d).await;
+    let (pr, info) = pr_of_new_run(&w);
+    assert_eq!(pr.destination_ref, "refs/heads/main");
+    assert_eq!(opened(&out).aim, Aim::Merged);
+    // The earlier commits are not in main's history: the list starts below them and repeats their changes.
+    assert_eq!(info.merge_base, d.base);
+    assert!(
+        pr.description.starts_with("Run description."),
+        "{}",
+        pr.description
+    );
+    assert!(
+        pr.description
+            .contains(&format!("The pull request of run {OLD} {I457_SQUASH}"))
+            && pr.description.contains(I457_REPEATS),
+        "the description says the list repeats the earlier changes: {}",
+        pr.description
+    );
+    let note = i457_note_of(&w, &out);
+    assert!(
+        note.contains(I457_SQUASH) && note.contains(I457_REPEATS),
+        "the comment says it too: {note}"
+    );
+}
+
+#[tokio::test]
+async fn i457_a_fast_forward_merge_keeps_the_description_as_it_was() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    w.gw.codecommit.merge_pull_request("1", false);
+    assert_eq!(
+        refs(&bare(&w)).get("refs/heads/main"),
+        Some(&d.old_head),
+        "main moved to the earlier run's commit"
+    );
+    let out = i457_deliver(&w, &d).await;
+    let (pr, info) = pr_of_new_run(&w);
+    assert_eq!(pr.destination_ref, "refs/heads/main");
+    assert_eq!(opened(&out).aim, Aim::Merged);
+    assert_eq!(info.merge_base, d.old_head, "only the new work is listed");
+    assert_eq!(pr.description, "Run description.");
+    let note = i457_note_of(&w, &out);
+    assert!(
+        note.contains("is merged and its commits are in the history of main"),
+        "{note}"
+    );
+    assert!(!note.contains(I457_REPEATS), "{note}");
+}
+
+#[tokio::test]
+async fn i457_a_three_way_merge_targets_main_and_lists_only_the_new_work() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    i457_merge_three_way(&w);
+    let main = refs(&bare(&w)).get("refs/heads/main").cloned().unwrap();
+    assert_ne!(main, d.old_head, "a merge commit, not a fast-forward");
+    assert_eq!(
+        git(&bare(&w), &["rev-list", "--parents", "-n", "1", &main])
+            .split(' ')
+            .count(),
+        3,
+        "the merge commit has two parents"
+    );
+    let out = i457_deliver(&w, &d).await;
+    let (pr, info) = pr_of_new_run(&w);
+    assert_eq!(pr.destination_ref, "refs/heads/main");
+    assert_eq!(opened(&out).aim, Aim::Merged);
+    assert!(opened(&out).old_pull_request_linked);
+    assert_eq!(info.destination_commit, main);
+    assert_eq!(
+        info.merge_base, d.old_head,
+        "the earlier commits are in main's history, so only the new work is listed"
+    );
+    assert_eq!(pr.description, "Run description.");
+    let note = i457_note_of(&w, &out);
+    assert!(
+        note.contains("is merged and its commits are in the history of main"),
+        "{note}"
+    );
+    assert!(
+        !note.contains(I457_SQUASH) && !note.contains(I457_REPEATS),
+        "{note}"
+    );
+}
+
+#[tokio::test]
+async fn i457_a_branch_deleted_without_a_merge_keeps_the_description_as_it_was() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    w.gw.codecommit
+        .delete_branch(FIXTURE, &format!("harness/{OLD}"));
+    let out = i457_deliver(&w, &d).await;
+    let (pr, info) = pr_of_new_run(&w);
+    assert_eq!(pr.destination_ref, "refs/heads/main");
+    assert_eq!(opened(&out).aim, Aim::Deleted);
+    assert_eq!(
+        info.merge_base, d.base,
+        "the earlier run's unmerged work is part of this pull request"
+    );
+    assert_eq!(pr.description, "Run description.");
+    let note = i457_note_of(&w, &out);
+    assert!(
+        note.contains(&format!("Branch harness/{OLD} no longer exists")),
+        "{note}"
+    );
+    assert!(!note.contains(I457_SQUASH), "{note}");
+}
+
+//
+// The machine retries a delivery that failed with `Unavailable`. CreatePullRequest's token is the run's, so a retry must ask for the same
+// pull request: the gateway writes the decision of the first attempt (`FOLLOWUP#<runId>`) before it pushes or opens anything, and a retry
+// reads it instead of deciding again from the repository as it is then.
+
+/// The pull requests the follow-up run opened (its own token).
+fn i455_prs_of_new_run(w: &World) -> Vec<NewPullRequest> {
+    w.gw.codecommit
+        .prs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _)| p.client_request_token == format!("hamh-pr-{RUN}"))
+        .map(|(p, _)| p.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn i455_a_retry_after_the_earlier_pull_request_was_merged_opens_the_pull_request_of_the_first_attempt()
+ {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let req = request(RUN, &d.new_head, Some(follow(&d)));
+    // The first attempt opens the pull request into harness/OLD and fails on its first comment (a throttle): `Unavailable`, retried.
+    w.gw.codecommit.fail_next("PostCommentForPullRequest");
+    let first = w.gw.push_pr(&req).await;
+    assert!(
+        matches!(first, Err(DeliveryError::Unavailable(_))),
+        "{first:?}"
+    );
+    let (pr, info) = pr_of_new_run(&w);
+    assert_eq!(pr.destination_ref, format!("refs/heads/harness/{OLD}"));
+    // Before the retry the user merges the earlier pull request: deciding again would now aim at main.
+    w.gw.codecommit.merge_pull_request("1", false);
+    let out =
+        w.gw.push_pr(&req)
+            .await
+            .expect("the retry opens the pull request of the first attempt");
+    assert_eq!(out.pull_request_id, info.pull_request_id);
+    assert_eq!(
+        opened(&out).destination_ref,
+        format!("refs/heads/harness/{OLD}")
+    );
+    assert_eq!(opened(&out).aim, Aim::OldBranch);
+    assert_eq!(
+        i455_prs_of_new_run(&w),
+        vec![pr],
+        "one pull request, unchanged"
+    );
+    let note = comments_on(&w, &out.pull_request_id)
+        .into_iter()
+        .map(|c| c.content)
+        .find(|c| c.contains("Follow-up of run"))
+        .unwrap();
+    assert!(note.contains(&format!("targets harness/{OLD}")), "{note}");
+}
+
+#[tokio::test]
+async fn i455_a_retry_after_a_failed_create_and_a_moved_destination_asks_for_the_first_destination()
+{
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let req = request(RUN, &d.new_head, Some(follow(&d)));
+    // CreatePullRequest fails transiently on the first attempt (it may or may not have made the pull request).
+    w.gw.codecommit.fail_next("CreatePullRequest");
+    let first = w.gw.push_pr(&req).await;
+    assert!(
+        matches!(first, Err(DeliveryError::Unavailable(_))),
+        "{first:?}"
+    );
+    assert!(i455_prs_of_new_run(&w).is_empty());
+    // The earlier pull request is merged by a squash before the retry; main moved.
+    w.gw.codecommit.merge_pull_request("1", true);
+    let out = w.gw.push_pr(&req).await.unwrap();
+    let prs = i455_prs_of_new_run(&w);
+    assert_eq!(prs.len(), 1);
+    assert_eq!(
+        prs[0].destination_ref,
+        format!("refs/heads/harness/{OLD}"),
+        "the destination of the first attempt"
+    );
+    assert_eq!(opened(&out).aim, Aim::OldBranch);
+    assert_eq!(prs[0].description, "Run description.");
+}
+
+/// The record the gateway writes for the follow-up of `d` while harness/OLD still holds the earlier head.
+fn i455_record(d: &Delivered) -> FollowUpIntent {
+    FollowUpIntent {
+        run_id: RUN.into(),
+        old_run_id: OLD.into(),
+        recorded_head: d.old_head.clone(),
+        old_pull_request_url: Some(d.old_url.clone()),
+        head_sha: d.new_head.clone(),
+        destination_ref: format!("refs/heads/harness/{OLD}"),
+        aim: Aim::OldBranch,
+        pr_merged: false,
+        in_history: false,
+        written_at: "2026-09-25T12:00:00Z".into(),
+    }
+}
+
+#[tokio::test]
+async fn i455_the_first_attempt_writes_the_record_before_the_pull_request_is_created() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    w.gw.allowlist.journal_into(&w.gw.codecommit.calls);
+    let start = w.gw.codecommit.calls().len();
+    let out =
+        w.gw.push_pr(&request(RUN, &d.new_head, Some(follow(&d))))
+            .await
+            .unwrap();
+    let calls = w.gw.codecommit.calls()[start..].to_vec();
+    let put = calls
+        .iter()
+        .position(|c| c == &format!("PutFollowUpIntent {RUN}"))
+        .expect("the record is written");
+    let create = calls
+        .iter()
+        .position(|c| c.starts_with("CreatePullRequest "))
+        .expect("the pull request is created");
+    assert!(put < create, "the record comes first: {calls:?}");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.starts_with("PutFollowUpIntent"))
+            .count(),
+        1,
+        "{calls:?}"
+    );
+    let mut rec =
+        w.gw.allowlist
+            .intents
+            .lock()
+            .unwrap()
+            .get(RUN)
+            .cloned()
+            .unwrap();
+    assert_eq!(rec.written_at, delivery::credential::rfc3339(AT));
+    rec.written_at = i455_record(&d).written_at;
+    assert_eq!(rec, i455_record(&d));
+    assert_eq!(opened(&out).destination_ref, rec.destination_ref);
+}
+
+#[tokio::test]
+async fn i455_a_record_that_cannot_be_written_opens_no_pull_request_and_is_unavailable() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let req = request(RUN, &d.new_head, Some(follow(&d)));
+    *w.gw.allowlist.intent_writes_fail.lock().unwrap() = true;
+    let r = w.gw.push_pr(&req).await;
+    assert!(matches!(r, Err(DeliveryError::Unavailable(_))), "{r:?}");
+    nothing_delivered(&w);
+    assert!(w.gw.allowlist.intents.lock().unwrap().is_empty());
+    // The machine retries; once the table takes the write, the delivery goes on.
+    *w.gw.allowlist.intent_writes_fail.lock().unwrap() = false;
+    let out = w.gw.push_pr(&req).await.unwrap();
+    assert_eq!(opened(&out).aim, Aim::OldBranch);
+}
+
+#[tokio::test]
+async fn i455_a_run_that_continues_nothing_writes_no_record() {
+    let w = world();
+    w.gw.allowlist.journal_into(&w.gw.codecommit.calls);
+    // The earlier run of the fixture is a plain run: its delivery opens PR 1 without a follow-up member.
+    let _d = after_first_delivery(&w).await;
+    assert!(w.gw.allowlist.intents.lock().unwrap().is_empty());
+    let calls = w.gw.codecommit.calls();
+    assert!(
+        calls.iter().all(|c| !c.contains("FollowUpIntent")),
+        "no read or write of a record: {calls:?}"
+    );
+    assert!(calls.iter().any(|c| c.starts_with("CreatePullRequest ")));
+}
+
+/// One change to a stored record.
+type I455Edit = fn(&mut FollowUpIntent, &Delivered);
+
+#[tokio::test]
+async fn i455_a_record_whose_facts_differ_is_refused_and_opens_nothing() {
+    let edits: [(&str, I455Edit); 4] = [
+        ("the earlier run", |r, _| r.old_run_id = THIRD.into()),
+        ("the recorded head", |r, d| r.recorded_head = d.base.clone()),
+        ("the delivered head", |r, d| r.head_sha = d.old_head.clone()),
+        ("the earlier link", |r, _| r.old_pull_request_url = None),
+    ];
+    for (what, edit) in edits {
+        let w = world();
+        let d = after_first_delivery(&w).await;
+        let mut rec = i455_record(&d);
+        edit(&mut rec, &d);
+        w.gw.allowlist
+            .intents
+            .lock()
+            .unwrap()
+            .insert(RUN.into(), rec);
+        let m = conflict(
+            w.gw.push_pr(&request(RUN, &d.new_head, Some(follow(&d))))
+                .await,
+        );
+        assert!(m.contains("follow-up record"), "{what}: {m}");
+        assert!(m.contains("No pull request was opened"), "{what}: {m}");
+        nothing_delivered(&w);
+    }
+}
+
+#[tokio::test]
+async fn d457fix_a_retry_whose_recorded_old_branch_moved_is_the_moved_branch_conflict() {
+    // Review of run D457, finding 3: the first attempt chose harness/OLD (it still held the earlier head) and failed at CreatePullRequest;
+    // the user then pushed one more commit to harness/OLD. A pull request stacked on the moved branch would list wrong changes, so the
+    // retry answers the conflict a first attempt would have answered, and opens nothing.
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let req = request(RUN, &d.new_head, Some(follow(&d)));
+    w.gw.codecommit.fail_next("CreatePullRequest");
+    let first = w.gw.push_pr(&req).await;
+    assert!(
+        matches!(first, Err(DeliveryError::Unavailable(_))),
+        "{first:?}"
+    );
+    assert!(i455_prs_of_new_run(&w).is_empty());
+    // The user's push: one more commit on top of the earlier head, so harness/OLD has moved away from the recorded commit.
+    git(&d.work, &["checkout", "-q", "--detach", &d.old_head]);
+    let moved = commit(&d.work, &[("late.md", Some("late\n"))], "someone's push");
+    git(
+        &bare(&w),
+        &[
+            "fetch",
+            "-q",
+            d.work.to_str().unwrap(),
+            "HEAD:refs/hamh/late",
+        ],
+    );
+    w.gw.codecommit
+        .set_branch(FIXTURE, &format!("harness/{OLD}"), &moved);
+    let m = conflict(w.gw.push_pr(&req).await);
+    for want in [
+        "delivery conflict",
+        &format!("branch harness/{OLD} was moved"),
+        &d.old_head[..12],
+        &moved[..12],
+    ] {
+        assert!(m.contains(want), "{want} in {m}");
+    }
+    assert!(i455_prs_of_new_run(&w).is_empty());
+}
+
+#[tokio::test]
+async fn d457fix_a_retry_on_a_moved_old_branch_does_not_deny_the_pull_request_the_first_attempt_opened()
+ {
+    // The first attempt opened the pull request into harness/OLD and failed on its first comment; the user then pushed to harness/OLD.
+    // The retry refuses, and its words must not say that no pull request exists: the one the first attempt opened stays open.
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let req = request(RUN, &d.new_head, Some(follow(&d)));
+    w.gw.codecommit.fail_next("PostCommentForPullRequest");
+    let first = w.gw.push_pr(&req).await;
+    assert!(
+        matches!(first, Err(DeliveryError::Unavailable(_))),
+        "{first:?}"
+    );
+    assert_eq!(i455_prs_of_new_run(&w).len(), 1);
+    git(&d.work, &["checkout", "-q", "--detach", &d.old_head]);
+    let moved = commit(&d.work, &[("late.md", Some("late\n"))], "someone's push");
+    git(
+        &bare(&w),
+        &[
+            "fetch",
+            "-q",
+            d.work.to_str().unwrap(),
+            "HEAD:refs/hamh/late",
+        ],
+    );
+    w.gw.codecommit
+        .set_branch(FIXTURE, &format!("harness/{OLD}"), &moved);
+    let m = conflict(w.gw.push_pr(&req).await);
+    assert!(
+        m.contains(&format!("branch harness/{OLD} was moved")),
+        "{m}"
+    );
+    assert!(!m.contains("No pull request was opened"), "{m}");
+    assert!(m.contains("earlier attempt"), "{m}");
+    assert_eq!(harness_protocol::direct::banned_claim_word(&m), None);
+    assert_eq!(
+        i455_prs_of_new_run(&w).len(),
+        1,
+        "the first attempt's pull request, nothing more"
+    );
+}
+
+#[tokio::test]
+async fn d457fix_a_retry_whose_old_branch_moved_onto_this_runs_head_goes_on() {
+    // Issue 457: the first attempt opened the pull request into harness/OLD and failed on its first comment; then the
+    // pull request was merged by fast-forward, so harness/OLD moved, but onto this run's own head, which holds the recorded commit. The
+    // changes the pull request lists are still this run's, so the retry goes on: it gets the first attempt's pull request back, opens no
+    // second one, and reports no conflict.
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let req = request(RUN, &d.new_head, Some(follow(&d)));
+    w.gw.codecommit.fail_next("PostCommentForPullRequest");
+    let first = w.gw.push_pr(&req).await;
+    assert!(
+        matches!(first, Err(DeliveryError::Unavailable(_))),
+        "{first:?}"
+    );
+    assert_eq!(i455_prs_of_new_run(&w).len(), 1);
+    w.gw.codecommit
+        .set_branch(FIXTURE, &format!("harness/{OLD}"), &d.new_head);
+    let out = w.gw.push_pr(&req).await.unwrap();
+    assert_eq!(
+        opened(&out).destination_ref,
+        format!("refs/heads/harness/{OLD}")
+    );
+    assert_eq!(opened(&out).aim, Aim::OldBranch);
+    assert_eq!(
+        i455_prs_of_new_run(&w).len(),
+        1,
+        "the first attempt's pull request, nothing more"
+    );
+}
+
+#[tokio::test]
+async fn d457fix_a_retry_whose_old_branch_was_reset_behind_the_recorded_commit_is_the_moved_branch_conflict()
+ {
+    // Issue 457: between the attempts harness/OLD was reset to the earlier run's base. That base is in the history of this run's head, but
+    // it lies before the recorded commit, so the branch no longer holds the earlier run's work and a pull request into it would list that
+    // work as this run's change. The retry answers the moved-branch conflict and opens no second pull request.
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let req = request(RUN, &d.new_head, Some(follow(&d)));
+    w.gw.codecommit.fail_next("CreatePullRequest");
+    let first = w.gw.push_pr(&req).await;
+    assert!(
+        matches!(first, Err(DeliveryError::Unavailable(_))),
+        "{first:?}"
+    );
+    assert!(i455_prs_of_new_run(&w).is_empty());
+    w.gw.codecommit
+        .set_branch(FIXTURE, &format!("harness/{OLD}"), &d.base);
+    let m = conflict(w.gw.push_pr(&req).await);
+    for want in [
+        "delivery conflict",
+        &format!("branch harness/{OLD} was moved"),
+        &d.old_head[..12],
+        &d.base[..12],
+    ] {
+        assert!(m.contains(want), "{want} in {m}");
+    }
+    assert!(i455_prs_of_new_run(&w).is_empty());
+}
+
+#[tokio::test]
+async fn d457fix_a_retry_whose_recorded_old_branch_still_holds_the_earlier_head_opens_it() {
+    // Guard of the same check: a record that aims at harness/OLD while that branch still holds the recorded head is followed.
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    w.gw.allowlist
+        .intents
+        .lock()
+        .unwrap()
+        .insert(RUN.into(), i455_record(&d));
+    let out =
+        w.gw.push_pr(&request(RUN, &d.new_head, Some(follow(&d))))
+            .await
+            .unwrap();
+    assert_eq!(
+        opened(&out).destination_ref,
+        format!("refs/heads/harness/{OLD}")
+    );
+    assert_eq!(opened(&out).aim, Aim::OldBranch);
+}
+
+#[tokio::test]
+async fn i455_a_record_that_differs_only_in_its_destination_is_followed() {
+    // The record wins over the repository: harness/OLD still holds the earlier head, but the first attempt chose main.
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let mut rec = i455_record(&d);
+    rec.destination_ref = "refs/heads/main".into();
+    rec.aim = Aim::Merged;
+    rec.pr_merged = true;
+    w.gw.allowlist
+        .intents
+        .lock()
+        .unwrap()
+        .insert(RUN.into(), rec);
+    let out =
+        w.gw.push_pr(&request(RUN, &d.new_head, Some(follow(&d))))
+            .await
+            .unwrap();
+    let (pr, _) = pr_of_new_run(&w);
+    assert_eq!(pr.destination_ref, "refs/heads/main");
+    assert_eq!(opened(&out).aim, Aim::Merged);
+}
+
+#[tokio::test]
+async fn i455_a_retry_whose_recorded_destination_was_deleted_is_a_delivery_conflict() {
+    // The first attempt chose harness/OLD and failed before the pull request; the user then deleted harness/OLD. The retry keeps the
+    // first attempt's choice, so it cannot open the pull request anywhere: a refusal that names the branch, not a transient error.
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let req = request(RUN, &d.new_head, Some(follow(&d)));
+    w.gw.codecommit.fail_next("CreatePullRequest");
+    let first = w.gw.push_pr(&req).await;
+    assert!(
+        matches!(first, Err(DeliveryError::Unavailable(_))),
+        "{first:?}"
+    );
+    w.gw.codecommit
+        .delete_branch(FIXTURE, &format!("harness/{OLD}"));
+    let m = conflict(w.gw.push_pr(&req).await);
+    assert!(m.contains("follow-up record"), "{m}");
+    assert!(m.contains(&format!("harness/{OLD}")), "{m}");
+    assert!(m.contains("no longer exists"), "{m}");
+    assert!(i455_prs_of_new_run(&w).is_empty());
+}
+
+#[tokio::test]
+async fn i455_a_record_whose_destination_is_no_branch_is_refused() {
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    let mut rec = i455_record(&d);
+    rec.destination_ref = "refs/tags/v1".into();
+    w.gw.allowlist
+        .intents
+        .lock()
+        .unwrap()
+        .insert(RUN.into(), rec);
+    let m = conflict(
+        w.gw.push_pr(&request(RUN, &d.new_head, Some(follow(&d))))
+            .await,
+    );
+    assert!(m.contains("refs/tags/v1"), "{m}");
+    // The refusal of the record's own shape, before the repository is asked whether such a ref exists.
+    assert!(m.contains("this delivery names a branch"), "{m}");
+    nothing_delivered(&w);
+}
+
+#[tokio::test]
+async fn i455_a_retry_still_checks_the_earlier_pull_request() {
+    // With a record in place the earlier pull request is still read: one that is not the earlier run's is invalid, as on a first attempt.
+    let w = world();
+    let d = after_first_delivery(&w).await;
+    w.gw.allowlist
+        .intents
+        .lock()
+        .unwrap()
+        .insert(RUN.into(), i455_record(&d));
+    w.gw.codecommit.edit_pull_request("1", |i| {
+        i.source_ref = format!("refs/heads/harness/{THIRD}");
+    });
+    let m = invalid(
+        w.gw.push_pr(&request(RUN, &d.new_head, Some(follow(&d))))
+            .await,
+    );
+    assert!(m.contains("is not the pull request of run"), "{m}");
+    nothing_delivered(&w);
+}
+
+#[test]
+fn i457_a_squash_sentence_that_would_pass_the_limit_leaves_the_description_as_it_is() {
+    use delivery::follow_up::{Landed, squash_description};
+    let squash = Landed {
+        pr_merged: true,
+        in_history: false,
+    };
+    let with = squash_description(
+        "Run description.",
+        OLD,
+        "refs/heads/main",
+        Aim::Merged,
+        squash,
+        10_000,
+    );
+    assert!(
+        with.starts_with("Run description.\n\n") && with.contains("is merged by a squash"),
+        "{with}"
+    );
+    let room = with.chars().count();
+    assert_eq!(
+        squash_description(
+            "Run description.",
+            OLD,
+            "refs/heads/main",
+            Aim::Merged,
+            squash,
+            room
+        ),
+        with,
+        "a description that fits exactly takes the sentence"
+    );
+    assert_eq!(
+        squash_description(
+            "Run description.",
+            OLD,
+            "refs/heads/main",
+            Aim::Merged,
+            squash,
+            room - 1
+        ),
+        "Run description.",
+        "one character too long: the description stays as it is"
     );
 }

@@ -68,7 +68,7 @@ fn the_default_rules_keep_their_approved_text_and_pass_the_validator() {
     }
 }
 
-/// Every file of `lifecycle/pack/` joined: the contract and the seven skills as the repository holds them.
+/// Every file of `lifecycle/pack/` joined: the contract and the eight skills as the repository holds them.
 fn pack_text() -> String {
     fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
         let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -1319,9 +1319,12 @@ fn b769_the_default_rules_ask_for_a_date_time_stamp_on_every_rule_the_agent_writ
             && w[8..].iter().all(u8::is_ascii_digit)),
         "the section holds a date:\n{section}"
     );
-    // Short and plain: under 120 words, 640 bytes, ASCII; no engine named, no claim about the work, nothing of the people who build the product.
-    assert!(section.split_whitespace().count() < 120, "{section}");
-    assert!(section.len() < 640, "short: {} bytes", section.len());
+    // Short and plain: under 190 words, 1,000 bytes, ASCII; no engine named, no claim about the work, nothing of the people who build the product.
+    // Issue 1277 raised the bounds from 120 words and 640 bytes: bullet 1 now says which lines are rules (none on an index entry, a description or
+    // a list of child folders or files) and that the stamp is left out where the repository's own rules forbid dated text (949 bytes, 185 words);
+    // its review added one example of such a rule (978 bytes, 189 words).
+    assert!(section.split_whitespace().count() < 190, "{section}");
+    assert!(section.len() < 1_000, "short: {} bytes", section.len());
     assert!(section.is_ascii(), "plain ASCII");
     assert_eq!(harness_protocol::direct::banned_claim_word(section), None);
     for engine_word in ["Cline", "OpenCode", "Pi ", "Kiro", "search_codebase"] {

@@ -62,6 +62,7 @@ fn world() -> World {
 fn evidence(head_source: HeadSource) -> DirectEvidence {
     let outcome = DirectOutcome::StoppedSessionLost;
     DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         copies: None,
         backend_version: None,

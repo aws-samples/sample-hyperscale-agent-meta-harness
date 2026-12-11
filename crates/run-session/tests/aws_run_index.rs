@@ -349,3 +349,52 @@ async fn i1235_an_end_without_a_stop_takes_an_earlier_one_off_and_an_older_calle
         "{second}"
     );
 }
+
+/// Row R43 (review): the search item of the next run of a series. The adapter's update sets the start fields control-api's start sets,
+/// each only where it is not set (`if_not_exists`), on the owner-keyed item, with no condition and no attribute another writer owns.
+#[tokio::test]
+async fn r43fix_the_start_fields_of_a_series_run_are_set_only_where_they_are_not_set() {
+    let r = replay(vec![(200, "{}"), (500, DDB_500)]);
+    let s = ddb(&r);
+    let item = ham_core::run_index::RunIndexItem::at_start(
+        RUN,
+        "2026-10-13T18:00:00Z",
+        "Run the nightly dependency audit",
+        Some("us.anthropic.claude-opus-5-5"),
+        &harness_protocol::target::RunTarget::S3Only,
+    );
+    s.put_run_index_start(OWNER, &item).await.unwrap();
+    let b = &bodies(&r)[0];
+    assert_eq!(
+        b["Key"],
+        json!({"PK": {"S": owner_pk(OWNER)}, "SK": {"S": search_sk("2026-10-13T18:00:00Z", RUN)}})
+    );
+    let expr = b["UpdateExpression"].as_str().unwrap();
+    for set in [
+        "runId = if_not_exists(runId, :r)",
+        "createdAt = if_not_exists(createdAt, :c)",
+        "promptHead = if_not_exists(promptHead, :p)",
+        "promptTruncated = if_not_exists(promptTruncated, :pt)",
+        "repository = if_not_exists(repository, :repo)",
+        "lastActivity = if_not_exists(lastActivity, :la)",
+        "model = if_not_exists(model, :m)",
+    ] {
+        assert!(expr.contains(set), "{set}: {expr}");
+    }
+    assert!(
+        !expr.contains("outcome") && !expr.contains("runName") && !expr.contains("runTags"),
+        "{expr}"
+    );
+    assert_eq!(
+        b["ExpressionAttributeValues"][":p"],
+        json!({"S": "Run the nightly dependency audit"})
+    );
+    assert_eq!(
+        b["ExpressionAttributeValues"][":repo"],
+        json!({"S": "s3-only"})
+    );
+    assert!(b.get("ConditionExpression").is_none(), "{b}");
+    assert!(!b.to_string().contains("ownerPrincipalArn"), "{b}");
+    // A failed call is an error (the series write logs it and goes on).
+    assert!(s.put_run_index_start(OWNER, &item).await.is_err());
+}

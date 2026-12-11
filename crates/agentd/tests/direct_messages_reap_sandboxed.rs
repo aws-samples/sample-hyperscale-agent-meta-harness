@@ -4,14 +4,16 @@
 //!
 //! What every process of the engine's family has, and agentd's own children do not, is the seccomp filter the launcher installs (`sandbox-exec`):
 //! the kernel keeps it through `fork`, `setsid`, a double fork and an `exec` with a scrubbed environment, and no process can take it off. The
-//! count is in `/proc/<pid>/status` as `Seccomp_filters`. A process that has more filters than agentd was started inside the sandbox. The
-//! reaper also follows the parent chain from the processes it knows, so a child of a family member counts where the field is missing.
+//! count is in `/proc/<pid>/status` as `Seccomp_filters`. A process that has more filters than agentd was started inside a sandbox; it is the
+//! engine's when it also has agentd's user, started no earlier than agentd, and its filtered parents end at agentd, process 1 or an ancestor of
+//! agentd (issue 1287, the `i1287_` cases). The reaper also follows the parent chain from the processes it knows, so a child of a family member
+//! counts where the field is missing.
 //!
 //! Two kinds of test, as in `direct_messages_reap.rs`: the scan on a fabricated `/proc`, and real processes (Linux).
 //!
-//! The reaper reads the machine's `/proc`, so a real-process test must own its machine. Beside other sandboxed processes (a service of the host that
-//! carries more filters than the test, a neighbour's engine) the reap counts them as the family: it cannot stop what another user owns, so
-//! `remaining` never empties, and it kills what the test's own user owns. The real-process test therefore runs again inside a private user, PID
+//! The reaper reads the machine's `/proc`, so a real-process test must own its machine. Beside other sandboxed processes of the test's own user
+//! (a neighbour's engine, an orphan it left to process 1 after the test started) the reap counts them as the family and kills them. The
+//! real-process test therefore runs again inside a private user, PID
 //! and mount namespace (`unshare --user --map-root-user --pid --fork --mount-proc`), where `/proc` lists only the test's own processes. Where
 //! the machine cannot make one (a container that refuses `unshare`, which hosts one run anyway) it runs on the machine's `/proc`, as before.
 #![allow(clippy::unwrap_used)]
@@ -33,6 +35,8 @@ struct Proc<'a> {
     environ: &'a [&'a str],
     /// The `Seccomp_filters:` line of `status`; `None` leaves the line out, as a kernel older than 5.9 does.
     filters: Option<u32>,
+    /// `starttime` of `stat`; `None` plants `1000 + pid`.
+    start: Option<u64>,
 }
 
 fn plant(root: &Path, p: &Proc<'_>) {
@@ -46,7 +50,7 @@ fn plant(root: &Path, p: &Proc<'_>) {
             p.comm,
             p.state,
             p.ppid,
-            1000 + p.pid
+            p.start.unwrap_or(1000 + u64::from(p.pid))
         ),
     )
     .unwrap();
@@ -87,6 +91,7 @@ fn proc<'a>(
         uid: 0,
         environ,
         filters,
+        start: None,
     }
 }
 
@@ -258,6 +263,314 @@ fn b883_the_sweep_of_a_sandboxed_turn_leaves_process_1_and_the_worker_alone() {
     );
     let pids: Vec<u32> = r.scan().iter().map(|p| p.pid).collect();
     assert_eq!(pids, [44, 45, 47, 48]);
+}
+
+/// Issue 1287: pids no kernel hands out (its largest pid limit is 4,194,304), so a reap that sends `kill -KILL` to a planted process reaches no
+/// real one.
+const UNREAL: u32 = 4_194_304;
+/// agentd of the issue 1287 cases, with a subreaper above it whose parent is process 1.
+const I1287_AGENTD: u32 = UNREAL + 100;
+const I1287_SUBREAPER: u32 = UNREAL + 50;
+/// The start time of agentd in the issue 1287 cases: a process with a smaller one ran before agentd.
+const I1287_AGENTD_START: u64 = 5_000;
+
+/// A process of the issue 1287 cases: of `uid`, started at `start`.
+fn at<'a>(
+    pid: u32,
+    comm: &'a str,
+    ppid: u32,
+    uid: u32,
+    start: u64,
+    filters: Option<u32>,
+) -> Proc<'a> {
+    Proc {
+        uid,
+        start: Some(start),
+        ..proc(pid, comm, ppid, &[], filters)
+    }
+}
+
+/// agentd (user 0, one filter, started at [`I1287_AGENTD_START`]) behind its subreaper, as the issue 1287 cases plant it.
+fn plant_i1287_agentd(root: &Path) {
+    plant(root, &at(I1287_SUBREAPER, "subreaper", 1, 0, 10, Some(1)));
+    plant(
+        root,
+        &at(
+            I1287_AGENTD,
+            "agentd",
+            I1287_SUBREAPER,
+            0,
+            I1287_AGENTD_START,
+            Some(1),
+        ),
+    );
+}
+
+fn i1287_reaper(root: PathBuf) -> Reaper {
+    Reaper::with_root(root, I1287_AGENTD, "run-1287", None).with_sandbox_marks()
+}
+
+fn scanned(r: &Reaper) -> Vec<u32> {
+    let mut pids: Vec<u32> = r.scan().iter().map(|p| p.pid).collect();
+    pids.sort_unstable();
+    pids
+}
+
+/// Issue 1287: on the development builder the sweep listed other users' services (`systemd-udevd`, `dbus-broker`) that carry more seccomp
+/// filters than agentd. The reaper cannot stop them, so they stayed in `remaining` and the run ended Failed. A process of another user is never
+/// the engine's by its filter count: the engine of the `landlock` mode has agentd's user.
+#[test]
+fn i1287_a_filtered_process_of_another_user_is_not_the_engines_and_a_reap_leaves_nothing_remaining()
+{
+    let root = scratch_proc();
+    plant_i1287_agentd(&root);
+    let service = UNREAL + 201;
+    plant(
+        &root,
+        &at(
+            service,
+            "dbus-broker",
+            1,
+            101,
+            I1287_AGENTD_START + 10,
+            Some(2),
+        ),
+    );
+    let r = i1287_reaper(root);
+    assert!(
+        r.uses_sandbox_marks(),
+        "TRIGGER PRESENT: the sandbox marks are in use"
+    );
+    assert_eq!(
+        scanned(&r),
+        Vec::<u32>::new(),
+        "a filtered process of another user is not the engine's"
+    );
+    let report = r.reap_blocking(false, std::time::Duration::from_millis(300));
+    assert!(report.remaining.is_empty(), "{report:?}");
+    assert!(report.killed.is_empty(), "{report:?}");
+}
+
+/// Issue 1287: what ran before agentd (a service of the host, another job of the same user) is never the engine's, and neither is a later
+/// child of it.
+#[test]
+fn i1287_a_filtered_process_that_started_before_agentd_is_not_the_engines_nor_its_later_child() {
+    let root = scratch_proc();
+    plant_i1287_agentd(&root);
+    let early = UNREAL + 301;
+    let later_child = UNREAL + 302;
+    plant(
+        &root,
+        &at(early, "host-service", 1, 0, I1287_AGENTD_START - 1, Some(2)),
+    );
+    plant(
+        &root,
+        &at(
+            later_child,
+            "worker",
+            early,
+            0,
+            I1287_AGENTD_START + 10,
+            Some(2),
+        ),
+    );
+    let r = i1287_reaper(root);
+    assert_eq!(
+        scanned(&r),
+        Vec::<u32>::new(),
+        "a filtered process that started before agentd is not the engine's, nor what it started"
+    );
+    let report = r.reap_blocking(false, std::time::Duration::from_millis(300));
+    assert!(report.remaining.is_empty(), "{report:?}");
+    assert!(report.killed.is_empty(), "{report:?}");
+}
+/// Issue 1287: a filtered process below a live process of another job (a test of another nextest run, a sibling of agentd) is not the engine's:
+/// the engine's filtered processes descend from agentd, or were left to process 1 or to a subreaper above agentd.
+#[test]
+fn i1287_a_filtered_process_below_a_live_process_outside_the_family_is_not_the_engines() {
+    let root = scratch_proc();
+    plant_i1287_agentd(&root);
+    let sibling = UNREAL + 401;
+    let other_engine = UNREAL + 402;
+    let its_tool = UNREAL + 403;
+    let start = I1287_AGENTD_START;
+    plant(
+        &root,
+        &at(
+            sibling,
+            "other-test",
+            I1287_SUBREAPER,
+            0,
+            start + 1,
+            Some(1),
+        ),
+    );
+    plant(
+        &root,
+        &at(other_engine, "other-engine", sibling, 0, start + 2, Some(2)),
+    );
+    plant(
+        &root,
+        &at(its_tool, "other-tool", other_engine, 0, start + 3, Some(2)),
+    );
+    let r = i1287_reaper(root);
+    assert_eq!(
+        scanned(&r),
+        Vec::<u32>::new(),
+        "the sandboxed processes of another job are not the engine's"
+    );
+    let report = r.reap_blocking(false, std::time::Duration::from_millis(300));
+    assert!(report.remaining.is_empty(), "{report:?}");
+    assert!(report.killed.is_empty(), "{report:?}");
+}
+
+/// Issue 1287, what stays: a filtered process of agentd's user started after agentd whose filtered parents end at process 1, at agentd or at
+/// an ancestor of agentd (a subreaper) is the engine's, and so is everything below it. A tool of an engine that agentd restarted counts too:
+/// the start that matters is agentd's own, not the engine's.
+#[test]
+fn i1287_a_filtered_orphan_whose_parents_end_at_process_1_agentd_or_an_ancestor_of_agentd_is_still_the_engines()
+ {
+    let root = scratch_proc();
+    plant_i1287_agentd(&root);
+    let t = I1287_AGENTD_START + 10;
+    let engine = UNREAL + 500;
+    let tool = UNREAL + 501;
+    let orphan = UNREAL + 510;
+    let child = UNREAL + 511;
+    let grandchild = UNREAL + 512;
+    let adopted = UNREAL + 520;
+    let adopted_child = UNREAL + 521;
+    let earlier_tool = UNREAL + 530;
+    plant(&root, &at(engine, "engine", I1287_AGENTD, 0, t, Some(2)));
+    plant(&root, &at(tool, "tool", engine, 0, t + 1, Some(2)));
+    plant(&root, &at(orphan, "orphan", 1, 0, t + 2, Some(2)));
+    plant(&root, &at(child, "child", orphan, 0, t + 3, Some(2)));
+    plant(&root, &at(grandchild, "grandchild", child, 0, t + 4, None));
+    plant(
+        &root,
+        &at(adopted, "adopted", I1287_SUBREAPER, 0, t + 5, Some(2)),
+    );
+    plant(
+        &root,
+        &at(adopted_child, "adopted-child", adopted, 0, t + 6, Some(3)),
+    );
+    // Older than the engine marked now, younger than agentd: the tool of an earlier engine of this run.
+    plant(
+        &root,
+        &at(earlier_tool, "earlier-tool", 1, 0, t - 5, Some(2)),
+    );
+    // Started in agentd's own clock tick: no earlier than agentd, so the engine's.
+    let same_tick = UNREAL + 540;
+    plant(
+        &root,
+        &at(same_tick, "same-tick", 1, 0, I1287_AGENTD_START, Some(2)),
+    );
+    let r = i1287_reaper(root);
+    r.mark_engine_pid(engine);
+    assert_eq!(
+        scanned(&r),
+        [
+            engine,
+            tool,
+            orphan,
+            child,
+            grandchild,
+            adopted,
+            adopted_child,
+            earlier_tool,
+            same_tick
+        ],
+        "the engine's own filtered processes and their children stay in the family"
+    );
+}
+
+/// Issue 1287: a thread-group leader that ended while another of its threads runs shows as a zombie and stays its children's parent (measured on
+/// Linux: state `Z`, its `Seccomp_filters` kept, the child's `ppid` unchanged). Such a parent of the engine's is followed, not taken for a process
+/// outside the family; a zombie is still never scanned.
+#[test]
+fn i1287_a_filtered_child_of_an_engine_thread_leader_that_shows_as_a_zombie_is_still_the_engines() {
+    let root = scratch_proc();
+    plant_i1287_agentd(&root);
+    let t = I1287_AGENTD_START + 10;
+    let leader = UNREAL + 600;
+    let child = UNREAL + 601;
+    plant(
+        &root,
+        &Proc {
+            state: 'Z',
+            ..at(leader, "threaded-tool", 1, 0, t, Some(2))
+        },
+    );
+    plant(&root, &at(child, "its-child", leader, 0, t + 1, Some(2)));
+    let r = i1287_reaper(root);
+    assert_eq!(
+        scanned(&r),
+        [child],
+        "the child of the engine's zombie leader is the engine's; the zombie itself is not scanned"
+    );
+}
+
+/// Issue 1287: a `/proc` whose filtered processes name each other as parents (no real kernel shows one, a planted tree can) ends the scan, and
+/// neither of them is the engine's: their chain never reaches agentd, process 1 or an ancestor of agentd.
+#[test]
+fn i1287_a_loop_of_filtered_parents_ends_the_scan_and_is_not_the_engines() {
+    let root = scratch_proc();
+    plant_i1287_agentd(&root);
+    let t = I1287_AGENTD_START + 10;
+    let a = UNREAL + 700;
+    let b = UNREAL + 701;
+    plant(&root, &at(a, "loop-a", b, 0, t, Some(2)));
+    plant(&root, &at(b, "loop-b", a, 0, t + 1, Some(2)));
+    let r = i1287_reaper(root);
+    assert_eq!(scanned(&r), Vec::<u32>::new());
+}
+
+/// Issue 1287: agentd's own parents are read up to process 1; a planted `/proc` whose ancestors of agentd name each other ends that walk too, and
+/// what was left to one of them still counts.
+#[test]
+fn i1287_a_loop_among_the_ancestors_of_agentd_ends_their_walk() {
+    let root = scratch_proc();
+    let up_a = UNREAL + 800;
+    let up_b = UNREAL + 801;
+    plant(&root, &at(up_a, "up-a", up_b, 0, 10, Some(1)));
+    plant(&root, &at(up_b, "up-b", up_a, 0, 11, Some(1)));
+    plant(
+        &root,
+        &at(I1287_AGENTD, "agentd", up_a, 0, I1287_AGENTD_START, Some(1)),
+    );
+    let adopted = UNREAL + 810;
+    plant(
+        &root,
+        &at(adopted, "adopted", up_b, 0, I1287_AGENTD_START + 1, Some(2)),
+    );
+    let r = i1287_reaper(root);
+    assert_eq!(scanned(&r), [adopted]);
+}
+
+/// Issue 1287: where agentd's parents cannot be read up to process 1 (a parent `/proc` does not show), an orphan the kernel handed to process 1
+/// is still the engine's.
+#[test]
+fn i1287_an_orphan_of_process_1_counts_where_the_parents_of_agentd_cannot_be_read() {
+    let root = scratch_proc();
+    let unseen = UNREAL + 900;
+    plant(
+        &root,
+        &at(
+            I1287_AGENTD,
+            "agentd",
+            unseen,
+            0,
+            I1287_AGENTD_START,
+            Some(1),
+        ),
+    );
+    let orphan = UNREAL + 910;
+    plant(
+        &root,
+        &at(orphan, "orphan", 1, 0, I1287_AGENTD_START + 1, Some(2)),
+    );
+    let r = i1287_reaper(root);
+    assert_eq!(scanned(&r), [orphan]);
 }
 
 #[cfg(target_os = "linux")]

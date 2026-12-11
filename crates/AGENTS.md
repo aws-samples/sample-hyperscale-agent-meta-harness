@@ -49,6 +49,15 @@ Owned by the root contract. Each crate's `AGENTS.md` owns its local rules.
   cost turn, `b965_the_uploads_of_a_cost_turn_do_not_wait_for_the_acknowledgement_of_their_head` of the same file, has such a row too: it fails when
   the uploads of the cost scenario's turns wait for an acknowledgement, and whether they wait differs with what else the machine does, so its turns
   must meet what the turns of the cost test meet.
+- A test with a time bound of the work of its own thread times that work on the clock of its thread: the wall clock less the thread's wait for a processor
+  (the second number of `/proc/thread-self/schedstat`), and the plain wall clock where the machine has no such file. Beside 64 busy threads on 16 processors
+  the first draw of `ham/tests/tui_draw_budget.rs` took 5.9 to 6.6 s of the wall clock against 1.5 s alone, and on the clock of the thread 1.54 s in the same
+  load; the old loop of `ham/tests/poll_load.rs` read 416 to 480 times in its window against 1,152, and 1,152 to 1,184 times on that clock. The clock is one
+  support module, `ham/tests/thread_clock/mod.rs` (`ThreadClock`), which the program of `ham-core` declares by its path. Three tests do so and have run-alone
+  rows with the priority: `a_quiet_watch_reads_at_least_five_times_fewer_shards_than_the_all_shards_loop` of `ham/tests/poll_load.rs`,
+  `a_transcript_of_a_hundred_thousand_lines_draws_within_the_budget` of `ham/tests/tui_draw_budget.rs` and `size_shape_and_type_caps` of
+  `ham-core/tests/engine_hostile.rs`, each with its bound unchanged. A test that waits for another task waits for the event it needs, under a limit, and
+  never for a fixed time.
 - A test that nothing but a time limit of the product ends gets a row in `.config/nextest.toml` with a time limit of the runner.
   `trigger_present_without_the_brakes_the_blocked_scenario_never_ends_on_its_own` of `agentd/tests/direct_goal.rs` has such a row: its module asks to be
   asked again for ever, so its run ends only at its time limit of 5 s, and the test took 5.1 to 5.2 s in full runs of the workspace's tests. A worker
@@ -79,9 +88,9 @@ Owned by the root contract. Each crate's `AGENTS.md` owns its local rules.
   test is named `<file>::<test>` in it, with its snapshots `tests/snapshots/all__<file>__<name>.snap`. A file that starts its own program again (`current_exe`) stays a program of its own
   with a `[[test]]` table. One file runs with `cargo nextest run -p <crate> --test all <file>::`, or with `-E 'binary(=all) & test(/^<file>::/)'` when another module's name ends with the
   file's (a name filter matches any part of a path).
-- A row of `.config/nextest.toml` names its test program as `binary(=<name>)`, a term of its own that `&` joins to the rest of the filter.
-  cargo-nextest reads the file before it builds anything and refuses it when a `binary()` or `package()` term selects no test program or package of the
-  tree.
+- A row of `.config/nextest.toml` for the tests of one test program names that program as `binary(=<name>)`, a term of its own that `&` joins to the rest of the filter. The name is
+  the program's name as cargo lists it: the `name` of a `[[bin]]` or `[[test]]` entry, not the file name of its `path`. cargo-nextest reads the file before it builds anything and
+  refuses it when a `binary()` or `package()` term selects no test program or package of the tree.
 - A string of a test holds no bracket that the public export would take out of a line of code: no id in the form of a real run (write a made-up
   id; the message of the check below shows the form), no item label and no dated note. This holds for a test file and for a unit test in a
   `#[cfg(test)]` module of a source file. A comment on a line of its own may hold such a bracket; a comment that trails a line of code is part

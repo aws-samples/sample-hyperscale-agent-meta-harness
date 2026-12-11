@@ -808,13 +808,68 @@ pub fn run_usage(d: &RunDetail) -> Option<CardUsage> {
     if tokens == 0 {
         return None;
     }
+    let cost_parts = card_cost(cost);
+    // Review of issue 21: a stage of this release answers `costUsd` as the least the run can cost; the high end of a range is the lines'
+    // sum. A stage before it answered the high end as `costUsd`, which then is no lower than the lines and gives no low end.
+    let high = cost.lines.iter().map(|l| l.usd).sum::<f64>();
+    let (usd, low_usd) = if cost_parts.range && d.cost_usd + 1e-9 < high {
+        (high, Some(d.cost_usd))
+    } else {
+        (d.cost_usd, None)
+    };
     Some(CardUsage {
         tokens,
-        usd: cost.unpriced_models.is_empty().then_some(d.cost_usd),
+        usd: cost.unpriced_models.is_empty().then_some(usd),
         // Issue 883: a session that was stopped reported no usage; the row says that its tokens are not in the total.
         unreported_sessions: cost.turns_without_usage,
+        cost: ham_core::render::CardCost {
+            low_usd,
+            ..cost_parts
+        },
     })
 }
+
+/// The usage members of a run's JSON (`ham watch --json`, `ham pull --json`): `tokens` and `usd`, and `usdHigh` only when the cost is a
+/// range. Review of issue 21: `usd` is the least the run can cost (the base price, the meaning it had before ranges), so a script that reads
+/// it never gets the long-context price alone as if it were exact; `usdHigh` is the most (the tier price). A stage that marks a line
+/// `long-context` and gives no low end (one before the low end) gets `usd` equal to `usdHigh`: the range is still marked. A run the stage
+/// could not price has `usd` null, as before.
+pub fn insert_usage_json(o: &mut serde_json::Map<String, serde_json::Value>, u: &CardUsage) {
+    o.insert("tokens".into(), serde_json::json!(u.tokens));
+    match u.usd {
+        Some(high) if u.cost.range => {
+            o.insert(
+                "usd".into(),
+                serde_json::json!(u.cost.low_usd.unwrap_or(high)),
+            );
+            o.insert("usdHigh".into(), serde_json::json!(high));
+        }
+        usd => {
+            o.insert("usd".into(), serde_json::json!(usd));
+        }
+    }
+}
+
+/// Issues 21 and 845: the cache dollars and the long-context range of a run's cost lines, for the card. The cache sums are given only
+/// when every line split them out (a stage before the members gives none, and the card then has no cache row); a line at the
+/// `long-context` tier makes the run's USD a range.
+pub fn card_cost(cost: &harness_protocol::api::v1::RunCost) -> ham_core::render::CardCost {
+    let sum = |f: fn(&harness_protocol::api::v1::CostLine) -> Option<f64>| -> Option<f64> {
+        cost.lines.iter().map(f).sum::<Option<f64>>()
+    };
+    ham_core::render::CardCost {
+        cache_write_usd: sum(|l| l.cache_write_usd),
+        cache_read_usd: sum(|l| l.cache_read_usd),
+        range: cost
+            .lines
+            .iter()
+            .any(|l| l.tier.as_ref().is_some_and(|t| t.kind == LONG_CONTEXT)),
+        low_usd: None,
+    }
+}
+
+/// The tier word of a cost line priced above a long-context threshold (`PriceTier.kind`, issue 21).
+pub const LONG_CONTEXT: &str = "long-context";
 
 /// The tokens the engine used outside the prompts that answered (the goal-check rounds, the prompts that failed), from the
 /// service's own numbers: the total of the cost's lines minus `cost.answeredTokens`, which the service gives when every session

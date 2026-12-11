@@ -16,8 +16,25 @@
 //!
 //! - **the launcher's seccomp filter**: `agentd sandbox-exec` installs a filter on the engine, and the kernel keeps it through `fork`, `setsid`, a
 //!   double fork and an `exec` with a scrubbed environment; no process can take it off. `/proc/<pid>/status` counts the filters
-//!   (`Seccomp_filters`, Linux 5.9 and later), so a process with more of them than agentd was started inside the sandbox, wherever it sits in the
-//!   tree. agentd's own children (a `git`, a `kill`) have agentd's count.
+//!   (`Seccomp_filters`, Linux 5.9 and later), so a process with more of them than agentd was started inside some sandbox. agentd's own
+//!   children (a `git`, a `kill`) have agentd's count. A filtered process counts as the engine's only within three limits (issue 1287: on a
+//!   shared development machine the sweep listed hundreds of host services of other users, which it could not stop, so `remaining` never
+//!   emptied):
+//!   - its real user is agentd's own: the engine of this mode shares agentd's user, and the reaper can signal no other. A process of the
+//!     nobody route reads as the overflow user 65534 only from inside its own namespace; the kernel user is unchanged, so agentd reads it
+//!     as its own user.
+//!   - it started no earlier than agentd (`starttime` of agentd's own `stat`): what ran before agentd (a service of the host, another job) is
+//!     never the engine's. agentd's start and not the marked engine's, so the reap after a restart still finds the tools of the earlier engine.
+//!   - following its parents while they are filtered processes within these limits, the first other parent is agentd, process 1 or an ancestor
+//!     of agentd (read from the same `/proc`). An orphan is handed to process 1 or to a subreaper, which is an ancestor of the orphan and so
+//!     agentd or an ancestor of agentd; a filtered process below a live process of another job (a test of another nextest run) is not the engine's.
+//!
+//!   On the nobody route the engine's parent is the identity helper, which has agentd's filter count and is no ancestor of agentd, so the
+//!   filter mark finds only a filtered process left to process 1 or to a subreaper; the tag and the parent chain find the rest of the family.
+//!
+//!   What stays possible: a filtered process of another job of the same user that was left to process 1 or to a subreaper above agentd, or
+//!   that an ancestor of agentd started, after agentd started, still counts. The `seccomp-children` group of `.config/nextest.toml` keeps the
+//!   tests of one nextest run apart, and the Instances machine hosts one run.
 //! - **the parent chain**: a child of a process of the family is in the family, so a tool that scrubbed its environment and has not been
 //!   orphaned is found where the kernel reports no filter count.
 //!
@@ -232,7 +249,8 @@ impl Reaper {
         }
     }
 
-    /// Also counts as the engine's what has more seccomp filters than agentd and what descends from the family (see the module text). For a run
+    /// Also counts as the engine's what has more seccomp filters than agentd, within the limits of the module text (agentd's user, started no
+    /// earlier than agentd, filtered parents that end at agentd, process 1 or an ancestor of agentd), and what descends from the family. For a run
     /// in the `landlock` mode, where the engine has no user of its own; it does nothing when there is a user to sweep.
     #[must_use]
     pub fn with_sandbox_marks(mut self) -> Self {
@@ -337,25 +355,31 @@ impl Reaper {
     /// As [`Self::scan`], and `None` when the directory of processes could not be read at all.
     pub fn scan_checked(&self) -> Option<Vec<Proc>> {
         let dir = std::fs::read_dir(&self.root).ok()?;
-        let all: Vec<Proc> = dir
+        // Every process but agentd, the ended ones too: a parent chain is followed through them, and only the living are scanned.
+        let every: Vec<Proc> = dir
             .filter_map(Result::ok)
             .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
             .filter(|pid| *pid != self.self_pid)
             .filter_map(|pid| self.read(pid))
-            .filter(|p| p.state != 'Z' && p.state != 'X')
             .collect();
         // With a second user to sweep nothing else is needed (and nothing changes there). A sandboxed run without one has the filter count and the
         // parent chain in its place.
         let shares_user = self.uses_sandbox_marks();
-        let own_filters = if shares_user {
-            self.read(self.self_pid).and_then(|p| p.filters)
+        let by_filters = if shares_user {
+            self.read(self.self_pid)
+                .map(|own| FilterMark::of(self, own, &every))
         } else {
             None
         };
+        let all: Vec<Proc> = every
+            .iter()
+            .filter(|p| p.state != 'Z' && p.state != 'X')
+            .cloned()
+            .collect();
         let marked = |p: &Proc| {
             p.tagged
                 || self.uid == Some(p.uid)
-                || matches!((p.filters, own_filters), (Some(n), Some(own)) if n > own)
+                || by_filters.as_ref().is_some_and(|mark| mark.holds(p))
         };
         let mut family: std::collections::BTreeSet<u32> =
             all.iter().filter(|p| marked(p)).map(|p| p.pid).collect();
@@ -553,6 +577,69 @@ fn one_child(all: &[Proc], parent: u32) -> Option<u32> {
     match (children.next(), children.next()) {
         (Some(only), None) => Some(only.pid),
         _ => None,
+    }
+}
+
+/// The launcher's filter as a mark of the engine (issue 1287): a process counts by its filter count only when it has more filters than agentd,
+/// agentd's real user, started no earlier than agentd, and its chain of filtered parents ends at agentd, process 1 or an ancestor of agentd.
+/// See the module text for why each limit holds for the engine's own processes.
+struct FilterMark<'a> {
+    own: Proc,
+    /// agentd's parent and every process above it up to process 1, read from the same `/proc`.
+    ancestors: std::collections::BTreeSet<u32>,
+    /// Every process of the scan but agentd, ended ones included, by pid.
+    by_pid: std::collections::BTreeMap<u32, &'a Proc>,
+}
+
+impl<'a> FilterMark<'a> {
+    /// The mark for agentd `own` over the processes `every`.
+    fn of(reaper: &Reaper, own: Proc, every: &'a [Proc]) -> Self {
+        let mut ancestors = std::collections::BTreeSet::new();
+        let mut next = own.ppid;
+        // A pid that is already in the set ends the walk, so a /proc that names a loop of parents cannot hold the scan.
+        while next > 0 && ancestors.insert(next) {
+            match reaper.read(next) {
+                Some(p) => next = p.ppid,
+                None => break,
+            }
+        }
+        let by_pid = every.iter().map(|p| (p.pid, p)).collect();
+        Self {
+            own,
+            ancestors,
+            by_pid,
+        }
+    }
+
+    /// More filters than agentd (never where the kernel gives either no count, before Linux 5.9), agentd's real user, and started no earlier
+    /// than agentd.
+    fn filtered_since_agentd(&self, p: &Proc) -> bool {
+        matches!((p.filters, self.own.filters), (Some(n), Some(own)) if n > own)
+            && p.uid == self.own.uid
+            && p.start >= self.own.start
+    }
+
+    /// Whether `p` is the engine's by the launcher's filter: it and every filtered parent above it pass [`Self::filtered_since_agentd`], and the
+    /// first parent that is not one of them is agentd, process 1 or an ancestor of agentd.
+    fn holds(&self, p: &Proc) -> bool {
+        if !self.filtered_since_agentd(p) {
+            return false;
+        }
+        let mut cur = p;
+        // A chain is no longer than the scan; the bound keeps a /proc that names a loop of parents from holding the scan.
+        for _ in 0..=self.by_pid.len() {
+            let parent = cur.ppid;
+            if parent == self.own.pid || parent == 1 || self.ancestors.contains(&parent) {
+                return true;
+            }
+            match self.by_pid.get(&parent) {
+                Some(up) if self.filtered_since_agentd(up) => cur = up,
+                // A live process outside the family (another job's test), a filtered one of another user or from before agentd, or a parent
+                // the scan does not show: not the engine's.
+                _ => return false,
+            }
+        }
+        false
     }
 }
 

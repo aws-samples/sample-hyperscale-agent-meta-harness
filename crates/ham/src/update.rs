@@ -3,9 +3,10 @@
 //!
 //! The rules that need no process live in `ham_core::update`. This module runs git (isolated from the user's and the system's git
 //! configuration), waits for runs (it never cancels one and sends no request that changes one), runs setup with the terminal handed over, and
-//! checks both versions afterwards. Its only writes are the clone in the download directory and, when the new client reports another version,
-//! the rename of the earlier client that setup kept beside it (`ham.prev`) back into place, and only when that file has the SHA-256 the running
-//! ham had before setup started.
+//! checks both versions afterwards. Its only writes are the clone in the download directory, for a config with `[[backend]]` tables the config
+//! folders of the backends beside it (`ham-update-<commit>-backends/<alias>/ham/config.toml` and the link `ham/setup`, issue 1270: see "several
+//! backends" below), and, when the new client reports another version, the rename of the earlier client that setup kept beside it (`ham.prev`)
+//! back into place, and only when that file has the SHA-256 the running ham had before setup started. It never writes the user's `config.toml`.
 //!
 //! The clone stays only when the update goes ahead: the newest commit is read in a folder `.ham-update-<process>-<time>` of the
 //! download directory, which `--check`, an update that is up to date or refused, and an update the person does not confirm remove again
@@ -25,7 +26,7 @@
 use crate::api::{Api, ApiError};
 use crate::http::ControlPlane;
 use crate::output::Output;
-use ham_core::update::{Change, Plan, Refusal, changes_between, newest_heading, plan};
+use ham_core::update::{Change, Parts, Plan, Refusal, changes_between, newest_heading, plan};
 use harness_protocol::api::v1::RunSummary;
 use harness_protocol::goal::GoalStatus;
 use sha2::{Digest, Sha256};
@@ -137,7 +138,7 @@ fn run_bounded(mut cmd: Command, limit: Duration) -> Result<Ran, String> {
 /// What the look of the terminal app found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LookOutcome {
-    /// No look was made: the notice is switched off, `update_source` is off or no source, or `ham update` could not take this config.
+    /// No look was made: the notice is switched off, or `update_source` is off or no source.
     Off,
     /// The version of the newest release the source names.
     Newest(String),
@@ -864,6 +865,7 @@ async fn setup_plan(
     prefix: &Path,
     minutes: u64,
     limit: Duration,
+    config_home: Option<&Path>,
 ) -> Result<bool, String> {
     const ASKED: &str = "setup.sh --update --dry-run";
     let no_start = |e: std::io::Error| format!("{ASKED} could not start: {e}");
@@ -883,6 +885,10 @@ async fn setup_plan(
         .stdout(to_out)
         .stderr(to_err)
         .kill_on_drop(true);
+    // Issue 1270: the config folder of one backend aims setup at that stage alone.
+    if let Some(home) = config_home {
+        command.env("XDG_CONFIG_HOME", home);
+    }
     let started = command.spawn();
     // The command holds the ends of the pipes that setup writes to: with it gone, this client holds only the ends it marks.
     drop(command);
@@ -1068,6 +1074,29 @@ pub struct Context<'a> {
     /// Asks the question on the terminal and returns the answer.
     pub ask: &'a (dyn Fn(&str) -> Option<String> + Send + Sync),
     pub backend_recheck: Duration,
+    /// The AWS profile and the Region of the backend in the config: a command line that `ham` names for setup carries them, so it
+    /// updates this stage and no other stage of the machine. `None` names no option.
+    pub stage_profile: Option<String>,
+    pub stage_region: Option<String>,
+    /// The stage of the backend's `/v1` address (its last path segment, [`stage_of_endpoint`]): a command line names it with `--stage` when it
+    /// is not `direct`, setup's default. `None` names no option.
+    pub stage_name: Option<String>,
+}
+
+/// The stage a `/v1` address names: its last path segment (`https://.../direct` is `direct`), when it has the form of a stage name (a lowercase
+/// letter and at most 10 lowercase letters or digits, as setup's `--stage` takes); `None` for any other address.
+pub fn stage_of_endpoint(endpoint: &str) -> Option<String> {
+    let path = endpoint
+        .split_once("://")
+        .map_or(endpoint, |(_, rest)| rest);
+    let last = path.trim_end_matches('/').rsplit('/').next()?;
+    let mut chars = last.chars();
+    let first = chars.next()?;
+    (first.is_ascii_lowercase()
+        && last.len() <= 11
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && path.contains('/'))
+    .then(|| last.to_string())
 }
 
 impl std::fmt::Debug for Context<'_> {
@@ -1088,16 +1117,83 @@ fn changes_json(changes: &[Change]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn refusal_text(r: &Refusal, newest: &str) -> String {
+/// A word quoted for a POSIX shell when it needs it, as setup's `shq` quotes one.
+fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_./:@%+=,-".contains(&b));
+    if plain {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// The options of this stage for a setup command line: the profile and the Region of the config, and the install folder of the
+/// running ham (`install_prefix`; none for a client outside the layout setup installs).
+fn stage_options(ctx: &Context<'_>) -> String {
+    options_of(
+        ctx.stage_profile.as_deref(),
+        ctx.stage_region.as_deref(),
+        ctx.stage_name.as_deref(),
+        &ctx.exe,
+    )
+}
+
+/// The options of one backend of the config for a setup command line: its own profile and Region, so the line of a backend of
+/// `ham update --backend all` updates that stage and no other one, and the install folder of the running ham.
+fn backend_options(def: &ham_core::backends::BackendDef, ctx: &Context<'_>) -> String {
+    let stage = def.api_endpoint.as_deref().and_then(stage_of_endpoint);
+    options_of(
+        def.aws_profile.as_deref(),
+        def.region.as_deref(),
+        stage.as_deref(),
+        &ctx.exe,
+    )
+}
+
+fn options_of(
+    profile: Option<&str>,
+    region: Option<&str>,
+    stage: Option<&str>,
+    exe: &Path,
+) -> String {
+    let mut out = String::new();
+    if let Some(p) = profile.filter(|p| !p.is_empty()) {
+        out.push_str(&format!(" --profile {}", shell_word(p)));
+    }
+    if let Some(r) = region.filter(|r| !r.is_empty()) {
+        out.push_str(&format!(" --region {}", shell_word(r)));
+    }
+    if let Ok(prefix) = install_prefix(exe) {
+        out.push_str(&format!(
+            " --prefix {}",
+            shell_word(&prefix.to_string_lossy())
+        ));
+    }
+    if let Some(stage) = stage.filter(|s| *s != "direct") {
+        out.push_str(&format!(" --stage {}", shell_word(stage)));
+    }
+    out
+}
+
+/// `options` are the setup options of the stage the refusal is about (`stage_options`, `backend_options`).
+fn refusal_text(r: &Refusal, newest: &str, commit: &str, options: &str) -> String {
     match r {
         Refusal::BackendUnknown => "the backend reports no version, so ham update cannot tell whether main is newer. Update from a clone with ./setup.sh --update.".into(),
         Refusal::Downgrade { part, runs } => {
             // A backend can run a version that main does not have without running newer code (a release label a withdrawn release or a test left behind), and a deploy of
             // main from a clone writes main's version; setup says if it needs more (a stage that runs newer code stops it with the way to go on). A client has no such way.
+            // Issue 864: a stage that runs a commit newer than main's stops a plain deploy of main with exit 7, so the way is one command that names main's commit
+            // with --revision, so that setup takes this stage back to it on purpose, and the options of this stage (with --stage for a stage other than direct),
+            // so the line updates this stage and no other one of the machine.
             let way = if *part == "the backend" {
-                " To put the backend on main's version, run ./setup.sh --update --force-deploy in a clone of main."
+                format!(
+                    " To put the backend on main's version: In a clone of main, run: ./setup.sh --update --revision {commit} --force-deploy{options}"
+                )
             } else {
-                ""
+                String::new()
             };
             format!(
                 "{part} runs v{runs}, newer than v{newest} on main, and ham update never moves a version back.{way}"
@@ -1147,22 +1243,9 @@ pub async fn run_with<P: ControlPlane>(
 ) -> i32 {
     let client = crate::version::CLIENT;
     // 1. The head of main, and the version and the changes at it.
-    let commit = match ctx.git.head_of_main(&ctx.source) {
-        Ok(c) => c,
-        Err(e) => {
-            out.err_line(format!("ham update: {e}"));
-            return exit::FAILED;
-        }
-    };
-    let dir = clone_dir(&ctx.downloads, &commit);
-    // Read in a folder that is removed again unless the update goes ahead, so a look leaves nothing in the download directory.
-    let look = Look::of(&ctx.downloads, &dir);
-    let peek = match ctx.git.peek(&ctx.source, look.dir(), &commit) {
-        Ok(p) => p,
-        Err(e) => {
-            out.err_line(format!("ham update: {e}"));
-            return exit::FAILED;
-        }
+    let (commit, dir, look, peek) = match read_main(ctx, out) {
+        Ok(read) => read,
+        Err(code) => return code,
     };
     let newest = peek.version.clone();
     // 2. The backend's version: the header of one answer of the run list carries it. The wait reads the caller's runs itself.
@@ -1200,21 +1283,20 @@ pub async fn run_with<P: ControlPlane>(
             return exit::DONE;
         }
         Plan::Refuse(r) => {
-            out.err_line(format!("ham update: {}", refusal_text(&r, &newest)));
+            out.err_line(format!(
+                "ham update: {}",
+                refusal_text(&r, &newest, &commit, &stage_options(ctx))
+            ));
             out.err_line("No deployment or client change was made.");
             return exit::REFUSED;
         }
         Plan::Update(p) => p,
     };
     // 3. Where the client is installed: <prefix>/bin/ham, the layout setup installs.
-    let bin_dir = ctx.exe.parent().map(Path::to_path_buf).unwrap_or_default();
-    let prefix = match (bin_dir.file_name(), bin_dir.parent()) {
-        (Some(n), Some(p)) if n == "bin" => p.to_path_buf(),
-        _ => {
-            out.err_line(format!(
-                "ham update: this ham runs from {}, and setup installs the client into <prefix>/bin. Run ./setup.sh --update --prefix <folder> from a clone instead.",
-                bin_dir.display()
-            ));
+    let prefix = match install_prefix(&ctx.exe) {
+        Ok(p) => p,
+        Err(why) => {
+            out.err_line(why);
             return exit::FAILED;
         }
     };
@@ -1246,41 +1328,14 @@ pub async fn run_with<P: ControlPlane>(
             req.drain.limit.as_secs().div_ceil(60)
         ));
     }
-    if !req.yes {
-        if !ctx.terminal {
-            out.err_line("ham update: there is no terminal to ask on. Add --yes to update without the question. Nothing was changed.");
-            return exit::CANCELLED;
-        }
-        let answer = (ctx.ask)(&format!("Update to v{newest}? [y/N] "));
-        if !matches!(
-            answer.as_deref().map(str::trim),
-            Some("y" | "Y" | "yes" | "Yes")
-        ) {
-            out.err_line("Nothing was changed.");
-            return exit::CANCELLED;
-        }
+    if let Err(code) = ask_once(req, ctx, out, &newest) {
+        return code;
     }
     // 5. The commit itself, checked out and checked, in the folder it was read in.
-    look.keep_as(&dir);
-    let fetched = match ctx.git.fetch(&ctx.source, &dir, &commit) {
+    let fetched = match fetch_checked(ctx, look, &dir, &commit, &peek, out) {
         Ok(f) => f,
-        Err(e) => {
-            out.err_line(format!("ham update: {e}"));
-            return exit::REFUSED;
-        }
+        Err(code) => return code,
     };
-    if fetched.version != newest {
-        out.err_line(format!(
-            "ham update: the checked-out VERSION is {}, not {newest}; nothing was changed.",
-            fetched.version
-        ));
-        return exit::REFUSED;
-    }
-    if newest_heading(&peek.changelog).is_some_and(|h| h != newest) {
-        out.err_line(format!(
-            "ham update: note: the newest heading of CHANGELOG.md at this commit is not {newest}."
-        ));
-    }
     // 6. The wait for the caller's runs. An update that deploys nothing on the stage waits for none: setup itself waits for no run then,
     // and the stage keeps starting runs. Whether an update deploys is setup's decision (the stage's record, the account file, the settings,
     // the stacks), so when a run of the caller is active, ham asks the setup of the fetched commit for its plan. Every other answer keeps the
@@ -1300,7 +1355,7 @@ pub async fn run_with<P: ControlPlane>(
         let asked = minutes_left(req.drain.limit, Duration::ZERO);
         // The plan is a preflight of the AWS account: the time it takes is said before it is asked, also under `--no-wait`.
         out.err_line(asking_line(plan_limit));
-        match setup_plan(&fetched.dir, &prefix, asked, plan_limit).await {
+        match setup_plan(&fetched.dir, &prefix, asked, plan_limit, None).await {
             Ok(true) => {
                 wait = false;
                 out.err_line(deploys_nothing_line(&own));
@@ -1356,7 +1411,7 @@ pub async fn run_with<P: ControlPlane>(
     // this limit. With --no-wait it gets no wait and stops at once when anyone's run is active.
     let wait_for_runs =
         (!req.drain.no_wait).then(|| minutes_left(req.drain.limit, wait_started.elapsed()));
-    let code = run_setup(&fetched.dir, &prefix, wait_for_runs, out).await;
+    let code = run_setup(&fetched.dir, &prefix, wait_for_runs, None, out).await;
     if code != 0 {
         out.err_line(format!(
             "ham update: setup.sh --update ended with exit {code}: {}",
@@ -1447,6 +1502,89 @@ pub async fn run_with<P: ControlPlane>(
     }
 }
 
+/// Step 1 of an update: the head of main, the copy's folder, the look's folder and what the commit holds. `Err` with the exit code
+/// after its line was printed.
+fn read_main(ctx: &Context<'_>, out: &Output) -> Result<(String, PathBuf, Look, Peek), i32> {
+    let commit = ctx.git.head_of_main(&ctx.source).map_err(|e| {
+        out.err_line(format!("ham update: {e}"));
+        exit::FAILED
+    })?;
+    let dir = clone_dir(&ctx.downloads, &commit);
+    // Read in a folder that is removed again unless the update goes ahead, so a look leaves nothing in the download directory.
+    let look = Look::of(&ctx.downloads, &dir);
+    let peek = ctx
+        .git
+        .peek(&ctx.source, look.dir(), &commit)
+        .map_err(|e| {
+            out.err_line(format!("ham update: {e}"));
+            exit::FAILED
+        })?;
+    Ok((commit, dir, look, peek))
+}
+
+/// The install folder of the running ham: `<prefix>` of `<prefix>/bin/ham`, the layout setup installs. `Err` with the line that says why not.
+fn install_prefix(exe: &Path) -> Result<PathBuf, String> {
+    let bin_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    match (bin_dir.file_name(), bin_dir.parent()) {
+        (Some(n), Some(p)) if n == "bin" => Ok(p.to_path_buf()),
+        _ => Err(format!(
+            "ham update: this ham runs from {}, and setup installs the client into <prefix>/bin. Run ./setup.sh --update --prefix <folder> from a clone instead.",
+            bin_dir.display()
+        )),
+    }
+}
+
+/// The one question of an update, unless `--yes` answered it. `Err` with [`exit::CANCELLED`] when there is no terminal or the answer is not yes.
+fn ask_once(req: &Request, ctx: &Context<'_>, out: &Output, newest: &str) -> Result<(), i32> {
+    if req.yes {
+        return Ok(());
+    }
+    if !ctx.terminal {
+        out.err_line("ham update: there is no terminal to ask on. Add --yes to update without the question. Nothing was changed.");
+        return Err(exit::CANCELLED);
+    }
+    let answer = (ctx.ask)(&format!("Update to v{newest}? [y/N] "));
+    if matches!(
+        answer.as_deref().map(str::trim),
+        Some("y" | "Y" | "yes" | "Yes")
+    ) {
+        Ok(())
+    } else {
+        out.err_line("Nothing was changed.");
+        Err(exit::CANCELLED)
+    }
+}
+
+/// Step 5: the commit checked out in the folder it was read in, and checked. `Err` with [`exit::REFUSED`] after its line.
+fn fetch_checked(
+    ctx: &Context<'_>,
+    look: Look,
+    dir: &Path,
+    commit: &str,
+    peek: &Peek,
+    out: &Output,
+) -> Result<Fetched, i32> {
+    let newest = &peek.version;
+    look.keep_as(dir);
+    let fetched = ctx.git.fetch(&ctx.source, dir, commit).map_err(|e| {
+        out.err_line(format!("ham update: {e}"));
+        exit::REFUSED
+    })?;
+    if &fetched.version != newest {
+        out.err_line(format!(
+            "ham update: the checked-out VERSION is {}, not {newest}; nothing was changed.",
+            fetched.version
+        ));
+        return Err(exit::REFUSED);
+    }
+    if newest_heading(&peek.changelog).is_some_and(|h| &h != newest) {
+        out.err_line(format!(
+            "ham update: note: the newest heading of CHANGELOG.md at this commit is not {newest}."
+        ));
+    }
+    Ok(fetched)
+}
+
 /// Whether the backend's version is a version older than `newest` (a backend that reports none, or one that is newer, is another state).
 fn backend_is_older(backend: Option<&str>, newest: &str) -> bool {
     match (
@@ -1461,8 +1599,18 @@ fn backend_is_older(backend: Option<&str>, newest: &str) -> bool {
 /// Runs `<dir>/setup.sh --update --prefix <prefix> --yes` in `dir` with the terminal handed over, and with `--wait-for-runs <minutes>` when
 /// `wait_for_runs` names the minutes setup may wait for the runs of everyone on the stage. Ctrl-C reaches setup, which handles it; ham waits for
 /// setup to end and returns its exit code.
-async fn run_setup(dir: &Path, prefix: &Path, wait_for_runs: Option<u64>, out: &Output) -> i32 {
+async fn run_setup(
+    dir: &Path,
+    prefix: &Path,
+    wait_for_runs: Option<u64>,
+    config_home: Option<&Path>,
+    out: &Output,
+) -> i32 {
     let mut command = tokio::process::Command::new(dir.join("setup.sh"));
+    // Issue 1270: the config folder of one backend aims setup at that stage alone.
+    if let Some(home) = config_home {
+        command.env("XDG_CONFIG_HOME", home);
+    }
     command
         .arg("--update")
         .arg("--prefix")
@@ -1553,7 +1701,10 @@ fn check_report(
             "Run ham update to install v{newest} ({}): the backend first, then ham. An update that deploys waits for your active runs to end first.",
             p.words()
         )),
-        Plan::Refuse(r) => out.out_line(format!("ham update would stop: {}", refusal_text(r, newest))),
+        Plan::Refuse(r) => out.out_line(format!(
+            "ham update would stop: {}",
+            refusal_text(r, newest, commit, &stage_options(ctx))
+        )),
     }
     exit::DONE
 }
@@ -1590,33 +1741,12 @@ pub fn off_text(config_path: &str) -> String {
     )
 }
 
-/// Why `ham update` cannot take the backends of this config, in one sentence; `None` when it can. Setup updates one stage, and it reads and
-/// writes the top-level keys of the file (`api_endpoint`, `aws_profile`, `region`):
-/// - more than one backend (a top-level address and a `[[backend]]` table, or several tables) stops the update and `--check`, which reads one
-///   backend's version;
-/// - one backend written as a `[[backend]]` table with no top-level address is one backend: `--check` (`check` true) reads it like any single
-///   stage, and the update itself stops, because setup would not find the stage in the table and would write a second backend beside it.
-pub fn backend_refusal(cfg: &ham_core::config::Config, check: bool) -> Option<String> {
-    let tables = cfg.backend.as_ref().map_or(0, Vec::len);
-    match (ham_core::backends::backend_defs(cfg).len(), tables) {
-        (2.., _) => Some(
-            "config.toml names more than one backend, and setup updates the stage in the account of one profile. Run ./setup.sh --update from a clone for each account."
-                .to_string(),
-        ),
-        (_, 1..) if !check => Some(
-            "config.toml names its backend in a [[backend]] table, and setup reads and writes api_endpoint, aws_profile and region at the top level of the file. Write the backend's three keys at the top level instead of in the table, then run ham update again. ham update --check works as it is."
-                .to_string(),
-        ),
-        _ => None,
-    }
-}
-
 /// What `config.toml` and the environment say about a look of the terminal app. It reads the file and starts no process and
 /// makes no call.
 /// - `Ok(Some(source))`: a look may read this source.
 /// - `Ok(None)`: there is to be no look. The notice is switched off (`HAMH_NO_UPDATE_NOTICE`, whatever the file holds, or
-///   `ui.update_notice`), `update_source` is `off` or a value that is no source, or the config is one `ham update` would refuse (more than
-///   one backend, or its backend in a `[[backend]]` table), because the notice would promise what the update cannot do.
+///   `ui.update_notice`), or `update_source` is `off` or a value that is no source. A config with `[[backend]]` tables gets a look like any
+///   other (issue 1270): `ham update` updates every backend.
 /// - `Err(why)`: the config could not be read at this moment: no config location, a file that cannot be read, or a file with an error,
 ///   as an editor leaves it for a moment. That says nothing about what the person chose, so it is no switch: the terminal app takes it
 ///   as a look that failed, keeps what the last look found and looks again in an hour.
@@ -1631,9 +1761,6 @@ pub fn look_source(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<String
     let Ok(ham_core::update::Source::Url(url)) = source_of(&cfg) else {
         return Ok(None);
     };
-    if backend_refusal(&cfg, false).is_some() {
-        return Ok(None);
-    }
     Ok(Some(url))
 }
 
@@ -1684,6 +1811,1081 @@ pub fn running_exe() -> Option<PathBuf> {
         .and_then(|p| p.canonicalize().ok())
 }
 
+// ---- several backends (issue 1270) ---------------------------------------------------------------------------------------------------------
+//
+// Setup updates one stage, and it finds that stage in the top-level keys of `<XDG_CONFIG_HOME>/ham/config.toml`; an update writes the
+// endpoint and the Region of the stage it updated back into that file. So with any `[[backend]]` table each backend gets a config folder of
+// its own beside the copy of the commit, `<download dir>/ham-update-<12 of the commit>-backends/<alias>/`, whose `ham/config.toml` holds only
+// that backend's `apiEndpoint`, `awsProfile` and `region` (mode 0600), and whose `ham/setup` is a link to the user's own
+// `<config folder>/ham/setup` when that folder exists, so setup's receipts and its verified download stay where they are. Setup runs with
+// `XDG_CONFIG_HOME` set to that folder. The user's own `config.toml` is never written: a stage that setup repointed is reported, and the
+// person edits the table (root invariant 5).
+//
+// In turn, in config order: each backend's version from one answer of its own run list (`Api::on`); the plan per backend; one question; the
+// copy fetched once; for each older backend the wait for the caller's runs on it (setup's plan first when one is active) and setup with its
+// folder; a backend that is refused or not read is reported and the next goes on. The client is installed by each setup from the one
+// commit, or by one setup with the folder of the first backend that answered when no backend is older; it is checked once, after the last
+// setup that took effect (0, 3 or 8; one that stopped, was cancelled or failed installed nothing), against the SHA-256 of the running ham
+// taken before the first. Before the first setup the running ham is copied to `<backends folder>/ham.before-update` with its SHA-256 beside
+// it, because each setup keeps only the client it replaces as `ham.prev`; that copy is put back when `ham.prev` is not the client that ran.
+
+/// The folder that holds the config folders of the backends of one update, beside the copy `ham-update-<commit>`.
+pub fn backends_dir(downloads: &Path, commit: &str) -> PathBuf {
+    downloads.join(format!(
+        "ham-update-{}-backends",
+        &commit[..12.min(commit.len())]
+    ))
+}
+
+/// Whether a config takes the update of several backends: it has a `[[backend]]` table. A config of top-level keys only keeps the path of
+/// one stage.
+pub fn takes_backends(cfg: &ham_core::config::Config) -> bool {
+    cfg.backend.as_ref().is_some_and(|t| !t.is_empty())
+}
+
+/// The words of a backend that did not answer, as `ham runs` prints them (`BackendView::banners`) after the alias.
+pub fn not_read_words(health: &ham_core::backends::Health, fallback: &str) -> String {
+    use ham_core::backends::Health;
+    match health {
+        Health::Up => fallback.to_string(),
+        Health::Slow => "did not answer in time".to_string(),
+        Health::Down(why) => format!("not reachable: {why}"),
+        Health::SignedOut { fix } => format!("sign in needed: {fix}"),
+        Health::Refused(why) => format!("access refused: {why}"),
+    }
+}
+
+/// What one backend answered before the plan: its version (`None` when its answers carry none), or why it was not read.
+#[derive(Clone, Debug)]
+struct BackendRead {
+    def: ham_core::backends::BackendDef,
+    version: Result<Option<String>, String>,
+}
+
+impl BackendRead {
+    fn alias(&self) -> &str {
+        &self.def.alias
+    }
+
+    /// The plan of this backend alone, beside the client: `None` when it was not read.
+    fn plan(&self, client: &str, newest: &str) -> Option<Plan> {
+        self.version
+            .as_ref()
+            .ok()
+            .map(|v| plan(client, v.as_deref(), newest))
+    }
+}
+
+/// The version of one backend, as its own answers reported it: one answer of its run list, read for the version header. With several
+/// backends the plane keeps each backend's version in its view; with one (a lone table), the client's cell holds it.
+async fn version_on<P: ControlPlane>(api: &Api<P>, alias: &str) -> Result<Option<String>, String> {
+    let one = api.on(alias);
+    let read = one.runs_answer().await;
+    let view = api.plane().backend_view();
+    let version = match &view {
+        Some(v) => v.info(alias).and_then(|b| b.version.clone()),
+        None => crate::version::backend(),
+    };
+    match (read, version) {
+        (Ok(()), v) => Ok(v),
+        // An answer that carried the header and could not be decoded still gives the version.
+        (Err(_), Some(v)) => Ok(Some(v)),
+        (Err(e), None) => Err(match view.as_ref().and_then(|v| v.info(alias)) {
+            Some(info) => not_read_words(&info.health, &e.to_string()),
+            None => e.to_string(),
+        }),
+    }
+}
+
+/// Each backend's version, in config order.
+async fn read_backends<P: ControlPlane>(
+    api: &Api<P>,
+    defs: &[ham_core::backends::BackendDef],
+) -> Vec<BackendRead> {
+    let mut reads = Vec::with_capacity(defs.len());
+    for def in defs {
+        reads.push(BackendRead {
+            def: def.clone(),
+            version: version_on(api, &def.alias).await,
+        });
+    }
+    reads
+}
+
+/// The lowest version among the client and the backends that answered: the changes are listed from it.
+fn lowest<'a>(client: &'a str, reads: &'a [BackendRead]) -> &'a str {
+    reads
+        .iter()
+        .filter_map(|r| r.version.as_ref().ok().and_then(|v| v.as_deref()))
+        .filter(|v| ham_core::update::parse_version(v).is_some())
+        .fold(client, |low, v| {
+            if ham_core::update::parse_version(v) < ham_core::update::parse_version(low) {
+                v
+            } else {
+                low
+            }
+        })
+}
+
+/// A string as a TOML basic string. JSON's escapes are TOML's for every character a config value can hold.
+fn toml_string(text: &str) -> String {
+    serde_json::Value::String(text.to_string()).to_string()
+}
+
+/// The text of the `config.toml` of one backend's config folder: its `apiEndpoint`, `awsProfile` and `region` at the top level, those it has.
+pub fn folder_config(def: &ham_core::backends::BackendDef) -> String {
+    let mut text = String::new();
+    for (key, value) in [
+        ("apiEndpoint", &def.api_endpoint),
+        ("awsProfile", &def.aws_profile),
+        ("region", &def.region),
+    ] {
+        if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {
+            text.push_str(&format!("{key} = {}\n", toml_string(v)));
+        }
+    }
+    text
+}
+
+/// Writes the config folder of one backend under `root` (`<root>/<alias>/ham/config.toml`, mode 0600, and the link `ham/setup` to
+/// `user_setup` when the user has that folder) and gives the folder setup takes as `XDG_CONFIG_HOME`. A link an earlier update left is
+/// made again; a folder `ham/setup` an earlier setup made there is kept.
+fn backend_folder(
+    root: &Path,
+    def: &ham_core::backends::BackendDef,
+    user_setup: Option<&Path>,
+) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    let alias = def.alias.as_str();
+    if alias != ham_core::backends::DEFAULT_ALIAS && !ham_core::backends::is_alias(alias) {
+        return Err(std::io::Error::other(format!(
+            "{alias:?} is not the name of a backend"
+        )));
+    }
+    let home = root.join(alias);
+    let ham = home.join(ham_core::config_dir::CURRENT_NAME);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&ham)?;
+    let file = ham.join("config.toml");
+    match std::fs::remove_file(&file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)?;
+    f.write_all(folder_config(def).as_bytes())?;
+    f.sync_all()?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+    if let Some(target) = user_setup {
+        let link = ham.join("setup");
+        if std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
+            std::fs::remove_file(&link)?;
+        }
+        if std::fs::symlink_metadata(&link).is_err() {
+            std::os::unix::fs::symlink(target, &link)?;
+        }
+    }
+    home.canonicalize()
+}
+
+/// What setup left in the config folder of a backend that its table does not say (a stage that moved): the line for the summary, or `None`
+/// when the endpoint and the Region are the table's. ham changes nothing in the user's file.
+fn moved_line(home: &Path, def: &ham_core::backends::BackendDef, shown: &str) -> Option<String> {
+    let file = home
+        .join(ham_core::config_dir::CURRENT_NAME)
+        .join("config.toml");
+    let text = std::fs::read_to_string(&file).ok()?;
+    let now = ham_core::config::parse_config(&text).ok()?;
+    // An address is the same written another way (blanks, a trailing slash, capitals), as `check_backends` compares two; only a value the
+    // table names counts: setup that fills in a Region the table leaves out has moved nothing.
+    let same = |a: &str, b: &str| {
+        let plain = |x: &str| x.trim().trim_end_matches('/').to_ascii_lowercase();
+        plain(a) == plain(b)
+    };
+    let (mut new, mut old) = (Vec::new(), Vec::new());
+    for (key, was, is) in [
+        ("api_endpoint", &def.api_endpoint, &now.api_endpoint),
+        ("region", &def.region, &now.region),
+    ] {
+        if let (Some(was), Some(is)) = (
+            was.as_deref().filter(|v| !v.is_empty()),
+            is.as_deref().filter(|v| !v.is_empty()),
+        ) && !same(was, is)
+        {
+            new.push(format!("{key} {is}"));
+            old.push(was.to_string());
+        }
+    }
+    if new.is_empty() {
+        return None;
+    }
+    let alias = &def.alias;
+    let (yours, place) = if alias == ham_core::backends::DEFAULT_ALIAS {
+        (
+            "top-level keys say".to_string(),
+            "the top-level keys".to_string(),
+        )
+    } else {
+        (
+            format!("[[backend]] table {alias} says"),
+            format!("the [[backend]] table {alias}"),
+        )
+    };
+    Some(format!(
+        "{alias}: setup pointed this backend at {} (your {yours} {}): edit {place} in {shown} to use it; ham changed nothing in it.",
+        new.join(", "),
+        old.join(" and ")
+    ))
+}
+
+/// How the wait for the caller's runs on one backend ended.
+enum Waited {
+    /// Setup may run: the wait began at this moment.
+    Go(Instant),
+    /// The backend is not updated (its runs are still active, `--no-wait`, or its runs could not be read); the next backend goes on.
+    Refused(String),
+    /// Ctrl-C: the update stops here, with this code, and no further backend is updated.
+    Stop(i32),
+}
+
+/// The wait for the caller's runs on one backend, as an update of one stage waits: setup's plan first (with that backend's folder) when a
+/// run is active, then the wait, whose limit is this backend's own. It never cancels a run.
+#[allow(clippy::too_many_arguments)]
+async fn wait_on<P: ControlPlane>(
+    api: &Api<P>,
+    alias: &str,
+    req: &Request,
+    fetched: &Fetched,
+    prefix: &Path,
+    plan_limit: Duration,
+    home: &Path,
+    out: &Output,
+) -> Waited {
+    let wait_started = Instant::now();
+    let own: Vec<String> = match api.list_runs().await {
+        Ok(runs) => active(&runs).iter().map(|r| r.run_id.clone()).collect(),
+        Err(e) => return Waited::Refused(format!("could not read your runs: {e}")),
+    };
+    let mut wait = !own.is_empty();
+    if wait {
+        out.err_line(format!("ham update: {alias}: {}", asking_line(plan_limit)));
+        let asked = minutes_left(req.drain.limit, Duration::ZERO);
+        match setup_plan(&fetched.dir, prefix, asked, plan_limit, Some(home)).await {
+            Ok(true) => {
+                wait = false;
+                out.err_line(format!(
+                    "ham update: {alias}: {}",
+                    deploys_nothing_line(&own)
+                ));
+            }
+            Ok(false) => {}
+            Err(why) => out.err_line(format!(
+                "ham update: {alias}: could not read the plan of setup ({why}), so it waits for your runs as before an update that deploys."
+            )),
+        }
+    }
+    if !wait {
+        return Waited::Go(wait_started);
+    }
+    let left = DrainOptions {
+        limit: req.drain.limit.saturating_sub(wait_started.elapsed()),
+        ..req.drain.clone()
+    };
+    match drain(api, &left, out).await {
+        Ok(DrainEnd::Clear) => Waited::Go(wait_started),
+        Ok(DrainEnd::Waited { seconds }) => {
+            out.err_line(format!(
+                "ham update: {alias}: your runs have ended (waited {} min).",
+                seconds.div_ceil(60)
+            ));
+            Waited::Go(wait_started)
+        }
+        Ok(DrainEnd::TimedOut(ids)) => Waited::Refused(format!(
+            "{} run(s) still active after {} min: {}. No run was cancelled. Run ham update again later, or give --wait <minutes>.",
+            ids.len(),
+            req.drain.limit.as_secs().div_ceil(60),
+            ids.join(", ")
+        )),
+        Ok(DrainEnd::NotWaiting(ids)) => Waited::Refused(format!(
+            "{} run(s) are active: {}. --no-wait stops here for this backend. No run was cancelled.",
+            ids.len(),
+            ids.join(", ")
+        )),
+        Ok(DrainEnd::Interrupted) => Waited::Stop(exit::CANCELLED),
+        Err(e) => Waited::Refused(format!("could not read your runs: {e}")),
+    }
+}
+
+/// [`backend_after`] for one backend of several: its version as its own answers report it after setup ran, read until it is `expected` or
+/// `limit` has passed. With one backend (a lone table) it is [`backend_after`] itself.
+async fn backend_after_on<P: ControlPlane>(
+    api: &Api<P>,
+    alias: &str,
+    expected: &str,
+    limit: Duration,
+    gap: Duration,
+) -> Result<Option<String>, ApiError> {
+    let one = api.on(alias);
+    if api.plane().backend_view().is_none() {
+        return backend_after(&one, expected, limit, gap).await;
+    }
+    let started = Instant::now();
+    loop {
+        let read = one.runs_answer().await;
+        let now = api
+            .plane()
+            .backend_view()
+            .and_then(|v| v.info(alias).and_then(|b| b.version.clone()));
+        if now.as_deref() == Some(expected) || started.elapsed() >= limit {
+            return match (now, read) {
+                (None, Err(e)) => Err(e),
+                (now, _) => Ok(now),
+            };
+        }
+        tokio::time::sleep(gap).await;
+    }
+}
+
+/// What `ham update` needs to know of a config with `[[backend]]` tables (issue 1270).
+#[derive(Clone, Debug)]
+pub struct Fanout {
+    /// The backends in config order (`ham_core::backends::backend_defs`).
+    pub defs: Vec<ham_core::backends::BackendDef>,
+    /// The user's config file, as the messages name it.
+    pub shown: String,
+    /// The user's own `<config folder>/ham/setup` when it is a folder: the folder of each backend links to it.
+    pub user_setup: Option<PathBuf>,
+}
+
+/// The [`Fanout`] of `cfg`, whose file the messages call `shown`. It reads the environment for the config folder and starts nothing.
+pub fn fanout_of(
+    cfg: &ham_core::config::Config,
+    env: &dyn Fn(&str) -> Option<String>,
+    shown: &str,
+) -> Fanout {
+    let user_setup = ham_core::config_dir::dirs(env)
+        .map(|d| d.current.join("setup"))
+        .filter(|p| p.is_dir());
+    Fanout {
+        defs: ham_core::backends::backend_defs(cfg),
+        shown: shown.to_string(),
+        user_setup,
+    }
+}
+
+/// What the plan of one backend says, beside the client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Step {
+    /// The backend is older: setup updates it.
+    Older(String),
+    /// The backend runs the newest version (or the client is the only part to update).
+    Current(String),
+    /// The backend cannot be updated by `ham update`: the refusal.
+    Stops(String),
+    /// The backend did not answer: why.
+    NotRead(String),
+}
+
+fn step_of(
+    read: &BackendRead,
+    client: &str,
+    newest: &str,
+    commit: &str,
+    ctx: &Context<'_>,
+) -> Step {
+    match (&read.version, read.plan(client, newest)) {
+        (Err(why), _) => Step::NotRead(why.clone()),
+        (Ok(v), Some(Plan::Update(Parts::BackendAndClient | Parts::BackendOnly))) => {
+            Step::Older(v.clone().unwrap_or_default())
+        }
+        (Ok(_), Some(Plan::Refuse(r))) => Step::Stops(refusal_text(
+            &r,
+            newest,
+            commit,
+            &backend_options(&read.def, ctx),
+        )),
+        (Ok(v), _) => Step::Current(v.clone().unwrap_or_default()),
+    }
+}
+
+/// The words of a list of aliases: `work`, `work and spare`, `work, spare and lab`.
+fn and_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// `ham update --check` of several backends: one line per backend in config order, the newest version, the changes, and what `ham update`
+/// would do. `--json` gives one object per backend under `backends`.
+#[allow(clippy::too_many_arguments)]
+fn check_report_backends(
+    req: &Request,
+    ctx: &Context<'_>,
+    out: &Output,
+    commit: &str,
+    peek: &Peek,
+    reads: &[BackendRead],
+    client_plan: &Plan,
+    changes: &[Change],
+) -> i32 {
+    let client = crate::version::CLIENT;
+    let newest = &peek.version;
+    let steps: Vec<Step> = reads
+        .iter()
+        .map(|r| step_of(r, client, newest, commit, ctx))
+        .collect();
+    let older: Vec<&str> = reads
+        .iter()
+        .zip(&steps)
+        .filter(|(_, s)| matches!(s, Step::Older(_)))
+        .map(|(r, _)| r.alias())
+        .collect();
+    let client_older = matches!(client_plan, Plan::Update(_));
+    if req.json {
+        let backends: Vec<serde_json::Value> = reads
+            .iter()
+            .zip(&steps)
+            .map(|(r, s)| {
+                serde_json::json!({
+                    "backend": r.alias(),
+                    "version": r.version.as_ref().ok().cloned().flatten(),
+                    "updateAvailable": matches!(s, Step::Older(_)),
+                    "refusal": match s { Step::Stops(why) => Some(why.as_str()), _ => None },
+                    "error": match s { Step::NotRead(why) => Some(why.as_str()), _ => None },
+                })
+            })
+            .collect();
+        out.out_line(serde_json::json!({
+            "client": client,
+            "newest": newest,
+            "commit": commit,
+            "tree": peek.tree,
+            "source": ctx.source,
+            "updateAvailable": client_older || !older.is_empty(),
+            "changes": changes_json(changes),
+            "backends": backends,
+        }));
+        return exit::DONE;
+    }
+    out.out_line(format!("Installed: ham v{client}"));
+    for (r, s) in reads.iter().zip(&steps) {
+        let alias = r.alias();
+        out.out_line(match s {
+            Step::Older(v) => format!("  {alias}: backend v{v}: update to v{newest}"),
+            Step::Current(v) => format!("  {alias}: backend v{v}: up to date"),
+            Step::Stops(why) => format!("  {alias}: would stop: {why}"),
+            Step::NotRead(why) => format!("  {alias}: not read: {why}"),
+        });
+    }
+    out.out_line(format!(
+        "Newest:    v{newest} (commit {}, main of {})",
+        &commit[..12.min(commit.len())],
+        ctx.source
+    ));
+    if !changes.is_empty() {
+        out.out_line("Changes:");
+        for c in changes {
+            out.out_line(format!("  {}", c.heading));
+            for line in c.body.lines().filter(|l| !l.trim().is_empty()) {
+                out.out_line(format!("    {line}"));
+            }
+        }
+    }
+    let last = match client_plan {
+        Plan::Refuse(r) => format!(
+            "ham update would stop: {}",
+            refusal_text(r, newest, commit, &stage_options(ctx))
+        ),
+        _ if older.is_empty() && !client_older => "Up to date.".to_string(),
+        _ if older.is_empty() => format!("Run ham update to install v{newest}: ham only."),
+        _ => format!(
+            "Run ham update to install v{newest}: {} {}{}. Each backend in turn; an update that deploys waits for your active runs on that backend to end first.",
+            if older.len() == 1 {
+                "the backend"
+            } else {
+                "the backends"
+            },
+            and_list(&older),
+            if client_older { ", then ham" } else { "" }
+        ),
+    };
+    out.out_line(last);
+    exit::DONE
+}
+
+/// How one backend of several came out of the update.
+#[derive(Clone, Debug)]
+enum Outcome {
+    /// Setup ran and the backend reports `now` afterwards (`None`: no version could be read).
+    Updated { from: String, now: Option<String> },
+    /// The backend ran the newest version before the update.
+    Current(String),
+    /// The backend was not updated: why. It counts as refused (exit 7).
+    NotUpdated(String),
+    /// Setup ended with this code, which is not one after which the update took effect.
+    SetupFailed(i32),
+}
+
+/// What an update of several backends does for one backend, decided before the question.
+struct Target<'a> {
+    read: &'a BackendRead,
+    step: Step,
+    /// Setup runs with this backend's folder: it is older, or it installs the client when no backend is older.
+    runs_setup: bool,
+}
+
+/// The plan lines of an update of several backends, one per backend and one for the client.
+fn plan_lines_backends(
+    targets: &[Target<'_>],
+    newest: &str,
+    client_older: bool,
+    root: &Path,
+) -> Vec<String> {
+    let client = crate::version::CLIENT;
+    let mut lines = Vec::new();
+    for t in targets {
+        let alias = t.read.alias();
+        lines.push(match (&t.step, t.runs_setup) {
+            (Step::Older(v), _) => format!(
+                "  {alias}: backend v{v} -> v{newest}, by setup.sh --update with the config folder {}",
+                root.join(alias).display()
+            ),
+            (Step::Current(v), true) => format!(
+                "  {alias}: backend v{v}, up to date; its setup.sh --update installs ham, with the config folder {}",
+                root.join(alias).display()
+            ),
+            (Step::Current(v), false) => format!("  {alias}: backend v{v}, up to date"),
+            (Step::Stops(why), _) => format!("  {alias}: not updated: {why}"),
+            (Step::NotRead(why), _) => format!("  {alias}: not updated: not read: {why}"),
+        });
+    }
+    lines.push(if client_older {
+        format!(
+            "  ham: v{client} -> v{newest}, installed by each setup that runs, from this one commit"
+        )
+    } else {
+        format!("  ham: v{client}, up to date")
+    });
+    lines
+}
+
+/// `ham update` of a config with `[[backend]]` tables (issue 1270): returns the exit code. See the section comment above.
+pub async fn run_backends<P: ControlPlane>(
+    api: &Api<P>,
+    req: &Request,
+    ctx: &Context<'_>,
+    fan: &Fanout,
+    out: &Output,
+    plan_limit: Duration,
+) -> i32 {
+    let client = crate::version::CLIENT;
+    // 1. The head of main, and the version and the changes at it.
+    let (commit, dir, look, peek) = match read_main(ctx, out) {
+        Ok(read) => read,
+        Err(code) => return code,
+    };
+    let newest = peek.version.clone();
+    // 2. Each backend's version, one answer of its own run list each, in config order.
+    let reads = read_backends(api, &fan.defs).await;
+    let client_plan = plan(client, Some(&newest), &newest);
+    let changes = changes_between(&peek.changelog, lowest(client, &reads), &newest);
+    if req.check {
+        return check_report_backends(
+            req,
+            ctx,
+            out,
+            &commit,
+            &peek,
+            &reads,
+            &client_plan,
+            &changes,
+        );
+    }
+    if let Plan::Refuse(r) = &client_plan {
+        out.err_line(format!(
+            "ham update: {}",
+            refusal_text(r, &newest, &commit, &stage_options(ctx))
+        ));
+        out.err_line("No deployment or client change was made.");
+        return exit::REFUSED;
+    }
+    let client_older = matches!(client_plan, Plan::Update(_));
+    let mut targets: Vec<Target<'_>> = reads
+        .iter()
+        .map(|read| Target {
+            read,
+            step: step_of(read, client, &newest, &commit, ctx),
+            runs_setup: false,
+        })
+        .collect();
+    let older = targets
+        .iter()
+        .filter(|t| matches!(t.step, Step::Older(_)))
+        .count();
+    if older == 0 && client_older {
+        // No stage to update: one setup installs the client, with the folder of the first backend that answered.
+        if let Some(t) = targets
+            .iter_mut()
+            .find(|t| matches!(t.step, Step::Current(_)))
+        {
+            t.runs_setup = true;
+        }
+    }
+    for t in &mut targets {
+        if matches!(t.step, Step::Older(_)) {
+            t.runs_setup = true;
+        }
+    }
+    let runs = targets.iter().filter(|t| t.runs_setup).count();
+    if runs == 0 {
+        for t in &targets {
+            out.out_line(summary_line(
+                t.read.alias(),
+                &outcome_before(&t.step),
+                &newest,
+            ));
+        }
+        let refused = targets
+            .iter()
+            .any(|t| matches!(t.step, Step::Stops(_) | Step::NotRead(_)));
+        if refused {
+            // Review of issue 1270: no setup ran, so an older client stayed as it is.
+            out.out_line(if client_older {
+                format!("ham: v{client}, not updated")
+            } else {
+                format!("ham: v{client}, up to date")
+            });
+            return exit::REFUSED;
+        }
+        out.out_line(format!(
+            "ham v{client} | backends v{newest}: up to date with main ({}).",
+            &commit[..12.min(commit.len())]
+        ));
+        return exit::DONE;
+    }
+    // 3. Where the client is installed.
+    let prefix = match install_prefix(&ctx.exe) {
+        Ok(p) => p,
+        Err(why) => {
+            out.err_line(why);
+            return exit::FAILED;
+        }
+    };
+    let root = backends_dir(&ctx.downloads, &commit);
+    // 4. The plan and the one question.
+    out.out_line(format!(
+        "Update to v{newest}: {older} of {} backends{}.",
+        targets.len(),
+        if client_older { ", then ham" } else { "" }
+    ));
+    for line in plan_lines_backends(&targets, &newest, client_older, &root) {
+        out.out_line(line);
+    }
+    out.out_line(format!("  source:  {}", ctx.source));
+    out.out_line(format!("  commit:  {commit} (tree {})", peek.tree));
+    for c in &changes {
+        out.out_line(format!("  {}", c.heading));
+        for line in c.body.lines().filter(|l| l.starts_with("- ")) {
+            out.out_line(format!("    {line}"));
+        }
+    }
+    out.out_line(format!(
+        "  how:     one backend at a time, the setup.sh --update of this commit from {} with XDG_CONFIG_HOME set to that backend's config folder, so it updates that stage alone; each installs ham in {}/bin. Your config.toml is not written.",
+        dir.display(),
+        prefix.display()
+    ));
+    if req.drain.no_wait {
+        out.out_line("  wait:    none (--no-wait): an update that deploys stops on a backend where a run is active, yours or anyone's, and the next backend goes on. No run is cancelled.");
+    } else {
+        out.out_line(format!(
+            "  wait:    on each backend, an update that deploys waits until your active runs there end, and setup then waits for the runs of everyone on that stage: at most {} min for each backend. A backend whose runs are still active then is not updated, and the next goes on. No run is cancelled.",
+            req.drain.limit.as_secs().div_ceil(60)
+        ));
+    }
+    if let Err(code) = ask_once(req, ctx, out, &newest) {
+        return code;
+    }
+    // 5. The commit itself, checked out and checked, once.
+    let fetched = match fetch_checked(ctx, look, &dir, &commit, &peek, out) {
+        Ok(f) => f,
+        Err(code) => return code,
+    };
+    run_each(
+        api, req, ctx, fan, out, plan_limit, &targets, &fetched, &prefix, &root,
+    )
+    .await
+}
+
+/// The outcome of a backend that no setup runs for.
+fn outcome_before(step: &Step) -> Outcome {
+    match step {
+        Step::Current(v) | Step::Older(v) => Outcome::Current(v.clone()),
+        Step::Stops(why) => Outcome::NotUpdated(why.clone()),
+        Step::NotRead(why) => Outcome::NotUpdated(why.clone()),
+    }
+}
+
+/// The summary line of one backend.
+fn summary_line(alias: &str, outcome: &Outcome, newest: &str) -> String {
+    match outcome {
+        Outcome::Updated { from, now } if now.as_deref() == Some(newest) => {
+            format!("{alias}: backend v{from} -> v{newest}")
+        }
+        Outcome::Updated { from, now } => format!(
+            "{alias}: backend v{from} -> v{}, not v{newest}",
+            now.as_deref().unwrap_or("?.??")
+        ),
+        Outcome::Current(v) => format!("{alias}: up to date (v{v})"),
+        Outcome::NotUpdated(why) => format!("{alias}: not updated: {why}"),
+        Outcome::SetupFailed(code) => {
+            format!("{alias}: not updated: setup.sh --update ended with exit {code}")
+        }
+    }
+}
+
+/// Step 6 and on for several backends: each in turn, then the client once, then the summary and the exit code.
+#[allow(clippy::too_many_arguments)]
+async fn run_each<P: ControlPlane>(
+    api: &Api<P>,
+    req: &Request,
+    ctx: &Context<'_>,
+    fan: &Fanout,
+    out: &Output,
+    plan_limit: Duration,
+    targets: &[Target<'_>],
+    fetched: &Fetched,
+    prefix: &Path,
+    root: &Path,
+) -> i32 {
+    let newest = fetched.version.clone();
+    let client = crate::version::CLIENT;
+    let before = sha256_file(&ctx.exe).ok();
+    let mut outcomes: Vec<Outcome> = Vec::with_capacity(targets.len());
+    let mut moved: Vec<String> = Vec::new();
+    let mut failed_code: Option<i32> = None;
+    // Review of issue 1270: the first code of `SETUP_DONE_CODES` a setup ended with; it is the exit code when every version is right.
+    let mut done_code: Option<i32> = None;
+    // Only a setup that took effect (0 or a code of `SETUP_DONE_CODES`) counts: one that stopped, was cancelled or failed installed no client.
+    let mut setups = 0usize;
+    // The copy of the running client, made before the first setup (setup keeps only the client it replaces as `ham.prev`).
+    let mut kept: Option<Option<PathBuf>> = None;
+    let mut stopped: Option<i32> = None;
+    for t in targets {
+        let alias = t.read.alias();
+        if stopped.is_some() || !t.runs_setup {
+            outcomes.push(match stopped {
+                Some(_) if t.runs_setup => {
+                    Outcome::NotUpdated("the update was stopped before this backend".into())
+                }
+                _ => outcome_before(&t.step),
+            });
+            continue;
+        }
+        let home = match backend_folder(root, &t.read.def, fan.user_setup.as_deref()) {
+            Ok(h) => h,
+            Err(e) => {
+                outcomes.push(Outcome::NotUpdated(format!(
+                    "its config folder under {} could not be written: {e}",
+                    root.display()
+                )));
+                continue;
+            }
+        };
+        let one = api.on(alias);
+        let wait_started = if matches!(t.step, Step::Older(_)) {
+            match wait_on(&one, alias, req, fetched, prefix, plan_limit, &home, out).await {
+                Waited::Go(at) => at,
+                Waited::Refused(why) => {
+                    outcomes.push(Outcome::NotUpdated(why));
+                    continue;
+                }
+                Waited::Stop(code) => {
+                    out.err_line("ham update: the wait was stopped. No further backend is updated. No run was cancelled.");
+                    stopped = Some(code);
+                    outcomes.push(Outcome::NotUpdated("the wait was stopped".into()));
+                    continue;
+                }
+            }
+        } else {
+            Instant::now()
+        };
+        let wait_for_runs =
+            (!req.drain.no_wait).then(|| minutes_left(req.drain.limit, wait_started.elapsed()));
+        out.err_line(format!(
+            "ham update: {alias}: running setup.sh --update with the config folder {}",
+            home.display()
+        ));
+        if kept.is_none() {
+            kept = Some(match keep_client(&ctx.exe, root, before.as_deref()) {
+                Ok(path) => Some(path),
+                // Issue 1270: without the SHA-256 of the running ham nothing can be compared with the client that ran, so
+                // neither the copy nor `ham.prev` can be put back (`client_fit` puts back only a file with that SHA-256).
+                Err(_) if before.is_none() => {
+                    out.err_line(format!(
+                        "ham update: the running ham {} could not be read, so no copy of it is kept; if the new ham does not report v{newest}, no client can be put back.",
+                        ctx.exe.display()
+                    ));
+                    None
+                }
+                Err(e) => {
+                    out.err_line(format!(
+                        "ham update: could not keep a copy of the running ham in {} ({e}); if the new ham does not report v{newest}, only the ham.prev that setup keeps can be put back.",
+                        root.display()
+                    ));
+                    None
+                }
+            });
+        }
+        let code = run_setup(&fetched.dir, prefix, wait_for_runs, Some(&home), out).await;
+        if code == 0 || SETUP_DONE_CODES.contains(&code) {
+            setups += 1;
+        }
+        if SETUP_DONE_CODES.contains(&code) {
+            done_code.get_or_insert(code);
+        }
+        if let Some(line) = moved_line(&home, &t.read.def, &fan.shown) {
+            moved.push(line);
+        }
+        if code != 0 {
+            out.err_line(format!(
+                "ham update: {alias}: setup.sh --update ended with exit {code}: {}",
+                setup_code_text(code, &fetched.dir)
+            ));
+            if code == exit::REFUSED {
+                outcomes.push(Outcome::NotUpdated(
+                    "setup.sh --update stopped with exit 7 before the update (its message is above); run ham update again once the cause is gone".to_string(),
+                ));
+                continue;
+            }
+            // Setup was cancelled (Ctrl-C reached it): the update stops here, with no further backend, as during a wait.
+            if code == exit::CANCELLED {
+                stopped = Some(code);
+                outcomes.push(Outcome::SetupFailed(code));
+                continue;
+            }
+            if !SETUP_DONE_CODES.contains(&code) {
+                failed_code.get_or_insert(code);
+                outcomes.push(Outcome::SetupFailed(code));
+                continue;
+            }
+        }
+        let from = match &t.step {
+            Step::Older(v) | Step::Current(v) => v.clone(),
+            _ => String::new(),
+        };
+        if matches!(t.step, Step::Older(_)) {
+            let now = backend_after_on(
+                api,
+                alias,
+                &newest,
+                ctx.backend_recheck,
+                Duration::from_secs(10),
+            )
+            .await
+            .ok()
+            .flatten();
+            outcomes.push(Outcome::Updated { from, now });
+        } else {
+            outcomes.push(Outcome::Current(from));
+        }
+    }
+    finish_backends(
+        ctx,
+        out,
+        targets,
+        &outcomes,
+        &moved,
+        setups,
+        before.as_deref(),
+        kept.flatten().as_deref(),
+        &newest,
+        prefix,
+        failed_code,
+        done_code,
+        stopped,
+        client,
+    )
+}
+
+/// The name of the copy of the running client that an update of several backends keeps in its folder before the first setup, and of the
+/// file beside it that holds its SHA-256. A backend's alias holds no `.`, so neither is the folder of a backend.
+pub const KEPT_CLIENT: &str = "ham.before-update";
+
+/// Review of issue 1270: copies the running client `exe` to `<root>/ham.before-update` (and its SHA-256 to `<root>/ham.before-update.sha256`)
+/// before the first setup of an update of several backends. Each setup keeps the client it replaces as `ham.prev`, so after two setups that
+/// installed different clients `ham.prev` is the first setup's, and only this copy is still the client that ran. The copy must have the
+/// SHA-256 `before`, taken of the running client before the update.
+fn keep_client(exe: &Path, root: &Path, before: Option<&str>) -> std::io::Result<PathBuf> {
+    let Some(want) = before else {
+        return Err(std::io::Error::other("the running ham could not be read"));
+    };
+    let kept = root.join(KEPT_CLIENT);
+    let part = root.join(format!(".{KEPT_CLIENT}.part"));
+    let _ = std::fs::remove_file(&part);
+    std::fs::copy(exe, &part)?;
+    if sha256_file(&part)? != want {
+        let _ = std::fs::remove_file(&part);
+        return Err(std::io::Error::other(
+            "the copy is not the running ham (it changed while it was copied)",
+        ));
+    }
+    std::fs::rename(&part, &kept)?;
+    std::fs::write(
+        root.join(format!("{KEPT_CLIENT}.sha256")),
+        format!("{want}  {KEPT_CLIENT}\n"),
+    )?;
+    Ok(kept)
+}
+
+/// [`client_fit`] for an update of several backends: when the new client does not report `expected` and the `ham.prev` beside it is not the
+/// client that ran, the copy `kept` (from [`keep_client`]) is put back in place of `bin`, but only when its SHA-256 is still `before`.
+pub fn client_fit_kept(
+    bin: &Path,
+    expected: &str,
+    before: Option<&str>,
+    kept: Option<&Path>,
+) -> ClientFit {
+    let fit = client_fit(bin, expected, before);
+    let ClientFit::NotRestored { reported, why } = fit else {
+        return fit;
+    };
+    let (Some(want), Some(kept)) = (before, kept) else {
+        return ClientFit::NotRestored { reported, why };
+    };
+    match sha256_file(kept) {
+        Ok(have) if have == want => {}
+        _ => {
+            return ClientFit::NotRestored {
+                reported,
+                why: format!(
+                    "{why}, and the copy {} is not the client that ran before this update either",
+                    kept.display()
+                ),
+            };
+        }
+    }
+    let mut part = bin.as_os_str().to_owned();
+    part.push(".restore");
+    let part = PathBuf::from(part);
+    let put_back = std::fs::copy(kept, &part).and_then(|_| std::fs::rename(&part, bin));
+    match put_back {
+        Ok(()) => ClientFit::Restored { reported },
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            ClientFit::NotRestored {
+                reported,
+                why: format!(
+                    "{why}, and putting back the copy {} failed: {e}",
+                    kept.display()
+                ),
+            }
+        }
+    }
+}
+
+/// The end of an update of several backends: the client checked once (after the last setup that took effect, against the SHA-256 of the ham
+/// that ran before the first), one line per backend, one for the client, a line per stage that setup repointed, and the exit code: 0 when every
+/// backend and the client report the newest version, or the first of setup's 3 or 8 then; the first code of a setup that failed; 4 after
+/// Ctrl-C; 3 when a check of a version failed after a setup; else 7 when a backend was not updated or not read.
+#[allow(clippy::too_many_arguments)]
+fn finish_backends(
+    ctx: &Context<'_>,
+    out: &Output,
+    targets: &[Target<'_>],
+    outcomes: &[Outcome],
+    moved: &[String],
+    setups: usize,
+    before: Option<&str>,
+    kept: Option<&Path>,
+    newest: &str,
+    prefix: &Path,
+    failed_code: Option<i32>,
+    done_code: Option<i32>,
+    stopped: Option<i32>,
+    client: &str,
+) -> i32 {
+    let mut check_failed = false;
+    let client_now = if setups == 0 {
+        client.to_string()
+    } else {
+        let installed = prefix
+            .join("bin")
+            .join(ctx.exe.file_name().unwrap_or_default());
+        match client_fit_kept(&installed, newest, before, kept) {
+            ClientFit::Fits => newest.to_string(),
+            ClientFit::Restored { reported } => {
+                out.err_line(format!(
+                    "ham update: the new ham {}, not v{newest}, so the earlier ham (v{client}) is restored at {}. No backend was rolled back.",
+                    answered(&reported),
+                    installed.display()
+                ));
+                check_failed = true;
+                client.to_string()
+            }
+            ClientFit::NotRestored { reported, why } => {
+                out.err_line(format!(
+                    "ham update: the new ham at {} {}, not v{newest}; {why}.",
+                    installed.display(),
+                    answered(&reported)
+                ));
+                check_failed = true;
+                reported
+            }
+        }
+    };
+    for (t, o) in targets.iter().zip(outcomes) {
+        if let Outcome::Updated { now, .. } = o
+            && now.as_deref() != Some(newest)
+        {
+            check_failed = true;
+            out.err_line(format!(
+                "ham update: {}: the backend reports v{} after the update, not v{newest}. Run ham doctor to look again.",
+                t.read.alias(),
+                now.as_deref().unwrap_or("?.??")
+            ));
+        }
+        out.out_line(summary_line(t.read.alias(), o, newest));
+    }
+    out.out_line(if client_now == client && client != newest {
+        format!("ham: v{client}, not updated")
+    } else if client == newest {
+        format!("ham: v{client}, up to date")
+    } else {
+        format!("ham: v{client} -> {}", version_words(&client_now))
+    });
+    for line in moved {
+        out.out_line(line);
+    }
+    let refused = outcomes.iter().any(|o| matches!(o, Outcome::NotUpdated(_)));
+    let all_newest = outcomes.iter().all(|o| match o {
+        Outcome::Updated { now, .. } => now.as_deref() == Some(newest),
+        Outcome::Current(v) => v == newest,
+        _ => false,
+    }) && client_now == newest;
+    if all_newest && !check_failed {
+        out.out_line(format!("Updated: ham v{newest} | backends v{newest}."));
+        // Review of issue 1270: after setup's 3 or 8 the code is setup's, as the update of one stage passes it through.
+        return done_code.unwrap_or(exit::DONE);
+    }
+    if let Some(code) = failed_code {
+        return code;
+    }
+    if let Some(code) = stopped {
+        return code;
+    }
+    if check_failed {
+        return exit::CHECK_FAILED;
+    }
+    if refused { exit::REFUSED } else { exit::DONE }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -1732,6 +2934,60 @@ mod tests {
         // The way this machine is asked.
         assert_eq!(process_runs(own), Some(true));
         assert_eq!(process_runs(gone), Some(false));
+    }
+
+    /// Issue 1270: a value setup filled in that the table left out (a Region from the profile), or an address written another way (a trailing
+    /// slash, capitals), is no stage that moved; another address or another Region the table names is one.
+    #[test]
+    fn i1270_only_a_value_the_table_names_and_setup_changed_is_a_stage_that_moved() {
+        let root = loop {
+            // nosemgrep: temp-dir -- scratch directory of a unit test, named with the process id and the clock and made new with create_dir, it holds a generated config.toml only
+            let candidate = std::env::temp_dir().join(format!(
+                "ham-i1270-moved-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", candidate.display()),
+            }
+        };
+        let def = |endpoint: &str, region: Option<&str>| ham_core::backends::BackendDef {
+            alias: "spare".into(),
+            api_endpoint: Some(endpoint.into()),
+            region: region.map(str::to_string),
+            aws_profile: Some("spare".into()),
+            customer_content: false,
+        };
+        let written = |text: &str| {
+            let ham = root.join("ham");
+            std::fs::create_dir_all(&ham).unwrap();
+            std::fs::write(ham.join("config.toml"), text).unwrap();
+        };
+        let at = "https://a.example.test/direct";
+        written(&format!(
+            "apiEndpoint = \"{at}/\"\nawsProfile = \"spare\"\nregion = \"us-west-2\"\n"
+        ));
+        assert_eq!(moved_line(&root, &def(at, None), "config.toml"), None);
+        written(&format!(
+            "apiEndpoint = \"{}\"\nregion = \"us-west-2\"\n",
+            at.to_uppercase()
+        ));
+        assert_eq!(
+            moved_line(&root, &def(at, Some("us-west-2")), "config.toml"),
+            None
+        );
+        written("apiEndpoint = \"https://b.example.test/direct\"\nregion = \"us-east-1\"\n");
+        let said = moved_line(&root, &def(at, Some("us-west-2")), "config.toml").unwrap();
+        assert!(
+            said.contains("api_endpoint https://b.example.test/direct, region us-east-1"),
+            "{said}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Setup ends with 6 before any build too (a read or a write of the deploy lock that could not finish), so the sentence does not

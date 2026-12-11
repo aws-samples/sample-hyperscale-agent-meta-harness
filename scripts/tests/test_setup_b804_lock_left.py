@@ -125,7 +125,7 @@ class ReleaseSaysWhatHappenedCase(LeftBase):
         self.commit_more()
         # a plain update: the pause before the look that decides gives the test the moment at which the sign-in runs out
         proc = self.popen(*self.UPDATE, HAMH_SETUP_RUN_SETTLE_SECONDS="8")
-        proc.wait_ready(lambda: "Looking for runs that are still active" in proc.text(), 120.0, "setup.sh to take the lock and pause")
+        proc.wait_ready(lambda: "the stage already refuses new runs, because this update holds its deploy lock." in proc.text(), 120.0, "setup.sh to take the lock and pause")
         self.set_scenario(faults=SIGN_IN_GONE)
         code, text = self.ended(proc, 120.0, "setup.sh to give up after three failed looks")
         flat = " ".join(text.split())

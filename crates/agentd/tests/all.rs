@@ -140,8 +140,6 @@ mod b789_run;
 
 mod b789_tool_tables;
 
-mod b790_credentials;
-
 mod b790_engine_settings;
 
 mod b790_hidden_paths;
@@ -343,6 +341,8 @@ mod b997_starts_of_the_process_before;
 mod binary;
 
 mod creds;
+
+mod d308fix_seed_step;
 
 mod direct_activity;
 
@@ -664,6 +664,14 @@ mod i1252_toolchain_entry;
 
 mod i1262_decisions_hook;
 
+mod i602_code_search_shapes;
+
+mod i1289_compaction_reader;
+
+mod i1289_compaction_run;
+
+mod i1289_estimate_words;
+
 mod i1193_fetch_branches;
 
 mod i1194_large_listings;
@@ -711,6 +719,9 @@ mod i1233_sealed_message;
 #[cfg(target_os = "linux")]
 mod i1257_first_prompt_message;
 
+#[cfg(target_os = "linux")]
+mod i297_fault_rig;
+
 mod i1238_no_command_reason;
 
 mod i1241_list_exit;
@@ -725,6 +736,12 @@ mod i1239_merged_records;
 
 mod i1240_self_check_not_run;
 
+mod i308_seed_from_tail;
+
+mod i461_goal_question;
+
+mod i274_pending_call_runs;
+
 mod i605_conflict_409;
 
 mod i605_conflict_once;
@@ -732,6 +749,8 @@ mod i605_conflict_once;
 mod i605_upload_time;
 
 mod i683_guess_build;
+
+mod i774_restore_safe;
 
 mod i775_compose_no_stand_in;
 
@@ -742,6 +761,10 @@ mod i917_process_handle;
 mod i921_settings_write;
 
 mod i921_whole_run;
+
+mod i925_credential_burst;
+
+mod i933_git_held;
 
 mod i939_invoked_twice;
 
@@ -810,3 +833,5 @@ mod turn_commit_owner;
 mod workspace;
 
 mod workspace_redirect;
+
+mod i135_region_bound;

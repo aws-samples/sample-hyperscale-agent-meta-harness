@@ -149,6 +149,11 @@ pub struct RunRow {
     pub session: Option<u32>,
     /// Issue 1151: the provider's text of a run the model provider stopped, from the run index, cleaned like the other words.
     pub provider_detail: Option<String>,
+    /// Issue 864: the words the STATUS cell shows for an active run without a session that answers, from the row's own facts
+    /// ([`crate::state::SessionGap::of_summary`], [`crate::state::SessionGap::cell`]): the filter finds the row by them.
+    pub session_gap: Option<&'static str>,
+    /// Issue 757: the ticket the run is for (`RunSummary.external_ref`), which the word `ref:<key>` of the box matches exactly.
+    pub ticket: Option<harness_protocol::api::v1::ExternalRef>,
 }
 
 impl RunRow {
@@ -202,6 +207,8 @@ impl RunRow {
             resume_mode: s.resume_mode,
             session: s.session,
             provider_detail: None,
+            session_gap: crate::state::SessionGap::of_summary(s).map(|g| g.cell()),
+            ticket: s.external_ref.as_deref().cloned(),
         }
     }
 
@@ -249,7 +256,12 @@ impl RunRow {
         match self.gutter {
             Gutter::NeedsYou => format!("{} needs input needs you", self.status),
             Gutter::Failed => format!("{} failed", self.status),
-            Gutter::Running => format!("{} running", self.status),
+            // Issue 864: the words of the STATUS cell of a run without a session that answers find it too (a run that waits for an
+            // answer shows `needs input` in that cell, and its gutter is `NeedsYou`).
+            Gutter::Running => match self.session_gap {
+                Some(gap) => format!("{} running {gap}", self.status),
+                None => format!("{} running", self.status),
+            },
             // `resumable` finds the runs the R key resumes.
             Gutter::Paused | Gutter::Stalled if self.resume_mode != Some(ResumeMode::None) => {
                 format!("{} resumable", self.status)
@@ -272,6 +284,12 @@ impl RunRow {
         .chain(self.tags.iter().map(String::as_str))
         .any(|field| !find_ranges(field, word).is_empty())
     }
+}
+
+/// Issue 757: the ticket of a word `ref:<key>` of the box (`Some(Err)` for a `ref:` word that names no ticket), `None` for any other word.
+fn ticket_word(word: &str) -> Option<Result<crate::ticket::TicketRef, ()>> {
+    let rest = word.strip_prefix("ref:")?;
+    Some(crate::ticket::TicketRef::parse(rest).map_err(|_| ()))
 }
 
 /// What the list is limited to.
@@ -367,7 +385,12 @@ impl RunsFilter {
             return true;
         }
         let status = row.status_words();
-        self.words.iter().all(|w| row.holds(w, &status))
+        self.words.iter().all(|w| match ticket_word(w) {
+            // Issue 757: `ref:<key>` or `ref:<tracker>:<key>` is the ticket of the run, matched exactly (a word that is no ticket matches nothing).
+            Some(Ok(t)) => row.ticket.as_ref().is_some_and(|x| t.matches(x)),
+            Some(Err(())) => false,
+            None => row.holds(w, &status),
+        })
     }
 
     /// The wordings of the `p` key on the Runs screen's key line, from the longest to the shortest; the screen takes the first that fits

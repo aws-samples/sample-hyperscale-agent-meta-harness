@@ -79,9 +79,18 @@ text below, under /opt/harness/licenses/. The licence text of the OpenCode proje
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
+Codex, https://github.com/openai/codex, Copyright 2025 OpenAI, Apache License 2.0 (Codex's own NOTICE adds that it includes code derived
+from Ratatui, MIT License, Copyright (c) 2016-2022 Florian Dehau and Copyright (c) 2023-2025 The Ratatui Developers), and its ACP adapter
+codex-acp, https://github.com/agentclientprotocol/codex-acp, Copyright 2025 JetBrains s.r.o., Apache License 2.0.
+Neither is stored in this repository, and no patch of either is kept here. The worker image build fetches the linux-arm64 musl release asset of
+Codex 0.172.0 (engine/sources/codex.toml) and the npm tarball of codex-acp 2.13.0 (engine/sources/codex-acp.toml), the pair that
+engine/lock.toml pins, checks the SHA-256 of each and installs the Codex binary and the adapter's bundle unchanged. No engine profile selects
+Codex yet. The worker image carries the Apache-2.0 licence text of both, the LICENSE member of the checked codex-acp tarball, under
+/opt/harness/licenses/Apache-2.0-codex-acp.txt, and this file under /opt/harness/licenses/.
+
 is-plain-obj, https://github.com/sindresorhus/is-plain-obj (commit 666df7c10035f7e26f27ec214fe5ae3173435f34), Copyright (c) Sindre Sorhus, MIT License.
 A test fixture stores an unchanged copy of its four files (index.js, test.js, readme.md and license) as a base64 archive under
 fixtures/research/real-run/ (the sample repository of a recorded research run), and crates/research-api/examples/research_sim.rs
 carries its MIT license text.
 
-Other coding engines named in this repository (Pi, Codex, Claude Code, Gemini CLI, Goose) are not included.
+Other coding engines named in this repository (Pi, Claude Code, Gemini CLI, Goose) are not included.

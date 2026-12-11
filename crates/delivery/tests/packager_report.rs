@@ -14,6 +14,7 @@ const HEAD: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
 fn evidence() -> DirectEvidence {
     DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         copies: None,
         backend_version: None,

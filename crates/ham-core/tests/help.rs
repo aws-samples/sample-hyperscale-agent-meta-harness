@@ -29,6 +29,36 @@ fn squash(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Review of run D759: when `ham help rules` counts the lifecycle pack's skills, the count is the pack's own,
+/// never an earlier one. Any wording may carry the count; a help text that names none passes.
+#[test]
+fn d759fix_the_rules_help_counts_the_skills_the_pack_installs() {
+    const WORDS: [&str; 13] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        "eleven", "twelve",
+    ];
+    let n = ham_core::pack::skill_names().len();
+    let text = squash(&help::command_text("rules").unwrap()).to_lowercase();
+    // A count is a number word or digits, a space, then `skills` (a path such as `one ~/.config/ham/skills/` is no count).
+    let words: Vec<&str> = text.split(' ').collect();
+    for pair in words.windows(2) {
+        if !pair[1]
+            .trim_end_matches([',', '.', ';', ':', ')'])
+            .eq("skills")
+        {
+            continue;
+        }
+        let word = pair[0].trim_start_matches('(');
+        let counted = WORDS
+            .iter()
+            .position(|w| *w == word)
+            .or_else(|| word.parse::<usize>().ok());
+        if let Some(c) = counted {
+            assert_eq!(c, n, "the help counts {c} skills, the pack has {n}: {text}");
+        }
+    }
+}
+
 #[test]
 fn the_help_flags_are_the_two_a_person_types() {
     assert_eq!(HELP_FLAGS, ["--help", "-h"]);

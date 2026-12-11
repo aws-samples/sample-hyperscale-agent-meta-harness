@@ -125,7 +125,7 @@ fn detail(tokens: u64, cost: f64) -> Msg {
         "objective": "Build a todo API with tests", "tokensUsed": tokens, "costUsd": cost
     }))
     .unwrap();
-    Msg::Detail(Ok(d))
+    Msg::Detail(Ok(Box::new(d)))
 }
 
 fn question(n: u32, request: &str) -> Envelope {
@@ -222,7 +222,7 @@ fn detail_with_lines(tokens_used: u64, usage: [u64; 4]) -> Msg {
                 "cacheReadInputTokens": usage[2], "cacheWriteInputTokens": usage[3]}}]}
     }))
     .unwrap();
-    Msg::Detail(Ok(d))
+    Msg::Detail(Ok(Box::new(d)))
 }
 
 #[test]
@@ -963,4 +963,51 @@ fn at_80_columns_the_header_keeps_the_run_id_and_the_state_beside_the_tag() {
         "{row}"
     );
     assert!(!title.contains("updated"), "{row}");
+}
+
+// ---- the Region of the route in use -------------------------------------------------------------------------------
+
+#[test]
+fn i135_after_a_switch_the_status_block_names_the_region_of_the_route_the_run_is_on() {
+    let events = vec![switched(10, "route", MODEL, SONNET_US)];
+    // TRIGGER PRESENT: the run switched to the other profile of its model.
+    assert_eq!(route_of(&events).route.model.as_deref(), Some(SONNET_US));
+    let app = on_screen(events);
+    let text = screen(&app);
+    let lines: Vec<&str> = text.lines().collect();
+    let route = lines
+        .iter()
+        .position(|l| l.contains("Route  running on"))
+        .unwrap_or_else(|| panic!("no Route row:\n{text}"));
+    assert!(
+        lines[route + 1].contains("Region us-east-1 (us. profile)"),
+        "the row under the route names its Region:\n{text}"
+    );
+}
+
+#[test]
+fn i135_after_a_switch_to_a_global_profile_the_region_row_says_it_may_serve_from_any_region() {
+    let to = "global.openai.gpt-6.1-sol";
+    let app = on_screen(vec![switched(10, "model", MODEL, to)]);
+    let row = block_row(&app, "Region ");
+    assert!(
+        row.contains("Region us-east-1 (global. profile, may serve from any Region)"),
+        "{row}"
+    );
+}
+
+#[test]
+fn i135_before_any_switch_and_after_the_run_ended_there_is_no_region_row() {
+    let text = screen(&on_screen(vec![]));
+    assert!(!text.contains("Region "), "{text}");
+    let mut events = vec![switched(10, "route", MODEL, SONNET_US)];
+    events.push(at(
+        "2026-10-14T20:30:00Z",
+        11,
+        EventType::RunCompleted,
+        None,
+        json!({"status": "complete", "outcome": "reported_done", "label": "Cline reported done"}),
+    ));
+    let text = screen(&on_screen(events));
+    assert!(!text.contains("Region "), "{text}");
 }

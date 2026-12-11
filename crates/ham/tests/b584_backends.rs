@@ -894,6 +894,57 @@ async fn b584_a_write_to_a_backend_with_no_known_version_first_learns_it_with_on
 
 // ---- lapsed logins
 
+/// Issue 1271: a timer read that leaves a backend alone words why from the health's own text (`credentials_cause`): a profile
+/// that cannot be used is not called a lapsed sign-in, and a lapsed login still is.
+#[tokio::test]
+async fn b584_a_timer_read_that_leaves_a_backend_alone_names_its_cause() {
+    for (text, want, not) in [
+        (
+            "the credential provider was not enabled: profile `nowhere` was not defined",
+            "its profile cannot be used",
+            "sign-in has lapsed",
+        ),
+        (
+            "the credentials expired. Run: aws sso login --profile spare",
+            "its sign-in has lapsed",
+            "profile cannot be used",
+        ),
+    ] {
+        let l = log();
+        let mut planes = Planes::new();
+        // `work` fails on its own, so the read fails and its error names the reason of each backend.
+        planes.insert(
+            "work".into(),
+            Ok(Fake::new(&l, "work", |_m, _p| {
+                json(
+                    500,
+                    Some("5.05"),
+                    serde_json::json!({"code": "internal", "message": "down"}),
+                )
+            })),
+        );
+        let text = text.to_string();
+        planes.insert(
+            "spare".into(),
+            Ok(Fake::new(&l, "spare", move |_m, _p| {
+                Err(TransportError::Credentials(text.clone()))
+            })),
+        );
+        let b = Arc::new(
+            backends(vec![def("work", false), def("spare", false)], None, planes)
+                .await
+                .unwrap(),
+        );
+        let api = Api::new(Arc::clone(&b));
+        let _ = api.read_runs(Refresh::Timer).await;
+        // The second timer read leaves spare alone and says why.
+        let e = api.read_runs(Refresh::Timer).await.unwrap_err();
+        let words = e.to_string();
+        assert!(words.contains(want), "{words}");
+        assert!(!words.contains(not), "{words}");
+    }
+}
+
 #[tokio::test]
 async fn b584_a_lapsed_login_pauses_the_timer_reads_of_that_backend_and_a_manual_refresh_tries_again()
  {

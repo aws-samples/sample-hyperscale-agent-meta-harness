@@ -32,4 +32,6 @@ The harness hosted the session, scanned the commits for secrets and packaged thi
 - `src/`: `git archive` of `b20e4fb48b92c0951ddd326fcb8df7c66685ff93`, verbatim (in-tree export attributes are ignored)
 - `repo.bundle`: full history of `refs/heads/harness/01K5ZQ4T8M3N6P7R9S0V1W2X3Y`
 - `evidence/`: the run's evidence objects
+- `RISK.md`: the advisory risk report of this change: the eight dimensions and the hard stops, by the policy of the base commit
+- `evidence/risk.json`: the same report as data, with the signals behind each floor
 - `MANIFEST.sha256`: SHA-256 of every other file, `sha256sum -c` format

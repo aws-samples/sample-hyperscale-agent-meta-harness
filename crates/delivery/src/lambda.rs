@@ -8,7 +8,7 @@ use crate::error::DeliveryError;
 use crate::gateway::{CodeCommit, Gateway, GatewayRequest, Remotes};
 use crate::git::Git;
 use crate::packager::{PackageRequest, Packager};
-use crate::ports::{Allowlist, Artifacts, Blobs};
+use crate::ports::{Allowlist, Artifacts, Blobs, FollowUpIntents};
 use crate::repo_names::RepoNames;
 use crate::validator::{Gitleaks, SecretScanner, ValidateRequest, Validator};
 use aws_config::{BehaviorVersion, Region, SdkConfig};
@@ -232,7 +232,7 @@ fn to_value<T: serde::Serialize>(v: &T) -> Result<Value, DeliveryError> {
 }
 
 /// One `repo-gateway` event: the input names the operation.
-pub async fn gateway_event<C: CodeCommit, A: Allowlist, B: Blobs, R: Remotes>(
+pub async fn gateway_event<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes>(
     gw: &Gateway<C, A, B, R>,
     input: Value,
 ) -> Result<Value, DeliveryError> {

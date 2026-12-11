@@ -251,7 +251,7 @@ fn the_offer_names_the_target_of_the_blocked_run_once_its_detail_is_known() {
         "objective": "Build a todo API", "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    app.update(Msg::Detail(Ok(detail)));
+    app.update(Msg::Detail(Ok(Box::new(detail))));
     send(&mut app, &mut clock, "go");
     let text = screen(&app, 120, 40);
     assert!(text.contains("Target: cc:calc"), "{text}");
@@ -775,7 +775,7 @@ fn i1157_a_blocked_run_whose_files_were_uploaded_gets_the_refusal_and_no_offer()
         "objective": "Build a todo API", "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    app.update(Msg::Detail(Ok(detail)));
+    app.update(Msg::Detail(Ok(Box::new(detail))));
     let first = send(&mut app, &mut clock, "go");
     let text = screen(&app, 160, 40);
     assert!(!text.contains("Retry blocked run?"), "{text}");

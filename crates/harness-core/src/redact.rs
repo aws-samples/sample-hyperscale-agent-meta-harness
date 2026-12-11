@@ -8,7 +8,8 @@
 //! test `a_long_document_is_scanned_in_time_that_grows_with_its_length` holds the cost to the length of the text. The exact values are
 //! one Aho-Corasick automaton ([`ValueMatcher`]), also one pass over the text, whatever their number.
 //!
-//! Classes: GitHub, GitLab, Slack, npm, OpenAI, Stripe and Google tokens; AWS access key ids; JWTs; `Authorization` with any scheme and
+//! Classes: GitHub (also an installation token of the JWT form, `ghs_` and three segments joined by dots, hidden whole), GitLab, Slack,
+//! npm, OpenAI, Stripe and Google tokens; AWS access key ids; JWTs; `Authorization` with any scheme and
 //! bearer credentials; `Cookie` and `Set-Cookie` lines; `_authToken`, `_auth` and `_password` lines; assignments of a secret-named key
 //! (`password`, `passwd`, `pwd`, `pass`, `secret`, `token`, `api_key`, `credentials`, `private_key`, `access_key` and their compounds);
 //! URL user information; `X-Amz-*`, `Signature=` and `AWSAccessKeyId=` query values; a long base64 or hex value after `=` or `:`
@@ -143,8 +144,14 @@ fn re(pattern: &str) -> Regex {
 
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     vec![
-        // Prefixed tokens, hidden whole.
-        rule(r"\bgh[pousr]_[A-Za-z0-9]{30,255}", 0, 0, Cont::Token),
+        // Prefixed tokens, hidden whole. A GitHub token of either form: the classic one is letters and digits, the stateless one a JWT
+        // (two dots, about 520 characters). A dot counts only when a token character follows it, so a full stop after a token stays.
+        rule(
+            r"\bgh[pousr]_[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){29,}",
+            0,
+            0,
+            Cont::Token,
+        ),
         rule(r"\bgithub_pat_[A-Za-z0-9_]{22,255}", 0, 0, Cont::Token),
         rule(r"\bglpat-[A-Za-z0-9_-]{20,}", 0, 0, Cont::Token),
         rule(r"\bxox[abprso]-[A-Za-z0-9-]{10,}", 0, 0, Cont::Token),
@@ -661,13 +668,27 @@ impl Stream {
         let stop = match cont {
             Cont::None => Some(0),
             Cont::Pem => PEM_END.find(&self.held).map(|m| m.end()),
-            Cont::Token => self
-                .held
-                .find(|c: char| {
-                    !(c.is_ascii_alphanumeric()
-                        || matches!(c, '.' | '_' | '~' | '+' | '/' | '=' | '-' | '%'))
-                })
-                .or_else(|| (end).then_some(self.held.len())),
+            Cont::Token => {
+                // A dot goes on only when a token character follows it, so a full stop after the token stays; a dot that ends the
+                // held text waits for the next push.
+                let token = |c: char| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, '_' | '~' | '+' | '/' | '=' | '-' | '%')
+                };
+                let b = self.held.as_bytes();
+                let stop = (0..b.len()).find(|&k| {
+                    let c = b[k] as char;
+                    !(token(c) || (c == '.' && b.get(k + 1).is_some_and(|n| token(*n as char))))
+                });
+                match stop {
+                    Some(k) if k + 1 == b.len() && b[k] == b'.' && !end => {
+                        self.held.drain(..k);
+                        return true;
+                    }
+                    Some(k) => Some(k),
+                    None => end.then_some(self.held.len()),
+                }
+            }
             Cont::Value => self
                 .held
                 .find(|c: char| {

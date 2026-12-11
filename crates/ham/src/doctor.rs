@@ -28,7 +28,7 @@
 //!   command the account owner runs, and says `unknown` when the read is denied or does not answer. The doctor itself never changes the mode; the start of
 //!   a run does.
 
-use crate::api::{Api, ApiError};
+use crate::api::{Api, ApiError, Retry};
 use crate::http::{ControlPlane, Response, TransportError};
 use crate::output::Output;
 use crate::version;
@@ -372,7 +372,19 @@ pub async fn checks_at<P: ControlPlane>(
 ) -> Doctor {
     let max_age_s = catalog_max_age_hours.map(|h| h.saturating_mul(3600));
     let mut out = Vec::new();
-    match api.whoami().await {
+    // Issue 1271: the identity call makes one attempt for a failure of the transport, as each of several backends does, so a
+    // refused connection is reported at once; an answer the retry policy names (HTTP 429, 5xx) is asked again with it.
+    let once = api.clone().with_retry(Retry {
+        attempts: 1,
+        ..api.retry()
+    });
+    let mut who = once.whoami().await;
+    if matches!(&who, Err(e @ ApiError::Http { .. }) if e.is_retryable()) {
+        who = api.whoami().await;
+    }
+    // Why the version was not read, when the identity call got no answer of the backend: the versions line names it (issue 1272).
+    let mut unread: Option<String> = None;
+    match who {
         Ok(w) => {
             out.push(check(
                 "identity",
@@ -389,8 +401,17 @@ pub async fn checks_at<P: ControlPlane>(
                 }
                 _ => check("api", false, format!("{endpoint} not reached: {e}")),
             });
+            if let ApiError::Transport(te) = &e {
+                unread = Some(match te {
+                    TransportError::Credentials(_) | TransportError::Sign(_) => e.to_string(),
+                    _ => format!("not reachable: {endpoint}: {e}"),
+                });
+            }
         }
     }
+    // A backend the identity call could not reach is asked once for each later call too: its lines stay those of one backend, without the
+    // retries of a refused connection.
+    let api = if unread.is_some() { &once } else { api };
     // The versions line sits after identity and api; it is written once every call has answered, so it holds the newest header seen.
     let versions_at = out.len();
     out.push(match api.models().await {
@@ -420,13 +441,13 @@ pub async fn checks_at<P: ControlPlane>(
     ) {
         out.push(c);
     }
+    let seen = version::backend();
     out.insert(
         versions_at,
-        versions_check_for(
-            version::CLIENT,
-            version::backend().as_deref(),
-            version::generation(),
-        ),
+        match (&unread, seen.as_deref()) {
+            (Some(cause), None) => versions_not_read(version::CLIENT, cause),
+            (_, seen) => versions_check_for(version::CLIENT, seen, version::generation()),
+        },
     );
     Doctor {
         checks: out,
@@ -453,10 +474,208 @@ fn within(deadline: Duration) -> String {
     }
 }
 
-/// The checks of several backends: every backend is checked at once, each with its own `deadline` for all of its checks, so one
-/// backend that does not answer costs one deadline and no more. The result holds the checks of each backend in the order of `targets`, every
-/// detail led by the alias, and a versions line of each from what its own answers reported. A backend that ran out of time has a failed identity
-/// line and a failed api line that name the deadline, and is marked slow for the banners.
+/// The versions line of a backend whose version was not read, because its calls were not made or got no answer (issue 1272): it names the
+/// cause, never "the backend reports no version". Advice, as every versions line.
+pub fn versions_not_read(client: &str, cause: &str) -> Check {
+    warning(
+        "versions",
+        format!("ham v{client} | backend v?.??; the version was not read: {cause}"),
+    )
+}
+
+/// What one backend's checks hold so far (issue 1272): the lines, the allowlist entries, the check and the call still waiting, and the cause
+/// that ended its calls early. A backend that runs out of time keeps the lines it has, and the next lines name what was still waiting.
+#[derive(Default)]
+struct Partial {
+    checks: Vec<Check>,
+    allowlist: Vec<RepoAllowView>,
+    waiting: (&'static str, &'static str),
+    unread: Option<String>,
+}
+
+fn partial(p: &std::sync::Mutex<Partial>) -> std::sync::MutexGuard<'_, Partial> {
+    p.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Why the other calls of a backend are not made after a failed identity call (issue 1272).
+enum Skip {
+    /// Its credentials cannot sign: the identity line names the profile and the cause.
+    Profile(String),
+    /// Its endpoint cannot be reached: the lines name the endpoint and the transport's reason, and no profile.
+    Unreachable(String),
+}
+
+/// The [`Skip`] of a failed identity call, or `None` for an answer of the backend (an HTTP status, a body that does not decode): the checks
+/// then go on as before.
+fn skipped<P: ControlPlane>(api: &Api<P>, t: &DoctorTarget, e: &ApiError) -> Option<Skip> {
+    let ApiError::Transport(te) = e else {
+        return None;
+    };
+    // A plane that could not be built is a `Local` refusal; the health says whether its build failed for its credentials.
+    let signed_out = || {
+        api.plane()
+            .backend_view()
+            .and_then(|v| v.info(&t.alias).map(|i| i.health.clone()))
+            .is_some_and(|h| matches!(h, ham_core::backends::Health::SignedOut { .. }))
+    };
+    Some(match te {
+        TransportError::Credentials(_) | TransportError::Sign(_) => Skip::Profile(e.to_string()),
+        TransportError::Local(_) if signed_out() => Skip::Profile(e.to_string()),
+        _ => Skip::Unreachable(format!("not reachable: {}: {e}", t.endpoint)),
+    })
+}
+
+/// The checks of one of several backends, written into `p` as they come (issue 1272). The identity call makes one attempt for a failure of
+/// the transport, so a refused connection is reported at once and not after the retries; an answer the retry policy names (HTTP 429, 5xx) is
+/// asked again with it. A backend whose credentials cannot sign, or whose endpoint cannot be reached, gets that one cause on every line, and
+/// its other calls are not made.
+async fn backend_checks<P: ControlPlane>(
+    api: &Api<P>,
+    t: &DoctorTarget,
+    max_age_s: Option<u64>,
+    now: u64,
+    p: &std::sync::Mutex<Partial>,
+) {
+    let push = |c: Check| partial(p).checks.push(c);
+    let wait = |name: &'static str, route: &'static str| partial(p).waiting = (name, route);
+    wait("identity", "GET /v1/whoami");
+    let once = api.clone().with_retry(Retry {
+        attempts: 1,
+        ..api.retry()
+    });
+    let mut who = once.whoami().await;
+    if matches!(&who, Err(e @ ApiError::Http { .. }) if e.is_retryable()) {
+        who = api.whoami().await;
+    }
+    let e = match who {
+        Ok(w) => {
+            let id = format!("{} account {}", w.principal_arn, w.account);
+            push(check("identity", true, id));
+            push(check("api", true, format!("{} answered", t.endpoint)));
+            None
+        }
+        Err(e) => Some(e),
+    };
+    if let Some(e) = e {
+        let Some(skip) = skipped(api, t, &e) else {
+            push(check(
+                "identity",
+                false,
+                format!("profile {}: {e}", t.profile),
+            ));
+            push(match &e {
+                ApiError::Http { status, .. } => check(
+                    "api",
+                    true,
+                    format!("{} answered HTTP {status}", t.endpoint),
+                ),
+                _ => check("api", false, format!("{} not reached: {e}", t.endpoint)),
+            });
+            return later_checks(api, max_age_s, now, p).await;
+        };
+        let cause = match skip {
+            Skip::Profile(cause) => {
+                push(check(
+                    "identity",
+                    false,
+                    format!("profile {}: {cause}", t.profile),
+                ));
+                let api_line = format!("not checked: {} was not called: {cause}", t.endpoint);
+                push(check("api", false, api_line));
+                cause
+            }
+            Skip::Unreachable(cause) => {
+                push(check("identity", false, format!("not checked: {cause}")));
+                push(check("api", false, cause.clone()));
+                cause
+            }
+        };
+        let not_checked = format!("not checked: {cause}");
+        push(check("catalog", false, not_checked.clone()));
+        push(check("git-host", true, GIT_HOST_MODES));
+        push(check("allowlist", false, not_checked.clone()));
+        push(warning("model-quotas", not_checked));
+        partial(p).unread = Some(cause);
+        return;
+    }
+    later_checks(api, max_age_s, now, p).await;
+}
+
+/// The checks after identity and api of one of several backends: catalog, git-host, allowlist and model-quotas, as one backend has them.
+async fn later_checks<P: ControlPlane>(
+    api: &Api<P>,
+    max_age_s: Option<u64>,
+    now: u64,
+    p: &std::sync::Mutex<Partial>,
+) {
+    let push = |c: Check| partial(p).checks.push(c);
+    let wait = |name: &'static str, route: &'static str| partial(p).waiting = (name, route);
+    wait("catalog", "GET /v1/models");
+    push(match api.models().await {
+        Ok(m) => {
+            let smoked: Vec<&str> = m.rows.iter().map(|r| r.smoked_at.as_str()).collect();
+            catalog_check_limited(m.rows.len(), &smoked, now, max_age_s)
+        }
+        Err(e) => check("catalog", false, format!("GET /v1/models: {e}")),
+    });
+    push(check("git-host", true, GIT_HOST_MODES));
+    wait("allowlist", "GET /v1/repos");
+    match api.list_repos().await {
+        Ok(r) => {
+            push(check("allowlist", true, format!("{} entries", r.len())));
+            partial(p).allowlist = r;
+        }
+        Err(e) => push(check("allowlist", false, e.to_string())),
+    }
+    wait("model-quotas", "GET /v1/direct/models");
+    let quotas = api.direct_models().await;
+    if let Some(c) = quota_check(quotas.as_ref().map_err(|e| e as &dyn std::fmt::Display)) {
+        push(c);
+    }
+    partial(p).waiting = ("", "");
+}
+
+/// The lines of a backend that ran out of time (issue 1272): the lines its calls gave, then the one still waiting, which names its call and the
+/// deadline, then a line for each check that was not reached. No line blames the profile: the calls were made and did not end in time.
+fn timed_out(t: &DoctorTarget, mut p: Partial, deadline: Duration) -> Partial {
+    let (name, route) = p.waiting;
+    let why = format!(
+        "no answer in {}: {} did not answer {route}",
+        within(deadline),
+        t.endpoint
+    );
+    let have = |p: &Partial, n: &str| p.checks.iter().any(|c| c.name == n);
+    for n in [
+        "identity",
+        "api",
+        "catalog",
+        "git-host",
+        "allowlist",
+        "model-quotas",
+    ] {
+        if have(&p, n) {
+            continue;
+        }
+        let line = if n == "git-host" {
+            check(n, true, GIT_HOST_MODES)
+        } else if n == name || (n == "api" && name == "identity") {
+            check(n, false, why.clone())
+        } else if n == "model-quotas" {
+            warning(n, format!("not checked: {why}"))
+        } else {
+            check(n, false, format!("not checked: {why}"))
+        };
+        p.checks.push(line);
+    }
+    p.unread.get_or_insert(why);
+    p
+}
+
+/// The checks of several backends: every backend is checked at once, each with its own `deadline` for all of its checks, so
+/// one backend that does not answer costs one deadline and no more. The result holds the checks of each backend in the order of `targets`,
+/// every detail led by the alias, a versions line of each from what its own answers reported, and the allowlist entries of every backend, each
+/// with its alias. A backend that cannot sign or cannot be reached has one cause on every line (`backend_checks`); one that ran out of time
+/// keeps the lines it has, the others name the call that was still waiting, and it is marked slow for the banners.
 pub async fn checks_many<P: ControlPlane>(
     api: &Api<P>,
     targets: &[DoctorTarget],
@@ -464,56 +683,83 @@ pub async fn checks_many<P: ControlPlane>(
     now: u64,
     deadline: Duration,
 ) -> Doctor {
+    checks_each(api, targets, catalog_max_age_hours, now, deadline)
+        .await
+        .doctor
+}
+
+/// The report of several backends and the backend of each allowlist entry (issue 1271, point 4).
+#[derive(Clone, Debug, Default)]
+pub struct Owned {
+    pub doctor: Doctor,
+    /// The alias of the backend of each entry of `doctor.allowlist`, in the same order.
+    pub backends: Vec<String>,
+}
+
+/// [`checks_many`] with the backend of each allowlist entry, for [`report_of`].
+pub async fn checks_each<P: ControlPlane>(
+    api: &Api<P>,
+    targets: &[DoctorTarget],
+    catalog_max_age_hours: Option<u64>,
+    now: u64,
+    deadline: Duration,
+) -> Owned {
+    let max_age_s = catalog_max_age_hours.map(|h| h.saturating_mul(3600));
     let mut set = tokio::task::JoinSet::new();
     for (i, t) in targets.iter().cloned().enumerate() {
         let one = api.on(&t.alias);
         set.spawn(async move {
-            let r = tokio::time::timeout(
-                deadline,
-                checks_at(&one, &t.endpoint, &t.profile, catalog_max_age_hours, now),
-            )
-            .await;
-            (i, r.ok())
+            let p = std::sync::Mutex::new(Partial::default());
+            let r =
+                tokio::time::timeout(deadline, backend_checks(&one, &t, max_age_s, now, &p)).await;
+            let p = p
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (i, p, r.is_ok())
         });
     }
-    let mut results: Vec<Option<Option<Doctor>>> = (0..targets.len()).map(|_| None).collect();
+    let mut results: Vec<Option<(Partial, bool)>> = (0..targets.len()).map(|_| None).collect();
     while let Some(joined) = set.join_next().await {
-        if let Ok((i, r)) = joined {
-            results[i] = Some(r);
+        if let Ok((i, p, done)) = joined {
+            results[i] = Some((p, done));
         }
     }
     let mut all = Doctor::default();
+    let mut owners: Vec<String> = Vec::new();
     for (t, result) in targets.iter().zip(results) {
-        let mut d = match result {
-            Some(Some(d)) => d,
-            _ => {
+        let mut p = match result {
+            Some((p, true)) => p,
+            Some((p, false)) => {
                 api.plane().note_slow(&t.alias);
-                let why = format!("no answer in {}", within(deadline));
-                Doctor {
-                    checks: vec![
-                        check("identity", false, format!("profile {}: {why}", t.profile)),
-                        check("api", false, format!("{} not reached: {why}", t.endpoint)),
-                    ],
-                    allowlist: Vec::new(),
-                }
+                timed_out(t, p, deadline)
+            }
+            None => {
+                api.plane().note_slow(&t.alias);
+                timed_out(t, Partial::default(), deadline)
             }
         };
-        d.checks.retain(|c| c.name != "versions");
         let seen = api
             .plane()
             .backend_view()
             .and_then(|v| v.info(&t.alias).and_then(|i| i.version.clone()));
-        d.checks
-            .push(versions_check(version::CLIENT, seen.as_deref()));
-        for c in &mut d.checks {
+        let versions = match (&p.unread, seen) {
+            (_, Some(v)) => versions_check(version::CLIENT, Some(&v)),
+            (Some(cause), None) => versions_not_read(version::CLIENT, cause),
+            (None, None) => versions_check(version::CLIENT, None),
+        };
+        // The versions line keeps its place of before for several backends: the last line of the backend.
+        p.checks.push(versions);
+        for c in &mut p.checks {
             c.detail = format!("{}: {}", t.alias, c.detail);
         }
-        all.checks.append(&mut d.checks);
-        if all.allowlist.is_empty() {
-            all.allowlist = d.allowlist;
-        }
+        all.checks.append(&mut p.checks);
+        owners.extend(std::iter::repeat_n(t.alias.clone(), p.allowlist.len()));
+        all.allowlist.append(&mut p.allowlist);
     }
-    all
+    Owned {
+        doctor: all,
+        backends: owners,
+    }
 }
 
 /// The lines `ham doctor` adds for the config file: one for each finding (a warning passes), one more when a newer file blocks run starts.
@@ -604,4 +850,87 @@ pub fn report(d: &Doctor, json: bool, out: &Output) -> i32 {
     } else {
         ham_core::exit::ERROR
     }
+}
+
+/// [`report`] for several backends (issue 1271, point 4): each backend's allowlist entries are printed under that backend's own `allowlist`
+/// line (the line whose detail is led by its alias), and with `--json` each entry of `allowlist` carries a `backend` member with its alias. A
+/// backend whose allowlist could not be read has its FAIL line and no entries. The exit code is [`report`]'s.
+pub fn report_of(owned: &Owned, json: bool, out: &Output) -> i32 {
+    let d = &owned.doctor;
+    let owner = |i: usize| owned.backends.get(i).map_or("", String::as_str);
+    if json {
+        let c: Vec<serde_json::Value> = d
+            .checks
+            .iter()
+            .map(
+                |c| json!({"name": c.name, "pass": c.pass, "level": c.level(), "detail": c.detail}),
+            )
+            .collect();
+        let entries: Vec<serde_json::Value> = d
+            .allowlist
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let mut v = serde_json::to_value(e).unwrap_or_default();
+                if let Some(m) = v.as_object_mut() {
+                    m.insert("backend".to_string(), json!(owner(i)));
+                }
+                v
+            })
+            .collect();
+        out.out_line(json!({ "checks": c, "allowlist": entries }));
+    } else {
+        let mut printed = vec![false; d.allowlist.len()];
+        for c in &d.checks {
+            out.out_line(format!(
+                "{} {} {}",
+                c.level().to_uppercase(),
+                c.name,
+                c.detail
+            ));
+            if c.name != "allowlist" {
+                continue;
+            }
+            for (i, e) in d.allowlist.iter().enumerate() {
+                if !printed[i] && c.detail.starts_with(&format!("{}: ", owner(i))) {
+                    printed[i] = true;
+                    out.out_line(entry_line(e));
+                }
+            }
+        }
+        for (i, e) in d.allowlist.iter().enumerate() {
+            if !printed[i] {
+                out.out_line(entry_line(e));
+            }
+        }
+    }
+    if d.checks.iter().all(|c| c.pass) {
+        0
+    } else {
+        ham_core::exit::ERROR
+    }
+}
+
+/// The cause that ended the checks of the backend `alias` early (issue 1272): the text after `not checked: ` of its catalog line, which
+/// [`checks_each`] writes for a backend that cannot sign, cannot be reached or ran out of time. `None` when its checks ran.
+pub fn stopped_cause(d: &Doctor, alias: &str) -> Option<String> {
+    let lead = format!("{alias}: not checked: ");
+    d.checks
+        .iter()
+        .find(|c| c.name == "catalog" && c.detail.starts_with(&lead))
+        .and_then(|c| c.detail.get(lead.len()..))
+        .map(str::to_string)
+}
+
+/// The `provider-data-sharing` line of a backend whose checks stopped at `cause` (issue 1272): the setting, and the mode not read for that
+/// cause. Advice, never a failure, as every line of this check.
+pub fn sharing_not_checked(setting_on: bool, cause: &str) -> Check {
+    let state = if setting_on { "on" } else { "off" };
+    check(
+        "provider-data-sharing",
+        true,
+        format!(
+            "run.provider_sharing is {state}; the Bedrock data retention mode was not read: {cause}"
+        ),
+    )
 }

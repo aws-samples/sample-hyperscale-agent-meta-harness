@@ -1612,6 +1612,8 @@ fn walk_rows(id: &str, art: &str, msg: &str) -> Vec<WalkRow> {
         get("GET /v1/runs", "/v1/runs".to_string(), vec![]),
         // Issue 1262: the open decisions of the caller's runs; a stranger lists none of the owner's.
         get("GET /v1/decisions", "/v1/decisions".to_string(), vec![]),
+        // Issue 21: the cost totals of the caller's runs; a stranger's totals hold none of the owner's.
+        get("GET /v1/costs", "/v1/costs".to_string(), vec![]),
         get("GET /v1/search", "/v1/search".to_string(), vec![("q", "percent_change")]),
     ]
 }
@@ -1744,6 +1746,22 @@ async fn b633_every_run_scoped_route_refuses_a_caller_who_does_not_own_the_run()
             )]),
         },
     );
+    // Issue 21: one turn of the owner's run with usage, so the owner's cost totals hold a row and the stranger's do not.
+    let agent: harness_protocol::store::AgentItem = serde_json::from_value(json!({
+        "runId": id, "agentId": "direct", "taskId": "root", "attempt": 1, "runtimeArn": "arn:aws:bedrock-agentcore:x",
+        "runtimeSessionId": "s", "generation": 1, "engine": "cline", "engineVersion": "1", "transport": "acp",
+        "modelId": "global.anthropic.claude-sonnet-5-5", "pool": "p", "status": "running", "version": 1})).unwrap();
+    let turn: harness_protocol::store::TurnItem = serde_json::from_value(json!({"runId": id, "agentId": "direct", "n": 1,
+        "taskTokenCiphertext": "c", "startedAt": "2026-09-27T00:00:00Z", "rulesDigest": "d", "version": 1,
+        "usage": {"inputTokens": 1_000, "outputTokens": 100, "cacheReadInputTokens": 0, "cacheWriteInputTokens": 0}})).unwrap();
+    f.usage.lock().unwrap().insert(
+        id.clone(),
+        RunUsage {
+            agents: vec![agent],
+            turns: vec![turn],
+            answered: Default::default(),
+        },
+    );
     let d = deps(&f);
     let mine = walk_rows(&id, art, msg);
     let gone = walk_rows(missing, art, msg);
@@ -1793,6 +1811,7 @@ async fn b633_every_run_scoped_route_refuses_a_caller_who_does_not_own_the_run()
             "GET /v1/decisions" => {
                 *os == 200 && v["decisions"].as_array().is_some_and(Vec::is_empty)
             }
+            "GET /v1/costs" => *os == 200 && v["byRun"].as_array().is_some_and(Vec::is_empty),
             // A search is partitioned by the caller, not by run id: the stranger gets no hit; a store with no search table answers 503 to both callers.
             "GET /v1/search" => {
                 (*os == 200 && v["hits"].as_array().is_some_and(Vec::is_empty)) || *os == 503
@@ -1813,7 +1832,7 @@ async fn b633_every_run_scoped_route_refuses_a_caller_who_does_not_own_the_run()
         let mask = |b: &str, run: &str| b.replace(run, "<ID>");
         let run_scoped = !matches!(
             r.route,
-            "GET /v1/search" | "GET /v1/runs" | "GET /v1/decisions"
+            "GET /v1/search" | "GET /v1/runs" | "GET /v1/decisions" | "GET /v1/costs"
         );
         if run_scoped && (os != gs || mask(ob, &id) != mask(gb, missing)) {
             failures.push(format!(
@@ -1873,6 +1892,10 @@ async fn b633_every_run_scoped_route_refuses_a_caller_who_does_not_own_the_run()
     assert!(
         me[at("GET /v1/decisions")].1.contains("Which way?"),
         "the owner's list of decisions holds the record"
+    );
+    assert!(
+        me[at("GET /v1/costs")].1.contains(&id),
+        "the owner's cost totals hold the run"
     );
     // Negative control: the leak detector fires on the maintainers' own answers, so no leak for the stranger is a real absence.
     let flagged = |body: &str| {

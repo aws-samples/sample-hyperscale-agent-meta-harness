@@ -1,0 +1,339 @@
+{
+  "about": "Issue 297: the failure modes of the engine that the fake Cline reproduces on demand, each with the answer the harness must give. Read by crates/agentd/tests/i297_fault_rig.rs; fixtures/fault-rig/AGENTS.md says how to add a case.",
+  "cases": [
+    {
+      "id": "i297_dead_engine_fresh_session",
+      "class": "dead_engine",
+      "what": "The engine process exits in the middle of the first prompt, without an answer (the first engine only: gen 1). The harness starts the engine again as a fresh session on the same work tree, by itself, and the new session ends its turn.",
+      "fake": {
+        "gen": 1,
+        "work_ms": 5000,
+        "die_ms": 300,
+        "write": {
+          "path": "work.txt",
+          "text": "changed"
+        }
+      },
+      "trigger": {
+        "log": "exiting 3 in the middle of a turn"
+      },
+      "expected": "settled",
+      "why": "Row 7 of the A16 table: a dead engine (outcome stopped_engine_died) gets one automatic fresh session with a new process (crates/agentd/src/direct/input.rs, assess), and the new session finishes the work.",
+      "expect": {
+        "outcome": "reported_done",
+        "shape": null,
+        "recovery": [
+          "fresh-session:engine_died"
+        ]
+      }
+    },
+    {
+      "id": "i297_polling_loop_varied_calls",
+      "class": "polling_loop",
+      "what": "The A12 runaway: a background sleep, then short polls of its log whose calls all differ, and the turn ends as usual.",
+      "fake": {
+        "work_ms": 5,
+        "write": {
+          "path": "work.txt",
+          "text": "changed"
+        },
+        "calls": [
+          {
+            "title": "Run sleep 600 > build.log 2>&1 &"
+          },
+          {
+            "title": "Run tail -n 5 build.log",
+            "times": 12,
+            "vary": true,
+            "step_ms": 5
+          }
+        ]
+      },
+      "trigger": {
+        "tool_calls": 13,
+        "distinct_titles": 13
+      },
+      "expected": "recorded",
+      "why": "The identical-call guard counts calls of the same kind and title in a row (crates/agentd/src/direct/collector.rs, start_call); varied polls keep that count at 1, so today nothing sees the loop and the turn reads as reported done. Recorded: what should see it is the analyzer of the recovery ladder.",
+      "expect": {
+        "outcome": "reported_done",
+        "shape": null,
+        "recovery": []
+      }
+    },
+    {
+      "id": "i297_loop_guard",
+      "class": "loop_guard",
+      "what": "Five identical tool calls in a row, then the engine ends the prompt cancelled with no cancel from agentd; the resume meets the same guard.",
+      "fake": {
+        "work_ms": 5,
+        "repeat": 3,
+        "calls": [
+          {
+            "title": "Run cat src/calc.py",
+            "times": 5,
+            "step_ms": 5
+          }
+        ],
+        "stop": "cancelled"
+      },
+      "trigger": {
+        "log": "stop=cancelled",
+        "tool_calls": 5
+      },
+      "expected": "settled",
+      "why": "Row 8 of the stop table: cancelled with no cancel from agentd is the engine stop; five identical calls at the end are the loop-guard shape (crates/agentd/src/direct/engine_stop.rs, shape_of). One resume on the same model, never a switch and never an automatic fresh session; the second stop ends the run (no question window in the rig).",
+      "expect": {
+        "outcome": "stopped_engine_cancelled",
+        "shape": "loop-guard",
+        "recovery": [
+          "resume:loop-guard"
+        ]
+      }
+    },
+    {
+      "id": "i297_mistake_limit",
+      "class": "mistake_limit",
+      "what": "Six failed tool calls in a row, each a different call, then the engine ends the prompt cancelled with no cancel from agentd; the resume meets the same limit.",
+      "fake": {
+        "work_ms": 5,
+        "repeat": 3,
+        "calls": [
+          {
+            "title": "Edit src/calc.py",
+            "kind": "edit",
+            "status": "failed",
+            "times": 6,
+            "vary": true,
+            "step_ms": 5
+          }
+        ],
+        "stop": "cancelled"
+      },
+      "trigger": {
+        "log": "stop=cancelled",
+        "tool_calls": 6
+      },
+      "expected": "settled",
+      "why": "Row 8 of the stop table with six failed calls in a row at the end: the mistake-limit shape (engine_stop.rs, shape_of; the identical tail stays under five because each call differs). One resume, then the run ends.",
+      "expect": {
+        "outcome": "stopped_engine_cancelled",
+        "shape": "mistake-limit",
+        "recovery": [
+          "resume:mistake-limit"
+        ]
+      }
+    },
+    {
+      "id": "i297_give_up_no_changes",
+      "class": "give_up_no_changes",
+      "what": "The model reads, says it cannot do the task and ends its turn without changing a file.",
+      "fake": {
+        "work_ms": 5,
+        "calls": [
+          {
+            "title": "Read src/calc.py",
+            "kind": "read"
+          }
+        ],
+        "say": "I could not find a way to do this task."
+      },
+      "trigger": {
+        "log": "stop=end_turn"
+      },
+      "expected": "settled",
+      "why": "Row 16: the engine ended its turn with a message and no file differs from the base; agentd end sequence says stopped_no_changes. With no question window the run ends there.",
+      "expect": {
+        "outcome": "stopped_no_changes",
+        "shape": null,
+        "recovery": []
+      }
+    },
+    {
+      "id": "i297_validation_error_replay",
+      "class": "validation_error_replay",
+      "what": "The provider refuses the replayed conversation: a tool call's input of an earlier message is invalid (a 400 ValidationException naming messages.7), on every prompt of the session and of the fresh session.",
+      "fake": {
+        "work_ms": 5,
+        "repeat": 3,
+        "calls": [
+          {
+            "title": "Run ls"
+          }
+        ],
+        "error": {
+          "message": "Internal error: The format of the value at messages.7.content.0.toolUse.input is invalid. Provide a json object for the field and try again.",
+          "data": {
+            "errorName": "ValidationException",
+            "isRetryable": false,
+            "statusCode": 400
+          }
+        }
+      },
+      "trigger": {
+        "log": "error=-32603"
+      },
+      "expected": "settled",
+      "why": "A -32603 whose text names messages.<n> ... is invalid is a history the provider refuses (crates/agentd/src/direct/retry.rs, classify_failure: HistoryUnusable, never retried); the input module starts one automatic fresh session (input.rs, assess). The fresh session quotes the task and meets the same refusal, so the run ends as a provider error.",
+      "expect": {
+        "outcome": "stopped_provider_error",
+        "shape": null,
+        "recovery": [
+          "fresh-session:replay_rejected"
+        ]
+      }
+    },
+    {
+      "id": "i297_repeated_timeouts",
+      "class": "repeated_timeouts",
+      "what": "The engine's own idle timeout ends the model request again and again: every prompt is answered with the engine's text for it.",
+      "fake": {
+        "work_ms": 5,
+        "repeat": 6,
+        "error": {
+          "message": "Internal error: The operation timed out."
+        }
+      },
+      "trigger": {
+        "log": "repeat "
+      },
+      "expected": "recorded",
+      "why": "The engine idle-timeout text is a transient failure (crates/agentd/src/engine/faults.rs, is_idle_timeout; retry.rs, classify_failure): three resumes on one route, then the run ends. Recorded: the bound of idle-timeout retries applies with failover routes only, and the recovery ladder decides what repeated timeouts get.",
+      "expect": {
+        "outcome": "stopped_provider_error",
+        "shape": null,
+        "recovery": [
+          "retry:transient",
+          "retry:transient",
+          "retry:transient"
+        ]
+      }
+    },
+    {
+      "id": "i297_cut_stream",
+      "class": "cut_stream",
+      "what": "The model stream stops in the middle of a message and the connection closes: the engine's own retries are spent and the prompt ends in error -32603 that names ECONNRESET, on every try.",
+      "fake": {
+        "work_ms": 5,
+        "repeat": 6,
+        "stream": {
+          "chunks": 2,
+          "step_ms": 5
+        },
+        "error": {
+          "message": "Internal error: terminated",
+          "data": {
+            "code": "ECONNRESET",
+            "isRetryable": true
+          }
+        }
+      },
+      "trigger": {
+        "log": "repeat "
+      },
+      "expected": "settled",
+      "why": "A cut model stream never ends cancelled on the pinned engine: it is -32603 with isRetryable (measured on the pinned engine through a fake Bedrock: crates/agentd/src/direct/engine_stop.rs, module notes), a transient failure, so three resumes and then the run ends. The message text of the case is inferred; the data members are the measured ones.",
+      "expect": {
+        "outcome": "stopped_provider_error",
+        "shape": null,
+        "recovery": [
+          "retry:transient",
+          "retry:transient",
+          "retry:transient"
+        ]
+      }
+    },
+    {
+      "id": "i297_hung_attempt",
+      "class": "hung_attempt",
+      "what": "A tool call starts, runs and never ends, and the engine sends nothing more. The stage's tool-idle limit (AGENTD_DIRECT_TOOL_IDLE_S, 2 s here) ends the attempt.",
+      "fake": {
+        "gen": 1,
+        "work_ms": 5,
+        "cancel_reply_ms": 10,
+        "write": {
+          "path": "work.txt",
+          "text": "changed"
+        },
+        "calls": [
+          {
+            "title": "Run make test",
+            "hang": true
+          }
+        ]
+      },
+      "settings": {
+        "tool_idle_s": 2
+      },
+      "trigger": {
+        "log": "call-hang"
+      },
+      "expected": "recorded",
+      "why": "An open tool call stops the silence clock (crates/agentd/src/acp.rs, silent_for); the tool-idle limit ends the attempt as an unresponsive engine (driver: ToolStuck, outcome row 11) and the engine is restarted as a fresh session, which finishes. Recorded: the Cline profile has no tool-idle limit by default (crates/agentd/src/engine/watchdog.rs), so the rig sets AGENTD_DIRECT_TOOL_IDLE_S; without it a hung call of Cline ends only at the run deadline.",
+      "expect": {
+        "outcome": "reported_done",
+        "shape": null,
+        "recovery": [
+          "fresh-session:engine_died"
+        ]
+      }
+    },
+    {
+      "id": "i297_provider_503",
+      "class": "provider_503_or_throttle",
+      "what": "The provider answers the first two tries with 503 ServiceUnavailableException; the third try works (repeat makes each resume meet the same script, and fail_times counts the tries of that text).",
+      "fake": {
+        "work_ms": 5,
+        "fail_times": 2,
+        "repeat": 2,
+        "write": {
+          "path": "work.txt",
+          "text": "changed"
+        }
+      },
+      "trigger": {
+        "log": "error=503"
+      },
+      "expected": "settled",
+      "why": "A 503 ServiceUnavailableException with isRetryable is transient (retry.rs, classify_failure): agentd resumes on the same route after its pause, and the third try works.",
+      "expect": {
+        "outcome": "reported_done",
+        "shape": null,
+        "recovery": [
+          "retry:transient",
+          "retry:transient"
+        ]
+      }
+    },
+    {
+      "id": "i297_provider_throttle_sustained",
+      "class": "provider_503_or_throttle",
+      "what": "A throttle that never clears: every prompt is answered with 429 ThrottlingException.",
+      "fake": {
+        "work_ms": 5,
+        "repeat": 6,
+        "error": {
+          "message": "ThrottlingException: Too many requests, please wait",
+          "data": {
+            "statusCode": 429,
+            "errorName": "ThrottlingException"
+          }
+        }
+      },
+      "trigger": {
+        "log": "repeat "
+      },
+      "expected": "settled",
+      "why": "A 429 ThrottlingException is transient (retry.rs, classify_failure: the status and the name): three resumes on the one route, then the run ends as a provider error.",
+      "expect": {
+        "outcome": "stopped_provider_error",
+        "shape": null,
+        "recovery": [
+          "retry:transient",
+          "retry:transient",
+          "retry:transient"
+        ]
+      }
+    }
+  ]
+}

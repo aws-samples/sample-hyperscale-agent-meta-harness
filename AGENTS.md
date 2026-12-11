@@ -110,12 +110,11 @@ GitHub and GitLab delivery are not supported.
 
 ## Scope
 
-This repository holds code only: the Rust Cargo workspace (`crates/`), toolchain pins (`tools.lock`), engine pins and profiles (`engine/`), images, state machines, the CDK app (`infra/`), the lifecycle pack (`lifecycle/`), contract schemas (`schemas/`),
-fixtures, and scripts. `accounts.json` at the root lists the AWS accounts once, each entry with a role: `active`, `history` or `test`. `active` is the default entry; `history` is an earlier account whose records stay valid; `test` is for deploys and live
-tests, chosen only by name, never the default and never the active entry. `HAMH_AWS_PROFILE` names the target entry; unset means the active entry. Each entry names its stage Availability Zones, their AgentCore AZ IDs, and its invocation-logging mode; it may
-name the stage's repository names (`repoNames`, default `hamh-e2e-*`). Scripts (`scripts/lib/aws_target.py`, `scripts/lib/aws-target.sh`), the CDK app (`infra/lib/config.ts`) and every Rust binary (the `harness-protocol` build script) read it; Rust binaries
-carry the selection they were built with. `HAMH_ACCOUNTS_FILE`, an absolute path, makes every one of those readers use another file in place of the committed one (the account file `setup.sh` generates for a user's own account; `scripts/AGENTS.md` lists the
-readers); unset, the committed file is read.
+This repository holds code only: the Rust Cargo workspace (`crates/`), toolchain pins (`tools.lock`), engine pins and profiles (`engine/`), images, state machines, the CDK app (`infra/`), the lifecycle pack (`lifecycle/`), contract schemas (`schemas/`), fixtures, and scripts.
+`accounts.json` at the root lists the AWS accounts once, each entry with a role: `active`, `history` or `test`. `active` is the default entry; `history` is an earlier account whose records stay valid; `test` is for deploys and live tests, chosen only by name, never the default and
+never the active entry. `HAMH_AWS_PROFILE` names the target entry; unset means the active entry. Each entry names its stage Availability Zones, their AgentCore AZ IDs, and its invocation-logging mode; it may name the stage's repository names (`repoNames`, default `hamh-e2e-*`).
+Scripts (`scripts/lib/aws_target.py`, `scripts/lib/aws-target.sh`), the CDK app (`infra/lib/config.ts`) and every Rust binary (the `harness-protocol` build script) read it; Rust binaries carry the selection they were built with. `HAMH_ACCOUNTS_FILE`, an absolute path, makes every one
+of those readers use another file in place of the committed one (the account file `setup.sh` generates for a user's own account; `scripts/AGENTS.md` lists the readers); unset, the committed file is read.
 
 The documentation set is `README.md` and `docs/` (`docs/AGENTS.md`). `setup.sh` at the root is the single entry point for a person's own machine: it asks first for the client only or the full setup
 (the backend built and deployed in the user's own AWS account by a runner it installs, and the client built there and downloaded), and its AWS lifecycle lives in `scripts/setup/`;
@@ -222,7 +221,7 @@ Node runs only through `scripts/node.sh`. A check whose program is missing on yo
 | `fixtures/AGENTS.md` | Test data shared across crates, scripts and the CDK app. |
 | `images/AGENTS.md` | Container images and CodeBuild ARM build specs: the Cline fork linux-arm64 binary, the worker image with its native services and pinned tool installers, the delivery image, and the language test container of the build host |
 | `infra/AGENTS.md` | CDK v2 TypeScript app (L1) for the 9 `hamh-direct-*` stacks of stage `direct`; run through `scripts/node.sh` |
-| `lifecycle/AGENTS.md` | The lifecycle pack v1: the contract and seven skills that carry the development lifecycle into a run (`lifecycle/pack/`), their SHA-256 lock (`pack.lock.json`, `lock.py`) and the step table; the client copy of the contract is `crates/ham-core/assets/lifecycle-rules.md` |
+| `lifecycle/AGENTS.md` | The lifecycle pack v1: the contract and eight skills that carry the development lifecycle into a run (`lifecycle/pack/`), their SHA-256 lock (`pack.lock.json`, `lock.py`) and the step table; the client copy of the contract is `crates/ham-core/assets/lifecycle-rules.md` |
 | `schemas/AGENTS.md` | Generated contract artifacts (JSON Schema 2020-12, OpenAPI 3.1) from harness-protocol |
 | `security/AGENTS.md` | The scanner kit's rules package pin in `security/scanner-kit.toml` and the build and publish tool `scripts/scanner_kit_rules.py`. |
 | `statemachines/AGENTS.md` | Amazon States Language definitions of this product: `direct` (one Cline session per run; a Blocked that cannot run fails in `RunMachineFailed`) and `direct-run-ended` (retries run-session until a run whose execution failed is cleared) |

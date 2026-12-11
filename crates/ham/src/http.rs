@@ -135,14 +135,14 @@ pub trait ControlPlane: Send + Sync + 'static {
         async { None }
     }
 
-    /// The backend a start goes to: the one `target` names, else the one that holds `source` (the run a follow-up, a resume or a retry
-    /// continues), else the default one. `Ok(None)` for a plane with one backend, which is never aimed. The set of backends refuses a start that
-    /// names another backend than the one that holds `source`, a run no backend holds, and a new run with no backend chosen: the check of
+    /// The backend a start goes to: the one `target` names, else the one that holds the runs of `source` (the run a follow-up, a resume or
+    /// a retry continues, and the run a held start waits for, issue 1268), else the default one. `Ok(None)` for a plane with one backend, which is never aimed. The set of backends refuses a start that
+    /// names another backend than the one that holds those runs, a run no backend holds, and a new run with no backend chosen: the check of
     /// provider data sharing asks this first, so the account it reads and switches is the one the run starts in.
     fn start_backend(
         &self,
         target: Option<&str>,
-        source: Option<&str>,
+        source: ham_core::backends::Followed<'_>,
     ) -> impl Future<Output = Result<Option<String>, TransportError>> + Send {
         let _ = (target, source);
         async { Ok(None) }

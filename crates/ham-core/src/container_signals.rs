@@ -393,6 +393,25 @@ pub fn instances_refusal(found: &Found) -> String {
 /// bubblewrap is installed in both kinds of session but cannot start there. One line, built here once so the command line and the terminal app say the same words.
 pub const INSTANCES_START_NOTICE: &str = "this run asks for the Instances machine: its session has no Docker, no user switch and no user namespace for a sandbox such as bubblewrap, so checks that need them are NOT RUN lines; use --compute microvm for Docker or a user switch";
 
+/// Issue 1286: the notice `ham` prints on stderr, once, when a start asks for the microVM (`--compute microvm` or `run.compute =
+/// "microvm"`) and a line of its `--test-command` file runs `cargo` ([`microvm_cargo_line`]): a Rust build may not fit on the microVM's
+/// session storage, which holds the checkout and its build output, and a session whose disk fills can end without the record of the
+/// files it saved at its end. `line` is the found line as [`shown_line`] gives it. The start is not refused and the request is not changed.
+pub fn microvm_cargo_notice(line: &str) -> String {
+    format!(
+        "this run asks for the microVM and its test command runs cargo (`{line}`): a Rust build may not fit on the microVM's session storage of about 1 GB, and a session whose disk fills can end without a record of its files; use --compute instances for a larger disk"
+    )
+}
+
+/// Issue 1286: the first line of a test command file that runs `cargo`, read by the rule of a `runs cargo` signal ([`Signal::line_in`]: a
+/// blank line and a comment passed over, `setup:` taken off, an absolute path counted by its last part, a file name no command), as
+/// [`shown_line`] gives it. `None` when no line runs it.
+pub fn microvm_cargo_line(test_command: &str) -> Option<String> {
+    parse_signal(".ham/test-command runs cargo")
+        .ok()?
+        .line_in(test_command.as_bytes())
+}
+
 /// The one-line reason an explicit `instances` request is refused when the stage did not report the check of the repository.
 pub fn not_checked_refusal() -> String {
     "this run asked for the Instances machine, but the stage did not check the repository for container use, so the machine cannot be chosen. Start the run again; if this repeats, start it with --compute microvm".to_string()

@@ -940,16 +940,20 @@ async fn fix515_one_backend_written_as_a_table_can_be_checked() {
     );
 }
 
-/// The update itself hands the stage to setup, which reads and writes the top-level keys of the file. With the backend in a table it stops
-/// before anything is fetched or changed, and its sentence says that and names the way on; it does not say "more than one backend".
+/// Issue 1270 (this test held the refusal of a table before): the update of one backend written as a `[[backend]]` table runs setup once,
+/// with a config folder of its own beside the copy (`ham-update-<commit>-backends/work`), whose `ham/config.toml` holds that backend's three
+/// keys at the top level; the user's config.toml is not written, and the sentences of the refusal are gone.
 #[tokio::test]
-async fn fix515_one_backend_written_as_a_table_stops_the_update_in_true_words() {
+async fn fix515_one_backend_written_as_a_table_is_updated_through_a_folder_of_its_own() {
     let fake = Fake::start().await;
     let newest = next(ham::version::CLIENT, 1);
+    *fake.faults.backend_header.lock().unwrap() = BackendHeader::Value(newest.clone());
     let root = support::scratch("fix515-onetable-update-src");
-    let (repo, _) = source_repo(&root, &newest);
+    let (repo, sha) = source_repo(&root, &newest);
     let h = home(&fake, "fix515-onetable-update", &url(&repo));
     one_backend_as_a_table(&h, &fake, &url(&repo));
+    let config = h.root.join("config/ham/config.toml");
+    let before = ham::update::sha256_file(&config).unwrap();
     let bin = installed(&h);
     let o = run(
         &h,
@@ -958,31 +962,55 @@ async fn fix515_one_backend_written_as_a_table_stops_the_update_in_true_words() 
         &[("B804_INSTALL_VERSION", &newest)],
     )
     .await;
-    let err = text(&o.stderr);
-    assert_eq!(o.status.code(), Some(1), "{err}");
+    let (out, err) = (text(&o.stdout), text(&o.stderr));
+    assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
     assert!(!err.contains("more than one backend"), "{err}");
-    for want in [
-        "[[backend]] table",
-        "top level",
-        "api_endpoint",
-        "ham update --check",
-    ] {
-        assert!(err.contains(want), "{want:?} missing: {err}");
-    }
-    assert!(!h.record.exists(), "setup did not run");
-    assert!(fake.mem.seen().is_empty(), "no API call was made");
-    assert!(
-        std::fs::read_dir(&h.downloads).unwrap().next().is_none(),
-        "nothing was fetched"
+    assert!(!err.contains("top level"), "{err}");
+    let record = std::fs::read_to_string(&h.record).unwrap();
+    let lines: Vec<&str> = record.lines().collect();
+    let clone = h
+        .downloads
+        .canonicalize()
+        .unwrap()
+        .join(format!("ham-update-{}", &sha[..12]));
+    assert_eq!(
+        lines[1],
+        clone.display().to_string(),
+        "setup runs in the clone of the fetched commit"
     );
+    assert_eq!(lines[2], sha);
+    let folder = h
+        .downloads
+        .canonicalize()
+        .unwrap()
+        .join(format!("ham-update-{}-backends/work", &sha[..12]));
+    assert_eq!(
+        std::fs::read_to_string(folder.join("ham/config.toml")).unwrap(),
+        format!(
+            "apiEndpoint = \"{}\"\nawsProfile = \"ham-test\"\nregion = \"{REGION}\"\n",
+            fake.endpoint
+        )
+    );
+    assert_eq!(
+        ham::update::sha256_file(&config).unwrap(),
+        before,
+        "the user's config.toml is not written"
+    );
+    assert!(
+        out.contains(&format!("Updated: ham v{newest} | backends v{newest}.")),
+        "{out}"
+    );
+    nothing_cancelled(&fake);
 }
 
-/// Two backends are more than one: `ham update` stops before any call and names the way on.
+/// Issue 1270 (this test held the refusal of two backends before): a top-level address and a table are two backends, and `ham update`
+/// reads both. `--check` prints a line for each, `default` first, and nothing is fetched; it never says "more than one backend".
 #[tokio::test]
-async fn fix515_two_backends_stop_ham_update_before_any_call() {
+async fn fix515_two_backends_are_each_checked_by_ham_update() {
     let fake = Fake::start().await;
     let root = support::scratch("fix515-twotables-src");
-    let (repo, _) = source_repo(&root, &next(ham::version::CLIENT, 1));
+    let newest = next(ham::version::CLIENT, 1);
+    let (repo, _) = source_repo(&root, &newest);
     let h = home(&fake, "fix515-twotables", &url(&repo));
     // The top-level address is one backend and the table is another.
     {
@@ -994,20 +1022,28 @@ async fn fix515_two_backends_stop_ham_update_before_any_call() {
         writeln!(
             f,
             "\n[[backend]]\nalias = \"lab\"\napiEndpoint = \"{}\"\nregion = \"{REGION}\"\nawsProfile = \"ham-test\"",
-            fake.endpoint
+            fake.endpoint.replacen("127.0.0.1", "localhost", 1)
         )
         .unwrap();
     }
-    for args in [vec!["update", "--check"], vec!["update", "--yes"]] {
-        let o = run(&h, Path::new(env!("CARGO_BIN_EXE_ham")), &args, &[]).await;
-        let err = text(&o.stderr);
-        assert_eq!(o.status.code(), Some(1), "{args:?}: {err}");
-        assert!(
-            err.contains("more than one backend") && err.contains("./setup.sh --update"),
-            "{args:?}: {err}"
-        );
-    }
-    assert!(fake.mem.seen().is_empty(), "no API call was made");
+    let o = run(&h, Path::new(env!("CARGO_BIN_EXE_ham")), &CHECK, &[]).await;
+    let (out, err) = (text(&o.stdout), text(&o.stderr));
+    assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
+    assert!(!err.contains("more than one backend"), "{err}");
+    let client = ham::version::CLIENT;
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], format!("Installed: ham v{client}"), "{out}");
+    assert_eq!(
+        lines[1],
+        format!("  default: backend v{client}: update to v{newest}"),
+        "{out}"
+    );
+    assert_eq!(
+        lines[2],
+        format!("  lab: backend v{client}: update to v{newest}"),
+        "{out}"
+    );
+    assert!(!h.record.exists(), "--check runs no setup");
     assert!(
         std::fs::read_dir(&h.downloads).unwrap().next().is_none(),
         "nothing was fetched"
@@ -1802,6 +1838,9 @@ impl Driven {
             terminal: true,
             ask,
             backend_recheck: Duration::ZERO,
+            stage_profile: None,
+            stage_region: None,
+            stage_name: None,
         };
         let req = ham::update::Request {
             check: false,
@@ -2560,8 +2599,9 @@ async fn b839_the_refusal_for_a_backend_newer_than_main_names_the_deploy_that_se
         "TRIGGER PRESENT: the refusal is the one of a backend above main: {err}"
     );
     assert!(
-        err.contains("./setup.sh --update --force-deploy in a clone of main"),
-        "the message names the way out: {err}"
+        err.contains("In a clone of main, run: ./setup.sh --update --revision ")
+            && err.contains(" --force-deploy"),
+        "the message names the way out, one command: {err}"
     );
     assert!(!h.record.exists(), "no setup ran");
 
@@ -3100,6 +3140,9 @@ async fn b841_a_plan_that_takes_too_long_keeps_the_wait() {
         terminal: true,
         ask: &never_asked,
         backend_recheck: Duration::ZERO,
+        stage_profile: None,
+        stage_region: None,
+        stage_name: None,
     };
     let req = ham::update::Request {
         check: false,
@@ -3199,6 +3242,9 @@ async fn b841_the_time_of_the_plan_counts_against_the_wait_limit() {
         terminal: true,
         ask: &never_asked,
         backend_recheck: Duration::ZERO,
+        stage_profile: None,
+        stage_region: None,
+        stage_name: None,
     };
     let req = ham::update::Request {
         check: false,
@@ -3515,6 +3561,9 @@ async fn b841_a_plan_is_read_although_a_process_setup_left_keeps_its_output_open
         terminal: true,
         ask: &never_asked,
         backend_recheck: Duration::ZERO,
+        stage_profile: None,
+        stage_region: None,
+        stage_name: None,
     };
     let req = ham::update::Request {
         check: false,

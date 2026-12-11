@@ -211,6 +211,8 @@ pub(crate) async fn flatten<B: Blobs, S: SecretScanner>(
         .await?;
     v.publish_changes(work, r, &head, r.base_sha.as_deref(), &judged.changes)
         .await;
+    v.publish_risk(repo, work, r, &head, r.base_sha.as_deref())
+        .await;
     let record = ExportRecord {
         kind: ExportKind::Flattened,
         base_sha: parent.map(str::to_string),

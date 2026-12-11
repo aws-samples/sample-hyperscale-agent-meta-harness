@@ -294,6 +294,9 @@ def validate(raw: Dict[str, Any], stem: str, allow_local_url: bool = False) -> L
             if "member" in t:
                 _need(problems, where, t, "member", REL_PATH, "an archive member path")
                 _need(problems, where, t, "member_sha256", HEX64, "a SHA-256")
+                m = t.get("member")
+                if isinstance(m, str) and any(part in (".", "..") for part in m.split("/")):
+                    problems.append("%s: member must name a path inside the archive (no . or .. part)" % where)
             elif "member_sha256" in t:
                 problems.append("%s: member_sha256 without member" % where)
             _unknown(problems, where, t, ("url", "sha256", "member", "member_sha256"))

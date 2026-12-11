@@ -17,6 +17,7 @@ pub mod attachments;
 pub mod cargo;
 pub mod classify;
 pub mod collector;
+pub mod compaction;
 pub mod compat;
 pub mod context;
 pub mod continue_from;
@@ -103,7 +104,10 @@ use crate::engine::{
     EngineUsers, LaunchSpec, SystemUsers, chown_tree, kill_group, resolve_engine_identity,
     resolve_program, spawn_captured,
 };
-use crate::events::{EventRecorder, HttpEventSink, TurnControls, spawn_flusher_ending};
+use crate::events::{
+    EventRecorder, HttpEventSink, SHARD_TAIL_WAIT, TurnControls, seed_from_shard_tail,
+    spawn_flusher_ending,
+};
 use crate::leave_out;
 use crate::logging::LogSink;
 use crate::s3::{PutNew, S3Objects};
@@ -766,6 +770,8 @@ pub async fn run(app: &App, req: DirectInvocationRequest) -> InvocationResponse 
 
 /// [`run`] with the outside world given.
 pub async fn run_with(app: &App, req: DirectInvocationRequest, deps: &Deps) -> InvocationResponse {
+    // Issue 774: a session's own random part of its ids, never the one a V2 snapshot holds for every session made from it.
+    crate::time::session_start();
     let received = Instant::now();
     let started_unix = now_unix();
     app.log.line(&format!(
@@ -800,6 +806,17 @@ pub async fn run_with(app: &App, req: DirectInvocationRequest, deps: &Deps) -> I
         HttpEventSink::new(app.creds.clone(), api_url, req.region.clone())
             .with_completion_key(CredsBinding::completion_key(&req.nonce)),
     );
+    // Issue 308: before the first event of the session is named, its first heartbeat asks for the newest stored event id of this agent's
+    // shard and the event id generator is raised above it, so a session whose clock is behind the one before it makes no id below a stored
+    // one. An answer without the member, a failure and a wait over `SHARD_TAIL_WAIT` leave the generator as it was.
+    seed_from_shard_tail(
+        &rec,
+        sink.as_ref(),
+        req.turn,
+        SHARD_TAIL_WAIT,
+        app.log.as_ref(),
+    )
+    .await;
     // Controls from the internal API: a Cancel stops the running prompt (`ham stop`).
     let (controls, _) = TurnControls::new();
     // The modules of the run, made before anything runs; with none registered this is an empty set that every call below skips.
@@ -2192,7 +2209,8 @@ async fn start_and_prompt(
             .with_wait_bound(guard_wait)
             .with_secret_set(st.secrets.clone())
             .with_hooks(hooks.clone())
-            .with_tree_wake(tree_wake.clone());
+            .with_tree_wake(tree_wake.clone())
+            .with_log(app.log.clone());
         if let Some(watch) = &storage {
             collector = collector.with_storage_watch(watch.clone());
         }

@@ -1769,3 +1769,147 @@ async fn b759_a_run_that_requires_the_records_accepts_a_turn_complete_that_has_n
     assert_eq!(resp.status, 200, "{}", resp.body);
     assert!(sent_to_step_functions(&d).output_pins.is_none());
 }
+
+// ---- Issue 1247 part B: worker-api and research-api answer an older image (the design's row, kept as the guard of the rule) --------------
+
+/// The reader fixture of protocol 1.76.0, cut from its frozen contract files:
+/// the request and answer type of each route of the internal API, and their closure.
+fn internal_1_76() -> serde_json::Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../harness-protocol/tests/fixtures/image-rows/1.76.0.json"
+    );
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    serde_json::from_str::<serde_json::Value>(&text).unwrap()["internal"].clone()
+}
+
+/// The smallest body a schema allows: the required members only, each with the first value its type allows.
+fn smallest(schema: &serde_json::Value, defs: &serde_json::Value) -> serde_json::Value {
+    use serde_json::{Value, json};
+    if let Some(r) = schema.get("$ref").and_then(Value::as_str) {
+        return smallest(&defs[r.rsplit('/').next().unwrap()], defs);
+    }
+    if let Some(c) = schema.get("const") {
+        return c.clone();
+    }
+    if let Some(e) = schema.get("enum").and_then(Value::as_array) {
+        return e[0].clone();
+    }
+    for key in ["oneOf", "anyOf"] {
+        if let Some(first) = schema
+            .get(key)
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+        {
+            return smallest(first, defs);
+        }
+    }
+    let ty = match schema.get("type") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|t| *t != "null")
+            .unwrap_or("null")
+            .to_string(),
+        _ => "object".into(),
+    };
+    match ty.as_str() {
+        "object" => {
+            let mut o = serde_json::Map::new();
+            for k in schema
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                o.insert(k.to_string(), smallest(&schema["properties"][k], defs));
+            }
+            Value::Object(o)
+        }
+        "array" => json!([]),
+        "string" => json!("x"),
+        "integer" | "number" => json!(schema.get("minimum").and_then(Value::as_u64).unwrap_or(1)),
+        "boolean" => json!(false),
+        _ => Value::Null,
+    }
+}
+
+#[test]
+fn i1247_every_request_body_of_1_76_0_is_read_by_the_request_type_of_its_route_today() {
+    use harness_protocol::api::internal::{
+        CredsRequest, EventsBatchRequest, HeartbeatRequest, TurnCompleteRequest,
+    };
+    use harness_protocol::messages::{
+        ClaimRequest, HistoryRequest, OutcomeRequest, SealRequest, SessionReport,
+    };
+    use harness_protocol::research::{
+        FetchRequest, JobRequest, LimitsRequest, RepoRequest, SearchRequest,
+    };
+    fn reads<T: serde::de::DeserializeOwned>(route: &str, body: &serde_json::Value) {
+        serde_json::from_value::<T>(body.clone())
+            .unwrap_or_else(|e| panic!("{route}: the body of 1.76.0 {body} is refused: {e}"));
+    }
+    let f = internal_1_76();
+    let routes = f["routes"].as_object().unwrap();
+    assert_eq!(routes.len(), 14, "every route 1.76.0 calls");
+    for (route, types) in routes {
+        let name = types["request"].as_str().unwrap();
+        let body = smallest(&f["types"][name], &f["types"]);
+        match name {
+            "CredsRequest" => reads::<CredsRequest>(route, &body),
+            "HeartbeatRequest" => reads::<HeartbeatRequest>(route, &body),
+            "TurnCompleteRequest" => reads::<TurnCompleteRequest>(route, &body),
+            "EventsBatchRequest" => reads::<EventsBatchRequest>(route, &body),
+            "SessionReport" => reads::<SessionReport>(route, &body),
+            "ClaimRequest" => reads::<ClaimRequest>(route, &body),
+            "SealRequest" => reads::<SealRequest>(route, &body),
+            "OutcomeRequest" => reads::<OutcomeRequest>(route, &body),
+            "HistoryRequest" => reads::<HistoryRequest>(route, &body),
+            "SearchRequest" => reads::<SearchRequest>(route, &body),
+            "FetchRequest" => reads::<FetchRequest>(route, &body),
+            "RepoRequest" => reads::<RepoRequest>(route, &body),
+            "JobRequest" => reads::<JobRequest>(route, &body),
+            "LimitsRequest" => reads::<LimitsRequest>(route, &body),
+            other => panic!("{route}: a request type this test does not know: {other}"),
+        }
+    }
+}
+
+/// The answers the 1.76.0 types read: each answer of 1.76.0 takes members it does not know (none of them is strict), and every member it
+/// requires is still one today's answer of the route always writes, so a newer service never leaves out what an image of 1.76.0 needs.
+#[test]
+fn i1247_every_answer_of_today_holds_what_the_answer_type_of_1_76_0_requires() {
+    use serde_json::Value;
+    let f = internal_1_76();
+    let all: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
+        .into_iter()
+        .collect();
+    let now = &all["openapi-internal.json"]["components"]["schemas"];
+    let required = |s: &Value| -> Vec<String> {
+        s.get("required")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    };
+    for (route, types) in f["routes"].as_object().unwrap() {
+        let name = types["answer"].as_str().unwrap();
+        let old = &f["types"][name];
+        assert_ne!(
+            old.get("additionalProperties"),
+            Some(&Value::Bool(false)),
+            "{route}: {name} of 1.76.0 is lenient"
+        );
+        let today = &now[name];
+        for member in required(old) {
+            assert!(
+                required(today).contains(&member),
+                "{route}: {name}.{member}, which 1.76.0 requires, is still always written"
+            );
+        }
+    }
+}

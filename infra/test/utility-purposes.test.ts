@@ -377,3 +377,47 @@ describe("who gains what", () => {
     expect(text.length).toBeLessThan(10_240);
   });
 });
+
+// Issue 762 (review of run D762, findings 3 and 6): risk scoring is no purpose of UtilityPurpose, but a catalog row may hold its smoke record
+// (`purposes.risk-score`) and the stage setting takes its word, `risk-score`, as the switch of this one helper. The word is served only with the
+// record, is in the default list only when the row holds it, and comes last in the list the function reads.
+describe("d762fix risk scoring in the purposes", () => {
+  const RISK_RECORD = `smoke-utility-risk-score-${HAIKU}.json`;
+  const riskPurpose = { smokeRecordId: `s6:${HAIKU}:us-east-1:converse+u4:2026-12-10/${RISK_RECORD}`, smokedAt: "2026-12-10T00:00:00Z" };
+
+  test("d762fix_a_row_with_a_risk_score_record_is_read_and_the_default_lists_the_word_last", () => {
+    const src = source([row({ purposes: { "run-tags": tagsPurpose, "risk-score": riskPurpose } })]);
+    const model = modelOf(src);
+    expect(resolveUtilityPurposes(undefined, model, src)).toEqual({ value: "run-name,run-tags,risk-score", purposes: ["run-name", "run-tags"], riskScoring: true });
+    expect(resolveUtilityPurposes("risk-score,run-name", model, src)).toEqual({ value: "run-name,risk-score", purposes: ["run-name"], riskScoring: true });
+    // The word left out switches this one helper off and nothing else.
+    expect(resolveUtilityPurposes("run-name,run-tags", model, src)).toEqual({ value: "run-name,run-tags", purposes: ["run-name", "run-tags"] });
+  });
+
+  test("d762fix_the_word_risk_score_without_a_record_stops_the_deploy_and_the_default_leaves_it_out", () => {
+    const src = source([row()]);
+    const model = modelOf(src);
+    expect(() => resolveUtilityPurposes("run-name,risk-score", model, src)).toThrow(/HAMH_UTILITY_PURPOSES.*risk-score.*smoke record/);
+    expect(resolveUtilityPurposes(undefined, model, src)).toEqual({ value: "run-name,run-tags", purposes: ["run-name", "run-tags"] });
+    // The committed catalog holds no risk-score record: the default is the three purposes, as before.
+    const committed = resolveUtilityModel(undefined, REGION);
+    expect(resolveUtilityPurposes(undefined, committed).value).toBe("run-name,run-tags,prompt-help");
+    // A record that is not beside the catalog is refused, by file name only.
+    const missing = source([row({ purposes: { "risk-score": riskPurpose } })], (f) => f !== RISK_RECORD);
+    expect(() => resolveUtilityPurposes("risk-score", modelOf(source([row()])), missing)).toThrow(new RegExp(`HAMH_UTILITY_PURPOSES.*${RISK_RECORD.replaceAll(".", "\\.")}`));
+  });
+
+  // Review of run D762fixb, finding 2: the function serves run-name for a list that names no purpose, so the CDK app refuses a list whose only
+  // word is risk-score instead of resolving it to no purpose; the text names the setting and a purpose to add. A list with a purpose beside it
+  // is unchanged. With the model off the value is off whatever the list says, which is what the function reads too.
+  test("d762fixbfix_a_list_whose_only_word_is_risk_score_is_refused_and_names_a_purpose_to_add", () => {
+    const src = source([row({ purposes: { "run-tags": tagsPurpose, "risk-score": riskPurpose } })]);
+    const model = modelOf(src);
+    for (const setting of ["risk-score", " Risk-Score ", "risk-score,risk-score"]) {
+      expect(() => resolveUtilityPurposes(setting, model, src), JSON.stringify(setting)).toThrow(/HAMH_UTILITY_PURPOSES.*names no purpose.*run-name/);
+    }
+    expect(resolveUtilityPurposes("run-tags,risk-score", model, src)).toEqual({ value: "run-tags,risk-score", purposes: ["run-tags"], riskScoring: true });
+    const OFF: ResolvedUtilityModel = { value: "off", resources: [] };
+    expect(resolveUtilityPurposes("risk-score", OFF, src)).toEqual({ value: "off", purposes: [] });
+  });
+});

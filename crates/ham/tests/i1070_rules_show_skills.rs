@@ -13,7 +13,7 @@ use home::{ham, home, text};
 use serde_json::Value;
 use support::Fake;
 
-/// A home with the default rules and the lifecycle pack's seven skills in its own skills folder.
+/// A home with the default rules and the lifecycle pack's eight skills in its own skills folder.
 async fn home_with_skills(fake: &Fake, label: &str) -> home::Home {
     let h = home(fake, label);
     let o = ham(&h, &["rules", "init", "--pack", "lifecycle", "--skills"]).await;

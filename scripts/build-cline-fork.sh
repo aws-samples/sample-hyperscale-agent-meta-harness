@@ -268,9 +268,9 @@ parse_lock() {
           parent) arr=TDD_PARENTS ;; tree) arr=TDD_TREES ;;
           *) die 3 "lock line $lineno: unknown key tdd.$key" ;;
         esac
-        eval "cur=\${$arr[n]}"
+        eval "cur=\${${arr}[n]}"
         [ -z "$cur" ] || die 3 "lock line $lineno: duplicate key tdd.$key"
-        printf -v "$arr[$n]" '%s' "$value"
+        printf -v "${arr}[$n]" '%s' "$value"
       else
         full=${section:+$section.}$key
         case $LOCK_KEYS in *" $full "*) ;; *) die 3 "lock line $lineno: unknown key $full" ;; esac

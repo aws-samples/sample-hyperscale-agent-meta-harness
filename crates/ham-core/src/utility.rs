@@ -107,12 +107,68 @@ pub struct PurposeRecords {
     pub run_name: Option<PurposeRecord>,
     pub run_tags: Option<PurposeRecord>,
     pub prompt_help: Option<PurposeRecord>,
+    /// Issue 762: the record of risk scoring, the pinned prompt of `run-session`'s op `score-risk` ([`RISK_SCORE_KEY`], [`risk_score`]). It
+    /// is no [`UtilityPurpose`] (see [`RISK_SCORE_KEY`] for why); the op is served only by a row that holds this record
+    /// ([`UtilityModel::selectable_for_risk`]), and the record must name the SHA-256 of the system text this build sends.
+    pub risk_score: Option<PurposeRecord>,
+}
+
+/// The key of the risk-scoring record in a row's `purposes`, and the word of the stage setting `UTILITY_PURPOSES` that switches risk scoring
+/// on. Risk scoring is exempt from the rule that every helper extends [`UtilityPurpose`], for three reasons: its output is a
+/// record that pinned code merges and never display text a person reads as the model's; its caps and time are those of its own op
+/// (`run-session`'s `risk_model::RiskBudget`, [`risk_score::MAX_TOKENS`]) and not the per-purpose caps of [`UtilityPurpose`]; and the three
+/// purposes are one word list in the Rust build, the CDK app and the deploy tool, which a fourth member would change for every reader.
+/// It keeps what the rule is for: a smoke record of its own ([`UtilityModel::selectable_for_risk`], checked against
+/// [`risk_score::system_text`] by [`UtilityModels::parse_checked`]) and a stage switch of its own (this word in `UTILITY_PURPOSES`).
+pub const RISK_SCORE_KEY: &str = "risk-score";
+
+/// The pinned prompt of risk scoring: the system text and the answer schema that `run-session`'s op `score-risk` sends, kept as
+/// assets of this crate (`assets/risk-score-system.txt`, `assets/risk-score-answer-schema.json`) so that the smoke probe of the purpose
+/// sends the same text and a smoke record is tied to it by its SHA-256. No file of a
+/// user and no setting changes it; a change of either asset needs a new smoke record.
+pub mod risk_score {
+    use sha2::{Digest, Sha256};
+
+    const SYSTEM: &str = include_str!("../assets/risk-score-system.txt");
+    const SCHEMA: &str = include_str!("../assets/risk-score-answer-schema.json");
+    /// `maxTokens` of the request.
+    pub const MAX_TOKENS: u32 = 1_500;
+    /// The stop sequence: the model closes its answer with it.
+    pub const STOP: &str = "</scores>";
+
+    /// The shape of the answer, as the system text carries it.
+    pub fn answer_schema() -> &'static str {
+        SCHEMA.trim_end()
+    }
+
+    /// The whole system text of the request: the instructions (their one final newline left out) and the answer schema.
+    pub fn system_text() -> String {
+        format!(
+            "{}{}",
+            SYSTEM.strip_suffix('\n').unwrap_or(SYSTEM),
+            answer_schema()
+        )
+    }
+
+    /// The SHA-256 of `text`, as lower-case hex.
+    pub fn sha256_hex(text: &str) -> String {
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// The SHA-256 of [`system_text`]: what a smoke record of risk scoring names as `systemTextSha256` and every record of the op as
+    /// `prompt.sha256`.
+    pub fn system_sha256() -> String {
+        sha256_hex(&system_text())
+    }
 }
 
 impl<'de> Deserialize<'de> for PurposeRecords {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         use serde::de::{Error, MapAccess, Visitor};
-        const WORDS: &[&str] = &["run-name", "run-tags", "prompt-help"];
+        const WORDS: &[&str] = &["run-name", "run-tags", "prompt-help", RISK_SCORE_KEY];
         struct Records;
         impl<'de> Visitor<'de> for Records {
             type Value = PurposeRecords;
@@ -127,6 +183,7 @@ impl<'de> Deserialize<'de> for PurposeRecords {
                             "run-name" => ("run-name", &mut out.run_name),
                             "run-tags" => ("run-tags", &mut out.run_tags),
                             "prompt-help" => ("prompt-help", &mut out.prompt_help),
+                            RISK_SCORE_KEY => (RISK_SCORE_KEY, &mut out.risk_score),
                             other => return Err(A::Error::unknown_field(other, WORDS)),
                         };
                     if slot.is_some() {
@@ -167,6 +224,14 @@ impl UtilityModel {
     /// A passing smoke record exists for `purpose`, so the model may be used for it. [`UtilityModel::selectable`] is this for the run name.
     pub fn selectable_for(&self, purpose: UtilityPurpose) -> bool {
         self.record_id_for(purpose).is_some_and(non_blank)
+    }
+
+    /// Issue 762: a passing smoke record of risk scoring exists, so `run-session`'s op `score-risk` may use the model.
+    pub fn selectable_for_risk(&self) -> bool {
+        self.purposes
+            .risk_score
+            .as_ref()
+            .is_some_and(|r| non_blank(&r.smoke_record_id))
     }
 
     /// The id of the smoke record of `purpose`: the top-level record for the run name, the `purposes` entry for the others.
@@ -325,9 +390,12 @@ fn check_purposes(m: &UtilityModel) -> Result<(), UtilityCatalogError> {
         (UtilityPurpose::RunTags, m.purposes.run_tags.as_ref()),
         (UtilityPurpose::PromptHelp, m.purposes.prompt_help.as_ref()),
     ];
-    for (purpose, record) in given {
+    let given = given
+        .into_iter()
+        .map(|(p, r)| (p.as_str(), r))
+        .chain([(RISK_SCORE_KEY, m.purposes.risk_score.as_ref())]);
+    for (word, record) in given {
         let Some(record) = record else { continue };
-        let word = purpose.as_str();
         if !non_blank(&record.smoke_record_id) {
             return invalid(format!(
                 "purposes.{word} has a blank smokeRecordId; a purpose is served only with a passing smoke record"
@@ -504,7 +572,24 @@ impl UtilityModels {
                 else {
                     continue;
                 };
-                check_record(m, purpose, id, at, records)?;
+                check_record(
+                    m,
+                    purpose.as_str(),
+                    purpose == UtilityPurpose::RunName,
+                    id,
+                    at,
+                    records,
+                )?;
+            }
+            if let Some(r) = &m.purposes.risk_score {
+                check_record(
+                    m,
+                    RISK_SCORE_KEY,
+                    false,
+                    &r.smoke_record_id,
+                    &r.smoked_at,
+                    records,
+                )?;
             }
             for alt in &m.alternate_routes {
                 let word = "an alternate route";
@@ -645,14 +730,15 @@ impl UtilityModels {
 }
 
 /// The checks of one record of [`UtilityModels::parse_checked`].
+/// `word` is the purpose word or [`RISK_SCORE_KEY`]; `top_level` is true for the run-name record, which names no `purposeKey`.
 fn check_record(
     m: &UtilityModel,
-    purpose: UtilityPurpose,
+    word: &str,
+    top_level: bool,
     id: &str,
     smoked_at: &str,
     records: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(), UtilityCatalogError> {
-    let word = purpose.as_str();
     let invalid = |why: String| {
         Err(UtilityCatalogError::Invalid(format!(
             "model {}: the {word} record {why}",
@@ -683,8 +769,8 @@ fn check_record(
     expect("profileId", &m.id)?;
     expect("region", &m.region)?;
     expect("startedAt", smoked_at)?;
-    match (purpose, text_of("purposeKey")) {
-        (UtilityPurpose::RunName, None) => {}
+    match (top_level, text_of("purposeKey")) {
+        (true, None) => {}
         (_, Some(key)) if key == word => {}
         (_, got) => {
             return invalid(format!(
@@ -692,6 +778,9 @@ fn check_record(
                 got.map_or("missing".to_string(), |g| format!("{g:?}"))
             ));
         }
+    }
+    if word == RISK_SCORE_KEY {
+        expect("systemTextSha256", &risk_score::system_sha256())?;
     }
     Ok(())
 }

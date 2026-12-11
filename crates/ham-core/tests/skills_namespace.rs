@@ -1,6 +1,6 @@
-//! The namespace of the platform's skills. The lifecycle pack's seven skills are
+//! The namespace of the platform's skills. The lifecycle pack's eight skills are
 //! `lifecycle-<step>`; the client reserves that prefix for them, so a skill of the user's own cannot take a name inside it and look like
-//! one of the platform's. The pack's own seven names stay free to use, also with the user's edits (the files are theirs), and every other
+//! one of the platform's. The pack's own eight names stay free to use, also with the user's edits (the files are theirs), and every other
 //! name, including look-alikes of the prefix, is the user's.
 //!
 //! The guard is the client's: the shared validator in `harness_protocol` is part of the worker image, so the server-side half of the
@@ -72,7 +72,7 @@ fn first_reserved(names: &[String]) -> String {
         .unwrap()
 }
 
-/// The seven names the pack owns, from the pack itself.
+/// The eight names the pack owns, from the pack itself.
 fn pack_names() -> Vec<String> {
     pack::skills().into_iter().map(|s| s.name).collect()
 }
@@ -123,9 +123,10 @@ fn the_guard_applies_to_the_default_folder_and_to_a_single_skill_folder() {
 }
 
 #[test]
-fn the_packs_own_seven_names_stay_free_and_a_users_edit_of_one_is_still_the_users_to_make() {
+fn the_packs_own_eight_names_stay_free_and_a_users_edit_of_one_is_still_the_users_to_make() {
     let names = pack_names();
-    assert_eq!(names.len(), 7, "{names:?}");
+    assert_eq!(names.len(), 8, "{names:?}");
+    assert!(names.iter().any(|n| n == "lifecycle-adr"), "{names:?}");
     let dir = tmp();
     for name in &names {
         // The user's own edit: a different body, an extra file.
@@ -151,7 +152,7 @@ fn the_installed_pack_reads_back_whole_and_unchanged() {
         }
     }
     let read = read_skills_path(&dir).unwrap();
-    assert_eq!(read.len(), 7);
+    assert_eq!(read.len(), 8);
     for want in &pack_skills {
         let got = read.iter().find(|s| s.name == want.name).unwrap();
         assert_eq!(skill_sha256(got), skill_sha256(want), "{}", want.name);

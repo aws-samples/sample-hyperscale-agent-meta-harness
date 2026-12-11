@@ -66,6 +66,8 @@ export interface BuildOptions {
    * given them. A member left out keeps the old value; a value outside its range throws and names its variable (`resolveStageSettings`).
    */
   settings?: StageSettingsRaw;
+  /** Issue 1247 part B: the CDK context `liveVersions` of the deploy, the version each runtime's `live` stays on (RuntimesStackProps.liveVersions). */
+  liveVersions?: Record<string, string>;
 }
 
 const FIXTURE_LAMBDA_DIR = new URL("../test/fixtures/lambda", import.meta.url).pathname;
@@ -104,6 +106,7 @@ export function buildApp(opts: BuildOptions): App {
   });
   const runtimes = new RuntimesStack(app, `${cfg.prefix}-runtimes`, {
     ...stack("runtimes"), network, security, workerImage: opts.workerImage, workerRevision: opts.workerRevision ?? 0, packages, toolsMode, computeInstances, testStorageRefusal,
+    ...(opts.liveVersions === undefined ? {} : { liveVersions: opts.liveVersions }),
   });
   // The runtimes name the Go module store (a bucket of the packages stack) by convention, with no CloudFormation reference,
   // so the assembly needs the edge scripts/lib/deploy.py orders by.

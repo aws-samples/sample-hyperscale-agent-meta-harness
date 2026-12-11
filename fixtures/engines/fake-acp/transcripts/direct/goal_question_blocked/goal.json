@@ -1,0 +1,34 @@
+{
+  "transcripts": "gave_up_no_change",
+  "gap_ms": 300,
+  "rounds": [
+    {
+      "text": "I need a decision first.\nBLOCKED: should percent_change return a fraction or a percent?",
+      "iterations": 1
+    },
+    {
+      "text": "BLOCKED: should percent_change return a fraction or a percent?",
+      "iterations": 1
+    },
+    {
+      "text": "Added percent_change as a percent, as you said.",
+      "tools": [
+        {
+          "title": "run_commands: pytest",
+          "kind": "execute"
+        }
+      ],
+      "edit": {
+        "path": "src/calc.py",
+        "text": "\"\"\"Small calculator used by the E2E fixture.\"\"\"\n\n\ndef add(a, b):\n    return a + b\n\n\ndef percent_change(a, b):\n    \"\"\"Percent change from a to b, as a percent.\"\"\"\n    return (b - a) / a * 100.0\n"
+      },
+      "edit_first": true,
+      "iterations": 3
+    },
+    {
+      "text": "Goal marked complete.",
+      "complete": "percent_change added as a percent",
+      "iterations": 2
+    }
+  ]
+}

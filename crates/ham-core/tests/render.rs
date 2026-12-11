@@ -65,6 +65,7 @@ fn card() -> FinalCard {
             tokens: 123_456,
             usd: Some(1.25),
             unreported_sessions: 0,
+            cost: Default::default(),
         }),
         label_missing_after: None,
         tests: None,

@@ -28,6 +28,7 @@ const SUMMARY_PHRASE: &str = "among them the session summary";
 
 fn evidence() -> DirectEvidence {
     DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         copies: None,
         backend_version: None,
@@ -267,9 +268,17 @@ async fn i1116_the_source_zip_keeps_its_list() {
             "the source zip lists {e} but holds {names:?}\n{md}"
         );
     }
+    // Issue 761: the zip also holds the risk report, listed before the manifest.
     assert_eq!(
         entries,
-        ["src/", "repo.bundle", "evidence/", "MANIFEST.sha256"],
+        [
+            "src/",
+            "repo.bundle",
+            "evidence/",
+            "RISK.md",
+            "evidence/risk.json",
+            "MANIFEST.sha256"
+        ],
         "{md}"
     );
     assert!(!contents(md).contains("source zip"), "{md}");

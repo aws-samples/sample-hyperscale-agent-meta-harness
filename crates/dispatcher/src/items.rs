@@ -53,8 +53,24 @@ pub fn rfc3339(secs: u64) -> String {
     )
 }
 
-/// The agent bound to `nonce` (stored only as its SHA-256) and `session_policy`.
+/// The agent bound to `nonce` (stored only as its SHA-256) and `session_policy`, for an image of this build's own protocol.
 pub fn agent_item(d: &Dispatch, nonce: &str, session_policy: &str) -> AgentItem {
+    agent_item_for(
+        d,
+        nonce,
+        session_policy,
+        harness_protocol::image_rows::this_build(),
+    )
+}
+
+/// Issue 1247 part B (design (a)): the agent of a run whose image is `row`. The Agent item's `harnessControls`, `features` and
+/// `creds.outputPinsRequired` are what that image's agentd takes, so control-api and worker-api answer an older image by what it reads.
+pub fn agent_item_for(
+    d: &Dispatch,
+    nonce: &str,
+    session_policy: &str,
+    row: &harness_protocol::image_rows::Row,
+) -> AgentItem {
     AgentItem {
         run_id: d.run_id.clone(),
         agent_id: d.agent_id.clone(),
@@ -80,8 +96,9 @@ pub fn agent_item(d: &Dispatch, nonce: &str, session_policy: &str) -> AgentItem 
             completion_key_sha256: Some(CredsBinding::hash_completion_key(
                 &CredsBinding::completion_key(nonce),
             )),
-            // This run's agentd sends the version records of its end-of-run objects, and the service reads those versions.
-            output_pins_required: Some(true),
+            // This run's agentd sends the version records of its end-of-run objects, and the service reads those versions (an
+            // image of 1.57.0 or later; issue 1247: the image's row says so).
+            output_pins_required: row.output_pins.then_some(true),
         }),
         version: 1,
         session_generation: None,
@@ -90,12 +107,11 @@ pub fn agent_item(d: &Dispatch, nonce: &str, session_policy: &str) -> AgentItem 
         runtime_endpoint: None,
         engine_policy_version: None,
         // The harness's own controls this agent takes; control-api refuses a message to an Agent that lists none.
-        harness_controls: vec![
-            harness_protocol::messages::MESSAGE_NEXT_CONTROL.to_string(),
-            harness_protocol::messages::MESSAGE_NOW_CONTROL.to_string(),
-        ],
+        // Issue 1247: the controls of the image's row.
+        harness_controls: row.controls.iter().map(|c| (*c).to_string()).collect(),
         // The features of this worker image; the transcript route answers `unsupported` for an Agent that lists none.
-        features: vec![harness_protocol::transcript::TRANSCRIPT_FEATURE.to_string()],
+        // Issue 1247: the features of the image's row.
+        features: row.features.iter().map(|f| (*f).to_string()).collect(),
         capacity_provider_id: None,
         nonce_ciphertext: None,
         compute: None,

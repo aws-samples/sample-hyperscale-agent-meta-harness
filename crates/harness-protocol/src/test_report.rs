@@ -98,10 +98,24 @@ pub const DEFAULT_REPORT_BUDGET_S: u32 = 480;
 /// summary read it, so EVIDENCE.md and the pull request do not send the reader to the limit for one command. No wire change: `reason` is text.
 pub const REST_OF_TIME_REASON: &str =
     "a command was stopped when the report's overall time ran out";
-/// Steps in one report: setup and test steps together.
-pub const MAX_REPORT_STEPS: usize = 32;
+/// Steps in one report: setup and test steps together, and the most commands of one test command file (`.ham/test-command`, or
+/// [`crate::api::v1::StartDirectRunRequest::test_command`]), which runs every line within it (issue 1278), less one line for each
+/// service step in front of them ([`file_left_out_line`] counts those). The bound is as many outputs of [`DEFAULT_REPORT_TAIL_BYTES`]
+/// as fit in [`MAX_REPORT_BYTES`] (64): the report's own size bounds a file, not a chosen count. No setting
+/// raises it, because it protects the memory of the worker and of run-session, which read the whole report. That holds at the default
+/// tail: the stage variable `AGENTD_REPORT_TAIL_KIB` (4 to 4096) lets the worker keep up to [`MAX_REPORT_TAIL_BYTES`] of each output, so
+/// at the largest setting the worker holds up to 64 tails of 4 MiB (256 MiB, where 32 steps held 128 MiB) plus one serialized copy in
+/// [`TestReport::bounded`] before it cuts them; the report run-session reads stays within [`MAX_REPORT_BYTES`]. No test measures that
+/// peak. A file over the bound is refused when it is sent with the run; the repository's `.ham/test-command` runs its first
+/// [`MAX_REPORT_STEPS`] commands and the report counts the others ([`file_left_out_line`]).
+pub const MAX_REPORT_STEPS: usize = MAX_REPORT_BYTES / DEFAULT_REPORT_TAIL_BYTES;
 
-/// Most test commands of one test command file the report runs (`.ham/test-command`, or [`crate::api::v1::StartDirectRunRequest::test_command`]).
+/// Why a test command file over [`MAX_REPORT_STEPS`] commands is refused and no setting raises the bound: the words after the count in
+/// the refusal of [`check_test_command`].
+pub const REPORT_STEPS_REASON: &str = "that many outputs of the default length fill one report, which the worker and the service hold in memory, so no setting raises the bound";
+
+/// Most test commands of a plan the report picks itself: the repository's test scripts, the last whole-suite rows of the lifecycle log and
+/// the goal card's checks. A test command file the user wrote is no such plan: it runs every line up to [`MAX_REPORT_STEPS`] (issue 1278).
 pub const MAX_TEST_STEPS: usize = 12;
 /// The most bytes of output a step may carry: the ceiling that [`TestReport::validate`] accepts and the stage variable `AGENTD_REPORT_TAIL_KIB`
 /// may reach. The end of the output is the part kept.
@@ -205,6 +219,123 @@ pub fn left_out_line(command: &str, more: usize) -> String {
     left_out_line_of(command, more, &LeftOutWhy::NoSuiteCommand, None)
 }
 
+/// The end of the line of [`file_left_out_line`].
+const FILE_LEFT_OUT_END: &str = " commands of the test command file";
+
+/// The head line agentd writes on the first step of a plan made from a test command file (`.ham/test-command`) that names more commands
+/// than one report has steps (review of issue 1278): ``PLAN NOTE: left out <left> of <named> commands of the test command file``. The
+/// report ran the first [`MAX_REPORT_STEPS`], less one for each service step the report starts in front of them (second review of
+/// issue 1278: `<left>` counts those commands too); [`TestStep::file_left_out`] reads the line, and the summary's details and the
+/// sentence of the Tests line count the others, so EVIDENCE.md, the pull request, `ham pull` and `ham watch` say that the file had more.
+/// A file sent with the run is refused over the bound ([`check_test_command`]), so it gets the line only when service steps leave its
+/// last commands no room. [`TestReport::bounded`] writes the line too when its cut to the step bound drops commands of the file.
+pub fn file_left_out_line(left: usize, named: usize) -> String {
+    format!("{LEFT_OUT_PREFIX}{left} of {named}{FILE_LEFT_OUT_END}")
+}
+
+/// `(left out, named)` of a line [`file_left_out_line`] wrote: the whole line in that form, both numbers printed as numbers, at least one
+/// command left out and at least one run. `None` for any other line.
+fn file_left_out_parts(line: &str) -> Option<(usize, usize)> {
+    count_parts(
+        line.strip_prefix(LEFT_OUT_PREFIX)?
+            .strip_suffix(FILE_LEFT_OUT_END)?,
+    )
+}
+
+/// The detail line of [`TestStep::file_left_out`] (review of issue 1278): how many commands of the test command file the report ran and
+/// how many it left out, and why.
+fn file_left_out_detail(left: usize, named: usize) -> String {
+    format!(
+        "The report took the first {} of the {named}{FILE_LEFT_OUT_END} and left out the other {left}: {}",
+        named - left,
+        step_bound_words()
+    )
+}
+
+/// The words that close the detail lines of [`file_left_out_detail`] and [`steps_left_out_detail`], which their readers match.
+fn step_bound_words() -> String {
+    format!("one report holds at most {MAX_REPORT_STEPS} steps.")
+}
+
+/// The end of the line of [`steps_left_out_line`].
+const STEPS_LEFT_OUT_END: &str = " steps of the report";
+
+/// The head line [`TestReport::bounded`] writes when it cuts a report to [`MAX_REPORT_STEPS`] steps and the steps it drops are not all
+/// commands of a test command file (second review of issue 1278): ``PLAN NOTE: left out <left> of <steps> steps of the report``, on the
+/// first step that is no service step, behind the other lines about the plan. agentd's plans other than a test command file hold far
+/// fewer steps (at most [`MAX_TEST_STEPS`] test commands with their installs), so the line is the guard for a report that has more all
+/// the same; [`TestStep::steps_left_out`] reads it and the summary counts the steps in its details and its sentence.
+pub fn steps_left_out_line(left: usize, steps: usize) -> String {
+    format!("{LEFT_OUT_PREFIX}{left} of {steps}{STEPS_LEFT_OUT_END}")
+}
+
+/// `(left out, steps)` of a line [`steps_left_out_line`] wrote, read as [`file_left_out_parts`] reads its line.
+fn steps_left_out_parts(line: &str) -> Option<(usize, usize)> {
+    count_parts(
+        line.strip_prefix(LEFT_OUT_PREFIX)?
+            .strip_suffix(STEPS_LEFT_OUT_END)?,
+    )
+}
+
+/// `<left> of <all>` as two numbers printed as numbers, at least one left out and at least one kept.
+fn count_parts(text: &str) -> Option<(usize, usize)> {
+    let (left, all) = text.split_once(" of ")?;
+    let (left, all) = (
+        printed_number::<usize>(left)?,
+        printed_number::<usize>(all)?,
+    );
+    (left >= 1 && left < all).then_some((left, all))
+}
+
+/// The detail line of [`TestStep::steps_left_out`] (second review of issue 1278).
+fn steps_left_out_detail(left: usize, steps: usize) -> String {
+    format!(
+        "The report kept the first {} of its {steps} steps and left out the other {left}: {}",
+        steps - left,
+        step_bound_words()
+    )
+}
+
+/// `(left out, named)` of a detail line [`file_left_out_detail`] wrote, `None` for any other line: the sentence of the summary reads it.
+fn file_left_out_detail_parts(line: &str) -> Option<(usize, usize)> {
+    let rest = line
+        .strip_prefix("The report took the first ")?
+        .strip_suffix(step_bound_words().as_str())?
+        .strip_suffix(": ")?;
+    let (kept, rest) = rest.split_once(" of the ")?;
+    let (named, left) = rest.split_once(&format!("{FILE_LEFT_OUT_END} and left out the other "))?;
+    detail_count(kept, named, left)
+}
+
+/// `(left out, steps)` of a detail line [`steps_left_out_detail`] wrote, `None` for any other line.
+fn steps_left_out_detail_parts(line: &str) -> Option<(usize, usize)> {
+    let rest = line
+        .strip_prefix("The report kept the first ")?
+        .strip_suffix(step_bound_words().as_str())?
+        .strip_suffix(": ")?;
+    let (kept, rest) = rest.split_once(" of its ")?;
+    let (steps, left) = rest.split_once(" steps and left out the other ")?;
+    detail_count(kept, steps, left)
+}
+
+/// `(left, all)` of the three numbers of a count detail line, when they add up.
+fn detail_count(kept: &str, all: &str, left: &str) -> Option<(usize, usize)> {
+    let (kept, all, left) = (
+        printed_number::<usize>(kept)?,
+        printed_number::<usize>(all)?,
+        printed_number::<usize>(left)?,
+    );
+    (left >= 1 && kept.checked_add(left) == Some(all)).then_some((left, all))
+}
+
+/// The detail line that takes the place of the lines the details have no room for (review of issue 1278): how many it leaves out and
+/// where every step is. `steps` is false when a line about the plan is among them. The line takes one place of the room, so `n` is at
+/// least 2.
+fn not_listed_detail(n: usize, steps: bool) -> String {
+    let what = if steps { "steps" } else { "lines" };
+    format!("{n} more {what} are not listed here; evidence/test-report.json lists every step.")
+}
+
 /// Why the plan left test commands of the lifecycle log out with nothing in their place. Each such command names a part of a suite,
 /// so it is no command of the plan; this says why no command of the report's own choosing stands in its place.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,6 +350,10 @@ pub enum LeftOutWhy {
     NotReached,
     /// The logged commands of the language work in more than one project folder, so one command at the root is not what the log ran.
     Projects,
+    /// Review of issue 1278: the repository's test command file named `named` commands, more than one report has steps
+    /// ([`MAX_REPORT_STEPS`]); the report took the first of them and left out the other `left`. Its line is [`file_left_out_line`], which
+    /// names no command; [`TestStep::file_left_out`] reads it.
+    PastStepBound { left: usize, named: usize },
 }
 
 /// What a line of [`LEFT_OUT_PREFIX`] says.
@@ -268,7 +403,8 @@ pub fn plain_file_name(name: &str) -> bool {
 /// The line agentd writes for `command` and `more` other commands of the lifecycle log that the plan left out with nothing in their place,
 /// with the reason: [`left_out_line`] for [`LeftOutWhy::NoSuiteCommand`], ``...; packages in <file>`` (or ``...; packages`` for a
 /// file whose name is not plain) for [`LeftOutWhy::Packages`], ``...; not reached`` for [`LeftOutWhy::NotReached`] and
-/// ``...; more than one project`` for [`LeftOutWhy::Projects`]. `logged` is what the lifecycle log said of the last run of `command`: when
+/// ``...; more than one project`` for [`LeftOutWhy::Projects`]; [`LeftOutWhy::PastStepBound`] gives the line of [`file_left_out_line`]
+/// alone, whatever `command`, `more` and `logged` hold. `logged` is what the lifecycle log said of the last run of `command`: when
 /// that run did not pass, the line ends ``; logged exit <code>, <n> failed`` ([`logged_words`]), so the detail line can say that the
 /// command the report left out was one the log recorded as failed.
 pub fn left_out_line_of(
@@ -277,6 +413,9 @@ pub fn left_out_line_of(
     why: &LeftOutWhy,
     logged: Option<&LoggedRun>,
 ) -> String {
+    if let LeftOutWhy::PastStepBound { left, named } = why {
+        return file_left_out_line(*left, *named);
+    }
     let mut line = plan_line(LEFT_OUT_PREFIX, command, more);
     match why {
         LeftOutWhy::NoSuiteCommand => {}
@@ -286,6 +425,7 @@ pub fn left_out_line_of(
         LeftOutWhy::Packages(_) => line.push_str("; packages"),
         LeftOutWhy::NotReached => line.push_str("; not reached"),
         LeftOutWhy::Projects => line.push_str("; more than one project"),
+        LeftOutWhy::PastStepBound { .. } => {}
     }
     if let Some(words) = logged.and_then(logged_words) {
         line.push_str(&format!("; logged {words}"));
@@ -542,6 +682,83 @@ impl TestStep {
     /// The first of [`TestStep::left_out_notes`], as the last command run and the number of the others.
     pub fn left_out(&self) -> Option<(&str, usize)> {
         self.left_out_notes().first().map(|n| (n.command, n.more))
+    }
+
+    /// The commands of a test command file past the step bound that the report left out (review of issue 1278), as `(left out, named)`:
+    /// the line [`file_left_out_line`] behind the other lines about the plan ([`TestStep::in_place_of`], [`TestStep::left_out_notes`],
+    /// [`TestStep::not_again_notes`]). agentd writes it on the first step of the plan and removes a line that starts like it
+    /// ([`LEFT_OUT_PREFIX`]) at the head of every step, so a command cannot add one. A service step has none, and a line whose numbers
+    /// do not add up (no command left out, or none run) is not agentd's.
+    pub fn file_left_out(&self) -> Option<(usize, usize)> {
+        let (lines, _) = self.count_lines();
+        lines.iter().find_map(|(_, l)| file_left_out_parts(l))
+    }
+
+    /// The steps of a report that [`TestReport::bounded`] cut past the step bound (second review of issue 1278), as `(left out, steps)`:
+    /// the line [`steps_left_out_line`] behind the line of [`TestStep::file_left_out`], or in its place when the step has none. A service
+    /// step has none, and a line whose numbers do not add up is not the harness's.
+    pub fn steps_left_out(&self) -> Option<(usize, usize)> {
+        let (lines, _) = self.count_lines();
+        lines.iter().find_map(|(_, l)| steps_left_out_parts(l))
+    }
+
+    /// The lines that count what the report left out (second review of issue 1278): the line of [`TestStep::file_left_out`] and the
+    /// line of [`TestStep::steps_left_out`], each with its index among the lines of the output, in the order they are read; and the
+    /// index of the line where such a line stands or is written, behind the other lines about the plan. A service step has none, and
+    /// its index is 0.
+    fn count_lines(&self) -> (Vec<(usize, &str)>, usize) {
+        if self.command.starts_with(SERVICE_COMMAND_PREFIX) {
+            return (Vec::new(), 0);
+        }
+        let mut lines = self.output_tail.lines().enumerate().peekable();
+        if self.is_not_run()
+            && lines
+                .peek()
+                .is_some_and(|(_, l)| l.starts_with(NOT_RUN_PREFIX))
+        {
+            lines.next();
+        }
+        if self.plan_note_members().is_some() {
+            lines.next();
+        }
+        if lines
+            .peek()
+            .is_some_and(|(_, l)| l.starts_with(IN_PLACE_PREFIX))
+        {
+            lines.next();
+        }
+        while lines
+            .peek()
+            .is_some_and(|(_, l)| left_out_parts(l).is_some())
+        {
+            lines.next();
+        }
+        while lines
+            .peek()
+            .is_some_and(|(_, l)| not_again_parts(l).is_some())
+        {
+            lines.next();
+        }
+        let mut found = Vec::new();
+        if let Some(&(i, l)) = lines.peek()
+            && file_left_out_parts(l).is_some()
+        {
+            found.push((i, l));
+            lines.next();
+        }
+        if let Some(&(i, l)) = lines.peek()
+            && steps_left_out_parts(l).is_some()
+        {
+            found.push((i, l));
+            lines.next();
+        }
+        let at = match found.first() {
+            Some((i, _)) => *i,
+            None => lines
+                .peek()
+                .map_or(self.output_tail.lines().count(), |(i, _)| *i),
+        };
+        (found, at)
     }
 
     /// The whole-suite commands of the lifecycle log that the plan did not run again: the lines of
@@ -1114,8 +1331,11 @@ impl TestReport {
     /// A line ends with the step's result: a command too long for the line is cut from its end and marked ([`command_line`], issue 1085).
     ///
     /// The details hold at most [`MAX_SUMMARY_DETAILS`] lines. A line about the plan (the line of a step that stands in place of logged
-    /// commands, a line of commands left out) is kept whatever its place, because [`TestReportSummary::sentence`] reads those lines; the
-    /// other lines fill the rest in their order.
+    /// commands, a line of commands left out, the commands of a test command file past the step bound) is kept whatever its place, because
+    /// [`TestReportSummary::sentence`] reads those lines; the other lines fill the rest in their order. When the lines do not fit, one line
+    /// of the room counts the lines left out and names `evidence/test-report.json`, which lists every step (review of issue 1278); it stands
+    /// where the first line left out would have been, so a line about the plan behind it stays behind it. EVIDENCE.md and the pull request
+    /// never drop a step without saying so.
     fn step_details(&self) -> Vec<String> {
         // Each line with whether it is about the plan.
         let mut lines: Vec<(String, bool)> = Vec::new();
@@ -1231,6 +1451,14 @@ impl TestReport {
                     .iter()
                     .map(|n| (not_again_detail(n), true)),
             );
+            // The commands of a test command file past the step bound (review of issue 1278), kept whatever their place.
+            if let Some((left, named)) = s.file_left_out() {
+                lines.push((file_left_out_detail(left, named), true));
+            }
+            // The steps a cut of `bounded()` left out that were not all commands of the file (second review of issue 1278).
+            if let Some((left, steps)) = s.steps_left_out() {
+                lines.push((steps_left_out_detail(left, steps), true));
+            }
             // The Compose services the report started no server for, read on the first step only. They are kept whatever
             // their place, like the lines about the plan, because the sentence reads them; at most `MAX_NO_STAND_IN_DETAILS` of them
             // name a service and one more counts the others, so they never take the lines of the commands.
@@ -1260,18 +1488,33 @@ impl TestReport {
             }
         }
         let about_plan = lines.iter().filter(|(_, plan)| *plan).count();
-        let mut plan_room = MAX_SUMMARY_DETAILS;
-        let mut room = MAX_SUMMARY_DETAILS.saturating_sub(about_plan);
-        lines
-            .into_iter()
-            .filter(|(_, plan)| {
-                let left = if *plan { &mut plan_room } else { &mut room };
-                let keep = *left > 0;
-                *left = left.saturating_sub(1);
-                keep
-            })
-            .map(|(line, _)| cut_chars(&plain(&line), MAX_SUMMARY_DETAIL_CHARS))
-            .collect()
+        if lines.len() <= MAX_SUMMARY_DETAILS {
+            return lines
+                .into_iter()
+                .map(|(line, _)| cut_chars(&plain(&line), MAX_SUMMARY_DETAIL_CHARS))
+                .collect();
+        }
+        // Review of issue 1278: one line of the room counts the lines left out and sits where the first of them would have been, so the
+        // details never drop a step without saying so.
+        let mut plan_room = MAX_SUMMARY_DETAILS - 1;
+        let mut room = (MAX_SUMMARY_DETAILS - 1).saturating_sub(about_plan);
+        let mut kept: Vec<String> = Vec::new();
+        let (mut dropped, mut dropped_plan, mut count_at) = (0usize, false, None);
+        for (line, plan) in lines {
+            let left = if plan { &mut plan_room } else { &mut room };
+            if *left > 0 {
+                *left -= 1;
+                kept.push(cut_chars(&plain(&line), MAX_SUMMARY_DETAIL_CHARS));
+            } else {
+                dropped += 1;
+                dropped_plan |= plan;
+                count_at.get_or_insert(kept.len());
+            }
+        }
+        if let Some(at) = count_at {
+            kept.insert(at, not_listed_detail(dropped, !dropped_plan));
+        }
+        kept
     }
 
     /// Whether this report is about `run_id` at `head_sha` and within every bound; the error names the first rule broken.
@@ -1359,23 +1602,30 @@ impl TestReport {
     /// character, such as newlines, quotes and backslashes), the longest output tail halved again and again until it fits, each cut tail
     /// marked `outputTruncated`. The end of every output is the part kept. A cut takes agentd's head lines with the front, so a line of the
     /// forms [`IN_PLACE_PREFIX`] and [`LEFT_OUT_PREFIX`] that then leads the output is the repository's and is removed.
-    /// `validate` passes on the result for the same run and head.
+    /// The lines that count what the report left out ([`file_left_out_line`], [`steps_left_out_line`]) are taken out before a cut
+    /// and put back after it ([`cut_keeping_counts`], review and second review of issue 1278), so no piece of them stays and a step is marked
+    /// cut only when its command's own output was. The steps past [`MAX_REPORT_STEPS`] are dropped and counted on the first step that is no
+    /// service step ([`TestReport::cut_to_the_step_bound`]), so no command leaves the report without a line. `validate` passes on the result
+    /// for the same run and head, and a second call changes nothing.
     pub fn bounded(mut self) -> Self {
-        self.steps.truncate(MAX_REPORT_STEPS);
+        self.cut_to_the_step_bound();
         for s in &mut self.steps {
             s.command = cut_chars(&plain(&s.command), MAX_REPORT_COMMAND_CHARS);
             s.counts_from = s
                 .counts_from
                 .take()
                 .map(|r| cut_chars(&plain(&r), MAX_REPORT_RUNNER_CHARS));
-            let cleaned: String = s
+            s.output_tail = s
                 .output_tail
                 .chars()
                 .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
                 .collect();
-            let (tail, cut) = tail_bytes(&cleaned, MAX_REPORT_TAIL_BYTES);
-            s.output_tail = if cut { without_plan_lines(tail) } else { tail };
-            s.output_truncated |= cut;
+            // The lines that count what the report left out need their room inside the bound; an output that fits with them is not cut.
+            if s.output_tail.len() > MAX_REPORT_TAIL_BYTES {
+                let cut =
+                    cut_keeping_counts(s, |_, counts| MAX_REPORT_TAIL_BYTES.saturating_sub(counts));
+                s.output_truncated |= cut;
+            }
         }
         self.reason = self
             .reason
@@ -1389,13 +1639,15 @@ impl TestReport {
         let Ok(mut total) = serde_json::to_vec(&self).map(|b| b.len()) else {
             return self;
         };
+        // Steps whose output holds nothing but the lines that count what the report left out: nothing of them is left to cut.
+        let mut spent = vec![false; self.steps.len()];
         while total > MAX_REPORT_BYTES {
             // The longest tail first, the earliest step among equals: the last step is the test run and the most worth keeping.
             let Some(i) = self
                 .steps
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| !s.output_tail.is_empty())
+                .filter(|(i, s)| !s.output_tail.is_empty() && !spent[*i])
                 .min_by_key(|(_, s)| std::cmp::Reverse(s.output_tail.len()))
                 .map(|(i, _)| i)
             else {
@@ -1403,14 +1655,119 @@ impl TestReport {
             };
             let size = |s: &TestStep| serde_json::to_vec(s).map_or(0, |b| b.len());
             let before = size(&self.steps[i]);
-            let half = self.steps[i].output_tail.len() / 2;
-            self.steps[i].output_tail =
-                without_plan_lines(tail_bytes(&self.steps[i].output_tail, half).0);
+            if !cut_keeping_counts(&mut self.steps[i], |rest, _| rest / 2) {
+                spent[i] = true;
+                continue;
+            }
             self.steps[i].output_truncated = true;
             total = total.saturating_sub(before) + size(&self.steps[i]);
         }
         self
     }
+
+    /// Drops the steps past [`MAX_REPORT_STEPS`] and counts them on the first step that is no service step (second review of issue 1278),
+    /// so no command leaves the report without a line that says so: when every step dropped is a command of a test command file and so is
+    /// that step, the line of [`file_left_out_line`] counts them with the commands the plan left out already (or, when it has none, the
+    /// commands of the file the report held); else the line of [`steps_left_out_line`] counts the steps.
+    fn cut_to_the_step_bound(&mut self) {
+        let all = self.steps.len();
+        if all <= MAX_REPORT_STEPS {
+            return;
+        }
+        let dropped = all - MAX_REPORT_STEPS;
+        let of_the_file = |s: &TestStep| s.source == TestCommandSource::TestCommandFile;
+        let file_steps = self.steps.iter().filter(|s| of_the_file(s)).count();
+        let only_the_file = self.steps[MAX_REPORT_STEPS..].iter().all(of_the_file);
+        self.steps.truncate(MAX_REPORT_STEPS);
+        let Some(first) = self
+            .steps
+            .iter_mut()
+            .find(|s| !s.command.starts_with(SERVICE_COMMAND_PREFIX))
+        else {
+            return;
+        };
+        let (mut file, mut steps) = (first.file_left_out(), first.steps_left_out());
+        if only_the_file && of_the_file(first) {
+            file = Some(file.map_or((dropped, file_steps), |(left, named)| {
+                (left + dropped, named)
+            }));
+        } else {
+            steps = Some(steps.map_or((dropped, all), |(left, _)| (left + dropped, all + left)));
+        }
+        set_count_lines(first, file, steps);
+    }
+}
+
+/// Writes the lines that count what the report left out (second review of issue 1278) on `step` in place of the ones it has: the line of
+/// [`file_left_out_line`] for `file`, then the line of [`steps_left_out_line`] for `steps`, where [`TestStep::file_left_out`] reads them,
+/// behind the other lines about the plan.
+fn set_count_lines(
+    step: &mut TestStep,
+    file: Option<(usize, usize)>,
+    steps: Option<(usize, usize)>,
+) {
+    let (found, at) = step.count_lines();
+    let old: Vec<usize> = found.iter().map(|(i, _)| *i).collect();
+    let mut lines: Vec<String> = step
+        .output_tail
+        .split_inclusive('\n')
+        .enumerate()
+        .filter(|(i, _)| !old.contains(i))
+        .map(|(_, l)| l.to_string())
+        .collect();
+    // The lines that were there stood at `at` and behind it, so taking them out moves no line in front of it.
+    let at = at.min(lines.len());
+    if at == lines.len()
+        && let Some(last) = lines.last_mut()
+        && !last.ends_with('\n')
+    {
+        last.push('\n');
+    }
+    let new = file
+        .map(|(left, named)| file_left_out_line(left, named))
+        .into_iter()
+        .chain(steps.map(|(left, all)| steps_left_out_line(left, all)))
+        .map(|l| format!("{l}\n"));
+    lines.splice(at..at, new);
+    step.output_tail = lines.concat();
+}
+
+/// Cuts the output of `step` from its front, with the lines that count what the report left out ([`TestStep::file_left_out`],
+/// [`TestStep::steps_left_out`]) taken out first and put back at the head after the cut (second review of issue 1278), so no piece of
+/// them stays and they are never cut away: `room` gives the bytes the rest may keep from its length and the bytes the lines take with
+/// their newlines. A line of the forms [`IN_PLACE_PREFIX`] and [`LEFT_OUT_PREFIX`] that the cut brings to the head of the rest is the
+/// repository's and is removed. The lines go behind the `NOT RUN:` line that is left, else first. Whether
+/// the rest, the command's own output, was cut; an output that was not cut is left as it is.
+fn cut_keeping_counts(step: &mut TestStep, room: impl FnOnce(usize, usize) -> usize) -> bool {
+    let (found, _) = step.count_lines();
+    let old: Vec<usize> = found.iter().map(|(i, _)| *i).collect();
+    let counts: Vec<String> = found.iter().map(|(_, l)| (*l).to_string()).collect();
+    let rest: String = step
+        .output_tail
+        .split_inclusive('\n')
+        .enumerate()
+        .filter(|(i, _)| !old.contains(i))
+        .map(|(_, l)| l)
+        .collect();
+    let used: usize = counts.iter().map(|l| l.len() + 1).sum();
+    let (tail, cut) = tail_bytes(&rest, room(rest.len(), used));
+    if !cut {
+        return false;
+    }
+    let tail = without_plan_lines(tail);
+    step.output_tail = if counts.is_empty() {
+        tail
+    } else {
+        let counts = counts.join("\n");
+        match tail.split_once('\n') {
+            Some((first, rest)) if step.is_not_run() && first.starts_with(NOT_RUN_PREFIX) => {
+                format!("{first}\n{counts}\n{rest}")
+            }
+            _ if tail.is_empty() => counts,
+            _ => format!("{counts}\n{tail}"),
+        }
+    };
+    true
 }
 
 /// `s` without control characters.
@@ -1455,8 +1812,9 @@ pub fn test_command_line(line: &str) -> Option<(TestStepRole, &str)> {
 /// The one check of the test command file a run sends (`StartDirectRunRequest.testCommand`, protocol 1.69.0) in `ham`, control-api
 /// (400 `invalid-test-command`) and the worker: the text is read as `.ham/test-command` is ([`test_command_line`]), and every line the report
 /// would not run as written is refused with its number, where the reader of the repository's file passes over it: a `setup:` line with no
-/// command, a command over [`MAX_REPORT_COMMAND_CHARS`] characters or with a control character, more than [`MAX_TEST_STEPS`] test commands or
-/// [`MAX_REPORT_STEPS`] commands in all, and a file with no test command. The request as a whole is held to the request limit.
+/// command, a command over [`MAX_REPORT_COMMAND_CHARS`] characters or with a control character, more than [`MAX_REPORT_STEPS`] commands
+/// in all (with the count, the bound and [`REPORT_STEPS_REASON`]), and a file with no test command. The number of test commands has no
+/// bound of its own (issue 1278). The request as a whole is held to the request limit.
 pub fn check_test_command(text: &str) -> Result<(), String> {
     let (mut tests, mut steps) = (0usize, 0usize);
     for (i, line) in text.lines().enumerate() {
@@ -1489,14 +1847,9 @@ pub fn check_test_command(text: &str) -> Result<(), String> {
             "the test command file names no test command (a line without `setup:`)".to_string(),
         );
     }
-    if tests > MAX_TEST_STEPS {
-        return Err(format!(
-            "the test command file names {tests} test commands; the report runs at most {MAX_TEST_STEPS}"
-        ));
-    }
     if steps > MAX_REPORT_STEPS {
         return Err(format!(
-            "the test command file names {steps} commands; the report runs at most {MAX_REPORT_STEPS}"
+            "the test command file names {steps} commands; the report runs at most {MAX_REPORT_STEPS}: {REPORT_STEPS_REASON}"
         ));
     }
     Ok(())
@@ -2215,6 +2568,10 @@ fn left_out_detail(note: &LeftOutNote<'_>) -> String {
             "the log runs these tests in more than one project folder, so the report added no command at the root"
                 .to_string()
         }
+        // No line of the log gives this reason (its line is read by `TestStep::file_left_out`); the words are there for completeness.
+        LeftOutWhy::PastStepBound { named, .. } => format!(
+            "the test command file named {named} commands, more than the {MAX_REPORT_STEPS} steps one report holds"
+        ),
     };
     let recorded = match note.logged.as_ref().and_then(logged_words) {
         None => String::new(),
@@ -2511,7 +2868,9 @@ impl TestReportSummary {
     /// What the plan did with test commands of the lifecycle log that name a part of a suite, as a sentence for the card: the report
     /// chose a command for the whole suite in place of some, left some out with nothing in their place, or both, with the number of
     /// commands. The numbers are read from the detail lines [`TestReport::summary`] wrote ([`in_place_count`], [`left_out_count`]), so the
-    /// summary has no member for them and every reader of a summary gives the same words. `None` for a report whose plan left nothing out.
+    /// summary has no member for them and every reader of a summary gives the same words. Behind it, one sentence for each detail line of
+    /// [`file_left_out_detail`] and [`steps_left_out_detail`] counts the commands of a test command file or the steps that one report had no
+    /// room for (second review of issue 1278). `None` for a report whose plan left nothing out.
     fn plan_sentence(&self) -> Option<String> {
         let (mut chosen, mut replaced, mut left_out, mut not_again) =
             (0usize, 0usize, 0usize, 0usize);
@@ -2530,10 +2889,23 @@ impl TestReportSummary {
             n => Some(format!("The report did not run again {n} failed commands of the lifecycle log, because later runs of the same suites passed; details are in EVIDENCE.md.")),
         };
         let plan = self.plan_words(chosen, replaced, left_out);
-        match (plan, again) {
-            (Some(p), Some(a)) => Some(format!("{p} {a}")),
-            (p, a) => p.or(a),
-        }
+        // Second review of issue 1278: the commands of a test command file and the steps that one report had no room for, counted where
+        // `ham pull`, `ham watch` and the delivery card read the sentence.
+        let counts: Vec<String> = self
+            .details
+            .iter()
+            .filter_map(|line| {
+                file_left_out_detail_parts(line)
+                    .map(|(left, named)| format!("The report left out {left} of the {named}{FILE_LEFT_OUT_END}; details are in EVIDENCE.md."))
+                    .or_else(|| {
+                        steps_left_out_detail_parts(line).map(|(left, steps)| {
+                            format!("The report left out {left} of its {steps} steps; details are in EVIDENCE.md.")
+                        })
+                    })
+            })
+            .collect();
+        let all: Vec<String> = plan.into_iter().chain(again).chain(counts).collect();
+        (!all.is_empty()).then(|| all.join(" "))
     }
 
     /// The sentence of [`Self::plan_sentence`] about the commands the plan chose in place of logged ones and left out.

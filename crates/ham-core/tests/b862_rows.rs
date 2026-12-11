@@ -239,10 +239,11 @@ fn b862_the_new_rows_stand_on_their_record_files() {
             (name, "openai", base)
         );
         assert_eq!(oc.alias.as_deref(), Some(alias));
-        // OpenCode takes the window and the output limit apart; 131,072 as the output limit makes every turn fail.
+        // OpenCode takes the window and the output limit apart; 131,072 as the output limit makes every turn fail. The window is
+        // 900,000: the engine then shortens at 765,000, a whole turn below the input Bedrock accepted.
         assert_eq!(
             (oc.context_tokens, oc.max_output_tokens),
-            (1_050_000, 128_000)
+            (900_000, 128_000)
         );
         assert!(oc.reasoning.is_none() && oc.alternate_routes.is_empty());
         assert!(oc.note.is_none() && !oc.default && !oc.requires_provider_sharing);

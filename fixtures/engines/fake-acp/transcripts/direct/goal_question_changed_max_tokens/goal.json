@@ -1,0 +1,24 @@
+{
+  "transcripts": "writes_files",
+  "gap_ms": 300,
+  "first": {
+    "text": "Added percent_change as a percent.",
+    "edit": {
+      "path": "src/calc.py",
+      "text": "\"\"\"Small calculator used by the E2E fixture.\"\"\"\n\n\ndef add(a, b):\n    return a + b\n\n\ndef percent_change(a, b):\n    \"\"\"Percent change from a to b, as a percent.\"\"\"\n    return (b - a) / a * 100.0\n"
+    },
+    "edit_first": true,
+    "reply": "max_tokens",
+    "iterations": 2
+  },
+  "rounds": [
+    {
+      "text": "I need a decision first.\nBLOCKED: should percent_change return a fraction or a percent?",
+      "iterations": 1
+    },
+    {
+      "text": "BLOCKED: should percent_change return a fraction or a percent?",
+      "iterations": 1
+    }
+  ]
+}

@@ -70,40 +70,73 @@ pub async fn cmd_cancel<P: ControlPlane>(
     json: bool,
     out: &Output,
 ) -> i32 {
+    // Row R43: whether the cancel ended the waiting run of a series, which ends the series. Before the cancel the run must be the waiting run
+    // of a series (`repeats_words`: active, held, with a schedule); after it, a read must find it cleared and still holding its condition (only
+    // the write that launches a run takes it off): a run the hold launched between the first read and the cancel has held the next run, so its
+    // cancel stops no series. A read that fails leaves the series unnamed.
+    let waiting = api
+        .get_run(run_id)
+        .await
+        .is_ok_and(|d| ham_core::series::repeats_words(&d.summary).is_some());
     match api.cancel_run_with(run_id, discard).await {
-        Ok(r) if json => {
-            let mut line = json!({"runId": r.run_id, "status": r.status});
-            if let Some(c) = &r.cancel {
-                line["cancel"] = json!(c);
-            }
-            out.out_line(line);
-            0
-        }
         Ok(r) => {
-            out.out_line(format!(
-                "run {} {}",
-                sanitize_line(&r.run_id),
-                word(&r.status)
-            ));
-            // A cleared run delivers nothing, and clearing it deletes nothing: its saved copy stays. The line names the
-            // snapshot command for a copy the service answers for, and says that there is nothing to download for a run that saved none.
-            if r.status == GoalStatus::Cleared {
-                let copy = cleared_copy(api, &r.run_id).await;
-                out.out_line(cleared_work(&r.run_id, &copy));
-            }
-            // What the service recorded for a cancel that keeps the work.
-            if let Some(note) = r
-                .cancel
-                .as_ref()
-                .and_then(ham_core::cancel_note::CancelNote::of)
-            {
-                for line in note.answer_lines(&r.run_id) {
-                    out.out_line(line);
-                }
-            }
+            let series = waiting
+                && r.status == GoalStatus::Cleared
+                && api.get_run(run_id).await.is_ok_and(|d| {
+                    d.summary.status == GoalStatus::Cleared && d.summary.start_when.is_some()
+                });
+            cancel_answer(api, &r, series, json, out).await;
             0
         }
         Err(e) => fail(out, format!("cancel {run_id}: {e}")),
+    }
+}
+
+/// What `ham cancel` prints for the answer `r`: the JSON line (with `seriesStopped: true` when `series`), or the status line and the lines
+/// after it.
+async fn cancel_answer<P: ControlPlane>(
+    api: &Api<P>,
+    r: &harness_protocol::api::v1::RunControlResponse,
+    series: bool,
+    json: bool,
+    out: &Output,
+) {
+    if json {
+        let mut line = json!({"runId": r.run_id, "status": r.status});
+        if let Some(c) = &r.cancel {
+            line["cancel"] = json!(c);
+        }
+        // Row R43 (review): the cancel ended the waiting run of a series, and with it the series.
+        if series {
+            line["seriesStopped"] = json!(true);
+        }
+        out.out_line(line);
+        return;
+    }
+    out.out_line(format!(
+        "run {} {}",
+        sanitize_line(&r.run_id),
+        word(&r.status)
+    ));
+    // A cleared run delivers nothing, and clearing it deletes nothing: its saved copy stays. The line names the
+    // snapshot command for a copy the service answers for, and says that there is nothing to download for a run that saved none.
+    if r.status == GoalStatus::Cleared {
+        let copy = cleared_copy(api, &r.run_id).await;
+        out.out_line(cleared_work(&r.run_id, &copy));
+    }
+    // Row R43: the waiting run of a series was its only held run, so its end is the end of the series.
+    if series {
+        out.out_line(ham_core::series::stopped_line(&r.run_id));
+    }
+    // What the service recorded for a cancel that keeps the work.
+    if let Some(note) = r
+        .cancel
+        .as_ref()
+        .and_then(ham_core::cancel_note::CancelNote::of)
+    {
+        for line in note.answer_lines(&r.run_id) {
+            out.out_line(line);
+        }
     }
 }
 

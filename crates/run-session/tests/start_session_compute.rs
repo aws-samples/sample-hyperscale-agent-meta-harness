@@ -349,3 +349,180 @@ async fn a_failed_provider_read_may_pass_so_the_op_is_retried_and_starts_nothing
     start(&mem).await.unwrap();
     assert_eq!(mem.invoke_targets().len(), 1);
 }
+
+// ---- Issue 1247 part B: a run keeps the image of its pin, and the services answer it by that image's row -------------------------
+
+/// A stage whose `live` serves `version`, with `v<version>` READY on it, and whose deploy wrote the protocol parameter of each version
+/// in `protocols`.
+fn stage_on(mem: &Mem, version: &str, protocols: &[(&str, &str)]) {
+    use dispatcher::endpoints::EndpointState;
+    let mut eps = mem.0.endpoints.lock().unwrap();
+    eps.insert(
+        "live".into(),
+        EndpointState {
+            name: "live".into(),
+            status: "READY".into(),
+            live_version: Some(version.into()),
+        },
+    );
+    let name = format!("v{version}");
+    eps.insert(
+        name.clone(),
+        EndpointState {
+            name,
+            status: "READY".into(),
+            live_version: Some(version.into()),
+        },
+    );
+    drop(eps);
+    for (v, p) in protocols {
+        mem.image_protocol(v, p);
+    }
+}
+
+#[tokio::test]
+async fn i1247_a_run_started_after_the_update_pins_v2_with_its_image_protocol_and_a_v1_run_keeps_v1()
+ {
+    // The new run: `live` serves version 2, `v2` is READY, and the deploy recorded the protocol of each version's image.
+    let mem = seeded(None);
+    stage_on(&mem, "2", &[("1", "1.81.0"), ("2", "1.83.0")]);
+    start(&mem).await.unwrap();
+    let run = mem.run();
+    assert_eq!(run.runtime_endpoint.as_deref(), Some("v2"));
+    assert_eq!(run.runtime_version.as_deref(), Some("2"));
+    assert_eq!(
+        mem.run_image_protocol().as_deref(),
+        Some("1.83.0"),
+        "the image protocol of version 2, beside the pin"
+    );
+    assert_eq!(mem.invoke_targets()[0].1, "v2");
+    // A run that pinned v1 before the update keeps calling v1, with the image protocol of version 1, and the services write its Agent
+    // item from that image's row.
+    let old = seeded(None);
+    stage_on(&old, "2", &[("1", "1.81.0"), ("2", "1.83.0")]);
+    old.pin_run("v1", "1");
+    start(&old).await.unwrap();
+    assert_eq!(
+        old.invoke_targets()[0].1,
+        "v1",
+        "a run pinned v1 keeps invoking v1"
+    );
+    assert_eq!(old.run().runtime_endpoint.as_deref(), Some("v1"));
+    assert_eq!(old.run_image_protocol().as_deref(), Some("1.81.0"));
+}
+
+#[tokio::test]
+async fn i1247_a_live_pin_writes_the_image_protocol_of_the_version_each_session_gets() {
+    let mem = seeded(None);
+    stage_on(&mem, "2", &[("2", "1.82.0"), ("3", "1.83.0")]);
+    mem.pin_run("live", "1");
+    start(&mem).await.unwrap();
+    assert_eq!(mem.invoke_targets()[0].1, "live");
+    assert_eq!(
+        mem.run_image_protocol().as_deref(),
+        Some("1.82.0"),
+        "the version live serves at this session"
+    );
+}
+
+#[tokio::test]
+async fn i1247_no_repair_slice_goes_to_an_image_of_1_80_0_and_the_run_records_the_older_worker_words()
+ {
+    use harness_protocol::direct::{SecretFinding, s3};
+    use run_session::slices::{Restore, RestoreKind, SlicePlan};
+    let mem = seeded(None);
+    stage_on(&mem, "2", &[("1", "1.80.0"), ("2", "1.83.0")]);
+    mem.pin_run("v1", "1");
+    start(&mem).await.unwrap();
+    assert_eq!(mem.invocations().len(), 1);
+    let plan = SlicePlan {
+        slice: 2,
+        engine_s: 600,
+        last: true,
+        restore: Restore {
+            kind: RestoreKind::Base,
+            key: s3::repo_bundle_key(RUN),
+            head: Some(HEAD.to_string()),
+        },
+        recovery: None,
+        base_sha: Some(BASE.to_string()),
+        sessions_before: 1,
+        brief: None,
+        secret_findings: vec![SecretFinding {
+            rule_id: "generic-api-key".into(),
+            path: "docs/a.md".into(),
+            line: 3,
+            commit: HEAD.into(),
+        }],
+        secret_findings_left_out: 0,
+        planned_at_ms: T0,
+    };
+    mem.put_blob(
+        &s3::slice_record_key(RUN, 2),
+        serde_json::to_vec(&plan).unwrap(),
+    );
+    let op: Op = serde_json::from_value(
+        json!({"op": "start-session", "runId": RUN, "taskToken": "t2", "staged": staged(), "slice": 2}),
+    )
+    .unwrap();
+    let e = handle(&mem.deps(), &op).await.unwrap_err();
+    assert!(matches!(e, RunSessionError::Invalid(_)), "{e:?}");
+    assert_eq!(
+        mem.invocations().len(),
+        1,
+        "the repair slice is not invoked"
+    );
+    let sentence = "This run's worker is older than the stage: it cannot take the repair of secret findings. The run goes on without it.";
+    assert!(e.to_string().contains(sentence), "{e}");
+    let said: Vec<Value> = mem
+        .events()
+        .into_iter()
+        .filter(|(t, p)| t == "run.waiting" && p["kind"] == "older-worker")
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(said.len(), 1, "{:?}", mem.event_types());
+    assert_eq!(said[0]["text"], sentence);
+    assert_eq!(said[0]["imageProtocol"], "1.80.0");
+}
+
+#[tokio::test]
+async fn i1247_the_repair_slice_goes_to_an_image_whose_protocol_is_not_recorded() {
+    use harness_protocol::direct::{SecretFinding, s3};
+    use run_session::slices::{Restore, RestoreKind, SlicePlan};
+    let mem = seeded(None);
+    mem.0.image_protocols.lock().unwrap().clear();
+    start(&mem).await.unwrap();
+    let plan = SlicePlan {
+        slice: 2,
+        engine_s: 600,
+        last: true,
+        restore: Restore {
+            kind: RestoreKind::Base,
+            key: s3::repo_bundle_key(RUN),
+            head: Some(HEAD.to_string()),
+        },
+        recovery: None,
+        base_sha: Some(BASE.to_string()),
+        sessions_before: 1,
+        brief: None,
+        secret_findings: vec![SecretFinding {
+            rule_id: "generic-api-key".into(),
+            path: "docs/a.md".into(),
+            line: 3,
+            commit: HEAD.into(),
+        }],
+        secret_findings_left_out: 0,
+        planned_at_ms: T0,
+    };
+    mem.put_blob(
+        &s3::slice_record_key(RUN, 2),
+        serde_json::to_vec(&plan).unwrap(),
+    );
+    let op: Op = serde_json::from_value(
+        json!({"op": "start-session", "runId": RUN, "taskToken": "t2", "staged": staged(), "slice": 2}),
+    )
+    .unwrap();
+    handle(&mem.deps(), &op).await.unwrap();
+    assert_eq!(mem.invocations().len(), 2);
+    assert!(mem.invocations()[1]["slice"]["secretFindings"].is_array());
+}

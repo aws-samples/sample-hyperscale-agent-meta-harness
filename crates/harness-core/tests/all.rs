@@ -17,6 +17,8 @@ mod engine_diagnostic_plant;
 
 mod engine_profile;
 
+mod i524_codex_pin;
+
 mod profile_mcp;
 
 mod real_profiles;

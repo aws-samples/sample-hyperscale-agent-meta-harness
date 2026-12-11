@@ -79,6 +79,8 @@ pub struct Namer {
     pub client: Option<Arc<dyn UtilityClient>>,
     pub budget: NameBudget,
     pub tag_budget: TagBudget,
+    /// Issue 762: the limits of `score-risk` ([`crate::risk_model`]).
+    pub risk_budget: crate::risk_model::RiskBudget,
     pub log: LogSink,
 }
 
@@ -89,6 +91,7 @@ impl Namer {
             client: None,
             budget: NameBudget::production(),
             tag_budget: TagBudget::production(),
+            risk_budget: crate::risk_model::RiskBudget::production(),
             log: stdout_sink(),
         }
     }
@@ -99,6 +102,7 @@ impl Namer {
             client: Some(client),
             budget: NameBudget::production(),
             tag_budget: TagBudget::production(),
+            risk_budget: crate::risk_model::RiskBudget::production(),
             log: stdout_sink(),
         }
     }

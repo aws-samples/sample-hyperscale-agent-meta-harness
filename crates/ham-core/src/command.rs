@@ -26,6 +26,7 @@ use std::fmt;
 pub const SUBCOMMANDS: &[&str] = &[
     "runs",
     "decisions",
+    "costs",
     "watch",
     "cancel",
     "models",
@@ -51,6 +52,10 @@ pub const SUBCOMMANDS: &[&str] = &[
 
 /// Issue 1201: what the terminal app's chat box answers a `--check` line with: the check runs from a shell, and the box starts nothing for it.
 pub const CHECK_IN_A_SHELL: &str = "--check runs from a shell: ham \"<prompt>\" <target> --direct --check asks the stage about the start and starts nothing";
+
+/// Issue 567: the New run form does not take `--tag` yet, so a start line with tags typed in the chat box opens no form that would drop
+/// them: it is refused with this sentence.
+pub const TAG_IN_A_SHELL: &str = "--tag runs from a shell for now: the New run form does not take tags yet; start the run from a shell with ham \"<prompt>\" <target> --direct --tag kind:value, or open the form without --tag and add the tags with /tag once the run has started";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Invocation {
@@ -94,6 +99,12 @@ pub enum Command {
         probes: bool,
         /// Issue 1263: `--no-runway` leaves out the runway line of standard error and the `runway` member of `--json`.
         no_runway: bool,
+    },
+    /// `ham runs --ref <key> [--probes]`: only the runs of one ticket (`<key>` or `<tracker>:<key>`), oldest first, matched
+    /// exactly on each row's `externalRef`. No runway: the list is one ticket's history.
+    TicketRuns {
+        ticket: crate::ticket::TicketRef,
+        probes: bool,
     },
     /// `ham watch [<runId>] [--no-download] [--once]`: follows the run (the newest when none is named) until it ends and downloads its zip.
     Watch {
@@ -142,6 +153,14 @@ pub enum Command {
     /// writes them all to one Markdown file and writes nothing else. The global `--json` prints the stage's answer.
     Decisions {
         download: Option<String>,
+    },
+    /// `ham costs [--by run|model|day] [--since <day>] [--until <day>]` (issue 21): the stage's cost totals of the user's runs, grouped by
+    /// model unless `--by` says otherwise, for the runs created from `since` to `until` (UTC days, `YYYY-MM-DD`, both inclusive). The
+    /// global `--json` prints the stage's answer.
+    Costs {
+        by: crate::costs::CostsBy,
+        since: Option<String>,
+        until: Option<String>,
     },
     /// `ham push <runId> <git-url> [--branch <name>]`: the run's branch, built from the delivered zip, pushed to `url` with the user's
     /// own git. `branch` is the remote branch name; `None` means the run's own branch (`harness/<runId>`).
@@ -295,12 +314,24 @@ pub struct DirectArgs {
     /// Issue 1145: `--start-at <time>` or `--after <runId>`: the stage holds the run and starts it at the time, or when the named run has
     /// delivered. `None` starts the run at once and sends the request an older client sends.
     pub start_when: Option<harness_protocol::api::v1::StartWhen>,
+    /// Row R43: `--every <interval>` with `--start-at <time>` and `--until <time>`: the run repeats on a clock. The stage holds the first run
+    /// until `firstAt` (the time of `--start-at`, else one interval from now) and, each time it starts a run of the series, holds the next.
+    /// `None` sends no `schedule` member, the request an older client sends. `start_when` is `None` whenever this is `Some`.
+    pub schedule: Option<harness_protocol::api::v1::Schedule>,
     /// Issue 1068: `--no-follow`: print the start line and return with the code of the run's status, without following the run or
     /// downloading its zip. Not a member of the request.
     pub no_follow: bool,
     /// `--session <name>` (issue 1245): the session of a coordinator's watch this run joins, checked with
     /// `harness_protocol::session_watch::check_watch_session` at the parse. It becomes the request's `watchSession`; `None` sends no member.
     pub watch_session: Option<String>,
+    /// `--tag <kind:value>`, repeatable: the person's tags of the run from its first second, in the order given, each in its normal
+    /// form and each once, checked at the parse with the rules of a tag edit ([`check_start_tags`]). They become the request's `tags`, which the
+    /// service stores as the tags the person added; empty sends no member.
+    pub tags: Vec<String>,
+    /// Issue 757: `--ref <tracker>:<key>` (and `--ref-url <address>`): the ticket the run is for, the request's `externalRef`. A new run names
+    /// the tracker; `ham continue --ref <key>` names a key in place of the run id, and the client continues the newest delivered run of it
+    /// (`continue_from` is then `None` until the client has read the list). `None` sends no member.
+    pub ticket: Option<crate::ticket::TicketRef>,
     /// Issue 1209: `--review` (only with `ham continue <runId>`): a review run of the run it continues. The client reads that run's head route,
     /// sends the zip-only target, the delivered head, the review round off and the contract of `crate::review` before the text. Not a member
     /// of the request.
@@ -347,7 +378,7 @@ pub const WATCH_SESSION_FORMS: [&str; 3] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RulesCommand {
     /// Write the default rules file and `continue.md` where none exist, and install the lifecycle pack: its contract as the rule
-    /// `10-lifecycle.md` and its seven skills in the skills directory. `ham rules init` and `ham rules init --pack lifecycle` parse to this and to
+    /// `10-lifecycle.md` and its eight skills in the skills directory. `ham rules init` and `ham rules init --pack lifecycle` parse to this and to
     /// `InitPack { Lifecycle, false, false }`, which install the same files.
     Init,
     /// `ham rules init --no-skills` (also `--pack lifecycle --no-skills`): the contract and the default rules without the skills, the
@@ -378,7 +409,7 @@ pub enum RulesCommand {
 /// The packs `ham rules init --pack` installs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pack {
-    /// The lifecycle pack v1 (`lifecycle/pack/` in this repository): the development flow as a contract and seven skills.
+    /// The lifecycle pack v1 (`lifecycle/pack/` in this repository): the development flow as a contract and eight skills.
     Lifecycle,
     /// No pack: `ham rules init --pack none` writes the pointer-only default rules, the nudge file and the review file, and no file of a pack.
     None,
@@ -398,6 +429,8 @@ impl Pack {
 pub enum LifecycleCommand {
     /// Copy the pack into `dir`: `AGENTS.md` and `.agents/skills/`, and a `.kiro/skills` link with `kiro`.
     Init { dir: String, kiro: bool },
+    /// `ham lifecycle story <file>`: the story check of `crate::story` on one file, advice that sends nothing and starts nothing.
+    Story { file: String },
 }
 
 /// `ham config` subcommands.
@@ -507,55 +540,8 @@ impl std::error::Error for ParseError {}
 /// The answer is the stage's form (UTC, whole seconds). A time that has passed by this machine's clock, or one further ahead than the stage
 /// holds a run, is refused here, before anything is sent.
 fn parse_start_at(text: &str) -> Result<String, ParseError> {
-    fn bad<T>(text: &str) -> Result<T, ParseError> {
-        err(format!(
-            "--start-at takes a time like 2027-01-05T09:00:00Z or 2027-01-05T02:00-07:00 (a date, T, a time, then Z or an offset from UTC), got {text:?}"
-        ))
-    }
-    if !text.is_ascii() {
-        return bad(text);
-    }
-    let (clock, offset_s) = if let Some(c) = text.strip_suffix('Z') {
-        (c, 0_i64)
-    } else if text.len() > 6 {
-        let (c, off) = text.split_at(text.len() - 6);
-        let b = off.as_bytes();
-        let sign = match b[0] {
-            b'+' => 1,
-            b'-' => -1,
-            _ => return bad(text),
-        };
-        let digits = |r: std::ops::Range<usize>| off[r].bytes().all(|x| x.is_ascii_digit());
-        if b[3] != b':' || !digits(1..3) || !digits(4..6) {
-            return bad(text);
-        }
-        let (h, m) = (
-            off[1..3].parse::<i64>().unwrap_or(99),
-            off[4..6].parse::<i64>().unwrap_or(99),
-        );
-        if h > 23 || m > 59 {
-            return bad(text);
-        }
-        (c, sign * (h * 3_600 + m * 60))
-    } else {
-        return bad(text);
-    };
-    let full = match clock.len() {
-        16 => format!("{clock}:00Z"),
-        19 => format!("{clock}Z"),
-        _ => return bad(text),
-    };
-    let Some(local) = harness_protocol::common::parse_utc_unix(&full).filter(|_| full.len() == 20)
-    else {
-        return bad(text);
-    };
-    let utc = local - offset_s;
-    let at = harness_protocol::common::rfc3339_of_unix(utc);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0);
+    let (utc, at) = parse_clock_time(text, "--start-at")?;
+    let now = now_epoch_s();
     if utc <= now {
         return err(format!("--start-at {text} has passed; give a later time"));
     }
@@ -567,6 +553,122 @@ fn parse_start_at(text: &str) -> Result<String, ParseError> {
         return err(format!("--start-at {text}: {why}"));
     }
     Ok(at)
+}
+
+/// The clock of the start options, in Unix seconds.
+fn now_epoch_s() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+/// Issue 1145, row R43: a time of `--start-at` or `--until` (`flag`): `YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`, then `Z` or an offset from
+/// UTC `+HH:MM` or `-HH:MM`. The answer is the time in Unix seconds and in the stage's form (UTC, whole seconds).
+fn parse_clock_time(text: &str, flag: &str) -> Result<(i64, String), ParseError> {
+    let bad = || {
+        err(format!(
+            "{flag} takes a time like 2027-01-05T09:00:00Z or 2027-01-05T02:00-07:00 (a date, T, a time, then Z or an offset from UTC), got {text:?}"
+        ))
+    };
+    if !text.is_ascii() {
+        return bad();
+    }
+    let (clock, offset_s) = if let Some(c) = text.strip_suffix('Z') {
+        (c, 0_i64)
+    } else if text.len() > 6 {
+        let (c, off) = text.split_at(text.len() - 6);
+        let b = off.as_bytes();
+        let sign = match b[0] {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return bad(),
+        };
+        let digits = |r: std::ops::Range<usize>| off[r].bytes().all(|x| x.is_ascii_digit());
+        if b[3] != b':' || !digits(1..3) || !digits(4..6) {
+            return bad();
+        }
+        let (h, m) = (
+            off[1..3].parse::<i64>().unwrap_or(99),
+            off[4..6].parse::<i64>().unwrap_or(99),
+        );
+        if h > 23 || m > 59 {
+            return bad();
+        }
+        (c, sign * (h * 3_600 + m * 60))
+    } else {
+        return bad();
+    };
+    let full = match clock.len() {
+        16 => format!("{clock}:00Z"),
+        19 => format!("{clock}Z"),
+        _ => return bad(),
+    };
+    let Some(local) = harness_protocol::common::parse_utc_unix(&full).filter(|_| full.len() == 20)
+    else {
+        return bad();
+    };
+    let utc = local - offset_s;
+    Ok((utc, harness_protocol::common::rfc3339_of_unix(utc)))
+}
+
+/// Row R43: the most hours of `--every <N>h`: 30 days, the longest interval the client offers (the protocol takes up to 364 days).
+pub const MAX_EVERY_HOURS: u32 = 720;
+
+/// Row R43: the interval of `--every`: `day`, `week`, or a whole number of hours from 1 to [`MAX_EVERY_HOURS`] written `<N>h` (`12h`, no
+/// leading zero), as seconds.
+pub fn parse_every(text: &str) -> Result<u32, ParseError> {
+    let hours = match text {
+        "day" => Some(24),
+        "week" => Some(7 * 24),
+        _ => text
+            .strip_suffix('h')
+            .filter(|n| {
+                !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
+            })
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|n| (1..=MAX_EVERY_HOURS).contains(n)),
+    };
+    match hours {
+        Some(h) => Ok(h * 3_600),
+        None => err(format!(
+            "--every takes day, week or a whole number of hours from 1 to {MAX_EVERY_HOURS} such as 12h, got {text:?}"
+        )),
+    }
+}
+
+/// Row R43: the schedule of `--every` (`every_s`), with the time of `--start-at` (`first`, the stage's form) and of `--until` (`until`, as
+/// typed). The first start is `first`, else one interval from now; the protocol's own check (`planned::schedule_refusal`) then holds the
+/// whole member, so `ham` refuses before anything is sent what control-api would refuse.
+fn schedule_of(
+    every_s: u32,
+    first: Option<String>,
+    until: Option<&str>,
+) -> Result<harness_protocol::api::v1::Schedule, ParseError> {
+    let now = now_epoch_s();
+    let first_at = first.unwrap_or_else(|| {
+        harness_protocol::common::rfc3339_of_unix(now.saturating_add(i64::from(every_s)))
+    });
+    let until = match until {
+        None => None,
+        Some(text) => {
+            let (utc, at) = parse_clock_time(text, "--until")?;
+            if utc <= now {
+                return err(format!("--until {text} has passed; give a later time"));
+            }
+            Some(at)
+        }
+    };
+    let schedule = harness_protocol::api::v1::Schedule {
+        first_at,
+        every_s,
+        until,
+    };
+    if let Some(why) = harness_protocol::planned::schedule_refusal(&schedule, false, now) {
+        return err(format!("--every: {why}"));
+    }
+    Ok(schedule)
 }
 
 fn err<T>(msg: impl Into<String>) -> Result<T, ParseError> {
@@ -706,6 +808,16 @@ fn parse_catalog_max_age(v: &str) -> Result<u64, ParseError> {
     }
 }
 
+/// `--tag <kind:value>`: the tags so far, checked as an edit that adds them to a run with no tags
+/// (`runtag::edit::start_tags`, the rules of `/tag`): each in its normal form and each once, at most 12. The refusal names the option and the
+/// rule's text.
+fn check_start_tags(raw: &[String]) -> Result<Vec<String>, String> {
+    use crate::runtag::edit::{TagState, start_tag_refusal, start_tags};
+    start_tags(&TagState::default(), "", raw)
+        .map(|s| s.user)
+        .map_err(|e| format!("--tag: {}", start_tag_refusal(&e)))
+}
+
 /// Whether a start is a new run or a follow-up (`ham continue`): the options are the same, the target and the base are not.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartMode {
@@ -714,7 +826,7 @@ enum StartMode {
 }
 
 fn parse_start(first: Option<String>, a: Args) -> Result<Command, ParseError> {
-    parse_start_mode(first, a, StartMode::New, None)
+    parse_start_mode(first, a, StartMode::New, None, None)
 }
 
 /// `ham continue <runId> [<text>] [options]`: the run id first, then the options of a direct run except the base, `--new-repo` and
@@ -726,6 +838,11 @@ fn parse_continue(mut a: Args) -> Result<Command, ParseError> {
             "ham continue needs <runId> (the id ham runs prints); then the text for the coding agent, or nothing to write it in your editor",
         );
     };
+    // Issue 757: `ham continue --ref <key>` continues the newest delivered run of a ticket; the client finds it before anything is sent.
+    if run_id == "--ref" {
+        let ticket = crate::ticket::TicketRef::parse(&a.value("--ref")?).map_err(ParseError)?;
+        return parse_start_mode(None, a, StartMode::Continue, None, Some(ticket));
+    }
     if run_id.is_empty()
         || run_id.len() > 64
         || !run_id
@@ -736,7 +853,7 @@ fn parse_continue(mut a: Args) -> Result<Command, ParseError> {
             "ham continue takes the run id first (the id ham runs prints), then the text for the coding agent",
         );
     }
-    parse_start_mode(None, a, StartMode::Continue, Some(run_id))
+    parse_start_mode(None, a, StartMode::Continue, Some(run_id), None)
 }
 
 fn parse_start_mode(
@@ -744,7 +861,11 @@ fn parse_start_mode(
     mut a: Args,
     mode: StartMode,
     continue_from: Option<String>,
+    ticket_first: Option<crate::ticket::TicketRef>,
 ) -> Result<Command, ParseError> {
+    let ticket_named_first = ticket_first.is_some();
+    let mut ticket = ticket_first;
+    let mut ref_url: Option<String> = None;
     let mut prompt: Option<String> = None;
     let mut targets: Vec<TargetArg> = Vec::new();
     let mut direct = mode == StartMode::Continue;
@@ -773,10 +894,13 @@ fn parse_start_mode(
     let mut engine: Option<String> = None;
     let mut start_at: Option<String> = None;
     let mut after: Option<String> = None;
+    let mut every: Option<u32> = None;
+    let mut until: Option<String> = None;
     let mut provider_sharing: Option<bool> = None;
     let mut no_follow = false;
     let mut check = false;
     let mut watch_session: Option<String> = None;
+    let mut tags: Vec<String> = Vec::new();
     let mut review = false;
     let mut pending = first;
     while let Some(tok) = pending.take().or_else(|| a.next()) {
@@ -935,6 +1059,27 @@ fn parse_start_mode(
                     return err("--session is given twice; a run joins one watch session");
                 }
             }
+            "--tag" => {
+                tags.push(a.value("--tag")?);
+                tags = check_start_tags(&tags).map_err(ParseError)?;
+            }
+            "--ref" => {
+                let named =
+                    crate::ticket::TicketRef::parse(&a.value("--ref")?).map_err(ParseError)?;
+                if mode == StartMode::Continue && !ticket_named_first {
+                    return err(
+                        "ham continue takes a run id or --ref <key>, not both: --ref in place of the run id continues the newest delivered run of the ticket",
+                    );
+                }
+                if ticket.replace(named).is_some() {
+                    return err("--ref is given twice; a run is for one ticket");
+                }
+            }
+            "--ref-url" => {
+                if ref_url.replace(a.value("--ref-url")?).is_some() {
+                    return err("--ref-url is given twice");
+                }
+            }
             "--after" => {
                 let run = a.value("--after")?;
                 if !harness_protocol::common::is_ulid(&run) {
@@ -944,6 +1089,18 @@ fn parse_start_mode(
                 }
                 if after.replace(run).is_some() {
                     return err("--after is given twice");
+                }
+            }
+            "--every" => {
+                let every_s = parse_every(&a.value("--every")?)?;
+                if every.replace(every_s).is_some() {
+                    return err("--every is given twice");
+                }
+            }
+            "--until" => {
+                let at = a.value("--until")?;
+                if until.replace(at).is_some() {
+                    return err("--until is given twice");
                 }
             }
             t if t.starts_with('-') => return err(format!("unknown option {t:?} for a new run")),
@@ -1015,6 +1172,9 @@ fn parse_start_mode(
             (after.is_some(), "--after"),
             (no_follow, "--no-follow"),
             (watch_session.is_some(), "--session"),
+            (!tags.is_empty(), "--tag"),
+            (ticket.is_some(), "--ref"),
+            (ref_url.is_some(), "--ref-url"),
         ] {
             if given {
                 return err(format!("{flag} is an option of a direct run; add --direct"));
@@ -1033,6 +1193,29 @@ fn parse_start_mode(
     }
     if start_at.is_some() && after.is_some() {
         return err("--start-at and --after say two different starts; give one");
+    }
+    // Row R43: a series repeats on a clock; a run that waits for another has no clock to repeat on.
+    if every.is_some() && after.is_some() {
+        return err("--every repeats a run on a clock and --after waits for another run; give one");
+    }
+    if until.is_some() && every.is_none() {
+        return err("--until ends a series of runs; it needs --every");
+    }
+    let schedule = match every {
+        Some(every_s) => Some(schedule_of(every_s, start_at.take(), until.as_deref())?),
+        None => None,
+    };
+    // Issue 757: the ticket's address rides with the ticket, and a new run names its tracker (the start member needs it).
+    let ticket = match (ticket, ref_url) {
+        (None, Some(_)) => return err("--ref-url needs --ref <tracker>:<key>"),
+        (Some(t), Some(url)) => Some(t.with_url(&url).map_err(ParseError)?),
+        (t, None) => t,
+    };
+    if mode != StartMode::Continue
+        && let Some(t) = &ticket
+        && let Err(why) = t.member()
+    {
+        return err(why);
     }
     if goal == Some(false) && stall_window_minutes.is_some() {
         return err("--stall-window-minutes needs the goal loop; drop --goal off");
@@ -1098,8 +1281,11 @@ fn parse_start_mode(
             }),
             _ => None,
         },
+        schedule,
         no_follow,
         watch_session,
+        tags,
+        ticket,
         review,
     };
     Ok(if mode == StartMode::Continue {
@@ -1167,13 +1353,44 @@ pub const RESUME_KEEPS: &str =
 /// Issue 1262: the form of `ham decisions`, the text of every refusal of its arguments.
 pub const DECISIONS_USAGE: &str = "ham decisions [--json] [--download <file>] lists the open decision records of your runs and takes no other word or option";
 
+/// Issue 21: the form of `ham costs`, the text of every refusal of its arguments.
+pub const COSTS_USAGE: &str = "ham costs [--by run|model|day] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] prints the cost totals of your runs; --since is not after --until and no other word or option is taken";
+
+/// A UTC day as `ham costs` takes it: `YYYY-MM-DD` of a day the calendar has.
+fn is_utc_day(value: &str) -> bool {
+    let b = value.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let num = |r: std::ops::Range<usize>| value[r].parse::<u32>().ok();
+    let (Some(y), Some(m), Some(d)) = (num(0..4), num(5..7), num(8..10)) else {
+        return false;
+    };
+    if !value
+        .bytes()
+        .enumerate()
+        .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    {
+        return false;
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&d)
+}
+
 /// Issue 923: the form of `ham emptied`, the text of its usage error and of `ham emptied --help`.
 pub const EMPTIED_USAGE: &str = "ham emptied <older copy> <newer copy> [--base <file>] takes the files of two copies that ham pull downloaded";
 
 /// The forms of `ham rules`, joined by ` | `: the text of the parser's errors and of `ham rules --help` (`crate::help`).
 pub const RULES_FORMS: &str = "ham rules init [--pack lifecycle|none] [--skills-as-rules] [--skills|--no-skills] | ham rules edit [<file.md>|continue|review] | ham rules show [--rules <path>|--no-rules] [--continue <file>] [--skills <dir>|--no-skills]";
 /// The forms of `ham lifecycle`: the text of the parser's errors and of `ham lifecycle --help`.
-pub const LIFECYCLE_FORMS: &str = "ham lifecycle init <dir> [--kiro]";
+pub const LIFECYCLE_FORMS: &str = "ham lifecycle init <dir> [--kiro] | ham lifecycle story <file>";
 /// The forms of `ham config`: the text of the parser's errors and of `ham config --help`.
 pub const CONFIG_FORMS: &str = "ham config [get [<key>]] | ham config set <key> <value> | ham config unset <key> | ham config show | ham config check [--strict] | ham config edit | ham config docs | ham config migrate [--dry-run]";
 /// The forms of `ham engine`: the text of the parser's errors and of `ham engine --help`.
@@ -1288,6 +1505,15 @@ fn parse_lifecycle(mut a: Args) -> Result<Command, ParseError> {
                 dir,
                 kiro: s.has("--kiro"),
             }))
+        }
+        // Issue 540: the story check reads one file; what the story lacks is advice, never an error.
+        "story" => {
+            let s = scan("lifecycle story", a, &[], &[], 1)?;
+            let file = s.pos(0, "lifecycle story", "file")?;
+            if file.is_empty() {
+                return err("ham lifecycle story <file> must name a file, got an empty string");
+            }
+            Ok(Command::Lifecycle(LifecycleCommand::Story { file }))
         }
         other => err(format!("unknown lifecycle command {other:?}; {FORMS}")),
     }
@@ -1665,10 +1891,20 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
     };
     Ok(match name {
         "runs" => {
-            let s = scan(name, a, &[], &["--probes", "--no-runway"], 0)?;
-            Command::Runs {
-                probes: s.has("--probes"),
-                no_runway: s.has("--no-runway"),
+            let s = scan(name, a, &["--ref"], &["--probes", "--no-runway"], 0)?;
+            match s.opt("--ref") {
+                // Issue 757: the runs of one ticket; the runway belongs to the whole list.
+                Some(_) if s.has("--no-runway") => {
+                    return err("ham runs --ref prints no runway; leave out --no-runway");
+                }
+                Some(k) => Command::TicketRuns {
+                    ticket: crate::ticket::TicketRef::parse(&k).map_err(ParseError)?,
+                    probes: s.has("--probes"),
+                },
+                None => Command::Runs {
+                    probes: s.has("--probes"),
+                    no_runway: s.has("--no-runway"),
+                },
             }
         }
         "watch" => {
@@ -1796,6 +2032,34 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                 return err(DECISIONS_USAGE);
             }
             Command::Decisions { download }
+        }
+        "costs" => {
+            // Issue 21: each option once; a word, another option, a grouping or a day it cannot read is refused in one sentence.
+            for f in ["--by", "--since", "--until"] {
+                if a.tokens[a.pos..].iter().filter(|t| *t == f).count() > 1 {
+                    return err(COSTS_USAGE);
+                }
+            }
+            let s = scan(name, a, &["--by", "--since", "--until"], &[], 0)
+                .map_err(|_| ParseError(COSTS_USAGE.into()))?;
+            let by = match s.opt("--by") {
+                None => crate::costs::CostsBy::default(),
+                Some(w) => crate::costs::CostsBy::parse(&w)
+                    .ok_or_else(|| ParseError(COSTS_USAGE.into()))?,
+            };
+            let (since, until) = (s.opt("--since"), s.opt("--until"));
+            if [&since, &until]
+                .iter()
+                .any(|d| d.as_deref().is_some_and(|d| !is_utc_day(d)))
+            {
+                return err(COSTS_USAGE);
+            }
+            if let (Some(a), Some(b)) = (&since, &until)
+                && a > b
+            {
+                return err(COSTS_USAGE);
+            }
+            Command::Costs { by, since, until }
         }
         "emptied" => {
             let s = scan(name, a, &["--base"], &[], 2)?;
@@ -1942,8 +2206,9 @@ fn update_command(s: &Sub) -> Result<Command, ParseError> {
 }
 
 /// Options of a new run that take a value (the target flags and `--prompt` are told apart in [`mistyped_command`]).
-const START_VALUE_OPTIONS: [&str; 19] = [
+const START_VALUE_OPTIONS: [&str; 22] = [
     "--read",
+    "--tag",
     "--fetch-branch",
     "--test-command",
     "--base",
@@ -1962,6 +2227,8 @@ const START_VALUE_OPTIONS: [&str; 19] = [
     "--engine",
     "--provider-sharing",
     "--session",
+    "--ref",
+    "--ref-url",
 ];
 
 /// The message for a first word that is no subcommand but one edit from one, such as `ham pul` or `ham psuh`, or one of the
@@ -2056,8 +2323,9 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 26] = [
+pub const VALUE_OPTIONS: [&str; 29] = [
     "--read",
+    "--tag",
     "--fetch-branch",
     "--test-command",
     "--prompt",
@@ -2083,6 +2351,8 @@ pub const VALUE_OPTIONS: [&str; 26] = [
     "--command-grace-minutes",
     "--engine",
     "--provider-sharing",
+    "--ref",
+    "--ref-url",
 ];
 
 /// For each word of `args`: true when it stands as the value of the option before it. `--skills` is a switch of `ham rules init --pack ..`
@@ -2156,7 +2426,8 @@ fn push_text(push: &mut impl FnMut(&[&str]), text: Option<&str>) {
 }
 
 /// The start options of package REQ1 (`--goal`, `--research` / `--no-research`, `--allow-third-party`, `--attach`) of a direct run.
-fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs) {
+/// `by_ticket` is true for `ham continue --ref <key>`, whose line names the ticket in place of the run id.
+fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs, by_ticket: bool) {
     if let Some(g) = d.goal {
         push(&["--goal", if g { "on" } else { "off" }]);
     }
@@ -2209,6 +2480,19 @@ fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs) {
     }
     if let Some(s) = &d.watch_session {
         push(&["--session", s]);
+    }
+    for t in &d.tags {
+        push(&["--tag", t]);
+    }
+    // Issue 757: the ticket of a run. A follow-up by ticket names it in place of the run id (`Command::Continue` above), so only its
+    // address follows here.
+    if let Some(t) = &d.ticket {
+        if !by_ticket {
+            push(&["--ref", &t.query()]);
+        }
+        if let Some(u) = &t.url {
+            push(&["--ref-url", u]);
+        }
     }
 }
 
@@ -2284,13 +2568,17 @@ impl Invocation {
                 if d.no_skills {
                     push(&["--no-skills"]);
                 }
-                push_members(&mut push, d);
+                push_members(&mut push, d, false);
                 if matches!(self.command, Command::CheckStart(_)) {
                     push(&["--check"]);
                 }
             }
             Command::Continue(d, explicit) => {
-                push(&["continue", d.continue_from.as_deref().unwrap_or_default()]);
+                // Issue 757: `ham continue --ref <key>` names the ticket in place of the run id.
+                match (&d.continue_from, &d.ticket) {
+                    (None, Some(t)) => push(&["continue", "--ref", &t.query()]),
+                    (from, _) => push(&["continue", from.as_deref().unwrap_or_default()]),
+                }
                 match explicit {
                     Some(TargetArg::Repo(t)) => push(&["--repo", &t.to_string()]),
                     Some(TargetArg::NewRepo(t)) => push(&["--new-repo", &t.to_string()]),
@@ -2327,7 +2615,7 @@ impl Invocation {
                 if d.no_skills {
                     push(&["--no-skills"]);
                 }
-                push_members(&mut push, d);
+                push_members(&mut push, d, d.continue_from.is_none());
             }
             Command::Lifecycle(LifecycleCommand::Init { dir, kiro }) => {
                 push(&["lifecycle", "init"]);
@@ -2335,6 +2623,9 @@ impl Invocation {
                     push(&["--kiro"]);
                 }
                 push(&[dir]);
+            }
+            Command::Lifecycle(LifecycleCommand::Story { file }) => {
+                push(&["lifecycle", "story", file]);
             }
             Command::Rules(r) => match r {
                 RulesCommand::Init => push(&["rules", "init"]),
@@ -2390,6 +2681,12 @@ impl Invocation {
                 }
                 if *no_runway {
                     push(&["--no-runway"]);
+                }
+            }
+            Command::TicketRuns { ticket, probes } => {
+                push(&["runs", "--ref", &ticket.query()]);
+                if *probes {
+                    push(&["--probes"]);
                 }
             }
             Command::Watch {
@@ -2496,6 +2793,15 @@ impl Invocation {
                 push(&["decisions"]);
                 if let Some(f) = download {
                     push(&["--download", f]);
+                }
+            }
+            Command::Costs { by, since, until } => {
+                push(&["costs", "--by", by.word()]);
+                if let Some(d) = since {
+                    push(&["--since", d]);
+                }
+                if let Some(d) = until {
+                    push(&["--until", d]);
                 }
             }
             Command::Emptied { older, newer, base } => {

@@ -155,11 +155,36 @@ const EXCHANGED: [(&str, &str); 3] = [
     ),
 ];
 
+/// The default review prompt as this change made it, the default of releases 5.51 to 5.63 that issue 1291 replaced
+/// (`tests/i1291_review_prompt_no_time_box.rs`): the body of its recorded copy in `fixtures/rules/review-defaults.json` (found by the hash
+/// of the file, the hash of its prompt checked), the review file without its frontmatter.
+fn made_by_i1128() -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/rules/review-defaults.json");
+    let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let entry = doc["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["sha256"] == "8956d5ed8fef5ff0424a3963ee4c1b7d0e37a9d00247ba972c874d6979411257")
+        .expect("the recorded copy of the text this change made");
+    let text = entry["text"].as_str().unwrap();
+    let body = &text[text.find("\n---\n").unwrap() + "\n---\n".len()..];
+    assert_eq!(
+        ReviewOptions::with_text(body, None).sha256.as_deref(),
+        Some("08968f7131c218559a9243bedaf302fc1936df03e6f2c2dc6c239032705ba0d1"),
+        "the review prompt of the text this change made"
+    );
+    body.to_string()
+}
+
+/// The text this change made differs from the text before in three places and no fourth.
 #[test]
 fn i1128_the_default_differs_from_the_text_before_in_three_places_and_no_fourth() {
     let before_text = made_by_b1037();
     let before: Vec<&str> = before_text.lines().collect();
-    let now: Vec<&str> = DEFAULT_REVIEW_PROMPT.lines().collect();
+    let made = made_by_i1128();
+    let now: Vec<&str> = made.lines().collect();
     assert_eq!(before.len(), now.len(), "the default keeps its lines");
     let changed: Vec<usize> = (0..before.len())
         .filter(|&i| before[i] != now[i])
@@ -175,5 +200,5 @@ fn i1128_the_default_differs_from_the_text_before_in_three_places_and_no_fourth(
         assert_eq!(expected.matches(old).count(), 1, "{old}");
         expected = expected.replacen(old, new, 1);
     }
-    assert_eq!(DEFAULT_REVIEW_PROMPT, expected);
+    assert_eq!(made, expected);
 }

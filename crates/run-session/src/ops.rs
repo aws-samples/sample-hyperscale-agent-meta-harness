@@ -46,6 +46,10 @@ pub struct Config {
     /// when the variable is absent, so a function deployed before the tags keeps its behaviour. A purpose that is not in the list does not
     /// run: no read, no call, no write, no log line.
     pub utility_purposes: Vec<ham_core::utility::UtilityPurpose>,
+    /// Issue 762 (review of run D762, finding 6): the stage's switch of risk scoring, the word `risk-score` in `UTILITY_PURPOSES`
+    /// (`ham_core::utility::RISK_SCORE_KEY`). Off when the word is absent, so a stage can turn this one helper off; `score-risk` then answers
+    /// `off` with no call.
+    pub risk_scoring: bool,
     /// The compute settings: the stage's policy for a run that leaves the machine to it and the cap of active Instances sessions. The default
     /// is the microVM and no cap. The Instances runtime's ARN and the capacity provider's id are read from SSM when a session starts, not held here.
     pub compute: crate::compute::ComputeStage,
@@ -222,6 +226,13 @@ pub enum Op {
     HelpPrompt {
         prompt: String,
     },
+    /// Issue 762: the model-scored part of the risk report ([`crate::risk_model`]): one bounded utility-model call on the fixed report of the
+    /// delivered head. `headSha` is the head the machine delivers; absent takes the fixed report's.
+    ScoreRisk {
+        run_id: String,
+        #[serde(default)]
+        head_sha: Option<String>,
+    },
     /// Issue 1145: one look of the hold machine at a held run ([`crate::hold`]); `checks` counts the looks before this one.
     HoldCheck {
         run_id: String,
@@ -244,6 +255,7 @@ impl Op {
             Op::HoldCheck { .. } => "hold-check",
             Op::NameRun { .. } => "name-run",
             Op::HelpPrompt { .. } => "help-prompt",
+            Op::ScoreRisk { .. } => "score-risk",
         }
     }
 
@@ -259,7 +271,8 @@ impl Op {
             | Op::MarkBlocked { run_id, .. }
             | Op::PlanRepair { run_id, .. }
             | Op::HoldCheck { run_id, .. }
-            | Op::NameRun { run_id } => run_id,
+            | Op::NameRun { run_id }
+            | Op::ScoreRisk { run_id, .. } => run_id,
             Op::HelpPrompt { .. } => "",
         }
     }
@@ -351,6 +364,9 @@ where
             to_value(crate::hold::hold_check(deps, run_id, *checks).await?)
         }
         Op::HelpPrompt { prompt } => crate::help_prompt::help_prompt(deps, prompt).await,
+        Op::ScoreRisk { run_id, head_sha } => {
+            crate::risk_model::score_risk(deps, run_id, head_sha.as_deref()).await
+        }
     }
 }
 

@@ -368,6 +368,33 @@ impl Store for DynamoStore {
         }
     }
 
+    /// Issue 308: one consistent `Query` of the shard's partition, newest sort key first, one item, projecting the sort key alone: the
+    /// event id is the sort key, so the first item is the shard's newest stored id. The role holds `dynamodb:Query` on the table.
+    async fn shard_tail(&self, run: &str, shard: u8) -> Result<Option<String>, StoreError> {
+        let out = self
+            .client
+            .query()
+            .table_name(&self.table)
+            .consistent_read(true)
+            .key_condition_expression("PK = :pk")
+            .expression_attribute_values(":pk", s(keys::event_pk(run, shard)))
+            .scan_index_forward(false)
+            .limit(1)
+            .projection_expression("SK")
+            .send()
+            .await
+            .map_err(unavailable)?;
+        Ok(out
+            .items
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+            .and_then(|mut item| match item.remove("SK") {
+                Some(AttributeValue::S(id)) => Some(id),
+                _ => None,
+            }))
+    }
+
     async fn put_decisions(
         &self,
         item: &harness_protocol::decisions::DecisionsItem,

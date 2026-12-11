@@ -80,8 +80,12 @@ Owned by `scripts/AGENTS.md`, which documents each wrapper's user-facing contrac
   names another file; the record then carries `deploymentConfigDigest` beside `sourceTree`, SSM `/hamh/<stage>/deployment-config-digest` keeps it, and a deploy whose digest differs from that record says so before it builds anything). Before any build it checks the caller's account, the AZ name against its AZ ID and the stage VPC CIDR 10.50.0.0/16 against the
   account's other VPCs; it checks the CDK bootstrap version after the synth and creates a missing bootstrap only after every check that can refuse. It builds the Lambdas, the Cline fork binary (present in the stage bucket, copied from the
   account that holds it, or built on CodeBuild ARM and promoted only on the lock's SHA-256), the worker image and the delivery image, runs one
-  `cdk deploy` pass over every stack, checks the `live` and `v<N>` runtime endpoints, records invocation logging with its prior state, and writes
-  digests to SSM and a deploy record. The worker image is the `BinaryImage` value `WORKER_IMAGE`, built from the zigbuild-cross-built `agentd`;
+  `cdk deploy` pass over every stack, checks the `live` and `v<N>` runtime endpoints, records invocation logging with its prior state, runs the keep step for an entry with
+  role `test`,
+  and writes
+  digests to SSM and a deploy record. What it creates itself (its SSM parameters through `tag_param`, the `v<N>` endpoints through `project_tags`, a new bootstrap through
+  `bootstrap_tags`) carries the keep tag `auto-delete=no` whenever the stage's `HAMH_KEEP_TAG` resolves to on (`keep_tag_on`), as the CDK app's tags do; both functions keep
+  the four tags by default (`keep=False`). The worker image is the `BinaryImage` value `WORKER_IMAGE`, built from the zigbuild-cross-built `agentd`;
   `image_tag` and `build_binary_image` serve it. `resolve_tools_mode` (`TOOLS_MODES`, `DEFAULT_TOOLS_MODE`, `ToolsModeError`) resolves the stage setting `HAMH_TOOLS_MODE` by the same table as `infra/lib/config.ts`
   (`infra/test/fixtures/tools-mode.json`); the `Deployer` resolves it in its constructor (a bad word is a usage error from `main`), hands the resolved word to every cdk call, compares it with `AGENTD_TOOLS_MODE` of the worker runtime
   version the live endpoint serves (`current_tools_mode`, from the same `GetAgentRuntime` read as `current_image`) and asks the deploy guard once, before the Lambda build, when they differ. That live read happens before the build, so a `GetAgentRuntime` answer without a container image ends the deploy as `DEPLOY-FAIL live-runtime` and never as a traceback.
@@ -125,6 +129,21 @@ Owned by `scripts/AGENTS.md`, which documents each wrapper's user-facing contrac
   running runs (`dynamodb get-item` on `<prefix>-harness`, consistent read, projection `runtimeEndpoint, runtimeVersion`) and prints one `deploy: run <id> ...` line each, worded by
   `runtime_pins.py`, then one line for the rest; a read that fails is that run's line with `pin unknown`. The refusal after them is unchanged, and `check_guard` (`--check-guard`)
   calls the guard without the report. Tests: the `test_i1247_` cases of `scripts/tests/test_deploy.py`.
+- The rule of `--allow-active-runs` (issue 1247 part B; `allow_active` of `Deployer`, `LOCK_ACTIVE_LINE`, `guard_active`, `run_pin`, `tree_protocol`, `image_kept`, `write_protocol`,
+  `make_version_before_live`, `older_protocol`): a manual deploy takes the flag `--allow-active-runs`, and a deploy under a caller's lock with the line `active=yes` (which
+  `./setup.sh --update --allow-active-runs` writes) takes the same rule. The guard then reads each RUNNING run's Run item (projection `runtimeEndpoint, runtimeVersion,
+  imageProtocol`) and refuses only a `v<N>` pin whose image is gone from the repository (`get-agent-runtime` of that version, then `ecr describe-images` by digest), whose
+  image protocol is not recorded (the run started before the protocol was recorded), or is older than `OLDEST_PROTOCOL` (the oldest row of `harness_protocol::image_rows`) or newer than the `version` of `crates/harness-protocol/Cargo.toml` of the tree (`reason=guard wait=yes`, `run <id>
+  is pinned to v<N>, whose worker the stage can no longer serve; wait until it ends, then deploy again`), and a Run item it cannot read (`reason=pin-unknown wait=no`); the
+  `new-runs` refusal of a lock with `starts=yes` comes first and stays until the default flips. Every other run gets its pin line (with `worker protocol <P>` when the item
+  records one). A new worker runtime version is then made in two passes of the runtimes stack: the first with the CDK context `liveVersions` (each runtime's `live` stays on
+  the version it serves), then `write_protocol` writes `PROTOCOL_PARAM` (`/hamh/<stage>/<runtime>-protocol/v<N>`, create-only, tagged; another value already there stops
+  the deploy, step `protocol`) and `v<N>` is made READY, then the second pass moves `live`. Every deploy (the first of a stage and a plain update too) writes the
+  parameter of the version `live` serves in `version_endpoints` when no deploy wrote it (create-only), so every worker runtime version it makes has its record. The guard
+  judges a pinned image on the runtime the run uses (`run_runtime`: the Agent item's `compute`, `instances` or else the microVM runtime). A plain deploy keeps its refusal, its lines and its reads.
+  `--check-guard --allow-active-runs` answers `DEPLOY-GUARD PASS stage=<s> running=<n>` or `DEPLOY-FAIL guard <the refusal>`. Tests: the `test_i1247_` cases of
+  `scripts/tests/test_deploy.py` (the fake AgentCore models runtime versions with `versions.json`, `live` held by the context, and images the repository expired with
+  `images-gone.json`).
 - `runtime_pins.py` (issue 1247): the words of the deploy guard's report, what a new worker runtime version does to a running run's pin (`pin_line`: a `v<N>` pin stays on version N
   and the deploy keeps it, `live` and `DEFAULT` take the new version at the run's next session, no pin means no session yet, any other name is an endpoint the deploy does not keep;
   `unread_line`: pin unknown with a short reason that carries no `DEPLOY-` marker word; `more_line`; `pin_of` reads the two members of a `get-item` answer). It reads `v<N>` by the rule

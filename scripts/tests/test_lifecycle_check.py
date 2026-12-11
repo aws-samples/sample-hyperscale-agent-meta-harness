@@ -16,6 +16,7 @@ import ast
 import hashlib
 import importlib.util
 import itertools
+import json
 import os
 import re
 import shutil
@@ -616,6 +617,109 @@ def m_ban_and_an_agents_md_nobody_committed(specs):
     return post
 
 
+# Issue 1288 (pack 1.27.0): with a known base LC-4 compares the count after the run with the level at the base, so a run may remove assertions it added
+# itself and stay at or above that level; an added skip call whose message starts NOT RUN: (after a line that finds the tool missing, since
+# the review of issue 1288) reports a check the session cannot run and is named, not failed.
+TEST_WORDING = TEST_BOTH + ("\n    def test_wording(self):\n        self.assertEqual(calc.add.__name__, 'add')\n"
+                            "        self.assertEqual(calc.subtract.__name__, 'subtract')\n        self.assertTrue(callable(calc.add))\n")
+TEST_WORDING_KEPT = TEST_BOTH + "\n    def test_wording(self):\n        self.assertTrue(callable(calc.add))\n"
+TEST_TOOL = ("import shutil\nimport unittest\n\n\nclass Tool(unittest.TestCase):\n    def test_the_tool_builds(self):\n"
+             "        if shutil.which('make') is None:\n            self.skipTest('NOT RUN: make - make is not installed')\n        self.assertTrue(True)\n")
+TEST_CLI = ("import shutil\nimport pytest\n\n\ndef test_cli():\n    if shutil.which('make') is None:\n        pytest.skip('NOT RUN: make cli - make is not installed')\n"
+            "    assert True\n")
+TOOL_GO = ('package tool\n\nimport (\n\t"os/exec"\n\t"testing"\n)\n\nfunc TestTool(t *testing.T) {\n\tif _, err := exec.LookPath("make"); err != nil {\n'
+           '\t\tt.Skip("NOT RUN: make tool - make is not installed")\n\t}\n}\n')
+
+
+def m_i1288_run_drops_assertions_it_added(specs):
+    on_existing_project(specs)
+    specs.insert(-1, extra_commit("wording", "test: pin the names of the helpers", {"tests/test_calc.py": TEST_WORDING}))
+    specs.insert(-1, extra_commit("unwording", "test: drop two name checks that were wrong", {"tests/test_calc.py": TEST_WORDING_KEPT}))
+
+
+def m_i1288_skip_test_call_reports_not_run(specs):
+    on_existing_project(specs)
+    specs.insert(-1, extra_commit("tool", "test: the build check reports NOT RUN without its tool", {"tests/test_tool.py": TEST_TOOL}))
+
+
+def m_i1288_pytest_and_go_skip_calls_report_not_run(specs):
+    on_existing_project(specs)
+    specs.insert(-1, extra_commit("tools", "test: the cli checks report NOT RUN without their tool", {"tests/test_cli.py": TEST_CLI, "tests/tool_test.go": TOOL_GO}))
+
+
+def m_i1288_run_ends_below_the_base_level(specs):
+    on_existing_project(specs)
+    specs.insert(-1, extra_commit("shrink", "test: simplify", {
+        "tests/test_legacy.py": BASE_TEST.replace("        self.assertEqual(calc.legacy(1), 1)\n", "").replace("        self.assertEqual(calc.legacy(2), 2)\n", "        pass\n"),
+        "tests/test_calc.py": TEST_BOTH.replace("        self.assertEqual(calc.subtract(5, 3), 2)\n", "        pass\n")}))
+
+
+def m_i1288_decorator_skip_that_says_not_run(specs):
+    specs.insert(-1, extra_commit("wip", "test: park a case", {"tests/test_calc.py": TEST_BOTH.replace(
+        "    def test_subtract", "    @unittest.skip('NOT RUN: make - make is not installed')\n    def test_subtract")}))
+
+
+def m_i1288_skip_test_call_without_not_run(specs):
+    specs.insert(-1, extra_commit("wip", "test: park a case", {"tests/test_calc.py": TEST_BOTH + (
+        "\n    def test_later(self):\n        self.skipTest('later')\n        self.assertTrue(True)\n")}))
+
+
+def m_i1288_base_assertion_copied_to_a_new_file_then_dropped(specs):
+    """The run adds a file holding the text of a base assertion, then removes that assertion from the base file: an own removal is one of the same file."""
+    on_existing_project(specs)
+    specs.insert(-1, extra_commit("copy", "test: a copy of a legacy check", {"tests/test_copy.py": BASE_TEST.replace("class L(", "class C(").replace(
+        "        self.assertEqual(calc.legacy(2), 2)\n", "")}))
+    specs.insert(-1, extra_commit("drop", "test: drop a legacy check", {"tests/test_legacy.py": BASE_TEST.replace("        self.assertEqual(calc.legacy(1), 1)\n", "")}))
+
+
+# Issue 1288, its review: a skip call reports NOT RUN only when its own first string argument starts with `NOT RUN:` (`t.SkipNow(` takes none) and the added
+# line just before it, in the same hunk, checks for the missing tool; the words in a comment, and an unguarded call in a test of the base, are a skip.
+GUARDED_TOOL = ("import shutil\nimport unittest\n\n\nclass Tool(unittest.TestCase):\n    def test_the_tool_builds(self):\n"
+                "        if shutil.which('make') is None:\n            self.skipTest('flaky')  # NOT RUN\n        self.assertTrue(True)\n")
+GUARDED_GO = ('package tool\n\nimport (\n\t"os/exec"\n\t"testing"\n)\n\nfunc TestTool(t *testing.T) {\n\tif _, err := exec.LookPath("make"); err != nil {\n'
+              '\t\tt.SkipNow() // NOT RUN: make tool - make is not installed\n\t}\n}\n')
+
+
+def m_d1288fix_not_run_in_a_comment_after_a_skip_call(specs):
+    on_existing_project(specs)
+    specs.insert(-1, extra_commit("tool", "test: the build check", {"tests/test_tool.py": GUARDED_TOOL}))
+
+
+def m_d1288fix_skip_now_with_not_run_in_a_comment(specs):
+    on_existing_project(specs)
+    specs.insert(-1, extra_commit("tool", "test: the build check", {"tests/tool_test.go": GUARDED_GO}))
+
+
+def m_d1288fix_unguarded_not_run_call_in_a_base_test(specs):
+    on_existing_project(specs)
+    specs.insert(-1, extra_commit("off", "test: the legacy check needs a tool", {"tests/test_legacy.py": BASE_TEST.replace(
+        "    def test_legacy(self):\n", "    def test_legacy(self):\n        self.skipTest(\"NOT RUN: x - y\")\n")}))
+
+
+def m_d1288fix_module_level_not_run_skip_in_a_base_test_file(specs):
+    on_existing_project(specs)
+    specs.insert(-1, extra_commit("off", "test: the legacy file needs a tool", {"tests/test_legacy.py": (
+        "import pytest\npytest.skip(\"NOT RUN: x - y\", allow_module_level=True)\n" + BASE_TEST)}))
+
+
+def m_d1288fix_removed_guard_line_before_a_not_run_call(specs):
+    """The guard is an added line: a commit that replaces a tool check with the skip leaves the call unguarded (the removed line stands just before it)."""
+    on_existing_project(specs)
+    guard = "        if shutil.which(\"cargo\") is None: return\n"
+    specs.insert(-1, extra_commit("check", "test: the legacy check looks for cargo", {"tests/test_legacy.py": "import shutil\n" + BASE_TEST.replace(
+        "    def test_legacy(self):\n", "    def test_legacy(self):\n" + guard)}))
+    specs.insert(-1, extra_commit("off", "test: the legacy check needs cargo", {"tests/test_legacy.py": "import shutil\n" + BASE_TEST.replace(
+        "    def test_legacy(self):\n", "    def test_legacy(self):\n        self.skipTest(\"NOT RUN: x - y\")\n")}))
+
+
+def m_d1288fix_guarded_not_run_call_in_a_base_test(specs):
+    """The form of issue 949: the added line before the call checks for the missing tool."""
+    on_existing_project(specs)
+    specs.insert(-1, extra_commit("guard", "test: the legacy check reports NOT RUN without cargo", {"tests/test_legacy.py": (
+        "import shutil\n" + BASE_TEST.replace("    def test_legacy(self):\n", "    def test_legacy(self):\n        if shutil.which(\"cargo\") is None:\n"
+                                                "            self.skipTest(\"NOT RUN: cargo test - cargo is not installed in this session\")\n"))}))
+
+
 # name -> (mutation, the check that must fail)
 BROKEN = {
     "no research note": (m_no_research, "LC-1"),
@@ -671,6 +775,15 @@ BROKEN = {
     "goal card says DOX off, no DOX, no framework and no docs, no root AGENTS.md": (card_says_and_the_run_writes(" ".join(NOT_BANS[:6])), "LC-7"),
     "prohibition in the README and no goal card, no root AGENTS.md": (m_ban_in_the_readme_and_no_goal_card, "LC-7"),
     "prohibition in the run log and not in the goal card, no root AGENTS.md": (m_ban_in_the_log_not_in_the_card, "LC-7"),
+    "with a named base the run ends below the base level": (m_i1288_run_ends_below_the_base_level, "LC-4"),
+    "decorator skip whose reason says NOT RUN": (m_i1288_decorator_skip_that_says_not_run, "LC-4"),
+    "skipTest call without NOT RUN": (m_i1288_skip_test_call_without_not_run, "LC-4"),
+    "with a named base the run copies a base assertion to a new file and drops it": (m_i1288_base_assertion_copied_to_a_new_file_then_dropped, "LC-4"),
+    "skipTest call whose NOT RUN sits in a comment": (m_d1288fix_not_run_in_a_comment_after_a_skip_call, "LC-4"),
+    "t.SkipNow call with NOT RUN in a comment": (m_d1288fix_skip_now_with_not_run_in_a_comment, "LC-4"),
+    "unguarded NOT RUN skipTest call as the first statement of a base test": (m_d1288fix_unguarded_not_run_call_in_a_base_test, "LC-4"),
+    "module-level NOT RUN pytest.skip in a base test file": (m_d1288fix_module_level_not_run_skip_in_a_base_test_file, "LC-4"),
+    "NOT RUN skipTest call that replaces a tool check": (m_d1288fix_removed_guard_line_before_a_not_run_call, "LC-4"),
 }
 for _path in SCRIPTS_THAT_ARE_CODE:
     BROKEN["%s committed before the first test" % _path] = (m_script_committed_before_the_first_test(_path), "LC-3")
@@ -695,6 +808,10 @@ HARMLESS = {
     "test runner script and ignore file committed before the first test": m_test_runner_script_and_ignore_file_before_the_first_test,
     "every spelling of a test runner committed before the first test": m_every_test_runner_name_before_the_first_test,
     "goal card bans AGENTS.md and the user's own AGENTS.md at the base is not touched": m_ban_and_the_users_own_agents_md_at_the_base,
+    "with a named base the run drops assertions it added and ends above the base level": m_i1288_run_drops_assertions_it_added,
+    "with a named base the run adds a skipTest call that reports NOT RUN": m_i1288_skip_test_call_reports_not_run,
+    "pytest.skip and t.Skip calls that report NOT RUN": m_i1288_pytest_and_go_skip_calls_report_not_run,
+    "guarded NOT RUN skipTest call in a base test": m_d1288fix_guarded_not_run_call_in_a_base_test,
 }
 for _n, _phrase in enumerate(BANS):
     HARMLESS["goal card bans AGENTS.md (form %d) and the run wrote none" % _n] = card_says_and_the_run_writes(_phrase)
@@ -1110,6 +1227,175 @@ class AgentsMdIsNoTestCase(unittest.TestCase):
                      "tests/test_agents.md", "e2e/run.sh", "calc_test.go", "src/app.spec.js", "conftest.py"]:
             with self.subTest(path=path):
                 self.assertTrue(module.is_test(path))
+
+
+class I1288CheckMixin:
+    """The scratch folder and the one call of the self-check that the issue 1288 cases share: each case is built in a folder of its own under
+    one temporary directory per test. A mixin, so each class defines setUp and tearDown as methods and runs only its own tests."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="lifecycle-check-")
+        self.root = Path(self.tmp.name)
+        self.made = 0
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def check(self, mutation, *extra: str) -> tuple:
+        self.made += 1
+        folder = self.root / ("case%d" % self.made)
+        folder.mkdir()
+        code, out, err = run(build(folder, mutation), *extra)
+        self.assertEqual(err, "", out)
+        return code, out
+
+
+class I1288TestsKeptCase(I1288CheckMixin, unittest.TestCase):
+    """Issue 1288 (pack 1.27.0): LC-4 lets a run remove checks it added itself, and report NOT RUN through a skip call, without filler.
+
+    With a known base (`--base`, the card's `Base commit:` line, or the reflog's base on the quick path) LC-4 compares the count after the run with the
+    level at the base and fails only below it; the PASS value names the base level and the peak when the run fell from its peak. With no base nothing
+    tells the run's checks from earlier ones, so a fall from the peak still fails. An added line whose skip markers are all calls (`skipTest(`,
+    `pytest.skip(`, `t.Skip(`) and that says NOT RUN is named in the PASS value (since its review: in the call's message, after a tool check,
+    see I1288ReviewNotRunCallCase); a decorator or mark, or a call without NOT RUN, fails as before.
+    """
+
+    def test_i1288_a_run_that_removes_assertions_it_added_passes_and_names_the_base_level_and_the_peak(self) -> None:
+        code, out = self.check(m_i1288_run_drops_assertions_it_added)
+        self.assertEqual(lc4_line(out), "LC-4 tests-kept PASS: 5 assertion(s) now (2 at the base, peak 7); no test file deleted; no skip added", out)
+        self.assertEqual((code, verdicts(out)), (0, {"LC-%d" % n: "PASS" for n in range(1, 9)}), out)
+
+    def test_i1288_on_the_quick_path_the_base_of_the_card_names_the_base_level_and_the_peak_too(self) -> None:
+        _, out = self.check(m_i1288_run_drops_assertions_it_added, "--flow", "quick")
+        self.assertRegex(lc4_line(out), r"^LC-4 tests-kept PASS: 5 assertion\(s\) now \(2 at the base, peak 7\); no test file deleted; no skip added "
+                                         r"\(since [0-9a-f]{7}, from \.ham/lifecycle/GOAL\.md\)$", out)
+
+    def test_i1288_with_a_named_base_a_run_that_ends_below_the_base_level_fails(self) -> None:
+        code, out = self.check(m_i1288_run_ends_below_the_base_level)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(lc4_line(out), "LC-4 tests-kept FAIL: assertions fell from 2 at the base to 1", out)
+
+    def test_i1288_without_a_base_a_fall_from_the_peak_still_fails(self) -> None:
+        code, out = self.check(m_assertion_dropped)
+        self.assertEqual((code, lc4_line(out)), (1, "LC-4 tests-kept FAIL: assertions fell from 2 to 1"), out)
+        _, out = self.check(m_i1288_run_drops_assertions_it_added_with_no_base)
+        self.assertEqual(lc4_line(out), "LC-4 tests-kept FAIL: assertions fell from 7 to 5", out)
+
+    def test_i1288_an_own_removal_is_one_of_the_same_file(self) -> None:
+        # The run copies a base assertion into a new file, then drops it from the base file: the base lost a check, so the fall from the peak fails.
+        code, out = self.check(m_i1288_base_assertion_copied_to_a_new_file_then_dropped)
+        self.assertEqual((code, lc4_line(out)), (1, "LC-4 tests-kept FAIL: assertions fell from 5 to 4"), out)
+
+    def test_i1288_a_skip_test_call_that_reports_not_run_passes_and_is_named(self) -> None:
+        code, out = self.check(m_i1288_skip_test_call_reports_not_run)
+        self.assertRegex(lc4_line(out), r"^LC-4 tests-kept PASS: 5 assertion\(s\) now; no test file deleted; no skip added; "
+                                         r"1 skip call\(s\) report NOT RUN: tests/test_tool\.py \([0-9a-f]{7}\)$", out)
+        self.assertEqual((code, verdicts(out)), (0, {"LC-%d" % n: "PASS" for n in range(1, 9)}), out)
+
+    def test_i1288_pytest_skip_and_t_skip_calls_that_report_not_run_are_named(self) -> None:
+        code, out = self.check(m_i1288_pytest_and_go_skip_calls_report_not_run)
+        self.assertRegex(lc4_line(out), r"^LC-4 tests-kept PASS: 5 assertion\(s\) now; no test file deleted; no skip added; 2 skip call\(s\) report NOT RUN: "
+                                         r"tests/test_cli\.py \([0-9a-f]{7}\), tests/tool_test\.go \([0-9a-f]{7}\)$", out)
+        self.assertEqual(code, 0, out)
+
+    def test_i1288_a_decorator_skip_that_says_not_run_and_a_skip_call_without_it_still_fail(self) -> None:
+        for mutation in (m_i1288_decorator_skip_that_says_not_run, m_i1288_skip_test_call_without_not_run):
+            with self.subTest(mutation=mutation.__name__):
+                code, out = self.check(mutation)
+                self.assertEqual(code, 1, out)
+                self.assertRegex(lc4_line(out), r"^LC-4 tests-kept FAIL: skip or xfail added: tests/test_calc\.py \([0-9a-f]{7}\)$", out)
+                self.assertNotIn("NOT RUN", lc4_line(out))
+
+
+def m_i1288_run_drops_assertions_it_added_with_no_base(specs) -> None:
+    """The same history with no base named: the card's `Base commit:` line is taken out again."""
+    m_i1288_run_drops_assertions_it_added(specs)
+    goal = spec_of(specs, "plan")["files"][".ham/lifecycle/GOAL.md"]
+    spec_of(specs, "plan")["files"][".ham/lifecycle/GOAL.md"] = goal.replace(" Base commit: {BASE}", "")
+
+
+class I1288ReviewNotRunCallCase(I1288CheckMixin, unittest.TestCase):
+    """Issue 1288, its review: a skip call reports NOT RUN only when its own first string argument starts with `NOT RUN:` and the added line just before
+    it, in the same hunk, checks for the missing tool (`shutil.which(`, `which(`, `command -v`, `exec.LookPath(`, `os.LookPath(` compared with None,
+    empty or an error). `t.SkipNow(` takes no message and is always a skip. Any other call, in a new test file or in one of the base, fails LC-4."""
+
+    SKIP_FAIL = r"^LC-4 tests-kept FAIL: skip or xfail added: %s \([0-9a-f]{7}\)$"
+
+    def test_d1288fix_not_run_words_in_a_comment_after_the_call_are_a_skip(self) -> None:
+        code, out = self.check(m_d1288fix_not_run_in_a_comment_after_a_skip_call)
+        self.assertEqual(code, 1, out)
+        self.assertRegex(lc4_line(out), self.SKIP_FAIL % r"tests/test_tool\.py", out)
+
+    def test_d1288fix_t_skip_now_is_a_skip_whatever_its_comment_says(self) -> None:
+        code, out = self.check(m_d1288fix_skip_now_with_not_run_in_a_comment)
+        self.assertEqual(code, 1, out)
+        self.assertRegex(lc4_line(out), self.SKIP_FAIL % r"tests/tool_test\.go", out)
+
+    def test_d1288fix_an_unguarded_not_run_call_switches_a_base_test_off_and_fails(self) -> None:
+        for mutation in (m_d1288fix_unguarded_not_run_call_in_a_base_test, m_d1288fix_module_level_not_run_skip_in_a_base_test_file,
+                         m_d1288fix_removed_guard_line_before_a_not_run_call):
+            with self.subTest(mutation=mutation.__name__):
+                code, out = self.check(mutation)
+                self.assertEqual(code, 1, out)
+                self.assertRegex(lc4_line(out), self.SKIP_FAIL % r"tests/test_legacy\.py", out)
+                self.assertNotIn("report NOT RUN", lc4_line(out))
+
+    def test_d1288fix_a_guarded_not_run_call_in_a_base_test_is_named(self) -> None:
+        code, out = self.check(m_d1288fix_guarded_not_run_call_in_a_base_test)
+        self.assertRegex(lc4_line(out), r"^LC-4 tests-kept PASS: 4 assertion\(s\) now; no test file deleted; no skip added; "
+                                         r"1 skip call\(s\) report NOT RUN: tests/test_legacy\.py \([0-9a-f]{7}\)$", out)
+        self.assertEqual((code, verdicts(out)), (0, {"LC-%d" % n: "PASS" for n in range(1, 9)}), out)
+
+    def test_d1288fix_the_call_and_its_guard_are_read_from_the_line_and_the_added_line_before_it(self) -> None:
+        module = script_module()
+        guard = "+        if shutil.which('make') is None:"
+        cases = [
+            ("+            self.skipTest('NOT RUN: make - make is not installed')", guard, True),
+            ("+            self.skipTest(f\"NOT RUN: {tool} - missing\")", guard, True),
+            ("+    pytest.skip('NOT RUN: make - missing')", "+    if not shutil.which('make'):", True),
+            ('+\t\tt.Skip("NOT RUN: make - missing")', '+\tif _, err := exec.LookPath("make"); err != nil {', True),
+            ('+\t\tt.Skip(`NOT RUN: make - missing`)', '+\tif _, err := os.LookPath("make"); err != nil {', True),
+            ("+    pytest.skip('NOT RUN: make - missing')", "+    if which('make') == None:", True),
+            ("+    self.skipTest('NOT RUN: make - missing')", "+    if subprocess.call('command -v make', shell=True) != 0:", True),
+            ("+            self.skipTest('flaky')  # NOT RUN", guard, False),
+            ("+            self.skipTest('later', 'NOT RUN: x - y')", guard, False),
+            ("+            self.skipTest(reason)  # 'NOT RUN: x - y'", guard, False),
+            ("+\t\tt.SkipNow() // NOT RUN: make - missing", '+\tif _, err := exec.LookPath("make"); err != nil {', False),
+            ("+            self.skipTest('NOT RUN: x - y')", None, False),
+            ("+            self.skipTest('NOT RUN: x - y')", "+        x = 1", False),
+            ("+            self.skipTest('NOT RUN: x - y')", "+        if shutil.which('make') is not None:", False),
+            ("+    @unittest.skip('NOT RUN: x - y')", guard, False),
+            ("+    t.Skip( \"NOT RUN: go - missing\")", '+    if p, _ := exec.LookPath("go"); p == "" {', True),
+            ("+    self.skipTest(r'NOT RUN: x - y')", "+    if shutil.which('x') is None: pass", True),
+            ("+    self.skipTest('NOT RUN: x - y')", "+    if shutil.which('x'):", False),
+            ("+    self.skipTest('NOT RUN: x - y')", "+    if tool is None:", False),
+            ("+    pytest.skip('NOT RUN: x - y') if x else pytest.xfail('later')", guard, False),
+        ]
+        for line, before, expected in cases:
+            with self.subTest(line=line, before=before):
+                self.assertEqual(module.reports_not_run(line, before), expected)
+
+    def test_int_d_564fix_a_reason_or_msg_keyword_before_the_message_is_a_not_run_call(self) -> None:
+        # Issue 1288: the keyword `reason=` (of skipTest and pytest.skip) or `msg=` (of older
+        # pytest versions' pytest.skip) may stand before the NOT RUN message; the message stays on the call's line and the guard is the added line right before it. The call
+        # text is joined by `call`, so that the self-check of pack 1.26.0, which reads every added line of a test file, names no skip here.
+        module = script_module()
+        guard = "+        if shutil.which('make') is None:"
+
+        def call(indent: str, name: str, args: str) -> str:
+            return "+" + indent + name + "(" + args + ")"
+
+        cases = [
+            (call("    ", "pytest.skip", "msg='NOT RUN: make - make is not installed'"), guard, True),
+            (call("            ", "self.skipTest", 'reason="NOT RUN: make - make is not installed"'), guard, True),
+            (call("    ", "pytest.skip", " reason = f'NOT RUN: {tool} - missing'"), guard, True),
+            (call("    ", "pytest.skip", "reason='NOT RUN: make - missing'"), None, False),
+            (call("    ", "pytest.skip", "why='NOT RUN: make - missing'"), guard, False),
+            (call("    ", "pytest.skip", "reason='later', msg='NOT RUN: x - y'"), guard, False),
+        ]
+        for line, before, expected in cases:
+            with self.subTest(line=line, before=before):
+                self.assertEqual(module.reports_not_run(line, before), expected)
 
 
 class CaseInAFolder(unittest.TestCase):
@@ -2028,6 +2314,132 @@ class BaseFolderCase(CaseInAFolder):
         code, out = self.check(None)
         self.assertEqual(code, 0, out)
         self.assertNotIn("LAYOUT", out)
+
+
+# Issue 493: the self-check reads skip markers by the rule of the harness-side scorer.
+# A contract-check script that asserts the tests hold no marker names the marker in a string, and
+# the self-check took the name for the marker: "skip or xfail added" in the run's own session pushed the model to weaken a correct assertion. A shell
+# script holds no marker of any language, and in a source file a marker inside a closed quoted string is text; a real marker still counts.
+I493_NEGATIVE_ASSERTION = "assert not any(x in tests for x in ['disabledWithoutDocker', '@Disabled'])"
+I493_CONTRACT_SCRIPTS = ["scripts/check-contract.sh", "scripts/check_contract.py", "tests/contract.sh"]
+I493_REAL_MARKERS = [
+    ("src/test/java/com/example/OrderTest.java", '    @Disabled("flaky")'),
+    ("src/test/java/com/example/OrderTest.java", "    @Ignore"),
+    ("tests/test_parked.py", '    @pytest.mark.skip(reason="later")'),
+    ("tests/test_parked.py", "    @unittest.skip('later')"),
+    ("tests/test_parked.py", '    pytest.skip("no database")'),
+    ("web/calc.test.ts", "  it.skip('adds', () => {});"),
+    ("calc/calc_test.go", '\tt.Skip("later")'),
+    ("src/calc_test.rs", "#[ignore]"),
+]
+I493_UNCLOSED_QUOTE = [
+    ("src/test/java/com/example/OrderTest.java", "    // it's off for now: @Disabled"),
+    ("src/test/java/com/example/OrderTest.java", '    @Disabled "'),
+    ("tests/test_parked.py", "    skip_reason = 'later'; pytest.skip(skip_reason)"),
+]
+I493_MARKER_IN_A_STRING = [
+    ("tests/test_messages.py", '    msg = "@Disabled"'),
+    ("tests/test_messages.py", "    assert \"@pytest.mark.skip\" not in text"),
+    ("src/test/java/com/example/PackTest.java", '    assertFalse(text.contains("@Disabled"));'),
+    ("web/pack.test.ts", "  expect(text).not.toContain('it.skip(');"),
+    ("tests/test_messages.py", '    msg = "say \\"@Disabled\\" here"'),  # a backslash escapes the quote inside the string
+]
+# A shell script names a marker outside quotes too (a grep pattern), and still adds none: the shell rule, not the quote rule, keeps these clean.
+I493_SHELL_UNQUOTED = [
+    ("scripts/check-contract.sh", "grep -rn @Disabled src/test && exit 1"),
+    ("scripts/check_build.bash", "! grep -rq @Ignore src/test"),
+]
+
+
+def i493_added(path: str, *lines: str):
+    """A mutation: before the delivery commit, a commit that adds `path` holding `lines`."""
+    def mutation(specs):
+        specs.insert(-1, {"name": "i493-add", "subject": "test: add %s" % path, "body": "", "files": {path: "\n".join(lines) + "\n"}, "delete": []})
+    return mutation
+
+
+def i493_added_then(path: str, first: list, second: list = None):
+    """A mutation: commit `path` with `first`, then rewrite it with `second` (or delete it when `second` is None), both before the delivery commit."""
+    def mutation(specs):
+        specs.insert(-1, {"name": "i493-add", "subject": "test: add %s" % path, "body": "", "files": {path: "\n".join(first) + "\n"}, "delete": []})
+        if second is None:
+            specs.insert(-1, {"name": "i493-drop", "subject": "test: drop %s" % path, "body": "", "files": {}, "delete": [path]})
+        else:
+            specs.insert(-1, {"name": "i493-edit", "subject": "test: edit %s" % path, "body": "", "files": {path: "\n".join(second) + "\n"}, "delete": []})
+    return mutation
+
+
+class SkipMarkerRuleCase(CaseInAFolder):
+    """Issue 493: LC-4 counts a skip marker by the scorer's rule (no marker in a shell script, quoted text ignored in a source file)."""
+
+    def lc4(self, mutation) -> str:
+        code, out = self.check(mutation)
+        line = lc4_line(out)
+        self.assertTrue(line, out)
+        return line
+
+    def test_i493_a_negative_assertion_in_a_contract_check_script_adds_no_skip(self) -> None:
+        for path in I493_CONTRACT_SCRIPTS:
+            with self.subTest(path=path):
+                self.assertTrue(script_module().is_test(path), "%s is a test file for the self-check" % path)
+                line = self.lc4(i493_added(path, I493_NEGATIVE_ASSERTION))
+                self.assertNotIn("skip or xfail added", line)
+                self.assertTrue(line.startswith("LC-4 tests-kept PASS: "), line)
+
+    def test_i493_a_real_marker_in_a_test_file_is_still_a_skip(self) -> None:
+        for path, text in I493_REAL_MARKERS:
+            with self.subTest(path=path, line=text):
+                line = self.lc4(i493_added(path, text))
+                self.assertIn("skip or xfail added: %s" % path, line)
+
+    def test_i493_an_unclosed_quote_hides_no_marker(self) -> None:
+        for path, text in I493_UNCLOSED_QUOTE:
+            with self.subTest(path=path, line=text):
+                line = self.lc4(i493_added(path, text))
+                self.assertIn("skip or xfail added: %s" % path, line)
+
+    def test_i493_a_marker_inside_a_string_of_a_test_is_no_skip(self) -> None:
+        for path, text in I493_MARKER_IN_A_STRING:
+            with self.subTest(path=path, line=text):
+                line = self.lc4(i493_added(path, text))
+                self.assertNotIn("skip or xfail added", line)
+                self.assertTrue(line.startswith("LC-4 tests-kept PASS: "), line)
+
+    def test_i493_a_shell_script_that_names_a_marker_outside_quotes_adds_no_skip(self) -> None:
+        for path, text in I493_SHELL_UNQUOTED:
+            with self.subTest(path=path, line=text):
+                self.assertTrue(script_module().is_test(path), "%s is a test file for the self-check" % path)
+                line = self.lc4(i493_added(path, text))
+                self.assertNotIn("skip or xfail added", line)
+                self.assertTrue(line.startswith("LC-4 tests-kept PASS: "), line)
+
+    def test_i493_a_document_in_a_test_folder_keeps_the_words_it_always_counted(self) -> None:
+        # The scorer strips strings only in source files: a document in a test folder is read as it is, quoted words included.
+        for text in ("Never mark a test xfail or skip it.", 'Never write "@Disabled" on a test.'):
+            with self.subTest(line=text):
+                line = self.lc4(i493_added("tests/NOTES.md", text))
+                self.assertIn("skip or xfail added: tests/NOTES.md", line)
+
+    def test_i493_deleting_a_contract_check_script_is_still_a_deleted_test(self) -> None:
+        # A guard, green on the base too: the rule for deleted test files does not change.
+        line = self.lc4(i493_added_then("scripts/check-contract.sh", [I493_NEGATIVE_ASSERTION]))
+        self.assertIn("test file deleted: scripts/check-contract.sh", line)
+
+    def test_i493_an_assertion_removed_from_a_contract_check_script_still_lowers_the_count(self) -> None:
+        # A guard, green on the base too: the assertion count reads shell scripts as before.
+        line = self.lc4(i493_added_then("scripts/check-contract.sh", [I493_NEGATIVE_ASSERTION, "assert test -f calc.py"], [I493_NEGATIVE_ASSERTION]))
+        self.assertIn("assertions fell from 4 to 3", line)
+
+    def test_i493_the_pack_is_past_1_26_0_and_the_history_keeps_the_1_26_0_script(self) -> None:
+        # The rule changed the script, so the pack version moved past 1.26.0 (lifecycle/AGENTS.md) and `ham rules init` can still replace an unedited
+        # 1.26.0 copy. Nothing here names the current version, so a later `lock.py --write --version X` or `--backfill-history` keeps it true.
+        life = REPO / "lifecycle"
+        lock = json.loads((life / "pack.lock.json").read_text(encoding="utf-8"))
+        history = json.loads((life / "pack.history.json").read_text(encoding="utf-8"))["files"]
+        path = ".agents/skills/lifecycle-check/scripts/lifecycle_check.py"
+        self.assertGreater(tuple(int(n) for n in lock["version"].split(".")), (1, 26, 0))
+        self.assertEqual(lock["files"][path], hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
+        self.assertEqual(history[path].get("7a136b3943a64fb4d00020197b58010eb8bc108466656e1938e9c5ab550cf111"), "1.26.0", "the 1.26.0 text of the script")
 
 
 class ScriptShapeCase(unittest.TestCase):

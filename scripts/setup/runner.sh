@@ -113,6 +113,11 @@ RN_LOCK_DEPLOYS=""
 # another setup reads it from that setup's lock (rn_lock_adopt, rn_lock_sync), whatever it was given itself: it keeps a line it found and never adds one, because the
 # deploy of a lock without the line was started without the refusal of new worker runtime versions.
 RN_LOCK_STARTS=""
+# RN_LOCK_ACTIVE is `yes` while the lock this run holds carries the line active=yes (issue 1247 part B): the deploy under such a lock takes the rule of
+# --allow-active-runs (deploy.py LOCK_ACTIVE_LINE) and makes a new worker runtime version while runs are active, refusing only a run whose worker the stage can no
+# longer serve. A run that takes a lock of its own sets it from --allow-active-runs (rn_lease_take, rn_lease_take_soft); a run that follows the build of another setup
+# reads it from that setup's lock (rn_lock_adopt, rn_lock_sync) and never adds it, as it never adds starts=yes.
+RN_LOCK_ACTIVE=""
 RN_LOCK_AT=0
 # RN_LOCK_OPEN is 1 when the lock in the account says deploys=no as far as this run knows: it wrote the lock that way, or read it so.
 RN_LOCK_OPEN=0
@@ -796,6 +801,8 @@ rn_lock_value() {
   # --allow-new-runs of the setup that took the lock. The stage's API service starts runs under a lock with this exact line, and the deploy under it makes no
   # new worker runtime version.
   [ "$RN_LOCK_STARTS" != yes ] || printf '\nstarts=yes'
+  # issue 1247: --allow-active-runs of the setup that took the lock; the deploy under it takes the rule of that option
+  [ "$RN_LOCK_ACTIVE" != yes ] || printf '\nactive=yes'
   [ -z "${2:-}" ] || printf '\nmark=%s' "$2"
   [ -z "$RN_LOCK_PARTIES" ] || printf '\nparties=%s' "$RN_LOCK_PARTIES"
 }
@@ -920,6 +927,9 @@ rn_lock_adopt() {
   # The lock's own line says whether the stage starts runs under it, whatever this run was given: kept when it is there, never added when it is not
   RN_LOCK_STARTS=""
   [ "$(rn_lock_get starts)" != yes ] || RN_LOCK_STARTS=yes
+  # issue 1247: the lock's own line active=yes, kept when it is there, never added
+  RN_LOCK_ACTIVE=""
+  [ "$(rn_lock_get active)" != yes ] || RN_LOCK_ACTIVE=yes
 }
 
 # rn_lock_starts_said: this run attached to the build of another setup after its plan was printed (that setup took the lock in the same moment), so what the plan said
@@ -1203,6 +1213,9 @@ rn_lease_take() {
   # The lock this run takes lets the stage start runs when the run was given --allow-new-runs; a lock it adopts in the loop below says so itself (rn_lock_adopt)
   RN_LOCK_STARTS=""
   [ "${ALLOW_NEW_RUNS:-0}" != 1 ] || RN_LOCK_STARTS=yes
+  # issue 1247: the same for --allow-active-runs and the line active=yes
+  RN_LOCK_ACTIVE=""
+  [ "${ALLOW_ACTIVE_RUNS:-0}" != 1 ] || RN_LOCK_ACTIVE=yes
   while :; do
     tries=$((tries + 1))
     [ "$RN_MODE" != stale ] || rn_lock_replace_stale
@@ -1250,6 +1263,8 @@ rn_lease_take_soft() {
   # A lock of this run's own, so its line is this run's option
   RN_LOCK_STARTS=""
   [ "${ALLOW_NEW_RUNS:-0}" != 1 ] || RN_LOCK_STARTS=yes
+  RN_LOCK_ACTIVE=""
+  [ "${ALLOW_ACTIVE_RUNS:-0}" != 1 ] || RN_LOCK_ACTIVE=yes
   [ "$RN_MODE" != stale ] || rn_lock_replace_stale
   # the two handlers and the mark stand before the create, as in rn_lease_take
   RN_LOCK_MAYBE=1
@@ -1290,6 +1305,8 @@ rn_lock_sync() {
   fi
   # The line starts=yes of the lock is kept by every setup that writes it again, and no write of this run adds it to a lock it adopted without it
   [ "$(rn_lock_get starts)" != yes ] || RN_LOCK_STARTS=yes
+  # issue 1247: so is the line active=yes
+  [ "$(rn_lock_get active)" != yes ] || RN_LOCK_ACTIVE=yes
   RN_LOCK_PARTIES=""
   if rn_lock_others; then RN_LOCK_PARTIES="$RN_LOCK_OTHERS,$(uname -n):$$@$RN_LOCK_STARTED"; fi
   return 0

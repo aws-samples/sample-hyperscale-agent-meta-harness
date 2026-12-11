@@ -286,6 +286,11 @@ pub fn route_with(table: &[Entry], text: &str, ctx: &RouteContext) -> RouteOutco
 /// `ham "<prompt>" ... --direct` as the shell parses it; only a new run opens the form.
 fn start_form(words: &[String]) -> RouteOutcome {
     match parse(words) {
+        // Issue 567: the form has no place for tags, and opening it would drop them without a word.
+        Ok(Invocation {
+            command: Command::StartDirect(args),
+            ..
+        }) if !args.tags.is_empty() => refuse(crate::command::TAG_IN_A_SHELL),
         Ok(Invocation {
             command: Command::StartDirect(args),
             ..

@@ -48,6 +48,8 @@ The dispatcher library provides pure helpers and AgentCore calls. The `run-sessi
   one more object, the bundle the run started from, which a saved copy may need and the stopped session's storage may no longer hold; the caller names it only
   with a saved copy to fetch. No other object, no listing, no internal API and no model. A bucket or key that could name more than one object is
   `PolicyError::BadObject`.
+- `items::agent_item_for(d, nonce, policy, row)` (issue 1247 part B; `tests/items.rs` `i1247_`): the Agent item of a run whose image is `row` of
+  `harness_protocol::image_rows`: `harnessControls`, `features` and `creds.outputPinsRequired` are that image's. `agent_item` is `agent_item_for` of this build's row.
 - Credentials and nonces are never printed or logged. The Agent item stores only the nonce SHA-256.
 - Tests never call AWS. `tests/aws_calls.rs` drives the real SDK client over recorded HTTP exchanges using `StaticReplayClient`. It reads what each call put on the wire.
 

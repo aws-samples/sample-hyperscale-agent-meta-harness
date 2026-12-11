@@ -182,7 +182,7 @@ fn detail() -> Msg {
         "objective": "Build a todo API with tests", "tokensUsed": 113000, "costUsd": 0.14
     }))
     .unwrap();
-    Msg::Detail(Ok(d))
+    Msg::Detail(Ok(Box::new(d)))
 }
 
 fn conversation(steps: u32) -> Vec<Envelope> {

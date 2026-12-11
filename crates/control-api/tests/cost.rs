@@ -12,15 +12,9 @@ use std::collections::BTreeMap;
 const RUN: &str = "01M3FQCYQKGQNSYW8H5F72X81Y";
 const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
 
-/// The models of `engine/catalog/models.json` that have no price row yet. A model belongs here only until its row is added,
-/// and the test below fails the day it is: remove it from this list then.
-/// GLM 5.3, and GPT-6.2 Sol and GPT-6.2 Astra: Bedrock has published no price for the two new models, so they get no row, and a
-/// run on one of them shows its cost as unknown. A row is added from Bedrock's own price, never from the maker's list price.
-const UNPRICED: [&str; 3] = [
-    "us.zai.glm-5.3",
-    "us.openai.gpt-6.2-sol",
-    "us.openai.gpt-6.2-astra",
-];
+/// The models of `engine/catalog/models.json` that have no price row. A new model gets its row from Bedrock's own price on the
+/// day of its smoke record, never from the maker's list price.
+const UNPRICED: [&str; 0] = [];
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 2e-6
@@ -182,9 +176,10 @@ fn the_runs_cost_is_its_turns_usage_by_model_and_engine() {
         turn(2, "ghost", Some(two.clone())),
         turn(3, "direct", Some(two)),
     ];
-    let c = run_cost(&[agent("us.zai.glm-5.3")], &t2, &BTreeMap::new(), pinned()).unwrap();
+    let no_row = "us.example.model-without-a-row";
+    let c = run_cost(&[agent(no_row)], &t2, &BTreeMap::new(), pinned()).unwrap();
     assert_eq!(c.turns_without_usage, 2);
-    assert_eq!(c.unpriced_models, ["us.zai.glm-5.3"]);
+    assert_eq!(c.unpriced_models, [no_row]);
     assert_eq!(c.lines[0].usd, 0.0);
 }
 

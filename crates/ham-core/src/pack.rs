@@ -1,6 +1,7 @@
 //! The lifecycle pack as the client carries it.
 //!
-//! The pack is one contract (`AGENTS.md`) in three texts and seven skills (`.agents/skills/lifecycle-<step>/SKILL.md`, one with a script).
+//! The pack is one contract (`AGENTS.md`) in three texts and eight skills (`.agents/skills/lifecycle-<name>/SKILL.md`, one with a script): one
+//! per step of the contract and the on-call skill `lifecycle-adr`, which no step names.
 //! `ham` carries the bytes in the binary, so an install needs no network and no repository checkout: the contract is
 //! [`CONTRACT`] (`assets/lifecycle-rules.md`, byte for byte `lifecycle/pack/AGENTS.md`: the `auto` text), with [`CONTRACT_FULL`] and
 //! [`CONTRACT_QUICK`] beside it,
@@ -76,6 +77,7 @@ macro_rules! pack_file {
 
 /// Every file of the pack, in path order.
 pub const FILES: &[PackFile] = &[
+    pack_file!(".agents/skills/lifecycle-adr/SKILL.md"),
     pack_file!(".agents/skills/lifecycle-build-test/SKILL.md"),
     pack_file!(".agents/skills/lifecycle-check/SKILL.md"),
     pack_file!(".agents/skills/lifecycle-check/scripts/lifecycle_check.py"),
@@ -90,7 +92,9 @@ pub const FILES: &[PackFile] = &[
     pack_file!("AGENTS.md"),
 ];
 
-/// The order the steps run in and the rule number each skill body gets when it is rendered as a rule (`21-lifecycle-research.md` ...).
+/// The order the steps run in and the rule number each skill body gets when it is rendered as a rule (`21-lifecycle-research.md` ...). The last
+/// row is no step of the contract: `adr` is an on-call skill that an engine opens by its description, numbered after
+/// the steps so that the names of the seven step rules stay as they were.
 pub const STEPS: &[(&str, u32)] = &[
     ("research", 21),
     ("context", 22),
@@ -99,6 +103,7 @@ pub const STEPS: &[(&str, u32)] = &[
     ("loop", 25),
     ("delivery", 26),
     ("check", 27),
+    ("adr", 28),
 ];
 
 /// The pack's files in path order.
@@ -239,7 +244,7 @@ pub fn skill_names() -> Vec<String> {
         .collect()
 }
 
-/// Whether `name` is one of the pack's seven skill names.
+/// Whether `name` is one of the pack's eight skill names.
 pub fn is_skill_name(name: &str) -> bool {
     skill_rule_name(name).is_some()
 }
@@ -254,7 +259,7 @@ pub fn skill_rule_name(skill_name: &str) -> Option<String> {
 }
 
 /// Every pack skill rendered as a rule, in step order (route T0b). A skill that cannot be rendered is left out; the tests hold the pack to
-/// seven.
+/// eight.
 pub fn skills_as_rules() -> Vec<RuleFile> {
     let skills = skills();
     STEPS

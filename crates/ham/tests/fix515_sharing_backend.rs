@@ -500,6 +500,30 @@ async fn fix515_a_new_run_with_no_backend_chosen_reads_and_switches_no_account()
     assert!(!calls.iter().any(|c| c.contains(" POST ")), "{calls:#?}");
 }
 
+/// Issue 1268: a held start (`--after`) of the composer that names no backend starts on the backend that holds the run it waits for, so the account
+/// read and switched is that backend's, not the one of `default_backend`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1268_a_held_start_reads_and_switches_the_account_of_the_backend_of_the_run_it_waits_for()
+{
+    let log = Log::default();
+    let api = Api::new(backends(&[WORK, LAB], Some("work"), "lab", &log).await);
+    let env = env_with("composer-held", true);
+    let msg = submit_msg_with_env(
+        &api,
+        &args(&["--after", SOURCE_RUN]),
+        "fix515-nonce",
+        None,
+        &env,
+    )
+    .await;
+    let calls = calls(&log);
+    let Msg::StartedWith { note, .. } = msg else {
+        panic!("the start did not answer with a line: {msg:?}")
+    };
+    only_this_account(&calls, LAB, "work", "/v1/direct/runs?duringUpdate=wait");
+    names_only(&note, LAB, WORK);
+}
+
 /// The question of the composer (the setting off) names the account and the Region of the backend the run would start on, and reads no other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fix515_the_question_names_the_account_of_the_backend_the_run_would_start_on() {

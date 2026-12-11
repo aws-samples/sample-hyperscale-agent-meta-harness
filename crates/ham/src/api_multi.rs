@@ -57,6 +57,15 @@ impl<P: ControlPlane> Api<P> {
         a
     }
 
+    /// This Api aimed at no backend: a read of the list goes to every backend, and a call about a run to the backend that holds it (issue
+    /// 757: the runs of a ticket, read for a start that `backends::aim` aimed at one backend).
+    #[must_use]
+    pub fn unaimed(&self) -> Self {
+        let mut a = self.clone();
+        a.target = None;
+        a
+    }
+
     /// The backend this Api is aimed at, if it is aimed at one.
     pub fn target(&self) -> Option<&str> {
         self.target.as_deref()
@@ -124,6 +133,56 @@ impl<P: ControlPlane> Api<P> {
         Ok((rows, false))
     }
 
+    /// The search of the open box over every backend (issue 1271): `GET /v1/search` of each backend at once, each with the deadline of a read the
+    /// person asked for, and each backend's answer or the words of its failure, in the order of the backends. `None` when this Api names a backend
+    /// or the plane holds one: the caller sends the one search of before ([`Api::search_runs`]).
+    pub(crate) async fn search_each_backend(
+        &self,
+        query: &ham_core::runsearch::SearchQuery,
+    ) -> Option<Vec<crate::tui::search_merge::BackendAnswer>> {
+        let aliases = self.multi_aliases()?;
+        let deadline = self.list_deadlines.1;
+        let mut set = tokio::task::JoinSet::new();
+        for (i, alias) in aliases.iter().cloned().enumerate() {
+            let api = self.on(&alias).with_retry(Retry {
+                attempts: 2,
+                base: Duration::from_millis(200),
+            });
+            let query = query.clone();
+            set.spawn(async move {
+                let r = match tokio::time::timeout(deadline, api.search_runs(&query)).await {
+                    Ok(r) => r.map_err(|e| e.to_string()),
+                    Err(_) => {
+                        api.plane.note_slow(&alias);
+                        Err(format!("no answer in {} s", deadline.as_secs().max(1)))
+                    }
+                };
+                (i, r)
+            });
+        }
+        let mut results: Vec<Option<Result<_, String>>> =
+            (0..aliases.len()).map(|_| None).collect();
+        while let Some(joined) = set.join_next().await {
+            if let Ok((i, r)) = joined {
+                results[i] = Some(r);
+            }
+        }
+        Some(
+            aliases
+                .into_iter()
+                .zip(results)
+                .map(|(alias, r)| {
+                    (
+                        alias,
+                        r.unwrap_or_else(|| {
+                            Err("the search stopped before it answered".to_string())
+                        }),
+                    )
+                })
+                .collect(),
+        )
+    }
+
     /// The merged rows of every backend and whether more exist than they show. `all` reads every page of every backend; otherwise the newest
     /// page of each is merged with the watermark. A backend that fails, is slow or is paused (its login lapsed, on a timer read) contributes
     /// the rows of its last good read, marked stale, or none; the read fails only when no backend gave anything and some failed.
@@ -133,6 +192,32 @@ impl<P: ControlPlane> Api<P> {
         all: bool,
         timer: bool,
     ) -> Result<(Vec<RunRow>, bool), ApiError> {
+        self.multi_rows_noting(aliases, all, timer)
+            .await
+            .map(|(rows, more, _)| (rows, more))
+    }
+
+    /// Issue 757: [`Api::multi_rows`] of every page, with each backend whose own read failed and why, in config order: its rows are none or
+    /// the ones of an earlier read. A failure the backend's health does not show (a 4xx of the service, a body that does not parse) is
+    /// named too, so the same-ticket check never takes such a list for a whole one.
+    pub async fn every_backend_rows(
+        &self,
+    ) -> Result<(Vec<RunRow>, Vec<(String, String)>), ApiError> {
+        match self.multi_aliases() {
+            Some(aliases) => self
+                .multi_rows_noting(aliases, true, false)
+                .await
+                .map(|(rows, _, failed)| (rows, failed)),
+            None => self.list_run_rows().await.map(|rows| (rows, Vec::new())),
+        }
+    }
+
+    async fn multi_rows_noting(
+        &self,
+        aliases: Vec<String>,
+        all: bool,
+        timer: bool,
+    ) -> Result<(Vec<RunRow>, bool, Vec<(String, String)>), ApiError> {
         if !timer {
             self.plane.retry_down();
         }
@@ -145,10 +230,11 @@ impl<P: ControlPlane> Api<P> {
         let mut results: Vec<Option<BackendRead>> = (0..aliases.len()).map(|_| None).collect();
         for (i, alias) in aliases.iter().cloned().enumerate() {
             if timer && self.plane.paused(&alias) {
+                let reason = paused_reason(self.plane.backend_view().as_ref(), &alias);
                 results[i] = Some(Err(ApiError::Transport(TransportError::Local(
                     Local::BackendDown {
                         alias: alias.clone(),
-                        reason: "its sign-in has lapsed; this read leaves it alone".to_string(),
+                        reason,
                     },
                 ))));
                 continue;
@@ -223,12 +309,35 @@ impl<P: ControlPlane> Api<P> {
         }
         if all {
             let rows: Vec<MergedRow<RunRow>> = merge_all(pages);
-            return Ok((rows.into_iter().map(|m| m.payload).collect(), false));
+            return Ok((
+                rows.into_iter().map(|m| m.payload).collect(),
+                false,
+                failures,
+            ));
         }
         let merged = merge_first(pages);
         Ok((
             merged.rows.into_iter().map(|m| m.payload).collect(),
             merged.has_more,
+            failures,
         ))
+    }
+}
+
+/// Why a timer read leaves `alias` alone (issue 1271), from the health the view holds: a backend whose credentials failed is
+/// worded by [`ham_core::backends::credentials_cause`], so a profile that cannot be used (issue 1272) is never called a lapsed sign-in; a
+/// backend the gateway refused says so.
+fn paused_reason(view: Option<&ham_core::backends::BackendView>, alias: &str) -> String {
+    use ham_core::backends::{CredentialsCause, Health, credentials_cause};
+    match view.and_then(|v| v.info(alias)).map(|i| &i.health) {
+        Some(Health::SignedOut { fix })
+            if credentials_cause(fix) == CredentialsCause::NotUsable =>
+        {
+            "its profile cannot be used; this read leaves it alone".to_string()
+        }
+        Some(Health::Refused(_)) => {
+            "the stage refused its caller; this read leaves it alone".to_string()
+        }
+        _ => "its sign-in has lapsed; this read leaves it alone".to_string(),
     }
 }

@@ -13,13 +13,13 @@ use harness_protocol::common::Usage;
 use harness_protocol::direct::{
     ComputeMode, DIRECT_AGENT_ID, SESSION_END_REQUESTED, SessionEnded, message_preview,
 };
-use harness_protocol::envelope::Envelope;
+use harness_protocol::envelope::{Authority, Envelope};
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::messages::{
     ClaimRequest, ClaimResponse, HistoryRequest, HistoryResponse, MessageNotice, OutcomeRequest,
     OutcomeResponse, SealRequest, SealResponse, SessionAck, SessionReport,
 };
-use harness_protocol::store::{AgentItem, CompletionKeyCheck, CredsBinding, TurnItem};
+use harness_protocol::store::{AgentItem, CompletionKeyCheck, CredsBinding, TurnItem, event_shard};
 use harness_protocol::transcript::TranscriptSummary;
 use message_ledger::LedgerError;
 use serde::Serialize;
@@ -64,6 +64,17 @@ pub trait Store: Send + Sync {
         agent: &str,
         events: &[Envelope],
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    /// Issue 308: the newest stored event id of `EVT#<run>#<shard>` (the largest sort key), `None` for a shard that holds no event. The
+    /// heartbeat answer carries it as `shardTail`, so a new session's agentd seeds its event id generator with it. Defaults to none: a
+    /// store that cannot read the shard leaves the member out, and the heartbeat is answered as before.
+    fn shard_tail(
+        &self,
+        run: &str,
+        shard: u8,
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send {
+        let _ = (run, shard);
+        async { Ok(None) }
+    }
     /// Issue 1262: keeps `item` as the newest decision records of its run's agent (`RUN#<run>` / `DECISIONS#<agent>`), unless the stored item
     /// came from a later event (its `eventId` is greater): one conditional write, so a batch that arrives late never replaces a newer set.
     /// Defaults to doing nothing: a store without the item keeps no records, and the events are stored all the same.
@@ -585,7 +596,26 @@ async fn heartbeat<S: Store, M: Minter, C: Callbacks>(
         Ok(None) => {}
         Err(e) => log.push(format!("heartbeat turn {}: {e}", req.turn)),
     }
-    json(200, &HeartbeatResponse { ok: true })
+    // Issue 308: the newest stored event id of the caller's own shard. The run and the agent are the caller's (`same_caller` held above), so
+    // no request names another shard. A failed read is a diagnostic and leaves the member out.
+    let shard = event_shard(Authority::Agent, Some(&caller.agent_id));
+    let shard_tail = match deps.store.shard_tail(&caller.run_id, shard).await {
+        Ok(tail) => tail,
+        Err(e) => {
+            log.push(format!(
+                "heartbeat turn {}: shard tail of {}/{} not read: {e}",
+                req.turn, caller.run_id, caller.agent_id
+            ));
+            None
+        }
+    };
+    json(
+        200,
+        &HeartbeatResponse {
+            ok: true,
+            shard_tail,
+        },
+    )
 }
 
 /// The worker of the session the run is in gave notice, with the run's completion key, that the session is being ended. The
@@ -600,7 +630,15 @@ async fn session_ending<S: Store, M: Minter, C: Callbacks>(
 ) -> InternalResponse {
     let (ct, ctx) = match open_token(deps, &req.run_id, &req.agent_id, req.turn).await {
         Ok(Some(t)) => t,
-        Ok(None) => return json(200, &HeartbeatResponse { ok: true }),
+        Ok(None) => {
+            return json(
+                200,
+                &HeartbeatResponse {
+                    ok: true,
+                    shard_tail: None,
+                },
+            );
+        }
         Err(e) => return store_failure(&e),
     };
     match deps
@@ -639,7 +677,13 @@ async fn session_ending<S: Store, M: Minter, C: Callbacks>(
     {
         log.push(format!("heartbeat turn {} (ending): {e}", req.turn));
     }
-    json(200, &HeartbeatResponse { ok: true })
+    json(
+        200,
+        &HeartbeatResponse {
+            ok: true,
+            shard_tail: None,
+        },
+    )
 }
 
 /// A run is a list of slices (turn n is slice n), and `start-session` moves the Agent item to the new slice, with a new session id and

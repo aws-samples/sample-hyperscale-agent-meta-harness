@@ -99,6 +99,8 @@ mod controls;
 
 mod creds_binding;
 
+mod d567afix_refused_storage_writes;
+
 mod direct_label_for;
 
 mod engine;
@@ -155,8 +157,6 @@ mod i1146_uploads;
 
 mod i1148_left_out;
 
-mod i1233_message_not_delivered;
-
 mod i1151_content_filter_switch_member;
 
 mod i1157_uploads_member;
@@ -177,10 +177,21 @@ mod i1212_model_quota_member;
 
 mod i1217_fetch_base;
 
+mod i1233_message_not_delivered;
+
 mod i1235_run_completed_goal_stop;
+
 mod i1250_maxfail_collection;
 
 mod i1262_decisions;
+
+mod i1291_review_prompt_no_time_box;
+
+mod i308_heartbeat_tail;
+
+mod i567_week_raise;
+
+mod i602_code_search_spellings;
 
 mod i775_no_stand_in;
 

@@ -492,6 +492,12 @@
         "outcome": {
           "$ref": "#/$defs/DirectOutcome"
         },
+        "refusedStorageWrites": {
+          "description": "Protocol 1.84.0: how many writes the run's session storage refused while the run worked, as the worker counted them\n(the refused writes of its storage watch). 0 is left out, so the evidence of every run without a refusal, and of every run of a worker\nthat predates the member, is byte for byte what it was. The end event's detail stays as it is. A later run makes the worker count it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "review": {
           "anyOf": [
             {

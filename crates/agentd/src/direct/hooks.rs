@@ -41,7 +41,8 @@
 //!   run can still continue: the prompt was answered (or an interrupt was acknowledged), nothing failed before it, the user's cancel is
 //!   not up and time is left.
 //! - Votes: modules are asked in registration order. [`TurnVote::Stop`] ends the poll at once (modules after it are not asked, so a module
-//!   that claims something when it votes claims nothing). A [`TurnVote::Prompt`] is kept, a later one replaces it, so the last module has
+//!   that claims something when it votes claims nothing), and so does [`TurnVote::StopUnlessAsked`].
+//!   A [`TurnVote::Prompt`] is kept, a later one replaces it, so the last module has
 //!   priority among prompts; [`TurnVote::Done`] changes nothing. The order is in [`Hooks::standard`] and in `AGENTS.md`.
 //! - A module that votes [`TurnVote::Wait`] says the engine is still working by itself. The modules asked after it at that turn end read
 //!   `TurnEnd.engine_working`: a prompt one of them votes replaces the wait and goes to a busy engine, which takes it behind the
@@ -741,6 +742,14 @@ pub enum TurnVote {
     Prompt(String),
     /// End the run now. It reads "stopped" with this detail (`stopped_other`, [`crate::direct::classify::stopped_by_module`]).
     Stop { detail: String },
+    /// Issue 461: a [`TurnVote::Stop`] that the driver's own question rule goes before. At a turn end the driver honours it as a `Stop`
+    /// when the run has no answer window (the request's or the stage's wait is 0), so such a run ends as it did, and when the stage does
+    /// not classify as `stopped_no_changes` (a changed file, or a last answered prompt that ended `max_tokens`, `refusal`,
+    /// `max_turn_requests` or another stop, asks nothing); otherwise the driver judges the stop as it judges any (`input::assess`): it asks
+    /// the person when questions and time are left, and otherwise the run is about to end. At the seal it is a `Stop` with these words, and the
+    /// lead sentence of the question's end (the person's finish, a window nobody answered) is left out, so the detail is the module's alone.
+    /// A poll ends at it as at a `Stop`.
+    StopUnlessAsked { detail: String },
     /// The engine is still working on its own (a loop it started: the goal loop) and the run must not end yet. The driver keeps the run open:
     /// it reads the engine's pipe for `until` (what it reads reaches the collector and the wire tap), applies the deadline, the silence limit
     /// and the user's cancel as it does for a prompt, and then asks the modules again (the last message of the run is the one the engine said
@@ -1470,7 +1479,7 @@ impl Hooks {
                 .await;
             match asked {
                 Ok(TurnVote::Done) => {}
-                Ok(stop @ TurnVote::Stop { .. }) => {
+                Ok(stop @ (TurnVote::Stop { .. } | TurnVote::StopUnlessAsked { .. })) => {
                     *i.prompt_by.lock().unwrap_or_else(|p| p.into_inner()) = None;
                     return (stop, working);
                 }

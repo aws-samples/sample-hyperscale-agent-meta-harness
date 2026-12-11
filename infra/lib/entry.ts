@@ -25,7 +25,9 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
   if (!/^(0|[1-9][0-9]*)$/.test(revision)) {
     throw new Error(`${workerRevision.name} must be a non-negative integer, got "${revision}"`);
   }
-  const context = JSON.parse(env.CDK_CONTEXT_JSON ?? "{}") as { stage?: string };
+  const context = JSON.parse(env.CDK_CONTEXT_JSON ?? "{}") as { stage?: string; liveVersions?: string };
+  // Issue 1247 part B: `cdk -c liveVersions=<json>` (scripts/lib/deploy.py `make_version_before_live`): the version each runtime's `live` stays on for one pass.
+  const liveVersions = context.liveVersions === undefined ? undefined : JSON.parse(String(context.liveVersions)) as Record<string, string>;
   // Issue 1168: the stage name, `HAMH_STAGE_NAME` or the context `stage` (`cdk -c stage=<name>`, which scripts/deploy.sh and scripts/teardown.sh pass); unset is direct.
   // cdk.json gives every call the context `stage: direct`, the default, so that word in the context gives way to the variable. Another name in the context and a
   // different name in the variable stop the synth by name, so a deploy never builds one stage under the name of another.
@@ -81,7 +83,7 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
   for (const [member, suffix] of [
     ["logRetentionDays", "LOG_RETENTION_DAYS"], ["providerSilenceS", "PROVIDER_SILENCE_S"], ["prCheckMinutes", "PR_CHECK_MINUTES"], ["prCheckCompute", "PR_CHECK_COMPUTE"], ["instancesTypes", "INSTANCES_TYPES"],
     ["instancesRootFreeGiB", "INSTANCES_ROOT_FREE_GIB"], ["instancesWorkspaceGiB", "INSTANCES_WORKSPACE_GIB"], ["instancesLifetimeS", "INSTANCES_LIFETIME_S"],
-    ["instancesIdleS", "INSTANCES_IDLE_S"], ["vpcCidr", "VPC_CIDR"],
+    ["instancesIdleS", "INSTANCES_IDLE_S"], ["vpcCidr", "VPC_CIDR"], ["releaseLabelReadMs", "RELEASE_LABEL_READ_MS"],
   ] as const) {
     const word = trimSetting(lookupEnv(env, suffix) ?? "");
     if (word !== "") words[member] = word;
@@ -100,5 +102,6 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
     ...(instances === "" ? {} : { computeInstances: instances }),
     ...(testStorageRefusal === "" ? {} : { testStorageRefusal }),
     ...(Object.keys(words).length === 0 ? {} : { settings: words }),
+    ...(liveVersions === undefined ? {} : { liveVersions }),
   };
 }

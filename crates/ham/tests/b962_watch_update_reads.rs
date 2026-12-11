@@ -591,6 +591,9 @@ impl Update {
             terminal: true,
             ask,
             backend_recheck: Duration::ZERO,
+            stage_profile: None,
+            stage_region: None,
+            stage_name: None,
         };
         let req = ham::update::Request {
             check: how.check,

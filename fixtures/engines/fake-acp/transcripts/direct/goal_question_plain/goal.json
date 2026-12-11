@@ -1,0 +1,11 @@
+{
+  "transcripts": "gave_up_no_change",
+  "gap_ms": 300,
+  "repeat_last": true,
+  "rounds": [
+    {
+      "text": "Should percent_change return a fraction or a percent? I cannot tell from the task.",
+      "iterations": 1
+    }
+  ]
+}

@@ -121,6 +121,12 @@ pub fn direct_run_request(
         test_command: inputs.test_command,
         // Issue 1245: the session of a coordinator's watch the run joins; absent sends the request of 1.81.0.
         watch_session: args.watch_session.clone(),
+        // Protocol 1.84.0: the person's tags of `--tag`, checked at the parse; none leaves the member out. The schedule of `--every`
+        // (row R43) is set by the start that sends it.
+        tags: args.tags.clone(),
+        schedule: None,
+        // Issue 757: the ticket `--ref <tracker>:<key>` names (the parse refused a ticket without its tracker); none sends no member.
+        external_ref: args.ticket.as_ref().and_then(|t| t.member().ok()),
     })
 }
 
@@ -428,6 +434,8 @@ impl ResolvedRun {
             .map(|mut r| {
                 // Issue 1145: the condition of `--start-at` or `--after`, as the flag gave it; none sends the request an older client sends.
                 r.start_when = self.args.start_when.clone();
+                // Row R43: the schedule of `--every`; none sends no member.
+                r.schedule = self.args.schedule.clone();
                 r
             })
     }

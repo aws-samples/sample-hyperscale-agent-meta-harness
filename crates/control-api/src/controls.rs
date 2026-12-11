@@ -242,17 +242,28 @@ pub async fn stop_run_work<S: Store, E: Execution>(
     Ok(report)
 }
 
-/// `POST /v1/runs/{runId}/cancel`; `discard` is the `?discard=true` query.
+/// `POST /v1/runs/{runId}/cancel`; `discard` is the `?discard=true` query. Row R43: `knows_schedules` is the query word
+/// `planned::SCHEDULE_QUERY` (`schedule=1`) of a client that knows schedules. A run that carries a schedule is a run of a series, and its
+/// cancel ends the series (the waiting run is the series' only held run, and a run that started holds no next run any more); a client
+/// without the word cannot say that to its user, so such a cancel is answered 409 `schedule-needs-update` and nothing changes.
 pub(crate) async fn cancel<S: Store, B: Blobs, E: Execution>(
     run_id: &str,
     caller: &str,
     discard: bool,
+    knows_schedules: bool,
     deps: &Deps<S, B, E>,
 ) -> Reply {
     let mut run = match run_of(&deps.store, run_id, caller).await {
         Ok(r) => r,
         Err(reply) => return reply,
     };
+    if run.schedule.is_some() && !knows_schedules && run.status == GoalStatus::Active {
+        return error(
+            409,
+            harness_protocol::planned::SCHEDULE_NEEDS_UPDATE_CODE,
+            harness_protocol::planned::SCHEDULE_NEEDS_UPDATE,
+        );
+    }
     let mut to = match transition(run_id, run.status) {
         Ok(t) => t,
         Err(reply) => return reply,

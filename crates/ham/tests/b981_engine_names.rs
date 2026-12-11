@@ -421,7 +421,7 @@ fn answer_about(id: &str, status: &str, engine: Option<&str>) -> Msg {
         "summary": row_json(id, status, engine), "tokensUsed": 0, "costUsd": 0.0, "links": {}
     }))
     .unwrap();
-    Msg::Detail(Ok(detail))
+    Msg::Detail(Ok(Box::new(detail)))
 }
 
 /// What the service can say of a run's engine, and the name the screen must then read before the run's session has said a word: the

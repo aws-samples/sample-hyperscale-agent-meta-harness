@@ -47,6 +47,13 @@
 //!   completed tool call. As many fruitless switches as there are usable routes (at most [`FRUITLESS_MAX`]) put the ladder on hold:
 //!   it stops switching, waits and probes the route the user chose, and switches only to a route that answers. A completed tool call
 //!   ends the hold. The hold is not a stop: the run waits until its deadline or the user's cancel.
+//! * Issue 135: a session on a route of a vendor whose encrypted reasoning is bound to the Region that wrote it
+//!   ([`LadderPolicy::region_bound_vendors`], from the rows of `region_bound.json`, [`region_rules`]: openai today) never takes a switch of a pair kind
+//!   ([`pair_kinds`]: `global.` on either side, another `region`, to or from Mantle) that its row holds Region-bound
+//!   ([`RegionRule::refuses`]). Before the ladder picks a target, every such route is out for the rest of the ladder, and the next switch
+//!   record says which and why ([`Ladder::take_region_note`]); when no route is left, the loop says it at the stop
+//!   ([`Ladder::take_region_note`] read by `retry::region_stop`). The route a ladder starts on is never screened, so a fresh session may
+//!   start on any route. A vendor with no row switches as before.
 
 use crate::acp::AcpError;
 use crate::direct::engine_stop::StageFacts;
@@ -129,6 +136,279 @@ pub fn vendor_of(id: &str) -> Option<&str> {
     (word && !model.is_empty()).then_some(vendor)
 }
 
+/// Issue 135: what a record says of one kind of switch for one vendor: whether the conversation's encrypted reasoning survives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The switch breaks the conversation, or no record says it does not: the session never takes it mid-session.
+    Bound,
+    /// A record shows the conversation survives the switch.
+    Safe,
+}
+
+/// A switch can be of several kinds at once ([`pair_kinds`]); its `control` kind (the same profile asked again) is
+/// [`RegionRule::control`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairKind {
+    /// The probe's `cross-profile`: one side is a `global.` profile, which may serve from any Region.
+    CrossProfile,
+    /// The probe's `cross-region`: the routes name different Regions.
+    CrossRegion,
+    /// The probe's `mantle-to-runtime`: from a Mantle route (`aws-mantle/...`) to a Bedrock runtime route.
+    MantleToRuntime,
+    /// The probe's `runtime-to-mantle`: from a Bedrock runtime route to a Mantle route.
+    RuntimeToMantle,
+}
+
+impl PairKind {
+    pub const ALL: [PairKind; 4] = [
+        PairKind::CrossProfile,
+        PairKind::CrossRegion,
+        PairKind::MantleToRuntime,
+        PairKind::RuntimeToMantle,
+    ];
+}
+
+/// Issue 135: one row of the Region-bound list ([`region_rules`], from `region_bound.json`): the verdict of each pair kind for one vendor ([`vendor_of`]), and where it comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionRule {
+    pub vendor: &'static str,
+    /// The probe's `control`: whether a geo profile such as `us.` is one Region. `Safe` is the assumption that it is (a switch between
+    /// two `us.` profiles in one Region stays in it); `Bound` is the probe's `control-refused-region` (the profile moved Region on its
+    /// own), and then every switch between two geo profiles counts as crossing.
+    pub control: Verdict,
+    pub cross_profile: Verdict,
+    pub cross_region: Verdict,
+    pub mantle_to_runtime: Verdict,
+    pub runtime_to_mantle: Verdict,
+    /// The record the row stands on.
+    pub source: &'static str,
+}
+
+impl RegionRule {
+    /// A vendor with no record: every switch kind is Region-bound, and a `us.` profile is taken as one Region.
+    pub const fn unmeasured(vendor: &'static str) -> Self {
+        Self {
+            vendor,
+            control: Verdict::Safe,
+            cross_profile: Verdict::Bound,
+            cross_region: Verdict::Bound,
+            mantle_to_runtime: Verdict::Bound,
+            runtime_to_mantle: Verdict::Bound,
+            source: "no record",
+        }
+    }
+
+    pub fn verdict(&self, kind: PairKind) -> Verdict {
+        match kind {
+            PairKind::CrossProfile => self.cross_profile,
+            PairKind::CrossRegion => self.cross_region,
+            PairKind::MantleToRuntime => self.mantle_to_runtime,
+            PairKind::RuntimeToMantle => self.runtime_to_mantle,
+        }
+    }
+
+    /// True when a row binds the vendor to its Region in some way: some kind is `Bound`, or a geo profile is not one Region.
+    pub fn binds(&self) -> bool {
+        self.control == Verdict::Bound
+            || PairKind::ALL
+                .iter()
+                .any(|k| self.verdict(*k) == Verdict::Bound)
+    }
+
+    /// Whether this row keeps a session on `from` off `to`: a kind of the switch is `Bound`, or (with `control` `Bound`) both are geo
+    /// profiles and the ids differ.
+    pub fn refuses(&self, from: &Route, to: &Route) -> bool {
+        if from.id == to.id && from.region == to.region {
+            return false;
+        }
+        if self.control == Verdict::Bound && is_geo(&from.id) && is_geo(&to.id) {
+            return true;
+        }
+        pair_kinds(from, to)
+            .into_iter()
+            .any(|k| self.verdict(k) == Verdict::Bound)
+    }
+}
+
+/// Issue 135: the Region-bound list, the one data file `crates/agentd/src/direct/region_bound.json`, compiled in. A later measurement
+/// edits that file only; the ladder's code does not change ([`region_rules`] parses it once).
+///
+/// The file lists the vendors whose encrypted reasoning a provider may bind to the Region that wrote it, so that a conversation moved to a
+/// route that serves from another Region breaks. Each row names the pair kinds a record shows as safe (`safe`: `cross-profile`,
+/// `cross-region`, `mantle-to-runtime`, `runtime-to-mantle`); every kind it does not name is Region-bound. Two assumptions stand until a
+/// record says more: a `us.` profile is taken as one Region (`controlRefusedRegion` false), and a `global.` profile on either side crosses
+/// Regions ([`PairKind::CrossProfile`]). The file's `comment` says the same.
+///
+/// openai is listed on an earlier measurement outside this product, in which a mid-conversation switch of a GPT model's route between
+/// Regions failed with the provider's error "Encrypted content cannot be used in a different region from the one that created it."; it
+/// was not measured again for this product, so no kind of its row is safe. A vendor with no row switches as it always did.
+pub const REGION_BOUND_JSON: &str = include_str!("region_bound.json");
+
+/// The words of a pair kind in `region_bound.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum KindWord {
+    CrossProfile,
+    CrossRegion,
+    MantleToRuntime,
+    RuntimeToMantle,
+}
+
+impl From<KindWord> for PairKind {
+    fn from(w: KindWord) -> Self {
+        match w {
+            KindWord::CrossProfile => PairKind::CrossProfile,
+            KindWord::CrossRegion => PairKind::CrossRegion,
+            KindWord::MantleToRuntime => PairKind::MantleToRuntime,
+            KindWord::RuntimeToMantle => PairKind::RuntimeToMantle,
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RegionBoundRow {
+    vendor: String,
+    #[serde(default)]
+    safe: Vec<KindWord>,
+    #[serde(default)]
+    control_refused_region: bool,
+    #[serde(default)]
+    source: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegionBoundFile {
+    /// Required, so the file always says what fills it; agentd does not read it further.
+    #[serde(rename = "comment")]
+    _comment: String,
+    vendors: Vec<RegionBoundRow>,
+}
+
+/// Issue 135: the rows of a Region-bound file in the shape of `region_bound.json`; an error names what is wrong (an unknown member or
+/// pair kind, a missing `comment`, a blank or repeated vendor). The words of each row are kept for the life of the process, so that a row
+/// is a plain `Copy` value: the shipped file is parsed once ([`region_rules`]).
+pub fn parse_region_bound(text: &str) -> Result<Vec<RegionRule>, String> {
+    let file: RegionBoundFile =
+        serde_json::from_str(text).map_err(|e| format!("region_bound.json: {e}"))?;
+    let mut rules: Vec<RegionRule> = Vec::with_capacity(file.vendors.len());
+    for row in file.vendors {
+        if row.vendor.trim().is_empty() || rules.iter().any(|r| r.vendor == row.vendor) {
+            return Err(format!(
+                "region_bound.json: a blank or repeated vendor {:?}",
+                row.vendor
+            ));
+        }
+        let mut rule = RegionRule::unmeasured(Box::leak(row.vendor.into_boxed_str()));
+        for kind in row.safe {
+            match PairKind::from(kind) {
+                PairKind::CrossProfile => rule.cross_profile = Verdict::Safe,
+                PairKind::CrossRegion => rule.cross_region = Verdict::Safe,
+                PairKind::MantleToRuntime => rule.mantle_to_runtime = Verdict::Safe,
+                PairKind::RuntimeToMantle => rule.runtime_to_mantle = Verdict::Safe,
+            }
+        }
+        if row.control_refused_region {
+            rule.control = Verdict::Bound;
+        }
+        if let Some(source) = row.source {
+            rule.source = Box::leak(source.into_boxed_str());
+        }
+        rules.push(rule);
+    }
+    Ok(rules)
+}
+
+/// Issue 135: the rows of [`REGION_BOUND_JSON`], parsed on first use. The file is compiled in and the test
+/// `d135fix_the_region_bound_file_is_what_the_ladder_reads_and_names_the_probe` parses it, so a file that does not parse
+/// never ships.
+pub fn region_rules() -> &'static [RegionRule] {
+    static RULES: std::sync::OnceLock<Vec<RegionRule>> = std::sync::OnceLock::new();
+    RULES.get_or_init(|| {
+        parse_region_bound(REGION_BOUND_JSON).expect("the compiled-in region_bound.json parses")
+    })
+}
+
+/// Issue 135: the vendors of `rules` that a row binds to their Region ([`RegionRule::binds`]).
+pub fn region_bound_vendors_of(rules: &[RegionRule]) -> Vec<String> {
+    rules
+        .iter()
+        .filter(|r| r.binds())
+        .map(|r| r.vendor.to_string())
+        .collect()
+}
+
+/// Issue 135: the vendors `region_bound.json` binds to their Region: what a run's ladder screens for when no test sets other words.
+pub fn region_bound_vendors() -> Vec<String> {
+    region_bound_vendors_of(region_rules())
+}
+
+/// Strips the Mantle prefix of an id.
+fn runtime_id(id: &str) -> &str {
+    id.strip_prefix("aws-mantle/").unwrap_or(id)
+}
+
+fn is_mantle(id: &str) -> bool {
+    id.starts_with("aws-mantle/")
+}
+
+/// Whether an id is a `global.` inference profile, which may serve from any Region.
+fn is_global(id: &str) -> bool {
+    runtime_id(id).starts_with("global.")
+}
+
+/// Whether an id is a geo inference profile (`us.`, `eu.`, ...), not `global.`.
+fn is_geo(id: &str) -> bool {
+    runtime_id(id)
+        .split_once('.')
+        .is_some_and(|(p, _)| p != "global" && GEO_PREFIXES.contains(&p))
+}
+
+/// Issue 135: the pair kinds a switch from `from` to `to` is of: [`PairKind::CrossProfile`] when either side is a `global.` profile and
+/// the ids differ, [`PairKind::CrossRegion`] when the routes name different Regions, and the Mantle kinds when one side is a Mantle route
+/// and the other is not. A switch between two `us.` profiles in one Region is of no kind: a `us.` profile is taken as one Region (see
+/// [`REGION_BOUND_JSON`]).
+pub fn pair_kinds(from: &Route, to: &Route) -> Vec<PairKind> {
+    let mut kinds = Vec::new();
+    if from.id != to.id && (is_global(&from.id) || is_global(&to.id)) {
+        kinds.push(PairKind::CrossProfile);
+    }
+    if from.region != to.region {
+        kinds.push(PairKind::CrossRegion);
+    }
+    match (is_mantle(&from.id), is_mantle(&to.id)) {
+        (true, false) => kinds.push(PairKind::MantleToRuntime),
+        (false, true) => kinds.push(PairKind::RuntimeToMantle),
+        _ => {}
+    }
+    kinds
+}
+
+/// Issue 135: whether a switch from `from` to `to` may move the conversation to another Region: the routes name other Regions, or either
+/// is a `global.` profile ([`PairKind::CrossProfile`], [`PairKind::CrossRegion`]). A `us.` profile is taken as one Region.
+pub fn crosses_region(from: &Route, to: &Route) -> bool {
+    pair_kinds(from, to)
+        .iter()
+        .any(|k| matches!(k, PairKind::CrossProfile | PairKind::CrossRegion))
+}
+
+/// Issue 135: the detail of a switch record with the reason routes were left out: the failure first, then `; ` and the note, the failure cut
+/// so that the whole holds at most [`harness_protocol::direct::MAX_DIRECT_DETAIL_CHARS`] characters.
+pub fn detail_with_note(detail: &str, note: &str) -> String {
+    let max = harness_protocol::direct::MAX_DIRECT_DETAIL_CHARS;
+    let note: String = note.chars().take(max).collect();
+    if detail.is_empty() {
+        return note;
+    }
+    let room = max.saturating_sub(note.chars().count() + 2);
+    let head: String = detail.chars().take(room).collect();
+    if head.is_empty() {
+        return note;
+    }
+    format!("{head}; {note}")
+}
+
 /// True when both ids are the same model (only the profile type differs).
 pub fn same_model(a: &str, b: &str) -> bool {
     base_model(a) == base_model(b)
@@ -171,6 +451,12 @@ pub struct LadderPolicy {
     /// Issue 1198: a content filter at `xhigh` or `max` first gets one more try on the same model at `high`. `false` (the request's
     /// `contentFilterLowerEffort: false`, the user's `run.content_filter_lower_effort`) answers it as issue 1151 says at once.
     pub lower_effort: bool,
+    /// Issue 135: the vendors whose session never takes a switch of a kind their row of `region_rules` holds `Bound`
+    /// ([`region_bound_vendors`]: the vendors `region_bound.json` binds).
+    pub region_bound_vendors: Vec<String>,
+    /// Issue 135: the verdict per vendor and pair kind ([`region_rules`], from `region_bound.json`). A vendor of `region_bound_vendors` without a row here has
+    /// every kind `Bound` ([`RegionRule::unmeasured`]).
+    pub region_rules: Vec<RegionRule>,
 }
 
 impl LadderPolicy {
@@ -187,6 +473,8 @@ impl LadderPolicy {
             idle_timeout_retries: harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES,
             content_filter_switch: true,
             lower_effort,
+            region_bound_vendors: region_bound_vendors(),
+            region_rules: region_rules().to_vec(),
         }
     }
 }
@@ -280,6 +568,8 @@ pub struct Ladder {
     blocked: Vec<String>,
     /// Issue 1198: the session's reasoning level when it can be changed ([`Ladder::set_effort`]); `None`: no step at a content filter.
     effort: Option<String>,
+    /// Issue 135: why routes were left out for a Region-bound vendor, until the next switch record takes it ([`Ladder::take_region_note`]).
+    region_note: Option<String>,
 }
 
 fn class_word(c: RetryClass) -> &'static str {
@@ -341,7 +631,62 @@ impl Ladder {
             filter_skip: Vec::new(),
             blocked: Vec::new(),
             effort: None,
+            region_note: None,
         }
+    }
+
+    /// Issue 135: the words of the routes this ladder left out for a Region-bound vendor since the last call, for the detail of the next
+    /// switch record ([`detail_with_note`]); `None` when it left none out.
+    pub fn take_region_note(&mut self) -> Option<String> {
+        self.region_note.take()
+    }
+
+    /// Issue 135: the note [`Ladder::take_region_note`] would give, left in place: the detail of a wait with every usable route down names
+    /// the routes the Region rule left out, and the next switch record or the stop still takes the note.
+    pub fn region_note(&self) -> Option<&str> {
+        self.region_note.as_deref()
+    }
+
+    /// Issue 135: when the session is on a route of a vendor of [`LadderPolicy::region_bound_vendors`], every usable route its row of
+    /// [`LadderPolicy::region_rules`] refuses ([`RegionRule::refuses`]) is out for the rest of this ladder, and the note says which.
+    /// Nothing for any other vendor.
+    fn screen_regions(&mut self) {
+        let here = self.slots[self.cur].route.clone();
+        let Some(vendor) = vendor_of(&here.id).filter(|v| {
+            self.policy
+                .region_bound_vendors
+                .iter()
+                .any(|b| b.as_str() == *v)
+        }) else {
+            return;
+        };
+        let rule = self
+            .policy
+            .region_rules
+            .iter()
+            .find(|r| r.vendor == vendor)
+            .copied()
+            .unwrap_or(RegionRule::unmeasured(""));
+        let mut left: Vec<String> = Vec::new();
+        for s in &mut self.slots {
+            if !s.excluded && rule.refuses(&here, &s.route) {
+                s.excluded = true;
+                left.push(s.route.id.clone());
+            }
+        }
+        if left.is_empty() {
+            return;
+        }
+        let words = format!(
+            "left out for this session: {}, which may serve from another Region than {} ({}); the encrypted reasoning of {vendor} is bound to the Region that wrote it",
+            left.join(", "),
+            here.id,
+            here.region
+        );
+        self.region_note = Some(match self.region_note.take() {
+            Some(before) => format!("{before}; {words}"),
+            None => words,
+        });
     }
 
     pub fn current(&self) -> usize {
@@ -599,6 +944,7 @@ impl Ladder {
 
     /// The first usable route, in the request's order, of the vendor a content filter is being answered for; none: the ladder stops.
     fn next_of_vendor(&mut self) -> Next {
+        self.screen_regions();
         let vendor = self.filter_vendor.clone().unwrap_or_default();
         let target = (0..self.slots.len()).find(|i| {
             !self.slots[*i].excluded
@@ -705,6 +1051,8 @@ impl Ladder {
     fn pick_next(&mut self, now: Instant) -> Next {
         let cur = self.cur;
         self.slots[cur].visited = true;
+        // Issue 135: a Region-bound vendor's session stays in its Region; a target that may serve from another is out first.
+        self.screen_regions();
         if self.slots.iter().all(|s| s.excluded) {
             return Next::Stop(StopWhy::NoRouteRemains);
         }
@@ -800,6 +1148,11 @@ pub struct FailoverPlan {
     /// Issue 1151: a content filter moves the session to another model of the same vendor ([`LadderPolicy::content_filter_switch`]);
     /// `false` from the request's `contentFilterSwitch: false`.
     pub content_filter_switch: bool,
+    /// Issue 135: the vendors whose session never moves mid-session to a route that may serve from another Region
+    /// ([`LadderPolicy::region_bound_vendors`]); [`region_bound_vendors`] unless a test sets other words.
+    pub region_bound_vendors: Vec<String>,
+    /// Issue 135: the verdicts per vendor and pair kind ([`LadderPolicy::region_rules`]); [`region_rules`] unless a test sets other rows.
+    pub region_rules: Vec<RegionRule>,
     /// Issue 1151: the models the content filter blocked earlier in the engine session ([`FailoverRecord::blocked_models`]); every route
     /// of each is out from this plan's first prompt on.
     pub blocked: Vec<String>,
@@ -821,6 +1174,8 @@ impl FailoverPlan {
             start: None,
             stop_at_cap: false,
             content_filter_switch: true,
+            region_bound_vendors: region_bound_vendors(),
+            region_rules: region_rules().to_vec(),
             blocked: Vec::new(),
             probe: None,
         }
@@ -850,6 +1205,8 @@ impl FailoverPlan {
         policy.fallback_transient_retries = self.fallback_retries;
         policy.idle_timeout_retries = self.idle_timeout_retries;
         policy.content_filter_switch = self.content_filter_switch;
+        policy.region_bound_vendors = self.region_bound_vendors.clone();
+        policy.region_rules = self.region_rules.clone();
         policy.return_dwell = self.return_dwell;
         policy.wait_base = self.wait_base;
         policy.wait_cap = self.wait_cap;

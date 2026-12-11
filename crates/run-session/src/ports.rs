@@ -116,8 +116,33 @@ pub trait Store: Send + Sync {
         agent_id: &str,
         n: u32,
     ) -> impl Future<Output = Res<()>> + Send;
-    /// Sets the Run item's python runtime pin unless it has an endpoint; returns the stored pin.
-    fn pin_runtime(&self, run_id: &str, pin: &Pin) -> impl Future<Output = Res<Pin>> + Send;
+    /// Sets the Run item's python runtime pin unless it has an endpoint; returns the stored pin. Issue 1247: `protocol`, the protocol
+    /// version of the pinned version's image when the deploy recorded it, is written in the same conditional write (`imageProtocol`).
+    fn pin_runtime(
+        &self,
+        run_id: &str,
+        pin: &Pin,
+        protocol: Option<&str>,
+    ) -> impl Future<Output = Res<Pin>> + Send;
+    /// Issue 1247: writes the Run item's image protocol while its pin is still `endpoint` (a `live` or `DEFAULT` pin, whose image is the one
+    /// this session gets). A pin that moved meanwhile is left alone.
+    fn set_image_protocol(
+        &self,
+        run_id: &str,
+        endpoint: &str,
+        protocol: &str,
+    ) -> impl Future<Output = Res<()>> + Send {
+        let _ = (run_id, endpoint, protocol);
+        async { Ok(()) }
+    }
+    /// Issue 1247: the image protocol the Run item records (`imageProtocol`); `None` for a run pinned before the member, or none.
+    fn image_protocol_of_run(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Res<Option<String>>> + Send {
+        let _ = run_id;
+        async { Ok(None) }
+    }
     /// Replaces the Run item's pin while it is still `from`;
     /// returns the stored pin, another attempt's when it replaced `from` first.
     fn repin_runtime(
@@ -162,6 +187,22 @@ pub trait Store: Send + Sync {
         async {
             Err(crate::error::RunSessionError::Unavailable(
                 "this store cannot launch a held run".into(),
+            ))
+        }
+    }
+    /// Row R43: writes the next held run of a series: its Run item, its root Goal and its `run.created`, in one write that holds only
+    /// while none of the three exists. `true`: written. `false`: the run exists already (an earlier look wrote it; the id is made from
+    /// the series and the time, so a repeat names the same run). A store that cannot write a run reports itself unavailable.
+    fn create_series_run(
+        &self,
+        run: &RunItem,
+        goal: &GoalItem,
+        created: &Envelope,
+    ) -> impl Future<Output = Res<bool>> + Send {
+        let _ = (run, goal, created);
+        async {
+            Err(crate::error::RunSessionError::Unavailable(
+                "this store cannot write a run".into(),
             ))
         }
     }
@@ -222,6 +263,18 @@ pub trait Store: Send + Sync {
         base_sha: &str,
     ) -> impl Future<Output = Res<()>> + Send {
         let _ = (run, base_sha);
+        async { Ok(()) }
+    }
+    /// Row R43 (review): writes the start fields of the search item of a run run-session created (the next run of a series), as control-api's
+    /// start writes them (`control_api::run_index::write_at_start`): `runId`, `createdAt`, the prompt head, `repository`, `lastActivity` and
+    /// the model, each only where it is not set (`if_not_exists`), so a repeat, the backfill and a later writer keep what is there. The item
+    /// is the one [`ham_core::run_index::RunIndexItem::at_start`] builds. A store without search items stores nothing.
+    fn put_run_index_start(
+        &self,
+        owner: &str,
+        item: &ham_core::run_index::RunIndexItem,
+    ) -> impl Future<Output = Res<()>> + Send {
+        let _ = (owner, item);
         async { Ok(()) }
     }
     /// The name stored on the run's search item, `None` when the item holds none or does not exist. A consistent read:
@@ -439,7 +492,33 @@ pub trait Sessions: Send + Sync {
             ))
         }
     }
+    /// Row R43: starts the execution `name` of the stage's hold machine `machine_arn` with `input` (`{runId, hold: {checks: 0}}`, the input
+    /// control-api gives a held run), for the next run of a series. An execution of that name that exists already is a success. A client
+    /// that cannot start the hold machine reports itself unavailable.
+    fn start_hold(
+        &self,
+        machine_arn: &str,
+        name: &str,
+        input: &serde_json::Value,
+    ) -> impl Future<Output = Res<()>> + Send {
+        let _ = (machine_arn, name, input);
+        async {
+            Err(RunSessionError::Unavailable(
+                "this client cannot start the hold machine".into(),
+            ))
+        }
+    }
     fn capacity_provider_id(&self) -> impl Future<Output = Res<Option<String>>> + Send {
+        async { Ok(None) }
+    }
+    /// Issue 1247: the protocol version of the image of `version` of the worker runtime (`instances`: the Instances one), the SSM parameter the deploy writes for each
+    /// worker runtime version it makes. `None`: no parameter (a version made before the parameter existed) or an adapter with no lookup.
+    fn image_protocol(
+        &self,
+        instances: bool,
+        version: &str,
+    ) -> impl Future<Output = Res<Option<String>>> + Send {
+        let _ = (instances, version);
         async { Ok(None) }
     }
     fn endpoint(

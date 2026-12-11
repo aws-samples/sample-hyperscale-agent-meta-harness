@@ -144,7 +144,7 @@ pub fn finished(v: &RunView) -> bool {
 }
 
 /// Issue 1151: whether the follow reads the run's reason now: the view shows a stalled run in its delivery phase, the one case whose status
-/// line the reason changes (`ham_core::render::phase_listed_for`). No event carries the reason; run-session stores it in the same write as
+/// line the reason changes (the codes `provider_error` and, issue 1286, `no_end_record`; `ham_core::render::phase_listed_for`). No event carries the reason; run-session stores it in the same write as
 /// the stalled status, so one read then holds it.
 pub fn reason_due(v: &RunView) -> bool {
     v.status == Some(GoalStatus::Stalled) && v.phase == Some(GoalPhase::Delivering)
@@ -249,6 +249,17 @@ pub fn view_json(v: &RunView) -> Value {
             })
             .collect();
         o.insert("copyNotices".into(), Value::Array(notices));
+    }
+    // Issue 864: every view carries `copyLate`: null, or while the run says that a copy is late or could not be saved and nothing
+    // cleared it since, the time of the newest such notice and when the newest stored copy was stored (null for a run that saved none).
+    // While it is not null, a session that dies can lose everything since that copy. A notice that the session was asked to end alone
+    // is no late copy. The member is in every view so that a copy notice adds no member but `copyNotices`.
+    if let Some(o) = out.as_object_mut() {
+        let late = v.copy_late().map_or(
+            Value::Null,
+            |late| json!({"since": late.since, "lastSaved": late.last_saved}),
+        );
+        o.insert("copyLate".into(), late);
     }
     // Only a view that holds what the run said about the disks of its session carries it: each notice with its time,
     // its reason (`disk_low`: a disk is running low; `disk_note`: the note about a large workspace folder) and the worker's
@@ -1006,10 +1017,10 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
             "exitCode": exit_of(&view),
             "download": download,
         });
-        // The usage the stage reported; a run it reported none for has neither member (never a fake 0).
+        // The usage the stage reported; a run it reported none for has neither member (never a fake 0). A range gives `usd` as its low end
+        // and `usdHigh` beside it (`pull::insert_usage_json`).
         if let (Some(u), Some(o)) = (c.usage, last.as_object_mut()) {
-            o.insert("tokens".into(), json!(u.tokens));
-            o.insert("usd".into(), json!(u.usd));
+            crate::pull::insert_usage_json(o, &u);
         }
         writeln!(out, "{last}").map_err(out_err)?;
     } else if card_due(&view) {

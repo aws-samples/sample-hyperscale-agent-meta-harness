@@ -32,6 +32,7 @@ const HOLDS: &str = "The zip holds a workflow file (.github/workflows/ci.yml); i
 
 fn evidence(note: Option<&str>, detail: Option<&str>) -> DirectEvidence {
     DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         copies: None,
         backend_version: None,

@@ -26,6 +26,9 @@ pub struct SecretRepair {
     pub findings: Vec<SecretFinding>,
     /// The places past those the event names.
     pub left_out: u64,
+    /// Issue 1247 part B: the service's word that the run's worker is older than the stage came for the same session after this event
+    /// (`older_worker::OlderWorker`), so the repair session was not started.
+    pub not_started: bool,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +58,7 @@ impl SecretRepair {
             session: w.session,
             findings: w.findings,
             left_out: w.left_out,
+            not_started: false,
         })
     }
 
@@ -92,6 +96,12 @@ impl SecretRepair {
     /// The row of the run card. It stays on the card of a run that ended blocked after the attempt, so it says the session was started
     /// to remove the places, never that it removed them.
     pub fn card_row(&self) -> String {
+        if self.not_started {
+            return format!(
+                "Repair    session {} was not started: the run's worker is older than the stage and cannot take the repair of secret findings",
+                self.session
+            );
+        }
         let places = match self.places() {
             1 => "1 place".to_string(),
             n => format!("{n} places"),

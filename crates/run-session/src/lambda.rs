@@ -61,6 +61,7 @@ pub fn config_from_lookup(
         research: research_from_lookup(&get)?,
         utility: utility.model,
         utility_purposes: purposes.purposes,
+        risk_scoring: purposes.risk_scoring,
         compute,
         slice_deadline_s,
         provider_silence_s,
@@ -156,6 +157,9 @@ pub fn utility_from_lookup(
 pub struct PurposesSetting {
     /// The purposes served, in the build's order, without repeats. Never empty.
     pub purposes: Vec<UtilityPurpose>,
+    /// Issue 762: the value lists `risk-score` (`ham_core::utility::RISK_SCORE_KEY`), the stage switch of risk scoring, which is no
+    /// [`UtilityPurpose`] and serves none of the three. Off for an absent, blank, `off` or invalid value.
+    pub risk_scoring: bool,
     /// The one log line (JSON) for a value that names a purpose this build does not know; absent otherwise.
     pub warning: Option<String>,
 }
@@ -163,7 +167,8 @@ pub struct PurposesSetting {
 /// The longest piece of the value a warning quotes.
 const PURPOSES_QUOTE_CHARS: usize = 40;
 
-/// `UTILITY_PURPOSES`, a comma list of purpose words (`run-name`, `run-tags`, `prompt-help`). Absent, blank or only commas mean the run name alone, so a
+/// `UTILITY_PURPOSES`, a comma list of purpose words (`run-name`, `run-tags`, `prompt-help`) and the word `risk-score`, which switches risk scoring
+/// on and is no purpose: a value of `risk-score` alone serves the run name, as an empty list does. Absent, blank or only commas mean the run name alone, so a
 /// function deployed before the tags keeps its behaviour. Blanks around a word and its case do not matter, an empty piece is ignored and a
 /// repeated word counts once. A word the build does not know makes the whole value invalid: the function serves the run name alone (the
 /// tags are off, the fail-closed side), prints one `utility-purposes-invalid` line that names the variable, and still starts, because a
@@ -175,20 +180,31 @@ pub fn purposes_from_lookup(get: &impl Fn(&str) -> Option<String>) -> PurposesSe
     if value.trim().eq_ignore_ascii_case("off") {
         return PurposesSetting {
             purposes: vec![UtilityPurpose::RunName],
+            risk_scoring: false,
             warning: None,
         };
     }
     let mut wanted: Vec<UtilityPurpose> = Vec::new();
+    let mut risk_scoring = false;
     for piece in value.split(',') {
         let word = piece.trim().to_ascii_lowercase();
         if word.is_empty() {
             continue;
         }
+        if word == ham_core::utility::RISK_SCORE_KEY {
+            risk_scoring = true;
+            continue;
+        }
         let Some(purpose) = UtilityPurpose::from_word(&word) else {
             let quoted: String = piece.trim().chars().take(PURPOSES_QUOTE_CHARS).collect();
-            let known: Vec<&str> = UtilityPurpose::ALL.iter().map(|p| p.as_str()).collect();
+            let known: Vec<&str> = UtilityPurpose::ALL
+                .iter()
+                .map(|p| p.as_str())
+                .chain([ham_core::utility::RISK_SCORE_KEY])
+                .collect();
             return PurposesSetting {
                 purposes: vec![UtilityPurpose::RunName],
+                risk_scoring: false,
                 warning: Some(
                     json!({
                         "function": "run-session",
@@ -212,6 +228,7 @@ pub fn purposes_from_lookup(get: &impl Fn(&str) -> Option<String>) -> PurposesSe
     wanted.sort_by_key(|p| UtilityPurpose::ALL.iter().position(|q| q == p));
     PurposesSetting {
         purposes: wanted,
+        risk_scoring,
         warning: None,
     }
 }

@@ -17,6 +17,8 @@ mod handler;
 
 mod i1262_decision_item;
 
+mod i308_shard_tail;
+
 mod lambda_glue;
 
 mod messages;

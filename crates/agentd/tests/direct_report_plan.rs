@@ -9,6 +9,7 @@ use crate::common;
 
 use agentd::direct::report::plan::{
     MAX_TEST_STEPS, Plan, PlannedStep, is_focused, is_test_command, parse_log_line, plan,
+    plan_with_sent,
 };
 use harness_protocol::direct::{LoggedRun, TestCommandSource, TestStepRole};
 use std::path::{Path, PathBuf};
@@ -212,9 +213,312 @@ fn the_test_command_file_is_bounded_in_lines_and_length() {
     let s = steps(&dir);
     assert_eq!(
         s.iter().filter(|x| x.role == TestStepRole::Test).count(),
-        MAX_TEST_STEPS
+        20
     );
     assert!(s.iter().all(|x| x.command.chars().count() <= 2_000));
+}
+
+/// Issue 1278: a test command file runs every test line within the report's step bound, the repository's file and the one sent with the run
+/// alike, in the order of the file; a plan the report makes itself from the lifecycle log still keeps the last [`MAX_TEST_STEPS`] rows.
+#[test]
+fn i1278_a_test_command_file_of_20_test_lines_plans_20_test_steps_and_the_log_still_keeps_12() {
+    let mut body = String::from("setup: pip install -q -r requirements.txt\n");
+    let mut want = Vec::new();
+    for i in 0..20 {
+        let c = format!("python3 -m pytest -q tests/part{i}");
+        body.push_str(&format!("{c}\n"));
+        want.push(c);
+    }
+    let tests_of = |s: &[PlannedStep]| -> Vec<String> {
+        s.iter()
+            .filter(|x| x.role == TestStepRole::Test)
+            .map(|x| x.command.clone())
+            .collect()
+    };
+    let dir = tree("i1278-file", &[(".ham/test-command", &body)]);
+    let s = steps(&dir);
+    assert_eq!(tests_of(&s), want, "{s:?}");
+    assert_eq!(s.len(), 21, "{s:?}");
+    assert!(
+        s.iter()
+            .all(|x| x.source == TestCommandSource::TestCommandFile)
+    );
+
+    let bare = tree("i1278-sent", &[]);
+    let Plan::Steps(sent) = plan_with_sent(&bare, Some(&body)).0 else {
+        panic!("the sent file gives no steps");
+    };
+    assert_eq!(tests_of(&sent), want, "{sent:?}");
+
+    let mut log = String::new();
+    for i in 0..20 {
+        log.push_str(&format!(
+            "RUN | make test SUITE={i} | exit 0 | pass 1 fail 0 | 1 passed\n"
+        ));
+    }
+    let dir = tree("i1278-log", &[(".ham/lifecycle/LOG.md", &log)]);
+    let s = steps(&dir);
+    let logged = tests_of(&s);
+    assert_eq!(logged.len(), MAX_TEST_STEPS, "{s:?}");
+    assert_eq!(
+        logged.first().map(String::as_str),
+        Some("make test SUITE=8")
+    );
+    assert_eq!(
+        logged.last().map(String::as_str),
+        Some("make test SUITE=19")
+    );
+}
+
+/// Review of issue 1278: a repository `.ham/test-command` of more commands than one report has steps runs the first
+/// [`MAX_REPORT_STEPS`] and says on its first step how many it left out, so the summary's details (EVIDENCE.md, the pull request) count them.
+#[tokio::test]
+async fn d1278fix_a_repository_test_command_file_past_the_step_bound_says_how_many_commands_it_left_out()
+ {
+    use agentd::direct::report::progress::Progress;
+    use agentd::direct::report::run::RunEnv;
+    use agentd::direct::report::{Settings, run_planned};
+    use harness_protocol::direct::{MAX_REPORT_STEPS, TestReport, TestReportStatus};
+    let file = |n: usize| -> String { (0..n).map(|i| format!("echo part{i}\n")).collect() };
+    let named = MAX_REPORT_STEPS + 6;
+    let dir = tree(
+        "d1278fix-file-past-bound",
+        &[(".ham/test-command", &file(named))],
+    );
+    let (plan, notes) = plan_with_sent(&dir, None);
+    let Plan::Steps(steps) = plan else {
+        panic!("the file gives no steps");
+    };
+    assert_eq!(steps.len(), MAX_REPORT_STEPS);
+    assert_eq!(
+        steps.last().map(|s| s.command.as_str()),
+        Some("echo part63")
+    );
+    let settings = Settings {
+        enabled: true,
+        budget: std::time::Duration::from_secs(120),
+        step: std::time::Duration::from_secs(30),
+        tail: 4096,
+        guess_build: None,
+    };
+    let env = RunEnv {
+        sandbox: None,
+        work: common::scratch("d1278fix-work"),
+        run_as: None,
+        path: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
+        engine_env: std::collections::BTreeMap::new(),
+        engine_home: None,
+        cargo_config: None,
+    };
+    let progress = Progress::new(agentd::events::EventRecorder::new("R1", "direct"));
+    let (done, status, _) = run_planned(
+        &env,
+        &steps,
+        &notes,
+        &dir,
+        &settings,
+        std::time::Instant::now(),
+        &progress,
+        &[],
+        &[],
+    )
+    .await;
+    assert_eq!(status, TestReportStatus::Ran);
+    assert_eq!(done.len(), MAX_REPORT_STEPS);
+    assert!(
+        done[0]
+            .output_tail
+            .starts_with("PLAN NOTE: left out 6 of 70 commands of the test command file\n"),
+        "{:?}",
+        done[0].output_tail
+    );
+    let report = TestReport {
+        schema_version: 1,
+        run_id: "R1".into(),
+        head_sha: "0123456789abcdef0123456789abcdef01234567".into(),
+        status,
+        reason: None,
+        started_at: None,
+        duration_ms: 1,
+        steps: done,
+        summary: None,
+    };
+    let details = report.summary().details;
+    assert!(
+        details.contains(&format!(
+            "The report took the first {MAX_REPORT_STEPS} of the 70 commands of the test command file and left out the other 6: one report holds at most {MAX_REPORT_STEPS} steps."
+        )),
+        "{details:?}"
+    );
+    // A file within the bound leaves nothing out and says nothing.
+    let dir = tree(
+        "d1278fix-file-within",
+        &[(".ham/test-command", &file(MAX_REPORT_STEPS))],
+    );
+    assert_eq!(
+        plan_with_sent(&dir, None).1,
+        agentd::direct::report::plan::PlanNotes::default()
+    );
+}
+/// Second review of issue 1278: a whole run of the report for a repository that declares a Compose service with a stand-in (PostgreSQL, a
+/// stand-in `ham-services` here) and a `.ham/test-command` of `named` commands. The service step stands in front of the commands within the
+/// same step bound, so the report runs one command fewer, and the count line says so. The last command of the file makes the folder
+/// `ran_last` (the second item of the answer); a report that ran it and then had no room for its result would leave the folder behind.
+async fn report_with_a_service_and_a_file_of(
+    named: usize,
+) -> (harness_protocol::direct::TestReport, std::path::PathBuf) {
+    use crate::direct_support::{Direct, Opts, RUN};
+    use agentd::direct::hooks::{DirectHook, Hooks};
+    use agentd::direct::report::{ReportHook, Settings};
+    use harness_protocol::direct::s3 as keys;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+    let bin = common::scratch("d1278fixfix-bin");
+    let ran_last = bin.join("ran-last");
+    let mut file: String = (0..named - 1).map(|i| format!("echo part{i}\n")).collect();
+    file.push_str(&format!("mkdir {}\n", ran_last.display()));
+    let file: &'static str = Box::leak(file.into_boxed_str());
+    let helper = bin.join("ham-services");
+    std::fs::write(
+        &helper,
+        "#!/bin/sh\ncase \"$1\" in\n  postgres) echo \"ham-services: postgres ready\" ;;\nesac\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let d = Direct::start(Opts {
+        scenario: "report_none",
+        timeout_s: 3600,
+        repo_files: vec![
+            (".ham/test-command", file),
+            ("compose.yaml", "services:\n  db:\n    image: postgres:16\n"),
+        ],
+        edit_cfg: Some(Box::new(move |c| c.engine_path.insert(0, bin))),
+        ..Opts::default()
+    })
+    .await;
+    let settings = Settings {
+        enabled: true,
+        budget: std::time::Duration::from_secs(120),
+        step: std::time::Duration::from_secs(30),
+        tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+        guess_build: None,
+    };
+    let hooks = Hooks::new(vec![
+        Arc::new(ReportHook::new(settings)) as Arc<dyn DirectHook>
+    ]);
+    let deps = agentd::direct::Deps {
+        hooks: Some(hooks),
+        ..agentd::direct::Deps::default()
+    };
+    agentd::direct::run_with(&d.app, d.req.clone(), &deps).await;
+    let report = serde_json::from_slice(&d.aws.get(&keys::test_report_key(RUN)).unwrap()).unwrap();
+    (report, ran_last)
+}
+
+/// What the report of [`report_with_a_service_and_a_file_of`] must hold: the service step, then the commands of the file in order, each
+/// one the report ran in `evidence/test-report.json`, and the count of the others in the details (EVIDENCE.md and the pull request list
+/// them) and in the Tests line (the sentence of EVIDENCE.md, the pull-request comment, `ham pull` and `ham watch`).
+fn every_command_is_listed_or_counted(r: &harness_protocol::direct::TestReport, named: usize) {
+    use harness_protocol::direct::{MAX_REPORT_STEPS, TestReportStatus};
+    assert_eq!(r.status, TestReportStatus::Ran, "{:?}", r.reason);
+    assert_eq!(r.steps.len(), MAX_REPORT_STEPS);
+    assert_eq!(r.steps[0].command, "ham-services postgres");
+    let ran: Vec<&str> = r.steps[1..].iter().map(|s| s.command.as_str()).collect();
+    let want: Vec<String> = (0..MAX_REPORT_STEPS - 1)
+        .map(|i| format!("echo part{i}"))
+        .collect();
+    assert_eq!(ran, want);
+    let left = named - (MAX_REPORT_STEPS - 1);
+    let s = r.summary();
+    assert!(
+        s.details.contains(&format!(
+            "The report took the first {} of the {named} commands of the test command file and left out the other {left}: one report holds at most {MAX_REPORT_STEPS} steps.",
+            MAX_REPORT_STEPS - 1
+        )),
+        "{:?}",
+        s.details
+    );
+    let sentence = s.sentence();
+    assert!(
+        sentence.contains(&format!(
+            "The report left out {left} of the {named} commands of the test command file; details are in EVIDENCE.md."
+        )),
+        "{sentence}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn d1278fixfix_a_service_step_and_a_test_command_file_of_64_commands_count_the_command_left_out()
+ {
+    use harness_protocol::direct::MAX_REPORT_STEPS;
+    let (r, ran_last) = report_with_a_service_and_a_file_of(MAX_REPORT_STEPS).await;
+    every_command_is_listed_or_counted(&r, MAX_REPORT_STEPS);
+    // The command left out was not run either: every command the report ran is in the report.
+    assert!(
+        !ran_last.exists(),
+        "the last command ran and its result is not in the report"
+    );
+    // A file of 70 with the same service: the count line that the plan writes counts the commands past the bound and the one the service
+    // step takes the place of.
+    let (r, ran_last) = report_with_a_service_and_a_file_of(70).await;
+    assert!(!ran_last.exists());
+    every_command_is_listed_or_counted(&r, 70);
+    assert!(
+        r.steps[1]
+            .output_tail
+            .starts_with("PLAN NOTE: left out 7 of 70 commands of the test command file\n"),
+        "{:?}",
+        r.steps[1].output_tail
+    );
+}
+
+/// Second review of issue 1278: the room for the service steps is made in the plan, for the file sent with the run as for the repository's,
+/// and the commands that give way are counted in the one entry the count line is written from; a plan with room left is not touched.
+#[test]
+fn d1278fixfix_the_plan_of_a_test_command_file_leaves_room_for_the_service_steps() {
+    use agentd::direct::report::plan::{PlanNotes, leave_room};
+    use harness_protocol::direct::{LeftOutWhy, MAX_REPORT_STEPS};
+    let file = |n: usize| -> String { (0..n).map(|i| format!("echo part{i}\n")).collect() };
+    let past = |notes: &PlanNotes| -> Vec<LeftOutWhy> {
+        notes.left_out.iter().map(|o| o.why.clone()).collect()
+    };
+    // The file sent with the run, 64 commands, and one service: the plan keeps 63 and counts 1 of 64.
+    let bare = tree("d1278fixfix-sent", &[]);
+    let (Plan::Steps(mut steps), mut notes) = plan_with_sent(&bare, Some(&file(MAX_REPORT_STEPS)))
+    else {
+        panic!("the sent file gives no steps");
+    };
+    leave_room(&mut steps, &mut notes, 1);
+    assert_eq!(steps.len(), MAX_REPORT_STEPS - 1);
+    assert_eq!(
+        steps.last().map(|s| s.command.as_str()),
+        Some("echo part62")
+    );
+    assert_eq!(
+        past(&notes),
+        [LeftOutWhy::PastStepBound {
+            left: 1,
+            named: MAX_REPORT_STEPS
+        }]
+    );
+    // The repository's file of 70 with two services: the entry of the plan grows from 6 to 8, and stays the only one.
+    let dir = tree("d1278fixfix-repo", &[(".ham/test-command", &file(70))]);
+    let (Plan::Steps(mut steps), mut notes) = plan_with_sent(&dir, None) else {
+        panic!("the file gives no steps");
+    };
+    leave_room(&mut steps, &mut notes, 2);
+    assert_eq!(steps.len(), MAX_REPORT_STEPS - 2);
+    assert_eq!(
+        past(&notes),
+        [LeftOutWhy::PastStepBound { left: 8, named: 70 }]
+    );
+    // Room left: nothing changes.
+    let (Plan::Steps(mut steps), mut notes) = plan_with_sent(&bare, Some(&file(10))) else {
+        panic!("the sent file gives no steps");
+    };
+    let before = (steps.clone(), notes.clone());
+    leave_room(&mut steps, &mut notes, 2);
+    assert_eq!((steps, notes), before);
 }
 
 #[test]

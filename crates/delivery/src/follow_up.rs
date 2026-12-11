@@ -27,7 +27,7 @@ pub struct FollowUp {
 }
 
 /// Why the pull request points where it does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Aim {
     /// The old run's branch still holds the commit it delivered.
@@ -115,6 +115,49 @@ pub struct Landed {
     pub in_history: bool,
 }
 
+/// Issue 457: the sentence of a follow-up whose earlier pull request is merged by a squash (`pr_merged` and not `in_history`), else `None`.
+/// The squash commit holds the earlier tree, not the earlier commits, so the new pull request, which is built on those commits, lists their
+/// changes again. The gateway keeps that limit and says so: it does not look for the squash commit to stack on, because which earlier
+/// commits a squash commit holds is not in git's history and a wrong guess would leave work out of the list. The sentence stands in the
+/// comment ([`target_note`]) and at the end of the description ([`squash_description`]).
+pub fn squash_sentence(
+    old_run: &str,
+    destination_ref: &str,
+    aim: Aim,
+    landed: Landed,
+) -> Option<String> {
+    let branch = branch_of(destination_ref);
+    match (aim, landed.pr_merged, landed.in_history) {
+        (Aim::Merged, true, false) => Some(format!(
+            "The pull request of run {old_run} is merged by a squash: its commits are not in the history of {branch}, so this pull request, which is built on them, targets {branch}, and run {old_run}'s changes are listed again in it. They are already in {branch}."
+        )),
+        _ => None,
+    }
+}
+
+/// Issue 457: the description of a follow-up's pull request with the squash sentence after it, when there is one and the whole fits in
+/// `max_chars`; otherwise the description as it is (the comment still carries the sentence).
+pub fn squash_description(
+    description: &str,
+    old_run: &str,
+    destination_ref: &str,
+    aim: Aim,
+    landed: Landed,
+    max_chars: usize,
+) -> String {
+    match squash_sentence(old_run, destination_ref, aim, landed) {
+        Some(s) => {
+            let whole = format!("{description}\n\n{s}");
+            if whole.chars().count() <= max_chars {
+                whole
+            } else {
+                description.to_string()
+            }
+        }
+        None => description.to_string(),
+    }
+}
+
 /// The comment on the new pull request: which run and pull request it continues, where it points and why.
 pub fn target_note(
     old_run: &str,
@@ -135,9 +178,9 @@ pub fn target_note(
             short(recorded_head)
         ),
         Aim::Merged => match (landed.pr_merged, landed.in_history) {
-            (true, false) => format!(
-                "The pull request of run {old_run} is merged by a squash: its commits are not in the history of {branch}, so this pull request, which is built on them, targets {branch}, and run {old_run}'s changes are listed again in it. They are already in {branch}."
-            ),
+            (true, false) => {
+                squash_sentence(old_run, destination_ref, aim, landed).unwrap_or_default()
+            }
             (true, true) => format!(
                 "The pull request of run {old_run} is merged and its commits are in the history of {branch}, so this pull request targets {branch}, the branch it was aimed at."
             ),
@@ -169,4 +212,104 @@ pub struct FollowUpOpened {
     pub old_pull_request_id: Option<String>,
     /// The old pull request carries a comment that links to the new one.
     pub old_pull_request_linked: bool,
+}
+
+/// The partition key of a run's follow-up intent record: `FOLLOWUP#<runId>`, with the sort key `META`. A family of its own, so
+/// the repo-gateway's grant (`FollowUpIntents` in `infra/lib/stacks/delivery.ts`) names these records and no Run item.
+pub fn intent_pk(run_id: &str) -> String {
+    format!("FOLLOWUP#{run_id}")
+}
+
+/// Issue 455: what the first delivery attempt of a follow-up run decided, written once before anything is pushed or opened, so a retry
+/// opens the same pull request. `CreatePullRequest`'s token is the run's: a retry that decided again after the repository changed (the
+/// earlier pull request merged, a branch moved or deleted) would ask for another destination under the same token, which CodeCommit refuses
+/// for good, and leave the first attempt's pull request open without the rest of the delivery. The repo-gateway is the only writer and
+/// reader; the item lives in the harness table (its stored form also carries `PK` and `SK`, so unknown members are not refused).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowUpIntent {
+    /// The follow-up run.
+    pub run_id: String,
+    /// The earlier run it continues.
+    pub old_run_id: String,
+    /// The commit the earlier run delivered.
+    pub recorded_head: String,
+    /// The console link of the earlier run's pull request; absent when it opened none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_pull_request_url: Option<String>,
+    /// The head of the request that wrote the record.
+    pub head_sha: String,
+    /// The decision: the destination of the pull request, why, and how the earlier work had landed (the squash sentence reads it).
+    pub destination_ref: String,
+    pub aim: Aim,
+    pub pr_merged: bool,
+    pub in_history: bool,
+    /// RFC 3339, UTC.
+    pub written_at: String,
+}
+
+impl FollowUpIntent {
+    /// `None` when the record names the same run, earlier run, earlier commit, earlier link and head as the request; otherwise the first
+    /// member that differs, as `(name, recorded value, the request's value)`. The decision members may differ: they are what a retry takes.
+    pub fn differs_from(&self, other: &FollowUpIntent) -> Option<(&'static str, String, String)> {
+        let shown = |v: &Option<String>| v.clone().unwrap_or_else(|| "none".into());
+        [
+            ("runId", self.run_id.clone(), other.run_id.clone()),
+            (
+                "oldRunId",
+                self.old_run_id.clone(),
+                other.old_run_id.clone(),
+            ),
+            (
+                "recordedHead",
+                self.recorded_head.clone(),
+                other.recorded_head.clone(),
+            ),
+            (
+                "oldPullRequestUrl",
+                shown(&self.old_pull_request_url),
+                shown(&other.old_pull_request_url),
+            ),
+            ("headSha", self.head_sha.clone(), other.head_sha.clone()),
+        ]
+        .into_iter()
+        .find(|(_, a, b)| a != b)
+    }
+
+    /// How the earlier work had landed when the record was written.
+    pub fn landed(&self) -> Landed {
+        Landed {
+            pr_merged: self.pr_merged,
+            in_history: self.in_history,
+        }
+    }
+}
+
+/// The refusal of a record whose facts are not the request's: no pull request is opened, because the record was written for
+/// another delivery and a decision made again could ask for another pull request under the run's token.
+pub fn intent_mismatch(run_id: &str, member: &str, recorded: &str, requested: &str) -> String {
+    format!(
+        "delivery conflict: the follow-up record of run {run_id} names {member} {recorded}, and this delivery names {requested}. No pull request was opened. The zip holds this run's code."
+    )
+}
+
+/// The refusal of a retry whose record aims at the earlier run's branch when that branch no longer holds the recorded commit (review of
+/// run D457). The words of the moved-branch conflict of [`decide`], except the claim that no pull request was opened: an earlier
+/// attempt of this delivery may have opened it before it failed, and that pull request stays open.
+pub fn retry_moved_branch_conflict(old_run: &str, recorded_head: &str, tip: &str) -> String {
+    format!(
+        "delivery conflict: branch harness/{old} was moved after run {old} delivered {head}; it now points at {tip}. This attempt opened no pull request, because its list of changes would be wrong; a pull request an earlier attempt of this delivery opened stays open. The zip holds this run's code.",
+        old = old_run,
+        head = short(recorded_head),
+        tip = short(tip)
+    )
+}
+
+/// The refusal of a retry whose recorded destination no longer exists in the repository: the first attempt's choice stands,
+/// so no other destination is taken.
+pub fn intent_destination_gone(run_id: &str, destination_ref: &str) -> String {
+    format!(
+        "delivery conflict: the follow-up record of run {run_id} names the destination branch {}, which no longer exists in the repository. No pull request was opened. The zip holds this run's code.",
+        branch_of(destination_ref)
+    )
 }

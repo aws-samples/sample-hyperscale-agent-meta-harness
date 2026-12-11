@@ -278,6 +278,56 @@ pub struct StartDirectRunRequest {
     /// predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_session: Option<String>,
+    /// Protocol 1.84.0: the person's tags of the run from its first second, `kind:value` as `ham` normalised them (`ham run --tag`).
+    /// [`crate::planned::check_start_tags`] is the one check of `ham` and control-api (400 `invalid-request`): at most 12 tags with the rules of a typed tag. Empty
+    /// (the default) is left out, so a request without it is byte for byte a request of 1.83.0. A stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Protocol 1.84.0: a run that starts again on a schedule: the first start, how often it starts again and an optional end
+    /// ([`Schedule`]). [`crate::planned::schedule_refusal`] is the one check of `ham` and control-api (400 `invalid-request`); a request that
+    /// holds `startWhen` too is refused. The stage serves the member (row R43): the start is a held run on the held-start machinery of
+    /// `startWhen`, and each start of the series holds the next one; a stage of 1.84.0 from before that answers 422 `schedule-not-served`
+    /// and stores nothing. Absent (the default) is left out, so a request without it is byte for byte a request of 1.83.0. A stage that
+    /// predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Schedule>,
+    /// Protocol 1.84.0: the ticket the run is for, as the person names it ([`ExternalRef`]: the tracker kind, the ticket key and
+    /// an optional canonical https address). It is its own member and never a tag. [`crate::planned::external_ref_refusal`] is the one check of
+    /// `ham` and control-api (400 `invalid-request`). The harness connects to no tracker. The stage serves the member:
+    /// the Run item and the run's search item keep it, and a follow-up that names none takes the ticket of the run it continues; a
+    /// stage of 1.84.0 from before that answers 422 `external-ref-not-served` and stores nothing. Absent (the default) is left out, so a
+    /// request without it is byte for byte a request of 1.83.0. A stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_ref: Option<ExternalRef>,
+}
+
+/// Protocol 1.84.0: when a scheduled run first starts and how often it starts again. Times are UTC in the form of the Step Functions Wait
+/// state (`YYYY-MM-DDTHH:MM:SSZ`), as in [`StartWhen`]. Each start is a run of its own with the same request, whose summary names the
+/// run that started the schedule (`scheduledFrom`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Schedule {
+    /// The time of the first start; at most 364 days ahead ([`crate::direct::MAX_START_AHEAD_S`]).
+    pub first_at: String,
+    /// The seconds from one start to the next: [`crate::planned::MIN_SCHEDULE_EVERY_S`] (the hold's pause between two looks,
+    /// [`crate::direct::HOLD_LOOK_AGAIN_S`]) to [`crate::planned::MAX_SCHEDULE_EVERY_S`] (the longest hold, [`crate::direct::MAX_START_AHEAD_S`]).
+    pub every_s: u32,
+    /// The time after which the schedule starts no run; after `firstAt`. Absent: the schedule goes on until it is cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+}
+
+/// Protocol 1.84.0: the ticket a run is for. Text the person gives: the harness reads no tracker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalRef {
+    /// The tracker as one word, 1 to 32 lowercase letters and digits with a letter first (`jira`, `github`, `linear`).
+    pub kind: String,
+    /// The ticket key as the tracker writes it, 1 to 64 letters, digits and `. _ - # /` with a letter or a digit first (`SHOP-142`).
+    pub key: String,
+    /// The ticket's canonical address: `https://`, at most 512 bytes, no user part, query or fragment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// Protocol 1.71.0 (issue 1145): when a held run starts. Exactly one member: `at`, a UTC time in the form of the Step Functions Wait
@@ -486,6 +536,25 @@ pub struct RunSummary {
     /// item consistently; the list reads an index that can be a moment behind it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watch_acks: Vec<String>,
+    /// Protocol 1.84.0: the tags the person gave the run in its start request (`tags`), as they gave them. The summary carried no tag of the
+    /// person before (the run list's row adds the effective tags of the run's search item as `tags`), so the member has its own name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_tags: Vec<String>,
+    /// Protocol 1.84.0: the schedule the run belongs to, as its start request named it; the stage serves schedules (row R43) and every run
+    /// of a series carries it. Absent for every other run and from a stage that predates the member or serves no schedules yet. `RunDetail`
+    /// carries it in its `summary`.
+    // Boxed (wire-identical) like `startWhen`, so every summary, and the `ham` TUI message that carries one, grows by a pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Box<Schedule>>,
+    /// Protocol 1.84.0: the id of the run that started the schedule this run is a start of; absent for that first run and for every run
+    /// without a schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_from: Option<String>,
+    /// Protocol 1.84.0: the ticket the run is for, as its start request named it (or the run it continues named it). The stage serves ticket
+    /// keys: the run's read and its list row carry it. Absent for a run without a ticket and from a stage that predates the member.
+    // Boxed (wire-identical), as `schedule`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_ref: Option<Box<ExternalRef>>,
 }
 
 /// The one-line form of an open question in the run list.
@@ -602,6 +671,67 @@ pub struct CostLine {
     pub engine: Engine,
     pub usage: Usage,
     pub usd: f64,
+    /// Protocol 1.84.0 (issue 21): the price tier the line was priced at, when the price table gives the model more than one. The stage serves
+    /// it: a line of a tiered model names `standard`, or `long-context` when a turn was above the threshold. Absent: the one price of the
+    /// model, and every line of a stage that predates the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<PriceTier>,
+    /// Protocol 1.84.0: the part of `usd` the prompt-cache writes cost. The stage serves it on every priced line. Absent when the
+    /// stage did not split it out: a model without a price row, and a stage that predates the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_usd: Option<f64>,
+    /// Protocol 1.84.0: the part of `usd` the prompt-cache reads cost. The stage serves it on every priced line. Absent when the
+    /// stage did not split it out: a model without a price row, and a stage that predates the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_usd: Option<f64>,
+}
+
+/// Protocol 1.84.0 (issue 21): the price tier of a cost line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PriceTier {
+    /// The tier's word in the price table: `standard`, or `long-context` for the price of a prompt above the threshold.
+    pub kind: String,
+    /// The input tokens of one prompt above which the tier's price applies; absent for a tier without a threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold_tokens: Option<u64>,
+}
+
+/// `GET /v1/costs` (protocol 1.84.0, issue 21): the caller's cost totals, by run, by model and by UTC day, priced with one price table.
+/// The query takes `since` and `until` (UTC days, `YYYY-MM-DD`). The stage serves the route (issue 21, the cost totals); a stage of 1.84.0
+/// from before that answers 422 `costs-not-served`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CostsResponse {
+    /// The version of the price table every row was priced with ([`RunCost::prices_version`]).
+    pub prices_version: String,
+    /// One row per run: `key` is the run id.
+    #[serde(default)]
+    pub by_run: Vec<CostTotal>,
+    /// One row per model: `key` is the model id.
+    #[serde(default)]
+    pub by_model: Vec<CostTotal>,
+    /// One row per UTC day: `key` is the day, `YYYY-MM-DD`.
+    #[serde(default)]
+    pub by_day: Vec<CostTotal>,
+    /// Runs were left out (a page limit, a run whose cost could not be read): the totals are lower bounds. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+}
+
+/// One row of [`CostsResponse`]: tokens by kind (`usage`) and the US dollars they cost.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CostTotal {
+    pub key: String,
+    pub usage: Usage,
+    pub usd: f64,
+    /// The part of `usd` the prompt-cache writes cost, when the stage split it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_usd: Option<f64>,
+    /// The part of `usd` the prompt-cache reads cost, when the stage split it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_usd: Option<f64>,
 }
 
 /// Response to pause, resume and cancel.

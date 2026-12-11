@@ -579,6 +579,32 @@ expression: value
       ],
       "type": "string"
     },
+    "ExternalRef": {
+      "additionalProperties": false,
+      "description": "Protocol 1.84.0: the ticket a run is for. Text the person gives: the harness reads no tracker.",
+      "properties": {
+        "key": {
+          "description": "The ticket key as the tracker writes it, 1 to 64 letters, digits and `. _ - # /` with a letter or a digit first (`SHOP-142`).",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The tracker as one word, 1 to 32 lowercase letters and digits with a letter first (`jira`, `github`, `linear`).",
+          "type": "string"
+        },
+        "url": {
+          "description": "The ticket's canonical address: `https://`, at most 512 bytes, no user part, query or fragment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "key"
+      ],
+      "type": "object"
+    },
     "GoalItem": {
       "description": "`RUN#<runId>` / `GOAL#root` or `GOAL#<taskId>`.",
       "properties": {
@@ -1743,6 +1769,17 @@ expression: value
           "minimum": 0,
           "type": "integer"
         },
+        "externalRef": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.84.0: the ticket of the start request (`externalRef`), for the summary and the run list's search. control-api writes it\nonce in the creation."
+        },
         "maxRunS": {
           "description": "The total seconds the run may use across its slices, copied from the start request; absent means the default.",
           "format": "uint32",
@@ -1800,6 +1837,24 @@ expression: value
             "null"
           ]
         },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Schedule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.84.0: the schedule of the start request (`schedule`), for the scheduler and the summary. control-api writes it on the\nfirst run of a series and run-session copies it onto each next run (row R43)."
+        },
+        "scheduledFrom": {
+          "description": "Protocol 1.84.0: the run that started the schedule this run is a start of (`scheduledFrom` of the summary). run-session writes it on\neach next run of a series (row R43); the first run has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "slice": {
           "description": "The number of the run's last slice (the session the run ended in, or is in now); absent for a run of one session written before the\nmember existed. `start-session` writes it when it starts a slice.",
           "format": "uint32",
@@ -1815,6 +1870,13 @@ expression: value
             "string",
             "null"
           ]
+        },
+        "startTags": {
+          "description": "Empty is left out.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "startWhen": {
           "anyOf": [
@@ -1941,6 +2003,34 @@ expression: value
           "type": "object"
         }
       ]
+    },
+    "Schedule": {
+      "additionalProperties": false,
+      "description": "Protocol 1.84.0: when a scheduled run first starts and how often it starts again. Times are UTC in the form of the Step Functions Wait\nstate (`YYYY-MM-DDTHH:MM:SSZ`), as in [`StartWhen`]. Each start is a run of its own with the same request, whose summary names the\nrun that started the schedule (`scheduledFrom`).",
+      "properties": {
+        "everyS": {
+          "description": "The seconds from one start to the next: [`crate::planned::MIN_SCHEDULE_EVERY_S`] (the hold's pause between two looks,\n[`crate::direct::HOLD_LOOK_AGAIN_S`]) to [`crate::planned::MAX_SCHEDULE_EVERY_S`] (the longest hold, [`crate::direct::MAX_START_AHEAD_S`]).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "firstAt": {
+          "description": "The time of the first start; at most 364 days ahead ([`crate::direct::MAX_START_AHEAD_S`]).",
+          "type": "string"
+        },
+        "until": {
+          "description": "The time after which the schedule starts no run; after `firstAt`. Absent: the schedule goes on until it is cancelled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "firstAt",
+        "everyS"
+      ],
+      "type": "object"
     },
     "StartWhen": {
       "additionalProperties": false,

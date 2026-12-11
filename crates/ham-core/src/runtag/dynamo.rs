@@ -1,10 +1,11 @@
 //! The DynamoDB expressions of the tag writers, and the check that a fake rejects what DynamoDB rejects.
 //!
 //! The tag lists live on the run's search item (`PK = OWNER#<sha256 of the caller's principal ARN>`, `SK = SRCH#<createdAt>#<runId>`).
-//! Three plain `UpdateItem`s write them, none a transaction, and each names only its own attributes, so the writers that already exist
-//! (the start's, the end's, the backfill's) and the tag writers never overwrite one another:
+//! Four plain `UpdateItem`s write them, none a transaction, and each names only its own attributes, so the writers that already exist
+//! (the start's search-item write, the end's, the backfill's) and the tag writers never overwrite one another:
 //!
 //! - [`inherit_update`]: a follow-up copies its parent's user and off lists, once, before any model call;
+//! - [`start_update`]: a start that carries tags stores the person's lists it planned, as the run's first tag write;
 //! - [`auto_update`]: the tag branch stores the automatic list and the `runTagsAt` marker, once;
 //! - [`edit_update`]: the person's edit stores the user and off lists, compare-and-set on `runTagsRev`.
 //!
@@ -199,6 +200,32 @@ pub fn inherit_update(
     b.set(RUN_TAGS_INH, ":inh", Av::S(parent_run_id.to_string()));
     b.bump_revision();
     Some(b.finish("attribute_not_exists(#runTagsInh) AND attribute_not_exists(#runTagsRev)"))
+}
+
+/// Issue 567: the tags of a start (`tags` of the request), the run's first tag write: the person's lists `apply_edit` planned for the start
+/// (each left out when empty) and, for a follow-up, the parent whose lists the plan took in (`runTagsInh`, so the tag branch's own copy
+/// finds it done). The condition `attribute_not_exists(runTagsRev)` holds only before every other tag writer, so a repeat of the start, or a
+/// start that an edit came before, writes nothing.
+pub fn start_update(
+    run_id: &str,
+    created_at: &str,
+    user: &[String],
+    off: &[String],
+    inherited_from: Option<&str>,
+) -> UpdateSpec {
+    let mut b = Builder::default();
+    b.creation(run_id, created_at);
+    if !user.is_empty() {
+        b.set(RUN_TAGS_USER, ":user", strings(user));
+    }
+    if !off.is_empty() {
+        b.set(RUN_TAGS_OFF, ":off", strings(off));
+    }
+    if let Some(parent) = inherited_from {
+        b.set(RUN_TAGS_INH, ":inh", Av::S(parent.to_string()));
+    }
+    b.bump_revision();
+    b.finish("attribute_not_exists(#runTagsRev)")
 }
 
 /// The automatic step, once: the list (left out when empty), the tags of it a follow-up carries from its parent (`runTagsParent`, left out

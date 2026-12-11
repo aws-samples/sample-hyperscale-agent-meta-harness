@@ -70,6 +70,12 @@ pub struct HeartbeatRequest {
 #[serde(rename_all = "camelCase")]
 pub struct HeartbeatResponse {
     pub ok: bool,
+    /// Protocol 1.84.0: the newest stored event id of the caller's own shard (`EVT#<run>#<shard>` of the run and agent of the caller's IAM
+    /// session, never a member of the request). A new session's agentd raises its event id generator to it before it names its first
+    /// event, so a session whose clock is behind the one before it makes no id below a stored one. Absent when the shard holds no event or
+    /// the read failed, and from a worker-api that predates the member; such an answer is the text it always was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shard_tail: Option<String>,
 }
 
 /// A turn's `summary` keeps at most this many characters (the end of the agent's text).

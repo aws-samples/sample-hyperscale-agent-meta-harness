@@ -123,6 +123,7 @@ fn operation_types(g: &mut SchemaGenerator, operation_id: &str) -> (Option<Schem
             None,
             g.subschema_for::<crate::decisions::DecisionsResponse>(),
         ),
+        "listCosts" => (None, g.subschema_for::<crate::api::v1::CostsResponse>()),
         "getRun" => (None, g.subschema_for::<RunDetail>()),
         "cancelRun" => (None, g.subschema_for::<RunControlResponse>()),
         "answerInput" => (
@@ -234,7 +235,24 @@ fn parameters(route: &Route) -> Vec<Value> {
                 "schema": {"type": "string", "enum": [crate::direct::DURING_UPDATE_WAIT]}
             }));
         }
-        "listRuns" => params.push(json!({"name": "nextToken", "in": "query", "required": false, "schema": {"type": "string"}})),
+        "listRuns" => {
+            params.push(json!({"name": "nextToken", "in": "query", "required": false, "schema": {"type": "string"}}));
+            // Protocol 1.84.0: the runs of one ticket; declared, answered 422 external-ref-not-served until it is served.
+            params.push(json!({
+                "name": crate::planned::EXTERNAL_REF_QUERY, "in": "query", "required": false,
+                "description": "<kind>:<key> of a start's externalRef, such as jira:SHOP-142: the runs started for that ticket (protocol 1.84.0 or later). A stage that does not serve it yet answers 422 external-ref-not-served.",
+                "schema": {"type": "string", "maxLength": 97}
+            }));
+        }
+        "listCosts" => {
+            for (name, what) in [("since", "the first"), ("until", "the last")] {
+                params.push(json!({
+                    "name": name, "in": "query", "required": false,
+                    "description": format!("{what} UTC day of the totals, YYYY-MM-DD"),
+                    "schema": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+                }));
+            }
+        }
         "getEvents" => {
             params.push(json!({"name": "shard", "in": "query", "required": true, "schema": {"type": "integer", "minimum": 0, "maximum": 31}}));
             params.push(json!({"name": "after", "in": "query", "required": false, "description": "Last eventId already read (ULID).", "schema": {"type": "string"}}));

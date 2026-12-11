@@ -1,6 +1,7 @@
 //! Display-side redaction of token-shaped strings. The worker redacts the stored record before it is written; this
 //! is the second line, applied to text the client is about to draw, copy or export, so a token that got past the first is not shown.
-//! It hides GitHub, GitLab, Slack, Google, npm and OpenAI-style tokens, AWS access key ids, JSON web tokens, bearer and basic
+//! It hides GitHub (also an installation token of the JWT form, `ghs_` and three segments joined by dots, whole), GitLab, Slack,
+//! Google, npm and OpenAI-style tokens, AWS access key ids, JSON web tokens, bearer and basic
 //! credentials, private key blocks, a password inside a URL, a presigned or signed query string and the value of a credential-named
 //! setting. It does not touch commit hashes, ULIDs, UUIDs, AWS role or user ids or ordinary prose: a rule needs a token prefix, a
 //! header, a credential name or a URL shape. No dependency: the rules are small scanners over the characters.
@@ -37,6 +38,8 @@ const CREDENTIAL_NAMES: [&str; 17] = [
 
 /// The most characters of a token body that one rule hides in one step (a longer run keeps its tail visible).
 const TOKEN_BODY_CAP: usize = 200;
+/// The same for a GitHub token, whose stateless form (a JWT behind the prefix) is about 520 characters long.
+const GITHUB_BODY_CAP: usize = 4096;
 /// The most characters a quoted value may span.
 const QUOTED_CAP: usize = 1024;
 /// The most characters of user-info scanned after `://`.
@@ -101,6 +104,8 @@ struct Redactor<'a> {
     work: u64,
     /// The last maximal run scanned per class, `(start, end)`: a query inside it needs no scan.
     runs: [Option<(usize, usize)>; 4],
+    /// The last maximal dotted run scanned ([`Redactor::dotted_run`]), the same way.
+    dotted: Option<(usize, usize)>,
     /// The markers of the URL token `(start, end, markers)` last examined.
     markers: Option<(usize, usize, Markers)>,
     /// A `?` before this position cannot start a signed query (its token was examined and had no marker).
@@ -113,6 +118,7 @@ impl<'a> Redactor<'a> {
             c,
             work: 0,
             runs: [None; 4],
+            dotted: None,
             markers: None,
             unsigned_until: 0,
         }
@@ -154,17 +160,47 @@ impl<'a> Redactor<'a> {
         j
     }
 
+    /// The end of the maximal run of base64url characters joined by single dots that contains or starts at `i` (`i` itself when `c[i]`
+    /// is not a base64url character). A dot counts only when a base64url character follows it, so a full stop after a token stays.
+    fn dotted_run(&mut self, i: usize) -> usize {
+        self.work += 1;
+        if !self.c.get(i).is_some_and(|ch| b64url(*ch)) {
+            return i;
+        }
+        if let Some((s, e)) = self.dotted
+            && s <= i
+            && i < e
+        {
+            return e;
+        }
+        let c = self.c;
+        let mut j = i;
+        while j < c.len()
+            && (b64url(c[j]) || (j > i && c[j] == '.' && c.get(j + 1).is_some_and(|n| b64url(*n))))
+        {
+            j += 1;
+        }
+        self.work += (j - i) as u64 + 1;
+        if j > i {
+            self.dotted = Some((i, j));
+        }
+        j
+    }
+
     /// A token that begins at `i` (a word boundary) by one of the token shapes; the index after the part of it that is hidden.
     fn token_end(&mut self, i: usize) -> Option<usize> {
         let c = self.c;
         let at = |k: usize| c.get(i + k).copied();
-        // GitHub: ghp_, gho_, ghu_, ghs_, ghr_ and 30 or more letters and digits.
+        // GitHub: ghp_, gho_, ghu_, ghs_, ghr_ and 30 or more base64url characters, joined by single dots in the stateless form (a
+        // JWT behind the prefix), cut at GITHUB_BODY_CAP.
         if at(0) == Some('g')
             && at(1) == Some('h')
             && matches!(at(2), Some('p' | 'o' | 'u' | 's' | 'r'))
             && at(3) == Some('_')
         {
-            return self.body(i, 4, 30, None);
+            let from = i + 4;
+            let end = self.dotted_run(from);
+            return (end - from >= 30).then_some(end.min(from + GITHUB_BODY_CAP));
         }
         if self.starts(i, "github_pat_") {
             return self.body(i, 11, 30, None);

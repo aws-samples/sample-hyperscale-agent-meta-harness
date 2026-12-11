@@ -171,6 +171,9 @@ pub struct Inner {
     pub namer: Mutex<Option<(Arc<ScriptedUtilityClient>, NameBudget, TagBudget)>>,
     /// The purposes of the config `Mem::config` builds; `None` is the run name alone, as a function without `UTILITY_PURPOSES`.
     pub purposes_cfg: Mutex<Option<Vec<UtilityPurpose>>>,
+    /// Issue 762: the stage switch of risk scoring (`Config::risk_scoring`) of the config `Mem::config` builds; `None` is on, so the tests
+    /// of the op hold its gate by the row's record; a test of the switch sets it.
+    pub risk_scoring_cfg: Mutex<Option<bool>>,
     /// Every tag writer call as the fake applied it, in order.
     pub tag_writes: Mutex<Vec<TagWrite>>,
     /// Every vocabulary read, in order.
@@ -212,6 +215,13 @@ pub struct Inner {
     pub run_starts: Mutex<Vec<(String, Value)>>,
     /// Issue 1205: how many `launch_held` writes took the condition off (the write that succeeded).
     pub held_launches: Mutex<u32>,
+    /// Row R43: the hold executions run-session started, as (machine, execution name, input).
+    pub hold_starts: Mutex<Vec<(String, String, Value)>>,
+    /// Issue 1247: the protocol parameter of each worker runtime version the deploy made (version -> protocol), as
+    /// `Sessions::image_protocol` reads it.
+    pub image_protocols: Mutex<BTreeMap<String, String>>,
+    /// Issue 1247: the Run item's image protocol (the attribute `imageProtocol`), as `pin_runtime` and `set_image_protocol` write it.
+    pub run_image_protocol: Mutex<Option<String>>,
 }
 
 /// One call of kind `recover` as the fake AgentCore received it: its body and its target (runtime ARN, qualifier, session id).
@@ -338,6 +348,7 @@ impl Mem {
                 .unwrap()
                 .clone()
                 .unwrap_or_else(|| vec![UtilityPurpose::RunName]),
+            risk_scoring: self.0.risk_scoring_cfg.lock().unwrap().unwrap_or(true),
             compute: self
                 .0
                 .compute_cfg
@@ -386,12 +397,14 @@ impl Mem {
                 client: Some(client.clone() as Arc<dyn UtilityClient>),
                 budget: *budget,
                 tag_budget: *tag_budget,
+                risk_budget: quick_risk_budget(),
                 log,
             },
             None => Namer {
                 client: None,
                 budget: quick_budget(),
                 tag_budget: quick_tag_budget(),
+                risk_budget: quick_risk_budget(),
                 log,
             },
         }
@@ -856,6 +869,9 @@ impl Mem {
             keep_uploads: None,
             fetch_branches: Vec::new(),
             watch_session: None,
+            tags: Vec::new(),
+            schedule: None,
+            external_ref: None,
         };
         let body = serde_json::to_vec(&request).unwrap();
         self.0
@@ -1065,6 +1081,28 @@ impl Mem {
         );
     }
 
+    /// Issue 1247: the deploy wrote the protocol parameter of runtime version `version`: its image is of `protocol`.
+    pub fn image_protocol(&self, version: &str, protocol: &str) {
+        self.0
+            .image_protocols
+            .lock()
+            .unwrap()
+            .insert(version.into(), protocol.into());
+    }
+
+    /// Issue 1247: the image protocol the Run item records beside its pin.
+    pub fn run_image_protocol(&self) -> Option<String> {
+        self.0.run_image_protocol.lock().unwrap().clone()
+    }
+
+    /// The Run item is pinned to `endpoint` on `version`, as an earlier session pinned it.
+    pub fn pin_run(&self, endpoint: &str, version: &str) {
+        let mut runs = self.0.runs.lock().unwrap();
+        let run = runs.get_mut(RUN).unwrap();
+        run.runtime_endpoint = Some(endpoint.into());
+        run.runtime_version = Some(version.into());
+    }
+
     pub fn run(&self) -> RunItem {
         self.0.runs.lock().unwrap().get(RUN).cloned().unwrap()
     }
@@ -1263,6 +1301,11 @@ impl Mem {
     /// Issue 1205: the `launch_held` writes that took a condition off.
     pub fn held_launches(&self) -> u32 {
         *self.0.held_launches.lock().unwrap()
+    }
+
+    /// Row R43: the hold executions run-session started, as (machine, execution name, input).
+    pub fn hold_starts(&self) -> Vec<(String, String, Value)> {
+        self.0.hold_starts.lock().unwrap().clone()
     }
 
     pub fn message_closes(&self) -> Vec<(String, usize)> {
@@ -1522,7 +1565,7 @@ impl Store for Mem {
         turn.invoked_at = Some("2026-10-13T18:00:01Z".into());
         Ok(())
     }
-    async fn pin_runtime(&self, run_id: &str, pin: &Pin) -> Res<Pin> {
+    async fn pin_runtime(&self, run_id: &str, pin: &Pin, protocol: Option<&str>) -> Res<Pin> {
         let mut runs = self.0.runs.lock().unwrap();
         let run = runs.get_mut(run_id).unwrap();
         if let Some(e) = &run.runtime_endpoint {
@@ -1533,7 +1576,21 @@ impl Store for Mem {
         }
         run.runtime_version = Some(pin.version.clone());
         run.runtime_endpoint = Some(pin.endpoint.clone());
+        // Issue 1247: the image protocol in the same write as the pin.
+        if let Some(p) = protocol {
+            *self.0.run_image_protocol.lock().unwrap() = Some(p.to_string());
+        }
         Ok(pin.clone())
+    }
+    async fn set_image_protocol(&self, run_id: &str, endpoint: &str, protocol: &str) -> Res<()> {
+        let runs = self.0.runs.lock().unwrap();
+        if runs.get(run_id).and_then(|r| r.runtime_endpoint.as_deref()) == Some(endpoint) {
+            *self.0.run_image_protocol.lock().unwrap() = Some(protocol.to_string());
+        }
+        Ok(())
+    }
+    async fn image_protocol_of_run(&self, _run_id: &str) -> Res<Option<String>> {
+        Ok(self.0.run_image_protocol.lock().unwrap().clone())
     }
     async fn repin_runtime(&self, run_id: &str, from: &str, pin: &Pin) -> Res<Pin> {
         let mut runs = self.0.runs.lock().unwrap();
@@ -1597,6 +1654,32 @@ impl Store for Mem {
         stored.start_when = None;
         stored.version += 1;
         *self.0.held_launches.lock().unwrap() += 1;
+        Ok(true)
+    }
+    /// Row R43: the adapter's one transaction of three create-only puts: nothing is written when any of them exists.
+    async fn create_series_run(
+        &self,
+        run: &RunItem,
+        goal: &GoalItem,
+        created: &Envelope,
+    ) -> Res<bool> {
+        self.failing("create_series_run")?;
+        let mut runs = self.0.runs.lock().unwrap();
+        let mut goals = self.0.goals.lock().unwrap();
+        let mut events = self.0.events.lock().unwrap();
+        if runs.contains_key(&run.run_id)
+            || goals.contains_key(&goal.run_id)
+            || events.contains_key(&created.event_id)
+        {
+            return Ok(false);
+        }
+        runs.insert(run.run_id.clone(), run.clone());
+        goals.insert(goal.run_id.clone(), goal.clone());
+        events.insert(created.event_id.clone(), created.clone());
+        self.0.event_writes.lock().unwrap().push((
+            created.event_id.clone(),
+            created.event_type.as_str().to_string(),
+        ));
         Ok(true)
     }
     /// Issue 1205: GSI1's rules (hash `ownerPrincipalArn`, range `createdAt` from the named run's on) and the adapter's filter (`status`
@@ -1767,6 +1850,34 @@ impl Store for Mem {
             .or_insert_with(|| run.created_at.clone());
         item.entry("baseSha".into())
             .or_insert_with(|| base_sha.to_string());
+        Ok(())
+    }
+
+    /// Row R43 (review): the adapter's `UpdateItem`: every start field only where it is not set.
+    async fn put_run_index_start(
+        &self,
+        owner: &str,
+        item: &ham_core::run_index::RunIndexItem,
+    ) -> Res<()> {
+        self.failing("put_run_index_start")?;
+        let mut items = self.0.search_items.lock().unwrap();
+        let stored = items
+            .entry((owner_pk(owner), search_sk(&item.created_at, &item.run_id)))
+            .or_default();
+        let mut fields = vec![
+            ("runId", item.run_id.clone()),
+            ("createdAt", item.created_at.clone()),
+            ("promptHead", item.prompt_head.clone()),
+            ("promptTruncated", item.prompt_truncated.to_string()),
+            ("repository", item.repository.clone()),
+            ("lastActivity", item.last_activity.clone()),
+        ];
+        if let Some(m) = &item.model {
+            fields.push(("model", m.clone()));
+        }
+        for (k, v) in fields {
+            stored.entry(k.into()).or_insert(v);
+        }
         Ok(())
     }
 
@@ -2093,6 +2204,15 @@ impl Sessions for Mem {
             .push((name.to_string(), input.clone()));
         Ok(())
     }
+    /// Row R43: the start of a hold execution `name` with `input`; a repeat of a name succeeds, as the adapter reads ExecutionAlreadyExists.
+    async fn start_hold(&self, machine_arn: &str, name: &str, input: &Value) -> Res<()> {
+        self.failing("start_hold")?;
+        let mut starts = self.0.hold_starts.lock().unwrap();
+        if !starts.iter().any(|(_, n, _)| n == name) {
+            starts.push((machine_arn.to_string(), name.to_string(), input.clone()));
+        }
+        Ok(())
+    }
     async fn deploy_lock(&self) -> Res<run_session::ports::StageLock> {
         *self.0.deploy_lock_reads.lock().unwrap() += 1;
         self.0
@@ -2124,6 +2244,9 @@ impl Sessions for Mem {
             Some(Ok(id)) => Ok(Some(id)),
             Some(Err(e)) => Err(e),
         }
+    }
+    async fn image_protocol(&self, _instances: bool, version: &str) -> Res<Option<String>> {
+        Ok(self.0.image_protocols.lock().unwrap().get(version).cloned())
     }
     async fn endpoint(&self, arn: &str, name: &str) -> Res<Option<EndpointState>> {
         let instances =
@@ -2451,6 +2574,15 @@ pub fn search_key(run: &RunItem) -> (String, String) {
 }
 
 /// A budget that keeps every test of a normal answer far from its limits and makes a retry quick.
+/// Issue 762: the limits of `score-risk` in a test: an attempt that never answers ends in a quarter of a second.
+pub fn quick_risk_budget() -> run_session::risk_model::RiskBudget {
+    run_session::risk_model::RiskBudget {
+        op: Duration::from_secs(5),
+        attempt: Duration::from_millis(250),
+        backoff: Duration::from_millis(1),
+    }
+}
+
 pub fn quick_budget() -> NameBudget {
     NameBudget {
         op: Duration::from_secs(20),

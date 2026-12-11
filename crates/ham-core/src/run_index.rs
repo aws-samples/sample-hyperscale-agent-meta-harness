@@ -11,8 +11,9 @@
 //!   not matter: `control-api` at the start (the prompt head, model and repository) and in the backfill, `run-session` at the end of a
 //!   run (the outcome label, the outcome word and the goal loop's stop (issue 1235), the provider's text of a run the model provider stopped, and the last activity), and `run-session`'s `name-run` once, after the run exists (`runName`,
 //!   `runNameSource`, `runNameModel`, written only when `runName` is absent);
-//! - the tag attributes belong to the tag writers, the tag branch of `name-run` and the tag edit route of `control-api`: the
-//!   start, the end of the run and the backfill never name them. They are the automatic, typed and removed tag lists (`runTags`,
+//! - the tag attributes belong to the tag writers, the tag branch of `name-run`, the tag edit route of `control-api` and, for a
+//!   start that carries the person's tags, one conditional write of `control-api` before the run starts: the start's own
+//!   search-item write, the end of the run and the backfill never name them. They are the automatic, typed and removed tag lists (`runTags`,
 //!   `runTagsUser`, `runTagsOff`) and the bookkeeping (`runTagsAt`, `runTagsModel`, `runTagsVer`, `runTagsInh`, `runTagsRev`).
 //!
 //! The name a row shows is the stored name when it passes [`runname::accept_stored`], else the seed built from the stored prompt head
@@ -24,7 +25,7 @@
 
 use crate::runname;
 use crate::runtag::effective::effective;
-use harness_protocol::api::v1::RunSummary;
+use harness_protocol::api::v1::{ExternalRef, RunSummary};
 use harness_protocol::common::{is_utc_timestamp, parse_utc_unix};
 use harness_protocol::direct::DirectGoalStop;
 use harness_protocol::goal::GoalStatus;
@@ -278,6 +279,15 @@ pub struct RunIndexItem {
         deserialize_with = "lenient"
     )]
     pub base_sha: Option<String>,
+    /// Issue 757: the ticket the run is for, as its start request named it (`externalRef`: the tracker kind, the key, an optional address).
+    /// Written once by control-api at the start, and by the backfill from the Run item (`if_not_exists`); no other writer names it. Absent
+    /// for a run without a ticket and on an item written before the attribute. Read with `lenient`, so a value of another form is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub external_ref: Option<ExternalRef>,
 }
 
 impl RunIndexItem {
@@ -315,7 +325,16 @@ impl RunIndexItem {
             run_tags_rev: None,
             run_tags_parent: None,
             base_sha: None,
+            external_ref: None,
         }
+    }
+
+    /// Issue 757: the same item with the run's ticket (`None` leaves it without one). The start and the backfill write it with the fields of
+    /// the start; a start without a ticket writes the item it wrote before.
+    #[must_use]
+    pub fn with_external_ref(mut self, external_ref: Option<&ExternalRef>) -> Self {
+        self.external_ref = external_ref.cloned();
+        self
     }
 
     /// The repository text that gives the run's derived project tag: the item's own, else the run's target as the list shows it. The item
@@ -506,6 +525,10 @@ impl RunRow {
             .tags;
             row.tags_from_parent = carried_of(&shown, i, &repository);
             row.tags = Some(shown);
+            // Issue 757: a run whose Run item predates the member names its ticket through the search item; the Run item's own wins.
+            if row.summary.external_ref.is_none() {
+                row.summary.external_ref = i.external_ref.clone().map(Box::new);
+            }
         }
         row
     }
@@ -581,8 +604,8 @@ pub struct FilterError(pub String);
 /// The server-side filter of the run list. All four members narrow; none is required.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunFilter {
-    /// Words, all of which must appear (any case) in the run id, the prompt head, the name, the model, the repository, the outcome, the status
-    /// or one of the run's tags.
+    /// Words, all of which must appear (any case) in the run id, the prompt head, the name, the model, the repository, the outcome, the status,
+    /// one of the run's tags or its ticket.
     pub q: Option<String>,
     /// A case-insensitive piece of the target text.
     pub target: Option<String>,
@@ -726,6 +749,13 @@ impl RunFilter {
         if let Some(q) = &self.q {
             // The tags that the row shows, not the stored lists: a tag the person removed finds nothing.
             let tags = row.tags.as_deref().map(|t| t.join(" ")).unwrap_or_default();
+            // Issue 757: the run's ticket as `<kind>:<key>`, so `q` finds a ticket's runs by the key alone or with its tracker.
+            let ticket = row
+                .summary
+                .external_ref
+                .as_deref()
+                .map(|x| format!("{}:{}", x.kind, x.key))
+                .unwrap_or_default();
             let hay = [
                 row.summary.run_id.as_str(),
                 row.title.as_deref().unwrap_or_default(),
@@ -736,6 +766,7 @@ impl RunFilter {
                 &target_text(&row.summary.target),
                 &status_word(row.summary.status),
                 tags.as_str(),
+                ticket.as_str(),
             ]
             .join("\n")
             .to_lowercase();

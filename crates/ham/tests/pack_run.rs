@@ -149,7 +149,7 @@ async fn the_installed_pack_travels_with_the_run_as_rules_and_skills() {
     assert_eq!(rules, ["00-my-rules.md", "10-lifecycle.md"]);
     let sent: Vec<harness_protocol::direct::Skill> =
         serde_json::from_value(b["skills"].clone()).unwrap();
-    assert_eq!(sent, pack::skills(), "the seven pack skills, byte for byte");
+    assert_eq!(sent, pack::skills(), "the eight pack skills, byte for byte");
     assert_eq!(check_skills(&sent), Ok(()));
     // The real control-api handler stored it as sent.
     let stored = fake.mem.stored_request_of(b_run_id(&o));
@@ -367,23 +367,23 @@ fn own_skill(h: &Home, name: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_pack_and_two_skills_of_yours_stop_the_run_with_the_cause_and_the_fix() {
-    // The default install puts seven skills in the folder, so a user with 26 of their own has 33: the run takes 32. The refusal used to say
+    // The default install puts eight skills in the folder, so a user with 25 of their own has 33: the run takes 32. The refusal used to say
     // only "33 skills; the limit is 32". It names where the skills come from and what to do, and the fix it names works.
     let fake = Fake::start_with(true).await;
     let h = home(&fake, "run-pack-plus-two");
     assert_eq!(ham(&h, &["rules", "init"]).await.status.code(), Some(0));
-    for i in 0..26 {
+    for i in 0..25 {
         own_skill(&h, &format!("my-skill-{i:02}"));
     }
     let o = ham(&h, &start_args(&[])).await;
     assert_refused(&fake, &o, &["33 skills", "limit is 32"]);
     let e = err(&o);
     for must in [
-        "7 are the lifecycle pack's",
+        "8 are the lifecycle pack's",
         "ham rules init",
-        "26 are yours",
+        "25 are yours",
         "my-skill-00",
-        "my-skill-25",
+        "my-skill-24",
         "--no-skills",
     ] {
         assert!(e.contains(must), "{must:?} in {e}");
@@ -402,7 +402,7 @@ async fn the_pack_and_two_skills_of_yours_stop_the_run_with_the_cause_and_the_fi
         err(&show)
     );
     assert!(
-        err(&show).contains("7 are the lifecycle pack's") && err(&show).contains("--no-skills"),
+        err(&show).contains("8 are the lifecycle pack's") && err(&show).contains("--no-skills"),
         "{}",
         err(&show)
     );
@@ -410,14 +410,14 @@ async fn the_pack_and_two_skills_of_yours_stop_the_run_with_the_cause_and_the_fi
     let o = ham(&h, &start_args(&["--no-skills"])).await;
     assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
     assert!(body_of(&fake, 0).get("skills").is_none());
-    // And so does removing what you do not need: 25 of yours and the seven are 32.
-    std::fs::remove_file(h.skills_dir().join("my-skill-25/SKILL.md")).unwrap();
-    std::fs::remove_dir(h.skills_dir().join("my-skill-25")).unwrap();
+    // And so does removing what you do not need: 24 of yours and the eight are 32.
+    std::fs::remove_file(h.skills_dir().join("my-skill-24/SKILL.md")).unwrap();
+    std::fs::remove_dir(h.skills_dir().join("my-skill-24")).unwrap();
     let o = ham(&h, &start_args(&[])).await;
     assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
     let sent: Vec<harness_protocol::direct::Skill> =
         serde_json::from_value(body_of(&fake, 1)["skills"].clone()).unwrap();
-    assert_eq!(sent.len(), 32, "the seven of the pack and 25 of yours");
+    assert_eq!(sent.len(), 32, "the eight of the pack and 24 of yours");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -445,7 +445,7 @@ async fn thirty_three_skills_of_yours_get_the_same_help_without_the_pack_sentenc
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_user_skill_in_the_lifecycle_namespace_is_refused_before_anything_is_sent() {
-    // The prefix `lifecycle-` is the platform's. The installed pack (seven skills of that prefix) goes out with the run; a skill of
+    // The prefix `lifecycle-` is the platform's. The installed pack (eight skills of that prefix) goes out with the run; a skill of
     // the user's own with another name inside the prefix does not, and the message says why and what to do.
     let fake = Fake::start_with(true).await;
     let h = home(&fake, "run-reserved");
@@ -493,7 +493,7 @@ async fn a_user_skill_in_the_lifecycle_namespace_is_refused_before_anything_is_s
     assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
     let sent: Vec<harness_protocol::direct::Skill> =
         serde_json::from_value(body_of(&fake, 0)["skills"].clone()).unwrap();
-    assert_eq!(sent.len(), 8, "the seven of the pack and my-skill");
+    assert_eq!(sent.len(), 9, "the eight of the pack and my-skill");
 }
 
 // ---- ham rules show lists the skills the next run would send ------------------------------------------------------------------
@@ -522,8 +522,8 @@ async fn show_lists_the_skills_with_their_digests() {
     let j: Value =
         serde_json::from_str(&out(&ham(&h, &["rules", "show", "--json"]).await)).unwrap();
     let skills = j["skills"].as_array().unwrap();
-    assert_eq!(skills.len(), 7);
-    assert_eq!(skills[0]["name"], "lifecycle-build-test");
+    assert_eq!(skills.len(), 8);
+    assert_eq!(skills[0]["name"], "lifecycle-adr");
     assert_eq!(skills[0]["sha256"], skill_sha256(&pack::skills()[0]));
     assert!(skills[0]["files"].as_u64().unwrap() >= 1);
     assert_eq!(j["skillsDir"], h.skills_dir().display().to_string());
@@ -628,7 +628,7 @@ async fn continue_sends_the_rules_and_skills_like_any_new_run_and_none_with_no_r
     assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
     let b = body_of(&fake, 1);
     assert_eq!(b["rules"].as_array().unwrap().len(), 2);
-    assert_eq!(b["skills"].as_array().unwrap().len(), 7);
+    assert_eq!(b["skills"].as_array().unwrap().len(), 8);
     let o = ham(
         &h,
         &[

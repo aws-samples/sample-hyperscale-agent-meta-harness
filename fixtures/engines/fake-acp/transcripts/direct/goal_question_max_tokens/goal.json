@@ -1,0 +1,19 @@
+{
+  "transcripts": "writes_files",
+  "gap_ms": 300,
+  "first": {
+    "text": "I was writing the function and",
+    "reply": "max_tokens",
+    "iterations": 1
+  },
+  "rounds": [
+    {
+      "text": "I need a decision first.\nBLOCKED: should percent_change return a fraction or a percent?",
+      "iterations": 1
+    },
+    {
+      "text": "BLOCKED: should percent_change return a fraction or a percent?",
+      "iterations": 1
+    }
+  ]
+}

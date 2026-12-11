@@ -2,9 +2,12 @@
 //!
 //! The run screen holds 17,000 steps of Cline: a message of five lines and a tool call each, 102,000 lines at 200 columns. The first draw
 //! lays the blocks out; the draws after it (the end, a page up, a jump to the top, a fold) must not lay the whole transcript out again.
-//! The budgets are for a debug build on the build host; `HAMH_DRAW_BUDGET_MS` replaces the budget of one draw (the red run of this
+//! The budgets are for a debug build on the build host, on the clock of the drawing thread; `HAMH_DRAW_BUDGET_MS` replaces the budget of one draw (the red run of this
 //! test sets it to 1 ms, to show that the check can fail).
 #![allow(clippy::unwrap_used)]
+
+#[allow(unused_imports)]
+use crate::thread_clock;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ham::tui::keys::Mode;
@@ -15,6 +18,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
+use thread_clock::ThreadClock;
 
 const RUN: &str = "01K6A0000000000000000000R1";
 const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
@@ -123,16 +127,16 @@ fn big_run() -> App {
         "objective": "Build a todo API with tests", "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    app.update(Msg::Detail(Ok(d)));
+    app.update(Msg::Detail(Ok(Box::new(d))));
     assert_eq!(app.mode(), Mode::Browse);
     app
 }
 
-/// Draws once at 200x60 and returns what it took and the text of the screen.
+/// Draws once at 200x60 and returns what it took on the clock of the drawing thread ([`ThreadClock`]) and the text of the screen.
 fn draw(app: &App) -> (Duration, String) {
     let (w, h) = (200, 60);
     let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
-    let started = Instant::now();
+    let started = ThreadClock::start();
     t.draw(|f| app.draw(f)).unwrap();
     let took = started.elapsed();
     let buf = t.backend().buffer().clone();

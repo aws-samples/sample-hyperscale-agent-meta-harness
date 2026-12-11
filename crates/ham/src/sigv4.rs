@@ -15,6 +15,7 @@ use aws_config_client::meta::region::RegionProviderChain;
 use aws_config_client::profile::{ProfileFileCredentialsProvider, ProfileFileRegionProvider};
 use aws_config_client::provider_config::ProviderConfig;
 use aws_credential_types::Credentials;
+use aws_credential_types::provider::error::CredentialsError;
 use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider};
 use aws_sigv4::http_request::{SignableBody, SignableRequest, SigningSettings, sign};
 use aws_sigv4::sign::v4;
@@ -65,7 +66,7 @@ enum Source {
     Static(Credentials),
     Provider {
         provider: SharedCredentialsProvider,
-        cached: Mutex<Option<Credentials>>,
+        cached: Mutex<ProviderCache>,
     },
     /// An SSO or assume-role profile: the AWS CLI exports its credentials.
     AwsCli {
@@ -80,6 +81,18 @@ enum Source {
 struct AwsCliCache {
     credentials: Option<Credentials>,
     failure: Option<(Instant, String)>,
+}
+
+/// What the profile provider gave last: the credentials, and the text of the first failure since the last success (issue 1272).
+///
+/// The provider of a profile builds its chain once, on the first ask. When that build fails (a profile the AWS files do not define), the SDK
+/// keeps no error: it answers every later ask with `CredentialsError::Unhandled` and the words "initialization error already taken", so every
+/// call after the first named that in place of the cause. An `Unhandled` answer after a kept failure gives the kept text again. Any other
+/// answer is the provider's own: a credential process that failed once is asked again on the next call, as before.
+#[derive(Default)]
+struct ProviderCache {
+    credentials: Option<Credentials>,
+    failure: Option<String>,
 }
 
 /// True when the environment holds an access key and its secret, which aws-config reads before any profile.
@@ -191,7 +204,7 @@ impl Signer {
             region,
             source: Source::Provider {
                 provider,
-                cached: Mutex::new(None),
+                cached: Mutex::new(ProviderCache::default()),
             },
         })
     }
@@ -204,19 +217,30 @@ impl Signer {
         match &self.source {
             Source::Static(c) => Ok(c.clone()),
             Source::Provider { provider, cached } => {
-                let mut slot = cached.lock().await;
-                if !is_fresh(&slot) {
-                    let c = provider.provide_credentials().await.map_err(|e| {
-                        TransportError::Credentials(credentials_failure(error_chain(&e)))
-                    })?;
+                let mut cache = cached.lock().await;
+                if !is_fresh(&cache.credentials) {
+                    let c = match provider.provide_credentials().await {
+                        Ok(c) => c,
+                        Err(e) => {
+                            let why = match (&e, &cache.failure) {
+                                (CredentialsError::Unhandled(_), Some(first)) => first.clone(),
+                                _ => credentials_failure(error_chain(&e)),
+                            };
+                            cache.failure = Some(why.clone());
+                            return Err(TransportError::Credentials(why));
+                        }
+                    };
+                    cache.failure = None;
                     refuse_expired(&c, |when| {
                         format!(
                             "the credentials expired at {when}. Sign in again (SSO: aws sso login --profile <your SSO profile>), then retry"
                         )
                     })?;
-                    *slot = Some(c);
+                    cache.credentials = Some(c);
                 }
-                slot.clone()
+                cache
+                    .credentials
+                    .clone()
                     .ok_or_else(|| TransportError::Credentials("no credentials".into()))
             }
             Source::AwsCli {

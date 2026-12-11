@@ -51,6 +51,10 @@ mod checks;
 
 mod credential;
 
+mod d761fix_risk_review;
+
+mod d762fix_risk_model_review;
+
 mod follow_up;
 
 mod gateway;
@@ -97,7 +101,15 @@ mod i1233_messages_not_delivered;
 
 mod i1259_end_commit_files;
 
+mod i158_manifest_links;
+
 mod i683_build_stop_evidence;
+
+mod i761_risk_report;
+
+mod i761_risk_zip_guard;
+
+mod i762_risk_model_report;
 
 mod lambda_glue;
 

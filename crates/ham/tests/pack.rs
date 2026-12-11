@@ -108,7 +108,7 @@ fn skill_folders(h: &Home) -> Vec<String> {
     names
 }
 
-/// The names of the seven pack skills, sorted.
+/// The names of the eight pack skills, sorted.
 fn pack_skill_names() -> Vec<String> {
     let mut names = pack::skill_names();
     names.sort();
@@ -156,10 +156,10 @@ fn a_first_install_adds_the_contract_beside_the_default_rules() {
         "names the pack digest: {text}"
     );
     // `--pack lifecycle` is the pack's default install, the same as a bare `rules init`: the contract
-    // and the seven skills. The contract alone is `--no-skills` (below).
+    // and the pack's skills, eight since lifecycle-adr (pack 1.27.0). The contract alone is `--no-skills` (below).
     assert_eq!(
         skill_folders(&h).len(),
-        7,
+        8,
         "the pack's default install carries the skills"
     );
 }
@@ -257,7 +257,7 @@ fn a_user_file_with_the_name_of_a_pack_rule_is_never_overwritten() {
 }
 
 #[test]
-fn the_skills_as_rules_option_adds_seven_valid_rule_files_in_step_order() {
+fn the_skills_as_rules_option_adds_eight_valid_rule_files_in_step_order() {
     let h = Home::new("pack-as-rules");
     let o = h.run(&["rules", "init", "--pack", "lifecycle", "--skills-as-rules"]);
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
@@ -265,7 +265,7 @@ fn the_skills_as_rules_option_adds_seven_valid_rule_files_in_step_order() {
         .into_iter()
         .map(|r| r.path)
         .collect();
-    assert_eq!(want.len(), 7);
+    assert_eq!(want.len(), 8);
     for name in &want {
         let on_disk = std::fs::read_to_string(h.rules_dir().join(name)).unwrap();
         assert!(!on_disk.starts_with("---"), "{name}: frontmatter removed");
@@ -313,8 +313,8 @@ fn plain_rules_init_installs_the_contract_beside_the_default_rules_and_pack_none
     );
     assert_eq!(
         skill_folders(&h).len(),
-        7,
-        "a bare `rules init` also installs the seven skills"
+        8,
+        "a bare `rules init` also installs the pack's eight skills"
     );
     // Repeating it changes nothing.
     let before = tree(&h.root);
@@ -348,7 +348,7 @@ fn the_pack_options_alone_mean_the_lifecycle_pack_and_none_refuses_them() {
         std::fs::read_to_string(h.contract()).unwrap(),
         pack::CONTRACT
     );
-    assert_eq!(std::fs::read_dir(h.skills_dir()).unwrap().count(), 7);
+    assert_eq!(std::fs::read_dir(h.skills_dir()).unwrap().count(), 8);
     let n = Home::new("pack-none-opts");
     for flag in ["--skills", "--skills-as-rules"] {
         let o = n.run(&["rules", "init", "--pack", "none", flag]);
@@ -376,7 +376,7 @@ fn a_directory_of_your_own_rules_still_gets_the_contract_but_not_the_default_fil
 // ---- ham rules init --pack lifecycle --skills (route T1) ------------------------------------------------------------------------
 
 #[test]
-fn the_skills_option_writes_seven_skill_folders_with_the_packs_bytes() {
+fn the_skills_option_writes_eight_skill_folders_with_the_packs_bytes() {
     let h = Home::new("pack-skills");
     let o = h.run(&["rules", "init", "--pack", "lifecycle", "--skills"]);
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
@@ -395,7 +395,7 @@ fn the_skills_option_writes_seven_skill_folders_with_the_packs_bytes() {
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(dirs.len(), 7, "{dirs:?}");
+    assert_eq!(dirs.len(), 8, "{dirs:?}");
     let script = h
         .skills_dir()
         .join("lifecycle-check/scripts/lifecycle_check.py");
@@ -403,7 +403,7 @@ fn the_skills_option_writes_seven_skill_folders_with_the_packs_bytes() {
         std::fs::metadata(&script).unwrap().permissions().mode() & 0o100 != 0,
         "the script is executable"
     );
-    assert!(out(&o).contains("7 skills"), "{}", out(&o));
+    assert!(out(&o).contains("8 skills"), "{}", out(&o));
     assert_eq!(
         std::fs::read_to_string(h.contract()).unwrap(),
         pack::CONTRACT,
@@ -458,7 +458,7 @@ fn a_skills_folder_that_is_a_symbolic_link_is_not_written_through() {
 
 // ---- the default of `ham rules init` carries the skills --------------------------------------------------
 //
-// "did we include my skills in this harness - by default?" The measured configuration is the contract plus the seven skills
+// "did we include my skills in this harness - by default?" The measured configuration is the contract plus the pack's skills (seven then, eight since pack 1.27.0)
 // (the RealSkills arm); a bare `ham rules init`, which `setup.sh` runs, now writes both. `--no-skills` is the contract alone (the old default).
 
 /// Every file below `root` with its relative path and bytes, sorted.
@@ -483,7 +483,7 @@ fn files_under(root: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
-fn a_bare_init_writes_the_seven_skill_folders_with_the_bytes_of_lifecycle_pack() {
+fn a_bare_init_writes_the_eight_skill_folders_with_the_bytes_of_lifecycle_pack() {
     let h = Home::new("default-skills");
     let o = h.run(&["rules", "init"]);
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
@@ -493,8 +493,8 @@ fn a_bare_init_writes_the_seven_skill_folders_with_the_bytes_of_lifecycle_pack()
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lifecycle/pack/.agents/skills"),
     );
     assert!(
-        want.len() >= 8,
-        "seven SKILL.md and the self-check script: {:?}",
+        want.len() >= 9,
+        "eight SKILL.md and the self-check script: {:?}",
         want.iter().map(|(n, _)| n).collect::<Vec<_>>()
     );
     assert_eq!(
@@ -535,7 +535,7 @@ fn a_bare_init_names_each_skill_it_wrote() {
     let o = h.run(&["rules", "init"]);
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
     let text = out(&o);
-    assert!(text.contains("7 skills"), "{text}");
+    assert!(text.contains("8 skills"), "{text}");
     for name in pack_skill_names() {
         let line = text
             .lines()
@@ -672,7 +672,7 @@ fn no_skills_writes_the_contract_and_the_default_rules_and_no_skills() {
         assert!(h.rules_dir().join("00-my-rules.md").is_file(), "{args:?}");
         assert!(h.root.join(".config/ham/continue.md").is_file(), "{args:?}");
         assert!(!h.skills_dir().exists(), "{args:?}: no skills folder");
-        assert!(!out(&o).contains("7 skills"), "{args:?}: {}", out(&o));
+        assert!(!out(&o).contains("8 skills"), "{args:?}: {}", out(&o));
         // Repeating it changes nothing.
         let before = tree(&h.root);
         assert_eq!(code(&h.run(&args)), 0);
@@ -736,11 +736,11 @@ fn the_skills_flag_still_means_the_same_and_skills_as_rules_still_writes_no_fold
     let b = Home::new("bare-flag");
     assert_eq!(code(&b.run(&["rules", "init"])), 0);
     assert_eq!(tree(&a.root), tree(&b.root));
-    // `--skills-as-rules` alone is the measurement arm "skill bodies as rules": the contract, seven rule files, and no skills folder.
+    // `--skills-as-rules` alone is the measurement arm "skill bodies as rules": the contract, eight rule files, and no skills folder.
     let c = Home::new("as-rules-only");
     assert_eq!(code(&c.run(&["rules", "init", "--skills-as-rules"])), 0);
     assert!(!c.skills_dir().exists());
-    assert_eq!(pack::skills_as_rules().len(), 7);
+    assert_eq!(pack::skills_as_rules().len(), 8);
     // `--no-skills` beside it says the same.
     let d = Home::new("as-rules-no-skills");
     assert_eq!(
@@ -754,7 +754,7 @@ fn the_skills_flag_still_means_the_same_and_skills_as_rules_still_writes_no_fold
         code(&e.run(&["rules", "init", "--skills-as-rules", "--skills"])),
         0
     );
-    assert_eq!(skill_folders(&e).len(), 7);
+    assert_eq!(skill_folders(&e).len(), 8);
     assert!(e.rules_dir().join("21-lifecycle-research.md").is_file());
 }
 
@@ -863,26 +863,26 @@ fn a_bare_init_in_a_folder_from_before_adds_the_skills_and_changes_nothing_else(
 }
 
 #[test]
-fn twenty_five_skills_of_yours_fit_beside_the_seven_and_twenty_six_do_not() {
-    // Twenty-five of yours and the pack's seven make the thirty-two a run takes.
+fn twenty_four_skills_of_yours_fit_beside_the_eight_and_twenty_five_do_not() {
+    // Twenty-four of yours and the pack's eight make the thirty-two a run takes.
     let own = |h: &Home, n: usize| {
         for i in 0..n {
             own_skill(h, &format!("my-skill-{i:02}"));
         }
     };
     let fits = Home::new("room-fits");
-    own(&fits, 25);
+    own(&fits, 24);
     let o = fits.run(&["rules", "init"]);
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
     assert_eq!(skill_folders(&fits).len(), 32, "{:?}", skill_folders(&fits));
 
-    // Twenty-six of yours leave no room for all seven. A bare init must not turn a working setup into one whose every run is refused: it installs the
+    // Twenty-five of yours leave no room for all eight. A bare init must not turn a working setup into one whose every run is refused: it installs the
     // contract, leaves the skills folder as it is, and says why and what to do.
     let two = Home::new("room-two");
-    own(&two, 26);
+    own(&two, 25);
     let o = two.run(&["rules", "init"]);
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
-    assert_eq!(skill_folders(&two).len(), 26, "no pack skill was written");
+    assert_eq!(skill_folders(&two).len(), 25, "no pack skill was written");
     assert_eq!(
         std::fs::read_to_string(two.contract()).unwrap(),
         pack::CONTRACT,
@@ -890,7 +890,7 @@ fn twenty_five_skills_of_yours_fit_beside_the_seven_and_twenty_six_do_not() {
     );
     let text = out(&o);
     assert!(
-        text.contains("my-skill-00") && text.contains("my-skill-25"),
+        text.contains("my-skill-00") && text.contains("my-skill-24"),
         "names your skills: {text}"
     );
     assert!(
@@ -900,9 +900,10 @@ fn twenty_five_skills_of_yours_fit_beside_the_seven_and_twenty_six_do_not() {
 }
 
 #[test]
-fn skills_asked_for_beside_twenty_six_of_yours_is_refused_before_anything_is_written() {
+fn skills_asked_for_beside_twenty_five_of_yours_is_refused_before_anything_is_written() {
+    // Twenty-five of yours and the pack's eight are 33.
     let h = Home::new("room-explicit");
-    for i in 0..26 {
+    for i in 0..25 {
         own_skill(&h, &format!("my-skill-{i:02}"));
     }
     let before = tree(&h.root);
@@ -939,7 +940,7 @@ fn a_bare_init_beside_a_linked_skills_folder_installs_the_contract_and_says_so()
 // ---- ham lifecycle init <dir> (route T2) ----------------------------------------------------------------------------------------
 
 #[test]
-fn lifecycle_init_into_an_empty_folder_creates_the_contract_and_seven_skill_folders() {
+fn lifecycle_init_into_an_empty_folder_creates_the_contract_and_eight_skill_folders() {
     let h = Home::new("life-empty");
     let repo = h.root.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -953,7 +954,7 @@ fn lifecycle_init_into_an_empty_folder_creates_the_contract_and_seven_skill_fold
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(skills.len(), 7, "{skills:?}");
+    assert_eq!(skills.len(), 8, "{skills:?}");
     for f in pack::files() {
         assert_eq!(
             std::fs::read_to_string(repo.join(f.path)).unwrap(),

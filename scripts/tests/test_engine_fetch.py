@@ -503,6 +503,108 @@ class ReleaseAssetCase(Base):
         self.assertFetchError(ef.OUTPUT, f.verify_fetched, "esb", self.tmp / "nowhere", "linux-x64")
 
 
+class I524CodexPairCase(Base):
+    """Codex and codex-acp: `engine-fetch check` holds both source files to their engine/lock.toml tables and to the pair rule, and the
+    fetch of the adapter reads the one bundle member of its npm tarball. Local stand-ins only, no network."""
+
+    BIN, BIN_X64, BUNDLE = b"\x7fELF codex arm64\n", b"\x7fELF codex x64\n", b"#!/usr/bin/env node\nconsole.log('codex-acp');\n"
+
+    def world(self) -> Dict[str, es.Source]:
+        """A root whose engine/lock.toml and two source files agree; returns the registry of the two sources."""
+        arm = self.tmp / "codex-aarch64-unknown-linux-musl.tar.gz"
+        arm.write_bytes(tar_bytes({"codex-aarch64-unknown-linux-musl": self.BIN}))
+        x64 = self.tmp / "codex-x86_64-unknown-linux-musl.tar.gz"
+        x64.write_bytes(tar_bytes({"codex-x86_64-unknown-linux-musl": self.BIN_X64}))
+        tgz = self.tmp / "codex-acp-2.13.0.tgz"
+        tgz.write_bytes(tar_bytes({"package/LICENSE": b"Apache-2.0\n", "package/dist/index.js": self.BUNDLE, "package/package.json": b"{}\n",
+                                   "package/README.md": b"r\n"}, mode=0o644))
+        head = 'schema = "1"\nname = "%s"\nkind = "release-asset"\nlicense = "Apache-2.0"\nrecipe = "none"\nversion = "%s"\n'
+        table = '\n[assets.%s]\nurl = "%s"\nsha256 = "%s"\nmember = "%s"\nmember_sha256 = "%s"\n'
+        self.codex_text = (head % ("codex", "0.172.0")
+                           + table % ("linux-arm64", arm, sha(arm.read_bytes()), "codex-aarch64-unknown-linux-musl", sha(self.BIN))
+                           + table % ("linux-x64", x64, sha(x64.read_bytes()), "codex-x86_64-unknown-linux-musl", sha(self.BIN_X64)))
+        self.acp_text = head % ("codex-acp", "2.13.0") + table % ("any", tgz, sha(tgz.read_bytes()), "package/dist/index.js", sha(self.BUNDLE))
+        self.lock_text = ('schema = "1"\n\n[codex]\nversion = "0.172.0"\ntarget = "linux-arm64"\nasset = "%s"\nassetSha256 = "%s"\nbinarySha256 = "%s"\n\n'
+                          '[codex-acp]\nversion = "2.13.0"\ncodexVersion = "0.172.0"\nasset = "%s"\nassetSha256 = "%s"\nbundleSha256 = "%s"\n'
+                          % (arm, sha(arm.read_bytes()), sha(self.BIN), tgz, sha(tgz.read_bytes()), sha(self.BUNDLE)))
+        (self.root / "engine").mkdir(exist_ok=True)
+        (self.root / "engine" / "lock.toml").write_text(self.lock_text)
+        return {"codex": load(self.codex_text, "codex"), "codex-acp": load(self.acp_text, "codex-acp")}
+
+    def problems(self, registry: Dict[str, es.Source]) -> List[str]:
+        return ef.codex_pair_problems(self.root, registry)
+
+    def test_i524_a_consistent_pair_has_no_problem(self) -> None:
+        self.assertEqual(self.problems(self.world()), [])
+
+    def test_i524_check_reports_a_codex_lock_table_that_differs_from_its_source_file(self) -> None:
+        reg = self.world()
+        for old, new, what in (('version = "0.172.0"\ntarget', 'version = "0.175.0"\ntarget', "version"), (sha(self.BIN), "0" * 64, "binarySha256"),
+                               ('target = "linux-arm64"', 'target = "linux-x64"', "target")):
+            with self.subTest(what=what):
+                (self.root / "engine" / "lock.toml").write_text(self.lock_text.replace(old, new, 1))
+                found = self.problems(reg)
+                self.assertTrue(any("[codex]" in p and what in p for p in found), found)
+
+    def test_i524_check_reports_a_codex_acp_lock_table_that_differs_from_its_source_file(self) -> None:
+        reg = self.world()
+        for old, new, what in (('version = "2.13.0"', 'version = "2.14.0"', "version"), (sha(self.BUNDLE), "1" * 64, "bundleSha256")):
+            with self.subTest(what=what):
+                (self.root / "engine" / "lock.toml").write_text(self.lock_text.replace(old, new, 1))
+                found = self.problems(reg)
+                self.assertTrue(any("[codex-acp]" in p and what in p for p in found), found)
+        reg["codex-acp"] = load(self.acp_text.replace('version = "2.13.0"', 'version = "2.12.0"'), "codex-acp")
+        (self.root / "engine" / "lock.toml").write_text(self.lock_text)
+        self.assertTrue(any("codex-acp.toml" in p and "version" in p for p in self.problems(reg)))
+
+    def test_i524_check_reports_a_pair_that_moved_one_half_alone(self) -> None:
+        reg = self.world()
+        (self.root / "engine" / "lock.toml").write_text(self.lock_text.replace('codexVersion = "0.172.0"', 'codexVersion = "0.175.0"'))
+        found = self.problems(reg)
+        self.assertTrue(any("codexVersion" in p and "pair" in p for p in found), found)
+        del reg["codex-acp"]
+        (self.root / "engine" / "lock.toml").write_text(self.lock_text)
+        self.assertTrue(any("codex-acp.toml is missing" in p for p in self.problems(reg)))
+
+    def test_i524_check_reports_a_linux_x64_asset_of_another_codex_release(self) -> None:
+        reg = self.world()
+        stale = self.codex_text.replace("[assets.linux-x64]\nurl = \"%s\"" % (self.tmp / "codex-x86_64-unknown-linux-musl.tar.gz"),
+                                        "[assets.linux-x64]\nurl = \"https://example.invalid/rust-v0.171.0/codex-x86_64-unknown-linux-musl.tar.gz\"")
+        self.assertNotEqual(stale, self.codex_text)
+        reg["codex"] = load(stale, "codex")
+        found = self.problems(reg)
+        self.assertTrue(any("linux-x64" in p and "0.172.0" in p for p in found), found)
+
+    def test_i524_a_world_without_codex_has_no_codex_check(self) -> None:
+        (self.root / "engine").mkdir(exist_ok=True)
+        (self.root / "engine" / "lock.toml").write_text('schema = "1"\n')
+        self.assertIsNone(ef.codex_pair_problems(self.root, {}), "the check is added only where a codex source or lock table exists")
+
+    def test_i524_the_adapter_fetch_writes_the_bundle_and_checks_its_hash(self) -> None:
+        reg = self.world()
+        f = self.fetcher(*reg.values())
+        info = f.fetch("codex-acp", self.tmp / "acp", "linux-arm64")
+        self.assertEqual(info["sha256"], sha(self.BUNDLE))
+        self.assertEqual([p.name for p in (self.tmp / "acp").iterdir()], ["index.js"], "only the bundle member is written")
+        self.assertEqual((self.tmp / "acp" / "index.js").read_bytes(), self.BUNDLE)
+        self.assertFalse(os.access(str(self.tmp / "acp" / "index.js"), os.X_OK), "the bundle is read by node, not executed")
+        self.assertEqual(f.verify_fetched("codex-acp", self.tmp / "acp", "linux-x64")["files"], 1, "one table serves every platform")
+        bad = self.fetcher(load(self.acp_text.replace(sha(self.BUNDLE), "2" * 64), "codex-acp"))
+        self.assertFetchError(ef.HASH, bad.fetch, "codex-acp", self.tmp / "acp2", "linux-arm64")
+        self.assertFalse((self.tmp / "acp2").exists())
+        info = f.fetch("codex", self.tmp / "codex", "linux-arm64")
+        self.assertEqual((info["file"], info["sha256"]), ("codex-aarch64-unknown-linux-musl", sha(self.BIN)))
+        self.assertTrue(os.access(str(self.tmp / "codex" / "codex-aarch64-unknown-linux-musl"), os.X_OK))
+
+    def test_i524_check_of_the_real_repository_holds_the_codex_pair(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = ef.main(["--root", str(ROOT), "check"])
+        self.assertEqual(rc, ef.OK, out.getvalue() + err.getvalue())
+        self.assertIn("ok %s" % ef.CODEX_PAIR_CHECK, out.getvalue().splitlines())
+        self.assertRegex(out.getvalue().strip().splitlines()[-1], r"^ENGINE-FETCH-CHECK PASS 6 checks$")
+
+
 class DownloadCase(Base):
     class Resp:
         def __init__(self, data: bytes, headers: Optional[Dict[str, str]] = None):

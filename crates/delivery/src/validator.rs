@@ -838,6 +838,8 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
         if out.pass {
             self.publish_changes(work.path(), r, &r.head_sha, base_sha, &judged.changes)
                 .await;
+            self.publish_risk(repo, work.path(), r, &r.head_sha, base_sha)
+                .await;
         }
         Ok(out)
     }
@@ -982,6 +984,63 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
         {
             eprintln!(
                 "bundle-validator: run {}: the change record was not written: {e}",
+                r.run_id
+            );
+        }
+    }
+
+    /// Issue 761: writes `runs/<run>/deliverable/risk.json` beside the change record ([`crate::risk`]): the advisory risk report of
+    /// `base..head`, scored by the policy of the base commit. It is computed after every check passed and describes the delivery, never
+    /// decides it: a report that cannot be computed or written is logged and the delivery goes on as it would without one, and
+    /// `report = "off"` at the base writes nothing. The secret scan passed, so its finding count is 0.
+    pub(crate) async fn publish_risk(
+        &self,
+        repo: &Path,
+        work: &Path,
+        r: &ValidateRequest,
+        head: &str,
+        base_sha: Option<&str>,
+    ) {
+        // Issue 762: the record also carries the redacted excerpt of the added lines that `run-session`'s op `score-risk` reads.
+        let report = match crate::risk::compute_with_model_input(
+            &self.git,
+            repo,
+            &r.run_id,
+            base_sha,
+            head,
+            &crate::risk::Verification::default(),
+            Some(0),
+        )
+        .await
+        {
+            Ok(Some(report)) => report,
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!(
+                    "bundle-validator: run {}: the risk report was not computed: {e}",
+                    r.run_id
+                );
+                return;
+            }
+        };
+        let file = work.join("risk.json");
+        let Ok(()) = std::fs::write(&file, report.to_json()) else {
+            return;
+        };
+        let Ok((sha256_hex, _)) = sha256_file(&file) else {
+            return;
+        };
+        let meta = PutMeta {
+            content_type: "application/json",
+            sha256_hex,
+        };
+        if let Err(e) = self
+            .blobs
+            .put_file(&crate::risk::risk_key(&r.run_id), &file, &meta)
+            .await
+        {
+            eprintln!(
+                "bundle-validator: run {}: the risk report was not written: {e}",
                 r.run_id
             );
         }

@@ -75,6 +75,7 @@ fn world() -> World {
 
 fn evidence(outcome: DirectOutcome) -> DirectEvidence {
     DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         copies: None,
         backend_version: None,

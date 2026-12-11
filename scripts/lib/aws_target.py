@@ -8,6 +8,7 @@
                                operator (`role/<name>` or `user/<name>`, empty when the entry names none),
                                owner (the value of the `owner` tag of the entry's stage; see below),
                                repoNames (the repository-name rule of the entry's stage, comma-joined; see below),
+                               runtimePlatform (the platform version of the stage's microVM worker runtime, V1 or V2; see below),
                                azs.<stage>, azIds.<stage> (lists comma-joined; a stage the entry names no AZs for has those of direct)
   aws_target.py digest         `committed`, or the SHA-256 of the account file HAMH_ACCOUNTS_FILE names (the deploy record's
                                deploymentConfigDigest)
@@ -47,6 +48,9 @@ letters, digits, `.`, `_` or `-`), such a prefix of up to 99 characters followed
 `HAMH_REPO_NAMES` (comma separated, spaces around an entry are dropped), when it is set and not empty, wins over the entry for the run (`repo_names_of`; infra/lib/repo-names.ts holds the same
 rules in TypeScript, and infra/test/fixtures/repo-names.json is their one table). `get repoNames` prints the list comma-joined, the form the CDK app hands the control-api and delivery functions
 as `HAMH_REPO_NAMES`. `repo_name_allowed` is the matcher. The Rust build (crates/harness-protocol/build.rs) does not read this field, so the worker image key stays what it was.
+The optional `runtimePlatform` is the platform version of the stage's microVM worker runtime: `V1` or `V2`, and `V1` when the entry names none; any other
+value is a refusal. `get runtimePlatform` prints the effective value (`runtime_platform_of`). The CDK app (infra/lib/config.ts `parseRuntimePlatform`) sends it in the
+update call of the runtime and the deploy engine (scripts/lib/deploy.py) checks the live runtime against it; the Rust build does not read it.
 A history entry keeps the values its records were written with; verify rows accept any entry's
 account and Region on a record. A `test` entry is an extra account for deploys and live tests:
 it is chosen only by HAMH_AWS_PROFILE, never by default, and never counts as the active entry.
@@ -110,6 +114,10 @@ DEFAULT_REPO_NAMES = ("hamh-e2e-*",)
 REPO_NAMES_ENV = "HAMH_REPO_NAMES"  # sets the rule of one run ahead of the account file
 REPO_NAMES_MAX = 10
 REPO_NAME_ENTRY = re.compile(r"(?:[A-Za-z0-9._-]{1,100}|[A-Za-z0-9._-]{1,99}\*|\*)")
+# Issue 774: the platform version of the stage's microVM worker runtime (`runtimePlatform` of an entry): V1 when the entry names none. infra/lib/config.ts
+# `RUNTIME_PLATFORMS` holds the same two words; the default stays V1 until a separate decision.
+RUNTIME_PLATFORMS = ("V1", "V2")
+DEFAULT_RUNTIME_PLATFORM = "V1"
 # The role of the account-local runner that setup.sh installs (infra/setup-runner.yaml, RoleName): it deploys with its own role.
 SETUP_RUNNER_ROLE = "hamh-setup-runner-role"
 
@@ -173,7 +181,7 @@ class Target:
     operator: Optional[Operator] = None
     owner: Optional[str] = None
     repo_names: Optional[List[str]] = None
-
+    runtime_platform: Optional[str] = None
     def core(self) -> dict:
         """The four fields criteria `accounts` carries."""
         return {"account": self.account, "region": self.region, "profile": self.profile, "role": self.role}
@@ -384,8 +392,12 @@ def _entry(e: dict, i: int) -> Target:
     operator = parse_operator(e["operator"], where) if "operator" in e else None
     owner = parse_owner(e["owner"], where) if "owner" in e else None
     repo_names = parse_repo_names(e["repoNames"], where) if "repoNames" in e else None
+    platform = e.get("runtimePlatform") if "runtimePlatform" in e else None
+    if "runtimePlatform" in e and (not isinstance(platform, str) or platform not in RUNTIME_PLATFORMS):
+        raise TargetError(f"{where}: runtimePlatform must be V1 or V2 (absent means {DEFAULT_RUNTIME_PLATFORM}), not {json.dumps(platform)}")
     return Target(account=e["account"], region=e["region"], profile=e["profile"], role=e["role"], azs=azs,
-                  az_ids=ids, invocation_logging=e["invocationLogging"], operator=operator, owner=owner, repo_names=repo_names)
+                  az_ids=ids, invocation_logging=e["invocationLogging"], operator=operator, owner=owner, repo_names=repo_names,
+                  runtime_platform=platform)
 
 
 def load(path: Optional[Path] = None) -> List[Target]:
@@ -445,6 +457,11 @@ def is_known(account: str, region: str, env: Optional[Mapping[str, str]] = None)
     return any(t.account == account and t.region == region for t in accounts(env))
 
 
+def runtime_platform_of(t: Target) -> str:
+    """Issue 774: the platform version the entry's microVM worker runtime runs on: its `runtimePlatform`, else V1."""
+    return t.runtime_platform or DEFAULT_RUNTIME_PLATFORM
+
+
 def field(t: Target, name: str) -> str:
     simple = {"account": t.account, "region": t.region, "profile": t.profile, "role": t.role,
               "invocationLogging": t.invocation_logging}
@@ -456,6 +473,8 @@ def field(t: Target, name: str) -> str:
         return owner_of(t)
     if name == "repoNames":
         return ",".join(repo_names_of(t))
+    if name == "runtimePlatform":
+        return runtime_platform_of(t)
     kind, _, stage = name.partition(".")
     if kind in ("azs", "azIds") and is_stage_name(stage):
         if stage in EARLIER_STAGES:

@@ -9,7 +9,7 @@
 # The image is tagged IMAGE_TAG (scripts/deploy.sh passes in-<image key>) or else SOURCE_SHA.
 # agentd comes from s3://$HARNESS_BUCKET/builds/out/agentd/$SOURCE_SHA/agentd
 # (cross-built on a Linux machine); Cline from the promoted engine/cline/$CLINE_SHA256/cline;
-# OpenCode and uv (the gate tool set's binaries) from their pinned release assets, gitleaks built from source (images/tools/build-gitleaks.sh: the release
+# OpenCode, Codex and its ACP adapter codex-acp, and uv (the gate tool set's binary) from their pinned release assets, gitleaks built from source (images/tools/build-gitleaks.sh: the release
 # binary of 8.30.1 carries the standard library of Go 1.24.11). Each is checked before and inside the image build.
 version: 0.2
 env:
@@ -17,6 +17,14 @@ env:
     OPENCODE_URL: https://github.com/anomalyco/opencode/releases/download/v2.2.6/opencode-linux-arm64.tar.gz
     OPENCODE_ARCHIVE_SHA256: f2d27600c367e45057d6a16f6a5c2aa8d77b41a9b10d4bc3d849c2f88870e944
     OPENCODE_SHA256: ce4f5e7502b6e32ccd8b05654410e8e8607b9660737222b0b1279621bcea2b03
+    # Codex is two artifacts that move as a pair: the musl release binary of Codex 0.172.0 and its ACP adapter codex-acp 2.13.0, whose npm
+    # tarball holds one bundle (package/dist/index.js). The values equal engine/lock.toml [codex] and [codex-acp] (harness-core tests/i524_codex_pin.rs).
+    CODEX_URL: https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-aarch64-unknown-linux-musl.tar.gz
+    CODEX_ARCHIVE_SHA256: 0b99526c185a4425fe96a2214fb7b6a6a7f7c1471883b7afbebe97e15e83e79e
+    CODEX_SHA256: 28c24ad7fb3bf29c95cd66a12e72d2219f06170efefae8b02002ceb50e2866b9
+    CODEX_ACP_URL: https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.13.0.tgz
+    CODEX_ACP_ARCHIVE_SHA256: e5a78d89c049708e8d38aa121e4dbdaf30f12e8caa0ab85c65cc31c1adab6d98
+    CODEX_ACP_SHA256: a1c465ed2667750c1edf30dd459889bb975f7e011a48ea5f64463687ffe4a23b
     # The gate tool set's binaries: the linux arm64 build of the tools.lock uv pin, and gitleaks built from the source of the tools.lock version with the Go
     # toolchain of images/tools/gitleaks.lock. The build is reproducible, so its SHA-256 is a pin: a different value stops the build.
     GITLEAKS_SHA256: c1e5d7312000dc63d44357fd290e5cd50d1ad2de071ca2f9fd2fd7e8df9944cd
@@ -48,12 +56,18 @@ phases:
       # OpenCode is downloaded and hashed for every family, and the Dockerfile installs it in every image, the direct family's included (242 MiB unpacked).
       - bash images/tools/fetch.sh "$OPENCODE_URL" "$OPENCODE_ARCHIVE_SHA256" build/opencode.tgz
       - tar -xzf build/opencode.tgz -C build opencode
+      # Codex and its ACP adapter: both archives by their pins, then the one binary and the one bundle; the adapter's LICENSE comes from the same checked tarball.
+      - bash images/tools/fetch.sh "$CODEX_URL" "$CODEX_ARCHIVE_SHA256" build/codex.tgz
+      - tar -xzf build/codex.tgz -C build codex-aarch64-unknown-linux-musl && mv build/codex-aarch64-unknown-linux-musl build/codex
+      - bash images/tools/fetch.sh "$CODEX_ACP_URL" "$CODEX_ACP_ARCHIVE_SHA256" build/codexacp.tgz
+      - mkdir -p build/codex-acp && tar -xzf build/codexacp.tgz -C build/codex-acp --strip-components=2 package/dist/index.js
+      - tar -xzf build/codexacp.tgz -C build/codex-acp --strip-components=1 package/LICENSE
       - GITLEAKS_BUILD_DIR=/tmp/gitleaks-build bash images/tools/build-gitleaks.sh build/gitleaks arm64
       - bash images/tools/fetch.sh "$UV_URL" "$UV_ARCHIVE_SHA256" build/uv.tgz
       - tar -xzf build/uv.tgz -C build --strip-components=1 uv-aarch64-unknown-linux-musl/uv
       - bash images/tools/fetch.sh "$RG_URL" "$RG_ARCHIVE_SHA256" build/rg.tgz
       - tar -xzf build/rg.tgz -C build --strip-components=1 ripgrep-14.1.1-aarch64-unknown-linux-gnu/rg
-      - printf '%s  build/agentd\n%s  build/cline\n%s  build/opencode\n%s  build/gitleaks\n%s  build/uv\n%s  build/rg\n' "$AGENTD_SHA256" "$CLINE_SHA256" "$OPENCODE_SHA256" "$GITLEAKS_SHA256" "$UV_SHA256" "$RG_SHA256" | sha256sum -c -
+      - printf '%s  build/agentd\n%s  build/cline\n%s  build/opencode\n%s  build/codex\n%s  build/codex-acp/index.js\n%s  build/gitleaks\n%s  build/uv\n%s  build/rg\n' "$AGENTD_SHA256" "$CLINE_SHA256" "$OPENCODE_SHA256" "$CODEX_SHA256" "$CODEX_ACP_SHA256" "$GITLEAKS_SHA256" "$UV_SHA256" "$RG_SHA256" | sha256sum -c -
       # The direct family's in-session container runtime: podman-static by hash and the offline postgres:16 as one flattened layer.
       - >-
         if [ "$LANG_FAMILY" = direct ]; then
@@ -63,14 +77,15 @@ phases:
     commands:
       - >-
         DOCKER_BUILDKIT=1 docker build --platform linux/arm64 -f images/worker-python/Dockerfile
-        --build-arg AGENTD_SHA256 --build-arg CLINE_SHA256 --build-arg OPENCODE_SHA256
+        --build-arg AGENTD_SHA256 --build-arg CLINE_SHA256 --build-arg OPENCODE_SHA256 --build-arg CODEX_SHA256 --build-arg CODEX_ACP_SHA256
         --build-arg GITLEAKS_SHA256 --build-arg UV_SHA256 --build-arg RG_SHA256 --build-arg SOURCE_SHA --build-arg LANG_FAMILY
         -t "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" .
       - SIZE_BYTES=$(docker image inspect --format '{{.Size}}' "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}"); SIZE_MB=$(( SIZE_BYTES / 1048576 )); bash images/worker-python/image-size-gate.sh unpacked "$SIZE_BYTES" "$IMAGE_MAX_UNPACKED_MIB"
       - docker run --rm --entrypoint /opt/harness/bin/agentd "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" --version
       - docker run --rm --entrypoint /opt/harness/bin/opencode "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" --version
+      - docker run --rm --entrypoint /opt/harness/bin/codex "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" --version
       - docker run --rm --entrypoint /opt/harness/bin/cline "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" --version
-      # The shipped goal bundle (14 checks of its state machine) and the observer plugin run their unit checks inside the built image, with the image's own Node.
+      # The shipped goal bundle (15 checks of its state machine) and the observer plugin run their unit checks inside the built image, with the image's own Node.
       - >-
         docker run --rm -v "$PWD/engine/plugins/build:/u:ro" --entrypoint /opt/harness/gate-tools/lang/bin/node "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" /u/plugin-unit.mjs /opt/harness/engine/plugins/goal/index.js | tee build/plugin-unit.json | grep -q '"allOk": true'
       - >-
@@ -127,6 +142,6 @@ phases:
       # The platform counts the compressed bytes ECR holds for the tag (the build role's ecr:DescribeImages reads them); a build over the ceiling fails here and writes no record.
       - COMPRESSED_BYTES=$(aws ecr describe-images --region "$AWS_REGION" --repository-name "${REPO_URI#*/}" --image-ids "imageTag=${IMAGE_TAG:-$SOURCE_SHA}" --query 'imageDetails[0].imageSizeInBytes' --output text); bash images/worker-python/image-size-gate.sh compressed "$COMPRESSED_BYTES" "$IMAGE_MAX_COMPRESSED_MB"
       - >-
-        printf '{"image": "%s", "sizeMB": %s, "compressedBytes": %s, "source": "%s", "pins": {"agentd": "%s", "cline": "%s", "opencode": "%s", "gitleaks": "%s", "uv": "%s"}}\n'
-        "$DIGEST" "$SIZE_MB" "$COMPRESSED_BYTES" "$SOURCE_SHA" "$AGENTD_SHA256" "$CLINE_SHA256" "$OPENCODE_SHA256" "$GITLEAKS_SHA256" "$UV_SHA256" > image.json
+        printf '{"image": "%s", "sizeMB": %s, "compressedBytes": %s, "source": "%s", "pins": {"agentd": "%s", "cline": "%s", "opencode": "%s", "codex": "%s", "codexAcp": "%s", "gitleaks": "%s", "uv": "%s"}}\n'
+        "$DIGEST" "$SIZE_MB" "$COMPRESSED_BYTES" "$SOURCE_SHA" "$AGENTD_SHA256" "$CLINE_SHA256" "$OPENCODE_SHA256" "$CODEX_SHA256" "$CODEX_ACP_SHA256" "$GITLEAKS_SHA256" "$UV_SHA256" > image.json
       - aws s3 cp image.json "s3://$HARNESS_BUCKET/builds/out/images/worker-python/$SOURCE_SHA/image.json" --only-show-errors

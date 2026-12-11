@@ -1827,7 +1827,7 @@ if [ -n "$ENDPOINT$PROFILE$REGION$DEFAULT_REPO" ]; then
 else
   say "  config:  no option given, so $CLIENT_CONFIG is not touched"
 fi
-say "  rules:   $HAMH_CLIENT_BIN rules init (the default rules when you have none, the lifecycle rules and its seven skills; it replaces only an unedited earlier default or pack file)"
+say "  rules:   $HAMH_CLIENT_BIN rules init (the default rules when you have none, the lifecycle rules and its eight skills; it replaces only an unedited earlier default or pack file)"
 say "  checks:  $HAMH_CLIENT_BIN models, $HAMH_CLIENT_BIN --version, and $HAMH_CLIENT_BIN doctor when an endpoint is set"
 if [ "$ASKED" = 1 ]; then
   say "  again:   $(again_line)"

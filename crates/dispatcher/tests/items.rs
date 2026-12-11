@@ -153,3 +153,53 @@ fn b759_the_agent_item_of_a_new_run_requires_the_version_records_beside_the_comp
     };
     assert!(rotated.output_pins_required());
 }
+
+// ---- Issue 1247 part B: the Agent item follows the image (design (a) and (b) of the design of issue 1247) -------------------------
+
+/// An image of protocol 1.37.0, before the message controls, the transcript and the output pins: its row, as the table of
+/// `harness_protocol::image_rows` would write it (the table starts at 1.76.0, so the row is made here).
+const ROW_1_37: harness_protocol::image_rows::Row = harness_protocol::image_rows::Row {
+    protocol: "1.37.0",
+    invocation: &[],
+    slice: &[],
+    request: &[],
+    controls: &[],
+    features: &[],
+    output_pins: false,
+};
+
+#[test]
+fn i1247_the_agent_item_takes_its_controls_features_and_output_pins_from_the_image_row() {
+    use dispatcher::items::agent_item_for;
+    use harness_protocol::image_rows::{row_of, this_build};
+    let d = dispatch();
+    let nonce = "n".repeat(43);
+    let policy = session_policy(MODEL).unwrap();
+    let old = agent_item_for(&d, &nonce, &policy, &ROW_1_37);
+    assert!(
+        old.harness_controls.is_empty(),
+        "an image of 1.37.0 lists no message control"
+    );
+    assert!(old.features.is_empty(), "nor the transcript");
+    assert_eq!(
+        old.creds.as_ref().unwrap().output_pins_required,
+        None,
+        "nor the output pins"
+    );
+    let row = row_of("1.80.0").unwrap();
+    let a = agent_item_for(&d, &nonce, &policy, row);
+    assert_eq!(a.harness_controls, ["message.next", "message.now"]);
+    assert_eq!(a.features, ["transcript.v1"]);
+    assert_eq!(a.creds.as_ref().unwrap().output_pins_required, Some(true));
+    // The item of this build's own image is the one agent_item writes.
+    assert_eq!(
+        agent_item_for(&d, &nonce, &policy, this_build()),
+        agent_item(&d, &nonce, &policy)
+    );
+    // Everything but the three members is the same item.
+    let mut same = old.clone();
+    same.harness_controls = a.harness_controls.clone();
+    same.features = a.features.clone();
+    same.creds = a.creds.clone();
+    assert_eq!(same, a);
+}

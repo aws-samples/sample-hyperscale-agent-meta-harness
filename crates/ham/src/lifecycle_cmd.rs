@@ -21,20 +21,24 @@ fn action(how: &Installed) -> &'static str {
     }
 }
 
-/// Runs `ham lifecycle init`; returns the exit code. Output goes to `out`, errors to `err`.
+/// Runs `ham lifecycle init`, or hands `ham lifecycle story` to [`crate::story_cmd`]; returns the exit code. Output goes to `out`, errors to `err`.
 pub fn run(
     cmd: &LifecycleCommand,
     json_out: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    let LifecycleCommand::Init { dir, kiro } = cmd;
+    let (dir, link) = match cmd {
+        LifecycleCommand::Init { dir, kiro: link } => (dir, link),
+        // Issue 540: the story check, advice that reads one file.
+        LifecycleCommand::Story { file } => return crate::story_cmd::run(file, json_out, out, err),
+    };
     let target = Path::new(dir);
     if target.exists() && !target.is_dir() {
         let _ = writeln!(err, "ham: {dir} is not a directory");
         return ERROR;
     }
-    let done = match pack::install_repo(target, *kiro) {
+    let done = match pack::install_repo(target, *link) {
         Ok(d) => d,
         Err(e) => {
             let _ = writeln!(err, "ham: {e}");

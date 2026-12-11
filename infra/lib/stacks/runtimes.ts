@@ -1,6 +1,7 @@
 // Runtimes stack, stage `direct`.
 // Phase 1 (no image yet): the python worker's ECR repository and the image-build project (scripts/codebuild-run.sh builds the stage's
-// images there). Phase 2 (a digest-pinned image): the runtime, a custom resource that re-applies requireMMDSV2 and platform V1 through
+// images there). Phase 2 (a digest-pinned image): the runtime, a custom resource that re-applies requireMMDSV2 and the stage's platform version
+// through
 // UpdateAgentRuntime on every configuration change (CloudFormation has neither property and UpdateAgentRuntime replaces the whole
 // configuration), and the `live` endpoint on that version. The stage deploys the python worker alone, unless `HAMH_COMPUTE_INSTANCES=on`:
 // then the stack also holds an Instances capacity provider (EC2 machines in the stage's VPC) in both phases and, in phase 2, a second worker runtime on the same image that
@@ -13,7 +14,7 @@ import * as ssm from "aws-cdk-lib/aws-ssm";
 import * as cr from "aws-cdk-lib/custom-resources";
 import { createHash } from "node:crypto";
 import type { Construct } from "constructs";
-import { ACCOUNT, instancesProviderShape, names, type StageConfig, TEST_STORAGE_REFUSAL_VAR, type ToolsMode } from "../config.ts";
+import { ACCOUNT, instancesProviderShape, names, RUNTIME_PLATFORM, type StageConfig, TEST_STORAGE_REFUSAL_VAR, type ToolsMode } from "../config.ts";
 import { DIRECT_IMAGE_REPOSITORIES, addImageBuild } from "./image-build.ts";
 import type { NetworkStack } from "./network.ts";
 import type { SecurityStack } from "./security.ts";
@@ -46,6 +47,13 @@ export interface RuntimesStackProps extends StackProps {
    * lib/config.ts `resolveTestStorageRefusal`, which allows it only when the kind `test` is stated for the stage). Default false: the runtime has no such variable.
    */
   testStorageRefusal?: boolean;
+  /**
+   * Issue 1247 part B (design (c), step 3): the version each runtime's `live` endpoint stays on while this stack makes a new version, by the runtime's construct
+   * id (`WorkerPython`, `WorkerPythonInstances`). scripts/lib/deploy.py passes the context `liveVersions` for the first of two passes of an update under
+   * `--allow-active-runs`, writes the new version's protocol parameter and makes its `v<N>` READY, then deploys again without it so `live` moves. Absent:
+   * `live` serves the version this stack makes, as before.
+   */
+  liveVersions?: Record<string, string>;
 }
 
 type Compute = { kind: "microvm" } | { kind: "instances"; capacityProviderArn: string; volumeName: string; mountPath: string };
@@ -209,10 +217,10 @@ export class RuntimesStack extends Stack {
 
   /**
    * A runtime on its image, its `live` endpoint, outputs and the runtime ARN parameter. A microVM runtime also gets the requireMMDSV2 custom resource (CloudFormation has neither
-   * the flag nor the platform version, and UpdateAgentRuntime replaces the whole configuration), and its `live` endpoint serves the version that resource creates. An Instances
+   * the flag nor the platform version, and UpdateAgentRuntime replaces the whole configuration), which also sends the stage's platform version, and its `live` endpoint serves the version that resource creates. An Instances
    * runtime has no network configuration and no session storage (the machine's network comes from the capacity provider and its workspace volume is mounted by the runtime),
    * names the provider, and needs no custom resource: AgentCore sets `requireMMDSV2` to true and the platform version to V1 on it by default,
-   * so its `live` endpoint serves the runtime's own version.
+   * so its `live` endpoint serves the runtime's own version. Issue 774 leaves it on that default: V2 on Instances is not settled.
    */
   private runtime(props: RuntimesStackProps, s: RuntimeSpec): agentcore.CfnRuntime {
     const { network } = props;
@@ -265,7 +273,10 @@ export class RuntimesStack extends Stack {
           lifecycleConfiguration,
           environmentVariables: s.environmentVariables,
           metadataConfiguration: { requireMMDSV2: true },
-          platformVersion: "V1",
+          // Issue 774: the stage's platform version (lib/config.ts RUNTIME_PLATFORM): V1 unless the entry names V2. A V2 runtime starts each session from a
+          // snapshot taken after the first healthy /ping; scripts/lib/deploy.py waits for READY before and after the runtimes stack (not between
+          // this call and the `live` endpoint below) and checks the version on the live runtime.
+          platformVersion: RUNTIME_PLATFORM,
         },
         // The endpoint below pins the version this call creates; nothing else is read back.
         outputPaths: ["agentRuntimeVersion"],
@@ -292,10 +303,14 @@ export class RuntimesStack extends Stack {
 
     // CloudFormation's own runtime version of a microVM runtime lacks the flag, so `live` serves the custom resource's
     // version; deploy.sh checks it and hashes its image into the deployment digest. An Instances runtime serves its own.
+    // Issue 1247 part B: the version this stack makes, for the deploy to record its protocol and make its `v<N>` before `live` moves to it.
+    new CfnOutput(this, `${s.id}Version`, { value: liveVersion, description: "the runtime version this deploy made" });
+    const held = props.liveVersions?.[s.id];
+    if (held !== undefined && !/^[1-9][0-9]*$/.test(held)) throw new Error(`liveVersions.${s.id} must be a runtime version number, got "${held}"`);
     new agentcore.CfnRuntimeEndpoint(this, `${s.id}Live`, {
       agentRuntimeId: runtime.attrAgentRuntimeId,
       name: "live",
-      agentRuntimeVersion: liveVersion,
+      agentRuntimeVersion: held ?? liveVersion,
       description: s.endpointDescription,
     });
     return runtime;

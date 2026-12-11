@@ -527,11 +527,38 @@ expression: value
       },
       "CostLine": {
         "properties": {
+          "cacheReadUsd": {
+            "description": "Protocol 1.84.0: the part of `usd` the prompt-cache reads cost. The stage serves it on every priced line. Absent when the\nstage did not split it out: a model without a price row, and a stage that predates the member.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "cacheWriteUsd": {
+            "description": "Protocol 1.84.0: the part of `usd` the prompt-cache writes cost. The stage serves it on every priced line. Absent when the\nstage did not split it out: a model without a price row, and a stage that predates the member.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "engine": {
             "$ref": "#/components/schemas/Engine"
           },
           "modelId": {
             "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceTier"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.84.0 (issue 21): the price tier the line was priced at, when the price table gives the model more than one. The stage serves\nit: a line of a tiered model names `standard`, or `long-context` when a turn was above the threshold. Absent: the one price of the\nmodel, and every line of a stage that predates the member."
           },
           "usage": {
             "$ref": "#/components/schemas/Usage"
@@ -546,6 +573,84 @@ expression: value
           "engine",
           "usage",
           "usd"
+        ],
+        "type": "object"
+      },
+      "CostTotal": {
+        "description": "One row of [`CostsResponse`]: tokens by kind (`usage`) and the US dollars they cost.",
+        "properties": {
+          "cacheReadUsd": {
+            "description": "The part of `usd` the prompt-cache reads cost, when the stage split it out.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "cacheWriteUsd": {
+            "description": "The part of `usd` the prompt-cache writes cost, when the stage split it out.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage"
+          },
+          "usd": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "usage",
+          "usd"
+        ],
+        "type": "object"
+      },
+      "CostsResponse": {
+        "description": "`GET /v1/costs` (protocol 1.84.0, issue 21): the caller's cost totals, by run, by model and by UTC day, priced with one price table.\nThe query takes `since` and `until` (UTC days, `YYYY-MM-DD`). The stage serves the route (issue 21, the cost totals); a stage of 1.84.0\nfrom before that answers 422 `costs-not-served`.",
+        "properties": {
+          "byDay": {
+            "default": [],
+            "description": "One row per UTC day: `key` is the day, `YYYY-MM-DD`.",
+            "items": {
+              "$ref": "#/components/schemas/CostTotal"
+            },
+            "type": "array"
+          },
+          "byModel": {
+            "default": [],
+            "description": "One row per model: `key` is the model id.",
+            "items": {
+              "$ref": "#/components/schemas/CostTotal"
+            },
+            "type": "array"
+          },
+          "byRun": {
+            "default": [],
+            "description": "One row per run: `key` is the run id.",
+            "items": {
+              "$ref": "#/components/schemas/CostTotal"
+            },
+            "type": "array"
+          },
+          "partial": {
+            "description": "Runs were left out (a page limit, a run whose cost could not be read): the totals are lower bounds. Left out when false.",
+            "type": "boolean"
+          },
+          "pricesVersion": {
+            "description": "The version of the price table every row was priced with ([`RunCost::prices_version`]).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pricesVersion"
         ],
         "type": "object"
       },
@@ -814,6 +919,32 @@ expression: value
           "TIMED_OUT"
         ],
         "type": "string"
+      },
+      "ExternalRef": {
+        "additionalProperties": false,
+        "description": "Protocol 1.84.0: the ticket a run is for. Text the person gives: the harness reads no tracker.",
+        "properties": {
+          "key": {
+            "description": "The ticket key as the tracker writes it, 1 to 64 letters, digits and `. _ - # /` with a letter or a digit first (`SHOP-142`).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "The tracker as one word, 1 to 32 lowercase letters and digits with a letter first (`jira`, `github`, `linear`).",
+            "type": "string"
+          },
+          "url": {
+            "description": "The ticket's canonical address: `https://`, at most 512 bytes, no user part, query or fragment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "key"
+        ],
+        "type": "object"
       },
       "GoalOptions": {
         "additionalProperties": false,
@@ -1591,6 +1722,28 @@ expression: value
           }
         ]
       },
+      "PriceTier": {
+        "description": "Protocol 1.84.0 (issue 21): the price tier of a cost line.",
+        "properties": {
+          "kind": {
+            "description": "The tier's word in the price table: `standard`, or `long-context` for the price of a prompt above the threshold.",
+            "type": "string"
+          },
+          "thresholdTokens": {
+            "description": "The input tokens of one prompt above which the tier's price applies; absent for a tier without a threshold.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "PromptHelpRequest": {
         "additionalProperties": false,
         "description": "The body of `POST /v1/prompt-help`: the prompt as it stands in the New run form of the terminal app. A member\nthe service does not know is refused. The service stores nothing of it.",
@@ -2209,6 +2362,17 @@ expression: value
             ],
             "description": "Protocol 1.65.0: the engine the run is on, as the Run item stores it (`engine`). Left out for a run on the default engine, so\nthe summary of such a run is the one every earlier client read. Absent therefore means the default engine: a run on it, a run that\nwas stored before the Run item named an engine, or the answer of a service that predates the member. `RunDetail` carries it in its\n`summary`."
           },
+          "externalRef": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExternalRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.84.0: the ticket the run is for, as its start request named it (or the run it continues named it). The stage serves ticket\nkeys: the run's read and its list row carry it. Absent for a run without a ticket and from a stage that predates the member."
+          },
           "kind": {
             "anyOf": [
               {
@@ -2251,6 +2415,24 @@ expression: value
           "runId": {
             "type": "string"
           },
+          "schedule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Schedule"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.84.0: the schedule the run belongs to, as its start request named it; the stage serves schedules (row R43) and every run\nof a series carries it. Absent for every other run and from a stage that predates the member or serves no schedules yet. `RunDetail`\ncarries it in its `summary`."
+          },
+          "scheduledFrom": {
+            "description": "Protocol 1.84.0: the id of the run that started the schedule this run is a start of; absent for that first run and for every run\nwithout a schedule.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "description": "The number of the run's last session (slice); 1 for a run that never renewed its session. Absent for a run written before the\nmember existed.",
             "format": "uint32",
@@ -2266,6 +2448,13 @@ expression: value
               "string",
               "null"
             ]
+          },
+          "startTags": {
+            "description": "Protocol 1.84.0: the tags the person gave the run in its start request (`tags`), as they gave them. The summary carried no tag of the\nperson before (the run list's row adds the effective tags of the run's search item as `tags`), so the member has its own name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "startWhen": {
             "anyOf": [
@@ -2380,6 +2569,34 @@ expression: value
             "type": "object"
           }
         ]
+      },
+      "Schedule": {
+        "additionalProperties": false,
+        "description": "Protocol 1.84.0: when a scheduled run first starts and how often it starts again. Times are UTC in the form of the Step Functions Wait\nstate (`YYYY-MM-DDTHH:MM:SSZ`), as in [`StartWhen`]. Each start is a run of its own with the same request, whose summary names the\nrun that started the schedule (`scheduledFrom`).",
+        "properties": {
+          "everyS": {
+            "description": "The seconds from one start to the next: [`crate::planned::MIN_SCHEDULE_EVERY_S`] (the hold's pause between two looks,\n[`crate::direct::HOLD_LOOK_AGAIN_S`]) to [`crate::planned::MAX_SCHEDULE_EVERY_S`] (the longest hold, [`crate::direct::MAX_START_AHEAD_S`]).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "firstAt": {
+            "description": "The time of the first start; at most 364 days ahead ([`crate::direct::MAX_START_AHEAD_S`]).",
+            "type": "string"
+          },
+          "until": {
+            "description": "The time after which the schedule starts no run; after `firstAt`. Absent: the schedule goes on until it is cancelled.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "firstAt",
+          "everyS"
+        ],
+        "type": "object"
       },
       "SendMessageRequest": {
         "additionalProperties": false,
@@ -2682,6 +2899,17 @@ expression: value
             ],
             "description": "Protocol 1.39.0 (the configuration program): the user's settings for the engine, typed values read from the engine's TOML file on the Mac\n(`~/.config/ham/engines/<engine>.toml`); comments never leave the Mac. [`crate::direct::check_engine_config`] is the one check that `ham`,\ncontrol-api (400 `invalid-engine-config`) and agentd all call. Absent (the default, and what every client without an engine file sends) is\nleft out of the stored request, so a request that keeps the defaults is byte for byte the request of protocol 1.38.0."
           },
+          "externalRef": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExternalRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.84.0: the ticket the run is for, as the person names it ([`ExternalRef`]: the tracker kind, the ticket key and\nan optional canonical https address). It is its own member and never a tag. [`crate::planned::external_ref_refusal`] is the one check of\n`ham` and control-api (400 `invalid-request`). The harness connects to no tracker. The stage serves the member:\nthe Run item and the run's search item keep it, and a follow-up that names none takes the ticket of the run it continues; a\nstage of 1.84.0 from before that answers 422 `external-ref-not-served` and stores nothing. Absent (the default) is left out, so a\nrequest without it is byte for byte a request of 1.83.0. A stage that predates the member refuses a request that holds it."
+          },
           "fetchBranches": {
             "description": "Protocol 1.80.0 (issue 1193): branches of the run's own repository whose history the session's clone gets (`ham ... --repo cc:<name>\n--fetch-branch <branch>`), each as `refs/remotes/origin/<branch>` before the engine starts. The repo-gateway asks the repository for each\none before anything is written, and a branch it lacks blocks the run before a session starts. Nothing of these refs is delivered except\nwhat the engine merges into its own branch. [`crate::direct::check_fetch_target`] is the one check of `ham`, control-api (400\n`invalid-fetch-branches`), the repo-gateway and the worker: at most [`crate::direct::MAX_FETCH_BRANCHES`] branches, each by the branch rule\nof `readRepos`, each once, and only beside a `repo` target. Empty (the default) is left out, so a request without it is byte for byte\na request of 1.79.0. A stage that predates the member refuses a request that holds it.",
             "items": {
@@ -2856,6 +3084,17 @@ expression: value
             },
             "type": "array"
           },
+          "schedule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Schedule"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.84.0: a run that starts again on a schedule: the first start, how often it starts again and an optional end\n([`Schedule`]). [`crate::planned::schedule_refusal`] is the one check of `ham` and control-api (400 `invalid-request`); a request that\nholds `startWhen` too is refused. The stage serves the member (row R43): the start is a held run on the held-start machinery of\n`startWhen`, and each start of the series holds the next one; a stage of 1.84.0 from before that answers 422 `schedule-not-served`\nand stores nothing. Absent (the default) is left out, so a request without it is byte for byte a request of 1.83.0. A stage that\npredates the member refuses a request that holds it."
+          },
           "secretRepair": {
             "description": "Protocol 1.81.0: `false` switches off the one repair attempt the harness starts itself when the delivery gate refused\nthe run for secret findings alone, from the user's `run.secret_repair`. Absent (the default) and `true` leave it on; only `false`\nis ever sent or stored, so a request that keeps the default is byte for byte the request of protocol 1.80.0. A stage that predates\nthe member refuses a request that holds it.",
             "type": [
@@ -2889,6 +3128,13 @@ expression: value
               }
             ],
             "description": "Protocol 1.71.0 (issue 1145): the condition of a held run. With it the stage writes the run and holds it, and starts it itself\nunder its own roles at the time, or when the named run has delivered; without it (the default) the run starts at once, and the\nrequest is byte for byte the request of protocol 1.70.0. [`crate::direct::start_when_refusal`] is the one shape check of `ham`\nand control-api (400 `bad-request`). control-api keeps the member out of the stored request object (the worker never reads it)\nand on the Run item. A stage that predates the member refuses a request that holds it."
+          },
+          "tags": {
+            "description": "Protocol 1.84.0: the person's tags of the run from its first second, `kind:value` as `ham` normalised them (`ham run --tag`).\n[`crate::planned::check_start_tags`] is the one check of `ham` and control-api (400 `invalid-request`): at most 12 tags with the rules of a typed tag. Empty\n(the default) is left out, so a request without it is byte for byte a request of 1.83.0. A stage that predates the member refuses a request that holds it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "target": {
             "$ref": "#/components/schemas/RunTarget"
@@ -3224,7 +3470,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.83.0"
+    "version": "1.84.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
@@ -3270,6 +3516,61 @@ expression: value
           }
         ],
         "summary": "Allow or deny a repository (ham-admin repos; operator principal only)"
+      }
+    },
+    "/v1/costs": {
+      "get": {
+        "operationId": "listCosts",
+        "parameters": [
+          {
+            "description": "the first UTC day of the totals, YYYY-MM-DD",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "the last UTC day of the totals, YYYY-MM-DD",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sigv4": []
+          }
+        ],
+        "summary": "The caller's cost totals by run, by model and by UTC day, with the price table's version (issue 21; declared, answered 422 costs-not-served until it is served)"
       }
     },
     "/v1/decisions": {
@@ -3568,6 +3869,16 @@ expression: value
             "name": "nextToken",
             "required": false,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "<kind>:<key> of a start's externalRef, such as jira:SHOP-142: the runs started for that ticket (protocol 1.84.0 or later). A stage that does not serve it yet answers 422 external-ref-not-served.",
+            "in": "query",
+            "name": "externalRef",
+            "required": false,
+            "schema": {
+              "maxLength": 97,
               "type": "string"
             }
           }

@@ -26,11 +26,16 @@ describe("the finalize-time indexer", () => {
     expect(list.Resource).toBe(bucket);
     const table = rs.find((s) => s.Sid === "HarnessTable")!;
     expect(actions(table)).toEqual(expect.arrayContaining(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]));
-    // It cannot write or delete anything in the transcript prefix: the only object writes are the evidence file, the checked test report (also under evidence/), the session nonce and the records of a run's slices (runs/<run>/slices/).
+    // It cannot write or delete anything in the transcript prefix: the only object writes are the evidence file, the checked test report and the model
+    // part of the risk report, the session nonce and the records of a run's slices (runs/<run>/slices/).
     const writes = rs.filter((s) => actions(s).some((a) => /^s3:(Put|Delete)/.test(a)));
     // Issue 1157: RemoveRunUploads deletes under a run's upload prefix at the run's end, never in the transcript prefix.
-    expect(writes.map((s) => s.Sid).sort()).toEqual(["Evidence", "RemoveRunUploads", "SessionNonce", "SetAsideDecision", "SliceRecords", "TestReportEvidence"]);
+    // dnew-r43fix (row R43): SeriesRequestCopy puts the copy of a run's stored request for the next run of a series, the one key
+    // runs/*/input/request.json, never in the transcript prefix.
+    expect(writes.map((s) => s.Sid).sort()).toEqual(["Evidence", "RemoveRunUploads", "RiskModelRecord", "SeriesRequestCopy", "SessionNonce", "SetAsideDecision", "SliceRecords", "TestReportEvidence"]);
+    expect(JSON.stringify(rs.find((s) => s.Sid === "RiskModelRecord")!.Resource)).toContain("/evidence/risk-model.json");
     expect(JSON.stringify(rs.find((s) => s.Sid === "RemoveRunUploads")!.Resource)).toContain("/input/upload/*");
+    expect(rs.find((s) => s.Sid === "SeriesRequestCopy")!.Resource).toBe(`${bucket}/runs/*/input/request.json`);
   });
 
   test("the worker's session role writes its own prefix but can neither delete nor list anything else", () => {

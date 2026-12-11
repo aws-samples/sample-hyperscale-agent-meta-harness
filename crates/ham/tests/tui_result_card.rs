@@ -96,7 +96,7 @@ fn on_screen(events: Vec<Envelope>) -> App {
         "objective": "Build a todo API with tests", "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    app.update(Msg::Detail(Ok(d)));
+    app.update(Msg::Detail(Ok(Box::new(d))));
     app
 }
 

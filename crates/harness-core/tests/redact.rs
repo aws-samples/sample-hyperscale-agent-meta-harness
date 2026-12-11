@@ -890,3 +890,222 @@ fn a_prebuilt_value_matcher_finds_what_value_ranges_finds_in_one_pass() {
     }
     assert!(ValueMatcher::new(&[]).ranges("anything").is_empty());
 }
+
+// ---- a GitHub token of the JWT form ---------------------------------------------------------------------------------------
+
+/// Two stand-ins of GitHub's stateless installation token: the `ghs_` prefix and a JWT of three segments (two dots), about 520
+/// characters. In the first the header segment is letters and digits only, as a real header is, so the classic rule matches its
+/// start; in the second every segment holds `-` and `_` too. Built from pieces at run time: no source line holds a token-shaped string.
+fn i1274_stand_ins() -> Vec<String> {
+    let head = ["ey", "J"].concat();
+    let prefix = ["g", "hs_"].concat();
+    let plain = format!(
+        "{prefix}{head}{}.{head}{}.{}",
+        alnum(33, 5),
+        b64url(137),
+        b64url(342)
+    );
+    let mixed = format!(
+        "{prefix}{head}{}.{head}{}.{}",
+        b64url(33),
+        b64url(137),
+        b64url(342)
+    );
+    vec![plain, mixed]
+}
+
+/// The four placements of each stand-in: a name, the stand-in, the text, and the exact text the redactor must make of it.
+fn i1274_placements() -> Vec<(String, String, String, String)> {
+    let mut v = Vec::new();
+    for (n, tok) in i1274_stand_ins().into_iter().enumerate() {
+        for (place, text, want) in [
+            (
+                "prose",
+                format!("the app token {tok} was sent to the runner"),
+                format!("the app token {REDACTED} was sent to the runner"),
+            ),
+            (
+                "url query",
+                format!("GET https://api.example.com/repos/o/r?token={tok}&page=2"),
+                format!("GET https://api.example.com/repos/o/r?token={REDACTED}&page=2"),
+            ),
+            (
+                "json string",
+                format!("{{\"text\": \"{tok}\", \"n\": 1}}"),
+                format!("{{\"text\": \"{REDACTED}\", \"n\": 1}}"),
+            ),
+            (
+                "full stop",
+                format!("the runner pushed with {tok}."),
+                format!("the runner pushed with {REDACTED}."),
+            ),
+        ] {
+            v.push((format!("stand-in {n}, {place}"), tok.clone(), text, want));
+        }
+    }
+    v
+}
+
+/// What `out` shows of `tok`, in lengths and positions only: `None` when no 8-character piece of it is in `out`.
+fn i1274_visible(out: &str, tok: &str) -> Option<String> {
+    let hits: Vec<usize> = (0..=tok.len() - 8)
+        .filter(|k| out.contains(&tok[*k..*k + 8]))
+        .collect();
+    let (first, last) = (hits.first()?, hits.last()?);
+    Some(format!(
+        "{} of {} 8-character pieces of the {}-character stand-in are visible, covering offsets {first} to {}",
+        hits.len(),
+        tok.len() - 7,
+        tok.len(),
+        last + 8
+    ))
+}
+
+#[test]
+fn i1274_a_github_token_of_the_jwt_form_is_hidden_whole_wherever_it_stands() {
+    let mut wrong = Vec::new();
+    for tok in i1274_stand_ins() {
+        assert!(tok.len() > 500 && tok.matches('.').count() == 2);
+    }
+    for (name, tok, text, want) in i1274_placements() {
+        let out = r().redact(&text);
+        if let Some(v) = i1274_visible(&out, &tok) {
+            wrong.push(format!("{name}: {v}"));
+        } else if out != want {
+            wrong.push(format!(
+                "{name}: hidden, but the text around it changed (length {} for {})",
+                out.len(),
+                want.len()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("; "));
+}
+
+/// Pushes `text` cut at byte `i` through a stream and returns what it published, joined.
+fn i1274_split(rd: &Redactor, text: &str, i: usize, window: usize, hold: usize) -> String {
+    let mut s = Stream::new(window, hold);
+    let mut out = s.push(rd, &text[..i]);
+    out.push_str(&s.push(rd, &text[i..]));
+    out.push_str(&s.finish(rd));
+    out
+}
+
+#[test]
+fn i1274_a_github_token_of_the_jwt_form_split_at_every_position_is_never_published() {
+    let rd = r();
+    let mut wrong = Vec::new();
+    // The transcript writer's window and hold, and the smallest window, whose hold (512) is shorter than the token.
+    for (window, hold) in [(4096, 64 * 1024), (MIN_WINDOW, 2 * MIN_WINDOW)] {
+        let lead = filler(window + 300);
+        for (name, tok, placed, _) in i1274_placements() {
+            let text = format!("{lead}{placed}{}", filler(10));
+            let whole = rd.redact(&text);
+            let from = lead.len() + placed.find(tok.as_str()).unwrap();
+            let cuts: Vec<usize> = text
+                .char_indices()
+                .map(|(i, _)| i)
+                .filter(|i| *i + 5 >= from && *i <= from + tok.len() + 5)
+                .collect();
+            let mut leaks = Vec::new();
+            let mut differ = 0;
+            for i in cuts {
+                let out = i1274_split(&rd, &text, i, window, hold);
+                let rest = out.strip_prefix(lead.as_str()).unwrap_or(&out);
+                if i1274_visible(rest, &tok).is_some() {
+                    leaks.push(i as isize - from as isize);
+                } else if window == 4096 && out != whole {
+                    differ += 1;
+                }
+            }
+            if let (Some(a), Some(b)) = (leaks.first(), leaks.last()) {
+                wrong.push(format!(
+                    "window {window}, {name}: published part of it at {} split positions (offsets {a} to {b} of the token)",
+                    leaks.len()
+                ));
+            }
+            if differ > 0 {
+                wrong.push(format!(
+                    "window {window}, {name}: {differ} splits differ from the whole text redacted"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("; "));
+}
+
+#[test]
+fn i1274_a_github_token_of_the_jwt_form_streamed_past_the_hold_is_never_published() {
+    let rd = r();
+    let mut wrong = Vec::new();
+    for (name, tok, placed, _) in i1274_placements() {
+        let text = format!("{}{placed} and more words {}", filler(700), filler(700));
+        for piece in [1, 7, 64, 333] {
+            let out = run_stream(&rd, &text, MIN_WINDOW, 2 * MIN_WINDOW, piece).concat();
+            if let Some(v) = i1274_visible(&out, &tok) {
+                wrong.push(format!("{name} in pieces of {piece}: {v}"));
+            }
+            if !out.contains(" more words ") {
+                wrong.push(format!(
+                    "{name} in pieces of {piece}: the words after it are lost"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("; "));
+}
+
+#[test]
+fn i1274_classic_github_tokens_are_hidden_as_before_and_the_text_around_them_stays() {
+    let mut tokens: Vec<String> = ['p', 'o', 'u', 's', 'r']
+        .iter()
+        .map(|c| format!("g{}{c}_{}", 'h', alnum(36, *c as usize)))
+        .collect();
+    tokens.push(format!(
+        "{}_{}_{}",
+        "github_pat",
+        alnum(22, 1),
+        alnum(59, 4)
+    ));
+    for tok in &tokens {
+        for (text, want) in [
+            (format!("use {tok} now"), format!("use {REDACTED} now")),
+            (
+                format!("pushed with {tok}."),
+                format!("pushed with {REDACTED}."),
+            ),
+            (format!("({tok}), then"), format!("({REDACTED}), then")),
+            (format!("\"{tok}\""), format!("\"{REDACTED}\"")),
+            (format!("{tok}. Next"), format!("{REDACTED}. Next")),
+        ] {
+            assert_eq!(
+                r().redact(&text),
+                want,
+                "a classic token of {} characters",
+                tok.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn i1274_a_github_token_streamed_past_the_hold_keeps_the_text_after_it_exactly() {
+    // A token longer than the hold is hidden before its end is seen; what follows it, a full stop too, comes back as in the whole text.
+    let rd = r();
+    let mut wrong = Vec::new();
+    for (name, _, placed, _) in i1274_placements() {
+        let text = format!("{}{placed} and more words {}", filler(700), filler(700));
+        let whole = rd.redact(&text);
+        for piece in [1, 2, 7, 64, 333] {
+            let out = run_stream(&rd, &text, MIN_WINDOW, 2 * MIN_WINDOW, piece).concat();
+            if out != whole {
+                wrong.push(format!(
+                    "{name} in pieces of {piece}: length {} for {}",
+                    out.len(),
+                    whole.len()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("; "));
+}

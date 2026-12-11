@@ -1,0 +1,41 @@
+# Codex system requirements: the lock layer of every Codex session in the worker image. The image installs this file as /etc/codex/requirements.toml, owned by root and mode 0444: an engine that runs as another user cannot write it, and Codex
+# reads it as a requirements layer that a session's config.toml cannot override, so no session config.toml and no command inside the session can turn a switch below back on. The K10-X egress capture is the proof that the pinned release
+# honours it. The egress firewall still drops every host it does not list; these switches keep Codex from trying. Each value is the one that turns its switch off.
+
+# The update check at start, which asks the release host for a newer version.
+check_for_update_on_startup = false
+
+# An empty list allows only the web search mode "disabled": no search request leaves the session.
+allowed_web_search_modes = []
+
+[feedback]
+# The /feedback command, which uploads a session report.
+enabled = false
+
+[otel]
+# The OpenTelemetry log exporter.
+exporter = "none"
+# The built-in metrics exporter, which sends usage metrics out by default; "none" also covers the analytics switch of config.toml.
+metrics_exporter = "none"
+# The OpenTelemetry trace exporter.
+trace_exporter = "none"
+# Prompt text in any telemetry event.
+log_user_prompt = false
+
+[features]
+# Connected apps, which reach a remote service.
+apps = false
+# Plugins fetched from a remote registry.
+remote_plugin = false
+# Plugins of any kind.
+plugins = false
+# Memories, which keep text across sessions.
+memories = false
+# Updates of the engine from inside the app.
+in_app_updates = false
+# Installing the dependencies a skill's MCP server names.
+skill_mcp_dependency_install = false
+# The browser tool.
+browser_use = false
+# The computer-use tool.
+computer_use = false

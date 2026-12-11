@@ -6,9 +6,10 @@ use crate::acp::{Activity, HeldFor};
 use crate::creds::CredStore;
 use crate::http::{SignedHttp, SignedRequest};
 use crate::logging::LogSink;
-use crate::time::{format_rfc3339, new_ulid, now_millis, now_unix};
+use crate::time::{format_rfc3339, new_ulid, now_millis, now_unix, seed_ulid, ulid_millis};
 use harness_protocol::api::internal::{
-    EventsBatchRequest, EventsBatchResponse, HeartbeatRequest, PendingControl, TurnCompleteRequest,
+    EventsBatchRequest, EventsBatchResponse, HeartbeatRequest, HeartbeatResponse, PendingControl,
+    TurnCompleteRequest,
 };
 use harness_protocol::direct::{InstructAction, InstructOrigin};
 use harness_protocol::direct_input::{
@@ -33,6 +34,14 @@ pub trait EventSink: Send + Sync {
         batch: EventsBatchRequest,
     ) -> BoxFuture<'a, Result<EventsBatchResponse, String>>;
     fn heartbeat<'a>(&'a self, req: HeartbeatRequest) -> BoxFuture<'a, Result<(), String>>;
+    /// Issue 308: [`heartbeat`](Self::heartbeat) that also returns the answer's `shardTail`, the newest stored event id of the caller's
+    /// shard. A sink that does not read the answer returns none, which leaves the event id generator as it is.
+    fn heartbeat_tail<'a>(
+        &'a self,
+        req: HeartbeatRequest,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move { self.heartbeat(req).await.map(|()| None) })
+    }
 }
 
 /// The private internal API, signed with the session credentials.
@@ -132,6 +141,20 @@ impl EventSink for HttpEventSink {
                 .map(|_| ())
         })
     }
+
+    fn heartbeat_tail<'a>(
+        &'a self,
+        req: HeartbeatRequest,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
+            let bytes = self.post("/internal/heartbeat", body, false).await?;
+            // An answer that is no `HeartbeatResponse` (or holds no member) carries no tail: the heartbeat itself was taken.
+            Ok(serde_json::from_slice::<HeartbeatResponse>(&bytes)
+                .ok()
+                .and_then(|r| r.shard_tail))
+        })
+    }
 }
 
 /// Builds and buffers this agent's envelopes.
@@ -144,6 +167,11 @@ pub struct EventRecorder {
     buf: Mutex<Buffer>,
     /// Makes the id of an event this recorder names itself ([`new_ulid`] unless a test gives another).
     mint: fn() -> String,
+    /// Issue 308: raises the generator of `mint` to an id ([`seed_ulid`] unless a test gives another); `true` when it moved.
+    seed: fn(&str) -> bool,
+    /// Issue 308: the milliseconds of the clock of `mint`, read only for the seed's log line ([`seed_from_shard_tail`]): `now_millis` for a
+    /// recorder of [`new_ulid`], 0 for one of a test generator (whose frozen clock the recorder cannot read: every tail is ahead of it).
+    clock: fn() -> u64,
     /// Woken by [`EventRecorder::record_urgent`]: the flusher posts without waiting for its tick.
     nudge: Notify,
     /// When this recorder was made; the time of its newest event is counted from it.
@@ -159,16 +187,40 @@ pub struct EventRecorder {
 
 impl EventRecorder {
     pub fn new(run_id: &str, agent_id: &str) -> Arc<Self> {
-        Self::with_mint(run_id, agent_id, new_ulid)
+        Self::with_generator_clock(run_id, agent_id, new_ulid, seed_ulid, now_millis)
     }
 
-    /// A recorder whose own event ids come from `mint` (tests give a frozen clock and a descending random source).
+    /// A recorder whose own event ids come from `mint` (tests give a frozen clock and a descending random source). Its seed does nothing.
     pub fn with_mint(run_id: &str, agent_id: &str, mint: fn() -> String) -> Arc<Self> {
+        Self::with_generator(run_id, agent_id, mint, |_| false)
+    }
+
+    /// A recorder whose own event ids come from `mint` and whose [`seed`](Self::seed) raises that generator with `seed`. The
+    /// seed's log line takes the clock of `mint` to be behind every tail; [`with_generator_clock`](Self::with_generator_clock) gives one.
+    pub fn with_generator(
+        run_id: &str,
+        agent_id: &str,
+        mint: fn() -> String,
+        seed: fn(&str) -> bool,
+    ) -> Arc<Self> {
+        Self::with_generator_clock(run_id, agent_id, mint, seed, || 0)
+    }
+
+    /// [`with_generator`](Self::with_generator) with the clock of `mint`, in milliseconds since the epoch, for the seed's log line.
+    pub fn with_generator_clock(
+        run_id: &str,
+        agent_id: &str,
+        mint: fn() -> String,
+        seed: fn(&str) -> bool,
+        clock: fn() -> u64,
+    ) -> Arc<Self> {
         Arc::new(Self {
             run_id: run_id.into(),
             agent_id: agent_id.into(),
             buf: Mutex::new(Buffer::default()),
             mint,
+            seed,
+            clock,
             nudge: Notify::new(),
             born: tokio::time::Instant::now(),
             last_event_ms: AtomicU64::new(0),
@@ -200,6 +252,13 @@ impl EventRecorder {
         Some(self.beat_ms.load(Ordering::SeqCst))
             .filter(|ms| *ms > 0)
             .map(Duration::from_millis)
+    }
+
+    /// Issue 308: raises the generator of this recorder's ids to `id`, inside the lock of the append, so every id it makes after the call
+    /// sorts after `id`. `true` when the generator moved; an id at or below its newest one and a text that is no ULID change nothing.
+    pub fn seed(&self, id: &str) -> bool {
+        let _buf = self.buf.lock().unwrap_or_else(|p| p.into_inner());
+        (self.seed)(id)
     }
 
     /// The milliseconds since this recorder was made.
@@ -629,6 +688,66 @@ async fn send_ending(sink: Arc<dyn EventSink>, log: Arc<dyn LogSink>, req: Heart
         }
         if attempt < ENDING_NOTICE_TRIES {
             tokio::time::sleep(ENDING_NOTICE_PAUSE).await;
+        }
+    }
+}
+
+/// Issue 308: how long a new session waits for the answer of its first heartbeat before it names its first event. A slower answer leaves
+/// the generator unseeded, as before the member existed, so the session's start never waits on the internal API for longer.
+pub const SHARD_TAIL_WAIT: Duration = Duration::from_secs(5);
+
+/// Issue 308: the session's first heartbeat, sent and awaited before the first event of the session is named: its answer's `shardTail` is
+/// the newest stored event id of this agent's shard, and the recorder's generator is raised above it ([`EventRecorder::seed`]), so a session
+/// whose clock is behind the one before it (a restart after a clock step back) makes no id below a stored one. Returns the tail it was
+/// given. An answer without the member (a worker-api of an earlier release), a failed heartbeat and one slower than `wait` leave the
+/// generator as it was; the flusher's own heartbeats go on as before. A failed or late heartbeat logs one line that names no id; an
+/// answer without the member logs nothing. An answer with the member logs one line, never an id, that compares the tail with the
+/// recorder's clock: seeded and the tail ahead of the clock, seeded and the clock not behind it (its millisecond takes over at the next
+/// id), the tail is no event id, or the generator is already after the tail.
+pub async fn seed_from_shard_tail(
+    rec: &EventRecorder,
+    sink: &dyn EventSink,
+    turn: u32,
+    wait: Duration,
+    log: &dyn LogSink,
+) -> Option<String> {
+    let req = HeartbeatRequest {
+        run_id: rec.run_id.clone(),
+        agent_id: rec.agent_id.clone(),
+        turn,
+        ending: None,
+    };
+    match tokio::time::timeout(wait, sink.heartbeat_tail(req)).await {
+        Ok(Ok(Some(tail))) => {
+            let line = match ulid_millis(&tail) {
+                None => "event ids not seeded: the shard tail is no event id",
+                Some(tail_ms) if rec.seed(&tail) => {
+                    if tail_ms >= (rec.clock)() {
+                        "event ids seeded from the shard tail: the newest stored id is ahead of this session's clock"
+                    } else {
+                        "event ids seeded from the shard tail: this session's clock is not behind it"
+                    }
+                }
+                Some(_) => {
+                    "event ids not seeded: this session's generator is already after the shard tail"
+                }
+            };
+            log.line(line);
+            Some(tail)
+        }
+        Ok(Ok(None)) => None,
+        Ok(Err(e)) => {
+            log.line(&format!(
+                "event ids not seeded: first heartbeat failed: {e}"
+            ));
+            None
+        }
+        Err(_) => {
+            log.line(&format!(
+                "event ids not seeded: no heartbeat answer within {} s",
+                wait.as_secs()
+            ));
+            None
         }
     }
 }

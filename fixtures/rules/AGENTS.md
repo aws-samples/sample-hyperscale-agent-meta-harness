@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Test data of the files `ham rules init` brings up to date. `default-earlier/` holds the 30 earlier texts of `crates/ham-core/assets/default-rules.md`, the ones `ham rules init` replaces when a machine still has one of them unedited. `review-defaults.json` holds every text the default `review.md` has had, the current one last.
+Test data of the files `ham rules init` brings up to date. `default-earlier/` holds the 32 earlier texts of `crates/ham-core/assets/default-rules.md`, the ones `ham rules init` replaces when a machine still has one of them unedited. `review-defaults.json` holds every text the default `review.md` has had, the current one last.
 
 ## Ownership
 

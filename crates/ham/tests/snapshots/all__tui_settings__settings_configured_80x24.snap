@@ -20,9 +20,9 @@ ham · Settings · config.toml
    Wait for update      on                                default  next run
    Keep uploads         off                               default  next run
    Runway ask           24 hours                          default  now
+   Same ticket          warn                              default  next run
  Cline engine
    Reasoning effort     model default                     default  next run
    Command time limit   600 s                             default  next run
-   Compaction           agentic                           default  next run
 
 Enter change · u use the default · e edit the file · Esc back · q quit

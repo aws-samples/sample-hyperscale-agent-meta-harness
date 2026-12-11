@@ -646,9 +646,9 @@ async fn the_runtime_pin_is_set_once_and_a_lost_race_returns_the_pin_that_won() 
         (200, &item_reply(pinned, &run_pk(), "META")),
     ]);
     let s = ddb(&r);
-    assert_eq!(s.pin_runtime(RUN, &pin()).await.unwrap(), pin());
+    assert_eq!(s.pin_runtime(RUN, &pin(), None).await.unwrap(), pin());
     assert_eq!(
-        s.pin_runtime(RUN, &pin()).await.unwrap(),
+        s.pin_runtime(RUN, &pin(), None).await.unwrap(),
         Pin {
             version: "8".into(),
             endpoint: "v8".into()
@@ -680,16 +680,25 @@ async fn a_pin_that_cannot_be_set_for_want_of_a_run_item_is_invalid_and_other_er
     let s = ddb(&r);
     // the condition failed and the run is gone
     assert_eq!(
-        s.pin_runtime(RUN, &pin()).await.unwrap_err().error_type(),
+        s.pin_runtime(RUN, &pin(), None)
+            .await
+            .unwrap_err()
+            .error_type(),
         "RunSessionInvalid"
     );
     // the condition failed and the run holds no endpoint
     assert_eq!(
-        s.pin_runtime(RUN, &pin()).await.unwrap_err().error_type(),
+        s.pin_runtime(RUN, &pin(), None)
+            .await
+            .unwrap_err()
+            .error_type(),
         "RunSessionInvalid"
     );
     assert_eq!(
-        s.pin_runtime(RUN, &pin()).await.unwrap_err().error_type(),
+        s.pin_runtime(RUN, &pin(), None)
+            .await
+            .unwrap_err()
+            .error_type(),
         "RunSessionUnavailable"
     );
 }
@@ -2378,4 +2387,129 @@ async fn b1053_the_deploy_lock_parameter_is_wired_from_its_variable_and_calls_no
     .unwrap();
     assert!(deps.sessions.deploy_lock_parameter.is_none());
     assert_eq!(r.actual_requests().count(), 0, "wiring makes no AWS call");
+}
+
+// ---- Issue 1247 part B: the protocol of a runtime version's image, and the Run item's record of it ---------------------------------
+
+#[test]
+fn i1247_the_protocol_parameter_sits_beside_the_runtime_arn_parameter() {
+    use run_session::aws::protocol_parameter;
+    assert_eq!(
+        protocol_parameter("/hamh/direct/worker-python-runtime-arn", "7").as_deref(),
+        Some("/hamh/direct/worker-python-protocol/v7")
+    );
+    assert_eq!(
+        protocol_parameter("/hamh/direct/worker-python-instances-runtime-arn", "12").as_deref(),
+        Some("/hamh/direct/worker-python-instances-protocol/v12")
+    );
+    assert_eq!(
+        protocol_parameter("/hamh/direct/worker-python-runtime-arn", ""),
+        None
+    );
+    assert_eq!(
+        protocol_parameter("/hamh/direct/worker-python-runtime-arn", "07"),
+        None
+    );
+    assert_eq!(
+        protocol_parameter("/hamh/direct/runtime-arn/worker-python", "7"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn i1247_the_sessions_adapter_reads_the_image_protocol_of_a_version_and_a_missing_one_is_none()
+ {
+    let r = json10(vec![
+        (200, &parameter(Some("1.81.0"))),
+        (
+            400,
+            r#"{"__type": "ParameterNotFound", "message": "missing"}"#,
+        ),
+        (200, &parameter(Some("not a version"))),
+        (
+            500,
+            r#"{"__type": "InternalServerError", "message": "boom"}"#,
+        ),
+    ]);
+    let s = AgentCoreSessions {
+        runtime_parameter: Some(RuntimeParameter {
+            client: client!(aws_sdk_ssm, r),
+            name: "/hamh/direct/worker-python-runtime-arn".into(),
+        }),
+        ..agentcore(&r)
+    };
+    assert_eq!(
+        s.image_protocol(false, "7").await.unwrap().as_deref(),
+        Some("1.81.0")
+    );
+    assert_eq!(
+        s.image_protocol(false, "8").await.unwrap(),
+        None,
+        "a version made before the parameter"
+    );
+    assert_eq!(
+        s.image_protocol(false, "9").await.unwrap(),
+        None,
+        "a value that is no protocol version"
+    );
+    assert_eq!(
+        s.image_protocol(false, "10")
+            .await
+            .unwrap_err()
+            .error_type(),
+        "RunSessionUnavailable"
+    );
+    let b = bodies(&r);
+    assert_eq!(b[0]["Name"], "/hamh/direct/worker-python-protocol/v7");
+    assert_eq!(b[1]["Name"], "/hamh/direct/worker-python-protocol/v8");
+    // An adapter with no runtime parameter reads nothing.
+    let none = json10(vec![]);
+    assert_eq!(
+        agentcore(&none).image_protocol(false, "7").await.unwrap(),
+        None
+    );
+    assert_eq!(bodies(&none).len(), 0);
+}
+
+#[tokio::test]
+async fn i1247_the_pin_writes_the_image_protocol_in_the_same_conditional_write() {
+    let r = json10(vec![
+        (200, "{}"),
+        (200, "{}"),
+        (400, CCF),
+        (200, r#"{"Item": {"imageProtocol": {"S": "1.82.0"}}}"#),
+    ]);
+    let s = ddb(&r);
+    assert_eq!(
+        s.pin_runtime(RUN, &pin(), Some("1.83.0")).await.unwrap(),
+        pin()
+    );
+    s.set_image_protocol(RUN, "live", "1.83.0").await.unwrap();
+    // A pin that moved since: the write is left out, never an error.
+    s.set_image_protocol(RUN, "live", "1.83.0").await.unwrap();
+    assert_eq!(
+        s.image_protocol_of_run(RUN).await.unwrap().as_deref(),
+        Some("1.82.0")
+    );
+    let b = bodies(&r);
+    assert_eq!(
+        b[0]["UpdateExpression"],
+        "SET runtimeVersion = :v, runtimeEndpoint = :e, imageProtocol = :p"
+    );
+    assert_eq!(
+        b[0]["ConditionExpression"],
+        "attribute_exists(PK) AND attribute_not_exists(runtimeEndpoint)"
+    );
+    assert_eq!(
+        b[0]["ExpressionAttributeValues"][":p"],
+        json!({"S": "1.83.0"})
+    );
+    assert_eq!(b[1]["UpdateExpression"], "SET imageProtocol = :p");
+    assert_eq!(b[1]["ConditionExpression"], "runtimeEndpoint = :e");
+    assert_eq!(
+        b[1]["ExpressionAttributeValues"][":e"],
+        json!({"S": "live"})
+    );
+    assert_eq!(b[3]["ProjectionExpression"], "imageProtocol");
+    assert_eq!(b[3]["ConsistentRead"], true);
 }

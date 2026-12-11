@@ -72,10 +72,10 @@ fn detail(status: &str, target: Value) -> RunDetail {
 /// The blocked run `RUN` on screen in typing mode; its detail names a repository target, as the run of the proof did.
 fn blocked() -> App {
     let mut app = ready(blocked_events());
-    app.update(Msg::Detail(Ok(detail(
+    app.update(Msg::Detail(Ok(Box::new(detail(
         "blocked",
         json!({"mode": "repo", "repo": "cc:hamh-e2e-python-calc"}),
-    ))));
+    )))));
     app
 }
 
@@ -1148,7 +1148,7 @@ fn b846_the_status_block_says_none_yet_while_the_run_works_and_none_once_it_has_
         ),
     ] {
         let mut app = ready(base_events());
-        app.update(Msg::Detail(Ok(detail("active", target.clone()))));
+        app.update(Msg::Detail(Ok(Box::new(detail("active", target.clone())))));
         assert_eq!(pr_row(&app), words, "{target}");
     }
     // The row of the Runs list names the target too: the screen a list opens holds it before the run's detail is read.

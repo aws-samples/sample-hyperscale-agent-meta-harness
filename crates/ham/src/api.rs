@@ -262,6 +262,13 @@ pub fn predates_held_runs_words(condition: &str) -> String {
     )
 }
 
+/// Row R43: what `ham` says when the stage cannot start a run again on a clock: it predates the `schedule` member (its strict request type
+/// refuses it), or it declares the member and does not serve it (422 `schedule-not-served`). The request is not sent again without the
+/// member: a run that was meant to repeat must not start once.
+pub fn predates_schedule_words() -> String {
+    "this stage predates repeating runs, so it cannot start this run again on a clock; start the run without --every, or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
+}
+
 /// What `ham` says when the stage predates attachments that are not text (protocol 1.69.0): the files the request carried as base64
 /// (`names`, their plain file names) and the two ways out. Such a stage cannot place a file's bytes, so the request is not sent again
 /// without them.
@@ -300,6 +307,14 @@ pub fn predates_fetch_branches_words() -> String {
 /// is not sent again without the member.
 pub fn predates_session_watch_words() -> String {
     "this stage predates session watches, so it cannot register a run with --session or record an acknowledgment; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run without --session".to_string()
+}
+
+/// What `ham` says when the stage does not serve ticket keys: a start with `--ref` (the `externalRef` member) on a stage that
+/// predates protocol 1.84.0, whose strict request type does not know the member, or on a stage of 1.84.0 that declares it and answers 422
+/// `external-ref-not-served`. One sentence that names the option and `ham update`. Such a stage would start a run that no list of the ticket
+/// finds, so the request is not sent again without the member.
+pub fn predates_ticket_keys_words() -> String {
+    "this stage predates ticket keys, so it cannot start a run with --ref; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run without --ref".to_string()
 }
 
 /// What `ham` says when the stage predates files uploaded before a run starts (issue 1146, protocol 1.74.0): a file of `--attach` that does
@@ -478,6 +493,12 @@ pub fn repo_not_allowed(e: &ApiError) -> Option<String> {
     }
 }
 
+/// Issue 1276: whether a failed start (or check of a start) is the refusal of a stage whose tokens-per-minute quota of the model is 0 in its account: 422
+/// with the code [`ham_core::backends::MODEL_QUOTA_ZERO`]. No run exists for such a start.
+pub fn model_quota_zero(e: &ApiError) -> bool {
+    matches!(e, ApiError::Http { status: 422, error } if error.code == ham_core::backends::MODEL_QUOTA_ZERO)
+}
+
 /// Issue 1201: whether the check of a start was answered by a stage that predates the route: 404 `not-found` whose message holds `no such route`, as
 /// the handler answers a path it does not know. The 404 of a check whose `--after` names no run of the caller holds another message.
 pub fn check_route_missing(e: &ApiError) -> bool {
@@ -500,12 +521,14 @@ pub fn start_failure(e: &ApiError) -> String {
 /// and the list to pick from is the stage's, which `ham models --server` prints.
 const OLDER_BACKEND_WAYS_OUT: &str = "Update the stage (run ham update), or pick a model it lists (ham models --server shows the stage's list).";
 
-/// The sentence `ham` adds when a stage refuses a start because its model list lacks a model this client lists. The list is compiled
+/// The sentence `ham` adds when a stage refuses a start because its model list lacks a model this client lists, or because it
+/// predates issue 1278 and refuses a test command file this client's check let through ([`older_file_bounds_line`]). The list is compiled
 /// into each binary, so a client that is newer than the stage can offer a model the stage does not know yet; the stage answers 422
 /// `unknown-model` (or `model-not-smoked`) with its own list of ids, which does not say why a model that `ham models` shows is refused.
 ///
 /// `e` is the failure of the start and `req` the request that was sent. `client` is this client's version and `backend` the version the
-/// refusing answer carried in its version header, `None` when it carried none. The sentence is made only when all of this holds:
+/// refusing answer carried in its version header, `None` when it carried none. Besides the 400 `invalid-test-command` of a file over the
+/// earlier stages' bounds, the sentence is made only when all of this holds:
 /// the answer is 422 with one of the two codes; this client's own list holds the request's model as selectable for the request's engine
 /// (an id the client does not offer gets the service's words alone); and the backend is older than the client, or sent no version, which
 /// only a backend that predates the version header does. A backend of the client's version or a newer one has the client's rows or later
@@ -520,6 +543,11 @@ pub fn older_backend_line(
     client: &str,
     backend: Option<&str>,
 ) -> Option<String> {
+    if let ApiError::Http { status: 400, error } = e
+        && error.code == "invalid-test-command"
+    {
+        return older_file_bounds_line(req, client, backend);
+    }
     let ApiError::Http { status: 422, error } = e else {
         return None;
     };
@@ -532,16 +560,57 @@ pub fn older_backend_line(
     let model = ham_core::models::builtin_catalog()
         .check(engine, &req.model)
         .ok()?;
-    let runs = match backend {
-        None => "an older backend".to_string(),
-        Some(v) if crate::version::compare(v, client) == Some(std::cmp::Ordering::Less) => {
-            format!("backend v{v}")
-        }
-        Some(_) => return None,
-    };
+    let runs = older_backend_words(client, backend)?;
     Some(format!(
         "This stage runs {runs}, which does not list {}. {OLDER_BACKEND_WAYS_OUT}",
         model.name
+    ))
+}
+
+/// The words that name a backend older than `client`: `backend v<N.NN>`, or `an older backend` when the answer carried no version header;
+/// `None` for a backend of the client's version or newer, and for a value that is no version.
+fn older_backend_words(client: &str, backend: Option<&str>) -> Option<String> {
+    match backend {
+        None => Some("an older backend".to_string()),
+        Some(v) if crate::version::compare(v, client) == Some(std::cmp::Ordering::Less) => {
+            Some(format!("backend v{v}"))
+        }
+        Some(_) => None,
+    }
+}
+
+/// The most test commands of one test command file that stages before issue 1278 run; this client's check has no such bound.
+pub const EARLIER_STAGE_MAX_TEST_COMMANDS: usize = 12;
+/// The most commands in all of one test command file that stages before issue 1278 run; this client's check allows
+/// [`harness_protocol::direct::MAX_REPORT_STEPS`].
+pub const EARLIER_STAGE_MAX_FILE_COMMANDS: usize = 32;
+
+/// The sentence of [`older_backend_line`] for a test command file an older stage refused with 400 `invalid-test-command` (issue 1278): made
+/// only when the request's file holds more than [`EARLIER_STAGE_MAX_TEST_COMMANDS`] test commands or more than
+/// [`EARLIER_STAGE_MAX_FILE_COMMANDS`] commands, which this client's check lets through and such a stage refuses, and the backend is older
+/// than the client or sent no version. A file within both bounds was refused for another reason, which the service's words name.
+fn older_file_bounds_line(
+    req: &StartDirectRunRequest,
+    client: &str,
+    backend: Option<&str>,
+) -> Option<String> {
+    let text = req.test_command.as_deref()?;
+    let (mut tests, mut commands) = (0usize, 0usize);
+    for (role, _) in text
+        .lines()
+        .filter_map(harness_protocol::direct::test_command_line)
+    {
+        commands += 1;
+        if role == harness_protocol::direct::TestStepRole::Test {
+            tests += 1;
+        }
+    }
+    if tests <= EARLIER_STAGE_MAX_TEST_COMMANDS && commands <= EARLIER_STAGE_MAX_FILE_COMMANDS {
+        return None;
+    }
+    let runs = older_backend_words(client, backend)?;
+    Some(format!(
+        "This stage runs {runs}, which takes at most {EARLIER_STAGE_MAX_TEST_COMMANDS} test commands and {EARLIER_STAGE_MAX_FILE_COMMANDS} commands from a test command file. Update the stage (run ham update; ask the person who runs the stage if that is not you), or shorten the file."
     ))
 }
 
@@ -1026,6 +1095,25 @@ impl<P: ControlPlane> Api<P> {
             (other, _) => other,
         };
         // Issue 1145: a held run, the `startWhen` member. The request is not sent again without the member.
+        let result = match (result, req.schedule.as_ref()) {
+            // Row R43: a stage that predates the `schedule` member (its strict type refuses it), or one that declares it and does not serve
+            // it. The request is not sent again without the member.
+            (Err(ApiError::Http { status, error }), Some(_))
+                if (status == 400 && names_member(&error, &body, "schedule"))
+                    || (status == harness_protocol::planned::NOT_SERVED_STATUS
+                        && error.code == harness_protocol::planned::SCHEDULE_NOT_SERVED) =>
+            {
+                return Err(ApiError::Http {
+                    status,
+                    error: WireError {
+                        code: "stage-predates-schedules".into(),
+                        message: predates_schedule_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
         let result = match (result, req.start_when.as_ref()) {
             (Err(ApiError::Http { status: 400, error }), Some(w))
                 if names_member(&error, &body, "startWhen") =>
@@ -1182,6 +1270,25 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-session-watch".into(),
                         message: predates_session_watch_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // Issue 757: the ticket of the run, the `externalRef` member (protocol 1.84.0). A stage before 1.84.0 does not know the member; the
+        // stage of the raise declares it and answers 422 `external-ref-not-served`. The request is not sent again without the member.
+        let result = match (result, req.external_ref.is_some()) {
+            (Err(ApiError::Http { status, error }), true)
+                if (status == 400 && names_member(&error, &body, "externalRef"))
+                    || (status == 422
+                        && error.code == harness_protocol::planned::EXTERNAL_REF_NOT_SERVED) =>
+            {
+                return Err(ApiError::Http {
+                    status,
+                    error: WireError {
+                        code: "stage-predates-ticket-keys".into(),
+                        message: predates_ticket_keys_words(),
                         request_id: error.request_id,
                     },
                 });
@@ -1877,14 +1984,25 @@ impl<P: ControlPlane> Api<P> {
     }
 
     /// [`Api::cancel_run`], or with `discard` the explicit clear: the same route with
-    /// `?discard=true`, which stops the run now and delivers nothing. The copies the run saved stay.
+    /// `?discard=true`, which stops the run now and delivers nothing. The copies the run saved stay. Row R43: every cancel says that this
+    /// client knows schedules (`schedule=1`, `planned::SCHEDULE_QUERY`), so the stage ends the series of a waiting run of one in place of
+    /// the 409 it gives an older client.
     pub async fn cancel_run_with(
         &self,
         run_id: &str,
         discard: bool,
     ) -> Result<RunControlResponse, ApiError> {
         let key = crate::start::new_nonce();
-        let query = if discard { "?discard=true" } else { "" };
+        let schedule = format!(
+            "{}={}",
+            harness_protocol::planned::SCHEDULE_QUERY,
+            harness_protocol::planned::SCHEDULE_QUERY_VALUE
+        );
+        let query = if discard {
+            format!("?discard=true&{schedule}")
+        } else {
+            format!("?{schedule}")
+        };
         self.retried(
             "RunControlResponse",
             "POST",
@@ -1963,6 +2081,95 @@ impl<P: ControlPlane> Api<P> {
     ) -> Result<harness_protocol::decisions::DecisionsResponse, ApiError> {
         self.retried("DecisionsResponse", "GET", "/v1/decisions", &[], &[])
             .await
+    }
+
+    /// `GET /v1/costs` (issue 21, `ham costs`): the caller's cost totals by run, model and UTC day, for the runs created from `since` to
+    /// `until` (`YYYY-MM-DD`), from the backend this Api is aimed at. A read, retried like the others. A stage that predates the route
+    /// answers 404 `no such route` ([`check_route_missing`]); one of the protocol raise that declared it answers 422 `costs-not-served`. The
+    /// answer is read as [`ham_core::costs::CostsAnswer`]: a stage of 1.84.0 without the members beside the totals gives them their
+    /// defaults. [`Api::costs_of_every_backend`] reads every backend.
+    pub async fn list_costs(
+        &self,
+        since: Option<&str>,
+        until: Option<&str>,
+    ) -> Result<ham_core::costs::CostsAnswer, ApiError> {
+        let query: Vec<String> = [("since", since), ("until", until)]
+            .into_iter()
+            .filter_map(|(k, v)| v.map(|v| format!("{k}={}", percent_encode(v))))
+            .collect();
+        let path = if query.is_empty() {
+            "/v1/costs".to_string()
+        } else {
+            format!("/v1/costs?{}", query.join("&"))
+        };
+        self.retried("CostsResponse", "GET", &path, &[], &[]).await
+    }
+
+    /// Review of issue 21: `GET /v1/costs` of every backend, the way `ham runs` reads every backend: each is asked at once with the deadline
+    /// of a read the person asked for (15 s, `api_multi::MANUAL_DEADLINE`), and their answers are merged ([`ham_core::costs::merge`]). A backend that fails or is down is named in `unread` and makes the answer partial.
+    /// With one backend, or with this Api aimed at one (`--backend`), it is [`Api::list_costs`]. The first error of a backend is returned
+    /// when no backend answered.
+    pub async fn costs_of_every_backend(
+        &self,
+        since: Option<&str>,
+        until: Option<&str>,
+    ) -> Result<ham_core::costs::CostsAnswer, ApiError> {
+        let Some(aliases) = self.multi_aliases() else {
+            return self.list_costs(since, until).await;
+        };
+        self.plane.retry_down();
+        // Each backend has the deadline of a read the person asked for, as `ham runs` gives it (`list_deadlines.1`): one that does not
+        // answer in time is named as not read and holds up no other.
+        let deadline = self.list_deadlines.1;
+        let mut set = tokio::task::JoinSet::new();
+        for (i, alias) in aliases.iter().cloned().enumerate() {
+            let api = self.on(&alias);
+            let (since, until) = (since.map(str::to_string), until.map(str::to_string));
+            set.spawn(async move {
+                let read = api.list_costs(since.as_deref(), until.as_deref());
+                let r = match tokio::time::timeout(deadline, read).await {
+                    Ok(r) => r,
+                    Err(_) => {
+                        api.plane.note_slow(&alias);
+                        Err(ApiError::Transport(TransportError::Timeout(format!(
+                            "no answer in {} s",
+                            deadline.as_secs().max(1)
+                        ))))
+                    }
+                };
+                (i, r)
+            });
+        }
+        let mut results: Vec<Option<Result<ham_core::costs::CostsAnswer, ApiError>>> =
+            (0..aliases.len()).map(|_| None).collect();
+        while let Some(joined) = set.join_next().await {
+            if let Ok((i, r)) = joined {
+                results[i] = Some(r);
+            }
+        }
+        let mut read = Vec::new();
+        let mut unread = Vec::new();
+        let mut first_error = None;
+        for (alias, r) in aliases.into_iter().zip(results) {
+            match r {
+                Some(Ok(a)) => read.push((alias, a)),
+                Some(Err(e)) => {
+                    unread.push(ham_core::costs::UnreadBackend {
+                        alias,
+                        reason: e.to_string(),
+                    });
+                    first_error.get_or_insert(e);
+                }
+                None => unread.push(ham_core::costs::UnreadBackend {
+                    alias,
+                    reason: "the read ended without an answer".to_string(),
+                }),
+            }
+        }
+        match (read.is_empty(), first_error) {
+            (true, Some(e)) => Err(e),
+            _ => Ok(ham_core::costs::merge(read, unread)),
+        }
     }
 
     /// The repository allowlist.

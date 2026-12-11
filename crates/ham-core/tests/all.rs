@@ -5,6 +5,9 @@
 
 mod runname_common;
 
+#[path = "../../ham/tests/thread_clock/mod.rs"]
+mod thread_clock;
+
 // Test files: one module each.
 
 mod agents;
@@ -235,6 +238,16 @@ mod container_signals_setting;
 
 mod convergence;
 
+mod d1247cfix_older_worker_notice;
+
+mod d1286fix_cargo_notice_words;
+
+mod d135fix_region_notice;
+
+mod d21fix_costs_render;
+
+mod d762fix_risk_score_record;
+
 mod deprecation_notices_key;
 
 mod direct_outcome;
@@ -373,11 +386,43 @@ mod i1263_runway;
 
 mod i1264_runway_ask;
 
+mod i1269_placement;
+
+mod i1271_watch_lines;
+
+mod i1272_profile_banner;
+
+mod i1273_resume_lines;
+
+mod i1277_stamps_and_markers;
+
+mod i1286_no_end_record_words;
+
+mod i1289_compaction_notice;
+
+mod i135_route_list;
+
+mod i21_costs_render;
+
+mod i540_story;
+
+mod i567b_tag_option;
+
+mod i757_ticket_core;
+
+mod i762_risk_score_record;
+
+mod i864_copy_late;
+
+mod i864_list_gap;
+
 mod i883_cancel_words;
 
 mod i883_saved_row_read_back;
 
 mod i892_engine_rows;
+
+mod i897_gpt_windows;
 
 mod i967_no_space_named;
 
@@ -418,6 +463,12 @@ mod poll;
 mod poll_open_run;
 
 mod poll_sweep;
+
+mod r43_every_options;
+
+mod r43fix_every_uploads;
+
+mod r4b_capacity_rule;
 
 mod redact_display;
 

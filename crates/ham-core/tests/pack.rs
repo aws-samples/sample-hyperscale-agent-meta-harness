@@ -185,12 +185,14 @@ fn the_contract_sorts_after_the_default_rules_so_the_users_file_comes_first() {
 // ---- T1: the skills as a request member --------------------------------------------------------------------------------------
 
 #[test]
-fn the_pack_has_seven_skills_that_pass_the_shared_validator() {
+fn the_pack_has_eight_skills_that_pass_the_shared_validator() {
+    // Seven step skills and the on-call skill lifecycle-adr since pack 1.27.0.
     let skills = pack::skills();
     let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
         [
+            "lifecycle-adr",
             "lifecycle-build-test",
             "lifecycle-check",
             "lifecycle-context",
@@ -261,10 +263,11 @@ fn the_skills_member_stays_inside_the_requests_limits() {
     // of the check skill starts the kit in a process group of its own and waits with a command that also ends when the kit is gone (pack 1.18.0,
     // about 135,500 bytes), 141 KiB since the self-check judges the last test run of the log and the scanner kit counts only findings on changed lines (pack 1.21.0, about
     // 143,300 bytes), 142 KiB since the delivery skill holds the lines of a decision record and names decisions in its description (pack 1.26.0,
-    // issue 1262, 145,185 bytes). The skills have no
-    // size of their own in the protocol; the pack stays small so that it leaves the request room for the user's own files.
+    // issue 1262, 145,185 bytes), 149 KiB since pack 1.27.0 holds the on-call skill lifecycle-adr, the self-check's skip-marker rule of
+    // the scorer, LC-4 from the base level and the guarded NOT RUN call (issue 1288, its message also as `reason=` or `msg=`), 152,222 bytes. The skills have no size of their
+    // own in the protocol; the pack stays small so that it leaves the request room for the user's own files.
     assert!(
-        total < 142 * 1024,
+        total < 149 * 1024,
         "the pack is small enough to travel in every start request: {total} bytes"
     );
 }
@@ -346,7 +349,7 @@ fn a_body_that_itself_opens_with_three_dashes_is_not_cut() {
 }
 
 #[test]
-fn the_seven_rendered_rules_are_valid_rules_in_step_order_with_numbered_names() {
+fn the_eight_rendered_rules_are_valid_rules_in_step_order_with_numbered_names() {
     let rendered = pack::skills_as_rules();
     let names: Vec<&str> = rendered.iter().map(|r| r.path.as_str()).collect();
     assert_eq!(
@@ -359,6 +362,7 @@ fn the_seven_rendered_rules_are_valid_rules_in_step_order_with_numbered_names() 
             "25-lifecycle-loop.md",
             "26-lifecycle-delivery.md",
             "27-lifecycle-check.md",
+            "28-lifecycle-adr.md",
         ]
     );
     assert_eq!(names, pack::skill_rule_names());
@@ -382,6 +386,10 @@ fn skill_rule_names_map_the_pack_skills_and_refuse_others() {
     assert_eq!(
         pack::skill_rule_name("lifecycle-check").as_deref(),
         Some("27-lifecycle-check.md")
+    );
+    assert_eq!(
+        pack::skill_rule_name("lifecycle-adr").as_deref(),
+        Some("28-lifecycle-adr.md")
     );
     assert_eq!(pack::skill_rule_name("lifecycle-unknown"), None);
     assert_eq!(pack::skill_rule_name("tdd"), None);
@@ -411,7 +419,7 @@ fn the_pack_rule_names_are_recognized_and_the_users_own_names_are_not() {
 #[test]
 fn the_skill_digests_differ_per_skill_and_agree_with_the_shared_digest() {
     let skills = pack::skills();
-    assert_eq!(skills.len(), 7);
+    assert_eq!(skills.len(), 8);
     let mut seen = std::collections::BTreeSet::new();
     for s in &skills {
         assert!(seen.insert(skill_sha256(s)), "{}", s.name);

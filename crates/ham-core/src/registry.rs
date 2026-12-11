@@ -269,6 +269,14 @@ pub const ENTRIES: &[Entry] = &[
         0,
     ),
     sub(
+        "costs",
+        "[--by run|model|day] [--since <day>] [--until <day>]",
+        "Show what your runs cost by model, run or day, with the prompt-cache share",
+        Fx::NONE,
+        NoRun,
+        0,
+    ),
+    sub(
         "watch",
         "[<runId>]",
         "Follow a run to its end (in the app: open the run)",
@@ -442,7 +450,7 @@ pub const ENTRIES: &[Entry] = &[
     ),
     sub(
         "lifecycle",
-        "init <dir> [--kiro]",
+        "init <dir> [--kiro] | story <file>",
         "Copy the lifecycle pack (AGENTS.md and skills) into a repository",
         Fx::LOCAL_WRITE,
         NoRun,
@@ -784,6 +792,8 @@ pub fn effects_of(command: &Command) -> Effects {
             RulesCommand::Init | RulesCommand::InitNoSkills | RulesCommand::InitPack { .. },
         ) => Effects::LOCAL_WRITE,
         Command::Lifecycle(LifecycleCommand::Init { .. }) => Effects::LOCAL_WRITE,
+        // Issue 540: the story check reads one file and prints advice.
+        Command::Lifecycle(LifecycleCommand::Story { .. }) => Effects::NONE,
         // A follow-up costs money and runs as a child `ham continue` that has the terminal: with no text the editor needs it, and with
         // text the in-process runner of the box could not follow the new run, which the child does until it ends.
         Command::Continue(..) => Effects::BILLABLE.union(Effects::TERMINAL_HANDOFF),
@@ -828,6 +838,7 @@ pub fn effects_of(command: &Command) -> Effects {
             | EngineAction::Import { .. } => Effects::LOCAL_WRITE,
         },
         Command::Runs { .. }
+        | Command::TicketRuns { .. }
         | Command::Watch { .. }
         | Command::Models
         | Command::ModelsServer
@@ -838,6 +849,8 @@ pub fn effects_of(command: &Command) -> Effects {
         | Command::Doctor { .. } => Effects::NONE,
         // Issue 1262: the list reads; `--download` writes one file on this machine.
         Command::Decisions { download: None } => Effects::NONE,
+        // Issue 21: the totals are a read.
+        Command::Costs { .. } => Effects::NONE,
         Command::Decisions { download: Some(_) } => Effects::LOCAL_WRITE,
         Command::Pull { .. } | Command::Clone { .. } => Effects::LOCAL_WRITE,
         Command::Push { .. } => Effects::DATA_LEAVES

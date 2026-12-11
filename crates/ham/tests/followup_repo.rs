@@ -50,7 +50,7 @@ fn finished_on(target: Value) -> App {
         "objective": "add percent_change", "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    app.update(Msg::Detail(Ok(detail)));
+    app.update(Msg::Detail(Ok(Box::new(detail))));
     app
 }
 
@@ -414,5 +414,50 @@ async fn i1065_m1_a_follow_up_runs_the_stage_default_it_carries_in_one_request()
             want.as_str(),
             "repo={repo} engine={engine:?}"
         );
+    }
+}
+
+// Issue 1271 (review): with several backends the New run form lays the list of the backend its Backend box picks, and that must not change what
+// a follow-up carries: the stage's default models the app read when it started.
+#[test]
+fn i1271_tui_form_models_a_pick_in_the_form_leaves_the_follow_ups_stage_defaults_alone() {
+    use ham_core::backends::{BackendInfo, BackendView, Health};
+    let info = |alias: &str| BackendInfo {
+        alias: alias.into(),
+        health: Health::Up,
+        version: Some("5.62".into()),
+        stale: false,
+        customer_content: false,
+        profile: Some(alias.into()),
+    };
+    let read_at_start = ham_core::models::StageModels::of_default_engine(Some(STAGE_MODEL));
+    for target in [repo_target(), json!({"mode": "s3-only"})] {
+        let mut app = finished_on(target);
+        app.set_backends(
+            ham::tui::OwnerLookup(Arc::new(|_| Some("work".to_string()))),
+            Some("spare".into()),
+        );
+        app.update(Msg::Backends(Some(BackendView {
+            backends: vec![info("work"), info("spare")],
+        })));
+        app.set_stage_models(read_at_start.clone());
+        // The form's read of `spare` arrives: its default model is another one.
+        app.update(Msg::StageModels {
+            backend: "spare".into(),
+            result: Ok(control_api::direct_models::stage_list(Some(
+                "us.openai.gpt-6.2-sol",
+            ))),
+        });
+        let mut clock = Clock::new();
+        let (_, start) = second_enter(&mut app, &mut clock);
+        let carried: Vec<ham_core::models::StageModels> = jobs(&start)
+            .into_iter()
+            .filter_map(|j| match j {
+                Job::StartFollowUp { stage_models, .. }
+                | Job::StartRepoFollowUp { stage_models, .. } => Some(stage_models.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(carried, vec![read_at_start.clone()], "{start:?}");
     }
 }

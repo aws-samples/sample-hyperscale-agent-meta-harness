@@ -1,6 +1,6 @@
 //! The test-first order of the lifecycle pack as the client carries it.
 //!
-//! The client embeds the three texts of the contract and the seven skills; `ham rules init` writes them. These tests read the embedded texts, so they show what a run is sent:
+//! The client embeds the three texts of the contract and the eight skills; `ham rules init` writes them. These tests read the embedded texts, so they show what a run is sent:
 //! the failing test is run with the repository's own test command before any other edit (the red run), the red record's three lines come from that one run, a run made after
 //! the code change is not a red run, the test and its record are committed alone before the code, and a red record is added only with its test. The Python tests of the same
 //! issues (`scripts/tests/test_b476_*.py` to `test_b480_*.py`) read the files of the repository; these read what the binary holds.

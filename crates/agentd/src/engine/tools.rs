@@ -89,6 +89,11 @@ pub struct EngineTools {
     pub known: &'static [ToolSpec],
     /// The tool the model uses to start a helper agent, when the engine has one.
     pub delegate: Option<&'static str>,
+    /// Issue 274: a call the engine announces `pending` is already running. The qualified engine, launched with `--auto-approve true`, sends
+    /// `pending` only once the model's input for the call is complete, runs the call at once and never sends `in_progress`:
+    /// its quiet helper agent or quiet command is a tool at work. OpenCode announces a call `pending` while
+    /// its input still streams and sends `in_progress` when it runs, so there `pending` is the model still writing.
+    pub pending_runs: bool,
 }
 
 /// The helper-agent tool of the qualified engine.
@@ -138,6 +143,7 @@ const QUALIFIED: EngineTools = EngineTools {
         },
     ],
     delegate: Some(QUALIFIED_DELEGATE),
+    pending_runs: true,
 };
 
 /// OpenCode v2.2.6, from recorded sessions: a call is titled by its tool name while it is pending (a shell call by its command once it runs), and
@@ -146,6 +152,7 @@ const OPENCODE: EngineTools = EngineTools {
     title: TitleStyle::NameThenCommand,
     known: &[],
     delegate: Some(OPENCODE_DELEGATE),
+    pending_runs: false,
 };
 
 /// An engine this build has no table for.
@@ -153,6 +160,7 @@ const GENERIC: EngineTools = EngineTools {
     title: TitleStyle::NameColonArgs,
     known: &[],
     delegate: None,
+    pending_runs: false,
 };
 
 /// The tools of `engine` (the profile name of the request). An empty name means "no engine named": the qualified engine's table, which is what a

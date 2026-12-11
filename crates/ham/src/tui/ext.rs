@@ -127,6 +127,12 @@ pub enum Done {
         query: String,
         result: Result<SearchResponse, String>,
     },
+    /// The answer to [`Job::Search`] of a client with several backends (issue 1271): the hits of every backend that answered, each with its
+    /// backend, and a line for each backend that did not.
+    SearchedBackends {
+        query: String,
+        merged: super::search_merge::MergedSearch,
+    },
     /// The answer to [`Job::FindFollowUp`]: the run that is going and its status, `None` when there is none, or the failure's words.
     FollowUpFound {
         run_id: String,
@@ -239,6 +245,13 @@ pub async fn perform_with_env<P: ControlPlane>(
         }
         Job::Search { query } => {
             let q = query.q.clone();
+            // With several backends every backend is searched at once (issue 1271); one backend gets the one search of before.
+            if let Some(answers) = api.search_each_backend(&query).await {
+                return Done::SearchedBackends {
+                    query: q,
+                    merged: super::search_merge::merge(answers),
+                };
+            }
             let result = api.search_runs(&query).await.map_err(|e| e.to_string());
             Done::Searched { query: q, result }
         }
@@ -428,8 +441,12 @@ async fn start_follow_up<P: ControlPlane>(
         engine: engine.map(str::to_string),
         provider_sharing: None,
         start_when: None,
+        schedule: None,
         no_follow: false,
         watch_session: None,
+        tags: Vec::new(),
+        // Issue 757: no ticket of its own; control-api gives the follow-up the ticket of the run it continues.
+        ticket: None,
         review: false,
     };
     // A follow-up reads the file afresh and inherits no flag of the source run: the goal loop, research, rules, skills, wait, model and

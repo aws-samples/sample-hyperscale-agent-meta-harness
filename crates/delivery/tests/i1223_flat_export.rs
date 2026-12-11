@@ -397,6 +397,7 @@ async fn i1223_a_flattened_export_of_a_run_that_merged_a_branch_warns_that_the_m
 
 fn evidence(source: HeadSource) -> DirectEvidence {
     DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         copies: None,
         backend_version: None,

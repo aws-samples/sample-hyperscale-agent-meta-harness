@@ -56,6 +56,12 @@ pub const V1_ROUTES: &[Route] = &[
         "listDecisions",
         "The open decision records of the caller's runs, needed-by time first (issue 1262); a record moves no run",
     ),
+    route(
+        "GET",
+        "/v1/costs",
+        "listCosts",
+        "The caller's cost totals by run, by model and by UTC day, with the price table's version (issue 21; declared, answered 422 costs-not-served until it is served)",
+    ),
     route("GET", "/v1/runs/{runId}", "getRun", "Read one run"),
     route(
         "POST",

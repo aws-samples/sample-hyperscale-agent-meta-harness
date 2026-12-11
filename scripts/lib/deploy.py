@@ -36,7 +36,10 @@ Flow (every step prints `deploy: ...`; failures end with `DEPLOY-FAIL <step> <de
    for the selection, in its own directories: CARGO_TARGET_DIR is
    <repo>/target/deploy/<account>-<region> and the bootstraps go to <that>/lambda/<stage> (`--lambda-dir`);
    HAMH_LAMBDA_DIR points there. The builds also get HAMH_AWS_PROFILE=<the selected profile>, which the Rust build
-   compiles in (harness-protocol's build script), whatever the caller exported. Before anything is uploaded or handed to
+   compiles in (harness-protocol's build script), whatever the caller exported. The Lambda build's environment
+   has none of agentd_build.STRIPPED or a CARGO_TARGET_<triple>_RUSTFLAGS of the caller, has
+   CARGO_INCREMENTAL=0, and has CARGO_BUILD_RUSTFLAGS with the checkout remapped to /src and CARGO_HOME to /cargo-home, so the
+   Rust code of one tree gives the same bootstraps in another root (C code that a dependency compiles is not remapped); a path with whitespace is not remapped and the deploy says so. Before anything is uploaded or handed to
    CDK, every build is checked (`deploy: build selection ok <sel>: lambda bytes=<binaries> outputs=<n>`): repo-gateway
    must embed the selected account id, agentd the selected Region, and the harness-protocol build script output in the
    target directory must name the selected entry; else `DEPLOY-FAIL build-selection <binary> built for <sel>, target is
@@ -82,7 +85,11 @@ Flow (every step prints `deploy: ...`; failures end with `DEPLOY-FAIL <step> <de
    so each producer publishes the outputs its consumers read. A pass never omits a running worker image: until the new
    one exists, a pass carries the image the runtime serves.
 6. The runtime's `live` endpoint version (runtimes stack outputs `<Name>RuntimeId`) must be READY,
-   VPC mode, platform V1, requireMMDSV2 true and run the deployed image. Next, before anything records the deployment, the
+   VPC mode, the stage's platform version,
+   requireMMDSV2 true and run the deployed image. Before the runtimes stack the deploy waits while an operation on each runtime or its `live` endpoint is in
+   progress (a FAILED status does not stop it: a stack update that changes the runtime's configuration repairs or rolls back), and after it for each to be READY
+   (a V2 create or update takes minutes: RUNTIME_READY_TIMEOUT_S, `DEPLOY-FAIL runtime-ready`), and a ConflictException of its own AgentCore writes waits for
+   READY and is retried (CONFLICT_RETRIES, `DEPLOY-FAIL runtime-conflict`). Next, before anything records the deployment, the
    control stack's `V1ApiUrl` output must be the stage's execute-api URL in its Region, ending in `/<stage>` (`/direct`; `endpoint_ready`;
    30 s a lookup, three lookups when the stack gives no answer; `DEPLOY-FAIL endpoint missing|invalid|unavailable`; the URL is never printed).
 6a. Version endpoints. AgentCore's qualifier is an endpoint name,
@@ -97,6 +104,16 @@ Flow (every step prints `deploy: ...`; failures end with `DEPLOY-FAIL <step> <de
    `enable-and-restore` entry (acct-a01) first writes the prior state to SSM
    /hamh/<stage>/invocation-logging-prior (tagged, never overwritten), then enables it to
    /hamh/<stage>/bedrock-invocations; teardown.sh restores the recorded state.
+6c. The keep step. For an accounts.json entry with role `test` whose stage's HAMH_KEEP_TAG resolves to on, `<python> -B scripts/keep_tag.py
+   apply --stage <stage>` and then `verify --stage <stage>` give auto-delete=no to what no code of this repository creates: the AgentCore runtime log groups,
+   the AgentCore managed-instance Auto Scaling groups (the keep tag alone, propagated at launch) and the other project resources without it (the DNS query
+   logging configuration, KMS keys, the workload identity). The tool gets the entry's profile (HAMH_AWS_PROFILE), the account file the entry came from
+   (HAMH_ACCOUNTS_FILE) and this deploy's aws program (KEEP_AWS_BIN), never KEEP_REGION; each line it prints is shown as `deploy: keep tag: <line>`. A
+   non-zero exit is `DEPLOY-FAIL keep-tag <mode> exited <n>: <its last line>`: no digest and no deploy record, and the settings record stays `deploying`,
+   so the next deploy runs the step again. With HAMH_KEEP_TAG off the step prints one line and runs nothing; an entry of another role runs nothing and
+   prints nothing. The record keeps `measurements.keepTag` ({state: applied, apply, verify: the tool's last lines}, {state: off} or {state: not-test}).
+   What the deploy creates itself (its SSM parameters, the `v<N>` endpoints, a new CDK bootstrap) carries auto-delete=no from creation whenever the
+   stage's HAMH_KEEP_TAG is on, as the CDK app's tags do, for an entry of any role (`keep_tag_on`, `project_tags`, `bootstrap_tags`, `tag_param`).
 3b. The first stack change (the `cdk bootstrap` of an account that has none, else the first `cdk deploy`: `begin_changes`) is preceded by the
    settings record with `status=deploying`. Before it, the worker image that must be built has its fork binary looked up read-only
    (`lookup_fork`), so a pointer to a missing fork is refused before any stack changes.
@@ -183,6 +200,7 @@ record decides: the live value is read only to show a change and to ask for cons
   construct makes for itself, such as the one of the AwsCustomResource provider function, has a name made by an intrinsic function or none and keeps the
   construct's own days, so it is not read); two values among the stage's groups are ambiguous;
 - HAMH_PR_CHECK_MINUTES, HAMH_PR_CHECK_COMPUTE: the CodeBuild project hamh-<stage>-prcheck of the delivery template (TimeoutInMinutes, Environment.ComputeType);
+- HAMH_RELEASE_LABEL_READ_MS: RELEASE_LABEL_READ_MS of the function hamh-<stage>-control-api in the control template;
 - HAMH_AGENTCORE_STORAGE_ACCOUNTS: the statement AgentCoreSessionStorage of the S3 gateway endpoint policy of the network template (aws:ResourceAccount);
 - HAMH_KEEP_TAG: the stack tags of every stack of the stage but hamh-<stage>-network, which never carries it (KEEP_TAG_EXCEPTION_STACKS; DescribeStacks): on when
   they carry auto-delete=no, off when they do not (stacks that differ are ambiguous);
@@ -281,11 +299,12 @@ or a refusal line and exit 3. It needs no clean tree and checks the caller's acc
 scripts/lib/bootstrap-min-version.txt.
 
 Test hooks: DEPLOY_ROOT, DEPLOY_AWS_BIN, DEPLOY_CARGO_BIN, DEPLOY_CARGO_SLOT (empty: no slot),
-DEPLOY_NODE_BIN, DEPLOY_CODEBUILD_BIN, HAMH_ACCOUNTS_FILE, DEPLOY_RECORD_DIR, DEPLOY_CRITERIA, DEPLOY_ENDPOINT_POLL_S
+DEPLOY_NODE_BIN, DEPLOY_CODEBUILD_BIN, DEPLOY_KEEP_TAG_BIN (the keep tool of step 6c, default scripts/keep_tag.py), HAMH_ACCOUNTS_FILE, DEPLOY_RECORD_DIR,
+DEPLOY_CRITERIA, DEPLOY_ENDPOINT_POLL_S
 (default 5) and DEPLOY_ENDPOINT_TIMEOUT_S (default 600), the wait for a new version endpoint. DEPLOY_LOCK_RENEW_S shortens the interval of the
 lock renewal (seconds; a value above LOCK_RENEW_S or no number is ignored), and DEPLOY_LOCK_SETTLE_S the pause before the read-back of the
 caller's lock that the deploy opened (seconds, 0 for none; a value above LOCK_SETTLE_S or no number is ignored). DEPLOY_AWS_CALL_LOG names a file that gets one
-JSON line {argv, profile} for every call this program makes to the aws CLI (not the calls of codebuild-run.sh or cdk); the fresh-account
+JSON line {argv, profile} for every call this program makes to the aws CLI (not the calls of codebuild-run.sh, cdk or the keep tool of step 6c); the fresh-account
 dry run reads it to show that no call named a bucket of another account.
 """
 
@@ -445,14 +464,16 @@ def read_min_bootstrap(path: Path = BOOTSTRAP_MIN_FILE) -> int:
 
 
 MIN_BOOTSTRAP = read_min_bootstrap()
-def bootstrap_tags(owner: str) -> tuple[str, ...]:
-    """Tags of a bootstrap deploy.sh creates: shared by both stages, so no stage's teardown inventory holds it. `owner` is the owner of the entry (aws_target.owner_of)."""
-    return (f"project={PROJECT}", "stage=shared", f"owner={owner}", "managed-by=deploy.sh")
+def bootstrap_tags(owner: str, keep: bool = False) -> tuple[str, ...]:
+    """Tags of a bootstrap deploy.sh creates: shared by both stages, so no stage's teardown inventory holds it. `owner` is the owner of the entry (aws_target.owner_of).
+    `keep` adds the keep tag auto-delete=no."""
+    return (f"project={PROJECT}", "stage=shared", f"owner={owner}", "managed-by=deploy.sh") + ((f"{KEEP_TAG_KEY}={KEEP_TAG_VALUE}",) if keep else ())
 
 
-def project_tags(owner: str, stage: str) -> dict[str, str]:
-    """The four project tags of a resource deploy.sh creates in a stage. `owner` is the owner of the entry (aws_target.owner_of)."""
-    return {"project": PROJECT, "stage": stage, "owner": owner, "managed-by": "deploy.sh"}
+def project_tags(owner: str, stage: str, keep: bool = False) -> dict[str, str]:
+    """The four project tags of a resource deploy.sh creates in a stage. `owner` is the owner of the entry (aws_target.owner_of). `keep` (the stage's keep word
+    is on, issue 494) adds the keep tag auto-delete=no."""
+    return {"project": PROJECT, "stage": stage, "owner": owner, "managed-by": "deploy.sh", **({KEEP_TAG_KEY: KEEP_TAG_VALUE} if keep else {})}
 
 
 # The refusals of settle_owner: one line each, read by a person who runs setup.sh or scripts/deploy.sh.
@@ -479,6 +500,20 @@ ENDPOINT_LOOKUP_TIMEOUT_S = 30
 # seconds after the first try and twice that after the second. An answer that names no endpoint, or a malformed one, is final.
 ENDPOINT_LOOKUP_ATTEMPTS = 3
 ENDPOINT_LOOKUP_WAIT_S = 5
+# Issue 774: AgentCore Runtime V2 prepares and snapshots the environment on every create and update, so a runtime stays CREATING or UPDATING for minutes; the
+# AgentCore developer guide (runtime-how-it-works, "Platform versions": "allow several minutes for a V2 runtime to reach READY") gives no number, so the deploy
+# allows 15 minutes and reads the status every 10 s (`wait_runtime_ready`; DEPLOY_RUNTIME_TIMEOUT_S and DEPLOY_RUNTIME_POLL_S shorten them in tests).
+RUNTIME_READY_TIMEOUT_S = 900
+RUNTIME_READY_POLL_S = 10
+# Issue 774 review: the statuses of a runtime or endpoint while an operation on it is in progress. The wait before the runtimes stack waits only while one of
+# these holds (`wait_runtimes_settled`); READY and a status ending in FAILED end it, so a stack update that changes the runtime's configuration can repair or roll back a failed runtime.
+RUNTIME_IN_PROGRESS = ("CREATING", "UPDATING", "DELETING")
+# Issue 774: the same guide: an update or delete "before the runtime reaches a terminal state ... returns ConflictException". A write of the deploy that meets one
+# waits for READY and is tried again, at most CONFLICT_RETRIES times, after a pause of CONFLICT_PAUSE_S that doubles each time (10, 20, 40, 80, 160 s: about
+# five minutes in all, beside the wait for READY; DEPLOY_CONFLICT_PAUSE_S shortens it in tests).
+CONFLICT_RETRIES = 5
+CONFLICT_PAUSE_S = 10
+CONFLICT_ERROR = "ConflictException"
 
 
 # The registry of the stage settings (beside this file, so the deploy reads the rows of its own release), the stage record and the deploy lock.
@@ -513,6 +548,16 @@ LOCK_SETTLE_VARIABLE = "DEPLOY_LOCK_SETTLE_S"
 LOCK_OPEN_LINE = "deploys=no"
 # The line of a caller's lock under which the stage's API service starts runs while the deploy runs (`./setup.sh --update --allow-new-runs`).
 LOCK_STARTS_LINE = "starts=yes"
+# Issue 1247 part B: the line of a caller's lock under which the guard takes the rule of "What the guard's refusal becomes" (the design of issue 1247):
+# `./setup.sh --update --allow-active-runs` writes it, and a manual deploy names the same rule with the flag `--allow-active-runs`.
+LOCK_ACTIVE_LINE = "active=yes"
+# Issue 1247 part B: the protocol version of the image of each worker runtime version, written once per version this deploy makes, before `live` moves to it
+# (`/hamh/<stage>/<runtime slug>-protocol/v<N>`, beside the runtime ARN parameter; infra/lib/config.ts protocolParameterPrefix, run-session `protocol_parameter`).
+PROTOCOL_PARAM = "/hamh/{stage}/{slug}-protocol/v{version}"
+RUNTIME_SLUGS = {"WorkerPython": "worker-python", "WorkerPythonInstances": "worker-python-instances"}
+# The oldest protocol version the services answer (harness_protocol::image_rows::OLDEST; the first fixture of crates/harness-protocol/tests/fixtures/image-rows).
+OLDEST_PROTOCOL = "1.76.0"
+PROTOCOL_WORD = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)")
 # Addendum 4 (A4.1): the commit the user asked to deploy, for a deploy whose tree is no clone of it. The setup runner sets it; 40 hex digits, else it is ignored.
 SOURCE_COMMIT_VARIABLE = "HAMH_SOURCE_COMMIT"
 HEX40 = re.compile(r"[0-9a-fA-F]{40}")
@@ -543,7 +588,7 @@ HELD_COST = {"replace": "replaces the machines of the Instances part", "decrease
              "remove": "removes what the setting holds now"}
 INSTANCES_SETTINGS = ("HAMH_INSTANCES_TYPES", "HAMH_INSTANCES_ROOT_FREE_GIB", "HAMH_INSTANCES_WORKSPACE_GIB", "HAMH_INSTANCES_LIFETIME_S", "HAMH_INSTANCES_IDLE_S")
 NUMBER_SETTINGS = (*INSTANCES_SETTINGS[1:], "HAMH_TAVILY_KEY_MAX_AGE_DAYS", "HAMH_LOG_RETENTION_DAYS", "HAMH_PR_CHECK_MINUTES", "HAMH_PROVIDER_SILENCE_S",
-                   "HAMH_SLICE_DEADLINE_S")
+                   "HAMH_SLICE_DEADLINE_S", "HAMH_RELEASE_LABEL_READ_MS")
 LOWER_SETTINGS = ("HAMH_COMPUTE_INSTANCES", "HAMH_TOOLS_MODE", "HAMH_TAVILY_ALARMS", "HAMH_PR_CHECK_COMPUTE", "HAMH_UTILITY_MODEL", "HAMH_UTILITY_PURPOSES",
                   "HAMH_KEEP_TAG", "HAMH_STAGE_KIND", "HAMH_TEST_STORAGE_REFUSAL")
 # Addendum 3 (A3.1): the keep tag and the stage kind default to what the role of the selected account entry gives (infra/lib/config.ts KEEP_TAG_OF_ROLE and
@@ -555,6 +600,7 @@ ROLE_DEFAULTS = {
 }
 KEEP_TAG_KEY, KEEP_TAG_VALUE = "auto-delete", "no"
 KEEP_TAG_EXCEPTION_STACKS = ("network",)
+KEEP_SETTING = "HAMH_KEEP_TAG"
 RESEARCH_FUNCTIONS = ("research-api", "research-job")
 LIST_SETTINGS = ("HAMH_INSTANCES_TYPES", "HAMH_UTILITY_PURPOSES", "HAMH_AGENTCORE_STORAGE_ACCOUNTS")
 # The settings the deploy hands to the CDK app as a concrete word, never left out (the tool layer and the Instances part).
@@ -565,7 +611,7 @@ TAVILY_PROVIDERS = ("tavily", "auto")
 # The steps whose failure before the first stack change is a refusal (DEPLOY-REFUSED, exit 3), with whether waiting cures it.
 # Waiting cures the first two (wait=yes); the others need an action (wait=no).
 REFUSAL_STEPS = ("guard", "lock", "instances-off", "owner", "caller", "account", "azs", "vpc-cidr", "bootstrap", "fork-pointer", "settings-read",
-                 "record-downgrade", "consent", "not-deployed", "new-runs", "test-switch")
+                 "record-downgrade", "consent", "not-deployed", "new-runs", "test-switch", "pin-unknown")
 WAIT_CURES = ("guard", "lock")
 REFUSALS = {step: "yes" if step in WAIT_CURES else "no" for step in REFUSAL_STEPS}
 
@@ -684,8 +730,40 @@ def resolve_compute_instances(setting: str | None) -> str:
         f'HAMH_COMPUTE_INSTANCES="{setting}" is not one of {", ".join(COMPUTE_INSTANCES_MODES)} (unset or empty means {DEFAULT_COMPUTE_INSTANCES})')
 
 
+def older_protocol(a: str, b: str) -> bool:
+    """Issue 1247: whether protocol version `a` is older than `b` (N.N.N each); a word of another form is no version and compares as neither."""
+    ma, mb = PROTOCOL_WORD.fullmatch(a or ""), PROTOCOL_WORD.fullmatch(b or "")
+    return bool(ma and mb) and tuple(map(int, ma.groups())) < tuple(map(int, mb.groups()))
+
+
 def say(msg: str) -> None:
     print(f"deploy: {msg}", flush=True)
+
+
+# Issue 734: where the Lambda build maps the checkout. CARGO_HOME goes to agentd_build.CARGO_HOME_REMAP, as in the agentd recipe.
+CHECKOUT_REMAP = "/src"
+
+
+def lambda_build_env(env: dict[str, str], root: Path) -> tuple[dict[str, str], list[str]]:
+    """The environment of `cargo lambda build`: `env` without the variables that change what the compiler emits
+    (agentd_build.STRIPPED and every CARGO_TARGET_<triple>_RUSTFLAGS), with CARGO_INCREMENTAL=0 and CARGO_BUILD_RUSTFLAGS holding
+    `--remap-path-prefix=<checkout>=/src` and `--remap-path-prefix=<CARGO_HOME>=/cargo-home`. rustc embeds the paths of the
+    registry sources and of the build scripts' output (under the target directory, inside the checkout) in panic locations, so
+    without the remaps one tree gives other bootstraps in another root, and CDK sees new assets. Not RUSTFLAGS: cargo lambda
+    hands its `target-cpu` to cargo as the config value `build.rustflags`, which RUSTFLAGS replaces and CARGO_BUILD_RUSTFLAGS
+    joins. CARGO_BUILD_RUSTFLAGS is split on whitespace, so a path that holds any is left out; the second value names those."""
+    out = {k: v for k, v in env.items()
+           if k not in agentd_build.STRIPPED and not (k.startswith("CARGO_TARGET_") and k.endswith("_RUSTFLAGS"))}
+    # The checkout under the deploy's spelling (CARGO_TARGET_DIR and every OUT_DIR under it) and its physical path (cargo reads the sources there).
+    spellings = dict.fromkeys((str(Path(root).absolute()), str(Path(root).resolve())))
+    pairs = [*(("the checkout", path, CHECKOUT_REMAP) for path in spellings),
+             ("CARGO_HOME", agentd_build.cargo_home(env), agentd_build.CARGO_HOME_REMAP)]
+    left_out = list(dict.fromkeys(name for name, path, _ in pairs if not path or any(c.isspace() for c in path)))
+    # rustc applies the last remap that matches: the longer prefix goes last, so a CARGO_HOME inside the checkout keeps its own.
+    kept = sorted((p for p in pairs if p[0] not in left_out), key=lambda p: len(p[1]))
+    out["CARGO_BUILD_RUSTFLAGS"] = " ".join(f"--remap-path-prefix={path}={to}" for _, path, to in kept)
+    out["CARGO_INCREMENTAL"] = "0"
+    return out, left_out
 
 
 def utc_now() -> dt.datetime:
@@ -694,8 +772,12 @@ def utc_now() -> dt.datetime:
 
 
 class Deployer:
-    def __init__(self, stage: str, bump: bool = False, fork_source: str = "auto") -> None:
+    def __init__(self, stage: str, bump: bool = False, fork_source: str = "auto", allow_active: bool = False) -> None:
         self.stack_deps: dict[str, set[str]] = {}
+        # Issue 1247 part B: the guard takes the new rule (`--allow-active-runs` of a manual deploy, or the line active=yes of the caller's lock).
+        self.allow_active = allow_active
+        # Issue 1247 part B: the version of `live` the runtimes stack holds while it makes a new version (the CDK context liveVersions), by runtime output name.
+        self.hold_live: dict[str, str] = {}
         here = Path(__file__).resolve().parent
         self.root = Path(os.environ.get("DEPLOY_ROOT") or here.parents[1])
         # The accounts.json entry of the tree being deployed that HAMH_AWS_PROFILE selects
@@ -711,6 +793,8 @@ class Deployer:
         self.azs, self.az_ids = aws_target.stage_azs(self.target, stage)
         # The value of the `owner` tag of every resource this deploy creates by hand: the entry's, as the CDK app tags the stacks with it (infra/lib/owner.ts).
         self.owner = aws_target.owner_of(self.target)
+        # Issue 774: the platform version of the stage's microVM worker runtime (`runtimePlatform` of the entry, V1 when absent; infra/lib/config.ts sends it).
+        self.platform = aws_target.runtime_platform_of(self.target)
         self.entries = aws_target.accounts(env)
         # `committed`, or the SHA-256 of the account file HAMH_ACCOUNTS_FILE names. Read from the caller's environment, not from `env`
         # above, which holds the tree's own accounts.json by default.
@@ -786,6 +870,10 @@ class Deployer:
         self.slot = [slot] if slot else []
         self.node = os.environ.get("DEPLOY_NODE_BIN", str(self.root / "scripts" / "node.sh"))
         self.codebuild = os.environ.get("DEPLOY_CODEBUILD_BIN", str(self.root / "scripts" / "codebuild-run.sh"))
+        # Issue 494: the tool of the keep step (step 6c), started with this interpreter.
+        self.keep_tool = os.environ.get("DEPLOY_KEEP_TAG_BIN", str(self.root / "scripts" / "keep_tag.py"))
+        # The account file the entry was selected from, as the keep tool must read it to select the same entry.
+        self.accounts_path = str(aws_target.accounts_path(env))
         # Builds go to this selection's own directories: the cargo
         # target directory keyed by account and Region, the Lambda bootstraps CDK zips keyed by stage as well.
         self.target_dir = build_selection.target_dir(self.root, self.target)
@@ -872,7 +960,9 @@ class Deployer:
             env["HAMH_WORKER_IMAGE"] = image
         if self.delivery_image:
             env["HAMH_DELIVERY_IMAGE"] = self.delivery_image
-        rc = self.run([self.node, "cdk", *args, "-c", f"stage={self.stage}"], cwd=self.root / "infra", env=env, stream=True).returncode
+        # Issue 1247 part B: the version each runtime's `live` stays on while the runtimes stack makes a new version (infra/lib/stacks/runtimes.ts liveVersions).
+        held = ["-c", "liveVersions=" + json.dumps(self.hold_live, sort_keys=True, separators=(",", ":"))] if self.hold_live else []
+        rc = self.run([self.node, "cdk", *args, "-c", f"stage={self.stage}", *held], cwd=self.root / "infra", env=env, stream=True).returncode
         self.collect_assets()
         return rc
 
@@ -1043,7 +1133,7 @@ class Deployer:
         need = boot["required"]
         say(f"bootstrap: none in {self.account} {self.region}; creating it with the project tags")
         self.begin_changes()
-        tags = [a for tag in bootstrap_tags(self.owner) for a in ("--tags", tag)]
+        tags = [a for tag in bootstrap_tags(self.owner, keep=self.keep_tag_on()) for a in ("--tags", tag)]
         if self.cdk("bootstrap", f"aws://{self.account}/{self.region}", *tags, image=None) != 0:
             raise Fail("bootstrap", "cdk bootstrap failed")
         have = self.bootstrap_version()
@@ -1322,9 +1412,12 @@ class Deployer:
     def build_lambda(self) -> None:
         packages = [a for name in (*LAMBDA_PACKAGES, DELIVERY_PACKAGE) for a in ("-p", name)]
         # The target directory goes by CARGO_TARGET_DIR (self.build_env), never --target-dir: cargo lambda 1.9.2 passes
-        # its arguments on to `cargo metadata`, which rejects it.
+        # its arguments on to `cargo metadata`, which rejects it. Issue 734: the environment remaps the paths rustc embeds.
+        env, left_out = lambda_build_env(self.build_env, self.root)
+        for name in left_out:
+            say(f"lambda build: {name} holds whitespace, so its path is not remapped and the bootstraps can depend on it")
         proc = self.run([*self.slot, *self.cargo, "lambda", "build", "--release", "--arm64", "--lambda-dir", str(self.lambda_dir),
-                         *packages], env=self.build_env, stream=True)
+                         *packages], env=env, stream=True)
         if proc.returncode != 0:
             raise Fail("lambda-build", f"cargo lambda exit {proc.returncode}")
         for name in (*LAMBDAS, *DELIVERY_BINS):
@@ -1380,8 +1473,16 @@ class Deployer:
         self.begin_changes()
         delivery = f" delivery={self.delivery_image.rsplit(':', 1)[-1][:12]}" if self.delivery_image else ""
         say(f"stack {name}{' image=' + image.rsplit(':', 1)[-1][:12] if image else ' (no worker image)'}{delivery}")
+        # Issue 774: the runtimes stack's custom resource updates the runtime, which a V2 runtime answers with ConflictException while an earlier operation is
+        # unfinished, and a V2 update keeps it UPDATING for minutes. Before the stack the deploy waits only while an operation is in progress (a runtime whose
+        # last update FAILED is what this stack repairs or rolls back when it changes the runtime's configuration); after it, it waits for READY and a FAILED status fails the deploy.
+        runtimes = name == f"{self.prefix}-runtimes"
+        if runtimes:
+            self.wait_runtimes_settled()
         if self.cdk("deploy", name, "--exclusively", "--require-approval", "never", "--progress", "events", image=image) != 0:
             raise Fail("stack", name)
+        if runtimes:
+            self.wait_runtimes_ready()
 
     def collect_assets(self) -> None:
         out = self.root / "infra" / "cdk.out"
@@ -1522,9 +1623,34 @@ class Deployer:
                 "change": live and previous != self.tools_mode,
                 "stageKind": self.stage_kind()}
 
+    def platform_state(self) -> dict:
+        """Issue 774: the stage's platform version against the live microVM worker runtime, before anything is built. `change`: the live version runs another
+        platform, so the custom resource's update makes a new runtime version on the other platform (and meets the deploy guard). A stage without a live runtime,
+        or one whose runtime names no platform, has nothing to change. The deploy record keeps it as `inputs.runtimePlatform`."""
+        previous = (self.current_runtimes.get(WORKER_IMAGE.runtime) or {}).get("platformVersion")
+        return {"platform": self.platform, "previous": previous, "change": previous is not None and previous != self.platform}
+
+    def say_platform(self, st: dict) -> None:
+        how = "runtimePlatform of the account entry" if self.target.runtime_platform else "the default: the account entry names no runtimePlatform"
+        if st["previous"] is None:
+            after = "the stage has no live worker runtime yet"
+        else:
+            after = f"the live worker runtime runs {st['previous']}"
+            after += ", so this deploy CHANGES it and makes a new runtime version" if st["change"] else ", so this deploy does not change it"
+        say(f"runtime platform {st['platform']} ({how}); {after}")
+
     def stage_kind(self) -> str:
         """The kind of the stage as the CDK app gets it: the resolved HAMH_STAGE_KIND (explicit, kept, live or the role's word)."""
         return (self.settings_state.get("HAMH_STAGE_KIND") or {}).get("new") or self.default_of("HAMH_STAGE_KIND")
+
+    def keep_tag_on(self) -> bool:
+        """Issue 494: whether what this deploy creates by hand gets the keep tag auto-delete=no: the stage's resolved HAMH_KEEP_TAG, as the CDK app gets it (`on`
+        in any letter case). Before the settings are resolved (the deploy lock is taken first) it is the explicit word, else the role's word."""
+        word = (self.settings_state.get(KEEP_SETTING) or {}).get("new")
+        if not word:
+            given = self.explicit.get(KEEP_SETTING)
+            word = given if given and given != "default" else self.default_of(KEEP_SETTING)
+        return word.strip(TOOLS_SPACE).lower() == "on"
 
     def say_tools_mode(self, st: dict) -> None:
         how = self.setting_how("HAMH_TOOLS_MODE", st["setting"])
@@ -1852,7 +1978,9 @@ class Deployer:
                  "engineUser": (rt.get("environmentVariables") or {}).get(ENGINE_USER_VAR)}
             checks.append(c)
             # A microVM runtime is in VPC mode with a network of its own; an Instances runtime has no network configuration (its network is the provider's) and names the provider.
-            want = {"endpointStatus": "READY", "status": "READY", "networkMode": None if on_instances else "VPC", "platformVersion": "V1",
+            # Issue 774: the microVM runtime runs the stage's platform version (`runtimePlatform` of the entry, V1 when absent); the Instances runtime keeps AgentCore's V1.
+            want = {"endpointStatus": "READY", "status": "READY", "networkMode": None if on_instances else "VPC",
+                    "platformVersion": "V1" if on_instances else self.platform,
                     "requireMMDSV2": True, "image": images[v["name"]], "sandbox": SANDBOX_WORDS.get(v["name"])}
             if ENGINE_USER_VAR in RUNTIME_WORDS.get(v["name"], {}):
                 want["engineUser"] = RUNTIME_WORDS[v["name"]][ENGINE_USER_VAR]
@@ -1868,12 +1996,101 @@ class Deployer:
         for c in checks:
             where = "capacity-provider" if c["capacityProvider"] else "vpc"
             user = f" {ENGINE_USER_VAR}={c['engineUser']!r}" if ENGINE_USER_VAR in RUNTIME_WORDS.get(c["runtime"], {}) else ""
-            say(f"runtime {c['runtimeId']} live={c['liveVersion']} {where}=ok platform=V1 requireMMDSV2=true {SANDBOX_VAR}={c['sandbox']}{user}")
+            say(f"runtime {c['runtimeId']} live={c['liveVersion']} {where}=ok platform={c['platformVersion']} requireMMDSV2=true {SANDBOX_VAR}={c['sandbox']}{user}")
         return checks
 
     def endpoint_state(self, rid: str, name: str) -> dict | None:
         return self.aws("bedrock-agentcore-control", "get-agent-runtime-endpoint", "--agent-runtime-id", rid,
                         "--endpoint-name", name, ok_missing=("ResourceNotFoundException",))
+
+    def wait_runtime_ready(self, rid: str) -> dict:
+        """Issue 774: until runtime `rid` is READY (its newest version, as GetAgentRuntime without a version answers). A V2 create or update prepares a snapshot
+        and keeps the runtime CREATING or UPDATING for minutes; the wait reads every RUNTIME_READY_POLL_S up to RUNTIME_READY_TIMEOUT_S. A status that ends in
+        FAILED, or the time running out, fails the deploy (`runtime-ready`). Returns the READY answer."""
+        return self.wait_ready(self.runtime_reader(rid), f"runtime {rid}", rid)
+
+    def runtime_reader(self, rid: str):
+        return lambda: self.aws("bedrock-agentcore-control", "get-agent-runtime", "--agent-runtime-id", rid) or {}
+
+    def endpoint_reader(self, rid: str, name: str):
+        return lambda: self.endpoint_state(rid, name) or {}
+
+    def wait_ready(self, read, what: str, detail: str) -> dict:
+        """Issue 774: `read()` until its `status` is READY (returned), with the bounds of `wait_runtime_ready`; `what` names it in the lines, `detail` in the failure.
+        A status that ends in FAILED fails the deploy (`runtime-ready`). An answer without a status (an endpoint that is not there) is returned as it is: the
+        caller's check names it."""
+        return self.poll_status(read, what, detail, failed_ends_the_deploy=True)
+
+    def wait_while_in_progress(self, read, what: str, detail: str) -> dict:
+        """Issue 774 review: `read()` while an operation is in progress (a status of RUNTIME_IN_PROGRESS: CREATING, UPDATING, DELETING), with the bounds of
+        `wait_runtime_ready`. READY, a status that ends in FAILED (the last operation failed and none runs now) or any other status is returned, so the update that
+        follows can repair the runtime or roll it back; only an operation still in progress when the time runs out fails the deploy (`runtime-ready`)."""
+        return self.poll_status(read, what, detail, failed_ends_the_deploy=False)
+
+    def poll_status(self, read, what: str, detail: str, *, failed_ends_the_deploy: bool) -> dict:
+        poll = float(os.environ.get("DEPLOY_RUNTIME_POLL_S", RUNTIME_READY_POLL_S))
+        limit = float(os.environ.get("DEPLOY_RUNTIME_TIMEOUT_S", RUNTIME_READY_TIMEOUT_S))
+        deadline = time.monotonic() + limit
+        said = False
+        while True:
+            doc = read()
+            status = doc.get("status")
+            if status == "READY" or status is None:
+                if said:
+                    say(f"{what} READY")
+                return doc
+            if status.endswith("FAILED"):
+                if failed_ends_the_deploy:
+                    raise Fail("runtime-ready", f"{detail} {status}")
+                say(f"{what} is {status}; no operation is in progress, so the runtimes stack may update it")
+                return doc
+            if not failed_ends_the_deploy and status not in RUNTIME_IN_PROGRESS:
+                return doc
+            if time.monotonic() >= deadline:
+                raise Fail("runtime-ready", f"{detail} {status} after {limit:g} s")
+            if not said:
+                say(f"{what} is {status}; waiting for READY (up to {limit:g} s)")
+                said = True
+            time.sleep(poll)  # nosemgrep: arbitrary-sleep -- bounded poll of an AgentCore status until READY, a failed status or the deadline
+
+    def runtime_ids(self) -> list[str]:
+        return [rid for key, rid in sorted(self.outputs(f"{self.prefix}-runtimes").items()) if re.fullmatch(r"(\w+)RuntimeId", key)]
+
+    def wait_runtimes_settled(self) -> None:
+        """Issue 774 review: before the deploy changes the runtimes stack, every runtime of it, and its `live` endpoint when it has one, has no operation in
+        progress (an update that meets an unfinished operation fails with ConflictException). A runtime or endpoint whose last update FAILED does not stop the
+        deploy: a stack update that changes the runtime's configuration (the platform, the image, the worker revision) is what repairs it or rolls it back. A stage without a runtime waits for nothing."""
+        for rid in self.runtime_ids():
+            self.wait_while_in_progress(self.runtime_reader(rid), f"runtime {rid}", rid)
+            self.wait_while_in_progress(self.endpoint_reader(rid, "live"), f"endpoint live on {rid}", f"{rid} live")
+
+    def wait_runtimes_ready(self) -> None:
+        """Issue 774: after the runtimes stack, every runtime of it READY, and its `live` endpoint READY when it has one, before the runtime check reads them; a
+        status that ends in FAILED fails the deploy (`runtime-ready`). A stage without a runtime waits for nothing."""
+        for rid in self.runtime_ids():
+            self.wait_runtime_ready(rid)
+            self.wait_ready(self.endpoint_reader(rid, "live"), f"endpoint live on {rid}", f"{rid} live")
+
+    def agentcore_write(self, service: str, operation: str, *args: str) -> dict | None:
+        """Issue 774: an AgentCore write of the deploy (`<service> <operation> <args>`, always bedrock-agentcore-control) on the runtime that `--agent-runtime-id`
+        names. The service and the operation are written out at every call, as with `self.aws`, so the scan of the setup runner policy reads the call
+        (scripts/tests/setup_runner_support.py `scan_calls`). A ConflictException (an operation on the runtime is unfinished, as a V2 update is for minutes)
+        waits for the runtime READY and tries again after a pause of CONFLICT_PAUSE_S that doubles each time, at most CONFLICT_RETRIES times; then the deploy
+        fails (`runtime-conflict`). Any other failure is the call's own, as before."""
+        rid = args[args.index("--agent-runtime-id") + 1]
+        pause = float(os.environ.get("DEPLOY_CONFLICT_PAUSE_S", CONFLICT_PAUSE_S))
+        for attempt in range(CONFLICT_RETRIES + 1):
+            try:
+                return self.aws(service, operation, *args)
+            except Fail as e:
+                if CONFLICT_ERROR not in e.detail:
+                    raise
+                if attempt == CONFLICT_RETRIES:
+                    raise Fail("runtime-conflict", f"{rid} {operation} still conflicts after {CONFLICT_RETRIES} retries") from None
+                say(f"runtime {rid}: an operation on it is unfinished ({CONFLICT_ERROR}); waiting for READY, then retry")
+                self.wait_runtime_ready(rid)
+                time.sleep(pause * 2 ** attempt)  # nosemgrep: arbitrary-sleep -- bounded, doubling pause between the retries of a conflicting AgentCore write
+        return None
 
     def wait_endpoint(self, rid: str, name: str, version: str) -> None:
         """Until `name` is READY and serves `version`; a FAILED status or the timeout fails the deploy."""
@@ -1903,19 +2120,28 @@ class Deployer:
         return pins
 
     def version_endpoints(self, checks: list[dict]) -> list[dict]:
-        """Step 6a: `v<N>` on the worker runtime for the version `live` serves; older `v<M>` pruned."""
+        """Step 6a: `v<N>` on the worker runtime for the version `live` serves; older `v<M>` pruned. Issue 1247 part B (review): the protocol
+        parameter of version N is written first (create-only) when no deploy wrote it, so a plain deploy and the first deploy of a stage record
+        every version they make, and a stage last updated without it gets the record of the version it serves."""
         out = []
+        protocol = None
         for c in (c for c in checks if c["runtime"] in (*WORKER_RUNTIMES, INSTANCES_RUNTIME)):
             rid, n = c["runtimeId"], c["liveVersion"]
             name = f"v{n}"
+            # check_runtimes has held version N to the image this tree builds (the image tag hashes the crate closure of agentd, the harness-protocol
+            # crate with its version included), so version N's image protocol is this tree's.
+            protocol = protocol or self.tree_protocol()
+            slug = RUNTIME_SLUGS[c["runtime"]]
+            if self.read_param(PROTOCOL_PARAM.format(stage=self.stage, slug=slug, version=n)) != protocol:
+                self.write_protocol(slug, n, protocol)
             listed = self.aws("bedrock-agentcore-control", "list-agent-runtime-endpoints", "--agent-runtime-id", rid) or {}
             names = [e["name"] for e in listed.get("runtimeEndpoints", [])]
             created = name not in names
             if created:
-                tags = project_tags(self.owner, self.stage)
-                self.aws("bedrock-agentcore-control", "create-agent-runtime-endpoint", "--agent-runtime-id", rid,
-                         "--name", name, "--agent-runtime-version", n, "--description",
-                         f"{self.prefix} worker version {n}: runs pinned to it stay on it", "--tags", json.dumps(tags))
+                tags = project_tags(self.owner, self.stage, keep=self.keep_tag_on())
+                self.agentcore_write("bedrock-agentcore-control", "create-agent-runtime-endpoint", "--agent-runtime-id", rid,
+                                     "--name", name, "--agent-runtime-version", n, "--description",
+                                     f"{self.prefix} worker version {n}: runs pinned to it stay on it", "--tags", json.dumps(tags))
             self.wait_endpoint(rid, name, n)
             say(f"endpoint {name} on {rid} serves version {n} ({'created' if created else 'present'})")
             others = sorted(int(m.group(1)) for e in names if e != name and (m := VERSION_ENDPOINT.fullmatch(e)))
@@ -1926,14 +2152,54 @@ class Deployer:
             kept = keep + sorted((e for e in candidates if e in pinned), key=lambda e: -int(e[1:]))
             deleted = [e for e in candidates if e not in pinned]
             for e in deleted:
-                self.aws("bedrock-agentcore-control", "delete-agent-runtime-endpoint", "--agent-runtime-id", rid,
-                         "--endpoint-name", e)
+                self.agentcore_write("bedrock-agentcore-control", "delete-agent-runtime-endpoint", "--agent-runtime-id", rid, "--endpoint-name", e)
                 say(f"endpoint {e} deleted (no running run pins it)")
             if kept[1:]:
                 say("endpoints kept " + " ".join(kept))
             out.append({"runtime": c["runtime"], "runtimeId": rid, "endpoint": name, "version": n, "created": created,
                         "kept": kept, "deleted": deleted})
         return out
+
+    def write_protocol(self, slug: str, version: str, protocol: str) -> None:
+        """Issue 1247 part B: the protocol of the image of runtime version `version`, written once (create-only) and tagged; a parameter that exists keeps
+        its value (a rerun of the same version), and one that holds another protocol stops the deploy, because a version's image never changes."""
+        name = PROTOCOL_PARAM.format(stage=self.stage, slug=slug, version=version)
+        written = self.aws("ssm", "put-parameter", "--name", name, "--value", protocol, "--type", "String", ok_missing=("ParameterAlreadyExists",))
+        if written is None:
+            held = self.read_param(name)
+            if held != protocol:
+                raise Fail("protocol", f"{name} holds {held}, and this deploy built version {version} with protocol {protocol}")
+        self.tag_param(name)
+        say(f"worker protocol {protocol} recorded for version {version} ({name})")
+
+    def make_version_before_live(self, stack: str, image: str | None) -> None:
+        """Issue 1247 part B (design (c), step 3): the runtimes stack makes the new version while each runtime's `live` stays on the version it serves
+        (the context liveVersions); the deploy writes the version's protocol parameter and makes `v<N>` READY on it; a second pass moves `live`."""
+        before = {v["name"]: v["endpoint"]["liveVersion"] for v in self.live_versions() if v.get("endpoint")}
+        self.hold_live = before
+        try:
+            self.deploy_stack(stack, image)
+        finally:
+            self.hold_live = {}
+        protocol = self.tree_protocol()
+        outputs = self.outputs(stack)
+        for name, rid in sorted(outputs.items()):
+            m = re.fullmatch(r"(\w+)RuntimeId", name)
+            if not m or m.group(1) not in RUNTIME_SLUGS:
+                continue
+            made = outputs.get(f"{m.group(1)}Version") or (self.endpoint_state(rid, "DEFAULT") or {}).get("liveVersion")
+            if not made or made == before.get(m.group(1)):
+                continue
+            self.write_protocol(RUNTIME_SLUGS[m.group(1)], made, protocol)
+            vname = f"v{made}"
+            if self.endpoint_state(rid, vname) is None:
+                self.agentcore_write("bedrock-agentcore-control", "create-agent-runtime-endpoint", "--agent-runtime-id", rid, "--name", vname,
+                                     "--agent-runtime-version", made, "--description",
+                                     f"{self.prefix} worker version {made}: runs pinned to it stay on it", "--tags",
+                                     json.dumps(project_tags(self.owner, self.stage)))
+            self.wait_endpoint(rid, vname, made)
+            say(f"endpoint {vname} on {rid} serves version {made} before live moves to it")
+        self.deploy_stack(stack, image)
 
     def template_hashes(self) -> dict[str, str | None]:
         out = {}
@@ -1999,6 +2265,31 @@ class Deployer:
         say(f"invocation logging enabled: {group}")
         return {"outcome": "enabled", "logGroup": group, "prior": None}
 
+    def keep_step(self) -> dict:
+        """Step 6c: for an entry with role test, the stage's resources that no code of this repository creates (the runtime log groups, the AgentCore
+        managed-instance groups, the DNS query logging configuration and the other children the services make) get the keep tag through scripts/keep_tag.py:
+        `apply --stage <stage>`, then `verify --stage <stage>`. The tool gets the entry's profile, the account file the entry came from and this deploy's aws
+        program, and no KEEP_REGION, so it works on the same entry, account and Region. A non-zero exit of either call fails the deploy before the digests, so
+        the next deploy runs the step again. An entry of another role runs nothing and says nothing; HAMH_KEEP_TAG off runs nothing and says so."""
+        if self.target.role != "test":
+            return {"state": "not-test"}
+        if not self.keep_tag_on():
+            say(f"keep tag: the keep step did not run: {KEEP_SETTING} is off for this stage")
+            return {"state": "off"}
+        env = dict(self.env, HAMH_AWS_PROFILE=self.profile, **{aws_target.FILE_HOOK: self.accounts_path}, KEEP_AWS_BIN=self.aws_bin)
+        env.pop("KEEP_REGION", None)
+        out = {"state": "applied"}
+        for mode in ("apply", "verify"):
+            proc = self.run([sys.executable, "-B", self.keep_tool, mode, "--stage", self.stage], env=env)
+            lines = [ln for ln in (proc.stdout + proc.stderr).splitlines() if ln.strip()]
+            for ln in lines:
+                say(f"keep tag: {ln}")
+            last = lines[-1].strip() if lines else "(no output)"
+            if proc.returncode != 0:
+                raise Fail("keep-tag", f"{mode} exited {proc.returncode}: {last}")
+            out[mode] = last
+        return out
+
     def running_runs(self) -> list[str]:
         """Names of the RUNNING executions of hamh-<stage>-run (one per run, named by the run id)."""
         arn = f"arn:aws:states:{self.region}:{self.account}:stateMachine:{self.prefix}-run"
@@ -2017,6 +2308,13 @@ class Deployer:
             raise Fail("new-runs", "this deploy would make a new worker runtime version, and the update lets the stage start runs while it deploys (the deploy lock says "
                        "starts=yes): a run that starts during the deploy would be pinned to a runtime version that goes.",
                        action="Run ./setup.sh --update --wait-for-runs MINUTES instead: the stage then starts no new runs, and the update waits for the active ones.")
+        # The switch is read with the plain update's value as its default: a caller that predates it (a reader of the guard that carries only
+        # `running_runs`, `lock_starts` and `prefix`) gets the plain refusal.
+        if getattr(self, "allow_active", False):
+            # Issue 1247 part B: the rule of "What the guard's refusal becomes" (the design of issue 1247); the plain update keeps the refusal below. The `new-runs`
+            # refusal above stays until the default flips after the maintainers' live check (the design drops it then).
+            self.guard_active(report)
+            return
         runs = self.running_runs()
         if runs:
             if report:
@@ -2024,6 +2322,87 @@ class Deployer:
             shown = " ".join(runs[:20]) + (f" (+{len(runs) - 20} more)" if len(runs) > 20 else "")
             raise Fail("guard", f"{len(runs)} running run(s) on {self.prefix}-run pin the worker runtime: {shown}",
                        action="Wait until they end, then deploy again.")
+
+    def run_pin(self, run: str) -> tuple[str | None, str | None, str | None]:
+        """Issue 1247: the pin of a RUNNING run, from its Run item (consistent read): runtimeEndpoint, runtimeVersion and imageProtocol (None for a member it
+        lacks). A read that fails raises Fail or ValueError."""
+        key = json.dumps({"PK": {"S": f"RUN#{run}"}, "SK": {"S": "META"}})
+        doc = self.aws("dynamodb", "get-item", "--table-name", f"{self.prefix}-harness", "--key", key,
+                       "--consistent-read", "--projection-expression", "runtimeEndpoint, runtimeVersion, imageProtocol")
+        endpoint, version = runtime_pins.pin_of(doc)
+        member = ((doc or {}).get("Item") or {}).get("imageProtocol")
+        protocol = member.get("S") if isinstance(member, dict) else None
+        if member is not None and not isinstance(protocol, str):
+            raise ValueError("imageProtocol is no string")
+        return endpoint, version, protocol
+
+    def run_runtime(self, run: str) -> str:
+        """Review of issue 1247 part B: the output name of the worker runtime a RUNNING run's sessions use, from its Agent item (consistent read): the
+        Instances runtime for `compute` = instances, else the microVM runtime (an item written before the member, or no item yet: start-session pins
+        a microVM run on the microVM runtime). A read that fails raises Fail or ValueError, and the caller refuses as for its Run item."""
+        key = json.dumps({"PK": {"S": f"RUN#{run}"}, "SK": {"S": "AGENT#direct"}})
+        doc = self.aws("dynamodb", "get-item", "--table-name", f"{self.prefix}-harness", "--key", key,
+                       "--consistent-read", "--projection-expression", "compute") or {}
+        if not isinstance(doc, dict) or not isinstance(doc.get("Item", {}), dict):
+            raise ValueError("the Agent item is no object")
+        member = (doc.get("Item") or {}).get("compute")
+        word = member.get("S") if isinstance(member, dict) else None
+        if member is not None and not isinstance(word, str):
+            raise ValueError("compute is no string")
+        return INSTANCES_RUNTIME if word == "instances" else WORKER_IMAGE.runtime
+
+    def tree_protocol(self) -> str:
+        """Issue 1247: the protocol version of the worker image this tree builds, the `version` of crates/harness-protocol/Cargo.toml."""
+        path = self.root / "crates" / "harness-protocol" / "Cargo.toml"
+        try:
+            m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', path.read_text(encoding="utf-8"))
+        except OSError:
+            m = None
+        if not m or not PROTOCOL_WORD.fullmatch(m.group(1)):
+            raise Fail("protocol", f"{path.relative_to(self.root)} names no protocol version of the form N.N.N")
+        return m.group(1)
+
+    def image_kept(self, rid: str, version: str) -> bool:
+        """Issue 1247: whether the image of runtime version `version` is still in the worker image repository (KEEP_IMAGES of infra/lib/stacks/runtimes.ts
+        keeps the newest 30). A version whose image cannot be named counts as kept: AgentCore serves it until a read says otherwise."""
+        rt = self.aws("bedrock-agentcore-control", "get-agent-runtime", "--agent-runtime-id", rid, "--agent-runtime-version", version,
+                      ok_missing=("ResourceNotFoundException",)) or {}
+        uri = ((rt.get("agentRuntimeArtifact") or {}).get("containerConfiguration") or {}).get("containerUri") or ""
+        if "@" not in uri:
+            return True
+        repo, digest = uri.split("/", 1)[-1].split("@", 1)
+        doc = self.aws("ecr", "describe-images", "--repository-name", repo, "--image-ids", f"imageDigest={digest}",
+                       ok_missing=("ImageNotFoundException", "RepositoryNotFoundException"))
+        return bool(doc and doc.get("imageDetails"))
+
+    def guard_active(self, report: bool) -> None:
+        """Issue 1247 part B: the guard of `--allow-active-runs` ("What the guard's refusal becomes" of the design of issue 1247). It reads every RUNNING run's pin and
+        refuses only where a running run would be broken: its Run item cannot be read (`pin-unknown`, wait=no: the deploy cannot tell which endpoint to keep);
+        it is pinned to a `v<N>` whose image is gone from the repository, whose image protocol is not recorded (a run that started before the protocol was
+        recorded: its worker cannot say what it reads), older than the oldest the services answer, or newer than
+        the protocol of the tree this deploy builds (the deploy would roll the services back below it): wait=yes. Every other run is kept, and with `report`
+        each gets its line. The `new-runs` refusal of a lock with `starts=yes` comes before this rule and stays until the default flips (the design drops it then)."""
+        runs = self.running_runs()
+        mine = self.tree_protocol() if runs else ""
+        outputs = self.outputs(f"{self.prefix}-runtimes") if runs else {}
+        for run in runs:
+            try:
+                endpoint, version, protocol = self.run_pin(run)
+                pinned = runtime_pins.VERSION_ENDPOINT.fullmatch(endpoint or "")
+                # Review of issue 1247 part B: a pinned image is judged on the runtime the run uses (its Agent item's `compute`), never on the other one.
+                rid = outputs.get(f"{self.run_runtime(run)}RuntimeId") if pinned else None
+            except (Fail, ValueError) as e:
+                raise Fail("pin-unknown", runtime_pins.unread_line(run, e.detail if isinstance(e, Fail) else str(e)),
+                           action="Deploy again when the Run item can be read.") from None
+            # A `v<N>` pin with no recorded image protocol is a run whose first session started before this release: its worker cannot say what it reads.
+            if pinned and (
+                    not protocol or older_protocol(protocol, OLDEST_PROTOCOL) or older_protocol(mine, protocol)
+                    or (rid and not self.image_kept(rid, pinned.group(1)))):
+                raise Fail("guard", f"run {run} is pinned to {endpoint}, whose worker the stage can no longer serve; wait until it ends, then deploy again")
+            if report and runs.index(run) < runtime_pins.SHOWN:
+                say(runtime_pins.pin_line(run, endpoint, version, protocol))
+        if report and len(runs) > runtime_pins.SHOWN:
+            say(runtime_pins.more_line(len(runs) - runtime_pins.SHOWN))
 
     def report_pins(self, runs: list[str]) -> None:
         """Issue 1247: one `deploy: run <id> ...` line per running run (the first runtime_pins.SHOWN) from its Run item's runtimeEndpoint and runtimeVersion,
@@ -2066,7 +2445,9 @@ class Deployer:
     def check_guard(self) -> str:
         self.check_account()
         self.guard()
-        return f"DEPLOY-GUARD PASS stage={self.stage} running=0"
+        # Issue 1247: under --allow-active-runs the guard passes with runs active; the answer counts them.
+        running = len(self.running_runs()) if self.allow_active else 0
+        return f"DEPLOY-GUARD PASS stage={self.stage} running={running}"
 
     def put_param(self, name: str, value: str, overwrite: bool = True) -> None:
         self.aws("ssm", "put-parameter", "--name", name, "--value", value, "--type", "String",
@@ -2074,9 +2455,10 @@ class Deployer:
         self.tag_param(name)
 
     def tag_param(self, name: str, env: dict | None = None) -> None:
+        keep = [f"Key={KEEP_TAG_KEY},Value={KEEP_TAG_VALUE}"] if self.keep_tag_on() else []
         self.aws("ssm", "add-tags-to-resource", "--resource-type", "Parameter", "--resource-id", name, "--tags",
                  f"Key=project,Value={PROJECT}", f"Key=stage,Value={self.stage}",
-                 f"Key=owner,Value={self.owner}", "Key=managed-by,Value=deploy.sh", env=env)
+                 f"Key=owner,Value={self.owner}", "Key=managed-by,Value=deploy.sh", *keep, env=env)
 
     # ----: the stage settings, the settings record and the deploy lock -----------------------------------------------
 
@@ -2248,6 +2630,10 @@ class Deployer:
             if len(set(kinds.values())) > 1:
                 raise LiveUnknown("the research functions of the stage have different kinds (" + ", ".join(f"{f} {k}" for f, k in kinds.items()) + ")")
             return next(iter(kinds.values()), None)
+        if name == "HAMH_RELEASE_LABEL_READ_MS":
+            env = self.function_env("control", f"{p}-control-api") or {}
+            value = env.get("RELEASE_LABEL_READ_MS")
+            return None if value in (None, "") else self.scalar(value)
         if name == VPC_SETTING:
             vpcs = self.resources("network", "AWS::EC2::VPC")
             if len(vpcs) > 1:
@@ -2902,6 +3288,9 @@ class Deployer:
                            action="Run the update again; it takes a lock of its own for the deploy.")
             # The stage's API service starts runs under a lock with this line, so the guard of this deploy refuses every new worker runtime version.
             self.lock_starts = held.get("starts") == "yes"
+            # Issue 1247 part B: `./setup.sh --update --allow-active-runs` writes this line; the guard of this deploy then takes the new rule.
+            if held.get("active") == "yes":
+                self.allow_active = True
             say(f"deploy lock {name} held by the caller ({self.describe_lock(held)})"
                 + ("; it says starts=yes, so the stage keeps starting runs and this deploy makes no new worker runtime version" if self.lock_starts else ""))
             self.lock_caller = token
@@ -3071,6 +3460,12 @@ class Deployer:
             if self.tools_state["change"] and not guarded:
                 self.guard(report=True)
                 guarded = True
+            # Issue 774: the platform version is part of what the runtime runs; a change makes a new runtime version, so it meets the same guard, before the Lambda build.
+            self.platform_st = self.platform_state()
+            self.say_platform(self.platform_st)
+            if self.platform_st["change"] and not guarded:
+                self.guard(report=True)
+                guarded = True
             # The isolation words are part of each runtime's environment. A live runtime that lacks one or carries another gets a new runtime version from this deploy
             # (the stage was deployed before the word existed, or by another tree), so it meets the same guard, before the Lambda build.
             self.isolation = self.isolation_state()
@@ -3114,6 +3509,7 @@ class Deployer:
             if not guarded and self.current_image and image != self.current_image:
                 # A new worker image is a new runtime version.
                 self.guard(report=True)
+                guarded = True
             if image is None:
                 # The fork binary of the image to build, looked up read-only: a pointer to a missing binary is refused before any stack change.
                 self.lookup_fork()
@@ -3131,14 +3527,23 @@ class Deployer:
                 say(f"image {tag[:15]} missing: building")
                 image = self.build_image(sha, tag)
             self.delivery_image = self.resolve_delivery_image(sha, delivery_tag, order, image)
+            # Issue 1247 part B (design (c)): a new worker runtime version under --allow-active-runs. The runtimes stack makes the version with `live` held
+            # where it is, the deploy writes the version's protocol parameter and makes `v<N>` READY on it, and only then does `live` move: every first session
+            # pins a `v<N>` whose protocol is recorded. Control and delivery come before it, orchestration after it, as `DEPLOY_PRIORITY` orders them.
+            versioning = guarded and self.allow_active and bool(self.current_runtimes)
             for name in order:
-                self.deploy_stack(name, image)
+                if versioning and name == f"{self.prefix}-runtimes":
+                    self.make_version_before_live(name, image)
+                else:
+                    self.deploy_stack(name, image)
             checks = self.check_runtimes(self.expected_images(image))
             # The control endpoint is checked with the runtimes, before the SSM digests and the deploy record name the new deployment: a deploy
             # that cannot confirm it has not finished, and the stage's parameters still name the last deploy that did.
             self.endpoint_ready()
             endpoints = self.version_endpoints(checks)
             logging = self.invocation_logging()
+            # Issue 494 (step 6c): the last step that changes the stage, before the digests name the deployment.
+            keep = self.keep_step()
             lock = hashlib.sha256((self.root / "engine" / "lock.toml").read_bytes()).hexdigest()
             served = sorted({c["image"].split("@", 1)[1] for c in checks})
             hashes = self.template_hashes()
@@ -3159,12 +3564,12 @@ class Deployer:
                 "criteriaSha256": hashlib.sha256(crit.read_bytes()).hexdigest() if crit.is_file() else None,
                 "result": "pass", "inputs": {"target": self.target.core(), "stacks": order, "imageTag": tag, "image": image,
                                              "workerRevision": self.revision, "toolsMode": self.tools_state, "computeInstances": self.instances_state, "isolationWords": self.isolation,
-                                             "testStorageRefusal": self.test_switch,
+                                             "testStorageRefusal": self.test_switch, "runtimePlatform": self.platform_st,
                                              "sliceDeadlineS": {k: v for k, v in self.slice_deadline.items() if k != "known"},
                                              "stageSettings": {n: {k: v for k, v in st.items() if k != "live"} for n, st in self.settings_state.items()},
                                              "deliveryImageTag": delivery_tag, "deliveryImage": self.delivery_image},
                 "measurements": {"runtimes": checks, "versionEndpoints": endpoints, "templateHashes": hashes, "aslVersions": asl,
-                                 "invocationLogging": logging, "gomodStore": gomod, "azs": azs, "vpcCidr": vpc, "bootstrap": boot,
+                                 "invocationLogging": logging, "keepTag": keep, "gomodStore": gomod, "azs": azs, "vpcCidr": vpc, "bootstrap": boot,
                                  "forkBinary": self.fork or {"outcome": "not-needed"},
                                  "seconds": int((dt.datetime.now(dt.timezone.utc) - start).total_seconds())},
                 "runIds": [], "notes": "",
@@ -3178,7 +3583,7 @@ class Deployer:
 
 
 def usage(msg: str) -> int:
-    print(f"deploy.sh: {msg}\nusage: scripts/deploy.sh --stage direct|<name> [--azs 1] [--bump-worker-version] [--check-guard] [--print-settings] "
+    print(f"deploy.sh: {msg}\nusage: scripts/deploy.sh --stage direct|<name> [--azs 1] [--bump-worker-version] [--allow-active-runs] [--check-guard] [--print-settings] "
           "[--fork-source auto|build|copy] | --stage direct --relabel", file=sys.stderr)
     return 2
 
@@ -3189,6 +3594,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--azs", type=int, choices=(1,))
     p.add_argument("--bump-worker-version", action="store_true")
     p.add_argument("--check-guard", action="store_true")
+    p.add_argument("--allow-active-runs", action="store_true")
     p.add_argument("--print-settings", action="store_true")
     p.add_argument("--relabel", action="store_true")
     p.add_argument("--fork-source", choices=FORK_SOURCES, default="auto")
@@ -3203,12 +3609,12 @@ def main(argv: list[str]) -> int:
         args.stage = aws_target.stage_name(args.stage)
     except aws_target.TargetError as e:
         return usage(str(e))
-    if args.relabel and (args.bump_worker_version or args.check_guard or args.print_settings):
+    if args.relabel and (args.bump_worker_version or args.check_guard or args.print_settings or args.allow_active_runs):
         return usage("--relabel goes with no other mode")
     if args.azs is not None and args.azs != AZS[aws_target.DEFAULT_STAGE]:
         return usage(f"stage {args.stage} has {AZS[aws_target.DEFAULT_STAGE]} AZs (infra/lib/config.ts)")
     try:
-        d = Deployer(args.stage, bump=args.bump_worker_version, fork_source=args.fork_source)
+        d = Deployer(args.stage, bump=args.bump_worker_version, fork_source=args.fork_source, allow_active=args.allow_active_runs)
     except (aws_target.TargetError, ToolsModeError, ComputeInstancesError, SettingError) as e:
         return usage(str(e))
     if args.print_settings:

@@ -77,6 +77,38 @@ async fn i1069_a_test_command_file_the_report_cannot_run_is_refused_and_nothing_
 }
 
 #[tokio::test]
+async fn i1278_a_file_of_18_test_commands_is_stored_as_sent_and_one_over_the_step_bound_is_refused()
+{
+    use harness_protocol::direct::MAX_REPORT_STEPS;
+    let mut sent = String::from("setup: uv sync --frozen\n");
+    for i in 0..18 {
+        sent.push_str(&format!("uv run --frozen pytest -q tests/part{i}\n"));
+    }
+    let w = World::new();
+    let (status, v) = start(&w, "k-18", &body(Some(&sent))).await;
+    assert_eq!(status, 201, "{v}");
+    let run_id = v["runId"].as_str().unwrap();
+    assert_eq!(
+        stored(&w, run_id).test_command.as_deref(),
+        Some(sent.as_str())
+    );
+
+    let over = "pytest -q\n".repeat(MAX_REPORT_STEPS + 1);
+    let w = World::new();
+    let (status, v) = start(&w, "k-over", &body(Some(&over))).await;
+    assert_eq!(status, 400, "{v}");
+    assert_eq!(v["code"], "invalid-test-command", "{v}");
+    assert_eq!(
+        v["message"].as_str().unwrap(),
+        format!(
+            "the test command file names {} commands; the report runs at most {MAX_REPORT_STEPS}: that many outputs of the default length fill one report, which the worker and the service hold in memory, so no setting raises the bound",
+            MAX_REPORT_STEPS + 1
+        )
+    );
+    untouched(&w);
+}
+
+#[tokio::test]
 async fn i1069_a_good_member_is_stored_as_sent_and_a_request_without_it_is_stored_without_it() {
     let sent = "# the acceptance tests\nsetup: uv sync --frozen\nuv run --frozen --no-sync python -m pytest -q tests/test_a.py\n";
     let w = World::new();

@@ -111,7 +111,7 @@ TOOLCHAIN_DIGEST = hashlib.sha256("\n".join("%s=%s" % kv for kv in sorted(TOOLCH
 POINTER_KEY = f"engine/cline/by-tree/{SERIES_TREE}-{TOOLCHAIN_DIGEST}.json"
 
 FAKE_AWS = r'''#!/usr/bin/env python3
-import hashlib, json, os, sys, time
+import hashlib, json, os, re, sys, time
 sys.dont_write_bytecode = True
 # The folder of deploy_fakes.py: FAKE_FIXTURE_DIR when the caller sets it, else the tests folder that DeployCase.setUp writes in (a Deployer that a test
 # drives in its own process runs this fake without the variable).
@@ -183,6 +183,14 @@ if (svc, op) == ("ecr", "describe-repositories"):
     if has("repo-" + name):
         out({"repositories": [{"repositoryName": name, "repositoryUri": f"__TEST_ACCOUNT__.dkr.ecr.us-west-2.amazonaws.com/{name}"}]})
     fail("An error occurred (RepositoryNotFoundException) when calling the DescribeRepositories operation")
+if (svc, op) == ("ecr", "describe-images") and arg("--image-ids").startswith("imageDigest="):
+    # Issue 1247: an image by its digest; images-gone.json names the digests the lifecycle rule has expired.
+    digest = arg("--image-ids").split("=", 1)[1]
+    gone = json.loads(read("images-gone.json")) if has("images-gone.json") else []
+    held = [n for n in os.listdir(st) if n.startswith("image-") and read(n) == digest]
+    if held and digest not in gone:
+        out({"imageDetails": [{"imageDigest": digest, "imageTags": [held[0][len("image-"):]]}]})
+    fail("An error occurred (ImageNotFoundException) when calling the DescribeImages operation")
 if (svc, op) == ("ecr", "describe-images"):
     tag = arg("--image-ids").split("=", 1)[1]
     if has("image-" + tag):
@@ -241,6 +249,12 @@ if (svc, op) == ("bedrock-agentcore-control", "get-agent-runtime-endpoint"):
         fail(f"An error occurred (ResourceNotFoundException) when calling the GetAgentRuntimeEndpoint operation: "
              f"Agent endpoint with name {name} not found for agent {rid}")
     e = eps[name]
+    # Issue 774: an endpoint with `pending` (a test writes it) answers UPDATING to that many reads, as `live` does while a V2 runtime prepares; then its status.
+    if e.get("pending", 0) > 0:
+        e["pending"] -= 1
+        save_endpoints(rid, eps)
+        open(os.path.join(st, "endpoint-reads.log"), "a").write(json.dumps({"n": time.time_ns(), "rid": rid, "name": name, "status": "UPDATING"}) + "\n")
+        out({"name": name, "liveVersion": e.get("liveVersion"), "targetVersion": e.get("targetVersion", e.get("liveVersion")), "status": "UPDATING"})
     if e["status"] == "CREATING":
         e["reads"] = e.get("reads", 0) + 1
         if e["reads"] >= 2:
@@ -259,12 +273,30 @@ if (svc, op) == ("bedrock-agentcore-control", "create-agent-runtime-endpoint"):
     eps = endpoints(rid)
     if name in eps:
         fail(f"An error occurred (ConflictException) when calling the CreateAgentRuntimeEndpoint operation: {name} exists")
+    # Issue 774: FAKE_ENDPOINT_CONFLICTS=<n>: the first n creates meet another operation on the runtime that is unfinished (ConflictException), as an update of a
+    # V2 runtime that is still UPDATING answers.
+    cp = os.path.join(st, "endpoint-conflicts-left")
+    left = int(open(cp).read()) if os.path.exists(cp) else int(os.environ.get("FAKE_ENDPOINT_CONFLICTS", "0"))
+    if left > 0:
+        open(cp, "w").write(str(left - 1))
+        open(os.path.join(st, "conflicts.log"), "a").write(json.dumps({"n": time.time_ns(), "op": op, "name": name}) + "\n")
+        fail("An error occurred (ConflictException) when calling the CreateAgentRuntimeEndpoint operation: the agent runtime is UPDATING; "
+             "retry when the operation in progress has finished")
+    open(cp, "w").write("0")
     eps[name] = {"targetVersion": arg("--agent-runtime-version"), "status": "CREATING", "tags": json.loads(arg("--tags"))}
     save_endpoints(rid, eps)
+    open(os.path.join(st, "order.log"), "a").write(json.dumps({"n": time.time_ns(), "what": "endpoint " + name}) + "\n")
     out({"targetVersion": arg("--agent-runtime-version"), "status": "CREATING", "agentRuntimeEndpointArn":
          f"arn:aws:bedrock-agentcore:us-west-2:__TEST_ACCOUNT__:runtime/{rid}/runtime-endpoint/{name}"})
 if (svc, op) == ("bedrock-agentcore-control", "delete-agent-runtime-endpoint"):
     rid, name = arg("--agent-runtime-id"), arg("--endpoint-name")
+    # Issue 774: FAKE_DELETE_CONFLICTS=<n>: the first n deletes meet an unfinished operation on the runtime (ConflictException).
+    dp = os.path.join(st, "delete-conflicts-left")
+    left = int(open(dp).read()) if os.path.exists(dp) else int(os.environ.get("FAKE_DELETE_CONFLICTS", "0"))
+    if left > 0:
+        open(dp, "w").write(str(left - 1))
+        fail("An error occurred (ConflictException) when calling the DeleteAgentRuntimeEndpoint operation: the agent runtime is UPDATING")
+    open(dp, "w").write("0")
     eps = endpoints(rid)
     eps.pop(name)
     save_endpoints(rid, eps)
@@ -279,12 +311,31 @@ if (svc, op) == ("dynamodb", "get-item"):
         fail("An error occurred (ProvisionedThroughputExceededException) when calling the GetItem operation: The level of configured provisioned throughput "
              "for the table was exceeded.")
     item = dict(key)
+    if key.get("SK", {}).get("S", "").startswith("AGENT#"):
+        # Issue 1247 review: the Agent item of a run (agents.json: run -> the machine its sessions run on, `compute`; absent: no Agent item).
+        agents = json.loads(read("agents.json")) if has("agents.json") else {}
+        if run not in agents:
+            out({})
+        if agents[run]:
+            item["compute"] = {"S": agents[run]}
+        out({"Item": item})
     pin = pins.get(run)
     if isinstance(pin, dict):
         if pin.get("endpoint"):
             item["runtimeEndpoint"] = {"S": pin["endpoint"]}
         if pin.get("version"):
             item["runtimeVersion"] = {"S": pin["version"]}
+        # Issue 1247 review: the image protocol run-session records beside a `v<N>` pin is the protocol parameter of version N of the run's runtime
+        # (`session_image`), never a value the test writes: the parameter as the stage's deploys left it in the parameter store.
+        version = re.fullmatch(r"v([0-9]+)", pin.get("endpoint") or "")
+        if version:
+            stage = arg("--table-name")[len("hamh-"):-len("-harness")]
+            agents = json.loads(read("agents.json")) if has("agents.json") else {}
+            slug = "worker-python-instances" if agents.get(run) == "instances" else "worker-python"
+            params = json.load(open(os.path.join(st, "ssm.json"))) if has("ssm.json") else {}
+            protocol = params.get(f"/hamh/{stage}/{slug}-protocol/v{version.group(1)}")
+            if protocol:
+                item["imageProtocol"] = {"S": protocol}
     elif pin:
         item["runtimeEndpoint"] = {"S": pin}
     out({"Item": item})
@@ -292,15 +343,32 @@ if (svc, op) == ("bedrock-agentcore-control", "get-agent-runtime"):
     rid = arg("--agent-runtime-id")
     state = json.loads(read("runtime-" + rid))
     image = state["image"]
+    # Issue 1247: versions.json (written by the fake CDK when a test creates it) holds the image of each version of the runtime.
+    if has("versions.json"):
+        image = json.loads(read("versions.json")).get(rid, {}).get("images", {}).get(arg("--agent-runtime-version"), image)
     env = state.get("environmentVariables") or {}
     # FAKE_STALE_RUNTIME: a runtime (by id prefix) whose live version serves another image.
     if os.environ.get("FAKE_STALE_RUNTIME") and rid.startswith(os.environ["FAKE_STALE_RUNTIME"]):
         image = image.split("@", 1)[0] + "@sha256:" + "0" * 64
-    out({"agentRuntimeId": rid, "agentRuntimeVersion": arg("--agent-runtime-version"), "status": "READY",
+    # Issue 774: the runtime's status. `pending` (written by the fake CDK from FAKE_RUNTIME_PENDING, or by a test) is the number of reads that still find an
+    # operation unfinished (UPDATING, as a V2 runtime is for minutes); then the runtime reports `ends` (READY unless FAKE_RUNTIME_ENDS named a failed status).
+    status = "READY"
+    if state.get("pending", 0) > 0:
+        state["pending"] -= 1
+        json.dump(state, open(os.path.join(st, "runtime-" + rid), "w"))
+        open(os.path.join(st, "runtime-reads.log"), "a").write(json.dumps({"n": time.time_ns(), "rid": rid, "status": "UPDATING"}) + "\n")
+        status = "UPDATING"
+    elif state.get("ends"):
+        status = state["ends"]
+    # Issue 774: the platform version the runtime runs: the one the fake CDK applied from the account entry (V1 when it named none), unless FAKE_PLATFORM names
+    # another (a runtime that did not take the stage's setting).
+    platform = os.environ.get("FAKE_PLATFORM") or state.get("platformVersion") or "V1"
+    out({"agentRuntimeId": rid, "agentRuntimeVersion": arg("--agent-runtime-version"), "status": status,
          **({} if os.environ.get("FAKE_RUNTIME_NO_ARTIFACT") else {"agentRuntimeArtifact": {"containerConfiguration": {"containerUri": image}}}),
          **({"capacityProviderConfiguration": {"capacityProviderArn": state["capacityProviderArn"]}} if state.get("capacityProviderArn")
             else {"networkConfiguration": {"networkMode": os.environ.get("FAKE_NETWORK_MODE", "VPC")}}),
-         "platformVersion": "V1", "metadataConfiguration": {"requireMMDSV2": os.environ.get("FAKE_MMDS", "true") == "true"},
+         "platformVersion": "V1" if state.get("capacityProviderArn") else platform,
+         "metadataConfiguration": {"requireMMDSV2": os.environ.get("FAKE_MMDS", "true") == "true"},
          **({"environmentVariables": env} if env else {})})
 def ssm_edit(change):
     # One change of the parameter store at a time, and the file is replaced whole, so a reader never sees half of it: the deploy renews its lock from a
@@ -320,6 +388,8 @@ def ssm_edit(change):
     sys.exit(0)
 if (svc, op) == ("ssm", "put-parameter"):
     # As the service: without --overwrite a name that exists is refused.
+    if "-protocol/" in arg("--name"):
+        open(os.path.join(st, "order.log"), "a").write(json.dumps({"n": time.time_ns(), "what": "protocol " + arg("--name")}) + "\n")
     def put(d):
         if arg("--name") in d and "--overwrite" not in args:
             return ("An error occurred (ParameterAlreadyExists) when calling the PutParameter operation: The parameter already exists. To overwrite this value, "
@@ -422,13 +492,13 @@ sys.exit(3)
 
 # The CDK CLI: synth writes the manifest; deploy records the call and models the stack in the state.
 FAKE_NODE = r'''#!/usr/bin/env python3
-import hashlib, json, os, sys
+import hashlib, json, os, sys, time
 st = os.environ["FAKE_STATE"]
 args = sys.argv[1:]
 image = os.environ.get("HAMH_WORKER_IMAGE")
 delivery = os.environ.get("HAMH_DELIVERY_IMAGE")
 rev = os.environ.get("HAMH_WORKER_REVISION")
-open(os.path.join(st, "node.log"), "a").write(json.dumps({"args": args, "cwd": os.getcwd(),
+open(os.path.join(st, "node.log"), "a").write(json.dumps({"args": args, "cwd": os.getcwd(), "n": time.time_ns(),
     "HAMH_LAMBDA_DIR": os.environ.get("HAMH_LAMBDA_DIR"), "HAMH_WORKER_IMAGE": image, "HAMH_WORKER_REVISION": rev,
     "HAMH_DELIVERY_IMAGE": delivery, "HAMH_TOOLS_MODE": os.environ.get("HAMH_TOOLS_MODE"),
     "HAMH_COMPUTE_INSTANCES": os.environ.get("HAMH_COMPUTE_INSTANCES"), "HAMH_ACCOUNTS_FILE": os.environ.get("HAMH_ACCOUNTS_FILE"),
@@ -482,7 +552,53 @@ if args[:2] == ["cdk", "deploy"]:
             # The CDK app gives the worker runtimes the variable of the test switch when it gets the word on, and no such variable otherwise.
             if (os.environ.get("HAMH_TEST_STORAGE_REFUSAL") or "").strip().lower() == "on":
                 env["AGENTD_TEST_STORAGE_REFUSAL"] = "1"
-            json.dump({"image": image, "environmentVariables": env}, open(os.path.join(st, "runtime-" + rid), "w"))
+            # Issue 774: the platform version the app's custom resource sends, from the entry the app selects (infra/lib/config.ts RUNTIME_PLATFORM), and the reads
+            # for which the update stays unfinished (FAKE_RUNTIME_PENDING, then FAKE_RUNTIME_ENDS or READY).
+            def entry_platform():
+                try:
+                    doc = json.load(open(os.environ.get("HAMH_ACCOUNTS_FILE") or os.path.join(os.getcwd(), "..", "accounts.json")))
+                    want = os.environ.get("HAMH_AWS_PROFILE") or ""
+                    e = next(e for e in doc["accounts"] if (e["profile"] == want if want else e["role"] == "active"))
+                    return e.get("runtimePlatform") or "V1"
+                except (OSError, KeyError, StopIteration, ValueError):
+                    return "V1"
+            state = {"image": image, "environmentVariables": env, "platformVersion": entry_platform()}
+            if os.environ.get("FAKE_RUNTIME_PENDING"):
+                state["pending"] = int(os.environ["FAKE_RUNTIME_PENDING"])
+            if os.environ.get("FAKE_RUNTIME_ENDS"):
+                state["ends"] = os.environ["FAKE_RUNTIME_ENDS"]
+            json.dump(state, open(os.path.join(st, "runtime-" + rid), "w"))
+            # Issue 774 review: FAKE_STACK_MOVES_LIVE=1: the stack's own `live` endpoint (CfnRuntimeEndpoint) is updated in this stack and ends READY, as it
+            # does when the update of a runtime whose last update failed succeeds.
+            lp = os.path.join(st, "endpoints-" + rid + ".json")
+            if os.environ.get("FAKE_STACK_MOVES_LIVE") == "1" and os.path.exists(lp):
+                leps = json.load(open(lp))
+                if "live" in leps:
+                    leps["live"].pop("pending", None)
+                    leps["live"]["status"] = "READY"
+                    json.dump(leps, open(lp, "w"))
+            # Issue 1247: with versions.json (a test creates it) a runtime configuration that differs from the last one is a new version; `live` serves it
+            # unless the deploy holds `live` at a version (the context liveVersions), and the stack outputs the version it made (WorkerPythonVersion).
+            vp = os.path.join(st, "versions.json")
+            if os.path.exists(vp):
+                vs = json.load(open(vp))
+                r = vs.setdefault(rid, {"n": 0, "images": {}, "key": None})
+                key = json.dumps([image, rev, env], sort_keys=True)
+                if r["key"] != key:
+                    r["n"] += 1
+                    r["images"][str(r["n"])] = image
+                    r["key"] = key
+                json.dump(vs, open(vp, "w"))
+                made = str(r["n"])
+                body["outputs"]["WorkerPythonVersion"] = made
+                ctx = [a.split("=", 1)[1] for i, a in enumerate(args) if i and args[i - 1] == "-c" and a.startswith("liveVersions=")]
+                held = json.loads(ctx[0]).get("WorkerPython") if ctx else None
+                ep = os.path.join(st, "endpoints-" + rid + ".json")
+                eps = json.load(open(ep)) if os.path.exists(ep) else {}
+                eps["live"] = {"liveVersion": held or made, "status": "READY"}
+                eps["DEFAULT"] = {"liveVersion": made, "status": "READY"}
+                json.dump(eps, open(ep, "w"))
+                open(os.path.join(st, "order.log"), "a").write(json.dumps({"n": time.time_ns(), "what": "live " + (held or made)}) + "\n")
     if name == f"{p}-runtimes" and os.environ.get("HAMH_COMPUTE_INSTANCES") == "on":
         # The capacity provider exists in both phases; the second runtime only with the image, on the provider, with no network configuration.
         provider = f"arn:aws:bedrock-agentcore:us-west-2:__ZERO_ACCOUNT__:capacity-provider/{provider_name}-cp1abcdefg"
@@ -576,6 +692,21 @@ else:
     print("CODEBUILD PASS id=%s sha=abcdef0 seconds=1" % bid)
 '''
 
+# Issue 494: the stand-in of scripts/keep_tag.py (DEPLOY_KEEP_TAG_BIN, set for every deploy as DEPLOY_CODEBUILD_BIN is). It appends one line to the fake aws log,
+# {"args": ["keep-tag", <mode>, ...], "env": {the three variables the deploy hands it}}, so a test reads its order against the aws calls in one log, prints
+# one line as the tool does, and exits with FAKE_KEEP_TAG_RC_<MODE> (default 0).
+FAKE_KEEP_TAG = r'''#!/usr/bin/env python3
+import json, os, sys
+st = os.environ["FAKE_STATE"]
+args = sys.argv[1:]
+env = {k: os.environ.get(k) for k in ("HAMH_AWS_PROFILE", "HAMH_ACCOUNTS_FILE", "KEEP_AWS_BIN", "KEEP_REGION")}
+with open(os.path.join(st, "aws.log"), "a") as f:
+    f.write(json.dumps({"args": ["keep-tag", *args], "env": env, "profile": None}) + "\n")
+rc = int(os.environ.get("FAKE_KEEP_TAG_RC_" + (args[0] if args else "").upper(), "0"))
+print("fake keep tag: %s %s" % (" ".join(args), "failed" if rc else "ok"))
+sys.exit(rc)
+'''
+
 # The order one pass deploys the stacks in (scripts/lib/deploy.py DEPLOY_PRIORITY, with the edges of the fake manifest above). The delivery stack
 # comes before the runtimes stack, see `test_b860_the_delivery_stack_deploys_before_the_runtimes_stack`.
 STACKS = ["network", "security", "data", "packages", "control", "delivery", "runtimes", "orchestration", "observability"]
@@ -638,6 +769,8 @@ class DeployCase(unittest.TestCase):
         files = {
             "Cargo.toml": "[workspace]\n", "Cargo.lock": "# lock\n",
             "crates/agentd/src/main.rs": "fn main() {}\n", "crates/harness-protocol/src/lib.rs": "\n",
+            # Issue 1247 part B: the deploy records the protocol of the image it serves, the `version` of this file.
+            "crates/harness-protocol/Cargo.toml": '[package]\nname = "harness-protocol"\nversion = "1.83.0"\n',
             "crates/harness-core/src/lib.rs": "\n", "crates/worker-api/src/main.rs": "fn main() {}\n",
             "crates/delivery/src/lib.rs": "\n", "infra/lib/app.ts": "// app\n",
             "images/worker-python/Dockerfile": "FROM x\n", "images/codebuild/worker-python.yml": "version: 0.2\n",
@@ -658,7 +791,7 @@ class DeployCase(unittest.TestCase):
         self.state = self.tmp / "state"
         self.state.mkdir()
         self.bins = {}
-        for name, body in (("aws", FAKE_AWS), ("cargo", FAKE_CARGO), ("node", FAKE_NODE), ("codebuild", FAKE_CODEBUILD)):
+        for name, body in (("aws", FAKE_AWS), ("cargo", FAKE_CARGO), ("node", FAKE_NODE), ("codebuild", FAKE_CODEBUILD), ("keep-tag", FAKE_KEEP_TAG)):
             p = self.tmp / name
             rendered = body.replace("__TEST_ACCOUNT__", ACCOUNT).replace("__ZERO_ACCOUNT__", ZERO_ACCOUNT)
             rendered = rendered.replace("__FIXTURE_DIR__", str(Path(__file__).resolve().parent))
@@ -684,7 +817,7 @@ class DeployCase(unittest.TestCase):
         # history-profile unless a test selects another entry: these cases were written against it.
         full.update(HAMH_AWS_PROFILE="history-profile",
                     DEPLOY_AWS_BIN=self.bins["aws"], DEPLOY_CARGO_BIN=self.bins["cargo"], DEPLOY_CARGO_SLOT="",
-                    DEPLOY_NODE_BIN=self.bins["node"], DEPLOY_CODEBUILD_BIN=self.bins["codebuild"],
+                    DEPLOY_NODE_BIN=self.bins["node"], DEPLOY_CODEBUILD_BIN=self.bins["codebuild"], DEPLOY_KEEP_TAG_BIN=self.bins["keep-tag"],
                     DEPLOY_ROOT=str(self.root), DEPLOY_RECORD_DIR=str(self.records), FAKE_STATE=str(self.state),
                     FAKE_FIXTURE_DIR=str(Path(__file__).resolve().parent), DEPLOY_ENDPOINT_POLL_S="0",
                     FAKE_PROFILES=",".join(PROFILE_OF.values()))
@@ -1111,6 +1244,248 @@ class DeployCase(unittest.TestCase):
         self.assertEqual(self.last(proc), "DEPLOY-FAIL guard 1 running run(s) on hamh-direct-run pin the worker runtime: 01K5RUNA")
         self.assertEqual([ln for ln in proc.stdout.splitlines() if ln.startswith("deploy: run ")], [])
         self.assertEqual(self.pin_reads(), [])
+
+    # Issue 1247 part B (design "Tests that prove it" and "What the guard's refusal becomes"): under `--allow-active-runs` a new worker runtime
+    # version goes ahead while runs are active. Each running run keeps the version its pin names; the deploy makes `v<N>` of the new version and
+    # writes its protocol parameter before `live` moves; it refuses only a run whose worker the stage can no longer serve. A plain deploy keeps
+    # today's refusal. The fake AgentCore models the versions of the worker runtime (versions.json) and the image protocol of each Run item.
+
+    ALLOW = "--allow-active-runs"
+    PROTOCOL = "1.83.0"
+    LOCK = "/hamh/direct/deploy-lock"
+    TOKEN = "c" * 32
+
+    def allow(self, *args: str, extra: tuple[str, ...] = (), **env: str) -> subprocess.CompletedProcess:
+        """A deploy under the caller's lock of `./setup.sh --update --allow-active-runs`: setup writes the line `active=yes` into the lock it holds, as it
+        writes `starts=yes` for `--allow-new-runs`, and the deploy reads it there (a manual deploy says `--allow-active-runs`). `extra`: more lines of the lock."""
+        lines = (f"token={self.TOKEN}", "holder=ci-host:4242", f"identity=arn:aws:sts::{ACCOUNT}:assumed-role/hamh-setup-runner-role/b", "route=runner",
+                 "started=2026-12-10T00:00:00Z", "commit=" + "c" * 40, "inputs=" + "d" * 64, "build=hamh-setup-runner:1", "active=yes", *extra)
+        d = self.ssm()
+        d[self.LOCK] = "\n".join(lines)
+        (self.state / "ssm.json").write_text(json.dumps(d))
+        return self.run_deploy("--stage", "direct", *args, HAMH_DEPLOY_LOCK_TOKEN=self.TOKEN, DEPLOY_LOCK_SETTLE_S="0", **env)
+
+    def versioned_stage(self) -> subprocess.CompletedProcess:
+        """A tree that names its protocol, and a stage deployed from it: version 1 of the worker runtime, `live` and `v1` on it."""
+        p = self.root / "crates" / "harness-protocol" / "Cargo.toml"
+        want = f'[package]\nname = "harness-protocol"\nversion = "{self.PROTOCOL}"\n'
+        if p.read_text() != want:
+            p.write_text(want)
+            git(self.root, "add", ".")
+            git(self.root, "commit", "-q", "-m", "protocol")
+        (self.state / "versions.json").write_text("{}")
+        first = self.run_deploy("--stage", "direct")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(self.endpoints()["live"]["liveVersion"], "1")
+        self.deployed_v1 = self.ssm().get("/hamh/direct/worker-python-protocol/v1")
+        return first
+
+    def pinned(self, **runs: str) -> None:
+        """RUNNING runs pinned to `v1`. The image protocol of each Run item is what run-session records for a `v1` pin: the protocol parameter of version 1
+        (`session_image`), which the fake Run item reads from the parameter store, never a value of pins.json. For the protocol of this tree the parameter is
+        the one the stage's own deploy of version 1 wrote, and the helper writes nothing. Any other protocol stands for a version 1 that a deploy of another
+        release made: its parameter holds that protocol, and an empty word is a release before the parameter existed (no parameter)."""
+        name = "/hamh/direct/worker-python-protocol/v1"
+        (protocol,) = set(runs.values())
+        # The stage's own record of version 1, as versioned_stage() found it after the first deploy (None: that deploy wrote none).
+        value = self.deployed_v1 if protocol == self.PROTOCOL else (protocol or None)
+        d = self.ssm()
+        if value:
+            d[name] = value
+        else:
+            d.pop(name, None)
+        (self.state / "ssm.json").write_text(json.dumps(d))
+        (self.state / "pins.json").write_text(json.dumps({r: {"endpoint": "v1", "version": "1"} for r in runs}))
+        self.running(*runs)
+
+    def assert_kept_v1(self, proc: subprocess.CompletedProcess, live: str) -> None:
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("DEPLOY-REFUSED", proc.stdout)
+        self.assertRegex(self.last(proc), r"^DEPLOY-PASS stage=direct ")
+        eps = self.endpoints()
+        self.assertEqual(eps["live"]["liveVersion"], live, "live moved to the new version")
+        self.assertEqual((eps[f"v{live}"]["status"], eps[f"v{live}"]["liveVersion"]), ("READY", live))
+        self.assertEqual((eps["v1"]["status"], eps["v1"]["liveVersion"]), ("READY", "1"), "the runs keep v1")
+
+    def test_d1247cfix_a_plain_deploy_records_the_protocol_of_the_version_it_makes_and_an_allow_active_runs_update_then_passes(self) -> None:
+        # Review of issue 1247 part B, finding 1: the deploy writes the protocol parameter for every worker runtime version it makes, the first deploy of
+        # a stage and a plain update too, not only under --allow-active-runs. A run pinned to a version of a plain deploy then has its image protocol
+        # (run-session records the parameter of its version at the pin), and an update under --allow-active-runs keeps it.
+        self.versioned_stage()
+        self.assertEqual(self.ssm().get("/hamh/direct/worker-python-protocol/v1"), self.PROTOCOL, "the first deploy recorded version 1")
+        # a plain update that makes version 2 with no run active records version 2
+        bump = self.run_deploy("--stage", "direct", "--bump-worker-version")
+        self.assertEqual(bump.returncode, 0, bump.stdout + bump.stderr)
+        self.assertEqual(self.endpoints()["live"]["liveVersion"], "2")
+        self.assertEqual(self.ssm().get("/hamh/direct/worker-python-protocol/v2"), self.PROTOCOL, "the plain update recorded version 2")
+        self.assertIn("deploy: worker protocol 1.83.0 recorded for version 2 (/hamh/direct/worker-python-protocol/v2)", bump.stdout)
+        # a rerun of the same version finds its parameter and keeps it (create-only)
+        again = self.run_deploy("--stage", "direct")
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        writes = [c["args"] for c in self.log("aws") if c["args"][:2] == ["ssm", "put-parameter"] and "/hamh/direct/worker-python-protocol/v2" in c["args"]]
+        self.assertTrue(writes and all("--overwrite" not in w for w in writes), writes)
+        # a run on version 2 of the plain update: its Run item's protocol is the parameter of version 2, and the update under the option keeps v2
+        (self.state / "pins.json").write_text(json.dumps({"01K5RUNA": {"endpoint": "v2", "version": "2"}}))
+        self.running("01K5RUNA")
+        proc = self.allow("--bump-worker-version")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertRegex(self.last(proc), r"^DEPLOY-PASS stage=direct ")
+        self.assertIn(f"deploy: run 01K5RUNA is pinned to v2 (version 2, worker protocol {self.PROTOCOL}): it stays on version 2, and the deploy keeps v2 "
+                      "while the run runs", proc.stdout)
+        eps = self.endpoints()
+        self.assertEqual(eps["live"]["liveVersion"], "3")
+        self.assertEqual((eps["v2"]["status"], eps["v2"]["liveVersion"]), ("READY", "2"), "the run keeps v2")
+
+    def test_d1247cfix_the_guard_judges_a_pinned_image_on_the_runtime_the_run_uses(self) -> None:
+        # Review of issue 1247 part B, finding 5: a run on the Instances runtime is pinned to a version of that runtime. The guard asks whether that
+        # runtime still has the image of the version, never the microVM runtime's version of the same number.
+        self.versioned_stage()
+        # a new image (B) for version 2 of the microVM runtime, and the Instances runtime made on it: its version 1 serves B
+        (self.root / "crates/agentd/src/main.rs").write_text("fn main() { let _ = 5; }\n")
+        git(self.root, "commit", "-q", "-am", "agentd change")
+        second = self.run_deploy("--stage", "direct", HAMH_COMPUTE_INSTANCES="on")
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        images = json.loads((self.state / "versions.json").read_text())[self.WORKER_RID]["images"]
+        self.assertNotEqual(images["1"], images["2"], "two images")
+        # image A of the microVM runtime's version 1 is gone; the Instances run's own version 1 serves B, which the repository keeps
+        (self.state / "images-gone.json").write_text(json.dumps([images["1"].split("@", 1)[1]]))
+        (self.state / "agents.json").write_text(json.dumps({"01K5RUNI": "instances"}))
+        d = self.ssm()
+        d["/hamh/direct/worker-python-instances-protocol/v1"] = self.PROTOCOL
+        (self.state / "ssm.json").write_text(json.dumps(d))
+        (self.state / "pins.json").write_text(json.dumps({"01K5RUNI": {"endpoint": "v1", "version": "1"}}))
+        self.running("01K5RUNI")
+        calls = len(self.log("aws"))
+        proc = self.allow("--bump-worker-version", HAMH_COMPUTE_INSTANCES="on")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertRegex(self.last(proc), r"^DEPLOY-PASS stage=direct ")
+        # Issue 774 polls get-agent-runtime without a version while it waits for a runtime READY; only the reads of a version are the guard's.
+        asked = [c["args"] for c in self.log("aws")[calls:] if c["args"][:2] == ["bedrock-agentcore-control", "get-agent-runtime"]
+                 and "--agent-runtime-version" in c["args"] and c["args"][c["args"].index("--agent-runtime-version") + 1] == "1"]
+        self.assertEqual({a[a.index("--agent-runtime-id") + 1] for a in asked}, {self.IRID}, "only the run's own runtime is asked")
+        # a microVM run pinned to the microVM runtime's version 1, whose image A is gone, is still refused
+        (self.state / "agents.json").write_text(json.dumps({"01K5RUNM": "microvm"}))
+        (self.state / "pins.json").write_text(json.dumps({"01K5RUNM": {"endpoint": "v1", "version": "1"}}))
+        self.running("01K5RUNM")
+        line = self.assert_refused(self.allow("--bump-worker-version", HAMH_COMPUTE_INSTANCES="on"), "guard")
+        self.assertTrue(line.endswith(":: run 01K5RUNM is pinned to v1, whose worker the stage can no longer serve; wait until it ends, then deploy again"), line)
+
+    def test_i1247_an_update_with_active_runs_goes_ahead_under_allow_active_runs_and_keeps_v1(self) -> None:
+        self.versioned_stage()
+        self.pinned(**{"01K5RUNA": self.PROTOCOL, "01K5RUNB": self.PROTOCOL})
+        n = len(self.deploys())
+        proc = self.allow("--bump-worker-version")
+
+        self.assert_kept_v1(proc, "2")
+        stacks = [c["args"][2] for c in self.deploys()[n:]]
+        self.assertEqual([s for s in stacks if s != "hamh-direct-runtimes"], [f"hamh-direct-{s}" for s in STACKS if s != "runtimes"], "every stack deploys")
+        self.assertEqual(stacks.count("hamh-direct-runtimes"), 2, "the runtimes stack makes the version with live held, then moves live")
+        self.assertLess(stacks.index("hamh-direct-delivery"), stacks.index("hamh-direct-runtimes"))
+        self.assertLess(len(stacks) - 1 - stacks[::-1].index("hamh-direct-runtimes"), stacks.index("hamh-direct-orchestration"), "orchestration last")
+        lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("deploy: run ")]
+        kept = "it stays on version 1, and the deploy keeps v1 while the run runs"
+        self.assertEqual(lines, [f"deploy: run {r} is pinned to v1 (version 1, worker protocol {self.PROTOCOL}): {kept}" for r in ("01K5RUNA", "01K5RUNB")])
+        self.assertEqual(self.ssm()["/hamh/direct/worker-python-protocol/v2"], self.PROTOCOL)
+        self.assertEqual(self.ssm()["/hamh/direct/worker-revision"], "1")
+        # A manual deploy names the same rule with the flag (setup's lock is the caller's to delete, and is gone): the runs still RUNNING keep v1 across a
+        # third version.
+        d = self.ssm()
+        d.pop(self.LOCK)
+        (self.state / "ssm.json").write_text(json.dumps(d))
+        self.assert_kept_v1(self.run_deploy("--stage", "direct", "--bump-worker-version", self.ALLOW), "3")
+
+    def test_i1247_a_new_image_with_active_runs_goes_ahead_and_the_protocol_of_the_new_version_is_written_before_live_moves(self) -> None:
+        self.versioned_stage()
+        (self.root / "crates/agentd/src/main.rs").write_text("fn main() { let _ = 1247; }\n")
+        git(self.root, "commit", "-q", "-am", "agentd change")
+        self.pinned(**{"01K5RUNA": self.PROTOCOL})
+        (self.state / "order.log").write_text("")
+        proc = self.allow()
+        self.assert_kept_v1(proc, "2")
+        self.assertEqual(len(self.worker_builds()), 2, "the new image is built")
+        order = [w for w in self.order() if w.startswith(("live ", "protocol ", "endpoint "))]
+        self.assertEqual(order[:4], ["live 1", "protocol /hamh/direct/worker-python-protocol/v2", "endpoint v2", "live 2"],
+                         "the first pass holds live on version 1; the parameter and v2 come before live moves to version 2")
+        self.assertEqual(self.ssm()["/hamh/direct/worker-python-protocol/v2"], self.PROTOCOL)
+
+    def test_i1247_active_runs_keep_their_runtime_until_they_end(self) -> None:
+        self.versioned_stage()
+        self.pinned(**{"01K5RUNA": self.PROTOCOL})
+        self.assert_kept_v1(self.allow("--bump-worker-version"), "2")
+        # a second update with the run still RUNNING keeps v1
+        self.assert_kept_v1(self.allow("--bump-worker-version"), "3")
+        # the run ends: the next deploy deletes v1 (v3 serves live, v2 is the rollback target)
+        self.running()
+        proc = self.allow("--bump-worker-version")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("v1", self.endpoints())
+        self.assertIn("deploy: endpoint v1 deleted (no running run pins it)", proc.stdout)
+
+    def test_i1247_the_guard_refuses_only_a_run_whose_worker_the_stage_can_no_longer_serve(self) -> None:
+        self.versioned_stage()
+        words = "run 01K5RUNA is pinned to v1, whose worker the stage can no longer serve; wait until it ends, then deploy again"
+        # its image protocol is older than the oldest row of the table
+        self.pinned(**{"01K5RUNA": "1.75.0"})
+        n = len(self.deploys())
+        line = self.assert_refused(self.allow("--bump-worker-version"), "guard")
+        self.assertTrue(line.endswith(":: " + words), line)
+        # its image is no longer in the repository
+        self.pinned(**{"01K5RUNA": self.PROTOCOL})
+        image = json.loads((self.state / "versions.json").read_text())[self.WORKER_RID]["images"]["1"]
+        (self.state / "images-gone.json").write_text(json.dumps([image.split("@", 1)[1]]))
+        line = self.assert_refused(self.allow("--bump-worker-version"), "guard")
+        self.assertTrue(line.endswith(":: " + words), line)
+        (self.state / "images-gone.json").unlink()
+        # the deploy would roll the services back below the newest image protocol a running run is pinned to
+        self.pinned(**{"01K5RUNA": "1.99.0"})
+        line = self.assert_refused(self.allow("--bump-worker-version"), "guard")
+        self.assertTrue(line.endswith(":: " + words), line)
+        # a run of a release before the image protocol was recorded: its Run item names no imageProtocol
+        self.pinned(**{"01K5RUNA": ""})
+        line = self.assert_refused(self.allow("--bump-worker-version"), "guard")
+        self.assertTrue(line.endswith(":: " + words), line)
+        # a Run item that cannot be read: the deploy cannot tell which endpoint to keep
+        self.pinned(**{"01K5RUNA": self.PROTOCOL})
+        (self.state / "pins-unreadable.json").write_text(json.dumps(["01K5RUNA"]))
+        line = self.assert_refused(self.allow("--bump-worker-version"), "pin-unknown")
+        self.assertIn(":: run 01K5RUNA: pin unknown (its Run item could not be read: dynamodb get-item: ", line)
+        self.assertEqual(len(self.deploys()), n, "no refusal deployed a stack")
+        self.assertEqual(self.ssm()["/hamh/direct/worker-revision"], "0")
+
+    def test_i1247_a_plain_update_with_active_runs_is_still_refused_as_before(self) -> None:
+        # The guard of the plain update does not change until the live check of the design: the same refusal, the same lines, the same reads.
+        self.versioned_stage()
+        self.pinned(**{"01K5RUNA": self.PROTOCOL})
+        n = len(self.deploys())
+        proc = self.run_deploy("--stage", "direct", "--bump-worker-version")
+        self.assertEqual(self.assert_refused(proc, "guard"),
+                         "DEPLOY-REFUSED reason=guard wait=yes stage=unchanged :: 1 running run(s) on hamh-direct-run pin the worker runtime: 01K5RUNA. "
+                         "Wait until they end, then deploy again.")
+        self.assertEqual(proc.stdout.strip().splitlines()[-2],
+                         "deploy: run 01K5RUNA is pinned to v1 (version 1): it stays on version 1, and the deploy keeps v1 while the run runs")
+        self.assertEqual(len(self.deploys()), n)
+        self.assertTrue(all(r[r.index("--projection-expression") + 1] == "runtimeEndpoint, runtimeVersion" for r in self.pin_reads()))
+
+    def test_i1247_a_lock_that_lets_runs_start_keeps_its_refusal_under_the_new_rule(self) -> None:
+        # `./setup.sh --update --allow-active-runs --allow-new-runs` writes both lines; the `new-runs` refusal stays until the default flips (the design drops it then).
+        self.versioned_stage()
+        self.pinned(**{"01K5RUNA": self.PROTOCOL})
+        n = len(self.deploys())
+        self.assert_refused(self.allow("--bump-worker-version", extra=("starts=yes",)), "new-runs")
+        self.assertEqual(len(self.deploys()), n)
+
+    def test_i1247_check_guard_under_allow_active_runs_answers_with_the_new_refusals(self) -> None:
+        self.versioned_stage()
+        self.pinned(**{"01K5RUNA": self.PROTOCOL})
+        proc = self.run_deploy("--stage", "direct", "--check-guard", self.ALLOW)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.last(proc), "DEPLOY-GUARD PASS stage=direct running=1")
+        self.assertEqual([ln for ln in proc.stdout.splitlines() if ln.startswith("deploy: run ")], [], "no pin lines")
+        self.pinned(**{"01K5RUNA": "1.75.0"})
+        proc = self.run_deploy("--stage", "direct", "--check-guard", self.ALLOW)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(self.last(proc), "DEPLOY-FAIL guard run 01K5RUNA is pinned to v1, whose worker the stage can no longer serve; wait until it ends, "
+                                          "then deploy again")
 
     def test_a_new_worker_image_while_runs_are_active_is_refused_before_the_image_build(self) -> None:
         first = self.run_deploy("--stage", "direct")

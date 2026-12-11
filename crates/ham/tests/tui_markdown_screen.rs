@@ -100,7 +100,7 @@ fn the_persons_words_and_the_tool_calls_are_drawn_as_written() {
         "objective": "Build a **todo** API", "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    app.update(Msg::Detail(Ok(d)));
+    app.update(Msg::Detail(Ok(Box::new(d))));
     let text = screen(&app);
     assert!(text.contains("Build a **todo** API"), "{text}");
     assert!(text.contains("echo **x**"), "{text}");

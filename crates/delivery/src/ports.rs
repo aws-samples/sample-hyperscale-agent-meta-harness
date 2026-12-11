@@ -2,6 +2,7 @@
 //! use fakes. CodeCommit is in `crate::gateway`, the only module that calls it.
 
 use crate::error::DeliveryError;
+use crate::follow_up::FollowUpIntent;
 use harness_protocol::store::{ArtifactItem, RepoAllowItem};
 use harness_protocol::target::RepoTarget;
 use std::future::Future;
@@ -70,4 +71,20 @@ pub trait Artifacts: Send + Sync {
         &self,
         item: &ArtifactItem,
     ) -> impl Future<Output = Result<(), DeliveryError>> + Send;
+}
+
+/// Issue 455: the follow-up intent record of a run (`FOLLOWUP#<runId>` / `META` in the harness table), which the repo-gateway writes once
+/// before it opens a follow-up's pull request and a retry reads.
+pub trait FollowUpIntents: Send + Sync {
+    /// The run's record, read consistently; `None` when it has none.
+    fn follow_up_intent(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Result<Option<FollowUpIntent>, DeliveryError>> + Send;
+    /// Writes the record only when the run has none (the pattern of [`Allowlist::add_repo_allow`]); `Some` is the record already there,
+    /// which the caller compares. A write that fails is `Unavailable`.
+    fn put_follow_up_intent(
+        &self,
+        item: &FollowUpIntent,
+    ) -> impl Future<Output = Result<Option<FollowUpIntent>, DeliveryError>> + Send;
 }

@@ -136,7 +136,8 @@ pub fn tools_list_result() -> Value {
 
 // ---- code_search --------------------------------------------------------------------------------------------------------
 
-/// The arguments of `code_search`. Strict: an unknown member is refused. Optional members are left out when absent, and the accessors give the
+/// The arguments of `code_search`. Strict: an unknown member is refused; [`CodeSearchInput::from_arguments`] also takes the snake_case spelling of
+/// a member, which no schema shows. Optional members are left out when absent, and the accessors give the
 /// default. Parse a model's arguments with [`CodeSearchInput::from_arguments`], which answers in plain words and never repeats a value.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -190,21 +191,41 @@ enum Kind {
     TextList,
 }
 
-/// Every member of `code_search`, in the order the model sees them in the error text. `from_arguments` and the schema agree on this list
-/// (`tests/tools_table.rs` drives the schema's bounds through the parser).
-const MEMBERS: [(&str, Kind); 11] = [
-    ("pattern", Kind::Text),
-    ("fixed", Kind::Flag),
-    ("paths", Kind::TextList),
-    ("glob", Kind::TextList),
-    ("maxResults", Kind::Number(1, MAX_RESULTS as u64)),
-    ("maxPerFile", Kind::Number(1, MAX_PER_FILE as u64)),
-    ("filesOnly", Kind::Flag),
-    ("count", Kind::Flag),
-    ("context", Kind::Number(0, MAX_CONTEXT as u64)),
-    ("includeHidden", Kind::Flag),
-    ("includeIgnored", Kind::Flag),
+/// Every member of `code_search`, in the order the model sees them in the error text: the published camelCase name, the snake_case spelling
+/// [`CodeSearchInput::from_arguments`] also takes for it, and its kind. `from_arguments`
+/// and the schema agree on the names (`tests/tools_table.rs` drives the schema's bounds through the parser); the snake_case spellings appear in
+/// no schema.
+const MEMBERS: [(&str, &str, Kind); 11] = [
+    ("pattern", "pattern", Kind::Text),
+    ("fixed", "fixed", Kind::Flag),
+    ("paths", "paths", Kind::TextList),
+    ("glob", "glob", Kind::TextList),
+    (
+        "maxResults",
+        "max_results",
+        Kind::Number(1, MAX_RESULTS as u64),
+    ),
+    (
+        "maxPerFile",
+        "max_per_file",
+        Kind::Number(1, MAX_PER_FILE as u64),
+    ),
+    ("filesOnly", "files_only", Kind::Flag),
+    ("count", "count", Kind::Flag),
+    ("context", "context", Kind::Number(0, MAX_CONTEXT as u64)),
+    ("includeHidden", "include_hidden", Kind::Flag),
+    ("includeIgnored", "include_ignored", Kind::Flag),
 ];
+
+/// The longest member name a refusal repeats. A longer name, or one with another character than an ASCII letter, a digit or `_`, may carry a
+/// value (`token=...`), so the refusal says "a member" instead.
+pub const MAX_NAMED_MEMBER_CHARS: usize = 40;
+
+/// Whether a refusal may repeat this member name: 1 to [`MAX_NAMED_MEMBER_CHARS`] ASCII letters, digits and `_`.
+fn is_nameable(name: &str) -> bool {
+    (1..=MAX_NAMED_MEMBER_CHARS).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
 
 /// Why a call's arguments were refused. The text names the member and the rule and never repeats a value: a pattern may be a secret, and the text
 /// of a refusal must be safe to show anywhere. The server puts it after `error: usage: `.
@@ -247,32 +268,62 @@ impl fmt::Display for ToolInputError {
 impl std::error::Error for ToolInputError {}
 
 impl CodeSearchInput {
-    /// The arguments of a `tools/call`: an object whose members are those of [`MEMBERS`]. `null` stands for a member left out. The check names the
-    /// first member that is wrong, in the order: not an object, unknown member, missing pattern, wrong type, then the limits of [`Self::validate`].
+    /// The arguments of a `tools/call`: an object whose members are those of [`MEMBERS`], each under its camelCase name or its snake_case
+    /// spelling. `null` stands for a member left out. The check names the first
+    /// member that is wrong, in the order: not an object, unknown member (named when [`is_nameable`], with the allowed names), both spellings of
+    /// one member (both named), missing pattern, wrong type (named as it was sent), then the limits of [`Self::validate`]. No text holds a value.
     pub fn from_arguments(arguments: &Value) -> Result<Self, ToolInputError> {
         let Some(object) = arguments.as_object() else {
             return Err(ToolInputError::whole("arguments must be an object"));
         };
-        let mut kept = Map::new();
+        // camelCase name -> (the spelling that was sent, its value).
+        let mut sent: BTreeMap<&'static str, (&'static str, &Value)> = BTreeMap::new();
         for (key, value) in object {
-            if !MEMBERS.iter().any(|(name, _)| *name == key.as_str()) {
-                let allowed: Vec<&str> = MEMBERS.iter().map(|(n, _)| *n).collect();
+            let Some((camel, spelled)) = MEMBERS.iter().find_map(|(camel, snake, _)| {
+                [*camel, *snake]
+                    .into_iter()
+                    .find(|s| *s == key.as_str())
+                    .map(|s| (*camel, s))
+            }) else {
+                let allowed: Vec<&str> = MEMBERS.iter().map(|(n, _, _)| *n).collect();
+                let unknown = if is_nameable(key) {
+                    format!("unknown member {key}")
+                } else {
+                    "unknown member: a member whose name is not shown".to_string()
+                };
                 return Err(ToolInputError::whole(format!(
-                    "unknown member (allowed: {})",
+                    "{unknown} (allowed: {})",
                     allowed.join(", ")
                 )));
+            };
+            // A map has each key once, so a second hit on one member is its other spelling.
+            if sent.contains_key(camel) {
+                let snake = MEMBERS
+                    .iter()
+                    .find(|(c, _, _)| *c == camel)
+                    .map_or(camel, |(_, s, _)| *s);
+                return Err(ToolInputError::whole(format!(
+                    "{camel} and {snake} are one member; send one of them"
+                )));
             }
+            sent.insert(camel, (spelled, value));
+        }
+        let mut kept = Map::new();
+        let mut spelling: BTreeMap<&'static str, &'static str> = BTreeMap::new();
+        for (camel, (spelled, value)) in sent {
+            spelling.insert(camel, spelled);
             if !value.is_null() {
-                kept.insert(key.clone(), value.clone());
+                kept.insert(camel.to_string(), value.clone());
             }
         }
         if !kept.contains_key("pattern") {
             return Err(ToolInputError::member("pattern", "is required"));
         }
-        for (name, kind) in MEMBERS {
-            let Some(value) = kept.get(name) else {
+        for (camel, _, kind) in MEMBERS {
+            let Some(value) = kept.get(camel) else {
                 continue;
             };
+            let name = spelling.get(camel).copied().unwrap_or(camel);
             let ok = match kind {
                 Kind::Text => value.is_string(),
                 Kind::Flag => value.is_boolean(),

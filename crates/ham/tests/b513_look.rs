@@ -388,6 +388,20 @@ fn b513_look_is_off_and_starts_no_process() {
     let table = format!(
         "\n[[backend]]\nalias = \"lab\"\napiEndpoint = \"{ENDPOINT}\"\nregion = \"us-east-1\"\nawsProfile = \"lab\"\n"
     );
+    // Issue 1270: `ham update` updates every backend, so a config with `[[backend]]` tables gets a look like any other.
+    for (what, config) in [
+        ("two backends", format!("{plain}{table}")),
+        (
+            "one backend in a [[backend]] table",
+            format!("configVersion = 1\nupdateSource = \"{source}\"\n{table}"),
+        ),
+    ] {
+        assert_eq!(
+            look_source(&env_with("b513-src-tables", Some(&config), &[])),
+            Ok(Some(source.to_string())),
+            "{what}"
+        );
+    }
     let cases: Vec<OffCase> = vec![
         (
             "update_source is off",
@@ -422,12 +436,6 @@ fn b513_look_is_off_and_starts_no_process() {
             "the variable wins over a file that says on",
             on.clone(),
             vec![("HAMH_NO_UPDATE_NOTICE", "yes")],
-        ),
-        ("two backends", format!("{plain}{table}"), vec![]),
-        (
-            "one backend in a [[backend]] table",
-            format!("configVersion = 1\nupdateSource = \"{source}\"\n{table}"),
-            vec![],
         ),
         (
             "the variable switches the look off whatever the file holds",

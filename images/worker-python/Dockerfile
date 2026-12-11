@@ -2,7 +2,8 @@
 # the JDK, Maven and the slim Rust toolchain with the C toolchain it links through.
 # Built only by images/codebuild/worker-python.yml on CodeBuild ARM, which first places the pinned
 # binaries under build/: agentd (cross-built for aarch64 glibc 2.34), the
-# promoted Cline fork artifact, the pinned OpenCode 2.2.6 release binary, and the gitleaks 8.30.1 and
+# promoted Cline fork artifact, the pinned OpenCode 2.2.6 release binary, the pinned Codex 0.172.0 release binary with
+# the bundle of its ACP adapter codex-acp 2.13.0, and the gitleaks 8.30.1 and
 # uv 0.12.18 release binaries for the tool set. Every binary is checked against its SHA-256
 # here; no image build compiles the Cline fork. Binaries are copied with their final mode and the
 # build inputs are bind-mounted, so no layer rewrites or keeps them.
@@ -11,6 +12,8 @@ FROM public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:381352c430f36d8aa6b8b670
 ARG AGENTD_SHA256
 ARG CLINE_SHA256
 ARG OPENCODE_SHA256
+ARG CODEX_SHA256
+ARG CODEX_ACP_SHA256
 ARG GITLEAKS_SHA256
 ARG UV_SHA256
 ARG RG_SHA256
@@ -67,9 +70,26 @@ COPY --chmod=0444 build/plugins/goal/LICENSE /opt/harness/licenses/Apache-2.0-Cl
 RUN --mount=type=bind,source=build,target=/build \
     install -m 0755 /build/opencode /opt/harness/bin/opencode
 
+# Codex is two pinned artifacts that move as a pair: the Codex 0.172.0 musl binary (about 300 MiB unpacked) and the bundle of its ACP adapter
+# codex-acp 2.13.0, which the image's pinned Node runs with CODEX_PATH pointing at the binary. Both come from the bind mount, so no layer keeps a second
+# copy. No engine profile selects Codex yet. Both are Apache-2.0: the adapter's own LICENSE (the same checked tarball) is the licence text of both.
+RUN --mount=type=bind,source=build,target=/build \
+    install -m 0755 /build/codex /opt/harness/bin/codex \
+    && install -D -m 0444 /build/codex-acp/index.js /opt/harness/engine/codex-acp/index.js \
+    && install -D -m 0444 /build/codex-acp/LICENSE /opt/harness/licenses/Apache-2.0-codex-acp.txt
+
+# The Codex lock layer: Codex reads the system requirements file as a layer a session's config.toml cannot override, and the
+# engine's user (agent, in the uid mode) cannot write a file of root's, so the telemetry, update and feature switches it sets stay off
+# (images/worker-python/AGENTS.md). COPY's default owner is root; the RUN fails the build when the file or its folder is not root's
+# or the file is writable by anyone.
+COPY --chmod=0444 images/worker-python/codex/requirements.toml /etc/codex/requirements.toml
+RUN test "$(stat -c '%U:%G %a' /etc/codex/requirements.toml)" = "root:root 444" && test "$(stat -c '%U:%G %a' /etc/codex)" = "root:root 755"
+
 RUN cd /opt/harness/bin \
     && test -n "$AGENTD_SHA256" && test -n "$CLINE_SHA256" && test -n "$OPENCODE_SHA256" \
     && printf '%s  agentd\n%s  cline\n%s  opencode\n' "$AGENTD_SHA256" "$CLINE_SHA256" "$OPENCODE_SHA256" | sha256sum -c - \
+    && test -n "$CODEX_SHA256" && test -n "$CODEX_ACP_SHA256" \
+    && printf '%s  /opt/harness/bin/codex\n%s  /opt/harness/engine/codex-acp/index.js\n' "$CODEX_SHA256" "$CODEX_ACP_SHA256" | sha256sum -c - \
     && mkdir -p /run/agentd /var/lib/agentd /mnt/workspace
 
 # The engine's shell tools: ripgrep (OpenCode's glob and grep run it), and a python3 that is 3.12
@@ -102,8 +122,8 @@ RUN --mount=type=bind,source=build,target=/build --mount=type=bind,source=images
          && rustc --version && cargo --version && cargo nextest --version && cargo clippy --version && cargo fmt --version; \
        fi \
     && chmod -R go-w /opt/harness/gate-tools \
-    && printf '{"agentd":"%s","cline":"%s","opencode":"%s","gitleaks":"%s","uv":"%s","gateTools":"%s","langTools":"%s","services":"%s","source":"%s"}\n' \
-         "$AGENTD_SHA256" "$CLINE_SHA256" "$OPENCODE_SHA256" "$GITLEAKS_SHA256" "$UV_SHA256" \
+    && printf '{"agentd":"%s","cline":"%s","opencode":"%s","codex":"%s","codexAcp":"%s","gitleaks":"%s","uv":"%s","gateTools":"%s","langTools":"%s","services":"%s","source":"%s"}\n' \
+         "$AGENTD_SHA256" "$CLINE_SHA256" "$OPENCODE_SHA256" "$CODEX_SHA256" "$CODEX_ACP_SHA256" "$GITLEAKS_SHA256" "$UV_SHA256" \
          "$(sha256sum /opt/harness/gate-tools/manifest.json | cut -d' ' -f1)" \
          "$(sha256sum /opt/harness/gate-tools/lang/manifest.json | cut -d' ' -f1)" "$(sha256sum /opt/harness/services/manifest.json | cut -d' ' -f1)" "$SOURCE_SHA" > /opt/harness/pins.json
 
@@ -135,6 +155,7 @@ COPY --chmod=0755 images/worker-python/ham-nobody-exec /opt/harness/bin/ham-nobo
 
 LABEL org.opencontainers.image.revision=$SOURCE_SHA \
       harness.pins.cline=$CLINE_SHA256 harness.pins.opencode=$OPENCODE_SHA256 harness.pins.agentd=$AGENTD_SHA256 \
+      harness.pins.codex=$CODEX_SHA256 harness.pins.codex-acp=$CODEX_ACP_SHA256 \
       harness.family=$LANG_FAMILY
 
 ENV AGENTD_LISTEN=0.0.0.0:8080 \

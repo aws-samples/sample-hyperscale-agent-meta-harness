@@ -168,6 +168,45 @@ class ValidateCase(unittest.TestCase):
         self.assertTrue(any("without member" in p for p in problems('schema = "1"\nname = "o"\nkind = "release-asset"\nlicense = "MIT"\nrecipe = "none"\n[assets.any]\nurl = "https://x.example/a"\nsha256 = "%s"\nmember_sha256 = "%s"\n' % (H64, H64), "o")))
 
 
+class I524CodexCase(unittest.TestCase):
+    """Codex and its ACP adapter codex-acp: two source files of one engine that move as a pair, each pinned by SHA-256."""
+
+    SOURCES = ROOT / "engine" / "sources"
+
+    def test_i524_the_lint_accepts_codex_and_codex_acp(self) -> None:
+        codex = es.load(self.SOURCES / "codex.toml")
+        acp = es.load(self.SOURCES / "codex-acp.toml")
+        for src in (codex, acp):
+            self.assertEqual((src.kind, src.license, src.recipe), ("release-asset", "Apache-2.0", "none"), src.name)
+        self.assertRegex(codex.raw["version"], r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        self.assertEqual(sorted(codex.table("assets")), ["linux-arm64", "linux-x64"])
+        self.assertEqual(codex.asset("linux-arm64")["member"], "codex-aarch64-unknown-linux-musl")
+        self.assertEqual(codex.asset("linux-x64")["member"], "codex-x86_64-unknown-linux-musl")
+        self.assertRegex(acp.raw["version"], r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        # The bundle is platform-independent JavaScript: one [assets.any] table serves every platform.
+        self.assertEqual(sorted(acp.table("assets")), ["any"])
+        self.assertEqual(acp.asset("linux-arm64")["member"], "package/dist/index.js")
+        self.assertEqual(acp.asset("linux-x64"), acp.asset("linux-arm64"))
+
+    def test_i524_the_lint_refuses_an_abbreviated_hash_in_either_file(self) -> None:
+        for stem in ("codex", "codex-acp"):
+            text = (self.SOURCES / ("%s.toml" % stem)).read_text()
+            self.assertEqual(problems(text, stem), [], stem)
+            for plat, table in es.parse(text)["assets"].items():
+                for key in ("sha256", "member_sha256"):
+                    full = table[key]
+                    short = text.replace('%s = "%s"' % (key, full), '%s = "%s"' % (key, full[:12]), 1)
+                    self.assertNotEqual(short, text, (stem, plat, key))
+                    self.assertTrue(any("%s must be a SHA-256" % key in p for p in problems(short, stem)), (stem, plat, key))
+
+    def test_i524_a_member_may_name_a_folder_but_never_leave_the_archive(self) -> None:
+        ok = RELEASE.replace("package/bin/esbuild", "package/dist/index.js")
+        self.assertEqual(problems(ok, "esbuild"), [])
+        for bad in ("package/../index.js", "../index.js", "/package/dist/index.js"):
+            found = problems(RELEASE.replace("package/bin/esbuild", bad, 1), "esbuild")
+            self.assertTrue(any("member" in p for p in found), (bad, found))
+
+
 class RewriteCase(unittest.TestCase):
     def test_a_top_level_and_a_table_value_change_in_place_and_everything_else_stays(self) -> None:
         out = es.rewrite(GIT_TAG, "source", "commit", "f" * 40)
@@ -197,7 +236,7 @@ class RepositoryCase(unittest.TestCase):
         d = ROOT / "engine" / "sources"
         self.assertTrue(d.is_dir(), "engine/sources/ holds the source files")
         found = es.load_all(d)
-        self.assertEqual(sorted(found), ["cline", "esbuild", "goal-plugin", "opencode"])
+        self.assertEqual(sorted(found), ["cline", "codex", "codex-acp", "esbuild", "goal-plugin", "opencode"])
 
     def test_every_source_declares_a_recipe_the_fetch_knows_and_a_licence(self) -> None:
         for name, src in es.load_all(ROOT / "engine" / "sources").items():

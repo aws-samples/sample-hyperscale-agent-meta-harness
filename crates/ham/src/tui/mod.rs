@@ -5,6 +5,7 @@
 
 pub mod agent_table;
 mod app;
+mod backend_models;
 pub mod burst;
 pub mod chat;
 pub mod chat_search;
@@ -28,6 +29,7 @@ pub mod reader;
 mod rung;
 pub mod runs_table;
 pub mod runs_view;
+pub mod search_merge;
 pub mod select;
 pub mod session;
 pub mod settings;
@@ -141,6 +143,22 @@ pub async fn perform_with_env<P: ControlPlane>(
                 .await
                 .map_err(|e| e.to_string()),
         ),
+        // Issue 1271: the models of the backend the New run form picks, within the deadline of a read the person asked for.
+        Effect::ReadStageModels { backend } => {
+            let result = match tokio::time::timeout(
+                crate::api_multi::MANUAL_DEADLINE,
+                api.on(&backend).direct_models(),
+            )
+            .await
+            {
+                Ok(r) => r.map_err(|e| e.to_string()),
+                Err(_) => Err(format!(
+                    "no answer in {} s",
+                    crate::api_multi::MANUAL_DEADLINE.as_secs()
+                )),
+            };
+            Msg::StageModels { backend, result }
+        }
         Effect::RefreshRuns(how) => {
             Msg::RunsIndexed(api.read_runs_indexed(how).await.map_err(|e| e.to_string()))
         }
@@ -248,9 +266,12 @@ pub async fn perform_with_env<P: ControlPlane>(
             .await;
             Msg::Opened(result)
         }
-        Effect::LoadDetail { run_id } => {
-            Msg::Detail(api.get_run(&run_id).await.map_err(|e| e.to_string()))
-        }
+        Effect::LoadDetail { run_id } => Msg::Detail(
+            api.get_run(&run_id)
+                .await
+                .map(Box::new)
+                .map_err(|e| e.to_string()),
+        ),
         // The name of a run is a label: a read that fails is no event, the schedule asks again (`run_name.rs`).
         Effect::ReadRunName { run_id } => {
             let name = api.run_name_of(&run_id).await.ok().flatten();

@@ -4,8 +4,12 @@
 //! assembled at run time.
 #![allow(clippy::unwrap_used)]
 
+#[allow(unused_imports)]
+use crate::thread_clock;
+
 use ham_core::engine_file::{self, Disk, EngineFile, MAX_BYTES, Reading};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use thread_clock::ThreadClock;
 
 const ENGINE: &str = "cline";
 
@@ -54,7 +58,7 @@ fn size_shape_and_type_caps() {
     );
 
     // Many short keys finish in bounded time: 16,000 of them do not fit the cap, and 10,000 that do are refused by the size of the member.
-    let started = Instant::now();
+    let started = ThreadClock::start();
     let names: Vec<String> = (0..17_000usize)
         .map(|i| {
             let (a, b, c) = (i / 676, (i / 26) % 26, i % 26);
@@ -83,8 +87,9 @@ fn size_shape_and_type_caps() {
     assert_eq!(codes(&r), ["too_large"], "9,000 keys that fit the file cap");
     assert!(
         started.elapsed() < Duration::from_secs(5),
-        "took {:?}",
-        started.elapsed()
+        "took {:?} ({})",
+        started.elapsed(),
+        started.what()
     );
 
     // NUL, a byte-order mark and bytes that are not UTF-8.

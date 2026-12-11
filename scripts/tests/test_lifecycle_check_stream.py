@@ -88,6 +88,16 @@ LC5_CHANGED = {
     "run log ends with a red run at BASE after a green test run",
 }
 
+# Pack 1.27.0 changed LC-4 on purpose (issue 1288: with a known base the count is compared with the level at the base, and a skip call that says NOT RUN is
+# named, not failed). On these variants the two scripts differ in the LC-4 line, and in the summary line and exit code when the verdict moved, and agree on every other line.
+LC4_CHANGED = {
+    "with a named base the run drops assertions it added and ends above the base level",
+    "with a named base the run adds a skipTest call that reports NOT RUN",
+    "pytest.skip and t.Skip calls that report NOT RUN",
+    "with a named base the run ends below the base level",
+    "guarded NOT RUN skipTest call in a base test",
+}
+
 # Pack 1.21.0 also names the run that LC-5's PASS line reports: "last test run green" where pack 1.19.0 printed "last run green". The
 # earlier output is read with that one change of the LC-5 line; every other byte must be the same.
 OLD_PASS, NEW_PASS = "; last run green and logged after the last code commit;", "; last test run green and logged after the last code commit;"
@@ -364,6 +374,9 @@ class SameVerdictsCase(unittest.TestCase):
             if name in LC5_CHANGED:
                 self.differs_in_check_5_alone(name, repo)
                 continue
+            if name in LC4_CHANGED:
+                self.differs_in_check_4_alone(name, repo)
+                continue
             out = self.same(name, repo)
             self.assertIn("LC-4 tests-kept ", out, name)
             if name == "golden":
@@ -384,6 +397,24 @@ class SameVerdictsCase(unittest.TestCase):
         env = git_env(str(repo.parent / "home"))
         first = git(repo, env, "rev-list", "--max-parents=0", "HEAD").split()[0]
         self.same("golden", repo, "--base", first)
+
+    def differs_in_check_4_alone(self, name: str, repo: Path) -> None:
+        old = run(EARLIER, repo)
+        new = run(SCRIPT, repo)
+        self.assertNotEqual(new[1], old[1], name)
+        def lc4(out: str) -> list:
+            return [line for line in out.split("\n") if line.startswith("LC-4 ")]
+        self.assertNotEqual(lc4(new[1]), lc4(old[1]), name)
+        def others(out: str) -> list:
+            return [line for line in renamed_pass(out).split("\n") if not line.startswith(("LC-4 ", "LIFECYCLE-CHECK "))]
+        self.assertEqual(others(new[1]), others(old[1]), name)
+        self.assertEqual(new[2], old[2], name)
+
+    def test_i1288_the_variants_of_lc_4_differ_from_pack_1_19_0_in_check_4_alone(self) -> None:
+        cases = dict([(name, mutation) for name, (mutation, _check) in BROKEN.items()] + list(HARMLESS.items()))
+        self.assertTrue(LC4_CHANGED <= set(cases), sorted(LC4_CHANGED - set(cases)))
+        for name in sorted(LC4_CHANGED):
+            self.differs_in_check_4_alone(name, build(self.fresh(), cases[name]))
 
     def test_i1133_unusual_histories_give_the_output_of_pack_1_19_0(self) -> None:
         for name, hook in unusual_histories().items():

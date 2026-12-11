@@ -28,6 +28,10 @@ const RUNS: [&str; 3] = [
 
 fn summary(id: &str) -> RunSummary {
     RunSummary {
+        start_tags: Vec::new(),
+        schedule: None,
+        scheduled_from: None,
+        external_ref: None,
         base_ref: None,
         session_silent_since: None,
         start_when: None,

@@ -34,10 +34,14 @@ type Stmt = { Sid?: string; Effect: string; Action: string | string[]; Resource:
 
 const list = (v: string | string[] | undefined): string[] => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
 
+/** The statements of a role: its inline policies, then those of the stack's managed policies attached to it (Roles names its Ref). */
 function statements(t: Template, roleName: string): Stmt[] {
-  const roles = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any).filter((p) => p.RoleName === roleName);
+  const roles = Object.entries(resourcesOf(t, "AWS::IAM::Role")).filter(([, r]) => (r.Properties as any).RoleName === roleName);
   expect(roles, roleName).toHaveLength(1);
-  return roles[0].Policies.flatMap((p: any) => p.PolicyDocument.Statement);
+  const [roleId, role] = roles[0];
+  const attached = Object.values(resourcesOf(t, "AWS::IAM::ManagedPolicy")).map((r) => r.Properties as any)
+    .filter((p) => (p.Roles ?? []).some((x: unknown) => JSON.stringify(x) === JSON.stringify({ Ref: roleId })));
+  return [...(role.Properties as any).Policies.flatMap((p: any) => p.PolicyDocument.Statement), ...attached.flatMap((p) => p.PolicyDocument.Statement)];
 }
 
 const sid = (stmts: Stmt[], s: string): Stmt => {
@@ -310,7 +314,10 @@ describe("repo-gateway role", () => {
     expect(get.Action).toBe("s3:GetObject");
     expect(get.Resource).toBe(`${BUCKET}/runs/*/deliverable/verified.bundle`);
     expect(allowed(st).filter((x) => x.startsWith("s3:")).sort()).toEqual(["s3:GetObject", "s3:PutObject"]);
-    expect(allowed(st).filter((x) => x.startsWith("dynamodb:")).sort()).toEqual(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]);
+    // Issue 455: the follow-up intent record adds one GetItem and one PutItem (FollowUpIntents, its own key family; the next tests).
+    expect(allowed(st).filter((x) => x.startsWith("dynamodb:")).sort()).toEqual([
+      "dynamodb:GetItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
+    ]);
   });
 
   test("writes allowlist items only for the new-repo names it creates (the harness's own entries)", () => {
@@ -323,6 +330,42 @@ describe("repo-gateway role", () => {
     const i = sid(st, "AllowlistIndex");
     expect(i.Action).toBe("dynamodb:UpdateItem");
     expect(i.Condition).toEqual({ "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["REPOALLOW#INDEX"] } });
+  });
+
+  test("i455: reads and writes the follow-up intent record of a run and no other item", () => {
+    // Issue 455: the record FOLLOWUP#<runId> / META that a follow-up's first delivery attempt writes before it opens the pull request,
+    // and a retry reads. One statement, two actions, the record's key family only.
+    const f = sid(st, "FollowUpIntents");
+    expect(f.Effect).toBe("Allow");
+    expect(list(f.Action).sort()).toEqual(["dynamodb:GetItem", "dynamodb:PutItem"]);
+    expect(f.Resource).toBe(`arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/hamh-direct-harness`);
+    expect(f.Condition).toEqual({ "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["FOLLOWUP#*"] } });
+    // The only statements of the role that write an item: the harness's allowlist entries, their listing and this record.
+    const writers = st.filter((x) => x.Effect === "Allow" && list(x.Action).some((a) => /^dynamodb:(Put|Update|Delete|Batch)/.test(a)));
+    expect(writers.map((x) => x.Sid).sort()).toEqual(["AllowlistIndex", "AllowlistNewRepositories", "FollowUpIntents"]);
+    expect(st.filter((x) => JSON.stringify(x.Condition ?? {}).includes("FOLLOWUP#")).map((x) => x.Sid)).toEqual(["FollowUpIntents"]);
+  });
+
+  test("d457fix: the follow-up intent grant is a managed policy attached to repo-gateway alone, outside the role's inline policies", () => {
+    // Review of run D457: with FollowUpIntents inline the role's inline policies passed the 9,500-character margin of
+    // test/delivery-repo-names.test.ts. A customer managed policy has a quota of its own (6,144 characters) and leaves the inline budget as it was.
+    for (const tpl of [template("direct", "delivery"), withImage("direct", IMAGE)]) {
+      const json = tpl.toJSON() as { Resources: Record<string, { Type: string; Properties: any; DependsOn?: string | string[] }> };
+      const roleId = Object.entries(json.Resources).find(([, r]) => r.Type === "AWS::IAM::Role" && r.Properties.RoleName === "hamh-direct-repo-gateway")![0];
+      const policies = Object.entries(json.Resources).filter(([, r]) => r.Type === "AWS::IAM::ManagedPolicy");
+      expect(policies.map(([, r]) => r.Properties.ManagedPolicyName)).toEqual(["hamh-direct-repo-gateway-follow-up"]);
+      const [policyId, policy] = policies[0];
+      expect(policy.Properties.Roles).toEqual([{ Ref: roleId }]);
+      expect(policy.Properties.Users).toBeUndefined();
+      expect(policy.Properties.Groups).toBeUndefined();
+      expect(policy.Properties.PolicyDocument.Statement.map((s: Stmt) => s.Sid)).toEqual(["FollowUpIntents"]);
+      expect(JSON.stringify(policy.Properties.PolicyDocument).replace(/\s/g, "").length).toBeLessThan(6_144);
+      // No inline copy: the role's own policies do not name the record's key family.
+      expect(JSON.stringify(json.Resources[roleId].Properties.Policies)).not.toContain("FOLLOWUP#");
+      // Phase 2: the function is created after the policy is attached, so no delivery runs without the grant.
+      const fn = Object.values(json.Resources).find((r) => r.Type === "AWS::Lambda::Function" && r.Properties.FunctionName === "hamh-direct-repo-gateway");
+      if (fn) expect(list(fn.DependsOn)).toContain(policyId);
+    }
   });
 });
 
@@ -383,9 +426,9 @@ describe("bundle-validator and packager roles (no secrets, no CodeCommit)", () =
     expect(put.Effect).toBe("Allow");
     expect(put.Action).toBe("s3:PutObject");
     expect(put.Resource).toBe(`${BUCKET}/runs/*/deliverable/changes.json`);
-    // Its writes are the verified bundle and the record, nothing beside the zips.
+    // Its writes are the verified bundle and the records, nothing beside the zips.
     const writers = st.filter((x) => list(x.Action).includes("s3:PutObject"));
-    expect(writers.map((x) => x.Sid).sort()).toEqual(["WriteChangeRecord", "WriteExportRecord", "WriteVerifiedBundle"]);
+    expect(writers.map((x) => x.Sid).sort()).toEqual(["WriteChangeRecord", "WriteExportRecord", "WriteRiskRecord", "WriteVerifiedBundle"]);
     // Issue 470: and the record of a flattened export, at its one key, which no other delivery role may write.
     const exportKey = `${bucketArn("direct")}/runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/export.json`;
     expect(iamAllows(st, "s3:PutObject", exportKey)).toBe(true);
@@ -396,6 +439,23 @@ describe("bundle-validator and packager roles (no secrets, no CodeCommit)", () =
     expect(iamAllows(statements(t, "hamh-direct-packager"), "s3:PutObject", key)).toBe(false);
     expect(iamAllows(statements(t, "hamh-direct-repo-gateway"), "s3:PutObject", key)).toBe(false);
     expect(iamAllows(st, "s3:PutObject", key)).toBe(true);
+  });
+
+  test("i761: bundle-validator writes the risk record of a passing delivery beside the change record, and only that key", () => {
+    // Issue 761 (crates/delivery/src/risk.rs, `risk_key`): the validator writes runs/<run>/deliverable/risk.json after a pass. Without this
+    // grant the write is refused, logged and ignored.
+    const st = statements(t, "hamh-direct-bundle-validator");
+    const put = sid(st, "WriteRiskRecord");
+    expect(put.Effect).toBe("Allow");
+    expect(put.Action).toBe("s3:PutObject");
+    expect(put.Resource).toBe(`${BUCKET}/runs/*/deliverable/risk.json`);
+    expect(put.Condition).toBeUndefined();
+    const key = `${bucketArn("direct")}/runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/risk.json`;
+    expect(iamAllows(st, "s3:PutObject", key)).toBe(true);
+    expect(iamAllows(statements(t, "hamh-direct-packager"), "s3:PutObject", key)).toBe(false);
+    expect(iamAllows(statements(t, "hamh-direct-repo-gateway"), "s3:PutObject", key)).toBe(false);
+    // The grant names that one key: a neighbour under deliverable/ stays closed.
+    expect(iamAllows(st, "s3:PutObject", `${bucketArn("direct")}/runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/risk.json.bak`)).toBe(false);
   });
 
   test("packager reads the bundle, turn gate reports and evidence, writes only zips and ART items", () => {

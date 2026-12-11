@@ -554,7 +554,9 @@ async fn a_finished_run_or_one_without_a_live_session_refuses_a_new_message() {
     f.set_agents(vec![agent("stopped", &["message.next"])]);
     let (status, v) = post_message(&f, 1, "x").await;
     assert_eq!((status, code(&v)), (409, "no-live-session"));
-    f.set_agents(vec![]);
+    // Issue 1257: an active run with no Agent item has a first session that is starting, and a `next` message to it waits for that
+    // session's first prompt (`tests/i1257_held_run_message.rs`); the run without a live session here is one whose Agent failed.
+    f.set_agents(vec![agent("failed", &["message.next"])]);
     let (status, v) = post_message(&f, 1, "x").await;
     assert_eq!((status, code(&v)), (409, "no-live-session"));
     assert_eq!(f.table.stats().committed, 0, "nothing was stored");
@@ -1019,12 +1021,29 @@ async fn b788_the_refusals_of_a_message_name_the_engine_of_the_run() {
         let mut run = run_item("active");
         run.engine = engine;
         f.runs.lock().unwrap().insert(RUN.into(), run);
-        f.set_agents(vec![]);
+        // Issue 1257: with no Agent item the run's first session is starting; the session that ended is an Agent that stopped.
+        f.set_agents(vec![agent("stopped", &["message.next", "message.now"])]);
         let (status, v) = post_message(&f, 1, "x").await;
         assert_eq!((status, code(&v)), (409, "no-live-session"));
         assert_eq!(
             v["message"],
             format!("the run has no live {name} session to take a message")
+        );
+        // Issue 1257: a `now` message to a run whose first session is starting names the engine too.
+        f.set_agents(vec![]);
+        let (status, v) = call(
+            &f,
+            ME,
+            "POST",
+            &format!("/v1/runs/{RUN}/messages"),
+            &json!({"messageId": mid(3), "text": "x", "mode": "now"}),
+        )
+        .await;
+        assert_eq!((status, code(&v)), (409, "no-live-session"));
+        let text = v["message"].as_str().unwrap();
+        assert!(
+            text.contains(&format!("there is no {name} turn to interrupt")),
+            "{text}"
         );
         // An agent that registered no message control.
         f.set_agents(vec![agent("running", &[])]);
@@ -1035,5 +1054,33 @@ async fn b788_the_refusals_of_a_message_name_the_engine_of_the_run() {
             text.starts_with(&format!("this run's {name} cannot take messages")),
             "{text}"
         );
+    }
+}
+
+/// Issue 1247 part B (design (b), the control-api row of "Tests that prove it"): the Agent item run-session writes for a run lists the
+/// controls of its image's row (`harness_protocol::image_rows`). A run whose row lists no message control gets 409 `no-message-control`;
+/// a run whose row lists them is answered. The refusal is the one control-api always had; what changes is where the list comes from.
+#[tokio::test]
+async fn i1247_a_run_whose_image_row_lists_no_message_control_is_refused_and_one_whose_row_lists_them_is_not()
+ {
+    use harness_protocol::image_rows::{ROWS, Row};
+    let older = Row {
+        protocol: "1.37.0",
+        invocation: &[],
+        slice: &[],
+        request: &[],
+        controls: &[],
+        features: &[],
+        output_pins: false,
+    };
+    let f = Fake::new();
+    f.set_agents(vec![agent("running", older.controls)]);
+    let (status, v) = post_message(&f, 1, "x").await;
+    assert_eq!((status, code(&v)), (409, "no-message-control"));
+    for (n, row) in ROWS.iter().enumerate() {
+        let f = Fake::new();
+        f.set_agents(vec![agent("running", row.controls)]);
+        let id = u32::try_from(n).unwrap() + 2;
+        assert_eq!(post_message(&f, id, "x").await.0, 202, "{}", row.protocol);
     }
 }

@@ -6,6 +6,7 @@
 use crate::checks::{HARNESS_REF_PREFIX, HarnessRef};
 use crate::credential::GitCredential;
 use crate::error::DeliveryError;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
@@ -54,6 +55,22 @@ impl Remote {
 pub struct Change {
     pub status: char,
     pub path: String,
+}
+
+/// One entry of `git diff -M`: a rename is one entry with the path it came from, and each
+/// entry carries the lines it adds and removes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delta {
+    /// `A`, `M`, `D`, `T` or `R` (a rename).
+    pub status: char,
+    /// The path in the head; for a deletion, the path the base had.
+    pub path: String,
+    /// The base path of a rename.
+    pub from: Option<String>,
+    /// Lines added; `None` for a binary file.
+    pub added: Option<u64>,
+    /// Lines removed; `None` for a binary file.
+    pub deleted: Option<u64>,
 }
 
 /// The attributes `git archive` runs under (see [`Git::verbatim_archives`]).
@@ -554,6 +571,96 @@ impl Git {
                 path: c[1].to_string(),
             })
             .collect())
+    }
+
+    /// Issue 761: the net changes from `base` (a commit or [`EMPTY_TREE`]) to `head` with rename detection (`git diff -M`, git's default
+    /// similarity), each with the lines it adds and removes. Only the risk report reads it: every check of the validator and the change
+    /// record keep [`Self::diff_tree`] (`--no-renames`).
+    pub async fn deltas(
+        &self,
+        repo: &Path,
+        base: &str,
+        head: &str,
+    ) -> Result<Vec<Delta>, DeliveryError> {
+        let read = |args: Vec<&'static str>| async move {
+            // `git diff` of two tree-ish names, with every switch that could make its output depend on settings or helpers turned off:
+            // no external diff, no text conversion, no colour, paths from the root.
+            let mut all: Vec<&str> = vec![
+                "diff",
+                "-z",
+                "-M",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-relative",
+            ];
+            all.extend(args);
+            all.extend([base, head]);
+            let out = self.output(repo, None, &all, &[]).await?;
+            if !out.status.success() {
+                return Err(DeliveryError::unavailable(format!(
+                    "git diff: {}",
+                    tail(&out.stderr)
+                )));
+            }
+            Ok::<String, DeliveryError>(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let names = read(vec!["--name-status"]).await?;
+        let counts = read(vec!["--numstat"]).await?;
+        // `--numstat -z`: `<added>\t<deleted>\t<path>\0`, or for a rename `<added>\t<deleted>\t\0<from>\0<to>\0`; `-` for a binary file.
+        let mut lines: BTreeMap<String, (Option<u64>, Option<u64>)> = BTreeMap::new();
+        let mut it = counts.split('\0');
+        while let Some(rec) = it.next() {
+            let mut f = rec.splitn(3, '\t');
+            let (Some(a), Some(d), Some(p)) = (f.next(), f.next(), f.next()) else {
+                continue;
+            };
+            let path = if p.is_empty() {
+                let _from = it.next();
+                it.next().unwrap_or_default().to_string()
+            } else {
+                p.to_string()
+            };
+            lines.insert(path, (a.parse().ok(), d.parse().ok()));
+        }
+        let mut out = Vec::new();
+        let mut it = names.split('\0').filter(|f| !f.is_empty());
+        while let Some(status) = it.next() {
+            let letter = status.chars().next().unwrap_or('?');
+            let (from, path) = if matches!(letter, 'R' | 'C') {
+                let from = it.next().unwrap_or_default().to_string();
+                (Some(from), it.next().unwrap_or_default().to_string())
+            } else {
+                (None, it.next().unwrap_or_default().to_string())
+            };
+            let (added, deleted) = lines.get(&path).copied().unwrap_or((None, None));
+            out.push(Delta {
+                status: letter,
+                path,
+                from,
+                added,
+                deleted,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Issue 761: the bytes of the blob at `<rev>:<path>`, or `None` when the tree of `rev` holds no blob at that path. The path is read
+    /// as `rev:path` names it, never as a pathspec, so no glob or magic prefix matches another name.
+    pub async fn blob_if_any(
+        &self,
+        repo: &Path,
+        rev: &str,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>, DeliveryError> {
+        let spec = format!("{rev}:{path}");
+        let kind = self
+            .output(repo, None, &["cat-file", "-t", &spec], &[])
+            .await?;
+        if !kind.status.success() || String::from_utf8_lossy(&kind.stdout).trim() != "blob" {
+            return Ok(None);
+        }
+        self.blob(repo, rev, path).await.map(Some)
     }
 
     /// Every entry of the tree at `rev`, recursively, with blob sizes.

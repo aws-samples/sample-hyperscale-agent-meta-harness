@@ -81,7 +81,7 @@ fn detail(objective: &str) -> Msg {
         "objective": objective, "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    Msg::Detail(Ok(d))
+    Msg::Detail(Ok(Box::new(d)))
 }
 
 fn start_events() -> Vec<Envelope> {

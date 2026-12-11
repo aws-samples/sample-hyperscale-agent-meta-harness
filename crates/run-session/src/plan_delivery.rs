@@ -122,6 +122,11 @@ pub struct PlannedDelivery {
     /// member existed and for every run the goal loop did not stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_stop: Option<DirectGoalStop>,
+    /// Issue 1286: the last session sent its turn-complete without the record of the files it saved at its end, on a run that requires the
+    /// records. `finalize` ends such a run `stalled` with the reason code `no_end_record`, so the work it
+    /// delivers (the last saved copy) never reads as a finished delivery. Left out when false; absent in a plan made before the member existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_end_record: bool,
 }
 
 fn first_slice() -> u32 {
@@ -541,6 +546,18 @@ fn unmatched_detail(object: &str) -> String {
 }
 /// Said when a run that requires version records sent none with its end.
 const NOTE_NO_RECORD: &str = "The harness ended the run: the session sent no record of the files it saved at its end. They were not used";
+/// Issue 1286: said in place of [`NOTE_NO_RECORD`] when the turn's error holds the words of a full disk ([`names_full_disk`]). The first
+/// sentence is the reason in the label.
+const NOTE_NO_RECORD_DISK: &str = "The harness ended the run: the session sent no record of the files it saved at its end, and its error says the session's disk was full. They were not used";
+/// Issue 1286: added after [`NOTE_NO_RECORD_DISK`] for a run on the microVM, whose checkout sits on about 1 GB of session storage.
+const NOTE_LARGER_DISK: &str = "A microVM session keeps the checkout on about 1 GB of storage; --compute instances has a larger disk.";
+
+/// Issue 1286: whether a turn's error says that the disk had no space left, in the system's words, by the test agentd uses for the error of
+/// a copy (`no space left on device` or `os error 28`, in any letter case).
+fn names_full_disk(error: &str) -> bool {
+    let t = error.to_ascii_lowercase();
+    t.contains("no space left on device") || t.contains("os error 28")
+}
 
 /// A fault of the report's storage is logged with the store's own words (the Lambda log) and told to the run's events in a fixed sentence
 /// that carries none of them. The line is a JSON object, like the other warnings of this crate.
@@ -792,6 +809,7 @@ fn evidence(
     match summary {
         Some(s) => s.to_evidence(head_source),
         None => DirectEvidence {
+            refused_storage_writes: 0,
             message_before_review: None,
             copies: None,
             // Set by `plan_delivery` from the Run item (issue 1135).
@@ -920,6 +938,42 @@ where
             staged,
         ),
         _ => None,
+    };
+    // Review of issue 1247 part B (finding 2): the start of the repair slice was refused because the run's worker does not read the findings
+    // (`slices::older_worker_refused`). No repair session ran, so the run is delivered as it was before the attempt: the decision the attempt set
+    // aside comes back (written once, so a retry finds the same), and the plan is of the slice before the repair, with the trust of that decision.
+    let older = match session.failure.as_ref() {
+        Some(f) if turn.is_none() && cancel_at.is_none() && slice > 1 => {
+            let plan = slices::read_plan(&deps.blobs, run_id, slice).await?;
+            slices::older_worker_refused(deps, run_id, slice, f, plan.as_ref())
+                .await?
+                .is_some()
+        }
+        _ => false,
+    };
+    let (slice, trust) = if older {
+        if let Some(bytes) = deps
+            .blobs
+            .get(&crate::repair::before_repair_key(run_id))
+            .await?
+        {
+            deps.blobs
+                .put_if_absent(&s3::evidence_key(run_id), &bytes)
+                .await?;
+        }
+        let pins = deps
+            .blobs
+            .get(&s3::evidence_key(run_id))
+            .await?
+            .and_then(|b| serde_json::from_slice::<EvidenceFile>(&b).ok())
+            .and_then(|e| e.output_pins);
+        let trust = match pins {
+            Some(p) => Trust::Pinned(p),
+            None => pinned::trust_of(&deps.store, run_id, None).await?,
+        };
+        (slice - 1, trust)
+    } else {
+        (slice, trust)
     };
 
     // The decision is made once and written once: a retry (or a second attempt that raced this one) returns the stored
@@ -1065,10 +1119,31 @@ where
                 ),
                 (Some(s), None) => (s.outcome, s.detail.clone()),
                 // The session ended with a turn-complete, but a run that requires version records got none: its files are not the harness's.
-                (None, None) if turn.is_some() && trust == Trust::Unattested => (
-                    DirectOutcome::StoppedOther,
-                    Some(NOTE_NO_RECORD.to_string()),
-                ),
+                // Issue 1286: when the turn's error names a full disk, the first sentence says so, and a microVM run is told of the larger disk.
+                (None, None) if turn.is_some() && trust == Trust::Unattested => {
+                    let disk = turn
+                        .as_ref()
+                        .and_then(|t| t.error.as_deref())
+                        .is_some_and(names_full_disk);
+                    let detail = if disk {
+                        let microvm = deps
+                            .store
+                            .get_agent(run_id, DIRECT_AGENT_ID)
+                            .await?
+                            .is_some_and(|a| {
+                                crate::compute::recorded(&a)
+                                    == Some(crate::compute::Compute::Microvm)
+                            });
+                        if microvm {
+                            format!("{NOTE_NO_RECORD_DISK}. {NOTE_LARGER_DISK}")
+                        } else {
+                            NOTE_NO_RECORD_DISK.to_string()
+                        }
+                    } else {
+                        NOTE_NO_RECORD.to_string()
+                    };
+                    (DirectOutcome::StoppedOther, Some(detail))
+                }
                 // The cancel is recorded and the session left no result. No engine stop was observed, so the outcome is the
                 // harness's own end of the run, and the detail says what the user did and what became of the sessions.
                 (None, None) if cancel_at.is_some() => {
@@ -1181,6 +1256,16 @@ where
         slice.saturating_sub(1)
     };
 
+    // Issue 1286: the typed fact of a session that ended with a turn-complete and no record of its end-of-run files, on a run that requires
+    // them. It is read from the same inputs on a retry (the turn decides the trust, and such a run reads no summary), never from the detail.
+    // The review of issue 1286: a cancel the Run item records wins, also when the loop ended for another reason (`finalize` would otherwise
+    // end the run `stalled` with `no_end_record`, as if the user had not cancelled it).
+    let no_end_record = turn.is_some()
+        && trust == Trust::Unattested
+        && summary.is_none()
+        && integrity_refusal.is_none()
+        && cancel_at.is_none();
+
     let (Some(head_sha), Some(head_source)) = (head_sha, head_source) else {
         return Ok(PlannedDelivery {
             sessions: Some(sessions),
@@ -1215,6 +1300,7 @@ where
             end_reason,
             // No head is delivered, so no count describes what the user receives.
             goal_stop: None,
+            no_end_record,
         });
     };
 
@@ -1516,6 +1602,7 @@ where
         slice,
         end_reason,
         goal_stop,
+        no_end_record,
     })
 }
 

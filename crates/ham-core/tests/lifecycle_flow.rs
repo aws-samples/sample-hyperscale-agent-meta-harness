@@ -191,9 +191,9 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_final_message_row() {
-    assert_eq!(Key::ALL.len(), 66);
-    assert_eq!(ROWS.len(), 66);
-    assert_eq!(KEYS.len(), 66);
+    assert_eq!(Key::ALL.len(), 67);
+    assert_eq!(ROWS.len(), 67);
+    assert_eq!(KEYS.len(), 67);
     assert_eq!(Key::ALL[21], Key::RunFinalMessage);
     assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
     let row = Key::RunLifecycleFlow.row();
@@ -593,8 +593,10 @@ fn the_history_names_the_1_2_0_contract_and_an_install_of_any_flow_replaces_it()
 }
 
 #[test]
-fn the_pack_is_version_1_26_0_and_its_contract_is_the_auto_text() {
-    assert_eq!(pack::version(), "1.26.0");
+fn the_pack_is_version_1_27_0_and_its_contract_is_the_auto_text() {
+    // Pack 1.27.0 adds the skill lifecycle-adr, the skip-marker rule of the scorer and LC-4 from the base level with the
+    // guarded NOT RUN call (issue 1288); the contract texts are those of 1.26.0.
+    assert_eq!(pack::version(), "1.27.0");
     let lock: serde_json::Value = serde_json::from_str(pack::LOCK).unwrap();
     assert_eq!(
         lock["files"]["AGENTS.md"].as_str(),
@@ -1385,7 +1387,9 @@ const OLD_DELIVERY_SKILL_1_25_0: &str =
 
 #[test]
 fn i1262_rules_init_replaces_an_unedited_1_25_0_copy_and_keeps_an_edited_one() {
-    assert_eq!(pack::version(), "1.26.0");
+    // Pack 1.27.0 changes no contract text and no delivery skill of 1.26.0, so the 1.25.0 texts are still the earlier
+    // texts this case reads.
+    assert_eq!(pack::version(), "1.27.0");
     for (label, old) in [("auto", OLD_AUTO_1_25_0), ("full", OLD_FULL_1_25_0)] {
         assert_eq!(
             History::pack().earlier_version("AGENTS.md", old.as_bytes()),

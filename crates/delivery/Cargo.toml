@@ -45,6 +45,8 @@ tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+# The risk policy file.
+toml.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

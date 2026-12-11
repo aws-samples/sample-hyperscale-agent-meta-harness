@@ -12,7 +12,8 @@
 //!   the git to run by [`App::set_update_look`]; without it (every app a test builds) there is no look and no notice. Nothing of it is
 //!   stored outside the process.
 //! - **The notice.** It is computed at every draw from the client's version, the backend's version and the newest version the last look
-//!   named (`ham_core::update::notice_for`), so a backend version that arrives or changes shows without another look.
+//!   named (`ham_core::update::notice_for`), so a backend version that arrives or changes shows without another look. With several
+//!   backends the backend's version is the oldest one they reported in the backend view, never the word `mixed` of the title (issue 1270).
 //! - **The click.** [`App::update_click`]: with a web page for the source the last look read (`ham_core::update::web_address`), the page
 //!   is handed to the opener ([`Effect::OpenUpdatePage`]) and its answer ([`Msg::UpdatePage`]) says one sentence: the address and how
 //!   to update, or why the page could not be opened and how to update. A source without a web page (a local path) opens nothing and
@@ -115,9 +116,26 @@ impl App {
         self.update.git.as_ref()?;
         ham_core::update::notice_for(
             crate::version::CLIENT,
-            crate::version::backend().as_deref(),
+            self.notice_backend().as_deref(),
             self.update.newest.as_deref(),
         )
+    }
+
+    /// The backend version the notice compares (issue 1270). With several backends the version of the title is `mixed` when theirs differ,
+    /// which is no version: the notice compares the oldest version the backends reported in the app's backend view, so it shows while
+    /// `ham update` has a stage to update. A backend that reported none is left out; with none reported there is no version. A client of
+    /// one backend compares the version of the title, as before.
+    fn notice_backend(&self) -> Option<String> {
+        match self.backend_view.as_ref().filter(|v| v.backends.len() >= 2) {
+            Some(view) => view
+                .backends
+                .iter()
+                .filter_map(|b| b.version.as_deref())
+                .filter(|v| ham_core::update::parse_version(v).is_some())
+                .min_by_key(|v| ham_core::update::parse_version(v))
+                .map(str::to_string),
+            None => crate::version::backend(),
+        }
     }
 
     /// The words of the notice for this draw: the long and the short text.

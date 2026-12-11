@@ -209,6 +209,10 @@ pub struct RunTable {
     /// `none`. A run carries the entries as `compute.containerSignals`, also for `auto`; unset sends none and the stage's built-in list decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_signals: Option<String>,
+    /// Issue 757: what a start of a ticket does while a run of the same ticket is active: `allow`, `warn` (the default) or `refuse`. Read by
+    /// `ham` before a start; the request carries no member for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_ticket: Option<crate::ticket::SameTicket>,
     /// `false` leaves cargo's own debug-information setting in the session: the harness then sets neither `CARGO_PROFILE_DEV_DEBUG` nor
     /// `CARGO_PROFILE_TEST_DEBUG`. Unset and `true` keep the default. A run carries `false` as `build.cargoNoDebugInfo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -482,7 +486,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 66] = [
+pub const KEYS: [(&str, &str); 67] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -552,6 +556,7 @@ pub const KEYS: [(&str, &str); 66] = [
     ("run.secret_repair", "run.secret_repair"),
     ("ui.signed_links", "ui.signed_links"),
     ("run.runway_ask_hours", "run.runway_ask_hours"),
+    ("run.same_ticket", "run.same_ticket"),
 ];
 
 /// The default of `run.runway_ask_hours` (issue 1264): `ham runs` asks for more work when the runway is below 24 hours.
@@ -731,6 +736,12 @@ pub fn set_key(cfg: &Config, key: &str, value: &str) -> Result<Config, ConfigErr
             *slot = Some(compute_word(value).ok_or_else(|| {
                 invalid(format!("takes auto, microvm or instances, got {value:?}"))
             })?);
+        }
+        (Kind::SameTicket, Slot::SameTicket(slot)) => {
+            *slot =
+                Some(crate::ticket::SameTicket::parse(value).ok_or_else(|| {
+                    invalid(format!("takes allow, warn or refuse, got {value:?}"))
+                })?);
         }
         (Kind::Signals, Slot::Text(slot)) => {
             let entries = crate::container_signals::parse_setting(value).map_err(invalid)?;
@@ -1196,6 +1207,7 @@ enum Stored {
     Flow(LifecycleFlow),
     Review(ReviewMode),
     Compute(ComputeMode),
+    SameTicket(crate::ticket::SameTicket),
     Minutes(u32),
     Number(u32),
 }
@@ -1244,6 +1256,10 @@ fn check(row: &Row, value: &DeValue<'_>) -> Result<Stored, (Code, String)> {
             .map(Stored::Compute)
             .ok_or_else(|| bad("\"auto\", \"microvm\" or \"instances\"")),
         (Kind::Compute, _) => Err(bad("\"auto\", \"microvm\" or \"instances\"")),
+        (Kind::SameTicket, DeValue::String(s)) => crate::ticket::SameTicket::parse(s)
+            .map(Stored::SameTicket)
+            .ok_or_else(|| bad("\"allow\", \"warn\" or \"refuse\"")),
+        (Kind::SameTicket, _) => Err(bad("\"allow\", \"warn\" or \"refuse\"")),
         (Kind::Signals, DeValue::String(s)) => crate::container_signals::parse_setting(s)
             .map(|entries| Stored::Text(crate::container_signals::setting_text(&entries)))
             .map_err(|e| {
@@ -1291,6 +1307,7 @@ fn assign(cfg: &mut Config, key: Key, value: Stored) {
         (Slot::Flow(slot), Stored::Flow(v)) => *slot = Some(v),
         (Slot::Review(slot), Stored::Review(v)) => *slot = Some(v),
         (Slot::Compute(slot), Stored::Compute(v)) => *slot = Some(v),
+        (Slot::SameTicket(slot), Stored::SameTicket(v)) => *slot = Some(v),
         (Slot::Minutes(slot), Stored::Minutes(v)) => *slot = Some(v),
         (Slot::Number(slot), Stored::Number(v)) => *slot = Some(v),
         // `check` yields the variant of the row's kind and the registry test pins each row's slot to its kind.

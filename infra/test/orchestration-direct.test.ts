@@ -218,10 +218,39 @@ describe("run-ended", () => {
 describe("the run-session role is least privilege", () => {
   test("exactly these statements", () => {
     expect(sids(runSession).sort()).toEqual([
-      "AgentOutputs", "DataKeyThroughServices", "DeployLockParameter", "Evidence", "HarnessTable", "InvokeUtilityModel", "InvokeWorkers", "ListForAbsentKeys", "MintWorkerSessions", "OwnLogs",
-      "PackageRead", "PackageToken", "PackageTokenBearer", "PinnedAgentOutputs", "RecoveryCopies", "RemoveRunUploads", "ResearchPolicyRow", "RunCreatedEvent", "RunInputs", "RunMessages", "RuntimeArn",
-      "SessionNonce", "SessionNonceKey", "SetAsideDecision", "SliceRecords", "StartWaitingRun", "TagVocabulary", "TestReportEvidence", "Tracing", "TurnTokens", "WaitingRuns",
+      "AgentOutputs", "DataKeyThroughServices", "DeployLockParameter", "Evidence", "HarnessTable", "ImageProtocols", "InvokeUtilityModel",
+      "InvokeWorkers", "ListForAbsentKeys", "MintWorkerSessions", "OwnLogs", "PackageRead", "PackageToken", "PackageTokenBearer",
+      "PinnedAgentOutputs", "RecoveryCopies", "RemoveRunUploads", "ResearchPolicyRow", "RiskModelRecord", "RiskRecords", "RunCreatedEvent",
+      "RunInputs", "RunMessages", "RuntimeArn", "SeriesRequestCopy", "SessionNonce", "SessionNonceKey", "SetAsideDecision", "SliceRecords",
+      "StartSeriesHold", "StartWaitingRun", "TagVocabulary", "TestReportEvidence", "Tracing", "TurnTokens", "WaitingRuns",
     ]);
+  });
+
+  // dnew-r43fix (review of row R43): the hold's look writes the next run of a series (crates/run-session/src/series.rs): a conditional put of
+  // the copy of the stored request (If-None-Match: *) and the start of the next run's hold execution. Two statements, one call each: PutObject
+  // on the one key of a run's request (GetObject on it is RunInputs; the KMS data key through S3 is DataKeyThroughServices), and StartExecution
+  // on the hold machine alone, built from its name (hold.attrArn would make a dependency cycle). No condition, no other key or machine.
+  test("dnew-r43fix: the series write puts the request copy and starts the next run's hold, and nothing more", () => {
+    const bucket = `arn:aws:s3:::hamh-direct-harness-${ACCOUNT}`;
+    const put = byId(runSession, "SeriesRequestCopy");
+    expect(put.Effect).toBe("Allow");
+    expect(actions(put)).toEqual(["s3:PutObject"]);
+    expect(resources(put)).toEqual([`${bucket}/runs/*/input/request.json`]);
+    expect(put.Condition).toBeUndefined();
+    const hold = byId(runSession, "StartSeriesHold");
+    expect(hold.Effect).toBe("Allow");
+    expect(actions(hold)).toEqual(["states:StartExecution"]);
+    expect(resources(hold)).toEqual([`arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-hold`]);
+    expect(hold.Condition).toBeUndefined();
+    // The machine the statement names is the hold machine this stack creates.
+    const machines = Object.values(resourcesOf(orch, "AWS::StepFunctions::StateMachine")).map((r) => (r.Properties as any).StateMachineName);
+    expect(machines).toContain("hamh-direct-hold");
+    // No other statement of the role writes under input/.
+    const inputWrites = runSession
+      .filter((x) => x.Effect === "Allow" && actions(x).some((a) => /^s3:Put/.test(a)))
+      .flatMap((x) => resources(x))
+      .filter((r) => typeof r === "string" && r.includes("/input/"));
+    expect(inputWrites).toEqual([`${bucket}/runs/*/input/request.json`]);
   });
 
   // Issue 1205: finalize starts the runs held with --after the run it delivered: it finds them with a Query of the index GSI1 (the run's
@@ -241,7 +270,7 @@ describe("the run-session role is least privilege", () => {
     expect(x.Condition).toBeUndefined();
     // No other Step Functions action, no Scan, and no other statement names an index.
     const sfn = runSession.filter((s) => actions(s).some((a) => /^states:/.test(a)));
-    expect(sfn.map((s) => s.Sid)).toEqual(["StartWaitingRun"]);
+    expect(sfn.map((s) => s.Sid)).toEqual(["StartWaitingRun", "StartSeriesHold"]);
     for (const s of runSession) {
       expect(actions(s), s.Sid).not.toContain("dynamodb:Scan");
       if (s.Sid !== "WaitingRuns") expect(flat(resources(s)), s.Sid).not.toContain("/index/");
@@ -291,6 +320,20 @@ describe("the run-session role is least privilege", () => {
     expect(x).toEqual({
       Sid: "DeployLockParameter", Effect: "Allow", Action: ["ssm:GetParameter"],
       Resource: `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter/hamh/direct/deploy-lock`,
+    });
+  });
+
+  // Issue 1247 part B: run-session reads the protocol of the image of the runtime version it pins (the parameter the deploy writes for each
+  // version it makes, beside the runtime ARN parameter): GetParameter on the two prefixes of those parameters, which it can neither write
+  // nor delete. The statement is the same with or without the Instances part.
+  test("issue 1247: run-session may read the protocol parameter of each worker runtime version with GetParameter, nothing else", () => {
+    const x = byId(runSession, "ImageProtocols");
+    expect(x).toEqual({
+      Sid: "ImageProtocols", Effect: "Allow", Action: ["ssm:GetParameter"],
+      Resource: [
+        `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter/hamh/direct/worker-python-protocol/v*`,
+        `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter/hamh/direct/worker-python-instances-protocol/v*`,
+      ],
     });
   });
 
@@ -368,6 +411,25 @@ describe("the run-session role is least privilege", () => {
       const forbidden = actions(x).filter((a) => /^s3:(Delete|ListBucketVersions|PutBucketVersioning)/.test(a));
       expect(forbidden, x.Sid).toEqual(["RemoveRunUploads", "SetAsideDecision"].includes(x.Sid) ? ["s3:DeleteObject"] : []);
     }
+  });
+
+  // Issue 762 (review of run D762, finding 1): the op score-risk reads the validator's fixed risk report and change record of the run and
+  // writes the model's record among the run's evidence objects, which the packager zips. Those three keys and nothing wider: no write under
+  // deliverable/, no read of the model's record back, no other evidence key.
+  test("d762fix_score_risk_reads_risk_json_and_changes_json_and_writes_risk_model_json_and_nothing_wider", () => {
+    const bucket = `arn:aws:s3:::hamh-direct-harness-${ACCOUNT}`;
+    expect(byId(runSession, "RiskRecords")).toEqual({
+      Sid: "RiskRecords", Effect: "Allow", Action: ["s3:GetObject"],
+      Resource: [`${bucket}/runs/*/deliverable/risk.json`, `${bucket}/runs/*/deliverable/changes.json`],
+    });
+    expect(byId(runSession, "RiskModelRecord")).toEqual({
+      Sid: "RiskModelRecord", Effect: "Allow", Action: ["s3:PutObject"], Resource: `${bucket}/runs/*/evidence/risk-model.json`,
+    });
+    const deliverableWrites = runSession
+      .filter((s) => s.Effect === "Allow" && actions(s).some((a) => /^s3:(Put|Delete)/.test(a)))
+      .flatMap((s) => resources(s))
+      .filter((r) => typeof r === "string" && r.includes("/deliverable/"));
+    expect(deliverableWrites, "run-session writes nothing the validator or the packager writes").toEqual([]);
   });
 
   test("S3: the role writes and reads the checked test report in the evidence, at that one key and nothing wider", () => {
@@ -477,6 +539,8 @@ describe("the run-session role is least privilege", () => {
       for (const a of actions(x)) {
         // Issue 1205: StartWaitingRun (states:StartExecution on the run machine, pinned in its own test) is the only statement that names a states: action.
         if (x.Sid === "StartWaitingRun" && a === "states:StartExecution") continue;
+        // dnew-r43fix: StartSeriesHold (states:StartExecution on the hold machine, pinned in its own test) starts the next run of a series.
+        if (x.Sid === "StartSeriesHold" && a === "states:StartExecution") continue;
         expect(a, `${x.Sid}: ${a}`).not.toMatch(/^(codebuild:|codecommit:|states:|lambda:|iam:|ec2:|secretsmanager:|ssm:(Put|Delete)|sqs:|sns:)/);
         expect(a, `${x.Sid}: ${a}`).not.toMatch(/:\*$/);
         expect(a).not.toBe("*");

@@ -57,7 +57,8 @@ fn the_tokens_of_a_direct_run_are_the_sum_of_the_usage_its_cost_lines_carry() {
         Some(CardUsage {
             tokens: 1_200_000,
             usd: Some(1.54),
-            unreported_sessions: 0
+            unreported_sessions: 0,
+            cost: Default::default(),
         })
     );
     // Two models: the lines add up, including the cache write tokens.
@@ -77,7 +78,8 @@ fn the_tokens_of_a_direct_run_are_the_sum_of_the_usage_its_cost_lines_carry() {
         Some(CardUsage {
             tokens: 110,
             usd: Some(0.75),
-            unreported_sessions: 0
+            unreported_sessions: 0,
+            cost: Default::default(),
         })
     );
 }
@@ -108,7 +110,8 @@ fn a_model_with_no_price_row_gives_tokens_and_an_unknown_cost() {
         Some(CardUsage {
             tokens: 100,
             usd: None,
-            unreported_sessions: 0
+            unreported_sessions: 0,
+            cost: Default::default(),
         })
     );
 }

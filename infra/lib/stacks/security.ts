@@ -186,10 +186,13 @@ export class SecurityStack extends Stack {
     const serviceMinters = [names.role(cfg, "worker-api"), names.role(cfg, "run-session")].map((r) => `arn:aws:iam::${ACCOUNT}:role/${r}`);
     const minters = [...(OPERATOR ? principalArnPatterns(ACCOUNT, OPERATOR) : [`arn:aws:iam::${ACCOUNT}:role/Admin`]), ...serviceMinters];
     const mintersMatch = OPERATOR ? "ArnLike" : "ArnEquals";
+    // Issue 524: the Responses API on the bedrock-runtime route also authorizes bedrock:InvokeModel on the account's default project; only
+    // `project/default` is supported on that route, so the ceiling names that one project per inference Region and no `project/*`.
     const bedrockResources = INFERENCE_REGIONS.flatMap((r) => [
       `arn:aws:bedrock:${r}::foundation-model/*`,
       `arn:aws:bedrock:${r}:${ACCOUNT}:inference-profile/*`,
       `arn:aws:bedrock:${r}:${ACCOUNT}:application-inference-profile/*`,
+      `arn:aws:bedrock:${r}:${ACCOUNT}:project/default`,
     ]).concat(["arn:aws:bedrock:::foundation-model/*"]);
     const workerSession = new iam.CfnRole(this, "WorkerSessionRole", {
       roleName: names.role(cfg, "harness-worker-session"), maxSessionDuration: 3600,

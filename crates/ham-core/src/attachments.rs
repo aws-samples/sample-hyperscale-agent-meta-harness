@@ -53,6 +53,8 @@ pub enum Why {
     Invalid(AttachmentProblem),
     /// The operating system's reason.
     Unreadable(String),
+    /// Row R43 (review): the file goes up as an upload, and the run repeats with `--every` ([`fit_request`]).
+    Series,
 }
 
 impl fmt::Display for Why {
@@ -60,6 +62,10 @@ impl fmt::Display for Why {
         match self {
             Why::Invalid(p) => write!(f, "{p}"),
             Why::Unreadable(e) => write!(f, "cannot be read: {e}"),
+            Why::Series => write!(
+                f,
+                "does not fit in the request and goes up as an upload before the run starts, which a series cannot bring to its next run; a run with --every takes only files that fit in the request"
+            ),
         }
     }
 }
@@ -250,7 +256,30 @@ fn check_set(items: &[Attachment], sent: &[LocalUpload]) -> Result<(), Attachmen
 /// of `uploads` still push the request over, files leave the request from the end. A file keeps the bytes and the SHA-256 [`read_files`]
 /// read, so nothing is read twice. A request that is over without any file (its prompt, rules and skills alone) keeps its files and is
 /// left to the start's refusal, which names the largest part.
+///
+/// Row R43 (review): a request with a schedule (`--every`) takes no upload. The files go under the first run's own input and no next run of
+/// the series could read them, so the first file that would go up is refused ([`Why::Series`]) before anything is sent.
 pub fn fit_request(
+    request: StartDirectRunRequest,
+    uploads: Vec<LocalUpload>,
+    paths: &[String],
+) -> Result<(StartDirectRunRequest, Vec<LocalUpload>), AttachmentsError> {
+    let (request, sent) = place(request, uploads, paths)?;
+    if request.schedule.is_some()
+        && let Some(first) = sent.first()
+    {
+        let shown = paths
+            .iter()
+            .find(|p| Path::new(p.as_str()) == first.path)
+            .cloned()
+            .unwrap_or_else(|| first.path.display().to_string());
+        return Err(series_upload(&shown));
+    }
+    Ok((request, sent))
+}
+
+/// [`fit_request`] without the rule of a series.
+fn place(
     mut request: StartDirectRunRequest,
     uploads: Vec<LocalUpload>,
     paths: &[String],
@@ -346,6 +375,15 @@ pub fn uploads_skip_reason(source: &str) -> String {
 /// 1146): both routes start a new run with the stored request, and the files sit under the earlier run's own input, so the new run would
 /// wait for them for ever. No client carries them, so the code does not end in `-needs-update`.
 pub const UPLOADS_NOT_CARRIED: &str = "uploads-not-carried";
+
+/// Row R43 (review): the sentence of [`UPLOADS_NOT_CARRIED`] for a start with a schedule (`--every`) whose request lists uploads, which the
+/// stage refuses before anything is written: the files go under the first run's own input, and no next run of the series could read them.
+pub const SERIES_UPLOADS_NOT_CARRIED: &str = "this run repeats with --every and lists files ham uploads before the run starts, which a series cannot bring to its next run; a run with --every takes only files that fit in the request";
+
+/// Row R43 (review): why `--every` refuses the file `shown` of `--attach`, which does not fit in the request and would go up as an upload.
+fn series_upload(shown: &str) -> AttachmentsError {
+    error(Some(shown), Why::Series)
+}
 
 /// The one sentence of [`UPLOADS_NOT_CARRIED`]: `source` is the earlier run, `retry` tells a retry (true) from a resume, and `recorded` names
 /// the run a stage recorded for the call when its answer waited for a file (a 202): that run does not start.

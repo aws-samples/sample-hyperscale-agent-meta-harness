@@ -13,7 +13,7 @@
 //!   is the folder name, `description` has text and is at most 1,024 characters, and the body is not empty;
 //! - hidden entries (`.DS_Store`, editor swap files, `.git`) are skipped, as they are for rules;
 //! - the namespace of the platform's skills is reserved: the lifecycle pack's skills are `lifecycle-<step>`, so a skill of the
-//!   user's own may not take another name that starts with `lifecycle-` ([`check_namespace`]). The pack's seven names stay free to use, also
+//!   user's own may not take another name that starts with `lifecycle-` ([`check_namespace`]). The pack's eight names stay free to use, also
 //!   with the user's edits. The shared validator is part of the worker image, so this half of the rule is the client's.
 
 use crate::config::config_path;
@@ -39,7 +39,7 @@ pub enum Why {
     Unreadable(String),
     /// An entry of the skills folder that is not a skill folder.
     NotASkill,
-    /// A name inside the namespace the platform keeps for its own skills (`lifecycle-` and not one of the pack's seven).
+    /// A name inside the namespace the platform keeps for its own skills (`lifecycle-` and not one of the pack's eight).
     Reserved,
 }
 
@@ -161,7 +161,7 @@ pub fn read_skills_path(path: &Path) -> Result<Vec<Skill>, SkillsError> {
 
 /// The namespace of the platform's skills. The lifecycle pack names its skills `lifecycle-<step>` ([`pack::SKILL_PREFIX`]); that
 /// prefix is reserved, so a skill of the user's own cannot be taken for one of the platform's. A name outside the prefix is the user's; the
-/// pack's seven names are allowed (they are the pack's skills, with or without the user's edits to their files); any other name that starts
+/// pack's eight names are allowed (they are the pack's skills, with or without the user's edits to their files); any other name that starts
 /// with the prefix is refused, naming the skill. Pure: no disk is read.
 pub fn check_namespace(skills: &[Skill]) -> Result<(), SkillsError> {
     match skills

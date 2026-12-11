@@ -115,6 +115,12 @@ const OLD_CHECK_SKILL_1_22_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.22.0-lifecycle-check-SKILL.md.txt");
 const OLD_CHECK_SKILL_1_23_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.23.0-lifecycle-check-SKILL.md.txt");
+const OLD_CHECK_1_26_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.26.0-lifecycle_check.py.txt");
+const OLD_CHECK_SKILL_1_26_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.26.0-lifecycle-check-SKILL.md.txt");
+const OLD_TDD_SKILL_1_26_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.26.0-lifecycle-tdd-SKILL.md.txt");
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -930,8 +936,8 @@ fn b766_the_starter_tells_when_to_fill_the_project_part_and_still_holds_no_build
 }
 
 #[test]
-fn the_pack_is_version_1_26_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
-    assert_eq!(pack::version(), "1.26.0");
+fn the_pack_is_version_1_27_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
+    assert_eq!(pack::version(), "1.27.0");
     assert!(pack::CONTRACT.contains(".ham/lifecycle/GOAL.md"));
     assert!(!pack::CONTRACT.contains("docs/lifecycle"));
 }
@@ -1620,4 +1626,44 @@ fn issue_619_the_history_names_the_1_23_0_check_skill_and_an_install_replaces_it
             .unwrap(),
         Installed::KeptEdited
     );
+}
+
+// Pack 1.27.0 (issue 1288) changed the self-check, its skill and the test-first skill: with a known base LC-4 compares the count with the level at the
+// base, and a skip call whose message starts NOT RUN:, after a line that finds the tool missing, is named. A machine that holds an unedited 1.26.0 text of any of them gets the new one from `ham rules init`,
+// and an edited copy is kept.
+#[test]
+fn i1288_the_history_names_the_1_26_0_check_and_tdd_texts_and_an_install_replaces_them() {
+    for (skill, path, old) in [
+        (
+            "lifecycle-check",
+            "scripts/lifecycle_check.py",
+            OLD_CHECK_1_26_0,
+        ),
+        ("lifecycle-check", "SKILL.md", OLD_CHECK_SKILL_1_26_0),
+        ("lifecycle-tdd", "SKILL.md", OLD_TDD_SKILL_1_26_0),
+    ] {
+        let pack_path = format!(".agents/skills/{skill}/{path}");
+        assert_eq!(
+            History::pack().earlier_version(&pack_path, old.as_bytes()),
+            Some("1.26.0"),
+            "{pack_path}"
+        );
+        assert_ne!(old, pack_text(&pack_path), "{pack_path}");
+        let skills = scratch(&format!("i1288-{skill}-{}", path.replace('/', "-")));
+        let file = skills.join(skill).join(path);
+        write(&file, old);
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, path, pack_text(&pack_path)).unwrap(),
+            Installed::Updated {
+                was: "1.26.0".to_string()
+            },
+            "{pack_path}"
+        );
+        write(&file, &format!("{old}\n# my own line\n"));
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, path, pack_text(&pack_path)).unwrap(),
+            Installed::KeptEdited,
+            "{pack_path}"
+        );
+    }
 }

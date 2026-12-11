@@ -31,6 +31,10 @@ const INC_A: &str = "01K83DA0A0A0A0A0A0A0A0A0A0";
 
 fn run_item(id: &str, owner: &str, status: GoalStatus) -> RunItem {
     RunItem {
+        start_tags: Vec::new(),
+        schedule: None,
+        scheduled_from: None,
+        external_ref: None,
         cancel_requested_at: None,
         run_id: id.into(),
         owner_principal_arn: owner.into(),
@@ -1931,4 +1935,45 @@ fn b776_the_record_limit_is_the_page_budget_of_the_route() {
     let l = Limits::default();
     assert_eq!(l.record_bytes, RESPONSE_BUDGET - METADATA_RESERVE);
     assert_eq!(l.record_bytes, l.page_bytes);
+}
+
+/// Issue 1247 part B (design (b), the control-api row of "Tests that prove it"): the Agent item run-session writes lists the features of the
+/// run's image row (`harness_protocol::image_rows`), and control-api's store reads `supported` from that list (`transcript_facts` of
+/// `crates/control-api/src/aws.rs`: the list names `transcript.v1`). A run whose row lists no `transcript.v1` reads `unsupported` and
+/// costs no bucket call; a run of each row of the table reads its transcript.
+#[tokio::test]
+async fn i1247_a_run_whose_image_row_lists_no_transcript_reads_unsupported_and_each_row_of_the_table_reads_its_transcript()
+ {
+    use harness_protocol::image_rows::{ROWS, Row};
+    let older = Row {
+        protocol: "1.37.0",
+        invocation: &[],
+        slice: &[],
+        request: &[],
+        controls: &[],
+        features: &[],
+        output_pins: false,
+    };
+    let facts_of = |row: &Row| TranscriptFacts {
+        supported: row
+            .features
+            .contains(&ham_core::transcript::TRANSCRIPT_FEATURE),
+        ..supported()
+    };
+    let t = tables(GoalStatus::Complete);
+    t.facts.lock().unwrap().insert(RUN.into(), facts_of(&older));
+    let b = Bucket::default();
+    load(&b, RUN, "good");
+    let p = page(&t, &b, &[]).await;
+    assert_eq!(p.state, TranscriptState::Unsupported);
+    assert_eq!(b.calls(), 0);
+    for row in ROWS {
+        let t = tables(GoalStatus::Complete);
+        t.facts.lock().unwrap().insert(RUN.into(), facts_of(row));
+        let b = Bucket::default();
+        load(&b, RUN, "good");
+        let p = page(&t, &b, &[]).await;
+        assert_ne!(p.state, TranscriptState::Unsupported, "{}", row.protocol);
+        assert!(!p.records.is_empty(), "{}", row.protocol);
+    }
 }

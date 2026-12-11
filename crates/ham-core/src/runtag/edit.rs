@@ -144,6 +144,29 @@ pub fn apply_edit(
     Ok(next)
 }
 
+/// Issue 567: the tags a start carries (`ham ... --tag`, the request's `tags`), as an edit that adds them to `state`: the person's lists the
+/// run starts with (empty for a new run, what a follow-up inherits from its parent). `ham` calls it on an empty state before it sends anything,
+/// and control-api again on the run's own state before it stores the lists, so a start is held to the rules of `/tag`. The result is the
+/// state to store; [`EditError::message`] is the rule a refused tag breaks.
+pub fn start_tags(
+    state: &TagState,
+    repository: &str,
+    tags: &[String],
+) -> Result<TagState, EditError> {
+    apply_edit(state, repository, tags, &[])
+}
+
+/// The words of a refused start tag for a person: the rule, and the tag only when printing it back is safe. A tag shaped like a credential,
+/// or one with control or invisible characters, is never repeated.
+pub fn start_tag_refusal(e: &EditError) -> String {
+    match e.reason {
+        Reason::CredentialShape | Reason::ControlChars | Reason::InvisibleChars => {
+            e.reason.message().to_string()
+        }
+        _ => e.message(),
+    }
+}
+
 /// What a follow-up takes from its parent: the person's tags and removals as they are, and the parent's automatic tags, which the tag
 /// branch adds after the follow-up's own. Every list is cut to its cap.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

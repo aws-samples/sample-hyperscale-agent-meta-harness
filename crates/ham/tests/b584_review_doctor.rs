@@ -170,6 +170,19 @@ async fn b584_doctor_checks_every_backend_at_once_each_with_its_own_deadline() {
             "{blackhole}\n{lines:#?}"
         );
     }
+    // Issue 1272: the lines of a backend that ran out of time name the call that was still waiting and blame no profile.
+    for blackhole in ["blackhole", "blackhole2"] {
+        let own: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains(&format!(" {blackhole}: ")))
+            .collect();
+        assert!(
+            own.iter()
+                .any(|l| l.starts_with("FAIL identity") && l.contains("GET /v1/whoami")),
+            "{own:#?}"
+        );
+        assert!(own.iter().all(|l| !l.contains("profile ")), "{own:#?}");
+    }
     // A backend that failed fast keeps the failure of its own call.
     assert!(
         lines.iter().any(|l| l.starts_with("FAIL identity")

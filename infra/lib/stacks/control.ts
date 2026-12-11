@@ -395,6 +395,8 @@ export class ControlStack extends Stack {
         OPERATOR_PRINCIPALS,
         // The CodeCommit repository names an operator may allow (the stage's rule from the account file; lib/repo-names.ts). The delivery functions get the same list.
         HAMH_REPO_NAMES: REPO_NAMES.join(","),
+        // Issue 859, point 4: the limit of the release-label read in milliseconds (HAMH_RELEASE_LABEL_READ_MS, 100 to 5,000); absent, control-api's own 500.
+        ...(cfg.releaseLabelReadMs === undefined ? {} : { RELEASE_LABEL_READ_MS: String(cfg.releaseLabelReadMs) }),
         // Issue 1065: the stage's own default model from the account file, which GET /v1/direct/models serves; absent, the list's own default.
         ...(DEFAULT_MODEL ? { HAMH_DEFAULT_MODEL: DEFAULT_MODEL } : {}),
         // Issue 1065: the stage's own default engine from the account file, which GET /v1/direct/models serves as defaultEngine; absent, none.

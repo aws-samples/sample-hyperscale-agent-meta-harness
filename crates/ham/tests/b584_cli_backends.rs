@@ -279,9 +279,18 @@ async fn b584_a_command_names_its_backend_or_is_refused_and_a_start_goes_to_one_
         r.err
     );
 
+    // Issue 1271: `ham watch` with no run id follows the newest run of every backend and names it, and each backend that did not
+    // answer; this stand-in serves no run of its own, so the follow then fails with the stage's 404.
     let r = ham(&h, &["watch"]).await;
     assert_eq!(r.code, 1);
-    assert!(r.err.contains("name the run to watch"), "{}", r.err);
+    assert!(
+        r.err.contains(
+            "ham: watching 01K6A0000000000000000000D9, the newest run, on backend default\n"
+        ) && r.err.contains("ham: lab: not reachable: ")
+            && r.err.contains("; a newer run may be there\n"),
+        "{}",
+        r.err
+    );
 
     let r = ham(&h, &["--backend"]).await;
     assert_eq!(r.code, 2, "{}{}", r.out, r.err);

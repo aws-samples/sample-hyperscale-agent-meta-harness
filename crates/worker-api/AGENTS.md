@@ -32,6 +32,10 @@ Owned by `crates/AGENTS.md`. Deployed by the control stack (`infra/lib/stacks/co
   batch with `takeControls: false` (a turn's final flush) takes none, and a control read failure
   leaves them queued and is logged (`handle_logged` diagnostics, one JSON line each). The role
   needs `dynamodb:Query` for it.
+- Table actions: worker-api's table actions are GetItem, UpdateItem, BatchWriteItem and Query. The role has no PutItem and no DeleteItem statement, but two of its actions also make items: BatchWriteItem
+  can put and delete items in a batch, and UpdateItem creates an item when no item has its key. So IAM lets the role make any item of the table and remove one by a batch. The code uses BatchWriteItem
+  only to store the run's events (`DynamoStore::put_events`, the `/internal/events` bullet above), and no route of worker-api creates a message item: what keeps agentd's side from making a message is the
+  code of these routes, not IAM.
 - Turn output: a turn-complete whose `bundleUri` is not exactly agentd's key for the caller and this
   turn, `s3://<HARNESS_BUCKET>/runs/<run>/agents/<agent>/turns/<turn>/bundle`, or that carries any `snapshotUri` (no
   producer writes one), is denied 403 `foreign_bundle` before anything is recorded or sent to Step Functions. The engine
@@ -49,6 +53,15 @@ Owned by `crates/AGENTS.md`. Deployed by the control stack (`infra/lib/stacks/co
   InvalidToken, a ciphertext bound to another turn) is accepted and logged; any other callback
   failure is 503 and leaves the turn open. `/internal/heartbeat` sends `SendTaskHeartbeat` for the
   open turn and never fails on it. Without a token both only record.
+- Shard tail: the answer of a
+  plain heartbeat that worker-api records carries `shardTail`, the newest stored event id of the caller's own shard (`EVT#<run>#<shard>` with the
+  shard of the caller's agent, both from the IAM session, never from the body). The read is one consistent `Query` of that partition, newest sort
+  key first, `Limit` 1, projecting `SK`; the role's `dynamodb:Query` covers it. An empty shard leaves the member out (`{"ok":true}` as before); a
+  failed read is a diagnostic and leaves it out; a heartbeat refused before it is recorded reads no shard. agentd seeds its event id
+  generator with it before the first event of a session (`crates/agentd/AGENTS.md`, event ids). The cost is accepted: every plain heartbeat
+  (agentd's flusher sends one every 60 s per session by default) runs this one-item Query, and a failed read logs one line, though only the
+  first heartbeat of a session uses the answer (agentd's flusher drops the body). Reading only on request would need a request member and
+  would change what `tests/i308_shard_tail.rs` asserts of every plain heartbeat.
 - Usage: a turn-complete that carries the engine-reported `usage` sets it on
   `TURN#<agent>#<n>` (`SET #u = :u` with `attribute_exists(PK)`; a turn without an item is left alone) after recording the turn as complete on the Agent item
   and before the callback; a failed write is a 503, so agentd's retry records it. control-api prices these for
@@ -64,7 +77,7 @@ Owned by `crates/AGENTS.md`. Deployed by the control stack (`infra/lib/stacks/co
   `/internal/message-session` takes incarnation and session. `/internal/message-claim` claims pending messages. `/internal/message-seal` returns pending messages or closes admission. `/internal/message-outcome` reports message outcomes. These routes belong to the direct agent.
   The body's run and agent must match the caller's `<run>.<agent>` session. A mismatch returns 403. The agent must be `direct`; otherwise, return 403 `not_direct_agent`. An unknown member returns 400.
   `message-ledger`, the rules crate, supplies the rules. The `Store` trait gains `message_notices`, `cancel_queued`, `message_session`, `message_claim`, `message_seal` and `message_outcome`. Defaults are no notices, no Cancel, and "unavailable". `DynamoStore` implements these over `Ledger<DynamoTable>`.
-  The Cancel check queries the agent's undelivered `CTRL#` items for a `cancel`. No IAM change is needed. GetItem, UpdateItem and Query already cover this. worker-api holds no PutItem. agentd's side can change a message's state. It cannot make a message.
+  The Cancel check queries the agent's undelivered `CTRL#` items for a `cancel`. No IAM change is needed. GetItem, UpdateItem and Query already cover this. agentd's side changes a message's state through worker-api's routes; none of them creates a message item, and that, not IAM, keeps agentd's side from making one (the table actions bullet above).
   `message-session` takes `generation`, agentd's incarnation. This incarnation is a ULID made at startup. It also takes `epoch`, the engine's session id. It takes `number`, the session's ordinal within the incarnation. Numbers start at 1. A missing number or 0 returns 400. A lower number than this incarnation's last number is a late retry. That retry changes nothing. The same number with another session id returns 409 `bad-transition`. Messages pending in an older session become `held`. An unseen incarnation replaces the current incarnation unless its ULID is more than 60 seconds older. Within 60 seconds, ULID order does not decide the replacement. The control item's `retired` list records the replaced incarnation. That incarnation gets 409 `stale-generation` from then on. Messages it was dispatching become `delivery-unknown`.
   `message-claim` moves pending messages to `dispatching`. It uses one conditional write for each message. It claims interrupts first, then the oldest messages, at most 3. It returns each message's text and `attempt`, the claim number. The first claim of a message has attempt 1. Each release increases the next claim's attempt by one. The same incarnation's repeated claim returns its existing messages. Those messages have `redelivered: true` and the same attempt. A claim refuses to act with 503 when control and message items disagree.
   A queued run-level Cancel wins. The answer is `refused` `cancel-queued`. Open messages end `rejected` with `run-cancelled`. `message-seal` returns pending messages while admission stays open. Otherwise, it closes admission in the write that found nothing pending. A `normal` or `limit-reached` seal returns 409 `bad-transition` while agentd has a message `dispatching`. agentd posts the outcomes first. A `terminal` seal does not wait. `message-outcome` takes `messageId`, `attempt` and `outcome`, the claim result. The attempt identifies the claim being answered. Attempt 0 is allowed only for `rejected` messages agentd never claimed. Outcomes are `submitted` (turn), `failed`, `released` or `rejected`. Rejection allows only `engine-busy` and `continuation-limit`. The incarnation and attempt fence an outcome, not the session id. An earlier attempt returns 409 `stale-attempt` and settles nothing.

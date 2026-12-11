@@ -21,7 +21,7 @@ use crate::direct::driver::{PromptPlan, send_prompt};
 use crate::direct::engine_stop::{StopReport, Verdict};
 use crate::direct::failover::{
     FRUITLESS_PROMPTS_MAX, FailoverPlan, FailoverRecord, Ladder, LadderPolicy, Next, ProbeAnswer,
-    Route,
+    Route, StopWhy, detail_with_note,
 };
 use crate::direct::local_fault::{self, Tally};
 use crate::direct::storage_watch::{Seen, StorageWatch, StorageWrite};
@@ -722,7 +722,7 @@ where
                     to: target.id.clone(),
                     kind,
                     class: ladder.last_class().to_string(),
-                    detail: Some(detail.clone()).filter(|d| !d.is_empty()),
+                    detail: switch_detail(ladder, &detail),
                 };
                 ladder.switched(to);
                 record.final_model = Some(target.id.clone());
@@ -742,6 +742,48 @@ where
                 decision = ladder.refused(to, now());
             }
         }
+    }
+}
+
+/// The detail of a switch record: the failure as before (`None` when it is empty), with the ladder's note of the routes it left out for a
+/// Region-bound vendor after it. Without a note the detail is the failure, byte for byte.
+fn switch_detail(ladder: &mut Ladder, detail: &str) -> Option<String> {
+    match ladder.take_region_note() {
+        Some(note) => Some(detail_with_note(detail, &note)),
+        None => Some(detail.to_string()).filter(|d| !d.is_empty()),
+    }
+}
+
+/// Issue 135: the reason word of the `notify` event a ladder stop raises when the Region rule had left routes out
+/// and no switch record took the note ([`region_stop`]).
+pub const REGION_BOUND_REASON: &str = "region_bound";
+
+/// The first words of that event's `detail`; the ladder's note of the routes it left out follows.
+pub const REGION_STOP_WORDS: &str =
+    "No route that keeps the session in its Region was left, so the run stopped switching";
+
+/// Issue 135: the ladder stops with no route left (`StopWhy::NoRouteRemains`, or the loop finds no usable route while it waits) while
+/// its note of the routes the Region rule left out is pending: no switch record took it, so the stop says it. The note goes into the detail of the last attempt (`summary.json`
+/// `attempts`), into one `notify` event of the reason [`REGION_BOUND_REASON`] and into the log. Nothing when no note is pending.
+fn region_stop(
+    ladder: &mut Ladder,
+    collector: &DirectCollector,
+    attempts: &mut [DirectAttempt],
+    log: Option<&Arc<dyn LogSink>>,
+) {
+    let Some(note) = ladder.take_region_note() else {
+        return;
+    };
+    let sentence = detail_with_note(REGION_STOP_WORDS, &note);
+    if let Some(a) = attempts.last_mut() {
+        a.detail = Some(detail_with_note(
+            a.detail.as_deref().unwrap_or_default(),
+            &note,
+        ));
+    }
+    collector.record_notify(REGION_BOUND_REASON, None, &sentence);
+    if let Some(log) = log {
+        log.line(&format!("direct turn ladder stop: {sentence}"));
     }
 }
 
@@ -1243,7 +1285,14 @@ where
         let mut tally = Tally::default();
         'decide: loop {
             match decision {
-                Next::Stop(_) => return result,
+                Next::Stop(why) => {
+                    // Only a stop with no route left is the Region rule's to explain; another stop (the work's own limit, the
+                    // resumes of one route) keeps its own words.
+                    if why == StopWhy::NoRouteRemains {
+                        region_stop(&mut ladder, collector, attempts, policy.log.as_ref());
+                    }
+                    return result;
+                }
                 Next::Effort { level } => {
                     let now = tokio::time::Instant::now().into_std();
                     let Some(config_id) = record.effort.as_ref().map(|e| e.config_id.clone())
@@ -1372,7 +1421,7 @@ where
                                 to: target.id.clone(),
                                 kind,
                                 class: ladder.last_class().to_string(),
-                                detail: Some(detail.clone()).filter(|d| !d.is_empty()),
+                                detail: switch_detail(&mut ladder, &detail),
                             };
                             ladder.switched(to);
                             record.final_model = Some(target.id.clone());
@@ -1455,6 +1504,11 @@ where
                         } else {
                             detail.clone()
                         };
+                        // Issue 135: the routes the Region rule left out are named too, so the wait says why they are not asked.
+                        let why_waiting = match ladder.region_note() {
+                            Some(note) => detail_with_note(&why_waiting, note),
+                            None => why_waiting,
+                        };
                         collector.record_provider_wait(pass, w.as_secs(), &why_waiting);
                         if let Some(log) = &policy.log {
                             log.line(&format!(
@@ -1489,6 +1543,7 @@ where
                         // Where the next pass begins: the first route whose small test request is answered, or the preferred
                         // route when there is no probe.
                         if ladder.usable().is_empty() {
+                            region_stop(&mut ladder, collector, attempts, policy.log.as_ref());
                             return result;
                         }
                         let targets = ladder.probe_targets();
@@ -1519,6 +1574,7 @@ where
                         };
                         let Some(start) = start else {
                             if ladder.usable().is_empty() {
+                                region_stop(&mut ladder, collector, attempts, policy.log.as_ref());
                                 return result;
                             }
                             wait = ladder.next_wait();
@@ -1549,8 +1605,9 @@ where
                                             to: target.id.clone(),
                                             kind,
                                             class: "unavailable".to_string(),
-                                            detail: Some(
-                                                "every route had failed; this one answered".into(),
+                                            detail: switch_detail(
+                                                &mut ladder,
+                                                "every route had failed; this one answered",
                                             ),
                                         };
                                         ladder.switched(to);

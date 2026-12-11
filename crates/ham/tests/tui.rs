@@ -92,6 +92,10 @@ fn snapshot_sizes(app: &App, name: &str) {
 
 fn summary(id: &str, status: GoalStatus, phase: GoalPhase, target: RunTarget) -> RunSummary {
     RunSummary {
+        start_tags: Vec::new(),
+        schedule: None,
+        scheduled_from: None,
+        external_ref: None,
         base_ref: None,
         session_silent_since: None,
         start_when: None,
@@ -904,7 +908,7 @@ fn dashboard_panels_for_blocked_and_download_states() {
         "{text}"
     );
     assert!(text.contains(&format!("run: ham pull {RUN}")), "{text}");
-    app.update(Msg::Detail(Ok(serde_json::from_value(json!({
+    app.update(Msg::Detail(Ok(Box::new(serde_json::from_value(json!({
         "summary": {"runId": RUN, "status": "complete", "phase": "delivering", "target": {"mode": "s3-only"},
                     "createdAt": "2026-09-25T20:00:00Z", "ownerPrincipalArn": support::ME},
         "tokensUsed": 0, "costUsd": 1.5,
@@ -912,7 +916,7 @@ fn dashboard_panels_for_blocked_and_download_states() {
             {"modelId": SONNET, "engine": "cline", "usd": 1.5, "usage": {
                 "inputTokens": 4000, "outputTokens": 321, "cacheReadInputTokens": 0, "cacheWriteInputTokens": 0}}]}
     }))
-    .unwrap())));
+    .unwrap()))));
     app.update(downloaded());
     assert!(screen_text(&app, 120, 40).contains("Tokens    4321  USD 1.50"));
     assert_eq!(press(&mut app, KeyCode::Esc), vec![Effect::LoadRuns]);

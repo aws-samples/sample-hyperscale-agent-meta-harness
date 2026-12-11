@@ -1000,6 +1000,19 @@ const FROZEN: &[(&str, &str)] = &[
         "1.83.0",
         "bc3c75a84cc32281c8603dbf200b550f383627a53d39b48d10da48d00d01cf9e",
     ),
+    // `StartDirectRunRequest` gains `tags`, `schedule` (the `Schedule` type: firstAt, everyS, until; a recurring scheduled run) and `externalRef`.
+    // `RunSummary` gains `startTags`, `schedule`, `scheduledFrom` and `externalRef`, and the Run item the same four (items.schema.json). `GET
+    // /v1/runs` takes the query `externalRef`; the new route `GET /v1/costs` (`listCosts`, query since and until) answers `CostsResponse`
+    // (pricesVersion, byRun, byModel, byDay of `CostTotal`: key, usage, usd, cacheWriteUsd, cacheReadUsd; partial) (issue 21). `CostLine` gains
+    // `tier` (the `PriceTier` type: kind, thresholdTokens), `cacheWriteUsd` and `cacheReadUsd`. `DirectEvidence` gains `refusedStorageWrites`.
+    // Every member is optional and left out when absent, so a request, a summary, an item, a cost line and an evidence without them is byte for
+    // byte one of 1.83.0. Both OpenAPI documents change their info.version. Issue 308 adds one member to the same version: the heartbeat answer's
+    // optional `shardTail` (openapi-internal.json), the newest stored event id of the caller's own shard; an answer without it is byte for byte one
+    // of 1.83.0.
+    (
+        "1.84.0",
+        "6ccad11e2fb5a24c610d905cf050ca62d74147498b93c2e63a585f6c68abc87c",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -2459,7 +2472,7 @@ fn i1201_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move()
     assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
     assert_eq!(next_line_after("1.82.0"), Some("1.83.0"));
     // The line is the one of the crate's own version: a table that gained the line without the raise fails here.
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.83.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.84.0");
 }
 
 /// 1.82.0 (issue 1245: the watch session of a run, `StartDirectRunRequest.watchSession`, the summary's `watchSession` and `watchAcks`, and the
@@ -2501,7 +2514,7 @@ fn i1233_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move()
     assert_ne!(v181[0].1, v182[0].1);
     assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
     assert_eq!(next_line_after("1.82.0"), Some("1.83.0"));
-    assert_eq!(env!("CARGO_PKG_VERSION"), "1.83.0");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "1.84.0");
 }
 
 /// 1.83.0 (issue 1262: the route `GET /v1/decisions` with `DecisionsResponse`, the agent event `decision.records` with
@@ -2521,8 +2534,30 @@ fn i1262_frozen_1_83_0_is_a_new_line_and_the_1_82_0_line_did_not_move() {
     );
     assert_ne!(v182[0].1, v183[0].1);
     assert_eq!(next_line_after("1.82.0"), Some("1.83.0"));
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.83.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.83.0");
+    // 1.84.0 followed it: the line after it is that one's, and the crate's version is the newest line's.
+    assert_eq!(next_line_after("1.83.0"), Some("1.84.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.84.0");
+}
+
+/// 1.84.0
+/// follows the 1.83.0 line, which keeps its hash, and is the newest.
+#[test]
+fn i567_frozen_1_84_0_is_a_new_line_and_the_1_83_0_line_did_not_move() {
+    let v183: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.83.0").collect();
+    let v184: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.84.0").collect();
+    assert_eq!(
+        (v183.len(), v184.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v183[0].1,
+        "bc3c75a84cc32281c8603dbf200b550f383627a53d39b48d10da48d00d01cf9e"
+    );
+    assert_ne!(v183[0].1, v184[0].1);
+    assert_eq!(next_line_after("1.83.0"), Some("1.84.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.84.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.84.0");
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.
@@ -2716,4 +2751,320 @@ fn i1129_frozen_1_70_0_is_a_new_line_and_the_1_69_0_line_did_not_move() {
     assert_ne!(v169[0].1, v170[0].1);
     // 1.71.0 followed it (issue 1142): the line after it is that one's.
     assert_eq!(next_line_after("1.70.0"), Some("1.71.0"));
+}
+
+// ---- Issue 1247 part B: the table of what each worker image reads (design (b) of the design of issue 1247) --------------------
+
+fn image_fixture(version: &str) -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/image-rows")
+        .join(format!("{version}.json"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn member_names(defs: &Value, name: &str) -> Vec<String> {
+    let mut names: Vec<String> = defs[name]["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{name} has no properties"))
+        .keys()
+        .cloned()
+        .collect();
+    names.sort();
+    names
+}
+
+fn sorted(words: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = words.iter().map(|w| (*w).to_string()).collect();
+    v.sort();
+    v
+}
+
+/// The table has one row per FROZEN line from its oldest row on, in that order, and its newest row is this build's protocol.
+#[test]
+fn i1247_the_image_table_has_one_row_per_frozen_line_from_1_76_0() {
+    use harness_protocol::image_rows::{OLDEST, ROWS, row_of};
+    let frozen: Vec<&str> = FROZEN
+        .iter()
+        .map(|(v, _)| *v)
+        .skip_while(|v| *v != OLDEST)
+        .collect();
+    let rows: Vec<&str> = ROWS.iter().map(|r| r.protocol).collect();
+    assert_eq!(rows, frozen);
+    assert_eq!(OLDEST, "1.76.0");
+    assert_eq!(ROWS.last().map(|r| r.protocol), Some(PROTOCOL_VERSION));
+    assert!(row_of("1.75.0").is_none(), "no row before the oldest");
+    assert!(row_of("9.0.0").is_none(), "no row past the newest");
+}
+
+/// Each row names exactly the members its version's frozen `DirectInvocationRequest`, `DirectSlice` and `StartDirectRunRequest` hold.
+#[test]
+fn i1247_each_row_equals_the_reader_types_of_its_frozen_files() {
+    for row in harness_protocol::image_rows::ROWS {
+        let f = image_fixture(row.protocol);
+        assert_eq!(f["protocol"], row.protocol);
+        assert_eq!(
+            sorted(row.invocation),
+            member_names(&f["invocation"], "DirectInvocationRequest"),
+            "{} invocation",
+            row.protocol
+        );
+        assert_eq!(
+            sorted(row.slice),
+            member_names(&f["invocation"], "DirectSlice"),
+            "{} slice",
+            row.protocol
+        );
+        assert_eq!(
+            sorted(row.request),
+            member_names(&f["request"], "StartDirectRunRequest"),
+            "{} request",
+            row.protocol
+        );
+    }
+}
+
+/// The fixture of this build's protocol is what the export gives now, so a member added to a reader type without a new row fails here.
+#[test]
+fn i1247_the_newest_fixture_is_the_reader_types_of_the_fresh_export() {
+    let schemas: std::collections::BTreeMap<&str, Value> = all_schemas().into_iter().collect();
+    let f = image_fixture(PROTOCOL_VERSION);
+    let runtime = &schemas["runtime.schema.json"]["$defs"];
+    let v1 = &schemas["openapi-v1.json"]["components"]["schemas"];
+    for name in ["DirectInvocationRequest", "DirectSlice"] {
+        assert_eq!(
+            member_names(runtime, name),
+            member_names(&f["invocation"], name),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        member_names(v1, "StartDirectRunRequest"),
+        member_names(&f["request"], "StartDirectRunRequest")
+    );
+}
+
+/// The controls and features each row's agentd takes: message controls and the transcript from 1.38.0, so every row lists them; the
+/// version records of the end-of-run objects from 1.57.0.
+#[test]
+fn i1247_each_row_names_the_controls_and_features_its_agentd_takes() {
+    use harness_protocol::image_rows::ROWS;
+    use harness_protocol::messages::{MESSAGE_NEXT_CONTROL, MESSAGE_NOW_CONTROL};
+    use harness_protocol::transcript::TRANSCRIPT_FEATURE;
+    for row in ROWS {
+        assert_eq!(
+            row.controls,
+            [MESSAGE_NEXT_CONTROL, MESSAGE_NOW_CONTROL],
+            "{}",
+            row.protocol
+        );
+        assert_eq!(row.features, [TRANSCRIPT_FEATURE], "{}", row.protocol);
+        assert!(row.output_pins, "{}", row.protocol);
+    }
+}
+
+/// A JSON Schema check of `v` against `schema`, for the keywords the reader fixtures use (`$ref` into `defs`, `additionalProperties`,
+/// `anyOf`, `oneOf`, `const`, `enum`, `items`, `minimum`, `maximum`, `properties`, `required`, `type`; `format` and `default` assert nothing).
+fn valid(v: &Value, schema: &Value, defs: &Value) -> bool {
+    if let Some(r) = schema.get("$ref").and_then(Value::as_str) {
+        let name = r.rsplit('/').next().unwrap_or_default();
+        return valid(v, &defs[name], defs);
+    }
+    if let Some(types) = schema.get("type") {
+        let names: Vec<&str> = match types {
+            Value::String(s) => vec![s.as_str()],
+            Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+            _ => vec![],
+        };
+        let is = |t: &str| match t {
+            "object" => v.is_object(),
+            "array" => v.is_array(),
+            "string" => v.is_string(),
+            "boolean" => v.is_boolean(),
+            "null" => v.is_null(),
+            "integer" => v.is_i64() || v.is_u64(),
+            "number" => v.is_number(),
+            _ => false,
+        };
+        if !names.iter().any(|t| is(t)) {
+            return false;
+        }
+    }
+    if let Some(c) = schema.get("const")
+        && c != v
+    {
+        return false;
+    }
+    if let Some(e) = schema.get("enum").and_then(Value::as_array)
+        && !e.contains(v)
+    {
+        return false;
+    }
+    if let (Some(min), Some(n)) = (schema.get("minimum").and_then(Value::as_f64), v.as_f64())
+        && n < min
+    {
+        return false;
+    }
+    if let (Some(max), Some(n)) = (schema.get("maximum").and_then(Value::as_f64), v.as_f64())
+        && n > max
+    {
+        return false;
+    }
+    if let Some(any) = schema.get("anyOf").and_then(Value::as_array)
+        && !any.iter().any(|s| valid(v, s, defs))
+    {
+        return false;
+    }
+    if let Some(one) = schema.get("oneOf").and_then(Value::as_array)
+        && one.iter().filter(|s| valid(v, s, defs)).count() != 1
+    {
+        return false;
+    }
+    if let (Some(items), Some(a)) = (schema.get("items"), v.as_array())
+        && !a.iter().all(|x| valid(x, items, defs))
+    {
+        return false;
+    }
+    if let Some(o) = v.as_object() {
+        let props = schema.get("properties").and_then(Value::as_object);
+        if let Some(req) = schema.get("required").and_then(Value::as_array)
+            && !req
+                .iter()
+                .filter_map(Value::as_str)
+                .all(|k| o.contains_key(k))
+        {
+            return false;
+        }
+        for (k, x) in o {
+            match props.and_then(|p| p.get(k)) {
+                Some(s) if !valid(x, s, defs) => return false,
+                Some(_) => {}
+                None if schema.get("additionalProperties") == Some(&Value::Bool(false)) => {
+                    return false;
+                }
+                None => {}
+            }
+        }
+    }
+    true
+}
+
+/// The bodies run-session builds (`crates/run-session/src/start_session.rs`), one per session kind: the one session of a run, the first
+/// slice of several, a later slice, the repair slice and a run with an answer window and failover routes.
+fn session_bodies() -> Vec<(&'static str, Value)> {
+    let model = serde_json::json!({"id": "us.anthropic.claude-opus-5-5", "region": "us-east-1", "protocol": "converse",
+        "contextTokens": 200_000, "maxOutputTokens": 64_000, "defaultReasoningEffort": "high"});
+    let base = serde_json::json!({
+        "kind": "direct", "runId": "01M4X3Q7R9S0V1W2X3Y4Z5A6B7", "agentId": "direct", "turn": 1, "runtimeSessionId": "s".repeat(33),
+        "credentials": {"Version": 1, "AccessKeyId": "id", "SecretAccessKey": "sk", "SessionToken": "st", "Expiration": "2026-12-10T00:00:00Z"},
+        "nonce": "n", "internalApiUrl": "https://abc.execute-api.us-east-1.amazonaws.com/direct", "region": "us-east-1", "engine": "cline",
+        "model": model, "request": {"uri": "s3://b/runs/r/agents/direct/input/request.json", "sha256": "a".repeat(64)},
+        "repo": {"kind": "s3Bundle", "uri": "s3://b/runs/r/agents/direct/input/repo.bundle"}, "timeoutS": 27_900,
+        "providerSilenceS": 900, "packagesToken": "tok", "packagesTokenExpiresAt": 1_790_000_000u64
+    });
+    let with = |f: &dyn Fn(&mut Value)| {
+        let mut b = base.clone();
+        f(&mut b);
+        b
+    };
+    let later = serde_json::json!({"last": false, "baseSha": "1".repeat(40), "restoreHead": "2".repeat(40), "sessionsBefore": 1,
+        "brief": "the earlier slice's last message"});
+    vec![
+        ("one session", base.clone()),
+        (
+            "first of several slices",
+            with(&|b| b["slice"] = serde_json::json!({"last": false})),
+        ),
+        (
+            "a later slice",
+            with(&|b| {
+                b["turn"] = 2.into();
+                b["slice"] = later.clone();
+            }),
+        ),
+        (
+            "the repair slice",
+            with(&|b| {
+                b["turn"] = 3.into();
+                let mut s = later.clone();
+                s["last"] = true.into();
+                s["secretFindings"] = serde_json::json!([{"ruleId": "aws-access-token", "path": "a.py", "line": 3, "commit": "3".repeat(40)}]);
+                s["secretFindingsLeftOut"] = 2.into();
+                b["slice"] = s;
+            }),
+        ),
+        (
+            "answer window and failover",
+            with(&|b| {
+                b["inputWaitS"] = 600.into();
+                b["snapshotEveryS"] = 60.into();
+                b["failover"] = serde_json::json!([model.clone()]);
+            }),
+        ),
+    ]
+}
+
+/// The design's test "the invocation an older image reads": for each row, every body run-session builds either validates against the
+/// frozen `DirectInvocationRequest` of that version, or names a member the row does not read (and then the frozen schema refuses it, as
+/// the image would). Today only the repair slice falls in the second case, and only for a row older than 1.81.0.
+#[test]
+fn i1247_each_session_body_validates_against_the_frozen_invocation_of_each_row() {
+    use harness_protocol::image_rows::{ROWS, unread_invocation};
+    for row in ROWS {
+        let f = image_fixture(row.protocol);
+        let defs = &f["invocation"];
+        for (kind, body) in session_bodies() {
+            let unread = unread_invocation(&body, row);
+            let ok = valid(&body, &defs["DirectInvocationRequest"], defs);
+            assert_eq!(
+                ok,
+                unread.is_empty(),
+                "{} {kind}: unread {unread:?}",
+                row.protocol
+            );
+            let older = row
+                .protocol
+                .split('.')
+                .nth(1)
+                .and_then(|m| m.parse::<u32>().ok())
+                .unwrap()
+                < 81;
+            let want: Vec<String> = if kind == "the repair slice" && older {
+                vec![
+                    "slice.secretFindings".into(),
+                    "slice.secretFindingsLeftOut".into(),
+                ]
+            } else {
+                vec![]
+            };
+            assert_eq!(unread, want, "{} {kind}", row.protocol);
+        }
+    }
+}
+
+/// A stored request with `watchSession` (1.82.0) is one an image of 1.81.0 cannot read; every request member at its default is read by
+/// every row.
+#[test]
+fn i1247_a_stored_request_names_the_members_an_older_row_does_not_read() {
+    use harness_protocol::image_rows::{row_of, unread_request};
+    let plain = serde_json::json!({"prompt": "p", "model": "m", "target": {"mode": "s3-only"}});
+    let watched = serde_json::json!({"prompt": "p", "model": "m", "target": {"mode": "s3-only"}, "watchSession": "w"});
+    let r181 = row_of("1.81.0").unwrap();
+    let r182 = row_of("1.82.0").unwrap();
+    let r176 = row_of("1.76.0").unwrap();
+    assert_eq!(unread_request(&plain, r176), Vec::<String>::new());
+    assert_eq!(
+        unread_request(&watched, r181),
+        vec!["watchSession".to_string()]
+    );
+    assert_eq!(unread_request(&watched, r182), Vec::<String>::new());
+    let newer = serde_json::json!({"prompt": "p", "contentFilterLowerEffort": false, "fetchBranches": ["b"], "secretRepair": false});
+    assert_eq!(
+        unread_request(&newer, r176),
+        vec![
+            "contentFilterLowerEffort".to_string(),
+            "fetchBranches".into(),
+            "secretRepair".into()
+        ]
+    );
 }

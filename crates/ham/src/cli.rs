@@ -33,6 +33,7 @@ use ham_core::request::{
 };
 use ham_core::sanitize::sanitize_line;
 use ham_core::state::RunState;
+use ham_core::ticket::TicketRef;
 use harness_protocol::api::v1::{RunSummary, RunTarget};
 use serde_json::json;
 use std::io::{IsTerminal, Write};
@@ -258,11 +259,6 @@ pub async fn main_with(args: &[String]) -> i32 {
                 return USAGE;
             }
         }
-        let check = matches!(inv.command, Command::Update { check: true, .. });
-        if let Some(why) = crate::update::backend_refusal(&cfg, check) {
-            eprintln!("ham update: {why}");
-            return crate::update::exit::FAILED;
-        }
     }
     let chunk = match range_bytes(env("HAMH_RANGE_BYTES").as_deref()) {
         Ok(c) => c,
@@ -275,25 +271,162 @@ pub async fn main_with(args: &[String]) -> i32 {
         Ok(a) => a,
         Err(e) => return fail(e),
     };
-    // Which backend the command is aimed at, and the customer-content check of a start.
+    // Issue 757: `ham continue --ref <key>` continues the newest delivered run of the ticket; the run is found first (one list read, every
+    // backend when there are several), so the aim below takes the backend that holds it, as for any follow-up.
+    let mut inv = inv;
+    let mut listed: Option<crate::ticket_cmd::TicketList> = None;
+    if let Command::Continue(a, _) = &mut inv.command
+        && a.continue_from.is_none()
+        && let Some(ticket) = a.ticket.clone()
+    {
+        match crate::ticket_cmd::newest_delivered(&api, &ticket).await {
+            Ok(Ok((run, named, list))) => {
+                // The start reads this list again for nothing: the same-ticket check and the earlier runs come from it (one list read).
+                listed = Some(list);
+                eprintln!(
+                    "ham: ticket {}: continuing run {run}, its newest delivered run",
+                    sanitize_line(&ticket.query())
+                );
+                a.continue_from = Some(run);
+                a.ticket = Some(TicketRef {
+                    url: ticket.url.clone().or(named.url.clone()),
+                    ..named
+                });
+            }
+            Ok(Err(why)) => {
+                eprintln!("usage: {why}");
+                return USAGE;
+            }
+            Err(e) => return fail(e),
+        }
+    }
+    // Which backend the command is aimed at, and the customer-content check of a start. Issue 1268: a start that follows a run (`--after`,
+    // `ham continue`, or both) is aimed at the backend that holds it.
+    let after = |a: &'_ DirectArgs| -> Option<String> {
+        a.start_when.as_ref().and_then(|w| w.after_run.clone())
+    };
+    let (continues, waits_for) = match &inv.command {
+        Command::StartDirect(a) | Command::CheckStart(a) => (None, after(a)),
+        Command::Continue(a, _) => (a.continue_from.clone(), after(a)),
+        _ => (None, None),
+    };
     let kind = match &inv.command {
         // Issue 1201: the check asks the backend a start of the same line would start on.
-        Command::StartDirect(_) | Command::CheckStart(_) => crate::backends::Aim::Start,
-        Command::Continue(a, _) => a
-            .continue_from
-            .as_deref()
-            .map_or(crate::backends::Aim::Start, crate::backends::Aim::Continue),
+        Command::StartDirect(_) | Command::CheckStart(_) | Command::Continue(..) => {
+            crate::backends::Aim::of_start(ham_core::backends::Followed {
+                continues: continues.as_deref(),
+                waits_for: waits_for.as_deref(),
+            })
+        }
         _ => crate::backends::Aim::Other,
     };
-    let api =
-        match crate::backends::aim(&api, flags.backend.as_deref(), flags.customer_content, kind)
-            .await
-        {
-            Ok(a) => a,
-            Err(e) => return fail(e),
-        };
+    // Issue 1269: a `--repo cc:<name>` start or check that names no backend and follows no run goes to the backend whose allowlist holds it. Such a
+    // start is not aimed by `aim`: the allowlists are read first, so neither `default_backend` nor its customer-content declaration is asked for
+    // until no backend holds the repository (review of run D1268). Every other command is aimed by `aim` as before.
+    let placed = placed_repo(&inv.command, &api, flags.backend.is_some(), kind).cloned();
+    let aimed = match &placed {
+        Some(repo) => placed_by_repo(&api, repo, flags.customer_content).await,
+        None => {
+            crate::backends::aim(&api, flags.backend.as_deref(), flags.customer_content, kind).await
+        }
+    };
+    let api = match aimed {
+        Ok(a) => a,
+        Err(e) => return fail(e),
+    };
     let dir = downloads(&cfg);
-    dispatch(inv, &api, &cfg, dir, chunk).await
+    dispatch(inv, &api, &cfg, dir, chunk, listed).await
+}
+
+/// Issue 1269: the CodeCommit repository of a start or a check whose backend its allowlist may choose: a `--repo cc:<name>` target, with two or
+/// more backends, no `--backend` and no run it follows (that run's backend wins, issue 1268). Zip-only and `--new-repo` starts are not placed.
+fn placed_repo<'a>(
+    command: &'a Command,
+    api: &CliApi,
+    named: bool,
+    kind: crate::backends::Aim<'_>,
+) -> Option<&'a harness_protocol::target::RepoTarget> {
+    let args = match command {
+        Command::StartDirect(a) | Command::CheckStart(a) => a,
+        _ => return None,
+    };
+    let repo = match &args.target {
+        TargetArg::Repo(repo @ harness_protocol::target::RepoTarget::CodeCommit { .. }) => repo,
+        _ => return None,
+    };
+    (!named && kind == crate::backends::Aim::Start && api.plane().aliases().len() >= 2)
+        .then_some(repo)
+}
+
+/// Issue 1269: [`placed_repo`]'s start aimed by the allowlists of every backend: the one that holds the repository takes it (with a line on standard
+/// error), two that hold it refuse it, and none sends it to `default_backend`, or refuses it with [`ham_core::backends::Local::NoBackendChosen`]
+/// when there is none. A backend whose list could not be read is named. A start marked as customer content is checked once, on the backend
+/// chosen here.
+async fn placed_by_repo(
+    api: &CliApi,
+    repo: &harness_protocol::target::RepoTarget,
+    customer_content: bool,
+) -> Result<CliApi, String> {
+    let reads = api.plane().allow_reads(repo, None).await;
+    for line in ham_core::backends::not_read_lines(&reads) {
+        eprintln!("{line}");
+    }
+    let placement = ham_core::backends::place_by_allowlist(&reads);
+    let name = repo.to_string();
+    if let Some(refusal) = placement.refusal(&name) {
+        return Err(refusal);
+    }
+    let alias = match &placement {
+        ham_core::backends::Placement::One(alias) => Some(alias.clone()),
+        _ => api
+            .plane()
+            .select(None)
+            .map_err(|local| local.to_string())?,
+    };
+    if let Some(def) = alias.as_deref().and_then(|a| api.plane().def_of(a))
+        && let Some(refusal) = ham_core::backends::customer_content_refusal(&def, customer_content)
+    {
+        return Err(refusal.to_string());
+    }
+    if let Some(line) = placement.chosen_line(&name) {
+        eprintln!("{line}");
+    }
+    Ok(match alias {
+        Some(a) => api.on(&a),
+        None => api.clone(),
+    })
+}
+
+/// Review of run D1268 (issue 1269): whether a refused check names a reason the start answers with 422 `repo-not-allowed` (the stage's
+/// allowlist, `allowlist` and `allowlist-target`, or its rule of repository names, `repo-names`): the refusals after which the start names the
+/// other backends whose allowlist holds the repository, so the check names them too (issue 1268).
+fn refused_for_repo(answer: &harness_protocol::api::v1::StartCheckResponse) -> bool {
+    use harness_protocol::api::v1::StartCheckRule;
+    answer.reasons.iter().any(|r| {
+        matches!(
+            r.rule,
+            StartCheckRule::Allowlist | StartCheckRule::AllowlistTarget | StartCheckRule::RepoNames
+        )
+    })
+}
+
+/// Issue 1269: after a stage refused `repo` for a start or a check that follows no run, one line on standard error for each other backend whose
+/// allowlist holds it. A client with one backend reads nothing.
+async fn holder_hints(api: &CliApi, target: &TargetArg, follows: bool) {
+    let TargetArg::Repo(repo @ harness_protocol::target::RepoTarget::CodeCommit { .. }) = target
+    else {
+        return;
+    };
+    if follows || api.plane().aliases().len() < 2 {
+        return;
+    }
+    let reads = api.plane().allow_reads(repo, api.target()).await;
+    let name = repo.to_string();
+    for (alias, read) in &reads {
+        if *read == ham_core::backends::AllowRead::Holds {
+            eprintln!("{}", ham_core::backends::holder_hint(&name, alias));
+        }
+    }
 }
 
 /// The flags that print the client's version when they are the only argument.
@@ -627,6 +760,10 @@ pub async fn execute<P: ControlPlane>(
             let ask_below = ham_core::config::runway_ask_hours(ctx.cfg);
             cmd_runs(api, *probes, (!*no_runway).then_some(ask_below), json, out).await
         }
+        // Issue 757: the runs of one ticket, oldest first.
+        Command::TicketRuns { ticket, probes } => {
+            cmd_runs_of_ticket(api, ticket, *probes, json, out).await
+        }
         Command::Cancel { run_id, discard } => {
             commands::cmd_cancel(api, run_id, *discard, json, out).await
         }
@@ -714,6 +851,10 @@ pub async fn execute<P: ControlPlane>(
         Command::Decisions { download } => {
             crate::decisions_cmd::run(api, download.as_deref(), json, out).await
         }
+        // Issue 21: the cost totals of the user's runs.
+        Command::Costs { by, since, until } => {
+            crate::costs_cmd::run(api, *by, since.as_deref(), until.as_deref(), json, out).await
+        }
         Command::Doctor {
             catalog_max_age_hours,
         } => {
@@ -724,8 +865,10 @@ pub async fn execute<P: ControlPlane>(
                 .clone()
                 .unwrap_or_else(|| "default".into());
             let now = crate::doctor::unix_now();
+            // Several backends: the checks of each, every line led by its alias, a versions line of its own, and the allowlist of
+            // each backend under its own line (issue 1271, point 4).
+            let mut owners: Option<Vec<String>> = None;
             let mut checks = match (api.plane().backend_view(), api.target()) {
-                // Several backends: the checks of each, every line led by its alias, and a versions line of its own.
                 (Some(view), None) => {
                     let defs = ham_core::backends::backend_defs(ctx.cfg);
                     let targets: Vec<crate::doctor::DoctorTarget> = view
@@ -744,14 +887,16 @@ pub async fn execute<P: ControlPlane>(
                             }
                         })
                         .collect();
-                    crate::doctor::checks_many(
+                    let each = crate::doctor::checks_each(
                         api,
                         &targets,
                         *catalog_max_age_hours,
                         now,
                         crate::doctor::DOCTOR_DEADLINE,
                     )
-                    .await
+                    .await;
+                    owners = Some(each.backends);
+                    each.doctor
                 }
                 _ => {
                     crate::doctor::checks_at(api, &endpoint, &profile, *catalog_max_age_hours, now)
@@ -763,9 +908,16 @@ pub async fn execute<P: ControlPlane>(
             match (api.plane().backend_view(), api.target()) {
                 (Some(view), None) => {
                     for info in &view.backends {
-                        if let Some(mut c) =
-                            crate::doctor::sharing_check(&api.on(&info.alias), sharing_on).await
-                        {
+                        // Issue 1272: a backend whose checks stopped at one cause gets that cause here too, and no call is made for it.
+                        let line = match crate::doctor::stopped_cause(&checks, &info.alias) {
+                            Some(cause) => {
+                                Some(crate::doctor::sharing_not_checked(sharing_on, &cause))
+                            }
+                            None => {
+                                crate::doctor::sharing_check(&api.on(&info.alias), sharing_on).await
+                            }
+                        };
+                        if let Some(mut c) = line {
                             c.detail = format!("{}: {}", info.alias, c.detail);
                             checks.checks.push(c);
                         }
@@ -781,7 +933,17 @@ pub async fn execute<P: ControlPlane>(
             let mut lines = crate::doctor::config_checks(ctx.env);
             lines.append(&mut checks.checks);
             checks.checks = lines;
-            crate::doctor::report(&checks, json, out)
+            match owners {
+                Some(backends) => crate::doctor::report_of(
+                    &crate::doctor::Owned {
+                        doctor: checks,
+                        backends,
+                    },
+                    json,
+                    out,
+                ),
+                None => crate::doctor::report(&checks, json, out),
+            }
         }
     }
 }
@@ -798,12 +960,14 @@ pub async fn run_captured<P: ControlPlane>(
 
 /// The shell: `watch` and a new run keep the terminal and print through their own writers; every other command is [`execute`] with
 /// a live output. Public so a test runs the dispatch of a parsed command in process (issue 1251), with an `Api` it built itself.
+/// `listed` is the run list of the ticket `ham continue --ref` read to find its run; the start uses it in place of a second read.
 pub async fn dispatch(
     inv: Invocation,
     api: &CliApi,
     cfg: &Config,
     dir: PathBuf,
     chunk: u64,
+    listed: Option<crate::ticket_cmd::TicketList>,
 ) -> i32 {
     let json = inv.json;
     if let Command::Update {
@@ -816,10 +980,10 @@ pub async fn dispatch(
         return cmd_update(api, cfg, dir, *check, *yes, json, *no_wait, *wait_minutes).await;
     }
     match &inv.command {
-        Command::StartDirect(args) => cmd_start_direct(api, args, json, dir, cfg, None).await,
+        Command::StartDirect(args) => cmd_start_direct(api, args, json, dir, cfg, None, None).await,
         Command::CheckStart(args) => cmd_check_start(api, args, json, cfg).await,
         Command::Continue(args, explicit) => {
-            cmd_continue(api, args, explicit.as_ref(), json, dir, cfg).await
+            cmd_continue(api, args, explicit.as_ref(), json, dir, cfg, listed).await
         }
         Command::Watch {
             run_id,
@@ -828,27 +992,26 @@ pub async fn dispatch(
         } => {
             let run_id = match run_id {
                 Some(r) => r.clone(),
-                None if api.target().is_none() && api.plane().backend_view().is_some() => {
-                    return fail(
-                        "with several backends, name the run to watch, or the backend with --backend <alias>",
-                    );
-                }
                 // The newest of the user's runs: a probe run is not one. The read stops at the first page that holds such a
-                // run.
+                // run. With several backends and none named (issue 1271) it is the newest of every backend's merged list, and
+                // standard error names its backend and each backend that did not answer.
                 None => match api.newest_run(|r| !r.is_probe()).await {
-                    Ok(Some(r)) => r.run_id,
-                    Ok(None) => return fail("no runs to watch"),
+                    Ok(Some(r)) => {
+                        crate::session_watch::say_newest(api, &r.run_id);
+                        r.run_id
+                    }
+                    Ok(None) => {
+                        crate::session_watch::say_newest(api, "");
+                        return fail("no runs to watch");
+                    }
                     Err(e) => return fail(e),
                 },
             };
             let follow = crate::watch::follow_of_watch(*no_download, *once, json, interactive());
             follow_run(api, &run_id, follow, json, dir, cfg).await
         }
-        // Issue 1245: every run of a watch session, read from one stage.
+        // Issue 1245: every run of a watch session; with several backends and none named, one watch over every backend (issue 1271).
         Command::WatchSession(w) => {
-            if api.target().is_none() && api.plane().backend_view().is_some() {
-                return fail(crate::session_watch::SEVERAL_BACKENDS);
-            }
             let opts = crate::session_watch::SessionWatchOptions::of(w, json);
             let out = std::io::stdout();
             match (&w.ack, w.once, w.oldest) {
@@ -884,6 +1047,28 @@ const CHECK_REFUSED: i32 = 1;
 /// when nothing chooses the model, the rules, the skills and the files), and one `POST /v1/direct/runs/check` asks the stage what a start of it would be
 /// told about its repository. Nothing is started or uploaded, and provider data sharing is not switched. The exit code is 0 when the start would be
 /// admitted and 1 when it would be refused; an error before an answer is 1 with the words on standard error and nothing on standard output.
+/// The sentence of a check that a stage of a release before the check answered (issue 1201). With several backends (issue 1270) it names the
+/// backend the check asked and the version that backend reported, and says that `ham update` updates every backend; with one it is the
+/// sentence it always was.
+fn older_stage_of_check<P: ControlPlane>(api: &Api<P>) -> String {
+    let view = api.plane().backend_view();
+    match (api.target(), view) {
+        (Some(alias), Some(view)) => {
+            let opening = view
+                .info(alias)
+                .and_then(|b| b.version.clone())
+                .map_or_else(
+                    || format!("backend {alias} reports no version and may predate"),
+                    |v| format!("backend {alias} is v{v}, which predates"),
+                );
+            format!(
+                "{opening} the check of a start (it has no POST /v1/direct/runs/check): update it with ham update, which updates every backend, or ask the person who runs that stage"
+            )
+        }
+        _ => "this stage predates the check of a start (it has no POST /v1/direct/runs/check): update it with ham update, or ask the person who runs the stage".to_string(),
+    }
+}
+
 async fn cmd_check_start(api: &CliApi, args: &DirectArgs, json: bool, cfg: &Config) -> i32 {
     let served = if wants_stage_model(cfg, &env, args) || wants_stage_engine_of(cfg, args) {
         api.direct_models().await.ok()
@@ -916,11 +1101,15 @@ async fn cmd_check_start(api: &CliApi, args: &DirectArgs, json: bool, cfg: &Conf
     let answer = match api.check_direct_run(&request).await {
         Ok(a) => a,
         Err(e) if crate::api::check_route_missing(&e) => {
-            return fail(
-                "this stage predates the check of a start (it has no POST /v1/direct/runs/check): update it with ham update, or ask the person who runs the stage",
-            );
+            return fail(older_stage_of_check(api));
         }
         Err(e) if crate::api::stage_updating(&e) => return fail(crate::api::start_failure(&e)),
+        // Issue 1276: the check of a start on a model whose quota is 0 there names the other backends that can take it, as the start does.
+        Err(e) if crate::api::model_quota_zero(&e) => {
+            let code = fail(format!("POST /v1/direct/runs/check: {e}"));
+            quota_hints(api, &request).await;
+            return code;
+        }
         Err(e) => return fail(format!("POST /v1/direct/runs/check: {e}")),
     };
     let code = if answer.admissible { 0 } else { CHECK_REFUSED };
@@ -935,7 +1124,107 @@ async fn cmd_check_start(api: &CliApi, args: &DirectArgs, json: bool, cfg: &Conf
         }
     }
     let _ = std::io::stdout().flush();
+    // Issue 1269: a check refused for the stage's allowlist or its rule of repository names names, on standard error, the other backends whose
+    // allowlist holds the repository, as the start's 422 does; a check refused only for another rule (a `--new-repo` name, the scheme) prints
+    // no such line.
+    if !answer.admissible && refused_for_repo(&answer) {
+        holder_hints(api, &args.target, follows_a_run(&request)).await;
+    }
     code
+}
+
+/// Issue 1268: whether a start follows a run (it continues one or waits for one); such a start goes where that run is.
+fn follows_a_run(request: &harness_protocol::api::v1::StartDirectRunRequest) -> bool {
+    request.continue_from.is_some()
+        || request
+            .start_when
+            .as_ref()
+            .is_some_and(|w| w.after_run.is_some())
+}
+
+/// Issue 1276: after the backend `api` is aimed at refused `request` with 422 `model-quota-zero`, the lines of
+/// [`ham_core::backends::cannot_take_lines`] on standard error: the model list of every other backend is read at once (5 seconds each), and the
+/// backends whose list offers the model with a quota above 0 are named with `--backend`. A client with one backend reads nothing and prints
+/// nothing more. Nothing is started or sent anywhere else.
+async fn quota_hints(api: &CliApi, request: &harness_protocol::api::v1::StartDirectRunRequest) {
+    let Some(refused) = api.target() else {
+        return;
+    };
+    let reads = api
+        .plane()
+        .model_reads(refused, &request.model, request.engine)
+        .await;
+    let why = ham_core::backends::Unable::QuotaZero {
+        model: sanitize_line(&request.model),
+    };
+    for line in ham_core::backends::cannot_take_lines(refused, &why, &reads, follows_a_run(request))
+    {
+        eprintln!("{line}");
+    }
+}
+
+/// Issue 1276: whether [`capacity_hints`] has a line for `view`: two or more backends and a run blocked with run-session's reason of no EC2
+/// capacity (the event's reason, else the summary's).
+fn capacity_due(api: &CliApi, view: &ham_core::state::RunView) -> bool {
+    if api.plane().aliases().len() < 2
+        || view.status != Some(harness_protocol::goal::GoalStatus::Blocked)
+    {
+        return false;
+    }
+    view.blocked
+        .as_ref()
+        .map(|b| b.reason.as_str())
+        .or(view.status_reason.as_deref())
+        .is_some_and(ham_core::backends::is_capacity_reason)
+}
+
+/// Issue 1276: when a followed run ended blocked with run-session's reason of no EC2 capacity, the line of
+/// [`ham_core::backends::cannot_take_lines`] once on standard error, naming every other backend (one the view holds as down or signed out as not
+/// reachable, [`ham_core::backends::capacity_reads`]); no model list is read (the cause is the account's
+/// capacity, not the model). A client with one backend, and a run blocked for any other reason, print nothing more. `detail` is the run's summary,
+/// which says whether the run follows another; without it the run is taken to follow none.
+fn capacity_hints(
+    api: &CliApi,
+    run_id: &str,
+    view: &ham_core::state::RunView,
+    detail: Option<&harness_protocol::api::v1::RunDetail>,
+) {
+    if !capacity_due(api, view) {
+        return;
+    }
+    let backends = api.plane();
+    let aliases = backends.aliases();
+    let Some(refused) = api
+        .target()
+        .map(str::to_string)
+        .or_else(|| backends.backend_of(run_id))
+    else {
+        return;
+    };
+    let follows = detail.is_some_and(|d| {
+        d.summary.continue_from.is_some()
+            || d.summary
+                .start_when
+                .as_ref()
+                .is_some_and(|w| w.after_run.is_some())
+    });
+    // Issue 1276: the health the view holds (no new call) names a backend that is down or signed out as not reachable.
+    let others: Vec<(String, ham_core::backends::ModelRead)> = match backends.backend_view() {
+        Some(view) => ham_core::backends::capacity_reads(&view, &refused),
+        None => aliases
+            .into_iter()
+            .filter(|a| *a != refused)
+            .map(|a| (a, ham_core::backends::ModelRead::Takes))
+            .collect(),
+    };
+    for line in ham_core::backends::cannot_take_lines(
+        &refused,
+        &ham_core::backends::Unable::Capacity,
+        &others,
+        follows,
+    ) {
+        eprintln!("{line}");
+    }
 }
 
 /// Issue 1201: the plain lines of a check's answer: the target with `admissible` or `refused`, one line for each reason, what `--repo` of the same name
@@ -982,6 +1271,7 @@ async fn cmd_start_direct(
     dir: PathBuf,
     cfg: &Config,
     follows: Option<&FollowNote>,
+    listed: Option<crate::ticket_cmd::TicketList>,
 ) -> i32 {
     // The settings first, in the order flag, environment, file, default: a model or a wait that names nothing stops the start before the
     // rules are read or anything is sent. A terminal on both ends and no --json shows the dashboard, so the wait defaults to 30 minutes
@@ -1017,6 +1307,44 @@ async fn cmd_start_direct(
         }
         Err(e) => return fail(e),
     };
+    // Issue 757: a start that names a ticket reads the caller's runs of it once (`ham continue --ref` read them already and passes them on):
+    // `run.same_ticket` decides what an active one means, and the earlier runs ride as the file `earlier-runs.md` among the run's
+    // attachments (the run's input, like a file of --attach). The file takes another name when a file of --attach has this one, and it is
+    // placed after the files of --attach: a request with no room left for it starts without it, and says so.
+    let mut earlier: Option<(crate::ticket_cmd::EarlierRuns, String)> = None;
+    if let Some(ticket) = &resolved.args.ticket {
+        match crate::ticket_cmd::before_start(
+            api,
+            ticket,
+            ham_core::ticket::same_ticket(cfg),
+            listed,
+        )
+        .await
+        {
+            Ok(crate::ticket_cmd::Before::Refuse(why)) => {
+                eprintln!("usage: {why}");
+                return USAGE;
+            }
+            // A backend did not answer the list: the check cannot be made, as for a list that could not be read at all.
+            Ok(crate::ticket_cmd::Before::Unread(why)) => return fail(why),
+            Ok(crate::ticket_cmd::Before::Start {
+                lines,
+                earlier: runs,
+            }) => {
+                for line in lines {
+                    eprintln!("{line}");
+                }
+                let taken: Vec<String> = inputs
+                    .attachments
+                    .iter()
+                    .map(|a| a.name.clone())
+                    .chain(inputs.uploads.iter().map(|u| u.item.name.clone()))
+                    .collect();
+                earlier = runs.map(|r| (r, ham_core::ticket::earlier_file_name(&taken)));
+            }
+            Err(e) => return fail(e),
+        }
+    }
     // Issue 1146: the files that do not fit in one request; the start PUTs each one before the run starts, and says so first.
     let files = inputs.uploads.clone();
     let request = match resolved.request(inputs) {
@@ -1037,6 +1365,22 @@ async fn cmd_start_direct(
             Ok(placed) => placed,
             Err(e) => return fail(e),
         };
+    let mut request = request;
+    if let Some((runs, name)) = &earlier {
+        request.attachments.push(runs.file(name));
+        if harness_protocol::direct::check_request(&request).is_ok() {
+            eprintln!(
+                "{}",
+                ham_core::ticket::earlier_line(&runs.ticket, runs.count, name)
+            );
+        } else {
+            request.attachments.pop();
+            eprintln!(
+                "{}",
+                ham_core::ticket::earlier_left_out_line(&runs.ticket, runs.count, name)
+            );
+        }
+    }
     let nonce = match nonce() {
         Ok(n) => n,
         Err(e) => return fail(e),
@@ -1088,6 +1432,8 @@ async fn cmd_start_direct(
                 println!("blocked: {reason}");
             }
             let _ = std::io::stdout().flush();
+            // Issue 1269: with several backends, the backends whose allowlist holds the repository are named on standard error.
+            holder_hints(&cleared.api, &args.target, follows_a_run(&request)).await;
             return exit_code(Some(harness_protocol::goal::GoalStatus::Blocked));
         }
         Err(e) => {
@@ -1095,6 +1441,10 @@ async fn cmd_start_direct(
             // A stage whose model list lacks a model this client lists is named, with its version, under the service's message.
             if let Some(line) = crate::api::older_backend_note(&e, &request) {
                 eprintln!("ham: {line}");
+            }
+            // Issue 1276: a stage whose quota of the model is 0 is followed by the other backends that can take the run; nothing starts there.
+            if crate::api::model_quota_zero(&e) {
+                quota_hints(&cleared.api, &request).await;
             }
             return code;
         }
@@ -1151,6 +1501,22 @@ async fn cmd_start_direct(
             ham_core::container_signals::INSTANCES_START_NOTICE
         );
     }
+    // Issue 1286: a start that asks for the microVM and whose test command runs `cargo` says once, on stderr in both forms, that a Rust build
+    // may not fit on that machine's session storage. It refuses nothing and changes nothing in the request.
+    if request
+        .compute
+        .as_ref()
+        .is_some_and(|c| c.mode == harness_protocol::direct::ComputeMode::Microvm)
+        && let Some(line) = request
+            .test_command
+            .as_deref()
+            .and_then(ham_core::container_signals::microvm_cargo_line)
+    {
+        eprintln!(
+            "ham: {}",
+            ham_core::container_signals::microvm_cargo_notice(&line)
+        );
+    }
     let _ = std::io::stdout().flush();
     if follow == crate::watch::Follow::Detach {
         // Issue 1068: the start line is the answer; the code is the one of the state that line names (10 for an active run).
@@ -1185,6 +1551,7 @@ async fn cmd_continue(
     json: bool,
     dir: PathBuf,
     cfg: &Config,
+    listed: Option<crate::ticket_cmd::TicketList>,
 ) -> i32 {
     let mut args = args.clone();
     // Issue 1209: a review run needs no text of its own (the contract is the prompt), reads the run's head route first and goes to a zip alone.
@@ -1235,7 +1602,7 @@ async fn cmd_continue(
             }
         }
     }
-    cmd_start_direct(api, &args, json, dir, cfg, Some(&note)).await
+    cmd_start_direct(api, &args, json, dir, cfg, Some(&note), listed).await
 }
 
 /// `ham continue <runId> --review [<text>]` (issue 1209): a review run of the change run `<runId>` delivered. The run's head route gives the
@@ -1269,7 +1636,7 @@ async fn cmd_continue_review(
             ham_core::followup::target_words(&args.target)
         );
     }
-    cmd_start_direct(api, &args, json, dir, cfg, Some(&note)).await
+    cmd_start_direct(api, &args, json, dir, cfg, Some(&note), None).await
 }
 
 /// The base and the delivered head a review of `run_id` is bound to, from the run's head route, or the sentence that says why there are none.
@@ -1365,7 +1732,17 @@ async fn follow_run(
         Follow::Dashboard => return tui_dashboard(api, run_id, dir, cfg).await,
         Follow::Once => {
             return match crate::watch::watch_once(api, run_id, json, &mut out).await {
-                Ok(view) => exit_of(&view),
+                Ok(view) => {
+                    // Issue 1276: the same line as after a followed watch; the summary's reason is on the view. Whether the run follows
+                    // another is on its summary, read again only for a run blocked for no EC2 capacity with several backends.
+                    let detail = if capacity_due(api, &view) {
+                        api.get_run(run_id).await.ok()
+                    } else {
+                        None
+                    };
+                    capacity_hints(api, run_id, &view, detail.as_ref());
+                    exit_of(&view)
+                }
                 Err(e) => fail(e),
             };
         }
@@ -1381,7 +1758,11 @@ async fn follow_run(
     // Issue 1236: `ui.signed_links` off (or `HAMH_NO_SIGNED_LINKS`) keeps the signed query of the link out of the card and the JSON.
     let signed = ham_core::config::signed_links_on(&env, cfg);
     match watch_with_links(api, run_id, &opts, signed, &mut out, &mut err).await {
-        Ok(done) => exit_of(&done.view),
+        Ok(done) => {
+            // Issue 1276: a run blocked for no EC2 capacity names, on standard error, the other backends where a start could go.
+            capacity_hints(api, run_id, &done.view, done.detail.as_ref());
+            exit_of(&done.view)
+        }
         Err(e) => fail(e),
     }
 }
@@ -1629,6 +2010,7 @@ async fn cmd_update<P: ControlPlane>(
         eprintln!("ham update: could not find the program that runs");
         return crate::update::exit::FAILED;
     };
+    let stage = ham_core::backends::backend_defs(cfg).into_iter().next();
     let ask = |question: &str| -> Option<String> {
         eprint!("{question}");
         let mut line = String::new();
@@ -1642,8 +2024,29 @@ async fn cmd_update<P: ControlPlane>(
         terminal: interactive(),
         ask: &ask,
         backend_recheck: crate::update::BACKEND_RECHECK,
+        stage_profile: stage.as_ref().and_then(|b| b.aws_profile.clone()),
+        stage_region: stage.as_ref().and_then(|b| b.region.clone()),
+        stage_name: stage
+            .as_ref()
+            .and_then(|b| b.api_endpoint.as_deref())
+            .and_then(crate::update::stage_of_endpoint),
     };
     let req = crate::update::request(check, yes, json, no_wait, wait_minutes);
+    // Issue 1270: a config with `[[backend]]` tables updates each backend in turn, through a config folder of its own.
+    if crate::update::takes_backends(cfg) {
+        let shown = ham_core::config::config_path(&env)
+            .map_or_else(|| "config.toml".to_string(), |p| p.display().to_string());
+        let fan = crate::update::fanout_of(cfg, &env, &shown);
+        return crate::update::run_backends(
+            api,
+            &req,
+            &ctx,
+            &fan,
+            &Output::live(),
+            crate::update::PLAN_LIMIT,
+        )
+        .await;
+    }
     crate::update::run(api, &req, &ctx, &Output::live()).await
 }
 
@@ -1695,10 +2098,9 @@ async fn cmd_pull<P: ControlPlane>(
             obj.insert("runId".into(), json!(run_id));
             obj.insert("prUrl".into(), json!(view.pr_url));
             crate::watch::insert_result(obj, &view);
-            // A run the stage reported no usage for has neither member (never a fake 0).
+            // A run the stage reported no usage for has neither member (never a fake 0); a range adds `usdHigh` (`pull::insert_usage_json`).
             if let Some(u) = c.usage {
-                obj.insert("tokens".into(), json!(u.tokens));
-                obj.insert("usd".into(), json!(u.usd));
+                crate::pull::insert_usage_json(obj, &u);
             }
             if let Some(s) = &report {
                 obj.insert("testReport".into(), json!(s));
@@ -2043,15 +2445,32 @@ async fn cmd_resume<P: ControlPlane>(
         for id in &plan.resume {
             reads.push(read_delivery(api, id).await);
         }
+        // Issue 1273: with two backends or more each line and object names the backend of its run, as the list read taught it
+        // (`backend_on`); a run the client cannot place says so. One backend gives `None`, so the plan keeps the bytes of before.
+        fn backend_on(owner: &Option<Option<String>>) -> Option<ham_core::resume::BackendOf<'_>> {
+            owner.as_ref().map(|b| match b {
+                Some(alias) => ham_core::resume::BackendOf::Known(alias),
+                None => ham_core::resume::BackendOf::Unknown,
+            })
+        }
+        let multi = api.plane().backend_view().is_some();
+        let owner = |id: &str| multi.then(|| api.plane().backend_of(id));
+        let resume_owners: Vec<Option<Option<String>>> =
+            plan.resume.iter().map(|id| owner(id)).collect();
+        let skipped_owners: Vec<Option<Option<String>>> =
+            plan.skipped.iter().map(|s| owner(&s.run_id)).collect();
+        let on = backend_on;
         let planned: Vec<serde_json::Value> = plan
             .resume
             .iter()
             .zip(&reads)
-            .map(|(id, read)| ham_core::resume::dry_run_json(id, read))
+            .zip(&resume_owners)
+            .map(|((id, read), o)| ham_core::resume::dry_run_json_on(id, read, on(o)))
             .chain(
                 plan.skipped
                     .iter()
-                    .map(|s| json!({"runId": s.run_id, "result": "skipped", "reason": s.why})),
+                    .zip(&skipped_owners)
+                    .map(|(s, o)| ham_core::resume::skipped_json(s, on(o))),
             )
             .collect();
         if json {
@@ -2059,13 +2478,13 @@ async fn cmd_resume<P: ControlPlane>(
                 out.out_line(v);
             }
         } else {
-            for (id, read) in plan.resume.iter().zip(&reads) {
-                for line in ham_core::resume::dry_run_lines(id, read) {
+            for ((id, read), o) in plan.resume.iter().zip(&reads).zip(&resume_owners) {
+                for line in ham_core::resume::dry_run_lines_on(id, read, on(o)) {
                     out.out_line(line);
                 }
             }
-            for s in &plan.skipped {
-                out.out_line(format!("run {}: skipped: {}", s.run_id, s.why));
+            for (s, o) in plan.skipped.iter().zip(&skipped_owners) {
+                out.out_line(ham_core::resume::skipped_line(s, on(o)));
             }
             if plan.resume.is_empty() && plan.skipped.is_empty() {
                 out.out_line("no paused or stalled run to resume");
@@ -2237,6 +2656,89 @@ async fn cmd_runs<P: ControlPlane>(
     0
 }
 
+/// Issue 757: `ham runs --ref <key>`: the caller's runs of one ticket, oldest first, from one list read (`ticket_cmd::ticket_rows`: `q` with
+/// one backend, the merged list of every backend with several), each matched exactly on its `externalRef`. A line is the line of `ham runs`
+/// with `  ticket <kind>:<key>` after it; `--json` gives `{"runs": [...]}` with the member `externalRef` of each run. Probe runs are left out
+/// unless `--probes`. No runway is printed: the list is one ticket's history, not the deployment's queue.
+async fn cmd_runs_of_ticket<P: ControlPlane>(
+    api: &Api<P>,
+    ticket: &TicketRef,
+    probes: bool,
+    json: bool,
+    out: &Output,
+) -> i32 {
+    // A backend that did not answer is named on standard error: by its banner below, as `ham runs` names it, or, for a failure no banner
+    // shows (an answer of the service that is no list), by the line of `missed`.
+    let (mut rows, missed) = match crate::ticket_cmd::ticket_rows(api, ticket).await {
+        Ok(r) => (r.rows, r.missed),
+        Err(e) => return fail_out(out, e),
+    };
+    if !probes {
+        rows.retain(|r| !r.summary.is_probe());
+    }
+    let multi = api.plane().backend_view().is_some();
+    if json {
+        let runs: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|r| {
+                let mut v = run_json(r);
+                if multi
+                    && let (Some(alias), Some(obj)) =
+                        (api.plane().backend_of(&r.summary.run_id), v.as_object_mut())
+                {
+                    obj.insert("backend".into(), json!(alias));
+                }
+                v
+            })
+            .collect();
+        out.out_line(json!({ "runs": runs }));
+    } else {
+        for r in &rows {
+            let line = runs_ticket_line(r);
+            out.out_line(if multi {
+                line_with_backend(&line, api.plane().backend_of(&r.summary.run_id))
+            } else {
+                line
+            });
+        }
+    }
+    let mut named: Vec<String> = Vec::new();
+    if let Some(view) = api.plane().backend_view() {
+        for b in &view.backends {
+            let one = ham_core::backends::BackendView {
+                backends: vec![b.clone()],
+            };
+            for banner in one.banners() {
+                named.push(b.alias.clone());
+                out.err_line(banner);
+            }
+        }
+    }
+    for (alias, why) in missed.iter().filter(|(a, _)| !named.contains(a)) {
+        out.err_line(format!(
+            "{}: its run list could not be read: {}",
+            sanitize_line(alias),
+            sanitize_line(why)
+        ));
+    }
+    0
+}
+
+/// Issue 757: the line of `ham runs --ref`: the line of `ham runs`, then `  ticket <kind>:<key>` and, for a run whose row names it, `  base
+/// <first 12 of the commit>`.
+pub fn runs_ticket_line(r: &ham_core::run_index::RunRow) -> String {
+    let mut line = runs_row_line(r);
+    if let Some(x) = r.summary.external_ref.as_deref() {
+        line.push_str("  ticket ");
+        line.push_str(&ham_core::ticket::shown(x));
+    }
+    if let Some(base) = &r.base_sha {
+        line.push_str("  base ");
+        line.push_str(&sanitize_line(&base[..base.len().min(12)]));
+    }
+    line
+}
+
 /// Issue 1263: the runway of each deployment in `rows` at the time now of the system clock. With one backend, one runway of every row
 /// and no alias. With two or more, one runway for each backend that answered, in config order, each of that backend's rows alone
 /// (`backend_of`); a backend that did not answer gets none (its banner says why).
@@ -2281,13 +2783,17 @@ fn line_with_backend(line: &str, alias: Option<String>) -> String {
 /// string. The row's `title`, the first line of the prompt, is not added. The `phase` is written as the line writes it:
 /// `delivered` for a run that delivered (`complete`, `paused` or `stalled`) whose stored phase
 /// is `delivering`, every other pair as stored. `ham runs`, `ham watch --json` and this JSON agree, except that a run the model provider stopped
-/// reads `provider stopped it; work so far saved` on the line and keeps `delivered` here, where `statusReason` says why (issue 1151), and
+/// reads `provider stopped it; work so far saved` on the line and keeps `delivered` here, where `statusReason` says why (issue 1151), as does
+/// a run whose last session sent no end record (`no end record; ...` on the line, `statusReason` `no_end_record: ...`, issue 1286), and
 /// that a run the stage holds reads `held` here and on the `ham runs` line (`listed_phase`, issue 1220), while the view of `ham watch --once
 /// --json`, which carries no `startWhen`, keeps the stored phase (`planning`).
 /// `providerDetail` is that run's provider's text (issue 1151), as the line shows it. `baseSha` is the commit the run started from (issue
 /// 1161), when the row carries it. `outcomeCode` is the outcome word (`stopped_other`, the `outcome` of `ham watch --json`) and `goalStop`
 /// the goal loop's stop (`rule`, and `workFiles` when the tree was counted), each when the row carries it (issue 1235): a queue finds a
 /// stop of the goal loop from the list alone, without the words of the label.
+/// `sessionGap` says that an active run goes on without a session that answers, from the row's own facts
+/// (`ham_core::state::SessionGap::of_summary`): `gap` (`cancelling` or `silent`), `words` (what the line prints after the phase) and
+/// `session` (the row's session) when the row names it. Absent for a run whose session answers and for every run that has ended.
 pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     let mut v = serde_json::to_value(&r.summary).unwrap_or_default();
     if let Some(obj) = v.as_object_mut() {
@@ -2344,7 +2850,28 @@ pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     ) {
         obj.insert("goalStop".into(), json!(stop));
     }
+    if let (Some(gap), Some(obj)) = (session_gap_json(&r.summary), v.as_object_mut()) {
+        obj.insert("sessionGap".into(), gap);
+    }
+    // Row R43: the series a run belongs to, beside the summary's `schedule` and `scheduledFrom`: the first run's id, which is the run's own
+    // for the first run of a series. A queue finds every run of one series by it.
+    if let (Some(series), Some(obj)) = (ham_core::series::series_id(&r.summary), v.as_object_mut())
+    {
+        obj.insert("seriesId".into(), json!(sanitize_line(series)));
+    }
     v
+}
+
+/// Issue 864: the `sessionGap` member of a row of `ham runs --json`, or `None` for a run whose session answers and for a run that has
+/// ended. The words are the line's (`ham_core::cancel_note::row_trailer`), so the two say the same.
+fn session_gap_json(r: &RunSummary) -> Option<serde_json::Value> {
+    let gap = ham_core::state::SessionGap::of_summary(r)?;
+    let words = ham_core::cancel_note::row_trailer(r).unwrap_or_else(|| gap.words());
+    let mut v = json!({ "gap": gap.code(), "words": words });
+    if let (Some(n), Some(obj)) = (r.session, v.as_object_mut()) {
+        obj.insert("session".into(), json!(n));
+    }
+    Some(v)
 }
 
 /// The tags of a row as the client may print them: each through `sanitize_line` (an escape sequence is removed), then the grammar of a typed tag
@@ -2491,6 +3018,11 @@ pub fn runs_line_carried(
         .or_else(|| held_words(r))
         .map(|words| format!(" \u{b7} {words}"))
         .unwrap_or_default();
+    // Row R43: the waiting run of a series says that it repeats, after what it waits for.
+    let session = match ham_core::series::repeats_words(r) {
+        Some(words) => format!("{session} \u{b7} {words}"),
+        None => session,
+    };
     let mut line = format!(
         "{}  {} ({}){}  {}  {}",
         sanitize_line(&r.run_id),

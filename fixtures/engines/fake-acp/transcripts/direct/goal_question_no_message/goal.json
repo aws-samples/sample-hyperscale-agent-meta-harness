@@ -1,0 +1,17 @@
+{
+  "transcripts": "end_turn_empty",
+  "gap_ms": 200,
+  "repeat_last": true,
+  "rounds": [
+    {
+      "text": "",
+      "tools": [
+        {
+          "title": "read_files: src/calc.py",
+          "kind": "read"
+        }
+      ],
+      "iterations": 3
+    }
+  ]
+}

@@ -13,6 +13,7 @@ use crate::direct::recorder::{
     Anomaly, MESSAGES_KEPT, Recorder, RecorderCounters, StopContext, StopDigest, ToolNote,
 };
 use crate::events::EventRecorder;
+use crate::logging::LogSink;
 use crate::secrets::SecretSet;
 use harness_protocol::common::Usage;
 use harness_protocol::direct::{
@@ -114,6 +115,8 @@ pub struct DirectCollector {
     held: Option<HeldLine>,
     /// Issue 1233: the run's deadline, set by the driver at the start of its stage loop ([`Self::set_deadline`]); `None` before.
     deadline: Option<Instant>,
+    /// Issue 1289: the run's log, for the lines of what the collector says ([`Self::with_log`]); `None` writes none.
+    log: Option<Arc<dyn LogSink>>,
 }
 
 /// Issue 1183: a progress line held back ([`PROGRESS_SHOWN_START_CHARS`], [`PROGRESS_HOLD_LIMIT`]). `slot` holds the line without the
@@ -185,7 +188,27 @@ impl DirectCollector {
             storage: None,
             held: None,
             deadline: None,
+            log: None,
         }
+    }
+
+    /// Issue 1289: the run's log. The notices about a compaction of the conversation ([`crate::direct::compaction::say`]) write their
+    /// line there.
+    pub fn with_log(mut self, log: Arc<dyn LogSink>) -> Self {
+        self.log = Some(log);
+        self
+    }
+
+    /// One line in the run's log ([`Self::with_log`]); nothing without one.
+    pub fn log_line(&self, line: &str) {
+        if let Some(log) = &self.log {
+            log.line(line);
+        }
+    }
+
+    /// Issue 1289: how the sentences of a notice name the engine of the run (`engine::direct::engine_label` of [`Self::with_engine`]).
+    pub fn engine_label(&self) -> &'static str {
+        crate::engine::direct::engine_label(&self.engine)
     }
 
     /// Issue 1233: the run's deadline, for the modules asked before a resume of the retry ladder ([`Self::time_left`]).

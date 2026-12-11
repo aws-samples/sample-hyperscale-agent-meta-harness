@@ -48,6 +48,7 @@ fn opening(engine: &str, below: &str, counts: &str) -> String {
 
 fn evidence() -> DirectEvidence {
     DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         copies: None,
         backend_version: None,

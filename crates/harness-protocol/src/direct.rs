@@ -2076,6 +2076,8 @@ impl DirectSummary {
             delivery_note: self.delivery_note.clone().filter(|n| delivery_note_ok(n)),
             // Issue 1129: the copies of the session, when one of them could not be saved.
             copies: (self.snapshots.failures > 0).then(|| self.snapshots.clone()),
+            // Issue 938: the summary does not count refusals yet; the run that makes the worker count them fills this.
+            refused_storage_writes: 0,
         }
     }
 }
@@ -2147,6 +2149,11 @@ pub struct DirectEvidence {
     /// for byte what it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_version: Option<String>,
+    /// Protocol 1.84.0: how many writes the run's session storage refused while the run worked, as the worker counted them
+    /// (the refused writes of its storage watch). 0 is left out, so the evidence of every run without a refusal, and of every run of a worker
+    /// that predates the member, is byte for byte what it was. The end event's detail stays as it is. A later run makes the worker count it.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub refused_storage_writes: u32,
 }
 
 impl DirectEvidence {

@@ -1,13 +1,14 @@
 //! Open anything and the sessions picker. A child module of `app`.
 //!
-//! One box, opened by `Ctrl-O` or by `/open <words>`, searches what the person has: the runs and repositories in the list already held (at once, with the Runs
-//! screen's own word matching) and what was said in the runs (the route `GET /v1/search`, asked once the words have stopped changing for a second). The results are
-//! grouped by repository, each row a run with its state, its name (else the title of its prompt) and, for a hit in the conversation, a snippet. Up and Down move the
-//! mark, Enter opens the run (at the place of the match for a chat hit: the transcript is read from the hit's `open` token), Esc closes the box. The box is drawn over
-//! the whole screen, so nothing below it can be pressed by mistake.
+//! One box, opened by `Ctrl-O` or by `/open <words>`, searches what the person has: the runs and repositories in the list already held (at once, with the Runs screen's own word matching)
+//! and what was said in the runs (the route `GET /v1/search`, asked once the words have stopped changing for a second). The results are grouped by repository, each row a run with its
+//! state, its name (else the title of its prompt) and, for a hit in the conversation, a snippet. With several backends (issue 1271) the search asks every backend at once (`search_merge`),
+//! the hits come newest run first and each row ends with its backend, as the Runs table's BACKEND column names it; a backend that did not answer gets one note line and hides no hit of
+//! another, and opening a hit reads the run on its own backend. Up and Down move the mark, Enter opens the run (at the place of the match for a chat hit: the transcript is read from the
+//! hit's `open` token), Esc closes the box. The box is drawn over the whole screen, so nothing below it can be pressed by mistake.
 
 use super::*;
-use ham_core::runsearch::{SearchHit, SearchQuery};
+use ham_core::runsearch::SearchQuery;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -16,6 +17,7 @@ use ratatui::widgets::{Block as UiBlock, Borders, Clear, Paragraph};
 
 use crate::tui::ext::{Done, Job};
 use crate::tui::mouse::Target;
+use crate::tui::search_merge::Found;
 
 /// The shortest search worth sending.
 const MIN_QUERY: usize = 2;
@@ -31,14 +33,16 @@ pub(crate) struct OpenBox {
     active: bool,
     query: ChatBox,
     sel: usize,
-    hits: Vec<SearchHit>,
+    /// The hits of the search, each with its backend when the client holds several.
+    hits: Vec<Found>,
     /// The words the hits are for.
     hits_for: String,
     /// The words the last request was sent for.
     asked: String,
     changed: Duration,
     inflight: bool,
-    note: Option<String>,
+    /// The lines under the rows: the search stopped at its time limit, it failed, or (several backends) a backend did not answer.
+    notes: Vec<String>,
 }
 
 /// One row of the results.
@@ -51,6 +55,8 @@ struct Row {
     state: String,
     snippet: Option<String>,
     open: Option<String>,
+    /// The backend that holds the run, shown only while the client holds several (issue 1271).
+    backend: Option<String>,
 }
 
 impl App {
@@ -63,7 +69,7 @@ impl App {
         self.find.hits_for.clear();
         self.find.asked.clear();
         self.find.changed = self.clock;
-        self.find.note = None;
+        self.find.notes.clear();
     }
 
     fn find_close(&mut self) {
@@ -95,14 +101,22 @@ impl App {
                 state: r.status.clone(),
                 snippet: None,
                 open: None,
+                backend: self.find_backend_of(&r.run_id),
             });
         }
         if self.find.hits_for == words {
-            for h in &self.find.hits {
+            for Found { backend, hit: h } in &self.find.hits {
+                let backend = backend
+                    .clone()
+                    .filter(|_| self.find_names_backends())
+                    .or_else(|| self.find_backend_of(&h.run_id));
                 let snippet = ham_core::sanitize::display_line(&h.snippet);
                 if let Some(row) = rows.iter_mut().find(|r| r.run_id == h.run_id) {
                     row.snippet = Some(snippet);
                     row.open = h.open.clone();
+                    if backend.is_some() {
+                        row.backend = backend;
+                    }
                     continue;
                 }
                 let held = self.runs_rows.iter().find(|r| r.run_id == h.run_id);
@@ -113,6 +127,7 @@ impl App {
                     state: held.map(|r| r.status.clone()).unwrap_or_default(),
                     snippet: Some(snippet),
                     open: h.open.clone(),
+                    backend,
                 });
             }
         }
@@ -172,7 +187,7 @@ impl App {
     fn find_changed(&mut self) {
         self.find.sel = 0;
         self.find.changed = self.clock;
-        self.find.note = None;
+        self.find.notes.clear();
     }
 
     /// Opens the run of a row; a chat hit opens the transcript at the match.
@@ -223,20 +238,60 @@ impl App {
         match result {
             Ok(r) => {
                 if query == self.find_words().trim() {
-                    self.find.hits = r.hits;
+                    self.find.hits = r
+                        .hits
+                        .into_iter()
+                        .map(|hit| Found { backend: None, hit })
+                        .collect();
                     self.find.hits_for = self.find_words();
-                    self.find.note = r.partial.then(|| {
-                        "the search stopped at its time limit: older runs were not searched"
-                            .to_string()
-                    });
+                    self.find.notes = r
+                        .partial
+                        .then(|| {
+                            "the search stopped at its time limit: older runs were not searched"
+                                .to_string()
+                        })
+                        .into_iter()
+                        .collect();
                 }
             }
             Err(e) => {
-                self.find.note = Some(format!(
+                self.find.notes = vec![format!(
                     "the search of conversations failed: {}",
                     sanitize_line(&e)
-                ));
+                )];
             }
+        }
+    }
+
+    /// The answer to a search of every backend (issue 1271): the merged hits, each with its backend, and one line for each backend that did
+    /// not answer and for the backends that stopped at their time limit. A backend that failed hides no hit of another.
+    pub(crate) fn openbox_done_backends(
+        &mut self,
+        query: &str,
+        merged: crate::tui::search_merge::MergedSearch,
+    ) {
+        self.find.inflight = false;
+        if !self.find.active || query != self.find_words().trim() {
+            return;
+        }
+        self.find.hits = merged.hits;
+        self.find.hits_for = self.find_words();
+        self.find.notes = merged.notes;
+    }
+
+    /// True while the client holds two backends or more: each row then names its backend (issue 1271).
+    fn find_names_backends(&self) -> bool {
+        self.backend_view
+            .as_ref()
+            .is_some_and(ham_core::backends::BackendView::shows_backend_column)
+    }
+
+    /// The backend of a held run for a row, while the client holds several.
+    fn find_backend_of(&self, run_id: &str) -> Option<String> {
+        if self.find_names_backends() {
+            self.backend_of(run_id)
+        } else {
+            None
         }
     }
 
@@ -291,11 +346,16 @@ impl App {
             } else {
                 format!("  [{}]", sanitize_line(&r.state))
             };
+            // With several backends the row ends with its backend (issue 1271), as the Runs table's BACKEND column names it.
+            let backend = r
+                .backend
+                .as_deref()
+                .map_or_else(String::new, |b| format!("  {}", sanitize_line(b)));
             if i == sel {
                 marked_line = lines.len();
             }
             lines.push(Line::from(format!(
-                "{mark}{}{title}{state}",
+                "{mark}{}{title}{state}{backend}",
                 sanitize_line(&r.run_id)
             )));
             if let Some(s) = &r.snippet {
@@ -305,7 +365,7 @@ impl App {
                 )));
             }
         }
-        if let Some(n) = &self.find.note {
+        for n in &self.find.notes {
             lines.push(Line::from(Span::styled(
                 sanitize_line(n),
                 Style::default().add_modifier(Modifier::DIM),
@@ -331,8 +391,10 @@ impl App {
 
     /// An answer that is the box's.
     pub(crate) fn openbox_message(&mut self, done: Done) {
-        if let Done::Searched { query, result } = done {
-            self.openbox_done(&query, result);
+        match done {
+            Done::Searched { query, result } => self.openbox_done(&query, result),
+            Done::SearchedBackends { query, merged } => self.openbox_done_backends(&query, merged),
+            _ => {}
         }
     }
 }
@@ -377,7 +439,7 @@ impl App {
                 read,
                 result,
             } => self.hist_done(&run_id, read, result),
-            d @ Done::Searched { .. } => {
+            d @ (Done::Searched { .. } | Done::SearchedBackends { .. }) => {
                 self.openbox_message(d);
                 vec![]
             }

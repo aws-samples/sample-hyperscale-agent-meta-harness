@@ -346,13 +346,19 @@ fn b846_the_guide_says_whose_allowlist_entries_ham_doctor_lists_with_several_bac
         !all.contains("each entry sits under the `allowlist` line for its backend"),
         "the guide promises the entries of every backend under its own line"
     );
+    // Issue 1271, point 4: `doctor::report_of` lists every backend's entries under its own line (tests `i1271_doctor_allowlists`), and the guide
+    // says so; `report` above, which holds no backend of an entry, still prints them under one line.
     for words in [
-        "With several backends, `ham doctor` lists the entries of the first backend that has any, under that backend's `allowlist` line.",
-        "The entries of the other backends are not listed.",
-        "Each `allowlist` line still gives the count of its own backend.",
+        "With several backends, every line starts with the alias of its backend, and each backend's entries are listed under that backend's own `allowlist` line, so you see which account holds which repository.",
+        "With `--json`, each entry of `allowlist` has a `backend` member with its alias (with one backend, entries have no such member).",
+        "A backend whose allowlist cannot be read has its `FAIL allowlist` line and no entries; the other backends keep theirs.",
     ] {
         assert!(all.contains(words), "{words:?} is missing from the guide");
     }
+    assert!(
+        !all.contains("The entries of the other backends are not listed."),
+        "the guide still says the entries of the other backends are not listed"
+    );
 }
 
 /// A report without an allowlist line (a backend that did not answer) still prints the entries it holds, last.
@@ -930,7 +936,7 @@ fn detail() -> Msg {
                 "inputTokens": 86, "outputTokens": 42_514, "cacheReadInputTokens": 1_715_858, "cacheWriteInputTokens": 183_220}}]}
     }))
     .unwrap();
-    Msg::Detail(Ok(d))
+    Msg::Detail(Ok(Box::new(d)))
 }
 
 /// The zip of the finished run of `finished_events`, downloaded to `path`.
@@ -1304,7 +1310,7 @@ fn detail_answered(answered: Option<u64>) -> harness_protocol::api::v1::RunDetai
         .as_mut()
         .expect("the detail has a cost")
         .answered_tokens = answered;
-    d
+    *d
 }
 
 /// The `Outside` row from the service's number. control-api adds up what the workers of the run's sessions declared,
@@ -1393,7 +1399,7 @@ fn b855_outside_row_for_two_sessions() {
     let shown = |from_service: Option<u64>,
                  stored: Option<ham_core::transcript::TranscriptPage>| {
         let mut app = ready(finished_events());
-        app.update(Msg::Detail(Ok(detail_answered(from_service))));
+        app.update(Msg::Detail(Ok(Box::new(detail_answered(from_service)))));
         app.update(downloaded(path.clone()));
         if let Some(p) = stored {
             app.update(answer(ham_core::stored::Read::First, p));
@@ -1474,7 +1480,7 @@ fn b855_the_run_screen_reads_no_older_chunks_for_a_row_the_service_gave() {
     };
     let asks_older = |from_service: Option<u64>| {
         let mut app = ready(finished_events());
-        app.update(Msg::Detail(Ok(detail_answered(from_service))));
+        app.update(Msg::Detail(Ok(Box::new(detail_answered(from_service)))));
         app.update(downloaded(path.clone()));
         app.update(answer(
             ham_core::stored::Read::First,

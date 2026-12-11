@@ -180,6 +180,7 @@ fn the_plain_card_keeps_the_whole_url_and_names_the_push_command() {
             tokens: 1,
             usd: Some(0.5),
             unreported_sessions: 0,
+            cost: Default::default(),
         }),
         label_missing_after: None,
         tests: None,

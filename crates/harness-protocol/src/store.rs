@@ -367,6 +367,21 @@ pub struct RunItem {
     /// (`POST /v1/runs/{runId}/watch/ack`); no other writer touches it. A new run (a retry or a resume included) starts with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watch_acks: Vec<String>,
+    /// Empty is left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_tags: Vec<String>,
+    /// Protocol 1.84.0: the schedule of the start request (`schedule`), for the scheduler and the summary. control-api writes it on the
+    /// first run of a series and run-session copies it onto each next run (row R43).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Box<crate::api::v1::Schedule>>,
+    /// Protocol 1.84.0: the run that started the schedule this run is a start of (`scheduledFrom` of the summary). run-session writes it on
+    /// each next run of a series (row R43); the first run has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_from: Option<String>,
+    /// Protocol 1.84.0: the ticket of the start request (`externalRef`), for the summary and the run list's search. control-api writes it
+    /// once in the creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_ref: Option<Box<crate::api::v1::ExternalRef>>,
     pub version: u64,
 }
 

@@ -1,6 +1,8 @@
-//! The edit of a run's tags: `POST /v1/tags/edit`. The person adds and removes tags on the runs they own; nothing else
-//! changes `runTagsUser` and `runTagsOff`, the two lists of the run's search item that belong to the person. The tag branch of `name-run`
-//! (run-session) writes the automatic list and never these two; the start, the end of a run and the backfill write no tag attribute.
+//! The edit of a run's tags: `POST /v1/tags/edit`. The person adds and removes tags on the runs they own. `runTagsUser`
+//! and `runTagsOff`, the two lists of the run's search item that belong to the person, are written by this route, by a start that carries
+//! the person's tags and by the tag branch of `name-run`
+//! (run-session) when it copies a follow-up's lists from its parent; the branch's own automatic list is never one of them. The end of a run
+//! and the backfill write no tag attribute, and the start's search-item write (`put_run_index`) names none.
 //!
 //! The wire types, the rules of an edit and the DynamoDB expression are `ham_core::runtag` (`wire`, `edit::apply_edit`,
 //! `dynamo::edit_update`); this module is the route around them.
@@ -15,7 +17,7 @@
 //!    `not-found` with the same body, and nothing more is read or written. The owner partition of every read and write is the hash of the
 //!    authenticated caller, never anything in the request.
 //! 2. The search item's tag state is read once, consistently ([`Store::get_run_tag_state`]). No item is an empty state; the edit creates
-//!    the item with `runId` and `createdAt` (the run's own, so the key is the start's key) and the start or the backfill completes it
+//!    the item with `runId` and `createdAt` (the run's own, so the key is the start's key) and the start's search-item write or the backfill completes it
 //!    later without touching a tag attribute. If the item holds an attribute the edit would replace (`runTagsUser`, `runTagsOff`) or compare
 //!    against (`runTagsRev`) in a form the reader cannot take as written, the edit is `invalid` with a plain message and nothing is
 //!    written, because writing over a list nobody can read destroys it. The log line names the run and the attributes, no tag.

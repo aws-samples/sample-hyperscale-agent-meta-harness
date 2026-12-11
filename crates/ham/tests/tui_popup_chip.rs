@@ -129,7 +129,7 @@ fn ready() -> (App, Clock) {
         "objective": "Build a todo API with tests", "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    app.update(Msg::Detail(Ok(d)));
+    app.update(Msg::Detail(Ok(Box::new(d))));
     let mut clock = Clock::new();
     press(&mut app, &mut clock, KeyCode::Char('i'), 50);
     assert_eq!(app.mode(), Mode::Typing);

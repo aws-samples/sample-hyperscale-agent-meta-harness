@@ -372,13 +372,15 @@ pub(crate) async fn write_at_start<S: Store>(
     prompt: &str,
     model: &str,
 ) -> Option<String> {
+    // Issue 757: the run's ticket comes from the Run item the start just wrote, which holds the request's member.
     let item = RunIndexItem::at_start(
         &run.run_id,
         &run.created_at,
         prompt,
         Some(model),
         &run.target,
-    );
+    )
+    .with_external_ref(run.external_ref.as_deref());
     match store.put_run_index(owner, &item).await {
         Ok(_) => None,
         Err(e) => Some(format!("run index of {}: {e}", run.run_id)),
@@ -458,7 +460,8 @@ pub async fn backfill_rows<S: Store, B: Blobs, E: Execution>(
                 &goal.objective,
                 model.as_deref(),
                 &run.target,
-            );
+            )
+            .with_external_ref(run.external_ref.as_deref());
             writes += 1;
             match store.put_run_index(caller, &item).await {
                 Ok(true) => report.indexed += 1,

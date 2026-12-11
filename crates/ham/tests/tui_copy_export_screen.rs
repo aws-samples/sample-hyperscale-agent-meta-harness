@@ -123,7 +123,7 @@ fn detail() -> Msg {
         "objective": "Build a todo API with tests", "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    Msg::Detail(Ok(d))
+    Msg::Detail(Ok(Box::new(d)))
 }
 
 /// The run on screen in browse mode with `extra` events after the start.

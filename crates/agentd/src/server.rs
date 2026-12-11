@@ -192,9 +192,19 @@ impl std::fmt::Debug for App {
 
 impl App {
     pub fn new(cfg: Config, log: Arc<dyn LogSink>) -> Arc<Self> {
+        Self::with_health(cfg, log, Health::new())
+    }
+
+    /// Issue 774: the App of `agentd serve`: `/ping` answers 503 until start-up has finished and `main` marks the health ready
+    /// (`self.health.mark_ready()`), because AgentCore Runtime V2 takes its snapshot at the first healthy `/ping`.
+    pub fn starting(cfg: Config, log: Arc<dyn LogSink>) -> Arc<Self> {
+        Self::with_health(cfg, log, Health::starting())
+    }
+
+    fn with_health(cfg: Config, log: Arc<dyn LogSink>, health: Arc<Health>) -> Arc<Self> {
         Arc::new(Self {
             cfg,
-            health: Health::new(),
+            health,
             log,
             creds: CredStore::new(Arc::new(HttpRefresher::new()), Arc::new(SystemClock)),
             ending: Arc::new(Ending::default()),
@@ -232,6 +242,14 @@ impl App {
 }
 
 async fn ping(State(app): State<Arc<App>>) -> Response {
+    // Issue 774: before start-up has finished the answer is not healthy, so AgentCore Runtime V2 takes no snapshot of a worker that is not ready.
+    if !app.health.is_ready() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(json!({ "error": "agentd is starting" })),
+        )
+            .into_response();
+    }
     axum::Json(app.health.ping()).into_response()
 }
 

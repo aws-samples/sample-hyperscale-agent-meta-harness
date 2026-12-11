@@ -21,6 +21,7 @@ const MID: &str = "01M9AWGV9P6RPC7Y1PF66S6JJQ";
 
 fn evidence() -> DirectEvidence {
     DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         copies: None,
         backend_version: None,

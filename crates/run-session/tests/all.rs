@@ -87,6 +87,8 @@ mod compute_choice;
 
 mod container_choice;
 
+mod d762fix_risk_model;
+
 mod deliver;
 
 mod deliver_flow;
@@ -161,11 +163,17 @@ mod i1223_repair_time;
 
 mod i1226_repair_claims;
 
+mod i1233_message_not_delivered;
+
 mod i1235_outcome_code;
 
 mod i1240_self_check_not_run;
 
-mod i1233_message_not_delivered;
+mod i1247_older_worker;
+
+mod i1286_no_end_record;
+
+mod i762_risk_model;
 
 mod i906_detail_words;
 
@@ -182,6 +190,10 @@ mod prepare_container_signals;
 mod prepare_from_run;
 
 mod prepare_start;
+
+mod r43_series_hold;
+
+mod r43fix_series_records;
 
 mod reaper_machine;
 

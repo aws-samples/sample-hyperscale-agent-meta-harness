@@ -13,9 +13,13 @@ mod home;
 
 mod packagerfx;
 
+mod stages;
+
 mod support;
 
 mod tagsfx;
+
+mod thread_clock;
 
 // Test files: one module each.
 
@@ -221,6 +225,12 @@ mod config_verbs;
 
 mod config_writer;
 
+mod d21fix_costs_cli;
+
+mod d21fixfix_cost_json;
+
+mod d757fix_ticket_review;
+
 mod direct;
 
 mod direct_card;
@@ -331,6 +341,58 @@ mod i1263_runs_runway;
 
 mod i1264_runs_ask;
 
+mod i1268_held_backends;
+
+mod i1268fix_aim_order;
+
+mod i1269_repo_backends;
+
+mod i1270_check_older_stage;
+
+mod i1270_update_backends;
+
+mod i1270_update_notice;
+
+mod i1271_doctor_allowlists;
+
+mod i1271_tui_form_models;
+
+mod i1271_tui_runs_filter;
+
+mod i1271_tui_search;
+
+mod i1271_watch_backends;
+
+mod i1272_doctor_causes;
+
+mod i1273_config_backends;
+
+mod i1273_not_found;
+
+mod i1273_resume_backends;
+
+mod i1286_cargo_microvm_notice;
+
+mod i1286_no_end_record_rows;
+
+mod i135_models_routes;
+
+mod i21_costs_cli;
+
+mod i540_story_cmd;
+
+mod i567b_tag_at_start;
+
+mod i757_ticket_cli;
+
+mod i864_copy_late_screen;
+
+mod i864_runs_gap;
+
+mod i864_runs_screen_gap;
+
+mod i864_update_revision;
+
 mod i883_old_client_cancel;
 
 mod i883_runs_note_first_screen;
@@ -388,6 +450,12 @@ mod pull_report;
 mod pull_snapshot;
 
 mod push_cli;
+
+mod r43_series_client;
+
+mod r43fix_cancel_series;
+
+mod r4b_capacity_backends;
 
 mod report_call_sites;
 

@@ -25,6 +25,21 @@ fn samples() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
         ("runs", vec![vec![], vec!["--probes"]]),
         // Issue 1262: the list reads; `--download` writes one file.
         ("decisions", vec![vec![], vec!["--download", "open.md"]]),
+        // Issue 21: the totals read.
+        (
+            "costs",
+            vec![
+                vec![],
+                vec![
+                    "--by",
+                    "day",
+                    "--since",
+                    "2026-12-01",
+                    "--until",
+                    "2026-12-09",
+                ],
+            ],
+        ),
         (
             "watch",
             vec![
@@ -113,6 +128,8 @@ fn samples() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
             vec![
                 vec!["init", "somewhere"],
                 vec!["init", "somewhere", "--kiro"],
+                // Issue 540: the story check reads one file.
+                vec!["story", "story.md"],
             ],
         ),
         (

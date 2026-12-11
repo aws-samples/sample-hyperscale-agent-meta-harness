@@ -1362,6 +1362,13 @@ impl Store for DynamoStore {
             sets.push("model = if_not_exists(model, :m)");
             update = update.expression_attribute_values(":m", s(m));
         }
+        // Issue 757: the run's ticket, a map of text set once like every start field; a start without one names no attribute.
+        if let Some(x) = &item.external_ref {
+            sets.push("externalRef = if_not_exists(externalRef, :x)");
+            let ticket = serde_dynamo::to_attribute_value(x)
+                .map_err(|e| StoreError::Unavailable(e.to_string()))?;
+            update = update.expression_attribute_values(":x", ticket);
+        }
         let out = update
             .update_expression(format!("SET {}", sets.join(", ")))
             .send()

@@ -2,8 +2,9 @@
 //! has an Agent item yet) refused every message with 409 `no-live-session`, so a coordinator could not correct a run that waits. The
 //! message route now stores a `next` message to such a run: 202, `pending`, with no session (`epoch` absent), and the run's first session
 //! adopts it (the ledger's rule for a message written before the first session). A `now` message to it is 409 with words that say the run
-//! has not started and that `--next` queues the text for its first prompt; nothing is stored. A run with no Agent item and no hold keeps its
-//! 409 `no-live-session`.
+//! has not started and that `--next` queues the text for its first prompt; nothing is stored. A run with no Agent item and no hold is a
+//! run whose first session is starting (the `i1257b_` cases): it answers the same way. A run whose Agent item stopped or failed keeps
+//! its 409 `no-live-session`.
 //!
 //! The real handler over the real ledger on the in-memory table, as `tests/messages.rs` runs it.
 #![allow(clippy::unwrap_used)]
@@ -237,19 +238,22 @@ async fn i1257_a_now_message_to_a_held_run_is_refused_names_next_and_stores_noth
     assert_eq!(f.table.stats().committed, 0, "nothing was stored");
 }
 
+/// A run with no Agent item and no hold is a run whose first session is starting (issue 1257, the case its first fix left open): it
+/// answers as a held run does, a `next` message stored for the first prompt and a `now` message refused naming `--next`. This test held
+/// the earlier 409 `no-live-session` for both modes under a name that said so (issue 1257 renamed it); the `i1257b_`
+/// cases below hold the same input to the new answer.
 #[tokio::test]
-async fn i1257_a_run_with_no_agent_and_no_hold_keeps_409_no_live_session() {
+async fn i1257_a_starting_run_refuses_now_naming_next_and_queues_a_next_message() {
     let f = Fake::new(false);
-    for mode in ["next", "now"] {
-        let (status, v) = post(&f, 1, "x", mode).await;
-        assert_eq!((status, code(&v)), (409, "no-live-session"), "{mode}: {v}");
-        assert_eq!(
-            v["message"].as_str(),
-            Some("the run has no live Cline session to take a message"),
-            "{v}"
-        );
-    }
+    let (status, v) = post(&f, 1, "x", "now").await;
+    assert_eq!((status, code(&v)), (409, "no-live-session"), "now: {v}");
+    assert!(
+        v["message"].as_str().unwrap_or_default().contains("--next"),
+        "{v}"
+    );
     assert_eq!(f.table.stats().committed, 0, "nothing was stored");
+    let (status, v) = post(&f, 2, "x", "next").await;
+    assert_eq!(status, 202, "next: {v}");
 }
 
 /// A held run that never starts closes its messages: run-session's end of the run (a `Finalize` close) and a cancel (a `Cancel` close)
@@ -313,4 +317,185 @@ async fn i1257_a_message_of_a_held_run_can_be_withdrawn() {
     assert_eq!(out.status, 200, "{}", out.body);
     let m = f.ledger().get_message(RUN, &mid(1)).await.unwrap().unwrap();
     assert_eq!(m.state, MessageState::Withdrawn);
+}
+
+// ---- issue 1257, the case its first fix left open: an active run whose first session is starting --------------------------------
+//
+// A run the stage has just started (`active`, no `startWhen`) has no Agent item until run-session's `start-session` writes it, a few
+// seconds later. A `--next` message in that window got 409 `no-live-session`, and the same message was accepted a moment later. For a
+// `next` message such a run is a held run: the message is stored for the first session, and the run's first prompt carries it.
+
+/// The run of `ME` with status `status` and no start condition.
+fn set_status(f: &Fake, status: &str) {
+    let mut v = serde_json::to_value(run_item(false)).unwrap();
+    v["status"] = json!(status);
+    *f.run.lock().unwrap() = serde_json::from_value(v).unwrap();
+}
+
+/// The `direct` Agent item of `RUN` with status `status` and both message controls.
+fn direct_agent(status: &str) -> AgentItem {
+    serde_json::from_value(json!({
+        "runId": RUN, "agentId": "direct", "taskId": "root", "attempt": 1,
+        "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:111122223333:runtime/hamh_direct_harness_worker-x",
+        "runtimeSessionId": format!("{RUN}-direct-g1"), "generation": 1, "engine": "cline",
+        "engineVersion": "3.0.71", "transport": "acp", "modelId": "us.anthropic.claude-sonnet-5-5",
+        "pool": "direct", "status": status, "harnessControls": ["message.next", "message.now"], "version": 1
+    }))
+    .unwrap()
+}
+
+/// The first worker incarnation of the run, a made-up ULID.
+const GEN: &str = "01M5G000000000000000000001";
+
+#[tokio::test]
+async fn i1257b_an_active_run_with_no_agent_and_no_hold_takes_a_next_message_as_pending() {
+    let f = Fake::new(false);
+    let (status, body) = post(&f, 1, "Use the fixture in tests/data.", "next").await;
+    assert_eq!(status, 202, "{body}");
+    let r: SendMessageResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(r.outcome, SendOutcome::Accepted);
+    assert_eq!(r.message.state, MessageState::Pending);
+    assert_eq!(r.message.epoch, None, "no session has started");
+    assert_eq!(r.message.epoch_no, 0);
+    let stored = f.ledger().get_message(RUN, &mid(1)).await.unwrap().unwrap();
+    assert_eq!(
+        (stored.state, stored.epoch.as_deref()),
+        (MessageState::Pending, None)
+    );
+    // A retry of the same id is answered from the ledger.
+    let (status, _) = post(&f, 1, "Use the fixture in tests/data.", "next").await;
+    assert_eq!(status, 200, "the same id again is already accepted");
+}
+
+#[tokio::test]
+async fn i1257b_a_now_message_to_a_run_whose_session_is_starting_is_refused_naming_next() {
+    let f = Fake::new(false);
+    let (status, v) = post(&f, 1, "Stop.", "now").await;
+    assert_eq!((status, code(&v)), (409, "no-live-session"), "{v}");
+    let words = v["message"].as_str().unwrap_or_default();
+    assert!(
+        words.contains("has not started its first session yet"),
+        "{v}"
+    );
+    assert!(words.contains("no Cline turn to interrupt"), "{v}");
+    assert!(words.contains("--next"), "{v}");
+    assert!(words.contains("first prompt"), "{v}");
+    assert_eq!(f.table.stats().committed, 0, "nothing was stored");
+}
+
+/// The whole way through the real ledger: the message sent before the Agent item exists is the first session's (its report adopts it),
+/// the first session's claim without an id (agentd's claim before its first prompt) takes it, and its acknowledgement in turn 1 makes it
+/// delivered in turn 1.
+#[tokio::test]
+async fn i1257b_the_message_reaches_the_first_session_and_is_delivered_in_turn_1() {
+    use harness_protocol::messages::{ClaimResponse, MessageOutcome};
+    let f = Fake::new(false);
+    let (status, body) = post(&f, 1, "Use the fixture in tests/data.", "next").await;
+    assert_eq!(status, 202, "{body}");
+    // run-session writes the Agent item; agentd's first session reports itself and claims before its first prompt.
+    *f.agents.lock().unwrap() = vec![direct_agent("running")];
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    let claim = ledger
+        .claim(RUN, GEN, "sess-1", None, 1, false)
+        .await
+        .unwrap();
+    let ClaimResponse::Claimed { messages, .. } = claim else {
+        panic!("expected a claim, got {claim:?}");
+    };
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(
+        (
+            messages[0].message_id.as_str(),
+            messages[0].text.as_str(),
+            messages[0].epoch_no
+        ),
+        (mid(1).as_str(), "Use the fixture in tests/data.", 1)
+    );
+    ledger
+        .outcome(
+            RUN,
+            GEN,
+            "sess-1",
+            &mid(1),
+            messages[0].attempt,
+            &MessageOutcome::Submitted { turn: 1 },
+        )
+        .await
+        .unwrap();
+    let m = f.ledger().get_message(RUN, &mid(1)).await.unwrap().unwrap();
+    assert_eq!(
+        (m.state, m.delivered_turn),
+        (MessageState::Delivered, Some(1))
+    );
+}
+/// Guard: an Agent item that stopped or failed is a session that ended, not one that is starting; both modes keep the 409 and its words.
+#[tokio::test]
+async fn i1257b_a_run_whose_agent_stopped_or_failed_keeps_409_no_live_session() {
+    for agent in ["stopped", "failed"] {
+        let f = Fake::new(false);
+        *f.agents.lock().unwrap() = vec![direct_agent(agent)];
+        for mode in ["next", "now"] {
+            let (status, v) = post(&f, 1, "x", mode).await;
+            assert_eq!(
+                (status, code(&v)),
+                (409, "no-live-session"),
+                "{agent} {mode}: {v}"
+            );
+            assert_eq!(
+                v["message"].as_str(),
+                Some("the run has no live Cline session to take a message"),
+                "{v}"
+            );
+        }
+        assert_eq!(f.table.stats().committed, 0, "nothing was stored");
+    }
+}
+
+/// Guard: a held run answers as with the first fix of issue 1257.
+#[tokio::test]
+async fn i1257b_a_held_run_answers_as_before() {
+    let f = Fake::new(true);
+    let (status, body) = post(&f, 1, "Delete the stale fixture first.", "next").await;
+    assert_eq!(status, 202, "{body}");
+    let (status, v) = post(&f, 2, "Stop.", "now").await;
+    assert_eq!((status, code(&v)), (409, "no-live-session"), "{v}");
+    let words = v["message"].as_str().unwrap_or_default();
+    assert!(words.contains("has not started"), "{v}");
+    assert!(words.contains("--next"), "{v}");
+    assert!(words.contains("first prompt"), "{v}");
+}
+
+/// Guard: a run with a live session admits both modes as before.
+#[tokio::test]
+async fn i1257b_a_live_session_admits_as_before() {
+    let f = Fake::new(false);
+    *f.agents.lock().unwrap() = vec![direct_agent("running")];
+    for (n, mode) in [(1, "next"), (2, "now")] {
+        let (status, body) = post(&f, n, "x", mode).await;
+        assert_eq!(status, 202, "{mode}: {body}");
+        let r: SendMessageResponse = serde_json::from_value(body).unwrap();
+        assert_eq!(r.message.state, MessageState::Pending, "{mode}");
+    }
+}
+
+/// Guard: a finished run gets `run-finished`, with an Agent item or without one.
+#[tokio::test]
+async fn i1257b_a_finished_run_gets_run_finished() {
+    for status_word in ["complete", "cleared", "paused", "stalled"] {
+        for agents in [vec![], vec![direct_agent("stopped")]] {
+            let f = Fake::new(false);
+            set_status(&f, status_word);
+            *f.agents.lock().unwrap() = agents;
+            for mode in ["next", "now"] {
+                let (status, v) = post(&f, 1, "x", mode).await;
+                assert_eq!(
+                    (status, code(&v)),
+                    (409, "run-finished"),
+                    "{status_word} {mode}: {v}"
+                );
+            }
+            assert_eq!(f.table.stats().committed, 0, "nothing was stored");
+        }
+    }
 }

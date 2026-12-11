@@ -40,7 +40,7 @@ Owned by the root contract. The CodeBuild project is `hamh-direct-image-build` (
   promoted Cline artifact (`engine/cline/<sha256>/`) and the OpenCode and uv release
   binaries, builds gitleaks from source, checks each SHA-256, fetches Cline's goal plugin from its pinned sources and bundles it,
   builds
-  `worker-python/Dockerfile` for linux/arm64 (unpacked size gated at 3,200 MiB before the push), runs the 14 checks of `engine/plugins/build/plugin-unit.mjs` against the shipped goal bundle
+  `worker-python/Dockerfile` for linux/arm64 (unpacked size gated at 3,200 MiB before the push), runs the 15 checks of `engine/plugins/build/plugin-unit.mjs` against the shipped goal bundle
   and the checks of `observer-unit.mjs` against the observer plugin inside the built image (the image's own Node), pushes `hamh-<stage>-worker-python:<tag>`
   (`IMAGE_TAG`, which `scripts/deploy.sh` sets to `in-<image key>`, else `SOURCE_SHA`; tags are
   immutable), gates the compressed size ECR holds for the tag at 1,800 MB (the size gate bullet below) and writes

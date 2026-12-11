@@ -73,6 +73,9 @@
 //! The row `run.runway_ask_hours` (issue 1264) is the threshold of the ask for new work: when the runway `ham runs` shows is below that many
 //! hours, it prints one more line on standard error that says what to type to queue more work (`runwayAsk` in `--json`). Whole hours from 0
 //! to the longest time one run may be given, 24 by default; 0 switches the ask off. It adds no member to a request; `ham runs` is its one reader.
+//! The row `run.same_ticket` says what a start that names a ticket (`--ref`) does while a run of the same ticket is active:
+//! `warn` (the default) starts and says so on standard error, `refuse` starts nothing, `allow` says nothing. `ham` reads it before such a
+//! start; it adds no member to a request.
 //!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
@@ -86,6 +89,7 @@
 use crate::config::{
     Config, LifecycleFlow, MascotMode, MouseMode, ResearchTable, RunTable, UiTable,
 };
+use crate::ticket::SameTicket;
 use harness_protocol::direct::ComputeMode;
 /// A mebibyte: the unit of the three research budget keys.
 const MIB: u64 = 1024 * 1024;
@@ -177,11 +181,12 @@ pub enum Key {
     RunSecretRepair,
     UiSignedLinks,
     RunRunwayAskHours,
+    RunSameTicket,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 66] = [
+    pub const ALL: [Key; 67] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -248,6 +253,7 @@ impl Key {
         Key::RunSecretRepair,
         Key::UiSignedLinks,
         Key::RunRunwayAskHours,
+        Key::RunSameTicket,
     ];
 
     /// The row of this key.
@@ -509,6 +515,9 @@ impl Key {
                     .get_or_insert_with(RunTable::default)
                     .runway_ask_hours,
             ),
+            Key::RunSameTicket => {
+                Slot::SameTicket(&mut cfg.run.get_or_insert_with(RunTable::default).same_ticket)
+            }
         }
     }
 }
@@ -525,6 +534,7 @@ pub(crate) enum Slot<'a> {
     Flow(&'a mut Option<LifecycleFlow>),
     Review(&'a mut Option<ReviewMode>),
     Compute(&'a mut Option<ComputeMode>),
+    SameTicket(&'a mut Option<SameTicket>),
 }
 
 impl Slot<'_> {
@@ -538,6 +548,7 @@ impl Slot<'_> {
             Slot::Flow(s) => s.is_some(),
             Slot::Review(s) => s.is_some(),
             Slot::Compute(s) => s.is_some(),
+            Slot::SameTicket(s) => s.is_some(),
         }
     }
 
@@ -551,6 +562,7 @@ impl Slot<'_> {
             Slot::Flow(s) => *s = None,
             Slot::Review(s) => *s = None,
             Slot::Compute(s) => *s = None,
+            Slot::SameTicket(s) => *s = None,
         }
     }
 
@@ -565,6 +577,7 @@ impl Slot<'_> {
             Slot::Flow(s) => s.map(|m| m.word().to_string()),
             Slot::Review(s) => s.map(|m| m.word().to_string()),
             Slot::Compute(s) => s.map(|m| m.word().to_string()),
+            Slot::SameTicket(s) => s.map(|m| m.word().to_string()),
         }
     }
 }
@@ -597,6 +610,8 @@ pub enum Kind {
     Review,
     /// One of the words `auto`, `microvm` and `instances`: the kind of machine the session runs on.
     Compute,
+    /// One of the words `allow`, `warn` and `refuse`: what a start of a ticket does while a run of the same ticket is active.
+    SameTicket,
     /// Container signals: entries separated by semicolons, each a signal or the word `default`, or the one word `none`. Stored as text.
     Signals,
     /// The id of an engine a person can choose (`crate::engines`), stored as the lower-case id.
@@ -617,6 +632,7 @@ impl Kind {
             Kind::Flow => "flow",
             Kind::Review => "review",
             Kind::Compute => "compute",
+            Kind::SameTicket => "same-ticket",
             Kind::Signals => "signals",
             Kind::Engine => "engine",
         }
@@ -658,6 +674,7 @@ impl Kind {
             Kind::Flow => "auto, full or quick".into(),
             Kind::Review => "auto or off".into(),
             Kind::Compute => "auto, microvm or instances".into(),
+            Kind::SameTicket => "allow, warn or refuse".into(),
             Kind::Signals => "signals separated by semicolons, default or none".into(),
             Kind::Engine => "an engine id".into(),
         }
@@ -828,7 +845,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 66] = [
+pub static ROWS: [Row; 67] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1921,6 +1938,20 @@ pub static ROWS: [Row; 66] = [
             },
             "Runway ask",
             "When the runway that ham runs shows (how many hours the queued and working runs are expected to last) is below this many hours, ham runs prints one more line after it on standard error that asks for more work and names what to type: ham \"<prompt>\" <target> --direct --after <runId> to start behind the run that ends last, or ham \"<prompt>\" <target> --direct when nothing is queued. ham runs --json carries it as runwayAsk. 0 switches the ask off. ham runs --no-runway leaves out the runway and the ask.",
+        )
+    },
+    Row {
+        // The client holds the default (`ticket::same_ticket`, `warn`), as `run.compute` does for its words.
+        default_text: "warn",
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunSameTicket,
+            ("run", "same_ticket"),
+            "run.same_ticket",
+            Kind::SameTicket,
+            "Same ticket",
+            "What a start that names a ticket with --ref does while one of your runs of the same ticket is active: warn starts the run and prints one line on standard error that names the active run, refuse starts nothing and exits with the usage code, allow starts it and says nothing. ham reads the list of your runs once before such a start; with several backends it reads every backend. A start without --ref is never checked.",
         )
     },
 ];

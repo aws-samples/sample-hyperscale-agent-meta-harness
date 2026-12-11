@@ -36,3 +36,4 @@ HAMH_SLICE_DEADLINE_S|no|free|^0*([6-9][0-9]|[1-9][0-9]{2,3}|1[0-9]{4}|2[0-7][0-
 HAMH_TEST_STORAGE_REFUSAL|no|free|^([Oo][Nn]|[Oo][Ff][Ff])$|The test switch of the storage notice on a test stage, on or off; a deploy without it takes it off.
 HAMH_KEEP_TAG|yes|remove|^([Oo][Nn]|[Oo][Ff][Ff])$|The tag auto-delete=no on every resource of the stage, on or off; off takes the tag off the resources.
 HAMH_STAGE_KIND|yes|free|^([Oo][Ff][Ff][Ii][Cc][Ii][Aa][Ll]|[Tt][Ee][Ss][Tt])$|The kind of the stage, official or test; only a test stage takes the fixture research provider and the test switch of the storage notice.
+HAMH_RELEASE_LABEL_READ_MS|yes|free|^([1-9][0-9]{2}|[1-4][0-9]{3}|5000)$|How long control-api waits for the release label of the stage before it reports its compiled version, 100 to 5000 milliseconds.

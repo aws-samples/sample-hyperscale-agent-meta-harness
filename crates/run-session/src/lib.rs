@@ -14,6 +14,7 @@
 //! | [`hold-check`](ops::Op::HoldCheck) | one look of the hold machine at a held run (issue 1145): `wait` with the time of the next look, `start` after the one write that takes its condition off, or `done`, blocking it when the run it waits for ended without delivering ([`hold`]) |
 //! | [`name-run`](ops::Op::NameRun) | asks the utility model for the 5 to 7 word name of the run and stores it on the run's search item, and, when `UTILITY_PURPOSES` lists `run-tags`, for its topic and tech tags ([`tag_run`]); the machine does not wait for it |
 //! | [`help-prompt`](ops::Op::HelpPrompt) | asks the utility model once for a clearer wording of a prompt and answers the suggestion; it has no run and stores nothing ([`help_prompt`]) |
+//! | [`score-risk`](ops::Op::ScoreRisk) | asks the utility model once for bounded scores and evidence of the judged dimensions of the fixed risk report and writes the record the packager merges; every fault is uncertainty, never an error |
 //! | `run-ended` (EventBridge) | clears a run whose execution ended ABORTED, FAILED or TIMED_OUT and stops its session |
 //!
 //! The harness never judges the work. The label of a run is agentd's: `Cline reported done` only when Cline said so,
@@ -40,7 +41,9 @@ pub mod ports;
 pub mod prepare;
 pub mod recover;
 pub mod repair;
+pub mod risk_model;
 pub mod run_ended;
+pub mod series;
 pub mod slices;
 pub mod start_session;
 pub mod tag_run;

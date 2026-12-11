@@ -466,6 +466,145 @@ impl SessionGap {
             Self::Awaiting(n) => format!("waiting for session {n}"),
         }
     }
+
+    /// Issue 864: the gap as one word for a reader of `ham runs --json` (`sessionGap.gap`): `cancelling`, `ending`, `silent`,
+    /// `awaiting`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Cancelling => "cancelling",
+            Self::Ending => "ending",
+            Self::Silent => "silent",
+            Self::Awaiting(_) => "awaiting",
+        }
+    }
+
+    /// Issue 864: the words of the Runs screen's STATUS cell in place of `active`, at most 14 columns: `cancelling`, `session ending`,
+    /// `session silent`, `session lost` (the service called it lost and starts the next one). The note under the table gives the
+    /// whole words ([`SessionGap::words`]).
+    pub fn cell(&self) -> &'static str {
+        match self {
+            Self::Cancelling => "cancelling",
+            Self::Ending => "session ending",
+            Self::Silent => "session silent",
+            Self::Awaiting(_) => "session lost",
+        }
+    }
+
+    /// Issue 864: the gap a row of the run list says from its own facts, the service's members: a recorded cancel
+    /// (`cancelRequestedAt`) wins over a session the service finds silent (`sessionSilentSince`), as on the run screen. `None` for a
+    /// run that is not `active`, for a run with neither member, and for a time that is no UTC time. The client's clock is not asked.
+    /// A row carries no fact of a session the service called lost and whose next one has not started, nor of a session asked to end:
+    /// those are in the run's events alone ([`SessionGap::listed`]).
+    pub fn of_summary(r: &harness_protocol::api::v1::RunSummary) -> Option<SessionGap> {
+        if r.status != GoalStatus::Active {
+            return None;
+        }
+        let utc = |t: &Option<String>| {
+            t.as_deref()
+                .is_some_and(harness_protocol::common::is_utc_timestamp)
+        };
+        if utc(&r.cancel_requested_at) {
+            Some(Self::Cancelling)
+        } else if utc(&r.session_silent_since) {
+            Some(Self::Silent)
+        } else {
+            None
+        }
+    }
+
+    /// Issue 864: the gap of a row of the run list, [`SessionGap::of_summary`], else, for the run whose view the caller holds (the run
+    /// the terminal app watched last), the gap of that view ([`RunView::session_gap_at`] at `read_at`, its last read that succeeded),
+    /// while that read is younger than a silence ([`crate::lost_session::notice_after_s`] of the session's beat, 60 s without one) at
+    /// `now`. An older read says nothing about now, and neither does a view of an earlier session than the row names, a view of
+    /// another run or a row of a run that has ended.
+    pub fn listed(
+        r: &harness_protocol::api::v1::RunSummary,
+        view: Option<&RunView>,
+        read_at: Option<i64>,
+        now: Option<i64>,
+    ) -> Option<SessionGap> {
+        if r.status != GoalStatus::Active {
+            return None;
+        }
+        if let Some(gap) = Self::of_summary(r) {
+            return Some(gap);
+        }
+        let v = view.filter(|v| v.run_id == r.run_id)?;
+        let (read, now) = (read_at?, now?);
+        let fresh = i64::try_from(crate::lost_session::notice_after_s(v.beat_s.unwrap_or(60)))
+            .unwrap_or(i64::MAX);
+        if now.saturating_sub(read) >= fresh {
+            return None;
+        }
+        let gap = v.session_gap_at(Some(read))?;
+        // The row names a later session than the one the view waits for or watches: the view is behind the list.
+        let of_view = match gap {
+            Self::Awaiting(n) => Some(n),
+            _ => v.session_now,
+        };
+        match (r.session, of_view) {
+            (Some(listed), Some(seen)) if listed > seen => None,
+            _ => Some(gap),
+        }
+    }
+}
+
+/// Issue 864: the run said that a copy of its work is late or could not be saved, and no stored copy, later session or end of the run
+/// has cleared it ([`RunView::copy_late`]). While it holds, a session that dies can lose more than the bound of root invariant 9
+/// (about 15 seconds of file changes by default): everything since the newest stored copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopyLate {
+    /// The time of the newest such notice (RFC 3339 UTC, as the event wrote it, cleaned).
+    pub since: String,
+    /// When the newest stored copy was stored (RFC 3339 UTC); `None` for a run that has saved none.
+    pub last_saved: Option<String>,
+    /// [`CopyLate::last_saved`] in Unix seconds.
+    pub last_saved_unix: Option<i64>,
+}
+
+impl CopyLate {
+    /// Issue 864, points 2 and 3: the copy state a row of a run list shows. A row holds no copy state, so it is the view the caller holds of
+    /// the same run, under the freshness rule of [`SessionGap::listed`]: the row is active, the view is of its run, and its last read that
+    /// succeeded (`read_at`) is younger than a silence (`lost_session::notice_after_s` of its beat) at `now`, and the row names no later
+    /// session than the view watches (a new session clears the state, so such a view is behind the list). `None` otherwise.
+    pub fn listed(
+        r: &harness_protocol::api::v1::RunSummary,
+        view: Option<&RunView>,
+        read_at: Option<i64>,
+        now: Option<i64>,
+    ) -> Option<CopyLate> {
+        if r.status != GoalStatus::Active {
+            return None;
+        }
+        let v = view.filter(|v| v.run_id == r.run_id)?;
+        let (read, now) = (read_at?, now?);
+        let fresh = i64::try_from(crate::lost_session::notice_after_s(v.beat_s.unwrap_or(60)))
+            .unwrap_or(i64::MAX);
+        if now.saturating_sub(read) >= fresh {
+            return None;
+        }
+        // The row names a later session than the one the view watches: the view is behind the list, as in `SessionGap::listed`.
+        if let (Some(listed), Some(seen)) = (r.session, v.session_now)
+            && listed > seen
+        {
+            return None;
+        }
+        v.copy_late()
+    }
+
+    /// The short form of the STATUS cell of a run list (at most 14 columns): `copy late`.
+    pub fn cell(&self) -> &'static str {
+        "copy late"
+    }
+
+    /// The words beside the status: `copy late, last saved 08:15 UTC` (the time written by `clock`, the screen's clock), or
+    /// `copy late, no copy saved yet`.
+    pub fn words(&self, clock: &dyn Fn(i64) -> String) -> String {
+        match self.last_saved_unix {
+            Some(t) => format!("copy late, last saved {}", sanitize_line(&clock(t))),
+            None => "copy late, no copy saved yet".to_string(),
+        }
+    }
 }
 
 impl RunView {
@@ -602,6 +741,33 @@ impl RunView {
         Some(note)
     }
 
+    /// Issue 864: what the service does next after the run's word that its session was asked to end ([`RunView::end_asked`]), in one
+    /// sentence after [`RunView::end_request_note`]: the first notice of a session that stops answering, which comes before the
+    /// notice of a silence ([`crate::lost_session::Silence::sentence`]) and follows its rules with the numbers of the service's rule
+    /// (`SESSION_LOST_AFTER_S`, `MAX_LOST_SLICES`). A recorded cancel starts no new session; a session that would be the last lost one
+    /// in a row ends the run; else a new session starts "when the run has time left", the time the client cannot see. "At the
+    /// latest": the worker's own notice of the end can end the service's wait sooner. `None` without such a word and for a run that
+    /// has ended.
+    pub fn end_request_next(&self) -> Option<String> {
+        use harness_protocol::direct::{MAX_LOST_SLICES, SESSION_LOST_AFTER_S};
+        if self.has_ended() {
+            return None;
+        }
+        self.end_asked.as_ref()?;
+        let head = format!(
+            "The service calls the session lost at the latest when it has received no heartbeat from it for {SESSION_LOST_AFTER_S} \
+             seconds"
+        );
+        let would = self.lost_in_a_row.saturating_add(1);
+        Some(if self.cancel.is_some() {
+            format!("{head}; you stopped the run, so no new session starts and the run ends.")
+        } else if would >= MAX_LOST_SLICES {
+            format!("{head}; it would be lost session {would} in a row, so the run would end.")
+        } else {
+            format!("{head}, and then starts a new session when the run has time left.")
+        })
+    }
+
     /// When the run's last session began (Unix seconds): the time of the newest start a session wrote
     /// ([`RunView::session_started_unix`]). `None` when no session named itself at its start, and when the service named a later
     /// session that has not written its start (a session it started in place of a lost one, or a session it called lost): the
@@ -617,6 +783,26 @@ impl RunView {
             return None;
         }
         self.session_started_unix
+    }
+
+    /// Issue 864: the run said that a copy of its work is late or could not be saved ([`RunView::copy_notices`] holds a notice that is
+    /// not the word that the session was asked to end), with the time of the newest such notice and of the newest stored copy. `None`
+    /// once a copy is stored, a later session starts or the service calls the session lost (each empties the list), and for a run that
+    /// has ended. The run screen says it beside the status, after the session gap; `ham watch --json` carries it as `copyLate`.
+    pub fn copy_late(&self) -> Option<CopyLate> {
+        if self.has_ended() {
+            return None;
+        }
+        let newest = self
+            .copy_notices
+            .iter()
+            .rev()
+            .find(|n| !crate::notice::is_end_request(&n.text))?;
+        Some(CopyLate {
+            since: sanitize_line(&newest.ts),
+            last_saved: self.saved.as_ref().map(|c| c.at.clone()),
+            last_saved_unix: self.saved.as_ref().map(|c| c.at_unix),
+        })
     }
 
     /// The run said that a copy of its work was late, could not be saved or cannot be saved in this session, and after that
@@ -759,6 +945,18 @@ impl RunView {
             return None;
         }
         self.route_line()
+    }
+
+    /// Issue 135: the Region and profile kind of the route the run is on after a switch ([`crate::route_list::region_line`]), while the run
+    /// goes on; `None` before any switch, after a fresh session put the run back on its own model, and once the run is over.
+    pub fn region_now(&self) -> Option<String> {
+        if self.is_over() {
+            return None;
+        }
+        self.route
+            .model
+            .as_deref()
+            .map(crate::route_list::region_line)
     }
 
     /// The model id the direct session ran on, as the harness wrote it on `session.started` (sanitized); `None` before the
@@ -1262,6 +1460,11 @@ fn fold(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
             } else if let Some(repair) = crate::secret_repair::SecretRepair::parse(e) {
                 // Issue 470: the service's word about the run's one repair attempt. It changes no status and no label.
                 v.secret_repair = Some(repair);
+            } else if let Some(n) = crate::older_worker::OlderWorker::session_of(e) {
+                // Issue 1247 part B: the run's worker is older than the stage, so the session the attempt planned was not started.
+                if let Some(repair) = v.secret_repair.as_mut().filter(|r| r.session == n) {
+                    repair.not_started = true;
+                }
             }
         }
         EventType::RunCreated => {

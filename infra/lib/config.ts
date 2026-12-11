@@ -31,6 +31,22 @@ export interface Target {
   defaultEngine?: string;
   /** The stage's own default model for OpenCode: the `id` of a selectable model of OpenCode ([`selectableOpencodeDefaultModels`]). Absent: OpenCode's own default. */
   opencodeDefaultModel?: string;
+  /** Issue 774: the platform version of the stage's microVM worker runtime ([`RUNTIME_PLATFORMS`]). Absent: V1, as before the field existed. */
+  runtimePlatform?: RuntimePlatform;
+}
+
+/** Issue 774: the platform versions of AgentCore Runtime a stage's microVM worker runtime may run on (scripts/lib/aws_target.py `RUNTIME_PLATFORMS` holds the same words). */
+export const RUNTIME_PLATFORMS = ["V1", "V2"] as const;
+export type RuntimePlatform = (typeof RUNTIME_PLATFORMS)[number];
+/** Issue 774: the platform of an entry that names none. It stays V1 until a separate decision changes the default. */
+export const DEFAULT_RUNTIME_PLATFORM: RuntimePlatform = "V1";
+
+/** The optional `runtimePlatform` of an account-file entry: `V1` or `V2`; anything else throws and names the field and the two values. */
+export function parseRuntimePlatform(v: unknown, where: string): RuntimePlatform {
+  if (typeof v !== "string" || !(RUNTIME_PLATFORMS as readonly string[]).includes(v)) {
+    throw new Error(`${where}: runtimePlatform must be V1 or V2 (absent means ${DEFAULT_RUNTIME_PLATFORM}), not ${JSON.stringify(v)}`);
+  }
+  return v as RuntimePlatform;
 }
 
 /** The engines a stage may name as its own default (issue 1065): the engines this release deploys (`RUN_ENGINE_SET` below; a test holds the two equal). It is
@@ -91,7 +107,7 @@ const STAGES = ["direct"] as const;
  * The accounts.json entry `HAMH_AWS_PROFILE` names by its profile; unset or empty selects the one
  * `active` entry, and `AWS_PROFILE` never selects. The file rules are scripts/lib/aws_target.py's:
  * selector `HAMH_AWS_PROFILE` (or its earlier word, for a file generated before the rename), exactly one active entry, unique profiles, and per stage AZ names in
- * the entry's Region paired one to one with AZ IDs, the optional `operator` (an object with kind `role` or `user` and an IAM name; lib/operator.ts) and the optional `owner` (the value of the `owner` tag; lib/owner.ts). Anything else throws.
+ * the entry's Region paired one to one with AZ IDs, the optional `operator` (an object with kind `role` or `user` and an IAM name; lib/operator.ts) and the optional `owner` (the value of the `owner` tag; lib/owner.ts) and the optional `runtimePlatform`. Anything else throws.
  */
 export function selectTarget(doc: any, env: Record<string, string | undefined>): Target {
   if (doc?.schemaVersion !== 1 || !SELECTOR_WORDS.includes(doc?.selector) || !Array.isArray(doc?.accounts) || doc.accounts.length === 0) {
@@ -126,9 +142,11 @@ export function selectTarget(doc: any, env: Record<string, string | undefined>):
     const opencodeDefaultModel = Object.prototype.hasOwnProperty.call(e, "opencodeDefaultModel")
       ? parseOpencodeDefaultModel(e.opencodeDefaultModel, where)
       : undefined;
+    const runtimePlatform = Object.prototype.hasOwnProperty.call(e, "runtimePlatform") ? parseRuntimePlatform(e.runtimePlatform, where) : undefined;
     return { account: e.account, region: e.region, profile: e.profile, role: e.role, azs: e.azs, azIds: e.azIds,
       invocationLogging: e.invocationLogging, ...(operator ? { operator } : {}), ...(owner ? { owner } : {}), ...(repoNames ? { repoNames } : {}),
-      ...(defaultModel ? { defaultModel } : {}), ...(defaultEngine ? { defaultEngine } : {}), ...(opencodeDefaultModel ? { opencodeDefaultModel } : {}) };
+      ...(defaultModel ? { defaultModel } : {}), ...(defaultEngine ? { defaultEngine } : {}), ...(opencodeDefaultModel ? { opencodeDefaultModel } : {}),
+      ...(runtimePlatform ? { runtimePlatform } : {}) };
   });
   const seen = new Set<string>();
   for (const t of entries) {
@@ -197,6 +215,9 @@ export const DEFAULT_ENGINE: string | undefined = TARGET.defaultEngine;
 /** The stage's own default model for OpenCode: the entry's `opencodeDefaultModel`, else none. The control-api function reads it as
  * `HAMH_OPENCODE_DEFAULT_MODEL`, and the control stack prints it as the output `OpenCodeDefaultModel`, which setup.sh reads to keep it during an update. */
 export const OPENCODE_DEFAULT_MODEL: string | undefined = TARGET.opencodeDefaultModel;
+
+/** Issue 774: the platform version of the stage's microVM worker runtime: the entry's `runtimePlatform`, else V1. The runtimes stack sends it in the update call. */
+export const RUNTIME_PLATFORM: RuntimePlatform = TARGET.runtimePlatform ?? DEFAULT_RUNTIME_PLATFORM;
 
 /**
  * The characters a stage setting is trimmed of (`HAMH_TOOLS_MODE`, `HAMH_KEEP_TAG` and the others): space, tab, line feed, carriage return, form feed and vertical tab. Python's
@@ -726,27 +747,46 @@ export function resolveUtilityModel(setting: string | undefined, region: string,
  */
 export const UTILITY_PURPOSE_WORDS = ["run-name", "run-tags", "prompt-help"] as const;
 export type UtilityPurposeWord = (typeof UTILITY_PURPOSE_WORDS)[number];
+/**
+ * Issue 762: the word of risk scoring (`ham_core::utility::RISK_SCORE_KEY`). It is no purpose of `UtilityPurpose`, but a catalog row may hold its
+ * smoke record (`purposes.risk-score`), and the stage setting takes the word as the switch of this one helper. It is served only with that record,
+ * is in the default list only when the row holds it, and comes last in the value the function reads.
+ */
+export const RISK_SCORE_WORD = "risk-score";
 
 /**
  * What `HAMH_UTILITY_PURPOSES` means for the stage: `value` is what the run-session function reads as `UTILITY_PURPOSES` (a comma list in catalog order,
- * or `off` when the utility model is off) and `purposes` the same as a list (empty when off).
+ * `risk-score` last when risk scoring is on, or `off` when the utility model is off), `purposes` the purposes of that list (empty when off) and
+ * `riskScoring` is `true` when the word `risk-score` is in it and absent otherwise.
  */
 export interface ResolvedUtilityPurposes {
   value: string;
   purposes: UtilityPurposeWord[];
+  riskScoring?: true;
 }
 
 /** The words of the setting, in the order given, or undefined when the setting is unset, empty or blank (every purpose the row has a record for). */
-function purposeWords(setting: string | undefined): UtilityPurposeWord[] | undefined {
+function purposeWords(setting: string | undefined): string[] | undefined {
   const want = (setting ?? "").trim();
   if (want === "") return undefined;
   const given = want.split(",").map((w) => w.trim().toLowerCase());
-  const known: readonly string[] = UTILITY_PURPOSE_WORDS;
+  const known: readonly string[] = [...UTILITY_PURPOSE_WORDS, RISK_SCORE_WORD];
   const bad = given.filter((w) => !known.includes(w));
   if (bad.length > 0) {
-    throw new Error(`HAMH_UTILITY_PURPOSES="${want}" names no purpose (${bad.map((w) => JSON.stringify(w)).join(", ")}); use a comma list of: ${UTILITY_PURPOSE_WORDS.join(", ")} (HAMH_UTILITY_MODEL=off stops them all)`);
+    throw new Error(`HAMH_UTILITY_PURPOSES="${want}" names no purpose (${bad.map((w) => JSON.stringify(w)).join(", ")}); use a comma list of: ${known.join(", ")} (HAMH_UTILITY_MODEL=off stops them all)`);
   }
-  return given as UtilityPurposeWord[];
+  return given;
+}
+
+/**
+ * Review of run D762fixb, finding 2: run-session serves run-name for a list with no purpose word (`purposes_from_lookup`), so a list whose only
+ * word is risk-score would mean names to the function and no purpose to this app. Such a list is refused, and the text names a purpose to add.
+ * With the model off the function serves nothing whatever the list says, so the two readers agree and the list is not refused.
+ */
+function refuseRiskScoreAlone(setting: string | undefined, words: string[] | undefined): void {
+  if (words !== undefined && words.every((w) => w === RISK_SCORE_WORD)) {
+    throw new Error(`HAMH_UTILITY_PURPOSES="${(setting ?? "").trim()}" names no purpose beside ${RISK_SCORE_WORD}; add one of: ${UTILITY_PURPOSE_WORDS.join(", ")} (for example run-name,${RISK_SCORE_WORD})`);
+  }
 }
 
 /**
@@ -755,6 +795,7 @@ function purposeWords(setting: string | undefined): UtilityPurposeWord[] | undef
  * the catalog's order. A word that is no purpose, an empty element or a bare comma throws and names the setting, also when the model is off, so a typo
  * is never hidden by the other setting. A purpose is served only with a smoke record (root invariant 6): the row's `purposes` entry must carry a record
  * id that ends in a plain `.json` file name beside the catalog; the run name has the row's top-level record, which `resolveUtilityModel` has admitted.
+ * With the model on, a list whose only word is `risk-score` is refused too: the function would serve run-name for it.
  * With the model off the value is `off`, no purpose, and the catalog is not read.
  */
 export function resolveUtilityPurposes(setting: string | undefined, model: ResolvedUtilityModel, source?: UtilityCatalogSource): ResolvedUtilityPurposes {
@@ -767,14 +808,16 @@ export function resolveUtilityPurposes(setting: string | undefined, model: Resol
     row.purposes === undefined ? {} : typeof row.purposes === "object" && row.purposes !== null && !Array.isArray(row.purposes)
       ? row.purposes as Record<string, { smokeRecordId?: unknown } | undefined>
       : (() => { throw new Error(`utility-models.json: model ${row.id}: purposes must be an object`); })();
-  const known: readonly string[] = UTILITY_PURPOSE_WORDS;
+  const known: readonly string[] = [...UTILITY_PURPOSE_WORDS, RISK_SCORE_WORD];
   for (const key of Object.keys(records)) {
-    if (!known.includes(key)) throw new Error(`utility-models.json: model ${row.id}: purposes.${key} is not a purpose this build knows (${UTILITY_PURPOSE_WORDS.join(", ")})`);
+    if (!known.includes(key)) throw new Error(`utility-models.json: model ${row.id}: purposes.${key} is not a purpose this build knows (${known.join(", ")})`);
   }
-  const recordOf = (w: UtilityPurposeWord): string => (typeof records[w]?.smokeRecordId === "string" ? (records[w]!.smokeRecordId as string).trim() : "");
-  const has = (w: UtilityPurposeWord): boolean => w === "run-name" || recordOf(w) !== "";
+  const recordOf = (w: string): string => (typeof records[w]?.smokeRecordId === "string" ? (records[w]!.smokeRecordId as string).trim() : "");
+  const has = (w: string): boolean => w === "run-name" || recordOf(w) !== "";
   const wanted = UTILITY_PURPOSE_WORDS.filter((w) => (words === undefined ? has(w) : words.includes(w)));
-  for (const w of wanted) {
+  // Issue 762: risk scoring, the word after the purposes, under the same rule of a record.
+  const riskScoring = words === undefined ? has(RISK_SCORE_WORD) : words.includes(RISK_SCORE_WORD);
+  for (const w of [...wanted, ...(riskScoring ? [RISK_SCORE_WORD] : [])]) {
     if (!has(w)) throw new Error(`HAMH_UTILITY_PURPOSES: purpose ${w} has no passing smoke record on utility model ${row.id}, so it is never enabled (root invariant 6)`);
     if (w === "run-name") continue;
     // A record id ends in the name of a file beside the catalog; the name is checked as a plain .json name before any lookup.
@@ -783,7 +826,11 @@ export function resolveUtilityPurposes(setting: string | undefined, model: Resol
     if (!/^[A-Za-z0-9._-]+\.json$/.test(file)) throw new Error(`HAMH_UTILITY_PURPOSES: the smoke record id of purpose ${w} on ${row.id} does not end in a plain .json file name`);
     if (!src.hasRecord(file)) throw new Error(`HAMH_UTILITY_PURPOSES: the smoke record ${file} of purpose ${w} on ${row.id} is not beside utility-models.json`);
   }
-  return { value: wanted.join(","), purposes: [...wanted] };
+  // After the record checks, so a missing record is named first.
+  refuseRiskScoreAlone(setting, words);
+  const value = [...wanted, ...(riskScoring ? [RISK_SCORE_WORD] : [])].join(",");
+  // The member is there only when risk scoring is on, so a stage without it resolves to the same object as before.
+  return riskScoring ? { value, purposes: [...wanted], riskScoring: true } : { value, purposes: [...wanted] };
 }
 
 /**
@@ -792,6 +839,9 @@ export function resolveUtilityPurposes(setting: string | undefined, model: Resol
  *  - `HAMH_LOG_RETENTION_DAYS`: how long the CloudWatch log groups of the stage keep their records; a period CloudWatch Logs takes (default 30).
  *  - `HAMH_PROVIDER_SILENCE_S`: how long Cline may go without output before the harness cancels the prompt, 60 to 3,600 s. Unset leaves agentd's own 900 s; the value goes to
  *    the run-session function as `HAMH_PROVIDER_SILENCE_S`, which puts `providerSilenceS` into every session's invocation.
+ *  - `HAMH_RELEASE_LABEL_READ_MS`: how long control-api waits for the release label of the stage before it reports its compiled version,
+ *    100 to 5,000 ms. Unset leaves control-api's own 500 ms; the value goes to the control-api function as `RELEASE_LABEL_READ_MS`
+ *    (crates/control-api/src/version.rs `READ_TIMEOUT_VARIABLE`, `READ_TIMEOUT_MS_BOUNDS`).
  *  - `HAMH_PR_CHECK_MINUTES`: the build time of the pull request check, 5 to 480 minutes (default 60); `HAMH_PR_CHECK_COMPUTE`: its ARM machine, one of
  *    small, medium, large, xlarge, 2xlarge (default small).
  *  - `HAMH_INSTANCES_TYPES` (comma list of Graviton types, default `DEFAULT_INSTANCE_TYPES`, m7g.4xlarge and m6g.4xlarge), `HAMH_INSTANCES_ROOT_FREE_GIB` (default 100), `HAMH_INSTANCES_WORKSPACE_GIB` (default 150),
@@ -808,6 +858,9 @@ export const DEFAULT_PR_CHECK_COMPUTE: PrCheckCompute = "small";
 export const DEFAULT_PR_CHECK_MINUTES = 60;
 export const MIN_PR_CHECK_MINUTES = 5;
 export const MAX_PR_CHECK_MINUTES = 480;
+/** The bounds of control-api's `RELEASE_LABEL_READ_MS` (`READ_TIMEOUT_MS_BOUNDS` of crates/control-api/src/version.rs). */
+export const MIN_RELEASE_LABEL_READ_MS = 100;
+export const MAX_RELEASE_LABEL_READ_MS = 5_000;
 /** The machine lifetime may not drop below a session (27,900 s of prompt and a 900 s reserve) and AgentCore takes 14 days at most. */
 export const MIN_INSTANCES_LIFETIME_S = 28_800;
 export const MAX_INSTANCES_LIFETIME_S = 1_209_600;
@@ -829,6 +882,7 @@ export interface StageSettingsRaw {
   /** `HAMH_VPC_CIDR` (issue 1168 review, finding 2): the VPC range of the stage. */
   vpcCidr?: string;
   providerSilenceS?: string;
+  releaseLabelReadMs?: string;
   prCheckMinutes?: string;
   prCheckCompute?: string;
   instancesTypes?: string;
@@ -849,6 +903,8 @@ export interface StageSettings {
   vpcCidr: string;
   /** Seconds of silence from Cline after which the prompt is cancelled; absent leaves agentd's own 900. */
   providerSilenceS?: number;
+  /** Milliseconds control-api waits for the release label; absent leaves its own 500. */
+  releaseLabelReadMs?: number;
   prCheck: PrCheckConfig;
   instances: Partial<Pick<InstancesConfig, "instanceTypes" | "vcpus" | "rootFreeGiB" | "workspaceGiB" | "maxLifetimeS" | "idleInstanceTimeoutS">>;
 }
@@ -931,6 +987,8 @@ export function resolveStageSettings(raw: StageSettingsRaw = {}): StageSettings 
   const minutes = settingNumber(raw.prCheckMinutes, "HAMH_PR_CHECK_MINUTES", MIN_PR_CHECK_MINUTES, MAX_PR_CHECK_MINUTES,
     `a whole number of minutes from ${MIN_PR_CHECK_MINUTES} to ${MAX_PR_CHECK_MINUTES}`);
   const silence = settingNumber(raw.providerSilenceS, "HAMH_PROVIDER_SILENCE_S", 60, 3_600, "whole seconds from 60 to 3600");
+  const labelRead = settingNumber(raw.releaseLabelReadMs, "HAMH_RELEASE_LABEL_READ_MS", MIN_RELEASE_LABEL_READ_MS, MAX_RELEASE_LABEL_READ_MS,
+    `whole milliseconds from ${MIN_RELEASE_LABEL_READ_MS} to ${MAX_RELEASE_LABEL_READ_MS}`);
   const types = instanceTypesOf(raw.instancesTypes);
   const root = settingNumber(raw.instancesRootFreeGiB, "HAMH_INSTANCES_ROOT_FREE_GIB", 1, MAX_INSTANCES_DISK_GIB, `a whole number of GiB from 1 to ${MAX_INSTANCES_DISK_GIB}`);
   const workspace = settingNumber(raw.instancesWorkspaceGiB, "HAMH_INSTANCES_WORKSPACE_GIB", 1, MAX_INSTANCES_DISK_GIB, `a whole number of GiB from 1 to ${MAX_INSTANCES_DISK_GIB}`);
@@ -945,6 +1003,7 @@ export function resolveStageSettings(raw: StageSettingsRaw = {}): StageSettings 
     logRetentionDays: days === "" ? DEFAULT_LOG_RETENTION_DAYS : dayCount,
     vpcCidr,
     ...(silence === undefined ? {} : { providerSilenceS: silence }),
+    ...(labelRead === undefined ? {} : { releaseLabelReadMs: labelRead }),
     prCheck: { buildMinutes: minutes ?? DEFAULT_PR_CHECK_MINUTES, compute: word === "" ? DEFAULT_PR_CHECK_COMPUTE : (word as PrCheckCompute) },
     instances: {
       ...(types === undefined ? {} : { instanceTypes: types.types, vcpus: types.vcpus }),
@@ -1039,6 +1098,8 @@ export interface StageConfig {
   logRetentionDays: number;
   /** `HAMH_PROVIDER_SILENCE_S`: the run-session function's silence limit for Cline; absent leaves agentd's own 900 s. */
   providerSilenceS?: number;
+  /** `HAMH_RELEASE_LABEL_READ_MS`: the control-api function's limit of the release-label read; absent leaves its own 500 ms. */
+  releaseLabelReadMs?: number;
   /** The pull request check (delivery stack): its build time and ARM machine; `HAMH_PR_CHECK_MINUTES` and `HAMH_PR_CHECK_COMPUTE`. */
   prCheck: PrCheckConfig;
   worker: WorkerLifecycle;
@@ -1060,6 +1121,7 @@ export function stageConfig(stage: Stage, settings: StageSettings = resolveStage
     stage: name, prefix: stagePrefix(name), azs: stageAzs(TARGET, name), vpcCidr: settings.vpcCidr, logRetentionDays: settings.logRetentionDays,
     prCheck: { ...settings.prCheck },
     ...(settings.providerSilenceS === undefined ? {} : { providerSilenceS: settings.providerSilenceS }),
+    ...(settings.releaseLabelReadMs === undefined ? {} : { releaseLabelReadMs: settings.releaseLabelReadMs }),
     worker: { maxLifetimeS: 28_800, idleTimeoutS: 1_800 },
     instances: {
       instanceTypes: [...DEFAULT_INSTANCE_TYPES], vcpus: 16, rootFreeGiB: 100, workspaceGiB: 150, volumeName: "workspace", mountPath: "/mnt/workspace",
@@ -1079,6 +1141,12 @@ export const names = {
   stateMachine: (cfg: StageConfig, name: string) => `${cfg.prefix}-${name}`,
   /** SSM parameters the runtimes stack writes and run-session reads when a session starts. */
   runtimeArnParameter: (cfg: StageConfig, runtime: string) => `/hamh/${cfg.stage}/${runtime}-runtime-arn`,
+  /**
+   * Issue 1247 part B: the prefix of the SSM parameters that name the protocol version of each worker runtime version's image: `<prefix>v<N>`. The deploy
+   * writes one per version it makes (scripts/lib/deploy.py `write_protocol`) and run-session reads it when it pins a run (crates/run-session/src/aws.rs
+   * `protocol_parameter`, the same form beside the runtime ARN parameter).
+   */
+  protocolParameterPrefix: (cfg: StageConfig, runtime: string) => `/hamh/${cfg.stage}/${runtime}-protocol/`,
   /**
    * The Instances part: the capacity provider (its name ends in a hash of what replaces it, `instancesProviderShape`) and the second worker runtime (underscore form, as AgentCore names are: `[a-zA-Z][a-zA-Z0-9_]{0,47}`; the log groups of the
    * runtime start with the stage prefix in this form, which the runtime base role's log grant matches), the SSM parameter that holds the provider's id (run-session reads it to end a

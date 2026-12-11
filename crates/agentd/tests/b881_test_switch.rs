@@ -15,6 +15,7 @@ use agentd::config::{
     DirectConfig, STORAGE_TEST_REFUSAL_VAR, built_for_role, storage_test_refusal,
 };
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn var(value: Option<&'static str>) -> impl Fn(&str) -> Option<String> {
     move |k: &str| {
@@ -161,4 +162,113 @@ fn b881_no_request_member_user_setting_or_file_of_the_work_tree_reaches_the_swit
         !launch.contains("std::env::vars()"),
         "the engine's environment copies the worker's"
     );
+}
+
+/// Writes that count the test writes and take every write.
+#[derive(Debug, Default)]
+struct Counted {
+    tests: std::sync::atomic::AtomicU32,
+}
+
+impl agentd::direct::storage_watch::StorageWrites for Counted {
+    fn test(&self, _run_dir: &Path) -> Result<(), agentd::direct::storage_watch::WriteError> {
+        self.tests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn marker(
+        &self,
+        _run_dir: &Path,
+        _bytes: &[u8],
+    ) -> Result<(), agentd::direct::storage_watch::WriteError> {
+        Ok(())
+    }
+}
+
+/// A size of 12 MiB for the notice.
+#[derive(Debug)]
+struct Twelve;
+
+impl agentd::direct::disk::DiskProbe for Twelve {
+    fn measure(&self) -> agentd::BoxFuture<'_, agentd::direct::disk::Reading> {
+        Box::pin(async { agentd::direct::disk::Reading::default() })
+    }
+
+    fn storage_used(&self) -> agentd::BoxFuture<'_, (Option<u64>, bool)> {
+        Box::pin(async { (Some(12), false) })
+    }
+}
+
+/// A tool result that names the words while the test write of a prompt boundary has not started is answered by that write.
+/// The switch of the live test row answers such a write as it answers a write the tool result asked for itself, once a copy of the
+/// session was marked: the live row then gets its notice whichever of the two writes answered the tool result.
+#[tokio::test]
+async fn i930_the_switch_answers_a_test_write_that_a_tool_result_found_pending() {
+    use agentd::direct::storage_watch::{CopyRef, Seen, StorageWatch, WatchSetup};
+    use harness_protocol::envelope::{EventType, Payload};
+    let writes = Arc::new(Counted::default());
+    let rec = agentd::events::EventRecorder::new("01JRUN0000000000000000000A", "direct");
+    let log = agentd::logging::MemoryLog::new();
+    let watch = StorageWatch::new(WatchSetup {
+        writes: writes.clone(),
+        probe: Arc::new(Twelve),
+        rec: rec.clone(),
+        log: log.clone(),
+        run_id: "01JRUN0000000000000000000A".to_string(),
+        session: 1,
+        run_dir: common::scratch("i930-switch"),
+        limits: agentd::direct::disk::Limits::default(),
+        test_refusal: true,
+    });
+    let task = watch.start();
+    watch
+        .marker_write(
+            b"{}".to_vec(),
+            Some(CopyRef {
+                session: 1,
+                count: 1,
+                at: "2026-11-21T00:31:12Z".to_string(),
+                head_sha: format!("{:040x}", 1),
+                version_id: "version-of-copy-1".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+    // Both wakes arrive before the task runs: one test write, which the prompt boundary asked for and the tool result found pending.
+    watch.wake(Seen::PromptBoundary);
+    watch.wake(Seen::ToolResult);
+    watch.idle().await;
+    let notices: Vec<serde_json::Value> = rec
+        .drain()
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            Payload::Inline { value }
+                if e.event_type == EventType::TurnProgress
+                    && value["reason"] == "storage_refused" =>
+            {
+                Some(value)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices.len(),
+        1,
+        "the switch did not answer the test write that a tool result found pending; log: {:?}",
+        log.lines()
+    );
+    assert_eq!(notices[0]["storage"]["testSwitch"], true);
+    assert_eq!(notices[0]["storage"]["seen"], "prompt");
+    assert_eq!(
+        writes.tests.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the switch touched the storage"
+    );
+    // A prompt boundary alone is still the real write, and the switch never answers again.
+    watch.wake(Seen::PromptBoundary);
+    watch.idle().await;
+    watch.wake(Seen::ToolResult);
+    watch.idle().await;
+    assert_eq!(writes.tests.load(std::sync::atomic::Ordering::SeqCst), 2);
+    task.stop().await;
 }

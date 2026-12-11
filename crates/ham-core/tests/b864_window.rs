@@ -2,7 +2,8 @@
 //! send and shortens a conversation at nine tenths of it. Bedrock accepted an input of 921,663 tokens for both models and refused 921,993, with
 //! the output limit the engine asks for. The rows said 1,000,000 and 1,050,000, so the engine would have shortened a conversation at 900,000
 //! and at 945,000 tokens: a run on GPT-6 Astra was refused before that point, and a run on GPT-6.1 Sol had about 21,700 tokens of room. Both
-//! rows carry 920,000. The OpenCode rows keep the maker's figures: that engine is told the window and the output limit as two figures.
+//! rows carry 920,000. The OpenCode rows carry 900,000: that engine is told the window and the output
+//! limit as two figures, and it then shortens at 765,000, a whole turn below the input Bedrock accepted.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::models::{self, Model, Models};
@@ -58,7 +59,7 @@ fn b864_a_switch_to_one_of_the_two_models_carries_the_same_window() {
 }
 
 #[test]
-fn b864_the_opencode_rows_of_the_two_models_keep_their_figures() {
+fn b864_the_opencode_rows_of_the_two_models_carry_900000() {
     let list = models::builtin_catalog()
         .for_engine(Engine::OPENCODE)
         .unwrap();
@@ -66,10 +67,10 @@ fn b864_the_opencode_rows_of_the_two_models_keep_their_figures() {
     let astra = row(list, ASTRA_6);
     assert_eq!(
         (sol.context_tokens, sol.max_output_tokens),
-        (1_000_000, 131_072)
+        (900_000, 131_072)
     );
     assert_eq!(
         (astra.context_tokens, astra.max_output_tokens),
-        (1_050_000, 128_000)
+        (900_000, 128_000)
     );
 }

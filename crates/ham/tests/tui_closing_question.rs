@@ -131,7 +131,7 @@ fn typing_an_answer() -> (App, Instant) {
         "objective": "Build a todo API with tests", "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    app.update(Msg::Detail(Ok(d)));
+    app.update(Msg::Detail(Ok(Box::new(d))));
     let base = Instant::now();
     let mut ms = 0u64;
     ms += 50;

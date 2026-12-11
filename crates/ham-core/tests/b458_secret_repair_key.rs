@@ -37,9 +37,9 @@ fn b458_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
     assert_eq!(row.wire, Some("secretRepair"));
     assert_eq!(row.group, Group::Limits);
     assert_eq!(row.flag, "", "the key is set in the file");
-    // The row of the signed links (issue 1236) follows it, then the row of the runway ask (issue 1264).
+    // The row of the signed links (issue 1236) follows it, then the row of the runway ask (issue 1264) and the row of the same ticket.
     assert_eq!(
-        Key::ALL[Key::ALL.len() - 3],
+        Key::ALL[Key::ALL.len() - 4],
         Key::RunSecretRepair,
         "the second row before the newest"
     );

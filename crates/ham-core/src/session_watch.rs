@@ -365,6 +365,19 @@ fn line(session: &str, kind: &str, body: Value) -> Value {
     json!({"session": session, kind: body})
 }
 
+/// The words after a run id that name its backend in a plain line: ` on <alias>`, or nothing for a watch of one backend.
+fn on(backend: Option<&str>) -> String {
+    backend.map(|a| format!(" on {a}")).unwrap_or_default()
+}
+
+/// `v[kind]` with the member `backend` when `backend` names one.
+fn with_backend(mut v: Value, kind: &str, backend: Option<&str>) -> Value {
+    if let Some(alias) = backend {
+        v[kind]["backend"] = json!(alias);
+    }
+    v
+}
+
 impl Transition {
     /// `{"session": <name>, "transition": {...}}`.
     pub fn json(&self, session: &str) -> Value {
@@ -405,9 +418,25 @@ impl Transition {
 
     /// One plain line: the session, the run, the kind and the id, then what the records say and the next command.
     pub fn plain(&self, session: &str) -> String {
+        self.plain_on(session, None)
+    }
+
+    /// [`Transition::json`] of a watch over several backends (issue 1271): `backend` adds the member `backend`; `None` gives the same bytes.
+    pub fn json_on(&self, session: &str, backend: Option<&str>) -> Value {
+        let mut v = self.json(session);
+        if let Some(alias) = backend {
+            v["transition"]["backend"] = json!(alias);
+        }
+        v
+    }
+
+    /// [`Transition::plain`] of a watch over several backends (issue 1271): `backend` adds ` on <alias>` after the run id; `None` gives the
+    /// same bytes.
+    pub fn plain_on(&self, session: &str, backend: Option<&str>) -> String {
         let mut s = format!(
-            "session {session}: run {} {} (transition {})",
+            "session {session}: run {}{} {} (transition {})",
             self.run_id,
+            on(backend),
             self.kind.word(),
             self.transition_id
         );
@@ -448,8 +477,33 @@ pub fn registered_json(session: &str, run_id: &str, status: GoalStatus) -> Value
 }
 
 pub fn registered_plain(session: &str, run_id: &str, status: GoalStatus) -> String {
+    registered_plain_on(session, run_id, status, None)
+}
+
+/// [`registered_json`] of a watch over several backends (issue 1271): `backend` adds the member `backend`; `None` gives the same bytes.
+pub fn registered_json_on(
+    session: &str,
+    run_id: &str,
+    status: GoalStatus,
+    backend: Option<&str>,
+) -> Value {
+    with_backend(
+        registered_json(session, run_id, status),
+        "registered",
+        backend,
+    )
+}
+
+/// [`registered_plain`] of a watch over several backends: `backend` adds ` on <alias>` after the run id.
+pub fn registered_plain_on(
+    session: &str,
+    run_id: &str,
+    status: GoalStatus,
+    backend: Option<&str>,
+) -> String {
     format!(
-        "session {session}: run {run_id} is in the session ({})",
+        "session {session}: run {run_id}{} is in the session ({})",
+        on(backend),
         json!(status).as_str().unwrap_or("unknown")
     )
 }
@@ -546,15 +600,254 @@ pub fn ack_json(session: &str, a: &harness_protocol::session_watch::WatchAckResp
 }
 
 pub fn ack_plain(session: &str, a: &harness_protocol::session_watch::WatchAckResponse) -> String {
+    ack_plain_on(session, a, None)
+}
+
+/// [`ack_json`] of a watch over several backends (issue 1271): `backend` adds the member `backend`; `None` gives the same bytes.
+pub fn ack_json_on(
+    session: &str,
+    a: &harness_protocol::session_watch::WatchAckResponse,
+    backend: Option<&str>,
+) -> Value {
+    with_backend(ack_json(session, a), "ack", backend)
+}
+
+/// [`ack_plain`] of a watch over several backends: `backend` adds ` on <alias>` after the run id.
+pub fn ack_plain_on(
+    session: &str,
+    a: &harness_protocol::session_watch::WatchAckResponse,
+    backend: Option<&str>,
+) -> String {
+    let at = on(backend);
     if a.recorded {
         format!(
-            "session {session}: run {} transition {} acknowledged; later watches of the session leave it out",
+            "session {session}: run {}{at} transition {} acknowledged; later watches of the session leave it out",
             a.run_id, a.transition_id
         )
     } else {
         format!(
-            "session {session}: run {} transition {} was already acknowledged",
+            "session {session}: run {}{at} transition {} was already acknowledged",
             a.run_id, a.transition_id
         )
     }
+}
+
+// ---- several backends (issue 1271) ----------------------------------------------------------------------------------------------------
+
+/// What a watch over several backends knows of one backend: its last complete read (its time and what it found), the error of its last
+/// read when that one failed, and how long it has gone without a complete read (since the watch started, when none completed yet).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackendState {
+    pub alias: String,
+    /// The time of the last complete read, as a line shows it; `None`: no read of this backend completed.
+    pub last_read: Option<String>,
+    /// The counts of the last complete read.
+    pub counts: Counts,
+    /// The runs of the last complete read whose session the stage calls silent, with the time.
+    pub silent: Vec<(String, String)>,
+    /// Why the last read failed; `None` when it completed.
+    pub error: Option<String>,
+    /// How long since the last complete read, or since the watch started.
+    pub quiet: std::time::Duration,
+}
+
+/// The backends whose last read failed, in the order given.
+pub fn failed(states: &[BackendState]) -> Vec<&BackendState> {
+    states.iter().filter(|s| s.error.is_some()).collect()
+}
+
+/// The backends that have had no complete read for `after`: a follow over several backends is stale when this is not empty, and its stale
+/// line names these and no other.
+pub fn stale_of(states: &[BackendState], after: std::time::Duration) -> Vec<&BackendState> {
+    states.iter().filter(|s| s.quiet >= after).collect()
+}
+
+/// The counts of every backend that had a complete read, each from its last one.
+pub fn total(states: &[BackendState]) -> Counts {
+    states
+        .iter()
+        .filter(|s| s.last_read.is_some())
+        .fold(Counts::default(), |c, s| Counts {
+            runs: c.runs + s.counts.runs,
+            open: c.open + s.counts.open,
+            outstanding: c.outstanding + s.counts.outstanding,
+        })
+}
+
+/// The oldest of the backends' last complete reads; `None` when one of them has none.
+fn oldest_read<'a>(states: impl IntoIterator<Item = &'a BackendState>) -> Option<String> {
+    let mut oldest: Option<&str> = None;
+    for s in states {
+        let at = s.last_read.as_deref()?;
+        oldest = Some(oldest.map_or(at, |o| o.min(at)));
+    }
+    oldest.map(str::to_string)
+}
+
+fn failed_json(states: &[BackendState]) -> Value {
+    json!(
+        failed(states)
+            .iter()
+            .map(|s| json!({"backend": s.alias, "error": s.error}))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// The heartbeat of a follow over several backends: the totals of the backends read, `lastCompleteRead` the oldest of their last complete
+/// reads (`null` while one has none), each backend with its own, the silent runs with their backend, and the backends whose last read failed.
+pub fn heartbeat_json_of(session: &str, states: &[BackendState]) -> Value {
+    let c = total(states);
+    let silent: Vec<Value> = states
+        .iter()
+        .filter(|s| s.last_read.is_some())
+        .flat_map(|s| {
+            s.silent
+                .iter()
+                .map(|(run, since)| json!({"runId": run, "silentSince": since, "backend": s.alias}))
+        })
+        .collect();
+    let backends: Vec<Value> = states
+        .iter()
+        .map(|s| {
+            let mut b = json!({"backend": s.alias, "lastCompleteRead": s.last_read});
+            if s.last_read.is_some() {
+                b["runs"] = json!(s.counts.runs);
+                b["open"] = json!(s.counts.open);
+                b["outstanding"] = json!(s.counts.outstanding);
+            }
+            if let Some(e) = &s.error {
+                b["error"] = json!(e);
+            }
+            b
+        })
+        .collect();
+    line(
+        session,
+        "heartbeat",
+        json!({"lastCompleteRead": oldest_read(states), "runs": c.runs, "open": c.open, "outstanding": c.outstanding,
+            "silent": silent, "backends": backends, "failed": failed_json(states)}),
+    )
+}
+
+/// The plain heartbeat of a follow over several backends: one part for each backend, in config order.
+pub fn heartbeat_plain_of(session: &str, states: &[BackendState]) -> String {
+    let parts: Vec<String> = states
+        .iter()
+        .map(|s| match (&s.last_read, &s.error) {
+            (Some(at), error) => {
+                let mut p = if s.counts.runs == 0 {
+                    format!(
+                        "{}: last complete read {at}: no run carries the session there yet",
+                        s.alias
+                    )
+                } else {
+                    format!("{}: last complete read {at}: {}", s.alias, s.counts.phrase())
+                };
+                for (run, since) in &s.silent {
+                    p.push_str(&format!(
+                        "; the stage of {} has heard nothing from the session of run {run} since {since}",
+                        s.alias
+                    ));
+                }
+                if let Some(e) = error {
+                    p.push_str(&format!("; its last read failed: {e}"));
+                }
+                p
+            }
+            (None, Some(e)) => format!("{}: {e} (no complete read yet)", s.alias),
+            (None, None) => format!("{}: no complete read yet", s.alias),
+        })
+        .collect();
+    format!("session {session}: heartbeat: {}", parts.join("; "))
+}
+
+fn stale_why(s: &BackendState, after: std::time::Duration) -> String {
+    s.error.clone().unwrap_or_else(|| {
+        format!(
+            "the stage did not answer a read within {} seconds",
+            after.as_secs()
+        )
+    })
+}
+
+/// The stale line of a follow over several backends: it names each backend that has had no complete read for `after` ([`stale_of`]) and
+/// why, and no other.
+pub fn stale_json_of(session: &str, states: &[BackendState], after: std::time::Duration) -> Value {
+    let stale = stale_of(states, after);
+    let error = stale
+        .iter()
+        .map(|s| format!("{}: {}", s.alias, stale_why(s, after)))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let backends: Vec<Value> = stale
+        .iter()
+        .map(|s| json!({"backend": s.alias, "lastCompleteRead": s.last_read, "error": stale_why(s, after)}))
+        .collect();
+    line(
+        session,
+        "stale",
+        json!({"lastCompleteRead": oldest_read(stale.iter().copied()), "error": error, "backends": backends}),
+    )
+}
+
+pub fn stale_plain_of(
+    session: &str,
+    states: &[BackendState],
+    after: std::time::Duration,
+) -> String {
+    let parts: Vec<String> = stale_of(states, after)
+        .iter()
+        .map(|s| match &s.last_read {
+            Some(at) => format!(
+                "{}: no complete read since {at} ({})",
+                s.alias,
+                stale_why(s, after)
+            ),
+            None => format!(
+                "{}: no read completed since the watch started ({})",
+                s.alias,
+                stale_why(s, after)
+            ),
+        })
+        .collect();
+    format!(
+        "session {session}: the watch is stale: {}; nothing here says the runs are fine",
+        parts.join("; ")
+    )
+}
+
+/// The last line of `--once` over several backends: the totals and each backend read, then each backend whose read failed.
+pub fn summary_json_of(session: &str, states: &[BackendState]) -> Value {
+    let c = total(states);
+    let backends: Vec<Value> = states
+        .iter()
+        .filter(|s| s.last_read.is_some())
+        .map(|s| json!({"backend": s.alias, "runs": s.counts.runs, "open": s.counts.open, "outstanding": s.counts.outstanding}))
+        .collect();
+    line(
+        session,
+        "summary",
+        json!({"runs": c.runs, "open": c.open, "outstanding": c.outstanding, "backends": backends, "failed": failed_json(states)}),
+    )
+}
+
+pub fn summary_plain_of(session: &str, states: &[BackendState]) -> String {
+    let each: Vec<String> = states
+        .iter()
+        .filter(|s| s.last_read.is_some())
+        .map(|s| format!("{}: {}", s.alias, s.counts.phrase()))
+        .collect();
+    let mut out = format!("session {session}: {}", total(states).phrase());
+    if !each.is_empty() {
+        out.push_str(&format!(" ({})", each.join("; ")));
+    }
+    for s in failed(states) {
+        out.push_str(&format!(
+            "; {}: {}; nothing here says the runs of {} are fine",
+            s.alias,
+            s.error.as_deref().unwrap_or_default(),
+            s.alias
+        ));
+    }
+    out
 }

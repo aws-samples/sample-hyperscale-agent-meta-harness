@@ -103,7 +103,7 @@ COMMIT_ORDER_NOTE=""
 # The settings whose values the deploy writes in one form (NUMBER_SETTINGS, LOWER_SETTINGS and LIST_SETTINGS of the deploy engine, scripts/lib/deploy.py;
 # scripts/tests/test_setup_update_scenarios.py keeps these three lists equal to them): whole numbers without leading zeros, case-free words in lower case, comma lists without
 # the spaces around their commas and without empty items. pf_canonical gives that form, so setup shows, sends and compares the value the stage's record holds (A4.8).
-PF_NUMBER_SETTINGS="HAMH_INSTANCES_ROOT_FREE_GIB HAMH_INSTANCES_WORKSPACE_GIB HAMH_INSTANCES_LIFETIME_S HAMH_INSTANCES_IDLE_S HAMH_TAVILY_KEY_MAX_AGE_DAYS HAMH_LOG_RETENTION_DAYS HAMH_PR_CHECK_MINUTES HAMH_PROVIDER_SILENCE_S HAMH_SLICE_DEADLINE_S"
+PF_NUMBER_SETTINGS="HAMH_INSTANCES_ROOT_FREE_GIB HAMH_INSTANCES_WORKSPACE_GIB HAMH_INSTANCES_LIFETIME_S HAMH_INSTANCES_IDLE_S HAMH_TAVILY_KEY_MAX_AGE_DAYS HAMH_LOG_RETENTION_DAYS HAMH_PR_CHECK_MINUTES HAMH_PROVIDER_SILENCE_S HAMH_SLICE_DEADLINE_S HAMH_RELEASE_LABEL_READ_MS"
 PF_LOWER_SETTINGS="HAMH_COMPUTE_INSTANCES HAMH_TOOLS_MODE HAMH_TAVILY_ALARMS HAMH_PR_CHECK_COMPUTE HAMH_UTILITY_MODEL HAMH_UTILITY_PURPOSES HAMH_KEEP_TAG HAMH_STAGE_KIND HAMH_TEST_STORAGE_REFUSAL"
 PF_LIST_SETTINGS="HAMH_INSTANCES_TYPES HAMH_UTILITY_PURPOSES HAMH_AGENTCORE_STORAGE_ACCOUNTS"
 # Variables of the registry's families that are no stage setting but documented controls of the worker or the client: an exported one is not refused.
@@ -802,6 +802,24 @@ pf_commit_held() {
   GIT_NO_LAZY_FETCH=1 git -C "$SELF_DIR" cat-file -e "$1^{commit}" 2>/dev/null
 }
 
+# pf_q <word>: the word quoted for a shell when it needs it (setup.sh defines its own shq only after the full setup has run).
+pf_q() {
+  case $1 in
+    ''|*[!A-Za-z0-9_./:@%+=,-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# pf_stage_opts: the options that name this stage on another run of setup: the profile (an option, the client's config or AWS_PROFILE), the Region, the stage
+# when it is not the default one, and the install folder when --prefix gave one, so the command a stop names works for a second stage on the same machine too.
+pf_stage_opts() {
+  local p=${PROFILE_EFF:-${AWS_PROFILE:-}}
+  [ -z "$p" ] || printf ' --profile %s' "$(pf_q "$p")"
+  [ -z "${REGION:-}" ] || printf ' --region %s' "$(pf_q "$REGION")"
+  [ "${STAGE:-direct}" = direct ] || printf ' --stage %s' "$(pf_q "$STAGE")"
+  [ -z "${PREFIX_OPT:-}" ] || printf ' --prefix %s' "$(pf_q "$PREFIX_OPT")"
+}
+
 # pf_commit_order: an update to a commit older than the one the stage records (an ancestor of it) ends here with exit 7 unless --revision says it is meant; COMMIT_CHANGE is the change
 # the plan names. A target with the source tree the record names is never refused (Addendum 4, A4.1): it deploys nothing the stage does not run already, whatever the two commits are
 # (a commit that changes no deployed file, or a record whose commit= is the one a runner build before A4.1 made of the archive, which no clone holds).
@@ -830,7 +848,7 @@ pf_commit_order() {
       git -C "$SELF_DIR" merge-base --is-ancestor "$SRC_COMMIT" "$rec" 2>/dev/null || return 0
       setup_exit 7 "the stage $STAGE runs commit $rec${ver:+ (VERSION $ver)}, and this clone would update it to the older commit $SRC_COMMIT${SRC_VERSION_TEXT:+ (VERSION $SRC_VERSION_TEXT)}" \
         "Bring your clone up to date first:  git pull   then run ./setup.sh --update again." \
-        "To go back to the older commit on purpose, name it:  ./setup.sh --update --revision $SRC_COMMIT" "Nothing was changed."
+        "To go back to the older commit on purpose, name it:  ./setup.sh --update --revision $SRC_COMMIT$(pf_stage_opts)" "Nothing was changed."
     fi
     gone="has no history in common with this clone that git can find"
   else
@@ -848,15 +866,15 @@ pf_commit_order() {
     higher)
       setup_exit 7 "$stop that VERSION is higher than this clone's${SRC_VERSION_TEXT:+ (VERSION $SRC_VERSION_TEXT)}, so the stage runs a later release than this clone" \
         "Bring this clone up to date first: make a new clone of the repository (git clone <the repository URL>), or run  git pull  in a clone that has the repository's current history, then run ./setup.sh --update again." \
-        "To go back to this clone's commit on purpose, name it:  ./setup.sh --update --revision $SRC_COMMIT" "Nothing was changed." ;;
+        "To go back to this clone's commit on purpose, name it:  ./setup.sh --update --revision $SRC_COMMIT$(pf_stage_opts)" "Nothing was changed." ;;
     equal)
       setup_exit 7 "$stop its VERSION is the same as this clone's, so setup cannot tell whether $newer is newer" \
-        "To deploy this clone's commit on purpose, name it:  ./setup.sh --update --revision $SRC_COMMIT" \
+        "To deploy this clone's commit on purpose, name it:  ./setup.sh --update --revision $SRC_COMMIT$(pf_stage_opts)" \
         "If this clone is old or shallow, a new clone of the repository holds the commits it lacks: git clone <the repository URL>, then run ./setup.sh --update from it. A new clone that stops the same way means that the stage was deployed from another history of the repository (the history was started again once); only --revision goes on then." \
         "Nothing was changed." ;;
     *)
       setup_exit 7 "$stop a VERSION cannot be read as N.NN (the stage records ${ver:-none}, this clone has ${SRC_VERSION_TEXT:-none}), so setup cannot tell whether $newer is newer" \
-        "To deploy this clone's commit on purpose, name it:  ./setup.sh --update --revision $SRC_COMMIT" \
+        "To deploy this clone's commit on purpose, name it:  ./setup.sh --update --revision $SRC_COMMIT$(pf_stage_opts)" \
         "A new clone of the repository has the VERSION file as the repository ships it: git clone <the repository URL>, then run ./setup.sh --update from it. It does not change a VERSION that the stage's record holds in another form." \
         "Nothing was changed." ;;
   esac
@@ -905,9 +923,10 @@ pf_image_plan() {
   fi
 }
 
-# pf_image_refuse: with --allow-active-runs and a run active, an update that needs a new worker image would be refused by the build's own guard after the long build of the Lambda
-# functions; it is refused here instead, before anything is created. With --allow-new-runs a run can start at any moment of the update, so the count of this look decides
-# nothing: the update is refused with no run active too, as the deploy's guard refuses every new worker runtime version under a lock that lets runs start.
+# pf_image_refuse: with --allow-new-runs a run can start at any moment of the update, so the count of the look for active runs decides nothing: an update that needs a
+# new worker image is refused here, with no run active too, before anything is created. Issue 1247 part B: with --allow-active-runs alone it goes on, active runs or not:
+# the build's deploy guard takes the rule of that option (the line active=yes of the deploy lock, scripts/setup/runner.sh rn_lock_value) and keeps each active run on the
+# worker runtime version it is pinned to, refusing only a run whose worker the stage can no longer serve. A plain update keeps the early refusal of pf_active_runs_check.
 pf_image_refuse() {
   [ "${ALLOW_ACTIVE_RUNS:-0}" = 1 ] || return 0
   case $IMG_PLAN in
@@ -918,10 +937,7 @@ pf_image_refuse() {
     setup_exit 7 "the update needs $IMG_TEXT, and --allow-new-runs lets runs start while it deploys" \
       "A new worker image changes the worker runtime, which a run that starts during the update would be pinned to, so the build's guard would refuse it after the build of the Lambda functions. --allow-new-runs lets through only an update that keeps the worker runtime." \
       "Run ./setup.sh --update --wait-for-runs MINUTES instead: the stage then starts no new runs, and the update waits for the active ones." "Nothing was changed."
-  [ "$ACTIVE_RUN_COUNT" -gt 0 ] || return 0
-  setup_exit 7 "the update needs $IMG_TEXT, and $ACTIVE_RUN_COUNT run(s) are running on hamh-$STAGE-run: $ACTIVE_RUNS" \
-    "A new worker image changes the worker runtime under those runs, so the build's guard would refuse it after the build of the Lambda functions. --allow-active-runs lets through only an update that keeps the worker runtime." \
-    "You cancel runs with $HAMH_CLIENT_BIN cancel <runId> or wait until they end, then run ./setup.sh --update again." "Nothing was changed."
+  return 0
 }
 
 # pf_templates: the CloudFormation templates the runner needs are in the clone.
@@ -1732,7 +1748,7 @@ pf_retry_hint() {
   phase=$(st_get failedPhase)
   case $phase in
     gomod|scanner-rules|client|outputs)
-      printf '%s' "The last update of this commit deployed the stage and then failed in its $phase phase. ./setup.sh --update --allow-active-runs finishes it while the runs keep running: the build's deploy guard then refuses only an update that changes the worker runtime." ;;
+      printf '%s' "The last update of this commit deployed the stage and then failed in its $phase phase. ./setup.sh --update --allow-active-runs finishes it while the runs keep running: the build's deploy guard then keeps each run on its worker runtime version." ;;
   esac
 }
 

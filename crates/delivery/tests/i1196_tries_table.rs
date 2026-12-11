@@ -28,6 +28,7 @@ const FAILURE: &str = "engine error -32603: Internal error: The operation timed 
 
 fn evidence() -> DirectEvidence {
     DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         copies: None,
         backend_version: None,

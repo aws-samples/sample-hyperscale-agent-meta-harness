@@ -532,20 +532,52 @@ fn of_install(install: Install, step: PlannedStep) -> PlannedStep {
     }
 }
 
-fn from_command_file(root: &Path) -> Vec<PlannedStep> {
+/// The steps of the repository's test command file, and what the plan says of the commands it left out past the step bound
+/// ([`file_left_out`]).
+fn from_command_file(root: &Path) -> (Vec<PlannedStep>, PlanNotes) {
     // `.ham/test-command`, else the file of the earlier folder (COMPAT-CAH-DATA).
     let Some(text) = TEST_COMMAND_FILES
         .iter()
         .find_map(|file| read_source(root, file))
     else {
-        return Vec::new();
+        return (Vec::new(), PlanNotes::default());
     };
-    command_text_steps(&text)
+    let (steps, named) = command_text_plan(&text);
+    let notes = PlanNotes {
+        left_out: file_left_out(steps.len(), named).into_iter().collect(),
+        ..PlanNotes::default()
+    };
+    (steps, notes)
+}
+
+/// The note of a test command file that named `named` commands of which the plan kept `kept` (review of issue 1278; a text with no test
+/// command gives no step and names none): `None` when it kept every one, else the count of the others ([`LeftOutWhy::PastStepBound`]),
+/// which the report writes on its first step (`report::note_left_out`) so the summary's details say how many commands of the file did
+/// not run.
+fn file_left_out(kept: usize, named: usize) -> Option<Omitted> {
+    (named > kept).then(|| Omitted {
+        rows: LeftOut {
+            command: String::new(),
+            more: named - kept - 1,
+        },
+        why: LeftOutWhy::PastStepBound {
+            left: named - kept,
+            named,
+        },
+        logged: None,
+    })
 }
 
 /// The steps of the text of a test command file (`.ham/test-command`, or the file the run's request sent): a line the report cannot run as
-/// written is passed over, test lines after [`MAX_TEST_STEPS`] too, and a text with no test command gives none.
+/// written is passed over, every test line is kept (issue 1278: no cap of [`MAX_TEST_STEPS`], which bounds only the plans the report picks
+/// itself), the steps are bounded by [`MAX_REPORT_STEPS`], and a text with no test command gives none.
 fn command_text_steps(text: &str) -> Vec<PlannedStep> {
+    command_text_plan(text).0
+}
+
+/// [`command_text_steps`] with the number of commands the text named that the report could run as written, before the cut to
+/// [`MAX_REPORT_STEPS`] (review of issue 1278): a number over the steps is the commands the plan left out.
+fn command_text_plan(text: &str) -> (Vec<PlannedStep>, usize) {
     let mut steps = Vec::new();
     let mut tests = 0;
     for line in text.lines() {
@@ -559,18 +591,45 @@ fn command_text_steps(text: &str) -> Vec<PlannedStep> {
             continue;
         }
         if role == TestStepRole::Test {
-            if tests == MAX_TEST_STEPS {
-                continue;
-            }
             tests += 1;
         }
         steps.push(step(role, TestCommandSource::TestCommandFile, command));
     }
     if tests == 0 {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
+    let named = steps.len();
     steps.truncate(MAX_REPORT_STEPS);
-    steps
+    (steps, named)
+}
+
+/// Makes room in `steps`, a plan, for `services` service steps that the report starts in front of it within the same [`MAX_REPORT_STEPS`]
+/// (second review of issue 1278): a plan made from a test command file (the repository's or the one sent with the run) that would push
+/// the report past the bound runs its first commands and counts the others in the one [`LeftOutWhy::PastStepBound`] entry of `notes`,
+/// with the commands the plan left out already, so the count line on its first step says how many of the file's commands did not run.
+/// The other plans hold far fewer steps (at most [`MAX_TEST_STEPS`] test commands and their installs), so they are left as they are;
+/// should one ever reach the bound, the cut of `TestReport::bounded` counts the steps it drops.
+pub fn leave_room(steps: &mut Vec<PlannedStep>, notes: &mut PlanNotes, services: usize) {
+    let room = MAX_REPORT_STEPS.saturating_sub(services);
+    if steps.len() <= room
+        || !steps
+            .iter()
+            .all(|s| s.source == TestCommandSource::TestCommandFile)
+    {
+        return;
+    }
+    let named = match notes.left_out.iter().find_map(|o| match o.why {
+        LeftOutWhy::PastStepBound { named, .. } => Some(named),
+        _ => None,
+    }) {
+        Some(named) => named,
+        None => steps.len(),
+    };
+    steps.truncate(room);
+    notes
+        .left_out
+        .retain(|o| !matches!(o.why, LeftOutWhy::PastStepBound { .. }));
+    notes.left_out.extend(file_left_out(steps.len(), named));
 }
 
 /// Whether `c` is a test command the plan may read: not empty, within the length of a command, no control character, a runner the report knows.
@@ -2319,7 +2378,8 @@ pub struct PlanNotes {
     /// it runs in place of: the rows of its language, which work at the root as it does.
     pub stand_ins: Vec<(usize, LeftOut)>,
     /// The commands of the log that were left out with nothing in their place: one entry for each reason, in the order of the first row
-    /// that has it.
+    /// that has it. A plan made from the repository's test command file holds at most one entry instead, [`LeftOutWhy::PastStepBound`]:
+    /// the commands of the file past [`MAX_REPORT_STEPS`] (review of issue 1278).
     pub left_out: Vec<Omitted>,
     /// The place of the first step the report added behind the commands of a plan made from the log or the goal card; every step from
     /// there on is its own addition. `None` for a plan it added nothing to and for a plan that holds no command of the model's. Such a
@@ -2917,12 +2977,16 @@ fn plan_with_base(tree: &Path, base_log: Option<&str>) -> (Plan, PlanNotes) {
     let records = Records::read(&root);
     let has_test = |steps: &[PlannedStep]| steps.iter().any(|s| s.role == TestStepRole::Test);
     // The project's own statement and its own scripts are run as they are: the log did not make that plan, so none of its rows was left out of it.
-    for steps in [
+    // A repository file past the step bound says how many of its commands it left out (review of issue 1278).
+    for (steps, notes) in [
         from_command_file(&root),
-        entry_scripts(&root, &records, base_log),
+        (
+            entry_scripts(&root, &records, base_log),
+            PlanNotes::default(),
+        ),
     ] {
         if has_test(&steps) {
-            return (Plan::Steps(steps), PlanNotes::default());
+            return (Plan::Steps(steps), notes);
         }
     }
     let rows = logged_rows(&root, &records, base_log);

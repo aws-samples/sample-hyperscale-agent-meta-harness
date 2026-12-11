@@ -6,7 +6,9 @@
 //! `session/prompt` request. Each follow-up run is the next entry of `rounds`; the observer writes a start and an end line per run into the
 //! rounds log. The completion tool is accepted only after a verification round, as the plugin does (`completed:false` before). `session/cancel`
 //! is ignored. A client prompt that arrives while a round runs or is queued is answered at once and queued behind it; one that arrives when
-//! the loop is dead runs as a normal prompt.
+//! the loop is dead runs as a normal prompt; like the plugin, its run first claims a pending goal when the session has no active one (the
+//! pinned plugin's `beforeRun` calls `claimPendingGoal(setupSessionId)` at the start of every run, and that claims `pendingGoal` whenever
+//! `activeGoals` holds no open goal of the session: plugins/goal/index.ts at the commit of `engine/sources/goal-plugin.toml`).
 //!
 //! `goal.json` (all members optional except `rounds`):
 //!
@@ -28,7 +30,9 @@
 //! A `tools` entry with `"open": true` is a call the engine announces and does not answer while the round is open.
 //! When the round ends it is answered: `completed` with a result, or, when `session/cancel` ended the round, with
 //! `finishReason: "aborted"` and no text, as the pinned engine does. A run whose script names `"reply": "timeout"` and does not complete is
-//! answered with the pinned engine's own request timeout (`-32603 The operation timed out.`, `TimeoutError`) in place of the 503. A script member `swallow_after_cancel` (a number, default 0) makes the
+//! answered with the pinned engine's own request timeout (`-32603 The operation timed out.`, `TimeoutError`) in place of the 503. A run that
+//! completes and names another stop reason in `reply` (`max_tokens`, `refusal`, `max_turn_requests`) answers its prompt with that `stopReason`.
+//! A script member `swallow_after_cancel` (a number, default 0) makes the
 //! engine answer that many client prompts after a cancelled run at once with `end_turn`, usage all zero, and do nothing: the session still
 //! unwinding the run that was cancelled.
 //!
@@ -439,27 +443,39 @@ impl GoalSim {
             return;
         }
         if self.script.claim {
-            let mut s = self.read_state();
-            if let Some(mut pending) = s.as_object_mut().and_then(|o| o.remove("pendingGoal"))
-                && pending.get("completedAt").is_none()
-            {
-                let goal = pending["goal"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(60)
-                    .collect::<String>();
-                pending["sessionId"] = json!(sid);
-                s["activeGoals"][sid] = pending;
-                self.write_state(&s);
-                self.claimed = true;
-                self.claimed_sid = sid.to_string();
-                io.log(&format!("goal claimed for {sid}: {goal}"));
-            }
+            self.claim_pending(sid, false, io);
         } else {
             io.log("goal not claimed (the scenario's plugin never loads)");
         }
         self.start_line();
+    }
+
+    /// The plugin claims the pending goal for the session `sid`: at the start of a session's first run, and (`unless_active`) at the
+    /// start of a later run of a session that has no active goal.
+    fn claim_pending(&mut self, sid: &str, unless_active: bool, io: &mut dyn SimIo) {
+        if !self.script.claim || !self.plugin_present() {
+            return;
+        }
+        let mut s = self.read_state();
+        if unless_active && s["activeGoals"].get(sid).is_some() {
+            return;
+        }
+        if let Some(mut pending) = s.as_object_mut().and_then(|o| o.remove("pendingGoal"))
+            && pending.get("completedAt").is_none()
+        {
+            let goal = pending["goal"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(60)
+                .collect::<String>();
+            pending["sessionId"] = json!(sid);
+            s["activeGoals"][sid] = pending;
+            self.write_state(&s);
+            self.claimed = true;
+            self.claimed_sid = sid.to_string();
+            io.log(&format!("goal claimed for {sid}: {goal}"));
+        }
     }
 
     /// The first run ended and its messages were written: the plugin's `afterRun`.
@@ -765,6 +781,9 @@ impl GoalSim {
             return Flow::Go;
         }
         io.log("prompt runs on a dead loop");
+        // The plugin's `beforeRun` (`claimPendingGoal`, called at the start of every run): a session with no active goal claims the pending
+        // one.
+        self.claim_pending(sid, true, io);
         let r = self.pick().unwrap_or_else(|| self.script.queued.clone());
         // a prompt's own run honours `session/cancel`, as the first prompt's does
         self.honor_cancel = true;
@@ -799,6 +818,9 @@ impl GoalSim {
     }
 }
 
+/// The stop reasons a run that completes may answer its prompt with in place of `end_turn` (`reply` of its script).
+const COMPLETED_STOPS: [&str; 3] = ["max_tokens", "refusal", "max_turn_requests"];
+
 /// The answer to a prompt, by how its run ended; a run that names its tokens reports them, unless it failed (the engine answers an error).
 /// A run that failed and names `reply: timeout` gets the pinned engine's own request timeout, as the real engine sends it.
 fn reply_for(status: &str, id: &Value, usage: Option<RunTokens>, reply: Option<&str>) -> Value {
@@ -810,7 +832,11 @@ fn reply_for(status: &str, id: &Value, usage: Option<RunTokens>, reply: Option<&
         json!({"jsonrpc": "2.0", "id": id, "result": result})
     };
     match status {
-        "completed" => answer("end_turn"),
+        "completed" => answer(
+            reply
+                .filter(|r| COMPLETED_STOPS.contains(r))
+                .unwrap_or("end_turn"),
+        ),
         "aborted" => answer("cancelled"),
         _ if reply == Some("timeout") => {
             json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "data": {"errorName": "TimeoutError", "isRetryable": true,

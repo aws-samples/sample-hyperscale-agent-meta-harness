@@ -8,7 +8,7 @@
 //! control-api runs again.
 //!
 //! `init` writes the default rules file, `continue.md` and `review.md` once and keeps a file the user edited, and installs the lifecycle pack: its contract as the rule
-//! `10-lifecycle.md` and its seven skills in `~/.config/ham/skills/`.
+//! `10-lifecycle.md` and its eight skills in `~/.config/ham/skills/`.
 //! The contract comes in
 //! three texts, and the setting `run.lifecycle_flow` of `config.toml` picks one: `auto` (the default: the model chooses the
 //! quick path or the eight steps), `full` or `quick`. A bad value in the file stops the install before anything is written. A pack file that is already
@@ -360,7 +360,7 @@ fn skill_folders(dir: &Path) -> Vec<String> {
     names
 }
 
-/// The text of a skills error. A run takes at most [`MAX_SKILLS`] skills and the pack's seven are among them once `ham rules init` has put
+/// The text of a skills error. A run takes at most [`MAX_SKILLS`] skills and the pack's eight are among them once `ham rules init` has put
 /// them in the folder; the validator's own words for the overflow ("9 skills; the limit is 8") say neither where the skills come from nor
 /// what to do, so the message adds both. Every other problem keeps its words.
 fn skills_error(e: &SkillsError, dir: Option<&Path>) -> String {
@@ -592,11 +592,11 @@ struct PackOpts {
 enum SkillsMode {
     /// None: `--no-skills`, or the skill bodies as rules instead.
     No,
-    /// The default of a bare `ham rules init`: the seven skills when they fit. When the skills folder cannot take them (it is a link, or
-    /// the skills of the user's own leave fewer than seven of the eight a run takes), the rest of the install goes ahead and the output
+    /// The default of a bare `ham rules init`: the eight skills when they fit. When the skills folder cannot take them (it is a link, or
+    /// the skills of the user's own leave fewer than the pack's eight free of the [`MAX_SKILLS`] a run takes), the rest of the install goes ahead and the output
     /// says what was left out and why, because an install the user did not ask for in so many words must not leave their runs refused.
     Default,
-    /// `--skills`: the seven skills, or nothing written at all and the reason as the error.
+    /// `--skills`: the eight skills, or nothing written at all and the reason as the error.
     Explicit,
 }
 
@@ -617,7 +617,7 @@ enum Room {
     Fits,
     /// The folder cannot take them as the pack writes them: a link, or a file where the folder belongs. The text says what and what to do.
     Blocked(String),
-    /// The skills of the user's own (`own`) and the pack's seven would pass the [`MAX_SKILLS`] a run takes.
+    /// The skills of the user's own (`own`) and the pack's eight would pass the [`MAX_SKILLS`] a run takes.
     Full {
         own: Vec<String>,
     },
@@ -646,11 +646,11 @@ fn skills_room(dir: &Path) -> Room {
     }
 }
 
-/// The sentence for a skills folder that cannot take all seven: whose skills are in the way and how many a run takes.
+/// The sentence for a skills folder that cannot take all eight: whose skills are in the way and how many a run takes.
 fn no_room_message(dir: &Path, own: &[String]) -> String {
-    let seven = pack::skill_names().len();
+    let pack_count = pack::skill_names().len();
     format!(
-        "{} already holds {} skills of yours ({}); a run takes at most {MAX_SKILLS} and the pack's {seven} need {seven} of them",
+        "{} already holds {} skills of yours ({}); a run takes at most {MAX_SKILLS} and the pack's {pack_count} need {pack_count} of them",
         dir.display(),
         own.len(),
         own.join(", "),
@@ -1227,7 +1227,7 @@ pub fn run(
         };
     let result = match cmd {
         // The default of `ham rules init` is the lifecycle pack: the contract beside the default rules and the
-        // seven skills.
+        // eight skills.
         RulesCommand::Init => install(SkillsMode::Default, false, out),
         RulesCommand::InitNoSkills => install(SkillsMode::No, false, out),
         RulesCommand::InitPack {

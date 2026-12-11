@@ -784,6 +784,15 @@ impl Builder {
                         NoticeKind::RunStatus,
                         &repair.sentence(),
                     ));
+                } else if let Some(older) = crate::older_worker::OlderWorker::parse(e) {
+                    // Issue 1247 part B: the service's word that a session of the run needed something its older worker cannot
+                    // take, and that the run goes on without it.
+                    self.close_message();
+                    self.blocks.push(Block::notice(
+                        &format!("n:{}", e.event_id),
+                        NoticeKind::RunStatus,
+                        &older.text,
+                    ));
                 }
             }
             EventType::TurnStarted | EventType::TurnEnded => self.close_message(),

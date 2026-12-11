@@ -12,8 +12,9 @@
 //!
 //! The new run's Run item names the blocked run in `continueFrom`, which the run rows and the detail return. That is a link between two runs and
 //! nothing more: the stored request keeps its own `continueFrom` (with its resolved head) when the blocked run was itself a follow-up, and
-//! carries none when it was an ordinary run, so agentd starts the new run exactly as it started the blocked one. Run-session's tag step reads the
-//! Run item's link, so the retry also inherits the tags the person put on the blocked run.
+//! carries none when it was an ordinary run, so agentd starts the new run exactly as it started the blocked one. The retry also inherits the
+//! tags the person put on the blocked run, as that run holds them: for a stored request with `tags`, `start_prepared` (`direct::Link::Again`)
+//! copies the blocked run's lists and adds nothing; otherwise run-session's tag step reads the Run item's link and copies them.
 //!
 //! The client chooses the `Idempotency-Key`. `ham` sends `retry-<blocked run id>`, so a repeat or a second press returns the run the first retry
 //! started, and the terminal app starts one retry per blocked run; if that retry blocks, the retry of the new run is the next. The service holds
@@ -168,5 +169,14 @@ pub(crate) async fn retry<S: Store, B: Blobs, E: Execution>(
         Err(reply) => return reply,
     };
     let claim = claim_hash(run_id, &prepared.claim);
-    direct::start_prepared(&prepared, key, claim, Some(run_id), caller, deps, false).await
+    direct::start_prepared(
+        &prepared,
+        key,
+        claim,
+        direct::Link::Again(run_id),
+        caller,
+        deps,
+        false,
+    )
+    .await
 }

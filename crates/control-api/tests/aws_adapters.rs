@@ -81,6 +81,10 @@ fn claim(run_id: &str) -> IdempotencyItem {
 
 fn run_item() -> RunItem {
     RunItem {
+        start_tags: Vec::new(),
+        schedule: None,
+        scheduled_from: None,
+        external_ref: None,
         cancel_requested_at: None,
         run_id: RUN.into(),
         owner_principal_arn: OWNER.into(),
@@ -2005,4 +2009,50 @@ async fn i1235_the_window_read_takes_the_outcome_word_and_the_goal_stop() {
         Some(SONNET),
         "the item is still read"
     );
+}
+
+#[tokio::test]
+async fn i757_put_run_index_sets_the_ticket_key_once_and_a_plain_start_names_none() {
+    // Issue 757: the ticket key is a start field: set only where the item has none, a map of text, and never named by a start without one.
+    let ticket: harness_protocol::api::v1::ExternalRef =
+        serde_json::from_value(json!({"kind": "jira", "key": "PROJ-123"})).unwrap();
+    let item = RunIndexItem::at_start(
+        RUN,
+        CREATED,
+        "Fix the login form",
+        Some(SONNET),
+        &RunTarget::S3Only,
+    )
+    .with_external_ref(Some(&ticket));
+    let r = replay(vec![(200, "{}")]);
+    ddb(&r).put_run_index(OWNER, &item).await.unwrap();
+    let b = &bodies(&r)[0];
+    let expr = b["UpdateExpression"].as_str().unwrap();
+    assert!(
+        expr.contains("externalRef = if_not_exists(externalRef, :x)"),
+        "{expr}"
+    );
+    assert_eq!(
+        b["ExpressionAttributeValues"][":x"],
+        json!({"M": {"kind": {"S": "jira"}, "key": {"S": "PROJ-123"}}}),
+        "{b}"
+    );
+    let plain = RunIndexItem::at_start(
+        RUN,
+        CREATED,
+        "Tidy the readme",
+        Some(SONNET),
+        &RunTarget::S3Only,
+    );
+    let r = replay(vec![(200, "{}")]);
+    ddb(&r).put_run_index(OWNER, &plain).await.unwrap();
+    let text = bodies(&r)[0].to_string();
+    assert!(!text.contains("externalRef"), "{text}");
+    // The window read gives the key back.
+    let (got, _) = window(vec![stored_item(
+        RUN,
+        json!({"externalRef": {"M": {"kind": {"S": "jira"}, "key": {"S": "PROJ-123"}}}}),
+    )])
+    .await;
+    assert_eq!(got[0].external_ref.as_ref(), Some(&ticket));
 }

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { resourcesOf, synth, template } from "./helpers.ts";
 import { ACCOUNT, names, REGION, stageConfig } from "../lib/config.ts";
@@ -147,9 +148,35 @@ describe("control stack", () => {
     expect(text).toContain("kms:EncryptionContextKeys");
   });
 
+  // i479: the worker-api role's DynamoDB actions, exactly. BatchWriteItem can put and delete items in a batch; worker-api's
+  // code uses it only to store the run's events (crates/worker-api/src/aws.rs, `put_events`). infra/AGENTS.md states the same list in the
+  // sentence "worker-api's table actions are ...": a new action fails here until the role and that sentence agree.
+  test("i479: the worker-api role holds exactly GetItem, UpdateItem, BatchWriteItem and Query on the table", () => {
+    const roles = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any);
+    const stmts = roles.find((r) => r.RoleName === "hamh-direct-worker-api").Policies.flatMap((p: any) => p.PolicyDocument.Statement);
+    const dynamo = stmts.flatMap((s: any) => [s.Action].flat()).filter((a: string) => a.startsWith("dynamodb:")).sort();
+    expect(dynamo).toEqual(["dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:UpdateItem"]);
+    const listOf = (text: string) => {
+      const m = /worker-api's table actions are ([A-Za-z:`, ]+)\./.exec(text);
+      return m === null ? null : m[1].split(/,? and |, /).map((a) => `dynamodb:${a.replace(/`/g, "").replace(/^dynamodb:/, "")}`).sort();
+    };
+    // The forms a document may give the same list: code spans, the `dynamodb:` prefix, a serial comma.
+    for (const s of ["worker-api's table actions are `GetItem`, `UpdateItem`, `BatchWriteItem` and `Query`.",
+      "worker-api's table actions are `dynamodb:GetItem`, `dynamodb:UpdateItem`, `dynamodb:BatchWriteItem` and `dynamodb:Query`.",
+      "worker-api's table actions are GetItem, UpdateItem, BatchWriteItem, and Query."]) {
+      expect(listOf(s), s).toEqual(["dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:UpdateItem"]);
+    }
+    const doc = readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    const stated = listOf(doc);
+    expect(stated, "infra/AGENTS.md states worker-api's table actions").not.toBeNull();
+    expect(stated).toEqual(dynamo);
+  });
+
   // Message control. The ledger writes with UpdateItem (worker-api, run-session) and PutItem (control-api creates a
-  // message and the owner's counter): the agent's side can change a message's state and cannot make a message, and no role can delete one.
-  test("message control: worker-api cannot create or delete an item, control-api writes messages only where it must", () => {
+  // message and the owner's counter). worker-api's role has no PutItem and no DeleteItem statement; its BatchWriteItem (the i479 case
+  // above) can put and delete items in a batch, and the code uses it only to store the run's events. What keeps the agent's side from
+  // making a message is that no worker-api route creates a message item, which this case cannot see: it checks the statements only.
+  test("message control: worker-api has no PutItem or DeleteItem statement, control-api writes messages only where it must", () => {
     const roles = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any);
     const statements = (name: string) =>
       roles.find((r) => r.RoleName === name).Policies.flatMap((p: any) => p.PolicyDocument.Statement);

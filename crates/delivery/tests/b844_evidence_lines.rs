@@ -69,6 +69,7 @@ fn md_with(steps: Vec<TestStep>, note: Option<&str>) -> String {
         target: Default::default(),
         pr_url: None,
         direct: DirectEvidence {
+            refused_storage_writes: 0,
             message_before_review: None,
             copies: None,
             backend_version: None,

@@ -1,0 +1,11 @@
+{
+  "comment": "Issue 135: the vendors whose encrypted reasoning a provider binds to the Region that wrote it. agentd compiles this file in (crates/agentd/src/direct/failover.rs, include_str!, parsed once) and never moves a listed vendor's session mid-session by a switch of a kind the vendor's row does not list as safe. Pair kinds: cross-profile (a global. profile on either side), cross-region (another Region), mantle-to-runtime and runtime-to-mantle. A us. profile is taken as one Region and a global. profile crosses Regions. The record that fills this file is the summary.json of the probe probes/region_reasoning.py: its outcome per pair kind (control, cross-profile, cross-region, mantle-to-runtime, runtime-to-mantle, each with a regionPair of same-region or cross-region). A kind whose outcome shows the conversation survives goes into the vendor's safe list; an outcome control-refused-region sets controlRefusedRegion to true, so a us. profile no longer counts as one Region; a vendor that survives every kind is removed. A later measurement edits this file only, and names its record in source. openai is listed on an earlier measurement outside this product, in which a mid-conversation switch of a GPT model's route between Regions failed with the provider's error; no record of the probe exists yet.",
+  "vendors": [
+    {
+      "vendor": "openai",
+      "safe": [],
+      "controlRefusedRegion": false,
+      "source": "an earlier measurement outside this product (cross-region refused); no record of probes/region_reasoning.py yet"
+    }
+  ]
+}

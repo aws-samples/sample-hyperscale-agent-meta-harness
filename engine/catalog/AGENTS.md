@@ -29,11 +29,18 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   nine tenths of it. Bedrock accepted an input of 921,663 tokens for both models, with the output limit the engine asks for, and refused an input of 921,993 tokens
   (Converse calls of plain repeated text on both routes of each model; the measurement is filed with the project's evidence, outside this repository, and the rows'
   own smoke record ids did not change). The rows said 1,000,000 and 1,050,000, so the engine would have compacted at 900,000 and at 945,000 tokens: a long run on
-  GPT-6 Astra was refused before that point. Their OpenCode rows keep 1,000,000 and 1,050,000, because agentd declares a row's window and output limit to OpenCode as
-  two figures (`limit.context` and `limit.output`). `crates/ham-core/tests/b864_window.rs` pins the figures; a row's window is changed only with a measurement.
+  GPT-6 Astra was refused before that point. Their OpenCode rows carry 900,000: agentd declares a row's window and output limit to OpenCode as
+  two figures (`limit.context` and `limit.output`), and the OpenCode rows of all four OpenAI models follow the rule below. `crates/ham-core/tests/b864_window.rs` pins the figures; a row's window is changed only with a measurement.
   The Cline rows of GPT-6.2 Sol and GPT-6.2 Astra carry 920,000 for the same reason: Bedrock accepted an input of 921,553 tokens for them and refused 921,663 (their record
-  files hold both figures, and `crates/ham-core/tests/b862_rows.rs` holds each row at or below the measured figure). Their OpenCode rows carry the maker's window of
-  1,050,000 and the measured output limit of 128,000; 131,072 as the output limit makes every OpenCode turn fail.
+  files hold both figures, and `crates/ham-core/tests/b862_rows.rs` holds each row at or below the measured figure). Their OpenCode rows carry 900,000 and the measured
+  output limit of 128,000; 131,072 as the output limit makes every OpenCode turn fail.
+- The OpenCode rows of the four OpenAI models carry `contextTokens` 900,000. The pinned OpenCode 2.2.6 budgets with the smaller of `limit.context` and the input limit of its own model list (922,000 for
+  GPT-6.1 Sol and GPT-6 Astra; none for the GPT-6.2 models), shortens a conversation when its count of the input reaches that figure less the larger of 15 percent of it and 16,000 tokens (765,000 of
+  900,000; the output limit does not move it). Its summary request carries the whole conversation as the turn that crossed the point left it, also past the window (shown by the fault probe for a small
+  transcript only); only its output cap shrinks, down to 1,024 tokens. So the room is the point plus one turn: with 900,000 a turn may add up to 156,553 tokens past 765,000 before Bedrock refuses the
+  summary request (921,553 accepted for GPT-6.2 Sol and GPT-6.2 Astra). When Bedrock refuses it, OpenCode retries with a cut transcript (case `ocrefuse_summary_*`). With the maker's 1,050,000 GPT-6.2
+  Sol and GPT-6.2 Astra shortened at 892,500, 29,053 below the accepted input, less than a whole turn; the four rows share 900,000. The same probe showed that the Cline fork shortens at nine tenths of
+  `contextWindow` whatever `maxTokens` is (8,192, 128,000 or 131,072).
 - Claude Fable 5.2 carries `requiresProviderSharing: true`, an optional boolean that is false when absent. A model that needs it runs only in an account whose Bedrock data retention mode is `provider_data_share` and only for a run that agrees to share its prompts and answers with the model's provider: `ham` refuses it while `run.provider_sharing` is off, control-api refuses a request without `providerSharing: true` (400 `provider-sharing-required`), and a run on any other model never gets it as a failover route. The row has its live record (the S6 smoke of both routes and the reasoning table, run in one test account and Region while its data retention mode was `provider_data_share` for the length of the calls and `inherit` again afterwards), so it is selectable; a row without a record stays pending and is refused (422 `model-not-smoked`, invariant 6). Its id is written once, as the row's `id` in `models.json`; the second profile is its one `alternateRoutes` entry. `crates/ham-core/tests/b803_catalog_sharing.rs` pins the row.
 - `alias` (`opus`, `sonnet`, `sol-6.1`, `astra-6`, `glm`, `fable`, `sol`, `astra`) is the short name that `ham --model`, `HAMH_MODEL`, `ham config set default_model` and
   the TUI accept. `crates/ham-core/tests/models.rs` pins the aliases and the default. A name is 1 to 24 characters of lower-case letters, digits, `-` and `.`; it starts
@@ -90,10 +97,9 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   and such a run says nothing about the model of the record. Record a model that the engine's own list lacks with `--context-tokens` and
   `--max-output-tokens` set to the values its row will carry; the engine asks that many output tokens, so the smoke also proves the row's output limit.
   The members outside `turn` are unchanged, and a record file is never edited: a model is smoked again and the new file replaces the old one.
-- The records of Claude Opus 5.5, Claude Sonnet 5.5, GPT-6.1 Sol and GPT-6 Astra are records of that recorder, with the row's window and output limit declared: each names
-  its own model in `modelConfirmed` and passes, and the turns ran on the linux-arm64 binary of the pin (the binary of the worker image) in place of the build host's
-  linux-x64 binary, so `engineBinarySha256` is one of the two `member_sha256` values of `engine/sources/opencode.toml`. The Claude Fable 5.2 record still predates the check
-  and names no model: that session could not call the model.
+- The records of Claude Opus 5.5, Claude Sonnet 5.5, GPT-6.1 Sol and GPT-6 Astra are records of that recorder, with the row's window and output limit of that time declared: each names its own model in `modelConfirmed` and passes, and the turns ran on the
+  linux-arm64 binary of the pin (the binary of the worker image) in place of the build host's linux-x64 binary, so `engineBinarySha256` is one of the two `member_sha256` values of `engine/sources/opencode.toml`. The Claude Fable 5.2 record still predates
+  the check and names no model: that session could not call the model.
 - To add a route, copy a passing row and its smoke id; do not invent either.
 - This directory is outside the worker image key (`scripts/lib/digests.py` `IMAGE_EXCLUDED`): the image never reads it.
 

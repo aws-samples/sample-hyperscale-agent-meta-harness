@@ -17,8 +17,10 @@
 //!   the round that made it ended with a message and a quiet moment passed; `BLOCKED:` twice, a text-only stall and rounds that change
 //!   no file end the run; a loop that stopped gets one "continue" ([`TurnVote::Prompt`], sent through the driver's one sender, so it
 //!   never overlaps a user's message) and the run ends when continues change nothing;
-//! - ends a run by clearing the state file, letting the round in flight finish for a bounded time and voting [`TurnVote::Stop`].
-//!   `session/cancel` is not used for this: the plugin's follow-up rounds ignore it.
+//! - ends a run by clearing the state file, letting the round in flight finish for a bounded time and voting [`TurnVote::Stop`]; for the
+//!   brakes of [`asks_first`] the vote is [`TurnVote::StopUnlessAsked`], so a run with an answer window whose stage changed
+//!   no file asks its question first, and the goal is set again after the person's answer (the pinned plugin's `beforeRun` claims the
+//!   goal written again at the next run of the session). `session/cancel` is not used for this: the plugin's follow-up rounds ignore it.
 //!
 //! - watches the engine's tool calls and the tree for the brake inside a round ([`watch`]), also when it is told that a command of the
 //!   engine's user is running ([`command`]: the polls of a long test run are waiting, not polling, up to a grace), and, when that brake
@@ -455,6 +457,9 @@ struct Core {
     prompt_no: u32,
     /// Issue 1163: a message of the user ended the loop in this run.
     stopped_by_message: bool,
+    /// Issue 461: the brake whose stop this module handed to the driver's question rule ([`TurnVote::StopUnlessAsked`]), until the run ends
+    /// (the seal votes the stop with its words) or a prompt after the question sets the goal again.
+    asked_stop: Option<Brake>,
 }
 
 #[derive(Debug, Default)]
@@ -1039,6 +1044,7 @@ impl GoalHook {
                 stop_prompt: None,
                 prompt_no: 0,
                 stopped_by_message: false,
+                asked_stop: None,
             }),
             wire: Mutex::new(WireState::default()),
             reader: Mutex::new(None),
@@ -1365,17 +1371,27 @@ impl GoalHook {
         Some(Arc::new(probe))
     }
 
-    /// A fresh session replaced the one that held the goal: the engine claims goals per session, so the goal is written again.
+    /// A fresh session replaced the one that held the goal: the engine claims goals per session, so the goal is written again. Issue 461:
+    /// also the first prompt after a stop handed to the question rule (the person's answer), from the braked state.
     fn rearm(&self) {
-        let (paths, owner) = {
-            let c = lock(&self.core);
-            if matches!(
-                c.phase,
-                Phase::Off | Phase::Finished | Phase::Final { .. } | Phase::Stopping { .. }
-            ) {
+        let (paths, owner, asked) = {
+            let mut c = lock(&self.core);
+            // Issue 461: a run whose brake was handed to the question rule is set again after the person's answer.
+            let asked = c.asked_stop.take().is_some();
+            if asked {
+                // The claim wait starts again for the goal written now, and the brake is no longer the run's end.
+                c.unclaimed_since = None;
+                *lock(&self.stopped_by) = None;
+            }
+            if !asked
+                && matches!(
+                    c.phase,
+                    Phase::Off | Phase::Finished | Phase::Final { .. } | Phase::Stopping { .. }
+                )
+            {
                 return;
             }
-            (c.paths.clone(), c.owner)
+            (c.paths.clone(), c.owner, asked)
         };
         let Some(p) = paths else { return };
         let Some(state) = &p.state else {
@@ -1394,13 +1410,34 @@ impl GoalHook {
             c.noted_ends = 0;
         }
         *lock(&self.wire) = WireState::default();
-        if let Some(rw) = self.round.get() {
-            lock(&rw.watch).boundary(now());
-        }
+        self.watch_again();
         self.note(
             "rearm",
-            "Goal loop: the goal is set again for the new session.",
+            if asked {
+                "Goal loop: the goal is set again after your answer."
+            } else {
+                "Goal loop: the goal is set again for the new session."
+            },
         );
+    }
+
+    /// The counts of the brake inside a round start again, and the monitor watches again when a brake had stopped it.
+    fn watch_again(&self) {
+        let Some(rw) = self.round.get() else { return };
+        lock(&rw.watch).boundary(now());
+        if rw.stop.swap(false, Ordering::Relaxed)
+            && let (Some(tree), Some(env)) = (self.tree.get(), self.env())
+        {
+            let cfg = self.cfg();
+            tokio::spawn(monitor(
+                rw.clone(),
+                tree.clone(),
+                env.ctl.clone(),
+                env.clone(),
+                cfg.poll,
+                cfg.look_every,
+            ));
+        }
     }
 
     /// The user's cancel, the deadline or a stall: the engine's loop is told to stop, because its follow-up rounds ignore `session/cancel`.
@@ -1431,6 +1468,25 @@ impl GoalHook {
         *lock(&self.stopped_by) = Some(brake.rule);
         TurnVote::Stop {
             detail: scrub_detail(&brake.detail),
+        }
+    }
+
+    /// Issue 461: the vote that hands the brake's stop to the driver's question rule. The run with no answer window ends with it as with
+    /// [`Self::stop_for`], and so does a stage that does not classify as `stopped_no_changes`; with a window the driver asks the person when
+    /// its rule asks for the stop (a turn that ended with a message and changed no file), and the seal votes the plain stop with the same words when the run is about to end ([`DirectHook::on_seal`]).
+    fn stop_unless_asked(&self, brake: Brake) -> TurnVote {
+        *lock(&self.stopped_by) = Some(brake.rule);
+        let detail = scrub_detail(&brake.detail);
+        lock(&self.core).asked_stop = Some(brake);
+        TurnVote::StopUnlessAsked { detail }
+    }
+
+    /// Issue 461: a prompt went out after the stop was handed to the question rule: the person's answer in the same session (or the
+    /// first prompt of the fresh session the answer asked for). The brake is no longer the run's end: the goal is set again, the brake's
+    /// rule leaves `goalStop`, and the loop pursues the goal with the answer.
+    fn answered_after_stop(&self) {
+        if lock(&self.core).asked_stop.is_some() {
+            self.rearm();
         }
     }
 
@@ -2077,6 +2133,9 @@ impl GoalHook {
             Some(Drained::Over { brake, idle: true }) if self.final_wanted(&brake, time_left) => {
                 self.begin_final(brake, time_left)
             }
+            Some(Drained::Over { brake, .. }) if asks_first(brake.rule) => {
+                self.stop_unless_asked(brake)
+            }
             Some(Drained::Over { brake, .. }) => self.stop_for(&brake),
             None => {
                 if matches!(goal, GoalState::Seen { pending, active } if pending || active > 0) {
@@ -2088,6 +2147,16 @@ impl GoalHook {
             }
         }
     }
+}
+
+/// Issue 461: the brakes of rounds that ended with a message, whose stop the driver's question rule goes before when the run has an answer
+/// window: the same `BLOCKED:` line twice, text-only rounds, rounds with no change and a loop that stopped. A stop that changed no file
+/// (the stage classifies as `stopped_no_changes`; any other stage is a plain stop) is then a question, as a run without the loop asks it. The brake inside a round keeps its last turn, and the brakes of a claim keep their stop.
+pub fn asks_first(rule: Rule) -> bool {
+    matches!(
+        rule,
+        Rule::Blocked | Rule::TextOnly | Rule::NoProgress | Rule::DeadLoop
+    )
 }
 
 /// The paths the engine's profile says agentd moves aside at launch (`dir/**` and plain relative paths).
@@ -2172,6 +2241,8 @@ impl DirectHook for GoalHook {
         // When each prompt went out and whether its answer reported usage.
         match event {
             Event::PromptSent(p) => {
+                // Issue 461: the first prompt after the stop was handed to the question rule (the person's answer) sets the goal again.
+                self.answered_after_stop();
                 lock(&self.core).prompt_no = p.no;
                 lock(&self.outside).prompt_sent(p.no, now_ms());
                 // One more prompt begun in the engine process that runs now.
@@ -2274,6 +2345,18 @@ impl DirectHook for GoalHook {
             *lock(&self.last_files) = end.files_changed;
         }
         Box::pin(async move { self.step(end).await })
+    }
+
+    /// Issue 461: the run is about to end and the stop this module handed to the question rule is still open (the rule did not ask, the
+    /// person chose to finish, nobody answered): the run ends with the brake's words, as a run with no answer window ends.
+    fn on_seal<'a>(&'a self, _end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        let vote = match &lock(&self.core).asked_stop {
+            Some(brake) => TurnVote::StopUnlessAsked {
+                detail: scrub_detail(&brake.detail),
+            },
+            None => TurnVote::Done,
+        };
+        Box::pin(std::future::ready(vote))
     }
 
     fn on_shutdown<'a>(&'a self, _end: &'a Shutdown<'a>) -> BoxFuture<'a, ()> {

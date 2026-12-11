@@ -413,7 +413,7 @@ impl App {
                         &filter.highlight(&id),
                         2,
                     )),
-                    status_cell(r, filter),
+                    status_cell(r, filter, self.runs_gap(r), self.runs_copy_late(r)),
                 ];
                 if backend_col {
                     let alias = self.backend_of(&r.run_id).unwrap_or_else(|| "?".into());
@@ -555,6 +555,8 @@ impl App {
                     ham_core::render::provider_detail_shown(d)
                 )
             });
+        // Issue 864: what the selected run's session misses, from its row and, for the run the app watched last, from that run's view.
+        let session_words = selected_run.and_then(|r| self.runs_session_words(r));
         let note = match (failed_text, self.runs.is_empty()) {
             // The words of a failed read, with the notice or the mouse hint in front of them when one holds the note.
             (Some(text), _) => text,
@@ -567,12 +569,17 @@ impl App {
             // and the first key takes the hint away.
             _ if self.mouse_hint.is_some() && self.backend_banners().is_empty() => {
                 let hint = self.mouse_hint.as_deref().map(s).unwrap_or_default();
-                if runs_note_session(selected_run).is_empty() {
+                if runs_note_session(session_words.as_deref(), selected_run).is_empty() {
                     hint
                 } else {
                     format!(
                         "{} · {hint}",
-                        runs_note(&self.runs, self.selected, self.resume_plan().resume.len())
+                        runs_note(
+                            &self.runs,
+                            self.selected,
+                            self.resume_plan().resume.len(),
+                            session_words.as_deref(),
+                        )
                     )
                 }
             }
@@ -587,12 +594,16 @@ impl App {
                 if let Some(n) = selected_run.and_then(|r| r.needs_input.as_ref()) {
                     note.push_str(&format!(" · needs input: {}", s(&n.title)));
                 }
-                note.push_str(&runs_note_session(selected_run));
+                note.push_str(&runs_note_session(session_words.as_deref(), selected_run));
                 note + &tags_part + &link_part + &hidden + &detail_part
             }
             (None, false) => {
-                runs_note(&self.runs, self.selected, self.resume_plan().resume.len())
-                    + &tags_part
+                runs_note(
+                    &self.runs,
+                    self.selected,
+                    self.resume_plan().resume.len(),
+                    session_words.as_deref(),
+                ) + &tags_part
                     + &link_part
                     + &hidden
                     + &detail_part
@@ -719,11 +730,14 @@ impl App {
                 None => shown.max(1) as u16,
             },
         };
+        // Issue 1271: after the read of the picked backend's models failed, a line says so.
+        let list_line = self.backend_list_line();
         let msg = c
             .error
             .as_ref()
             .or(c.notice.as_ref())
             .or(v.saved.as_ref())
+            .or(list_line.as_ref())
             .or(v.note.as_ref())
             .filter(|_| c.sharing.is_none() && panel.is_none());
         // On a short terminal the message keeps at most two lines, so the list of models is never squeezed: the five
@@ -838,8 +852,12 @@ impl App {
                 Some((_, false)) => "  · customer content: not allowed",
                 None => "  · none chosen: pick one before you send",
             };
+            // Issue 1271: while the picked backend's models are read, the box says so in its own row.
+            let reading = self
+                .backend_list_reading()
+                .map_or_else(String::new, |r| format!("  \u{b7} {}", s(&r)));
             f.render_widget(
-                Paragraph::new(format!("{radios}{note}")).block(block(
+                Paragraph::new(format!("{radios}{note}{reading}")).block(block(
                     "Backend (←→ picks for this run)",
                     focus(Field::Backend),
                 )),
@@ -936,7 +954,13 @@ impl App {
                 Paragraph::new(format!("error: {}", s(e))).wrap(Wrap { trim: false }),
                 message,
             );
-        } else if let Some(text) = c.notice.as_ref().or(v.saved.as_ref()).or(v.note.as_ref()) {
+        } else if let Some(text) = c
+            .notice
+            .as_ref()
+            .or(v.saved.as_ref())
+            .or(list_line.as_ref())
+            .or(v.note.as_ref())
+        {
             f.render_widget(Paragraph::new(s(text)).wrap(Wrap { trim: false }), message);
         }
         let help_text = if asking {
@@ -1372,6 +1396,11 @@ impl App {
             Some(gap) => format!("{state} \u{b7} {}", gap.words()),
             None => state,
         };
+        // Issue 864: a copy that is late or could not be saved follows, with the time of the last saved copy.
+        let state = match self.copy_late_words(v) {
+            Some(words) => format!("{state} \u{b7} {words}"),
+            None => state,
+        };
         Header {
             run_id: v.run_id.clone(),
             // The model the run is on now: the one the latest switch went to, else the one its session started on.
@@ -1392,10 +1421,16 @@ impl App {
                     .filter(|t| *t > 0)
                     .or_else(|| crate::pull::run_usage(d).map(|u| u.tokens))
             }),
-            cost: detail
-                .map(|d| d.cost_usd)
-                .filter(|c| *c > 0.0)
-                .map(|c| format!("${c:.2}")),
+            // Review of issue 21: a long-context range shows both ends, as the card does (`$0.46 to $0.88`).
+            cost: detail.and_then(|d| {
+                let range = crate::pull::run_usage(d).and_then(|u| Some((u.cost.low_usd?, u.usd?)));
+                match range {
+                    Some((low, high)) => Some(format!("${low:.2} to ${high:.2}")),
+                    None => Some(d.cost_usd)
+                        .filter(|c| *c > 0.0)
+                        .map(|c| format!("${c:.2}")),
+                }
+            }),
             as_of_turn: Some(self.turns()).filter(|t| *t > 0),
             updated_ago_s: self.updated_ago(),
         }
@@ -1425,18 +1460,65 @@ impl App {
     /// failed reads says that the last state read is shown.
     ///
     /// Before either, the run's own word that its session was asked to end (`RunView::end_request_note`): when, what is true
-    /// about the copies of the work, and whose question an open question is.
+    /// about the copies of the work, and whose question an open question is. Issue 864: then what the service does next and when
+    /// (`RunView::end_request_next`), so the first notice of a session that stops answering says it before the notice of a silence.
     pub(crate) fn session_note(&self, v: &RunView) -> Option<String> {
         if let Some(quiet) = self.read_at.and_then(|read| v.silence_at(read)) {
             return Some(quiet.sentence());
         }
-        v.lost_note(self.now).or_else(|| v.end_request_note())
+        v.lost_note(self.now).or_else(|| {
+            v.end_request_note().map(|note| match v.end_request_next() {
+                Some(next) => format!("{note} {next}"),
+                None => note,
+            })
+        })
     }
 
     /// What a run that goes on is missing while no session of it is known to answer (`RunView::session_gap_at`), measured like
     /// the silence up to the last read that succeeded. The title's state and the first line of the status block say it.
     pub(crate) fn session_gap(&self, v: &RunView) -> Option<ham_core::state::SessionGap> {
         v.session_gap_at(self.read_at)
+    }
+
+    /// Issue 864: what a row of the Runs screen misses (`SessionGap::listed`): the row's own facts, else, for the run the app watched
+    /// last, the gap of its view as of its last read that succeeded, while that read is fresh at the screen's clock.
+    pub(crate) fn runs_gap(
+        &self,
+        r: &harness_protocol::api::v1::RunSummary,
+    ) -> Option<ham_core::state::SessionGap> {
+        ham_core::state::SessionGap::listed(r, self.cached.as_ref(), self.read_at, self.now)
+    }
+
+    /// Issue 864: the words of the note under the Runs table about the selected run's session: the service's words of the row
+    /// (`ham_core::cancel_note::row_trailer`: `cancel recorded`, `session silent since 07:05 UTC`), else the words of the gap
+    /// `runs_gap` found in the watched run's view.
+    fn runs_session_words(&self, r: &harness_protocol::api::v1::RunSummary) -> Option<String> {
+        let gap =
+            ham_core::cancel_note::row_trailer(r).or_else(|| self.runs_gap(r).map(|g| g.words()));
+        let copy = self
+            .runs_copy_late(r)
+            .map(|late| late.words(&|t| self.saved_clock_text(t)));
+        match (gap, copy) {
+            (Some(gap), Some(copy)) => Some(format!("{gap} \u{b7} {copy}")),
+            (gap, copy) => gap.or(copy),
+        }
+    }
+
+    /// Issue 864, points 2 and 3: the copy state of a row of the Runs screen (`CopyLate::listed`): for the run the app watched last, the
+    /// copy-late state of its view as of its last read that succeeded, while that read is fresh at the screen's clock; none for any other run.
+    pub(crate) fn runs_copy_late(
+        &self,
+        r: &harness_protocol::api::v1::RunSummary,
+    ) -> Option<ham_core::state::CopyLate> {
+        ham_core::state::CopyLate::listed(r, self.cached.as_ref(), self.read_at, self.now)
+    }
+
+    /// Issue 864: `copy late, last saved 08:15 UTC` (the screen's clock, as the `Saved` line writes it) or `copy late, no copy saved
+    /// yet`, while the run says that a copy is late or could not be saved and nothing has cleared it (`RunView::copy_late`). The
+    /// title's state and the first line of the status block say it, after the session gap.
+    pub(crate) fn copy_late_words(&self, v: &RunView) -> Option<String> {
+        v.copy_late()
+            .map(|late| late.words(&|t| self.saved_clock_text(t)))
     }
 
     /// How many of the run's tokens the engine used outside the prompts that answered (the goal-check rounds, the prompts that
@@ -1486,7 +1568,12 @@ impl App {
                 self.model_fallback(&v.run_id),
                 self.saved_line(v).as_deref(),
                 self.session_note(v).as_deref(),
-                self.session_gap(v).map(|g| g.words()).as_deref(),
+                self.session_gap(v)
+                    .map(|g| g.words())
+                    .into_iter()
+                    .chain(self.copy_late_words(v))
+                    .reduce(|gap, copy| format!("{gap} \u{b7} {copy}"))
+                    .as_deref(),
                 matches!(
                     self.known_target(&v.run_id),
                     Some(harness_protocol::target::RunTarget::S3Only)
@@ -2336,14 +2423,27 @@ fn chip_key(part: &str) -> Option<(KeyCode, &'static str)> {
     Some((KeyCode::Char(c), &NAMES[at..at + 1]))
 }
 
+/// The STATUS cell of a run's row. Issue 864: an active run without a session that answers (`gap`, `App::runs_gap`) shows the short form
+/// of the gap (`SessionGap::cell`, which fits the 14 columns) in yellow, the colour of a run to look at, in place of the plain `active` of
+/// a run whose session answers. A run that waits for an answer keeps `needs input`: its session waits for you and is not called silent.
+/// Issue 864, point 3: a run whose session answers but whose copy is late (`copy_late`, `App::runs_copy_late`) shows `copy late` the same
+/// way; the gap wins when both hold, and the note under the table gives both.
 fn status_cell(
     r: &harness_protocol::api::v1::RunSummary,
     filter: &ham_core::runfilter::RunsFilter,
+    gap: Option<ham_core::state::SessionGap>,
+    copy_late: Option<ham_core::state::CopyLate>,
 ) -> Cell<'static> {
     if r.needs_input.is_some() {
         let text = "needs input";
         Cell::from(marked_line(text, &filter.highlight(text), 0))
             .style(Style::default().add_modifier(Modifier::BOLD))
+    } else if let Some(text) = gap
+        .map(|g| g.cell())
+        .or(copy_late.as_ref().map(ham_core::state::CopyLate::cell))
+    {
+        Cell::from(marked_line(text, &filter.highlight(text), 0))
+            .style(Style::default().fg(ratatui::style::Color::Yellow))
     } else {
         let text = enum_text(&r.status);
         let cell = Cell::from(marked_line(&text, &filter.highlight(&text), 0));
@@ -2483,13 +2583,17 @@ fn runs_note_tags(tags: &[String], carried: &[String]) -> String {
     words
 }
 
-/// What the service says about the session of the selected run, as the rows of `ham runs` say it: ` · cancel recorded`
-/// when the user's cancel is recorded, else ` · session silent since 07:05 UTC`; empty for every other run. The STATUS cell is too
-/// narrow for the words and keeps the status.
-fn runs_note_session(selected: Option<&harness_protocol::api::v1::RunSummary>) -> String {
-    selected
-        .and_then(ham_core::cancel_note::row_trailer)
-        .map_or_else(String::new, |words| format!(" · {}", s(&words)))
+/// Row R43: the waiting run of a series adds ` · repeats every <interval>`, as its `ham runs` line does. The STATUS cell holds the
+/// short form of the gap (`SessionGap::cell`).
+fn runs_note_session(
+    words: Option<&str>,
+    selected: Option<&harness_protocol::api::v1::RunSummary>,
+) -> String {
+    let mut note = words.map_or_else(String::new, |words| format!(" · {}", s(words)));
+    if let Some(repeats) = selected.and_then(ham_core::series::repeats_words) {
+        note.push_str(&format!(" · {}", s(&repeats)));
+    }
+    note
 }
 
 /// The Runs screen's note line: the count, how many runs wait for an answer, what the selected one waits for, and what the service
@@ -2498,6 +2602,7 @@ fn runs_note(
     runs: &[harness_protocol::api::v1::RunSummary],
     selected: usize,
     resumable: usize,
+    session: Option<&str>,
 ) -> String {
     let mut note = format!("{} runs", runs.len());
     let waiting = runs.iter().filter(|r| r.needs_input.is_some()).count();
@@ -2512,7 +2617,7 @@ fn runs_note(
     if let Some(n) = runs.get(selected).and_then(|r| r.needs_input.as_ref()) {
         note.push_str(&format!(" · needs input: {}", s(&n.title)));
     }
-    note.push_str(&runs_note_session(runs.get(selected)));
+    note.push_str(&runs_note_session(session, runs.get(selected)));
     // Why the selected run stopped, in the service's own words and the session it ended in.
     if let Some(r) = runs.get(selected)
         && matches!(
@@ -2651,7 +2756,8 @@ fn blocked_lines(v: &RunView) -> Vec<Line<'static>> {
 
 /// The status block of a run. `saved` is the line that says when the last copy of the work was saved, when the run has one;
 /// `note` is the sentence about a session that is silent or was lost, which the card wraps; `gap` is what a run that goes on is
-/// missing while no session of it is known to answer, which follows the status on the first line; `zip_only` is whether the
+/// missing while no session of it is known to answer, which follows the status on the first line, followed by the words of a
+/// copy that is late or could not be saved when that holds; `zip_only` is whether the
 /// screen holds the run's target and it is a zip, which the `PR` row of a run that still works says.
 fn header_lines(
     v: &RunView,
@@ -2688,6 +2794,10 @@ fn header_lines(
     // While the run goes on, a switch or a trouble with the model calls says where it is, under the model the user asked for.
     if let Some(route) = v.route_now() {
         lines.push(Line::from(format!("Route  {}", s(&route))));
+    }
+    // Issue 135: after a switch, the Region of the route the run is on and its profile kind, from this ham's model list.
+    if let Some(region) = v.region_now() {
+        lines.push(Line::from(cut(&format!("Region {}", s(&region)), width)));
     }
     // A run that switched model or route says where it ended, under the model the user asked for.
     if let Some(e) = ham_core::render::ended_on(v) {

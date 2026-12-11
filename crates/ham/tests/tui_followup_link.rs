@@ -180,7 +180,7 @@ fn follow_up_run() -> (App, Vec<Effect>) {
         "objective": "now add the docs", "tokensUsed": 0, "costUsd": 0.0
     }))
     .unwrap();
-    app.update(Msg::Detail(Ok(detail)));
+    app.update(Msg::Detail(Ok(Box::new(detail))));
     (app, opened)
 }
 

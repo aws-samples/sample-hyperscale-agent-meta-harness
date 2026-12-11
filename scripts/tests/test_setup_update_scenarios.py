@@ -908,15 +908,18 @@ class B812RowsCase(ScenarioBase):
                 self.assertIn(needle, self.plan(p))
                 self.assertIn(duration, self.plan(p))
                 self.assertNotIn("plus about 21 to 27 minutes when the binary must be rebuilt", self.plan(p), "the plan knows which case applies")
-        # with --allow-active-runs, a new image is refused before the build: the build's guard would refuse it after the long Lambda build
+        # issue 1247 part B: with --allow-active-runs a new image goes on to the build while runs are active (its guard keeps each run on its version);
+        # with --allow-new-runs as well it is still refused before the build, with nothing created
         self.git("checkout", "-q", deployed)
         self.write_commit({"engine/policy/image-key.pin": pin.format("f" * 64)}, "another image")
         self.set_scenario(executions={"hamh-direct-run": RUNS})
         before = len(self.mutations())
-        p = self.run_full(*self.UPDATE, "--allow-active-runs")
+        p = self.run_full(*self.UPDATE, "--allow-active-runs", "--allow-new-runs")
         self.assertEqual(p.returncode, 7, self.out(p))
         self.assertEqual(len(self.mutations()), before)
         self.assertIn("new worker image", p.stderr)
+        p = self.run_full(*self.UPDATE, "--allow-active-runs")
+        self.assertEqual(p.returncode, 0, self.out(p))
         # a stage that records no commit keeps the range
         w = self.open_world()
         w.w["params"].pop(SETTINGS_PARAM)

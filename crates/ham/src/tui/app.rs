@@ -127,6 +127,11 @@ pub enum Screen {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     LoadRuns,
+    /// Issue 1271: `GET /v1/direct/models` of one backend of several, the one the New run form's Backend box picks, within its deadline. The
+    /// answer is [`Msg::StageModels`]. A client with one backend never asks it: its list is read once when the app starts.
+    ReadStageModels {
+        backend: String,
+    },
     /// One read of the Runs list for the screen: the newest page for the timer, every page for `r`. The answer is
     /// [`Msg::RunsRead`], which is applied against the list held when it arrives.
     RefreshRuns(Refresh),
@@ -316,6 +321,11 @@ pub enum Msg {
     RunsOlder(Result<IndexedRead, String>),
     /// What each backend answered last, after a read of the list; `None` for a client with one backend.
     Backends(Option<ham_core::backends::BackendView>),
+    /// The answer to [`Effect::ReadStageModels`]: that backend's list of models, or why it could not be read.
+    StageModels {
+        backend: String,
+        result: Result<ham_core::models::ModelList, String>,
+    },
     Started(Result<StartRunResponse, String>),
     /// The answer to [`Effect::PromptHelp`]. It acts only on the ask that is up and shows no suggestion yet.
     PromptHelp {
@@ -353,7 +363,9 @@ pub enum Msg {
         run_id: String,
         result: Result<Cloned, String>,
     },
-    Detail(Result<RunDetail, String>),
+    /// The answer to [`Effect::LoadDetail`]: the detail is boxed, because the members of protocol 1.84.0 made it the largest variant by far
+    /// (clippy's `large_enum_variant`).
+    Detail(Result<Box<RunDetail>, String>),
     Artifacts(Result<Vec<ArtifactView>, String>),
     ArtifactPulled(Result<Pulled, String>),
     Cancelled(Result<RunControlResponse, String>),
@@ -712,6 +724,9 @@ struct Direct {
     /// The stage's own default model of each engine, read when the TUI started; the layer after
     /// `default_model` for a run on that engine.
     stage_models: ham_core::models::StageModels,
+    /// The stage's default models read when the TUI started (`set_stage_models`): what a follow-up carries. With several backends the New run form
+    /// lays the list of the backend its Backend box picks over `stage_models` (issue 1271); that pick never reaches a follow-up of another run.
+    started_stage_models: ham_core::models::StageModels,
     /// Runs this session started: the Idempotency-Key nonce moves on after each, so the same prompt sent twice is two runs.
     started: u32,
 }
@@ -878,6 +893,9 @@ pub struct App {
     /// The stage's own default engine (`defaultEngine` of `GET /v1/direct/models`, issue 1065), read when the app started; the layer after the
     /// file's `default_engine`. `None` when the stage names none or the user named an engine.
     pub(crate) stage_engine: Option<String>,
+    /// The stage's default engine read when the app started ([`Self::set_stage_engine`]); with several backends the form lays the picked
+    /// backend's over [`Self::stage_engine`] and comes back to this one for the start backend (issue 1271).
+    started_stage_engine: Option<String>,
     /// The Settings screen (`settings.rs`).
     pub(crate) settings: settings::SettingsState,
     /// The reconnect state of the run on screen: a failed poll shows the overlay only after the grace, a good read clears it.
@@ -952,6 +970,12 @@ pub struct App {
     backend_pick: Option<String>,
     /// Each backend with whether it is declared safe for customer content, for a client with one backend too.
     declared: Vec<(String, bool)>,
+    /// Issue 1271: the model list of each backend the New run form's Backend box picked, read once and kept for the life of the app (`r` on the
+    /// Backend box reads it again). Empty for a client with one backend, whose list is read once when the app starts.
+    backend_lists: HashMap<String, super::backend_models::BackendList>,
+    /// The backend the composer started on when the backends were attached (`--backend` or `default_backend`): the one whose list the
+    /// start-up read laid ([`Self::set_stage_models`]), so the form keeps those defaults while that backend's own read is out or failed.
+    start_backend: Option<String>,
     /// A line for the Runs screen's status row, such as the paste it ignored; the next key clears it.
     pub(crate) runs_notice: Option<String>,
     /// `R` was last refused while no older runs were being loaded, so its sentence named `r` (`PartNote::follow` reads it while one of
@@ -1121,6 +1145,7 @@ impl App {
             models,
             settings,
             stage_models: Default::default(),
+            started_stage_models: Default::default(),
             started: 0,
         };
         Self {
@@ -1153,6 +1178,7 @@ impl App {
             caps: ham_core::engines::Capabilities::unknown(),
             file_engine: None,
             stage_engine: None,
+            started_stage_engine: None,
             session_engine: None,
             settings: settings::SettingsState::default(),
             link: Link::new(),
@@ -1191,6 +1217,8 @@ impl App {
             backend_owner: None,
             backend_pick: None,
             declared: Vec::new(),
+            backend_lists: HashMap::new(),
+            start_backend: None,
             runs_notice: None,
             runs_named_r: false,
             runs_detail: None,
@@ -1326,6 +1354,9 @@ impl App {
             self.composer_stage_model(),
         )
         .ok();
+        let list_engine = self
+            .picked_backend_list()
+            .zip(harness_protocol::common::Engine::new(self.composer.engine.id).ok());
         let rows = d
             .models
             .models()
@@ -1350,6 +1381,15 @@ impl App {
                         tag.push_str("; ");
                     }
                     tag.push_str("needs provider data sharing");
+                }
+                // Issue 1271: a model the picked backend's list lacks or refuses in that account is marked.
+                if let Some(mark) = list_engine
+                    .and_then(|(list, engine)| super::backend_models::mark(list, engine, &m.id))
+                {
+                    if !tag.is_empty() {
+                        tag.push_str("; ");
+                    }
+                    tag.push_str(&mark);
                 }
                 DirectRow {
                     alias: m.alias.clone().unwrap_or_default(),
@@ -1871,6 +1911,7 @@ impl App {
     /// Tells the app who holds a run (the plane's run map) and which backend the composer starts on.
     pub fn set_backends(&mut self, owner: OwnerLookup, pick: Option<String>) {
         self.backend_owner = Some(owner);
+        self.start_backend = pick.clone();
         self.backend_pick = pick;
     }
 
@@ -1933,6 +1974,118 @@ impl App {
         };
         self.backend_pick = Some(choices[next].0.clone());
         self.composer.error = None;
+    }
+
+    /// Issue 1271: the form's models follow the backend its Backend box picks. A list already held is applied at once; a backend with none, or
+    /// whose read failed, is read (once: a read that is out is not asked again). `again` (`r` on the Backend box) reads the held one again.
+    /// A client with one backend asks nothing.
+    fn backend_models_for_pick(&mut self, again: bool) -> Vec<Effect> {
+        use super::backend_models::BackendList;
+        let Some(alias) = self.backend_picked() else {
+            return vec![];
+        };
+        let read = match self.backend_lists.get(&alias) {
+            None | Some(BackendList::Failed(_)) => true,
+            Some(BackendList::Reading) => false,
+            Some(BackendList::Read(_)) => again,
+        };
+        if read {
+            self.backend_lists
+                .insert(alias.clone(), BackendList::Reading);
+        }
+        self.apply_backend_list();
+        if read {
+            vec![Effect::ReadStageModels { backend: alias }]
+        } else {
+            vec![]
+        }
+    }
+
+    /// Lays the held list of the picked backend on the form, as the one read at start is laid: its default model and engine where nothing the
+    /// user set chooses them (`cli::stage_choices_for_tui`'s rules), a model picked by hand staying. While the picked backend's list is not
+    /// held, the start backend keeps the defaults the start-up read laid (its read out or failed), another backend keeps the defaults the
+    /// form shows while its read is out, and another backend whose read failed gets the compiled-in list and its defaults.
+    fn apply_backend_list(&mut self) {
+        use super::backend_models::BackendList;
+        let picked = self.backend_picked();
+        let state = picked.as_ref().and_then(|a| self.backend_lists.get(a));
+        let held = match state {
+            Some(BackendList::Read(list)) => Some(list.clone()),
+            _ => None,
+        };
+        if held.is_none() {
+            if picked.is_some() && picked == self.start_backend {
+                self.lay_stage_engine(self.started_stage_engine.clone());
+                self.lay_stage_models(self.direct.started_stage_models.clone());
+                return;
+            }
+            if matches!(state, Some(BackendList::Reading)) {
+                return;
+            }
+        }
+        let model = ham_core::models::wants_stage_default(None, &self.direct.settings.prefs);
+        let engine = ham_core::engines::wants_stage_engine(None, self.file_engine.as_deref());
+        let (models, stage_engine) = match &held {
+            Some(list) => (
+                if model {
+                    ham_core::models::StageModels::of_list(list)
+                } else {
+                    Default::default()
+                },
+                list.default_engine
+                    .filter(|_| engine)
+                    .map(|e| e.as_str().to_string()),
+            ),
+            None => Default::default(),
+        };
+        self.lay_stage_engine(stage_engine);
+        self.lay_stage_models(models);
+    }
+
+    /// The list of the picked backend, when the client holds several and the list was read.
+    fn picked_backend_list(&self) -> Option<&ham_core::models::ModelList> {
+        let alias = self.backend_picked()?;
+        match self.backend_lists.get(&alias) {
+            Some(super::backend_models::BackendList::Read(list)) => Some(list),
+            _ => None,
+        }
+    }
+
+    /// The message line of the form after the read of the picked backend's list failed.
+    pub(crate) fn backend_list_line(&self) -> Option<String> {
+        use super::backend_models::{BackendList, failed_line};
+        let alias = self.backend_picked()?;
+        match self.backend_lists.get(&alias)? {
+            BackendList::Failed(why) => Some(failed_line(&alias, why)),
+            BackendList::Reading | BackendList::Read(_) => None,
+        }
+    }
+
+    /// The words the Backend box adds while the picked backend's list is read: in the box's own row, so the form's layout does not move.
+    pub(crate) fn backend_list_reading(&self) -> Option<String> {
+        let alias = self.backend_picked()?;
+        matches!(
+            self.backend_lists.get(&alias),
+            Some(super::backend_models::BackendList::Reading)
+        )
+        .then(|| super::backend_models::reading_line(&alias))
+    }
+
+    /// The answer to [`Effect::ReadStageModels`].
+    fn stage_models_read(
+        &mut self,
+        backend: String,
+        result: Result<ham_core::models::ModelList, String>,
+    ) {
+        use super::backend_models::BackendList;
+        let list = match result {
+            Ok(list) => BackendList::Read(list),
+            Err(why) => BackendList::Failed(sanitize_line(&why)),
+        };
+        self.backend_lists.insert(backend.clone(), list);
+        if self.backend_picked().as_deref() == Some(backend.as_str()) {
+            self.apply_backend_list();
+        }
     }
 
     pub fn set_clone_dir(&mut self, dir: Option<std::path::PathBuf>) {
@@ -2619,7 +2772,8 @@ impl App {
         c.focus = Field::Prompt;
         c.error = None;
         c.notice = None;
-        vec![]
+        // With several backends the form's models are the picked backend's (issue 1271): read once, then held.
+        self.backend_models_for_pick(false)
     }
 
     /// The stage's own default model of the default engine (issue 1065), which the caller read from `GET /v1/direct/models` when nothing the user
@@ -2633,8 +2787,19 @@ impl App {
     /// The stage's own default model of each engine, which the caller read from `GET /v1/direct/models` when nothing
     /// the user set chooses the model. A composer whose model is still the default one moves to the one of its Engine box.
     pub fn set_stage_models(&mut self, models: ham_core::models::StageModels) {
+        self.direct.started_stage_models = models.clone();
+        self.lay_stage_models(models);
+    }
+
+    /// The stage's default models of the New run form alone (issue 1271: the picked backend's), leaving what a follow-up carries.
+    fn lay_stage_models(&mut self, models: ham_core::models::StageModels) {
         self.direct.stage_models = models;
         self.repick_default_model();
+    }
+
+    /// The stage's default models a follow-up carries: the ones read when the TUI started.
+    pub(crate) fn follow_up_stage_models(&self) -> ham_core::models::StageModels {
+        self.direct.started_stage_models.clone()
     }
 
     /// The stage's default model for the composer: the one of the engine its Engine box is on. An engine the stage
@@ -2661,6 +2826,12 @@ impl App {
     /// The stage's own default engine (issue 1065), which the caller read from `GET /v1/direct/models` when the user named no engine. A New run
     /// form whose Engine box was not picked by hand moves to it, and its model to that engine's default.
     pub fn set_stage_engine(&mut self, id: Option<String>) {
+        self.started_stage_engine = id.clone();
+        self.lay_stage_engine(id);
+    }
+
+    /// The stage's default engine of the New run form alone (issue 1271: the picked backend's), leaving the one read at start.
+    fn lay_stage_engine(&mut self, id: Option<String>) {
         self.stage_engine = id;
         if !self.composer.engine.chosen {
             self.composer.engine = self.initial_engine_pick();
@@ -5104,8 +5275,16 @@ impl App {
             (Field::Target, KeyCode::Up) => self.pick_engine(false),
             (Field::Backend, KeyCode::Right | KeyCode::Down | KeyCode::Char(' ')) => {
                 self.pick_backend(true);
+                return self.backend_models_for_pick(false);
             }
-            (Field::Backend, KeyCode::Left | KeyCode::Up) => self.pick_backend(false),
+            (Field::Backend, KeyCode::Left | KeyCode::Up) => {
+                self.pick_backend(false);
+                return self.backend_models_for_pick(false);
+            }
+            // `r` reads the picked backend's models again (issue 1271).
+            (Field::Backend, KeyCode::Char('r')) if calm => {
+                return self.backend_models_for_pick(true);
+            }
             (Field::Model, KeyCode::Up | KeyCode::Left) => self.pick_model(PickMove::Up),
             (Field::Model, KeyCode::Down | KeyCode::Right) => self.pick_model(PickMove::Down),
             (Field::Model, KeyCode::Home | KeyCode::PageUp) => self.pick_model(PickMove::First),
@@ -5212,6 +5391,16 @@ impl App {
                 return None;
             }
         };
+        // Issue 1271: a model the picked backend's list refuses (absent, or a quota of 0 in its account) is refused here, with the stage's own
+        // sentence, before any call.
+        if let Some(why) = self
+            .picked_backend_list()
+            .zip(harness_protocol::common::Engine::new(self.composer.engine.id).ok())
+            .and_then(|(list, engine)| super::backend_models::refusal(list, engine, &model))
+        {
+            self.composer.error = Some(why);
+            return None;
+        }
         let mut argv = match self.argv() {
             Ok(argv) => argv,
             Err(why) => {
@@ -5455,6 +5644,10 @@ impl App {
                 self.backend_view = view;
                 vec![]
             }
+            Msg::StageModels { backend, result } => {
+                self.stage_models_read(backend, result);
+                vec![]
+            }
             Msg::RunsRead(Err(e)) => {
                 // A failed read keeps the held list and frees the timer for the next interval.
                 self.runs_inflight = false;
@@ -5685,7 +5878,7 @@ impl App {
                 if let Ok(d) = r
                     && self.focused_run() == Some(d.summary.run_id.as_str())
                 {
-                    self.detail = Some(d);
+                    self.detail = Some(*d);
                     // Issue 1151: the view on screen takes the reason the detail brings.
                     if let Some(v) = self.cached.take() {
                         let reason = self.detail_reason(&v.run_id);

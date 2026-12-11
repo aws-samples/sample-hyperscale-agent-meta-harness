@@ -79,6 +79,10 @@ mod cost;
 
 mod cursor;
 
+mod d757fix_follow_up_ticket;
+
+mod d21fix_costs_range;
+
 mod direct;
 
 mod direct_compute;
@@ -144,7 +148,24 @@ mod i1212_model_quota;
 mod i1217_fetch_base;
 
 mod i1257_held_run_message;
+
 mod i1262_decisions_route;
+
+mod i21_costs_route;
+
+mod i21_tiers;
+
+mod i567_not_served;
+
+mod i567b_tag_at_start;
+
+mod i859_label_guard;
+
+mod i859_label_read;
+
+mod i894_price_rows;
+
+mod i757_ticket_index;
 
 mod input;
 
@@ -153,6 +174,10 @@ mod input_aws;
 mod lambda_glue;
 
 mod messages;
+
+mod r43_schedule_start;
+
+mod r43fix_schedule_uploads;
 
 mod repo_names;
 

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced as the first command of every buildspec under images/codebuild: `-. scripts/lib/child-build-env.sh`.
 # POSIX sh, because CodeBuild runs the commands of a buildspec in its default shell and keeps them in one shell instance, so the export below
 # reaches every command after this one.

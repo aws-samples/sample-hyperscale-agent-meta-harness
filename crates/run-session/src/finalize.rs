@@ -60,11 +60,17 @@ fn stop_reason(code: &str, sentence: &str) -> String {
     format!("{code}: {sentence}")
 }
 
+/// Issue 1286: the code of the `statusReason` of a run whose last session sent no record of the files it saved at its end
+/// ([`PlannedDelivery::no_end_record`]); `ham` reads it (`ham_core::render::NO_END_RECORD_CODE`).
+pub const NO_END_RECORD_CODE: &str = "no_end_record";
+
 /// The status a delivered run ends in. The loop's own end reason decides first; without one the outcome does: a run that stopped at the
 /// time limit is paused, a run whose session was lost or whose Cline went silent is stalled, a run the model provider stopped (issue 1151:
 /// `stopped_provider_error`, after the worker's resumes and switches) is stalled with the reason `provider_error`, a run the goal loop's
 /// brake stopped for no progress with no file changed outside the run's records (issue 1174: the summary's typed `goalStop`) is stalled
-/// with the reason `no_progress`, and every other end (Cline's own, a refusal, the mistake limit) stays `complete` with its label, as before.
+/// with the reason `no_progress`, a run whose last session sent no record of its end-of-run files (issue 1286: the plan's typed
+/// `noEndRecord`) is stalled with the reason `no_end_record`, and every other end (Cline's own, a refusal, the mistake limit) stays
+/// `complete` with its label, as before.
 pub fn run_stop(plan: &PlannedDelivery, engine_name: &str) -> Option<RunStop> {
     let paused = |code: &str, sentence: &str| RunStop {
         status: GoalStatus::Paused,
@@ -80,6 +86,13 @@ pub fn run_stop(plan: &PlannedDelivery, engine_name: &str) -> Option<RunStop> {
         // A run that ended for the user's recorded cancel is delivered and `complete`, like every cancel that keeps the work,
         // whatever the outcome of its last session says.
         (Some(EndReason::Cancelled), _) => None,
+        // Issue 1286: the last session sent no record of the files it saved at its end. What the run delivers is its last saved copy, not
+        // the session's end. The typed fact of the plan decides, never the words of the detail. A run someone else ended keeps its status,
+        // and the plan never sets the fact while the Run item records a cancel (`plan_delivery`), so a recorded cancel keeps its end.
+        (end, _) if plan.no_end_record && end != Some(EndReason::RunEnded) => Some(stalled(
+            NO_END_RECORD_CODE,
+            "the session sent no record of the files it saved at its end, so the run delivers its last saved copy",
+        )),
         (Some(EndReason::NoProgress), _) => Some(stalled(
             "no_progress",
             "several sessions in a row ran to their time limit and changed nothing",

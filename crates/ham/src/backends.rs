@@ -6,11 +6,15 @@
 //!   entry the others do not wait for.
 //! - A call carries its target: [`ControlPlane::call_on`] with an alias goes to that backend and to no other. Without one, a call about a
 //!   run goes to the backend the run map names; an id the map does not know is asked of every backend at once ([`ham_core::backends::decide`]),
-//!   and "no such run" is said only when every backend answered; a start without a target goes to `default_backend` or is refused.
+//!   and "no such run" is said only when every backend answered, naming them (issue 1273); a start without a target goes to `default_backend`
+//!   or is refused.
 //! - Whatever answers teaches the run map (the list, a start, a retry, a resume), and what a backend answered last is its health: the banners
 //!   read it. A login that lapsed pauses the timer reads of that backend; [`ControlPlane::retry_down`] (the manual refresh) lifts the pause.
 //! - With two or more backends a call that changes something is refused for a backend below the minimum version, one that reports no version
-//!   at all, or one of an unknown major. A start that continues a run goes to the backend that holds that run.
+//!   at all, or one of an unknown major. A start that follows a run (continues it or waits for it) goes to the backend that holds that run, and
+//!   a backend named for it is checked against every backend's answer first (issue 1268). The allowlist reads of a `cc:` start are
+//!   [`Backends::allow_reads`] (issue 1269); nothing places a run by load. A start that one backend cannot take now (issue 1276) reads the model
+//!   lists of the others ([`Backends::model_reads`]) only to name them on standard error; it moves nothing.
 //! - The read and the switch of an account's Bedrock data retention mode name their backend ([`ControlPlane::start_backend`] says which one a
 //!   start goes to); with several backends a read or a switch that names none is refused, so no account is picked by its place in the file.
 //!
@@ -20,8 +24,9 @@ use crate::api::Api;
 use crate::http::{ControlPlane, Response, TransportError};
 use crate::version::BackendCell;
 use ham_core::backends::{
-    Answer, BackendDef, BackendInfo, BackendView, Decision, Health, Local, Lookup, Probe, Route,
-    RunMap, Support, changes_something, decide, judge_answer, learns_from, route_of, support,
+    AllowRead, Answer, BackendDef, BackendInfo, BackendView, Decision, Follow, Followed, Health,
+    Local, Lookup, ModelRead, Probe, Route, RunMap, Support, changes_something, decide, elsewhere,
+    judge_answer, judge_named, learns_from, model_read_of, one_owner, route_of, support,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -433,6 +438,49 @@ impl<P: ControlPlane> Backends<P> {
             }
             Lookup::Unknown => {}
         }
+        let asked = self.probe(run_id).await;
+        match decide(&asked.outcomes) {
+            Decision::Owner(a) => {
+                lock(&self.map).learn(&a, run_id);
+                let answer = asked.winner.filter(|(w, _)| *w == a).map(|(_, r)| r);
+                Ok(Located::Found(a, answer))
+            }
+            Decision::Ambiguous(aliases) => {
+                let mut map = lock(&self.map);
+                for a in &aliases {
+                    map.learn(a, run_id);
+                }
+                Err(TransportError::Local(Local::Ambiguous {
+                    run_id: run_id.to_string(),
+                    aliases,
+                }))
+            }
+            // Issue 1273: the 404 says that every backend was asked and names them; the status and the code stay those of the stages' own
+            // answer, so every caller and exit code reads it as before.
+            Decision::NotFound => Ok(Located::Missing(Response {
+                status: 404,
+                body: serde_json::json!({
+                    "code": "not-found",
+                    "message": ham_core::backends::not_found_message(run_id, &self.aliases()),
+                })
+                .to_string()
+                .into_bytes(),
+                ..asked.first_404.unwrap_or_default()
+            })),
+            Decision::CannotTell {
+                checked,
+                unresolved,
+            } => Err(TransportError::Local(Local::CannotTell {
+                run_id: run_id.to_string(),
+                checked,
+                unresolved,
+            })),
+        }
+    }
+
+    /// Asks every backend at once whether it holds `run_id` (`GET /v1/runs/<id>`, [`PROBE_DEADLINE`] each), whatever the map says. Each answer is
+    /// noted as the backend's health; the map is not taught here.
+    async fn probe(&self, run_id: &str) -> Asked {
         let path = format!("/v1/runs/{run_id}");
         let planes: Vec<(String, Option<Arc<P>>, String)> = lock(&self.entries)
             .iter()
@@ -474,19 +522,21 @@ impl<P: ControlPlane> Backends<P> {
                 answers[i] = Some((alias, r));
             }
         }
-        let mut outcomes = Vec::new();
-        let mut winner: Option<(String, Response)> = None;
-        let mut first_404: Option<Response> = None;
+        let mut asked = Asked {
+            outcomes: Vec::new(),
+            winner: None,
+            first_404: None,
+        };
         for (alias, r) in answers.into_iter().flatten() {
             let probe = match &r {
                 Ok(resp) if (200..300).contains(&resp.status) => {
-                    if winner.is_none() {
-                        winner = Some((alias.clone(), resp.clone()));
+                    if asked.winner.is_none() {
+                        asked.winner = Some((alias.clone(), resp.clone()));
                     }
                     Probe::Has
                 }
                 Ok(resp) if resp.status == 404 => {
-                    first_404.get_or_insert_with(|| resp.clone());
+                    asked.first_404.get_or_insert_with(|| resp.clone());
                     Probe::NotHere
                 }
                 Ok(resp) => Probe::CannotTell(format!("HTTP {}", resp.status)),
@@ -498,38 +548,195 @@ impl<P: ControlPlane> Backends<P> {
                 }
                 Err(other) => Probe::CannotTell(other.to_string()),
             };
-            outcomes.push((alias, probe));
+            asked.outcomes.push((alias, probe));
         }
-        match decide(&outcomes) {
-            Decision::Owner(a) => {
-                lock(&self.map).learn(&a, run_id);
-                let answer = winner.filter(|(w, _)| *w == a).map(|(_, r)| r);
-                Ok(Located::Found(a, answer))
+        asked
+    }
+
+    /// Issue 1269: what the allowlist of each backend says about `repo` (`GET /v1/repos` of every backend at once, [`PROBE_DEADLINE`] each), in
+    /// config order, leaving out the backend `skip`. A read that fails is `NotRead` with its reason; nothing is learnt for the run map.
+    pub async fn allow_reads(
+        &self,
+        repo: &harness_protocol::target::RepoTarget,
+        skip: Option<&str>,
+    ) -> Vec<(String, AllowRead)> {
+        let aliases: Vec<String> = self
+            .aliases()
+            .into_iter()
+            .filter(|a| Some(a.as_str()) != skip)
+            .collect();
+        let planes: Vec<(String, Option<Arc<P>>, String)> = lock(&self.entries)
+            .iter()
+            .filter(|e| aliases.contains(&e.def.alias))
+            .map(|e| {
+                let why = match &e.health {
+                    Health::Down(r) => r.clone(),
+                    Health::SignedOut { fix } => fix.clone(),
+                    _ => "not built".to_string(),
+                };
+                (e.def.alias.clone(), e.plane.clone(), why)
+            })
+            .collect();
+        let aliases: Vec<String> = planes.iter().map(|(a, _, _)| a.clone()).collect();
+        let mut set = tokio::task::JoinSet::new();
+        for (i, (_, plane, why)) in planes.iter().cloned().enumerate() {
+            set.spawn(async move {
+                let Some(plane) = plane else {
+                    return (i, Err(TransportError::Network(why)));
+                };
+                let r = match tokio::time::timeout(
+                    PROBE_DEADLINE,
+                    plane.call("GET", "/v1/repos", &[], Vec::new()),
+                )
+                .await
+                {
+                    Ok(r) => r,
+                    Err(_) => Err(TransportError::Timeout("/v1/repos".to_string())),
+                };
+                (i, r)
+            });
+        }
+        let mut answers: Vec<Option<Result<Response, TransportError>>> =
+            (0..aliases.len()).map(|_| None).collect();
+        while let Some(joined) = set.join_next().await {
+            if let Ok((i, r)) = joined {
+                if planes[i].1.is_some() {
+                    self.note(&aliases[i], &r);
+                }
+                answers[i] = Some(r);
             }
-            Decision::Ambiguous(aliases) => {
-                let mut map = lock(&self.map);
-                for a in &aliases {
+        }
+        aliases
+            .into_iter()
+            .zip(answers)
+            .map(|(alias, r)| {
+                let read = match r {
+                    None => AllowRead::NotRead("no answer".to_string()),
+                    Some(Err(TransportError::Timeout(_))) => {
+                        AllowRead::NotRead("did not answer in time".to_string())
+                    }
+                    Some(Err(TransportError::Local(Local::BackendDown { reason, .. }))) => {
+                        AllowRead::NotRead(reason)
+                    }
+                    Some(Err(e)) => AllowRead::NotRead(e.to_string()),
+                    Some(Ok(resp)) if !(200..300).contains(&resp.status) => {
+                        AllowRead::NotRead(format!("HTTP {}", resp.status))
+                    }
+                    Some(Ok(resp)) => match serde_json::from_slice::<
+                        harness_protocol::api::v1::ListReposResponse,
+                    >(&resp.body)
+                    {
+                        Ok(list) if list.repos.iter().any(|e| e.target == *repo) => {
+                            AllowRead::Holds
+                        }
+                        Ok(_) => AllowRead::Lacks,
+                        Err(e) => AllowRead::NotRead(format!("unreadable answer: {e}")),
+                    },
+                };
+                (alias, read)
+            })
+            .collect()
+    }
+
+    /// Issue 1276: what the model list of every backend but `skip` says about `model` on `engine` (`GET /v1/direct/models` of each at once,
+    /// [`PROBE_DEADLINE`] each), in config order, judged by [`ham_core::backends::model_read_of`]. A read that fails is `NotRead` with its reason;
+    /// nothing is sent but the read and nothing is learnt for the run map. A client with one backend reads nothing.
+    pub async fn model_reads(
+        &self,
+        skip: &str,
+        model: &str,
+        engine: Option<harness_protocol::common::Engine>,
+    ) -> Vec<(String, ModelRead)> {
+        if !self.multi() {
+            return Vec::new();
+        }
+        let planes: Vec<(String, Option<Arc<P>>, String)> = lock(&self.entries)
+            .iter()
+            .filter(|e| e.def.alias != skip)
+            .map(|e| {
+                let why = match &e.health {
+                    Health::Down(r) => r.clone(),
+                    Health::SignedOut { fix } => fix.clone(),
+                    _ => "not built".to_string(),
+                };
+                (e.def.alias.clone(), e.plane.clone(), why)
+            })
+            .collect();
+        let mut set = tokio::task::JoinSet::new();
+        for (i, (_, plane, why)) in planes.iter().cloned().enumerate() {
+            set.spawn(async move {
+                let Some(plane) = plane else {
+                    return (i, Err(TransportError::Network(why)));
+                };
+                let r = match tokio::time::timeout(
+                    PROBE_DEADLINE,
+                    plane.call("GET", "/v1/direct/models", &[], Vec::new()),
+                )
+                .await
+                {
+                    Ok(r) => r,
+                    Err(_) => Err(TransportError::Timeout("/v1/direct/models".to_string())),
+                };
+                (i, r)
+            });
+        }
+        let mut answers: Vec<Option<Result<Response, TransportError>>> =
+            (0..planes.len()).map(|_| None).collect();
+        while let Some(joined) = set.join_next().await {
+            if let Ok((i, r)) = joined {
+                if planes[i].1.is_some() {
+                    self.note(&planes[i].0, &r);
+                }
+                answers[i] = Some(r);
+            }
+        }
+        planes
+            .into_iter()
+            .zip(answers)
+            .map(|((alias, _, _), r)| {
+                let read = match r {
+                    None => ModelRead::NotRead("no answer".to_string()),
+                    Some(Err(TransportError::Timeout(_))) => {
+                        ModelRead::NotRead("did not answer in time".to_string())
+                    }
+                    Some(Err(e)) => ModelRead::NotRead(e.to_string()),
+                    Some(Ok(resp)) if !(200..300).contains(&resp.status) => {
+                        ModelRead::NotRead(format!("HTTP {}", resp.status))
+                    }
+                    Some(Ok(resp)) => {
+                        match serde_json::from_slice::<ham_core::models::ModelList>(&resp.body) {
+                            Ok(list) => model_read_of(&list, model, engine),
+                            Err(e) => ModelRead::NotRead(format!("unreadable answer: {e}")),
+                        }
+                    }
+                };
+                (alias, read)
+            })
+            .collect()
+    }
+
+    /// Issue 1268: a start that names the backend `named` and follows `run_id` goes there only when `named` holds that run. Every backend is
+    /// asked, also when the map knows the run, and [`ham_core::backends::judge_named`] judges the answers; a backend that holds the run teaches the
+    /// map. A client with one backend asks nothing.
+    pub async fn check_named(
+        &self,
+        named: &str,
+        run_id: &str,
+        follow: Follow,
+    ) -> Result<(), TransportError> {
+        if !self.multi() {
+            return Ok(());
+        }
+        let asked = self.probe(run_id).await;
+        {
+            let mut map = lock(&self.map);
+            for (a, p) in &asked.outcomes {
+                if *p == Probe::Has {
                     map.learn(a, run_id);
                 }
-                Err(TransportError::Local(Local::Ambiguous {
-                    run_id: run_id.to_string(),
-                    aliases,
-                }))
             }
-            Decision::NotFound => Ok(Located::Missing(first_404.unwrap_or_else(|| Response {
-                status: 404,
-                body: br#"{"code":"not-found","message":"no such run"}"#.to_vec(),
-                ..Response::default()
-            }))),
-            Decision::CannotTell {
-                checked,
-                unresolved,
-            } => Err(TransportError::Local(Local::CannotTell {
-                run_id: run_id.to_string(),
-                checked,
-                unresolved,
-            })),
         }
+        judge_named(run_id, named, follow, &asked.outcomes).map_err(TransportError::Local)
     }
 
     /// The run ids a tag edit names, wherever the body holds a `runId` or a list `runIds`.
@@ -560,63 +767,69 @@ impl<P: ControlPlane> Backends<P> {
         out
     }
 
-    /// The run a start continues: `continueFrom.runId` in the body of `POST /v1/direct/runs`. `None` for a body that continues nothing (or that
-    /// is no JSON, which the backend refuses by itself).
-    fn continues(body: &[u8]) -> Option<String> {
+    /// The runs a start follows (issue 1268): `continueFrom.runId` and `startWhen.afterRun` in the body of `POST /v1/direct/runs`. Both `None`
+    /// for a body that follows nothing (or that is no JSON, which the backend refuses by itself).
+    fn follows(body: &[u8]) -> (Option<String>, Option<String>) {
         #[derive(serde::Deserialize)]
         struct Reference {
             #[serde(rename = "runId")]
             run_id: Option<String>,
         }
         #[derive(serde::Deserialize)]
+        struct When {
+            #[serde(rename = "afterRun")]
+            after_run: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
         struct Start {
             #[serde(rename = "continueFrom")]
             continue_from: Option<Reference>,
+            #[serde(rename = "startWhen")]
+            start_when: Option<When>,
         }
-        serde_json::from_slice::<Start>(body)
-            .ok()?
-            .continue_from?
-            .run_id
-            .filter(|id| !id.is_empty())
+        let Ok(start) = serde_json::from_slice::<Start>(body) else {
+            return (None, None);
+        };
+        let keep = |s: Option<String>| s.filter(|id| !id.is_empty());
+        (
+            keep(start.continue_from.and_then(|c| c.run_id)),
+            keep(start.start_when.and_then(|w| w.after_run)),
+        )
     }
 
-    /// The backend a start goes to, with two backends or more: the one `target` names, else the one that holds the run it continues, else
+    /// The backend a start goes to, with two backends or more: the one `target` names, else the one that holds the runs it follows, else
     /// `default_backend`; with neither the start is refused, no backend is picked for it.
     ///
-    /// A follow-up starts where its run is. A backend named for it must be that one: `sure` false checks it against what the client already
-    /// knows (the map), as the start itself always did; `sure` true asks every backend when the map does not know the run, and refuses a run that
-    /// no backend holds. The check of provider data sharing asks with `sure`, because it changes an account before the start is sent.
+    /// A follow-up and a held start start where the run they follow is (issue 1268). A backend named for one must be that one: `sure` false checks
+    /// it against what the client already knows (the map, which the aim of the command line has taught), as the start itself always did; `sure`
+    /// true asks every backend ([`Backends::check_named`]) when the map does not know the run, and refuses a run that no backend holds. The check
+    /// of provider data sharing asks with `sure`, because it changes an account before the start is sent.
     async fn start_alias(
         &self,
         target: Option<&str>,
-        continues: Option<&str>,
+        followed: Followed<'_>,
         sure: bool,
     ) -> Result<String, TransportError> {
         let aliases = self.aliases();
-        match (target, continues) {
-            (Some(t), Some(id)) => {
-                let known = lock(&self.map).lookup(id);
-                let owner = match known {
-                    Lookup::One(owner) => Some(owner),
-                    _ if sure => Some(self.owner(id).await?),
-                    _ => None,
-                };
-                match owner {
-                    Some(owner) if owner != t => {
-                        Err(TransportError::Local(Local::ContinueElsewhere {
-                            run_id: id.to_string(),
-                            owner,
-                            named: t.to_string(),
-                        }))
+        match target {
+            Some(t) => {
+                for (id, how) in followed.runs() {
+                    let known = lock(&self.map).lookup(id);
+                    match known {
+                        Lookup::One(owner) if owner != t => {
+                            return Err(TransportError::Local(elsewhere(id, &owner, t, how)));
+                        }
+                        Lookup::One(_) => {}
+                        _ if sure => self.check_named(t, id, how).await?,
+                        _ => {}
                     }
-                    _ => Ok(t.to_string()),
                 }
+                Ok(t.to_string())
             }
-            (Some(t), None) => Ok(t.to_string()),
-            // A start that continues a run goes to the backend that holds it: the map, else every backend is asked. The answer of the probe is
+            // A start that follows a run goes to the backend that holds it: the map, else every backend is asked. The answer of the probe is
             // not the answer of the start. A run that no backend holds, or that a backend could not be asked about, starts nothing.
-            (None, Some(from)) => self.owner(from).await,
-            (None, None) => match &self.default_alias {
+            None if !followed.is_empty() => self.followed_owner(followed).await,
+            None => match &self.default_alias {
                 Some(d) if aliases.iter().any(|a| a == d) => Ok(d.clone()),
                 _ => Err(TransportError::Local(Local::NoBackendChosen { aliases })),
             },
@@ -667,16 +880,17 @@ impl<P: ControlPlane> Backends<P> {
                 aliases,
             }));
         }
-        let continues = if route == Route::Start {
-            Self::continues(&body)
+        let follows = if route == Route::Start {
+            Self::follows(&body)
         } else {
-            None
+            (None, None)
+        };
+        let followed = Followed {
+            continues: follows.0.as_deref(),
+            waits_for: follows.1.as_deref(),
         };
         let alias = match (target, route) {
-            (_, Route::Start) => {
-                self.start_alias(target, continues.as_deref(), false)
-                    .await?
-            }
+            (_, Route::Start) => self.start_alias(target, followed, false).await?,
             (Some(t), _) => t.to_string(),
             (None, Route::Run(id)) => match self.locate(id).await? {
                 Located::Alias(a) => a,
@@ -731,8 +945,16 @@ enum Located {
     Alias(String),
     /// Asked and found: the backend, and its answer to `GET /v1/runs/<id>`.
     Found(String, Option<Response>),
-    /// Every backend answered and none holds the run: the first 404.
+    /// Every backend answered and none holds the run: a 404 `not-found` that names every backend asked (issue 1273), with the headers of the first 404.
     Missing(Response),
+}
+
+/// What every backend answered about one run id: the probe of each in config order, the first answer that holds the run (with its backend)
+/// and the first 404.
+struct Asked {
+    outcomes: Vec<(String, Probe)>,
+    winner: Option<(String, Response)>,
+    first_404: Option<Response>,
 }
 
 /// The words that tell a person with a lapsed login how to sign in again.
@@ -831,7 +1053,7 @@ impl<P: ControlPlane> ControlPlane for Backends<P> {
     async fn start_backend(
         &self,
         target: Option<&str>,
-        source: Option<&str>,
+        source: Followed<'_>,
     ) -> Result<Option<String>, TransportError> {
         if !self.multi() {
             return Ok(None);
@@ -931,6 +1153,21 @@ impl<P: ControlPlane> Backends<P> {
             })),
         }
     }
+
+    /// Issue 1268: the one backend that holds the runs a start follows ([`Backends::owner`] of each). A start that continues a run of one
+    /// backend and waits for a run of another is refused ([`Local::FollowsTwoBackends`]).
+    pub async fn followed_owner(&self, followed: Followed<'_>) -> Result<String, TransportError> {
+        let mut owners = Vec::new();
+        for (id, how) in followed.runs() {
+            owners.push((id.to_string(), how, self.owner(id).await?));
+        }
+        match one_owner(&owners).map_err(TransportError::Local)? {
+            Some(owner) => Ok(owner),
+            None => Err(TransportError::Local(Local::NoBackendChosen {
+                aliases: self.aliases(),
+            })),
+        }
+    }
 }
 
 /// What a command does with the backend it is aimed at.
@@ -940,13 +1177,37 @@ pub enum Aim<'a> {
     Start,
     /// A new run that continues the run with this id: it starts on the backend that holds that run.
     Continue(&'a str),
+    /// Issue 1268: a new run that follows runs (`ham continue`, `--after`, or both): it starts on the backend that holds them.
+    Follows(Followed<'a>),
     /// Anything else: a call about a run finds its backend by itself.
     Other,
 }
 
+impl<'a> Aim<'a> {
+    /// The aim of a start that follows `followed`: a plain start when it follows nothing.
+    pub fn of_start(followed: Followed<'a>) -> Self {
+        match followed.runs().as_slice() {
+            [] => Aim::Start,
+            [(id, Follow::Continues)] => Aim::Continue(id),
+            _ => Aim::Follows(followed),
+        }
+    }
+
+    fn followed(self) -> Followed<'a> {
+        match self {
+            Aim::Continue(id) => Followed::continues(id),
+            Aim::Follows(f) => f,
+            Aim::Start | Aim::Other => Followed::default(),
+        }
+    }
+}
+
 /// The `api` aimed for one command: the backend `--backend` names, else for a start `default_backend` (a start with two backends and no
-/// choice is refused), else for a continue the backend of the source run. A client with one backend is never aimed, so what it sends is what it
-/// always sent. A start marked as customer content on a backend not declared safe is refused here, before any call.
+/// choice is refused), else for a start that follows a run the backend of that run. A client with one backend is never aimed, so what it sends is
+/// what it always sent. A start marked as customer content on a backend not declared safe is refused here, before any call.
+///
+/// Issue 1268: a start that names `--backend` and follows a run (`ham continue`, `--after`) is checked first: every backend is asked where the run
+/// is, and a named backend that does not hold it is refused before anything else is sent for the command.
 pub async fn aim<P: ControlPlane>(
     api: &Api<Backends<P>>,
     named: Option<&str>,
@@ -960,10 +1221,23 @@ pub async fn aim<P: ControlPlane>(
             .map_err(|local| local.to_string())?,
         None => None,
     };
+    if let Some(a) = &alias {
+        for (id, how) in kind.followed().runs() {
+            backends
+                .check_named(a, id, how)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
     if alias.is_none() && backends.aliases().len() >= 2 {
         alias = match kind {
             Aim::Start => backends.select(None).map_err(|local| local.to_string())?,
-            Aim::Continue(from) => Some(backends.owner(from).await.map_err(|e| e.to_string())?),
+            Aim::Continue(_) | Aim::Follows(_) => Some(
+                backends
+                    .followed_owner(kind.followed())
+                    .await
+                    .map_err(|e| e.to_string())?,
+            ),
             Aim::Other => None,
         };
     }

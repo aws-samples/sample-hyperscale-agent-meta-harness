@@ -202,10 +202,12 @@ describe("security stack", () => {
       && ((s as any).NotAction !== undefined || actions(s).some((a) => invoke.some((i) => glob(a, i)))));
     expect(reaching.map((s) => s.Sid), "only the ceiling statement can reach a Bedrock invoke action").toEqual(["InvokeModelsCeiling"]);
     const resources = reaching[0].Resource as string[];
+    // Issue 524: the Responses API on the bedrock-runtime route also authorizes InvokeModel on the account's default project, one literal ARN per Region.
     const expected = INFERENCE_REGIONS.flatMap((r) => [
       `arn:aws:bedrock:${r}::foundation-model/*`,
       `arn:aws:bedrock:${r}:${ACCOUNT}:inference-profile/*`,
       `arn:aws:bedrock:${r}:${ACCOUNT}:application-inference-profile/*`,
+      `arn:aws:bedrock:${r}:${ACCOUNT}:project/default`,
     ]).concat(["arn:aws:bedrock:::foundation-model/*"]);
     expect([...resources].sort()).toEqual([...expected].sort());
     for (const r of resources) {

@@ -552,7 +552,8 @@ class CoverageCase(unittest.TestCase):
                 self.assertEqual(m.group(2), f'"${name.group(1)}_ARCHIVE_SHA256"', where)
                 self.assertRegex(m.group(3), r"^build/[a-z]+\.tgz$", where)
         # gitleaks is no release download any more: images/tools/build-gitleaks.sh builds it and fetches its Go toolchain with fetch_pinned.
-        self.assertEqual(calls, 3, "the 3 release downloads of the image buildspecs (worker-python: 3, delivery: 0)")
+        # worker-python downloads 5, delivery none.
+        self.assertEqual(calls, 5, "the 5 release downloads of the image buildspecs")
 
     def test_the_helper_is_where_every_consumer_can_see_it(self) -> None:
         # The Dockerfiles bind-mount images/tools whole; the language tools container mounts it whole too.

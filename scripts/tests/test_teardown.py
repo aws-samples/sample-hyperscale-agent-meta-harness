@@ -673,6 +673,32 @@ if (svc, op) == ("iam", "delete-role"):
     S["resources"].remove(r)
     out()
 
+# Issue 457: customer managed policies (CloudFormation cannot tag one, so the name is the proof of the stage).
+def policy():
+    for r in rs("policy"):
+        if r["arn"] == arg("--policy-arn"):
+            return r
+    fail("An error occurred (NoSuchEntity) when calling the operation: Policy was not found")
+if (svc, op) == ("iam", "list-policies"):
+    if arg("--scope") != "Local":
+        fail("fake aws: list-policies without --scope Local", 3)
+    out({"Policies": [{"PolicyName": r["name"], "Arn": r["arn"], "Path": "/", "AttachmentCount": len(r["roles"])} for r in rs("policy")]})
+if (svc, op) == ("iam", "list-entities-for-policy"):
+    out({"PolicyRoles": [{"RoleName": n} for n in policy()["roles"]], "PolicyUsers": [], "PolicyGroups": []})
+if (svc, op) == ("iam", "list-policy-versions"):
+    out({"Versions": [{"VersionId": v, "IsDefaultVersion": v == "v1"} for v in policy()["versions"]]})
+if (svc, op) == ("iam", "delete-policy-version"):
+    policy()["versions"].remove(arg("--version-id"))
+    out()
+if (svc, op) == ("iam", "delete-policy"):
+    p = policy()
+    if p["roles"]:
+        fail("An error occurred (DeleteConflict) when calling the DeletePolicy operation: Cannot delete a policy attached to entities.")
+    if [v for v in p["versions"] if v != "v1"]:
+        fail("An error occurred (DeleteConflict) when calling the DeletePolicy operation: This policy has more than one version.")
+    S["resources"].remove(p)
+    out()
+
 # ---- CloudTrail
 def trail():
     n = arg("--name")
@@ -1022,6 +1048,7 @@ class TeardownCase(unittest.TestCase):
     STAGE = "direct"
 
     def setUp(self) -> None:
+        self.started = self.clock()  # before any run of the script: evidence_file counts its days from here
         self.tmp = Path(tempfile.mkdtemp(prefix="teardown-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.root = self.tmp / "repo"
@@ -1118,9 +1145,21 @@ class TeardownCase(unittest.TestCase):
                 return i
         self.fail("no matching call")
 
+    def clock(self) -> dt.datetime:
+        """The case's clock: the wall clock in UTC; a case that pins the hour overrides it."""
+        return dt.datetime.now(dt.timezone.utc)
+
     def evidence_file(self, suffix: str = "") -> Path:
-        date = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-        return self.evidence / f"{date}-teardown-{self.STAGE}{suffix}.md"
+        """The .md the script wrote for this case. Its day is the UTC day the script wrote it, at the end of a run: from the day the case
+        started (`self.started`, read in setUp before any run) to the day on the clock now. The newest of those days that holds the file wins;
+        with none, the name carries the day the case started."""
+        first, last = self.started.date(), self.clock().date()
+        day, days = first, []
+        while day <= last:
+            days.append(day)
+            day += dt.timedelta(days=1)
+        names = [self.evidence / f"{d:%Y-%m-%d}-teardown-{self.STAGE}{suffix}.md" for d in days]
+        return next((p for p in reversed(names) if p.exists()), names[0])
 
     def full(self, **env: str) -> subprocess.CompletedProcess:
         self.all_evidence()
@@ -1374,6 +1413,39 @@ class DryRun(TeardownCase):
         self.assertIn(self.last(proc), text)
         self.assertIn(hashlib.sha256(SCRIPT.read_bytes()).hexdigest(), text)
         self.assertFalse(self.evidence_file().exists())
+
+
+class EvidenceDate(TeardownCase):
+    """Issue 459: `evidence_file` takes its day from the case's clock, read in setUp before any run starts, so the cases give the same answer at
+    any hour. The script names its .md for the UTC day it writes it, at the end of the run: a run that crosses 00:00 UTC (the clock below reads
+    one second before it when the case starts and one second after it when the file is looked for) names it for the next day."""
+
+    BEFORE_MIDNIGHT = dt.datetime(2026, 10, 17, 23, 59, 59, tzinfo=dt.timezone.utc)
+    AFTER_MIDNIGHT = dt.datetime(2026, 10, 18, 0, 0, 1, tzinfo=dt.timezone.utc)
+
+    def setUp(self) -> None:
+        self.at = self.BEFORE_MIDNIGHT
+        super().setUp()
+
+    def clock(self) -> dt.datetime:
+        return self.at
+
+    def test_i459_the_file_of_a_run_that_ended_after_midnight_utc_is_found(self) -> None:
+        self.at = self.AFTER_MIDNIGHT
+        f = self.evidence / "2026-10-18-teardown-direct-dry-run.md"
+        f.write_text("x\n")
+        self.assertEqual(self.evidence_file("-dry-run"), f)
+
+    def test_i459_the_file_of_a_run_that_ended_before_midnight_utc_is_found_after_it(self) -> None:
+        f = self.evidence / "2026-10-17-teardown-direct.md"
+        f.write_text("x\n")
+        self.at = self.AFTER_MIDNIGHT
+        self.assertEqual(self.evidence_file(), f)
+
+    def test_i459_with_no_file_the_name_carries_the_day_the_case_started(self) -> None:
+        self.at = self.AFTER_MIDNIGHT
+        self.assertEqual(self.evidence_file("-e2e"), self.evidence / "2026-10-17-teardown-direct-e2e.md")
+        self.assertFalse(self.evidence_file("-e2e").exists())
 
 
 class Full(TeardownCase):
@@ -2145,6 +2217,36 @@ class InvocationWindowRole(TeardownCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual(self.inventory(proc), [f"INVENTORY global arn:aws:iam::{ACCOUNT}:role/hamh-direct-invwin-us-west-2"])
         self.assertIn("deletable after about 2026-10-04T23:12:33Z", proc.stdout)
+
+
+class LeftoverManagedPolicy(TeardownCase):
+    """Issue 457: the delivery stack's customer managed policy `hamh-<stage>-repo-gateway-follow-up` takes no tag
+    (CloudFormation cannot tag a managed policy), and the stack deletes it with the repo-gateway role. One the stack left behind (a stack
+    deleted with the role retained, a policy made by hand under the stage's name) is in the inventory by its name, and a full run deletes it
+    (its other versions and its attachments first); a policy of another stage or another name stays."""
+
+    def add_policy(self, name: str, roles=(), versions=("v1",)) -> str:
+        state = self.get()
+        arn = f"arn:aws:iam::{ACCOUNT}:policy/{name}"
+        state["resources"].append({"type": "policy", "region": "global", "stack": None, "tags": {}, "name": name, "arn": arn,
+                                   "roles": list(roles), "versions": list(versions)})
+        self.put(state)
+        return arn
+
+    def test_g15_a_leftover_policy_of_the_stage_is_in_the_inventory_and_a_full_run_deletes_it(self) -> None:
+        ours = self.add_policy("hamh-direct-repo-gateway-follow-up", versions=("v1", "v2"))
+        other = self.add_policy("hamh-live-repo-gateway-follow-up")
+        unrelated = self.add_policy("someone-elses-policy")
+        proc = self.run_teardown("--stage", "direct", "--dry-run")
+        inv = self.inventory(proc)
+        self.assertIn(f"INVENTORY global {ours}", inv)
+        self.assertNotIn(f"INVENTORY global {other}", inv)
+        self.assertNotIn(f"INVENTORY global {unrelated}", inv)
+        self.assertEqual(self.calls("iam", "delete-policy"), [])
+        proc = self.full()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual([c["args"][c["args"].index("--policy-arn") + 1] for c in self.calls("iam", "delete-policy")], [ours])
+        self.assertEqual(self.names("policy"), {"hamh-live-repo-gateway-follow-up", "someone-elses-policy"})
 
 
 class TaggingLag(TeardownCase):

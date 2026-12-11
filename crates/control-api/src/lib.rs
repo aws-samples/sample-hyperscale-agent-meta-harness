@@ -2,7 +2,7 @@
 //! principal from the request context, and every run route checks it against the run's owner.
 //! `direct` and `direct_models` are the direct run's `POST /v1/direct/runs` and its static model list
 //! (`engine/catalog/models.json`); `controls` holds the cancel of a run and the answer to a stuck run's question (`input` holds the pieces of that answer that need no store); `cost` prices a run's token usage (W10) for
-//! `GET /v1/runs/{runId}`. `chat_events` reads a run's events forward or from the end (`tail`, `before`) with the user's answers;
+//! `GET /v1/runs/{runId}`, and `costs` sums it over the caller's runs by run, model and day for `GET /v1/costs` (issue 21). `chat_events` reads a run's events forward or from the end (`tail`, `before`) with the user's answers;
 //! `run_index` keeps the owner-keyed search item that `GET /v1/runs` joins to its rows (title, model, last activity) and filters on; `snapshot`
 //! is the download URL of the work in progress; `messages` is the owner's side of message control,
 //! over the `message-ledger` crate. `head` is the commit a finished run delivered, read from the
@@ -24,6 +24,7 @@ pub mod body;
 pub mod chat_events;
 pub mod controls;
 pub mod cost;
+pub mod costs;
 pub mod cursor;
 pub mod decisions;
 pub mod direct;

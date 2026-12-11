@@ -727,7 +727,7 @@ async fn i1251_cov_a_plain_session_watch_is_dispatched_to_the_follow() {
     };
     let cfg = Config::default();
     let dir = h.downloads.clone();
-    let follow = ham::cli::dispatch(inv, &api, &cfg, dir, 16 << 20);
+    let follow = ham::cli::dispatch(inv, &api, &cfg, dir, 16 << 20, None);
     let (code, ()) = tokio::time::timeout(Duration::from_secs(30), async {
         tokio::join!(follow, stop)
     })

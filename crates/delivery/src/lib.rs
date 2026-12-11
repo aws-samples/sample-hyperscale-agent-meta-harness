@@ -30,5 +30,7 @@ pub mod outgoing;
 pub mod packager;
 pub mod ports;
 pub mod repo_names;
+pub mod risk;
+pub mod risk_model;
 pub mod third_party;
 pub mod validator;

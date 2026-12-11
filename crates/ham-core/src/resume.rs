@@ -291,31 +291,90 @@ pub enum DeliveryRead {
 /// failed), then that it would start a follow-up run, which is a new run billed like any run (issue 1115). The delivered work is named
 /// first, so a person who reads the plan sees that the work is already in a pull request before anything billable starts.
 pub fn dry_run_lines(run_id: &str, read: &DeliveryRead) -> Vec<String> {
+    dry_run_lines_on(run_id, read, None)
+}
+
+/// Issue 1273: where a run of the dry run is, for a client with two backends or more. `None` in place of it is a client with one backend,
+/// whose lines and objects keep the bytes of before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendOf<'a> {
+    /// The alias of the backend that listed the run.
+    Known(&'a str),
+    /// The client cannot place the run (its id was not listed by exactly one backend).
+    Unknown,
+}
+
+/// The run as the head of a dry-run line: `run <id>`, then ` on <alias>` or ` (its backend is not known)` (issue 1273).
+fn run_head(id: &str, backend: Option<BackendOf<'_>>) -> String {
+    match backend {
+        None => format!("run {id}"),
+        Some(BackendOf::Known(alias)) => format!("run {id} on {}", sanitize_line(alias)),
+        Some(BackendOf::Unknown) => format!("run {id} (its backend is not known)"),
+    }
+}
+
+/// Adds `backend` to a dry-run object (issue 1273): the alias, or null for a run the client cannot place; nothing for one backend.
+fn with_backend(mut v: Value, backend: Option<BackendOf<'_>>) -> Value {
+    if let (Some(b), Some(o)) = (backend, v.as_object_mut()) {
+        let alias = match b {
+            BackendOf::Known(alias) => json!(sanitize_line(alias)),
+            BackendOf::Unknown => Value::Null,
+        };
+        o.insert("backend".into(), alias);
+    }
+    v
+}
+
+/// [`dry_run_lines`] with the backend of the run after its id in every line (issue 1273); `None` gives the lines of [`dry_run_lines`].
+pub fn dry_run_lines_on(
+    run_id: &str,
+    read: &DeliveryRead,
+    backend: Option<BackendOf<'_>>,
+) -> Vec<String> {
     let id = sanitize_line(run_id);
+    let head = run_head(&id, backend);
     let first = match read {
         DeliveryRead::Read { pr_url, zip } => {
             match (pr_url.as_deref().map(sanitize_line), zip.is_some()) {
                 (Some(url), true) => Some(format!(
-                    "run {id}: delivered pull request {url}; `ham pull {id}` gets the zip"
+                    "{head}: delivered pull request {url}; `ham pull {id}` gets the zip"
                 )),
-                (Some(url), false) => Some(format!("run {id}: delivered pull request {url}")),
-                (None, true) => Some(format!(
-                    "run {id}: delivered a zip; `ham pull {id}` gets it"
-                )),
+                (Some(url), false) => Some(format!("{head}: delivered pull request {url}")),
+                (None, true) => Some(format!("{head}: delivered a zip; `ham pull {id}` gets it")),
                 (None, false) => None,
             }
         }
         DeliveryRead::Unread(why) => Some(format!(
-            "run {id}: what it delivered could not be read ({}); `ham pr {id}` names its pull request if it has one, `ham pull {id}` gets its zip",
+            "{head}: what it delivered could not be read ({}); `ham pr {id}` names its pull request if it has one, `ham pull {id}` gets its zip",
             sanitize_line(why)
         )),
     };
     first
         .into_iter()
         .chain(std::iter::once(format!(
-            "run {id}: would start a follow-up run, a new run billed like any run"
+            "{head}: would start a follow-up run, a new run billed like any run"
         )))
         .collect()
+}
+
+/// The line of `ham resume --dry-run` for a run the plan leaves: `run <id>: skipped: <why>`, with the backend after the id as in
+/// [`dry_run_lines_on`] (issue 1273).
+pub fn skipped_line(s: &Skipped, backend: Option<BackendOf<'_>>) -> String {
+    format!("{}: skipped: {}", run_head(&s.run_id, backend), s.why)
+}
+
+/// The object of `ham resume --dry-run --json` for a run the plan leaves (`runId`, `result` `skipped`, `reason`), with `backend` as in
+/// [`dry_run_json_on`] (issue 1273).
+pub fn skipped_json(s: &Skipped, backend: Option<BackendOf<'_>>) -> Value {
+    with_backend(
+        json!({"runId": s.run_id, "result": "skipped", "reason": s.why}),
+        backend,
+    )
+}
+
+/// [`dry_run_json`] with `backend` (issue 1273); `None` gives the object of [`dry_run_json`].
+pub fn dry_run_json_on(run_id: &str, read: &DeliveryRead, backend: Option<BackendOf<'_>>) -> Value {
+    with_backend(dry_run_json(run_id, read), backend)
 }
 
 /// The object of `ham resume --dry-run --json` for a run it would resume: the object (`runId`, `result` `would-resume`, `mode`),

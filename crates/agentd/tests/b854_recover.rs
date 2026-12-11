@@ -34,7 +34,7 @@ use agentd::direct::recover;
 use agentd::direct::snapshot::{GiveUp, Snapshotter};
 use b854_support::{
     ATTEMPT, LATE_FILE, LATE_TEXT, OTHER_ATTEMPT, Stopped, machine_app, machine_at, new_machine,
-    process_machine, recover_on, stopped_session,
+    stopped_session,
 };
 use common::{git, python_calc, scratch};
 use direct_support::{
@@ -44,7 +44,7 @@ use direct_support::{
 use harness_protocol::direct::{DirectSlice, s3 as keys, validate_direct_invocation};
 use harness_protocol::runtime::{PingStatus, RepoSource, TurnOutcome};
 use rustix::process::Signal;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use still_there_support::Clock;
@@ -859,138 +859,10 @@ async fn b854_a_file_the_saved_copy_added_and_the_storage_lacks_is_counted_and_a
     assert_eq!((found.regressed, found.rewritten), (0, 0), "{found:?}");
 }
 
-/// The git of this machine's search path.
-fn real_git() -> PathBuf {
-    std::env::var_os("PATH")
-        .and_then(|path| {
-            std::env::split_paths(&path)
-                .map(|dir| dir.join("git"))
-                .find(|git| git.is_file())
-        })
-        .expect("git on the search path")
-}
-
-/// A stand-in for a storage, or a disk, that stops answering while git works on it: a `git` that never returns from a call that
-/// names `word` (from every call when `word` is empty), in a folder that leads the search path of a real `agentd serve`. It writes
-/// the words of each call it holds to the file it returns. Every other call is the real git.
-fn stalling_git(dir: &Path, name: &str, word: &str) -> (PathBuf, PathBuf) {
-    let real = real_git();
-    let bin = dir.join(format!("{name}-bin"));
-    std::fs::create_dir_all(&bin).unwrap();
-    let held = dir.join(format!("{name}-held.txt"));
-    let hold = format!("echo \"$*\" >> '{}'\nexec sleep 600\n", held.display());
-    let script = if word.is_empty() {
-        format!("#!/bin/sh\n{hold}")
-    } else {
-        format!(
-            "#!/bin/sh\nfor a in \"$@\"; do\nif [ \"$a\" = {word} ]; then\n{hold}fi\ndone\nexec '{}' \"$@\"\n",
-            real.display()
-        )
-    };
-    let path = bin.join("git");
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    (bin, held)
-}
-
-/// The stand-ins of git that the process `pid` still has as children (`sleep`, which a held call becomes).
-fn held_children(pid: u32) -> String {
-    let out = std::process::Command::new("pgrep")
-        .args(["-P", &pid.to_string(), "sleep"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-/// Waits until the process `pid` has no held git left; whether that came within five seconds.
-async fn no_git_left(pid: u32) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !held_children(pid).is_empty() {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    true
-}
-
-/// The read has one limit, the request's `budgetS`, and every git the read started ends with it. Here the git itself does not
-/// return, in a real `agentd serve`: at the first call of the private repository (its setup), at the reading of the base into it
-/// (the seed) and at the bundle. Each time the read ends at its limit, nothing is in the bucket and no git is left behind. When the
-/// git that does not return is the one that fetches the saved copy for the comparison, the copy is stored already: it stays, and
-/// the comparison is unknown.
-#[tokio::test(flavor = "multi_thread")]
-async fn b854_a_git_that_does_not_return_ends_at_the_budget_and_no_git_is_left_behind() {
-    let s = stopped_session().await;
-    let dir = scratch("b854-slow-git");
-    for (name, word, budget_s) in [
-        ("first-call", "", 1_u32),
-        ("seed", "read-tree", 2),
-        ("bundle", "bundle", 4),
-    ] {
-        let (bin, held) = stalling_git(&dir, name, word);
-        let m = process_machine(&s, &bin).await;
-        let mut req = s.request(ATTEMPT);
-        req.budget_s = budget_s;
-        let asked = Instant::now();
-        let answer = recover_on(&m, &req).await;
-        let took = asked.elapsed();
-        let held_calls = std::fs::read_to_string(&held).unwrap_or_default();
-        assert!(
-            !held_calls.is_empty() && held_calls.contains(word),
-            "TRIGGER PRESENT: {name}: the read's git is the stand-in and one of its calls did not return: {held_calls:?}; {answer:?}"
-        );
-        assert_eq!(
-            (answer.recovered, answer.reason.as_deref()),
-            (false, Some("budget")),
-            "{name}: {answer:?}"
-        );
-        assert_eq!(answer.copy, None, "{name}");
-        assert!(
-            took < Duration::from_secs(u64::from(budget_s) + 4),
-            "{name}: the read ended {took:?} after it began; its limit is {budget_s} s"
-        );
-        assert!(
-            s.d.aws.get(&s.key()).is_none() && s.d.aws.put_attempts(&s.key()) == 0,
-            "{name}: nothing is in the bucket, and nothing was sent"
-        );
-        let pid = m.process.as_ref().unwrap().pid();
-        assert!(
-            no_git_left(pid).await,
-            "{name}: a git of the read still runs after the read ended: {}",
-            held_children(pid)
-        );
-    }
-
-    // After the copy is stored: the fetch of the saved copy does not return.
-    let (bin, held) = stalling_git(&dir, "fetch", "fetch");
-    let m = process_machine(&s, &bin).await;
-    let mut req = s.request(ATTEMPT);
-    req.budget_s = 8;
-    let answer = recover_on(&m, &req).await;
-    let held_calls = std::fs::read_to_string(&held).unwrap_or_default();
-    assert!(
-        held_calls.contains("fetch"),
-        "TRIGGER PRESENT: the git that fetches the saved copy is the stand-in and did not return: {held_calls:?}; {answer:?}"
-    );
-    assert!(
-        answer.recovered,
-        "a copy that is stored stays stored: {answer:?}"
-    );
-    let cmp = answer.comparison.clone().expect("the comparison says why");
-    assert!(!cmp.done(), "{cmp:?}");
-    assert_eq!(cmp.reason.as_deref(), Some("budget"));
-    assert_eq!(
-        std::fs::read_to_string(s.stored_tree("kept-slow-git").join(LATE_FILE)).unwrap(),
-        LATE_TEXT
-    );
-    let pid = m.process.as_ref().unwrap().pid();
-    assert!(
-        no_git_left(pid).await,
-        "a git of the read still runs after the read ended: {}",
-        held_children(pid)
-    );
-}
+// Issue 933: the read with a git that does not return (at the first call of the private repository, the seed, the bundle, and the
+// fetch of the saved copy) is held in `tests/i933_git_held.rs`, with the product's own limit, the read's clock stopped by the test
+// once the stand-in holds its call, and the check that every held git was ended when the read answered. The test that was here gave
+// the read 1 s, 2 s and 4 s, which the real git calls before the held one used up on a crowded machine.
 
 /// The git calls and the file calls of the copy end at a give-up of their own. `handle` sets it to the end of the request's time, which
 /// is the limit of the whole read as well, so the two come at the same moment and either may be noticed first. Here the copy's give-up

@@ -21,20 +21,110 @@
 //! - [`Strategy::Walk`]: the same rule in user space (`symlink_metadata` per component). Used where `openat2` is not, and by the tests as the
 //!   reference for the kernel.
 //!
+//! When the kernel cannot decide (issue 1285). Under `RESOLVE_BENEATH` the kernel answers `EAGAIN` when it could not ensure that a `..` did
+//! not escape, because a directory was renamed somewhere on the machine while it resolved (openat2(2), ERRORS: the caller may retry). The
+//! entry is then asked again, up to [`EAGAIN_ATTEMPTS`] (8) attempts in all; when the kernel still answers `EAGAIN`, the walk gives the answer,
+//! for [`Strategy::Openat2`] as for `Auto`. That keeps the result independent of which implementation ran: the kernel gave no answer, the walk
+//! applies the same rule, and the confinement is no privilege boundary (below), so a refused escape reads `Outside` and never `Unreadable`.
+//! A hidden test hook ([`force_eagain_for_tests`]) makes the next attempts of one thread answer `EAGAIN`, and a second one
+//! ([`force_answer_for_tests`]) makes the attempt after them answer with a given errno or open the entry the plain way. A build host's
+//! container may refuse `openat2` (ENOSYS, EPERM or EINVAL); there the second hook stands in for the kernel, so the handling of each
+//! kernel answer and the read-back still run; the kernel's own answers run only where the kernel offers `openat2`.
+//!
 //! What this is and is not. Ripgrep runs as the engine user, whose own shell reads everything ripgrep can, so the confinement is the tool's
 //! contract and a second line of defence, not a privilege boundary. The gap between the check and ripgrep's own open of the canonical path is
 //! accepted for the same reason. Nothing here names a path in an error: a [`Refusal`] is a word.
 
-use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat2};
+use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat, openat2};
 use rustix::io::Errno;
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 /// How many symbolic links one entry may pass through (the kernel's own limit).
 const MAX_LINKS: usize = 40;
+
+/// How many times one entry asks `openat2` while the kernel answers `EAGAIN` (issue 1285).
+pub const EAGAIN_ATTEMPTS: usize = 8;
+
+thread_local! {
+    /// How many of the next `openat2` attempts of this thread answer `EAGAIN` without asking the kernel (a test hook; zero in the product).
+    static FORCED_EAGAIN: Cell<usize> = const { Cell::new(0) };
+    /// How many `openat2` attempts the last resolution through `openat2` on this thread made, forced ones included (read by a test hook).
+    static ATTEMPTS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Test hook: how many `openat2` attempts the last resolution through `openat2` on THIS thread made, the forced `EAGAIN` answers
+/// included. The product never calls it.
+#[doc(hidden)]
+pub fn attempts_for_tests() -> usize {
+    ATTEMPTS.with(Cell::get)
+}
+
+/// Test hook: the next resolution through `openat2` on THIS thread gets `EAGAIN` in place of the kernel's answer on its first `attempts`
+/// attempts; that resolution takes the whole count, so nothing is left for the one after it. Returns the count that was still left. A
+/// thread-local, so a count set by one test never reaches another test's thread. The product never calls it.
+#[doc(hidden)]
+pub fn force_eagain_for_tests(attempts: usize) -> usize {
+    FORCED_EAGAIN.with(|c| c.replace(attempts))
+}
+
+/// What [`force_answer_for_tests`] makes one `openat2` attempt answer in place of the kernel.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForcedAnswer {
+    /// The attempt fails with this errno.
+    Errno(Errno),
+    /// The attempt opens the entry the plain way (`openat` with `O_PATH`, no `RESOLVE` flags), so the read-back runs without `openat2`.
+    PlainOpen,
+}
+
+thread_local! {
+    /// The answer of the next `openat2` attempt of this thread after the forced `EAGAIN` answers (a test hook; `None` in the product).
+    static FORCED_ANSWER: Cell<Option<ForcedAnswer>> = const { Cell::new(None) };
+}
+
+/// Test hook: the next resolution through `openat2` on THIS thread gets `answer` in place of the kernel's answer on the first attempt
+/// after its forced `EAGAIN` answers ([`force_eagain_for_tests`]): an errno, or the entry opened the plain way, so that each answer of the
+/// kernel and the read-back of an opened path run on a host whose `openat2` is refused. That resolution takes the answer even when it
+/// makes no attempt (its root cannot be opened), so nothing is left for the one after it. `None` clears it. Returns the answer that was
+/// still left. A thread-local, so an answer set by one test never reaches another test's thread; no variable, setting or build flag turns
+/// it on, and the product never calls it.
+#[doc(hidden)]
+pub fn force_answer_for_tests(answer: Option<ForcedAnswer>) -> Option<ForcedAnswer> {
+    FORCED_ANSWER.with(|c| c.replace(answer))
+}
+
+/// One `openat2` attempt: the forced `EAGAIN` of the test hook while `forced` is above zero, then the forced `answer` once, else the kernel.
+fn openat2_attempt(
+    dir: &OwnedFd,
+    rest: &Path,
+    forced: &mut usize,
+    answer: &mut Option<ForcedAnswer>,
+) -> rustix::io::Result<OwnedFd> {
+    ATTEMPTS.with(|c| c.set(c.get() + 1));
+    if *forced > 0 {
+        *forced -= 1;
+        return Err(Errno::AGAIN);
+    }
+    match answer.take() {
+        Some(ForcedAnswer::Errno(errno)) => return Err(errno),
+        Some(ForcedAnswer::PlainOpen) => {
+            return openat(dir, rest, OFlags::PATH | OFlags::CLOEXEC, Mode::empty());
+        }
+        None => {}
+    }
+    openat2(
+        dir,
+        rest,
+        OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+    )
+}
 
 /// Which implementation resolves an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,12 +238,15 @@ impl Roots {
         };
         let resolved = match strategy {
             Strategy::Walk => walk_beneath(&root.canonical, &rest)?,
-            Strategy::Openat2 => {
-                openat2_beneath(&root.canonical, &rest)?.ok_or(Refusal::NoOpenat2)?
-            }
+            Strategy::Openat2 => match openat2_beneath(&root.canonical, &rest)? {
+                Kernel::Resolved(p) => p,
+                Kernel::NotAvailable => return Err(Refusal::NoOpenat2),
+                // The kernel could not decide; the walk applies the same rule (module text, issue 1285).
+                Kernel::KeptAsking => walk_beneath(&root.canonical, &rest)?,
+            },
             Strategy::Auto => match openat2_beneath(&root.canonical, &rest)? {
-                Some(p) => p,
-                None => walk_beneath(&root.canonical, &rest)?,
+                Kernel::Resolved(p) => p,
+                Kernel::NotAvailable | Kernel::KeptAsking => walk_beneath(&root.canonical, &rest)?,
             },
         };
         // The kernel has said it is beneath the root; this is the same fact read from the path we are about to hand on.
@@ -192,9 +285,24 @@ pub fn openat2_available() -> bool {
     })
 }
 
-/// The kernel's resolution of `rest` beneath `root` (a canonical directory). `Ok(None)`: not available here, or its answer cannot be read
-/// back; the caller walks instead.
-fn openat2_beneath(root: &Path, rest: &Path) -> Result<Option<PathBuf>, Refusal> {
+/// What the kernel made of an entry when it did not refuse it.
+enum Kernel {
+    /// The canonical path the kernel resolved.
+    Resolved(PathBuf),
+    /// `openat2` is not available here, or its answer cannot be read back.
+    NotAvailable,
+    /// The kernel answered `EAGAIN` on all [`EAGAIN_ATTEMPTS`] attempts: it could not decide, so the walk does.
+    KeptAsking,
+}
+
+/// The kernel's resolution of `rest` beneath `root` (a canonical directory). An `EAGAIN` (the kernel could not ensure that a `..` did not
+/// escape, because something renamed a directory while it looked) is asked again, up to [`EAGAIN_ATTEMPTS`] attempts in all, and then
+/// reported as [`Kernel::KeptAsking`]; every other answer keeps its own meaning.
+fn openat2_beneath(root: &Path, rest: &Path) -> Result<Kernel, Refusal> {
+    // The test hooks' count and answer are this resolution's alone, whatever happens below.
+    let mut forced = FORCED_EAGAIN.with(|c| c.replace(0));
+    let mut answer = FORCED_ANSWER.with(Cell::take);
+    ATTEMPTS.with(|c| c.set(0));
     let dir = match open(
         root,
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -202,25 +310,26 @@ fn openat2_beneath(root: &Path, rest: &Path) -> Result<Option<PathBuf>, Refusal>
     ) {
         Ok(fd) => fd,
         Err(Errno::NOENT | Errno::NOTDIR) => return Err(Refusal::Unreadable),
-        Err(_) => return Ok(None),
+        Err(_) => return Ok(Kernel::NotAvailable),
     };
-    match openat2(
-        &dir,
-        rest,
-        OFlags::PATH | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
-    ) {
-        Ok(fd) => {
-            let link = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).ok();
-            Ok(link.filter(|p| p.is_absolute() && !p.to_string_lossy().ends_with(" (deleted)")))
-        }
-        // The system call itself is not there, or a filter does not allow it, or the kernel does not know a flag.
-        Err(Errno::NOSYS | Errno::PERM | Errno::INVAL) => Ok(None),
-        Err(Errno::XDEV | Errno::LOOP) => Err(Refusal::Outside),
-        Err(Errno::NOENT | Errno::NOTDIR) => Err(Refusal::Missing),
-        Err(_) => Err(Refusal::Unreadable),
+    for _ in 0..EAGAIN_ATTEMPTS {
+        return match openat2_attempt(&dir, rest, &mut forced, &mut answer) {
+            Ok(fd) => {
+                let link = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).ok();
+                Ok(link
+                    .filter(|p| p.is_absolute() && !p.to_string_lossy().ends_with(" (deleted)"))
+                    .map_or(Kernel::NotAvailable, Kernel::Resolved))
+            }
+            // RESOLVE_BENEATH and a `..` raced with a rename somewhere on the machine: openat2(2) says the caller may retry.
+            Err(Errno::AGAIN) => continue,
+            // The system call itself is not there, or a filter does not allow it, or the kernel does not know a flag.
+            Err(Errno::NOSYS | Errno::PERM | Errno::INVAL) => Ok(Kernel::NotAvailable),
+            Err(Errno::XDEV | Errno::LOOP) => Err(Refusal::Outside),
+            Err(Errno::NOENT | Errno::NOTDIR) => Err(Refusal::Missing),
+            Err(_) => Err(Refusal::Unreadable),
+        };
     }
+    Ok(Kernel::KeptAsking)
 }
 
 /// One component still to be resolved.

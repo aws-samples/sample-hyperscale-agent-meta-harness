@@ -1,0 +1,17 @@
+{
+  "transcripts": "gave_up_no_change",
+  "gap_ms": 200,
+  "repeat_last": true,
+  "rounds": [
+    {
+      "text": "Should percent_change return a fraction or a percent? I cannot tell from the task.",
+      "tools": [
+        {
+          "title": "read_files: src/calc.py",
+          "kind": "read"
+        }
+      ],
+      "iterations": 3
+    }
+  ]
+}

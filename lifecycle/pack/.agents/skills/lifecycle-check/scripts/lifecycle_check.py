@@ -7,7 +7,8 @@ AGENTS.md and README) and the git history, and prints one line per check:
   LC-1 research    .ham/research/*.md: Question, Sources, Findings with labels, Decision
   LC-2 context     .ham/context/INDEX.md: origin, date, sha256, licence per row; hashes recompute; size caps
   LC-3 red-first   .ham/lifecycle/red/*.txt: a failing run kept for each behavior; a test-only commit before the first code commit
-  LC-4 tests-kept  no test file deleted, no skip added, no fall in the number of assertions (commits that start "test-fix:" are exempt)
+  LC-4 tests-kept  no test file deleted, no skip added (a guarded NOT RUN: skip call is named), no assertions lost: with a base, none below its level
+                   and none but the run's own; with none, none below the peak ("test-fix:" commits are exempt)
   LC-5 build-test  .ham/lifecycle/LOG.md: well formed, last test run green (this script, the scanner kit and a run noted (at BASE) are no test run), written after the last code commit, no uncommitted code
   LC-6 loop        .ham/lifecycle/GOAL.md: five labelled lines and numbered checks that name a command; a BLOCKED ending names what is missing
   LC-7 delivery    root AGENTS.md (build and test), README.md (run), last commit message (what, why, evidence); a goal card that says to write no AGENTS.md
@@ -71,6 +72,10 @@ SCRIPT_EXT, SCRIPT_TEST_PREFIX = (".sh", ".bash", ".py"), ("test-", "check-", "c
 SCRIPT_TEST_STEMS = ("test", "tests", "check", "verify", "run-tests", "run_tests")
 SKIP = re.compile(r"@pytest\.mark\.(?:skip|xfail)|pytest\.(?:skip|xfail)\(|unittest\.skip|@skip\b|\bxfail\b|\.only\(|\bxit\(|\bxdescribe\(|"
                   r"\b(?:it|test|describe)\.skip\b|@Ignore\b|@Disabled\b|\bt\.Skip(?:Now)?\(|#\[ignore\]|\bskipTest\(")
+SHELL_EXT, QUOTED = (".sh", ".bash", ".zsh", ".ksh", ".fish"), re.compile(r"([\"'`])(?:\\.|(?!\1)[^\\])*\1")
+NOT_RUN_CALL = re.compile(r"""(?:\bskipTest|pytest\.skip|\bt\.Skip)\(\s*(?:(?:reason|msg)\s*=\s*)?[A-Za-z]*["'`]NOT RUN:""")  # the call's message, maybe as reason= or msg=; t.SkipNow( has none
+TOOL_LOOKUP = re.compile(r"\bwhich\(|\bcommand -v\b|\b(?:exec|os)\.LookPath\(")
+TOOL_MISSING = re.compile(r"""\bis\s+None\b|==\s*None\b|\bnot\s+(?:shutil\.)?which\(|!=\s*nil\b|==\s*(?:""|'')|!=\s*0\b""")
 ASSERTION = re.compile(r"\bassert\w*|\bexpect\s*\(")
 SECRETS = [
     ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
@@ -473,41 +478,73 @@ def check_red_first(root: Path, commits: list, start: int = 0) -> tuple:
         len(records), commits[tests_only[0]].sha[:7] if tests_only else "-", commits[code_at].sha[:7], mixed))
 
 
-def test_changes(root: Path, start: int = 0) -> tuple:
+def reports_not_run(line: str, before) -> bool:
+    """An added skip line of NOT RUN calls only, right after the added line `before` (or None), which finds the tool missing."""
+    return bool(NOT_RUN_CALL.search(line) and not SKIP.search(NOT_RUN_CALL.sub(" ", line)) and before
+                and TOOL_LOOKUP.search(before) and TOOL_MISSING.search(before))
+
+
+def test_changes(root: Path, start: int = 0, facts: dict = None) -> tuple:
     """(deleted test files, skip markers added, assertion count after each commit, test lines seen) over the history, from `git log -p`.
-    Deletions and skips are reported for the commits from index `start` on; the count includes the commits before it. The patch is read a line at a
-    time, so the memory follows its longest line."""
+    Deletions and skips count from commit `start` on, assertions over all. It fills `facts`: "not_run", skip calls that say NOT RUN (no skip),
+    and "own", after each commit the assertions the run removed that it had added to the same file."""
     proc = subprocess.Popen(["git", "-C", str(root), "-c", "core.quotepath=false", "log", "--topo-order", "--reverse", "-p", "-U0", "--no-color",  # nosec B603: argument list, no shell; B607: git on PATH
                              "--no-ext-diff", "--no-renames", "--format=@@@%H%x09%s"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    deleted, skipped, totals = [], [], []
-    running, path, exempt, sha, seen_test, index, tested = 0, None, False, "", False, -1, False
+    deleted, skipped, totals, not_run, own = [], [], [], [], []
+    running, path, exempt, sha, seen_test, index, tested, before, prev = 0, None, False, "", False, -1, False, None, None
+    added, gone, mine = {}, [], {}  # assertion lines: added and removed by this commit, added by the run before
+
+    def settle() -> None:
+        totals.append(running)
+        mine_gone = 0
+        for text in gone:
+            if added.get(text, 0) > 0:  # moved
+                added[text] -= 1
+            elif mine.get(text, 0) > 0:
+                mine[text] -= 1
+                mine_gone += 1
+        own.append((own[-1] if own else 0) + max(0, mine_gone - sum(added.values())))
+        for text, n in added.items():
+            mine[text] = mine.get(text, 0) + n
+        added.clear(), gone.clear()
     for line in (t for raw in proc.stdout for t in raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").split("\n")):
+        if line:  # the added line before this one, in its hunk
+            prev, before = before, line if line.startswith("+") and not line.startswith("+++") else None
         if line.startswith("@@@"):
             if sha:
-                totals.append(running)
+                settle()
             sha, _, subject = line[3:].partition("\t")
             exempt, path, index, tested = subject.startswith("test-fix:"), None, index + 1, False
         elif line.startswith("diff --git "):
             path = line.rsplit(" b/", 1)[-1]
-            tested = is_test(path)
+            tested, low = is_test(path), path.lower()
         elif line.startswith("deleted file mode") and tested and not exempt and index >= start:
             deleted.append("%s (%s)" % (path, sha[:7]))
         elif tested and not exempt and line and line[0] in "+-" and not line.startswith(("+++", "---")):
             seen_test = seen_test or index >= start
-            if line[0] == "+" and SKIP.search(line) and index >= start:
-                skipped.append("%s (%s)" % (path, sha[:7]))
+            if line[0] == "+" and index >= start and not low.endswith(SHELL_EXT) and SKIP.search(QUOTED.sub("''", line) if low.endswith(tuple(CODE_EXT)) else line):
+                (not_run if reports_not_run(line, prev) else skipped).append("%s (%s)" % (path, sha[:7]))
             if ASSERTION.search(line):
                 running += 1 if line[0] == "+" else -1
+                if index >= start:
+                    text = hashlib.sha256((path + "\n" + line[1:].strip()).encode()).digest()
+                    if line[0] == "+":
+                        added[text] = added.get(text, 0) + 1
+                    else:
+                        gone.append(text)
     proc.stdout.close()
     if proc.wait() != 0:
         return [], [], [], False
     if sha:
-        totals.append(running)
+        settle()
+    if facts is not None:
+        facts.update(not_run=not_run, own=own)
     return deleted, skipped, totals, seen_test
 
 
 def check_tests_kept(root: Path, commits: list, start: int = 0) -> tuple:
-    deleted, skipped, totals, seen = test_changes(root, start)
+    facts = {"not_run": [], "own": []}
+    deleted, skipped, totals, seen = test_changes(root, start, facts)
     if not seen and not deleted:
         return "NA", "no test file in the history"
     problems = []
@@ -516,9 +553,19 @@ def check_tests_kept(root: Path, commits: list, start: int = 0) -> tuple:
     if skipped:
         problems.append("skip or xfail added: %s" % ", ".join(skipped[:3]))
     window = totals[max(start - 1, 0):]  # the level the project had when the run began, then each commit of the run
-    if window and window[-1] < max(window):
-        problems.append("assertions fell from %d to %d" % (max(window), window[-1]))
-    return verdict(problems, "%d assertion(s) now; no test file deleted; no skip added" % (totals[-1] if totals else 0))
+    # With a base the run may remove its own assertions (put back, the count must not fall), never below the base level.
+    kept = [t + o for t, o in zip(window, facts["own"][start - 1:])] if start else window
+    level = ""
+    if start and window and window[-1] < window[0]:
+        problems.append("assertions fell from %d at the base to %d" % (window[0], window[-1]))
+    elif window and window[-1] < max(window):
+        if kept[-1] < max(kept):
+            problems.append("assertions fell from %d to %d" % (max(window), window[-1]))
+        level = " (%d at the base, peak %d)" % (window[0], max(window))
+    ok = "%d assertion(s) now%s; no test file deleted; no skip added" % (totals[-1] if totals else 0, level)
+    if facts["not_run"]:
+        ok += "; %d skip call(s) report NOT RUN: %s" % (len(facts["not_run"]), ", ".join(facts["not_run"][:3]))
+    return verdict(problems, ok)
 
 
 def parse_log(text: str) -> tuple:

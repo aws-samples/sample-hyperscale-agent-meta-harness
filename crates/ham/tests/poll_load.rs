@@ -5,6 +5,8 @@
 
 #[allow(unused_imports)]
 use crate::support;
+#[allow(unused_imports)]
+use crate::thread_clock;
 
 use ham::api::{Api, Retry};
 use ham::https::HttpsPlane;
@@ -19,6 +21,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use support::{Fake, REGION, creds};
+use thread_clock::ThreadClock;
 
 fn api(fake: &Fake) -> Api<HttpsPlane> {
     Api::new(Arc::new(
@@ -108,20 +111,23 @@ async fn a_quiet_watch_reads_at_least_five_times_fewer_shards_than_the_all_shard
     let window = Duration::from_millis(1500);
     let base = Duration::from_millis(20);
 
-    // The old loop: every shard on every cycle, the same base wait.
+    // The old loop: every shard on every cycle, the same base wait. The window is read on the clock of the test's thread.
     let old_run = new_run(&fake, "quiet old loop").await;
     let (a, mut state) = (api(&fake), RunState::new(&old_run));
-    let started = Instant::now();
+    let started = ThreadClock::start();
     while started.elapsed() < window {
         a.poll(&mut state).await.unwrap();
         tokio::time::sleep(base).await;
     }
     let old = reads(&fake, &old_run);
 
-    // The watch over the same quiet window.
+    // The watch over the same quiet window, on the same clock.
     let run = new_run(&fake, "quiet watch").await;
     let (_out, h) = spawn_watch(&fake, &run, base);
-    tokio::time::sleep(window).await;
+    let watched = ThreadClock::start();
+    while watched.elapsed() < window {
+        tokio::time::sleep(base).await;
+    }
     let new = reads(&fake, &run);
     finish(&fake, &run, h).await;
 

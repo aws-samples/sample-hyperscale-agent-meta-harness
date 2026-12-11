@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced, not executed (bash 3.2 or later; no `readlink -f` and no `realpath`, which macOS lacks): the canonical form of a path and the question "is this
 # file below that directory". scripts/node.sh uses it to decide which files its container needs a mount for, and its tests pin it.
 #

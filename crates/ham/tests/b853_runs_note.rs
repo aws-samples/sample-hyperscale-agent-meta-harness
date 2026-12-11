@@ -1,6 +1,6 @@
 //! The note under the Runs table says what the service says about the session of the selected run: `cancel recorded` when
-//! the user's cancel is recorded, else `session silent since HH:MM UTC`. The STATUS cell is 14 columns wide and keeps the status word; the
-//! note is the row that already says what the selected run waits for. The client's clock is not asked.
+//! the user's cancel is recorded, else `session silent since HH:MM UTC`. The STATUS cell is 14 columns wide and holds the short words of
+//! the gap; the note is the row that says the whole words. The client's clock is not asked.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]

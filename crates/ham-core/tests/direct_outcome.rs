@@ -82,6 +82,7 @@ fn card() -> FinalCard {
             tokens: 123_456,
             usd: Some(1.25),
             unreported_sessions: 0,
+            cost: Default::default(),
         }),
         label_missing_after: None,
         tests: None,
@@ -221,6 +222,7 @@ fn the_direct_card_prints_the_usage_the_stage_reported_and_no_line_when_it_repor
                 tokens: 9_000,
                 usd: None,
                 unreported_sessions: 0,
+                cost: Default::default(),
             }),
             ..card()
         },

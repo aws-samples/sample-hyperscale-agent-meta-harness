@@ -51,10 +51,9 @@ teardown goes on; the inventory shows what it left):
    alarms; CloudWatch dashboards hamh-<stage>-* and Logs Insights saved queries hamh-<stage>/*, which
    take no tags (the name is the ownership proof, as for service-made log groups).
 6. Deferred retry: a stack still present is deleted again; when its failed resources are IAM
-   roles, they are retained so the stack can go. Testacct's IAM deletion protection refuses an Testacct session the
-   deletion of a role used in the last 24 hours: such a role is named with its last use (get-role RoleLastUsed) and
-   "deletable after about <24 hours later>", kept in the record's measurements.kept, and stays in the inventory until a
-   later run.
+   roles, they are retained so the stack can go. Testacct's IAM deletion protection refuses an Testacct session the deletion of a role
+   used in the last 24 hours: such a role is named with its last use (get-role RoleLastUsed) and "deletable after about <24 hours
+   later>", kept in the record's measurements.kept, and stays in the inventory until a later run.
 
 E2E repositories (full and --e2e-only): each CodeCommit repository hamh-e2e-* tagged for the stage
 whose evidence copy is complete (TEARDOWN_EVIDENCE_DIR/e2e/codecommit/<repo>/ holding
@@ -79,7 +78,8 @@ KMS keys pending deletion counted apart; AgentCore runtimes and gateways by name
 domains; Network Firewall firewalls; the stage VPC and its NAT gateways, addresses, VPC endpoints
 and network interfaces (by tag and by VPC ID); log groups by the three prefixes;
 the recorded CDK asset objects and images; IAM roles (path /hamh/<stage>/ and name hamh-<stage>-*,
-tagged); Route 53 Resolver query log configs by name and their associations by VPC ID; CodeCommit
+tagged) and the customer managed policies named hamh-<stage>-*;
+Route 53 Resolver query log configs by name and their associations by VPC ID; CodeCommit
 hamh-e2e-* repositories tagged for the stage; the prcheck project; EventBridge rules hamh-<stage>-*;
 dashboards hamh-<stage>-* and saved queries hamh-<stage>/* by name (trails and alarms are tagged).
 Each remaining resource prints `INVENTORY <region> <id>`; the last line is
@@ -1209,6 +1209,26 @@ class Teardown:
                 out.append(r)
         return out
 
+    def policies(self) -> list[dict]:
+        """Issue 457: the stage's customer managed policies, named hamh-<stage>-* (the delivery stack's
+        `hamh-<stage>-repo-gateway-follow-up`). CloudFormation cannot tag a managed policy, so the name is the proof of the stage, as
+        for the dashboards; the stack deletes the policy with the repo-gateway role, and one it left behind is counted here."""
+        doc = self.read("iam", "list-policies", "--scope", "Local") or {}
+        return sorted((p for p in doc.get("Policies", []) if p["PolicyName"].startswith(self.p + "-")), key=lambda p: p["PolicyName"])
+
+    def delete_policies(self) -> None:
+        """Each leftover policy of `policies`: detached from its roles, its versions other than the default deleted, then deleted."""
+        for p in self.policies():
+            arn = p["Arn"]
+            for r in (self.read("iam", "list-entities-for-policy", "--policy-arn", arn, missing=("NoSuchEntity",)) or {}).get("PolicyRoles", []):
+                self.act(f"detach-role-policy {r['RoleName']} {arn}", "iam", "detach-role-policy", "--role-name", r["RoleName"],
+                         "--policy-arn", arn, ok_if=("NoSuchEntity",))
+            for v in (self.read("iam", "list-policy-versions", "--policy-arn", arn, missing=("NoSuchEntity",)) or {}).get("Versions", []):
+                if not v.get("IsDefaultVersion"):
+                    self.act(f"delete-policy-version {arn} {v['VersionId']}", "iam", "delete-policy-version", "--policy-arn", arn,
+                             "--version-id", v["VersionId"], ok_if=("NoSuchEntity",))
+            self.act(f"delete-policy {arn}", "iam", "delete-policy", "--policy-arn", arn, ok_if=("NoSuchEntity",))
+
     def delete_roles(self) -> None:
         for r in self.roles():
             name = r["RoleName"]
@@ -1251,6 +1271,7 @@ class Teardown:
                 self.stack_storage(stack)
                 self.cdk_destroy(stack)
         self.delete_roles()
+        self.delete_policies()
 
     def restore_invocation_logging(self) -> None:
         """deploy.sh wrote the state it found to SSM /hamh/<stage>/invocation-logging-prior
@@ -1413,6 +1434,7 @@ class Teardown:
         for label, fn in (("AgentCore", agentcore), ("CodeArtifact", codeartifact), ("Network Firewall", firewalls),
                           ("EC2", network), ("log groups", log_groups),
                           ("CDK assets", assets), ("IAM", lambda: [add("global", r["Arn"]) for r in self.roles()]),
+                          ("IAM policies", lambda: [add("global", p["Arn"]) for p in self.policies()]),
                           ("Route 53 Resolver", resolver), ("CodeCommit", lambda: [add(self.home, arn) for _, arn in self.e2e_repos()]),
                           ("CodeBuild project", prcheck), ("EventBridge", lambda: [add(self.home, r["Arn"]) for r in self.rules()]),
                           ("CloudWatch dashboards", lambda: [add(self.home, d["DashboardArn"]) for d in self.dashboards()]),

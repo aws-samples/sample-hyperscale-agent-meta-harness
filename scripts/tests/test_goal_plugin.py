@@ -4,7 +4,7 @@ Cline's own goal plugin runs the goal loop by default. Its folder is not in the 
 source and its licence from cline/plugins and createTool from the Cline source at their pins, bundles them with the pinned esbuild and checks the five
 files against `engine/plugins/lock.json` before the image is built (images/codebuild/worker-python.yml). The harness's own observer
 (`engine/plugins/harness-rounds/index.js`) stays in the tree. These cases hold the tracked files and the lock to each other, the lock to the sources and
-the recipe (offline), the observer to its two hooks, the image build to the fetch, the verification and the 14 checks of the plugin's state machine, and
+the recipe (offline), the observer to its two hooks, the image build to the fetch, the verification and the 15 checks of the plugin's state machine, and
 the engine pin to the Cline tag. The bundle itself is checked by Node when `HAMH_GOAL_BUNDLE_DIR` names a folder `engine-fetch build` made.
 """
 
@@ -169,14 +169,14 @@ class BundleCase(unittest.TestCase):
         for forbidden in ("fetch(", "node:http", "node:https", "node:net", "child_process", "XMLHttpRequest", "WebSocket"):
             self.assertNotIn(forbidden, text)
 
-    def test_the_bundle_passes_the_14_checks_of_the_plugins_state_machine(self) -> None:
+    def test_the_bundle_passes_the_15_checks_of_the_plugins_state_machine(self) -> None:
         if shutil.which("docker") is None:
             self.skipTest("docker is not installed: scripts/node.sh cannot run Node")
         out = node("engine/plugins/build/plugin-unit.mjs", str(self.dir / "goal" / "index.js"))
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         res = unit_results(out)
         self.assertEqual([r for r in res["results"] if not r["ok"]], [])
-        self.assertEqual(len(res["results"]), 14)
+        self.assertEqual(len(res["results"]), 15)
         self.assertTrue(res["allOk"])
 
 
@@ -218,7 +218,7 @@ class ImageCase(unittest.TestCase):
         self.assertIn("--platform linux-arm64", lines[fetch])
         self.assertNotIn("npx", BUILDSPEC)
 
-    def test_the_build_spec_runs_the_14_checks_and_the_observer_checks_in_the_built_image(self) -> None:
+    def test_the_build_spec_runs_the_15_checks_and_the_observer_checks_in_the_built_image(self) -> None:
         self.assertIn("plugin-unit.mjs", BUILDSPEC)
         self.assertIn("observer-unit.mjs", BUILDSPEC)
         run = next(ln for ln in BUILDSPEC.splitlines() if "plugin-unit.mjs" in ln)

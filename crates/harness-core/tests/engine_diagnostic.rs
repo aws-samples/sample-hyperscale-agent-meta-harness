@@ -3108,3 +3108,78 @@ fn a_token_scheme_word_followed_by_a_spaced_secret_key_is_a_word_and_the_key_kee
         assert!(out.contains(key), "the key lost its name: {out}");
     }
 }
+
+/// Two stand-ins of GitHub's stateless installation token: the `ghs_` prefix and a JWT of three segments (two dots), 524 characters,
+/// one with a header of letters and digits and one whose segments also hold `-` and `_`. Built from pieces at run time.
+fn i1274_stand_ins() -> Vec<String> {
+    let head = ["ey", "J"].concat();
+    let prefix = ["g", "hs_"].concat();
+    let body = |n: usize, seed: usize| -> String {
+        "aB3-dE5_gH7jK9mN1pQ3-sT5vW7_yZ2cF4hJ6kL8"
+            .chars()
+            .cycle()
+            .skip(seed)
+            .take(n)
+            .collect()
+    };
+    let header: String = "Qw4Er5Ty6".chars().cycle().take(33).collect();
+    vec![
+        format!(
+            "{prefix}{head}{header}.{head}{}.{}",
+            body(137, 1),
+            body(342, 2)
+        ),
+        format!(
+            "{prefix}{head}{}.{head}{}.{}",
+            body(33, 3),
+            body(137, 4),
+            body(342, 5)
+        ),
+    ]
+}
+
+#[test]
+fn i1274_the_scrub_leaves_no_part_of_a_github_token_of_the_jwt_form() {
+    let mut wrong = Vec::new();
+    for (n, tok) in i1274_stand_ins().iter().enumerate() {
+        assert!(tok.len() > 500 && tok.matches('.').count() == 2);
+        for (place, raw) in [
+            (
+                "prose",
+                format!("Error: push refused for {tok} at the remote\n"),
+            ),
+            (
+                "url query",
+                format!("GET https://api.example.com/r?token={tok}&page=2 failed\n"),
+            ),
+            (
+                "json string",
+                format!("{{\"text\": \"{tok}\", \"n\": 1}}\n"),
+            ),
+            (
+                "full stop",
+                format!("Error: the runner pushed with {tok}.\n"),
+            ),
+        ] {
+            let out = scrub(raw.as_bytes(), false).joined();
+            if !out.contains("<redacted>") || out.len() < 12 {
+                wrong.push(format!(
+                    "stand-in {n}, {place}: the line was not kept with the token hidden (length {})",
+                    out.len()
+                ));
+            }
+            let hits: Vec<usize> = (0..=tok.len() - 8)
+                .filter(|k| out.contains(&tok[*k..*k + 8]))
+                .collect();
+            if let (Some(a), Some(b)) = (hits.first(), hits.last()) {
+                wrong.push(format!(
+                    "stand-in {n}, {place}: {} of {} 8-character pieces visible, offsets {a} to {}",
+                    hits.len(),
+                    tok.len() - 7,
+                    b + 8
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("; "));
+}

@@ -647,7 +647,81 @@ def cmd_update(args: argparse.Namespace, root: Path, registry: Dict[str, es.Sour
 def cmd_check(args: argparse.Namespace, root: Path, registry: Dict[str, es.Source], fetcher: Fetcher) -> int:
     import engine_recipes as er
 
-    return er.main_check(root, registry)
+    results = er.check_all(root, registry)
+    codex = codex_pair_problems(root, registry)
+    if codex is not None:
+        results.insert(2, (CODEX_PAIR_CHECK, codex))
+    bad = 0
+    for name, problems in results:
+        if problems:
+            bad += 1
+            print("ENGINE-FETCH-CHECK FAIL %s" % name)
+            for p in problems:
+                print("  " + p)
+        else:
+            print("ok %s" % name)
+    if bad:
+        print("ENGINE-FETCH-CHECK FAIL %d of %d check(s)" % (bad, len(results)))
+        return LINT
+    print("ENGINE-FETCH-CHECK PASS %d checks" % len(results))
+    return OK
+
+
+# ---- the Codex pair -----------------------------------------------------------------
+
+CODEX_PAIR_CHECK = "codex and codex-acp pins agree with engine/lock.toml and the pair rule"
+CODEX_TARGET = "linux-arm64"  # the platform of the worker image, the one engine/lock.toml [codex] records
+
+
+def codex_pair_problems(root: Path, registry: Dict[str, es.Source]) -> Optional[List[str]]:
+    """Codex reaches the ACP client through its adapter codex-acp: one engine, two artifacts, two source files. Both equal their engine/lock.toml tables
+    ([codex]: version, target, asset, assetSha256, binarySha256; [codex-acp]: version, asset, assetSha256, bundleSha256), and the pair moves together:
+    [codex-acp] codexVersion, the Codex the adapter was built against, equals the Codex version. None when neither source nor lock table exists, so a
+    tree without Codex keeps the checks it had."""
+    out = []  # type: List[str]
+    try:
+        lock = es.parse((Path(root) / "engine" / "lock.toml").read_text(encoding="utf-8"), "engine/lock.toml")
+    except (OSError, UnicodeDecodeError, es.SourceError) as e:
+        lock = {}
+        out.append("engine/lock.toml: %s" % e)
+    cx, acp = registry.get("codex"), registry.get("codex-acp")
+    lk_c = lock.get("codex") if isinstance(lock.get("codex"), dict) else None
+    lk_a = lock.get("codex-acp") if isinstance(lock.get("codex-acp"), dict) else None
+    if cx is None and acp is None and lk_c is None and lk_a is None and not out:
+        return None
+    for missing, what in ((cx, "engine/sources/codex.toml is missing"), (acp, "engine/sources/codex-acp.toml is missing"),
+                          (lk_c, "engine/lock.toml has no [codex] table"), (lk_a, "engine/lock.toml has no [codex-acp] table")):
+        if missing is None:
+            out.append(what)
+
+    def differ(table: str, lk: Dict[str, Any], src: es.Source, pairs: Tuple[Tuple[str, Any], ...]) -> None:
+        for key, mine in pairs:
+            if lk.get(key) != mine:
+                out.append("engine/lock.toml [%s] %s is %r, engine/sources/%s has %r" % (table, key, lk.get(key), src.path.name, mine))
+
+    if cx is not None and lk_c is not None:
+        if lk_c.get("target") != CODEX_TARGET:
+            out.append("engine/lock.toml [codex] target is %r, the worker image is %s" % (lk_c.get("target"), CODEX_TARGET))
+        a = cx.asset(CODEX_TARGET)
+        differ("codex", lk_c, cx, (("version", cx.raw.get("version")), ("asset", a.get("url")), ("assetSha256", a.get("sha256")),
+                                   ("binarySha256", a.get("member_sha256"))))
+    if cx is not None:
+        # Every platform's asset is of the one release: a release tag in a URL (rust-v<version>) names the version of the file.
+        for plat, t in sorted(cx.table("assets").items()):
+            tags = re.findall(r"/rust-v([0-9][^/]*)/", str(t.get("url", "")) if isinstance(t, dict) else "")
+            if any(tag != cx.raw.get("version") for tag in tags):
+                out.append("engine/sources/codex.toml [assets.%s] url names release %s, the file pins version %r"
+                           % (plat, ", ".join(tags), cx.raw.get("version")))
+    if acp is not None and lk_a is not None:
+        a = acp.asset(CODEX_TARGET)
+        differ("codex-acp", lk_a, acp, (("version", acp.raw.get("version")), ("asset", a.get("url")), ("assetSha256", a.get("sha256")),
+                                        ("bundleSha256", a.get("member_sha256"))))
+    if lk_a is not None:
+        codex_version = (lk_c or {}).get("version") or (cx.raw.get("version") if cx is not None else None)
+        if lk_a.get("codexVersion") != codex_version:
+            out.append("engine/lock.toml [codex-acp] codexVersion is %r, the Codex of the pair is %r: the pair moves together, never one alone"
+                       % (lk_a.get("codexVersion"), codex_version))
+    return out
 
 
 def build_parser() -> argparse.ArgumentParser:

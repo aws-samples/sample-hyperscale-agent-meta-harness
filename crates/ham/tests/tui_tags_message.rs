@@ -280,12 +280,12 @@ fn tag_is_a_registered_remote_mutation_word() {
     let help = registry::help_text();
     assert!(help.contains("/tag"), "{help}");
     assert!(registry::popup("ta").iter().any(|p| p.name == "tag"));
-    // 29 words were built before it; with `/tag` they were 30, `/engine` is the 31st, `/retry` the 32nd, `/resume` the 33rd, `/update` the 34th, `/emptied` the 35th and `/decisions` (issue 1262) the 36th.
+    // 29 words were built before it; with `/tag` they were 30, `/engine` is the 31st, `/retry` the 32nd, `/resume` the 33rd, `/update` the 34th, `/emptied` the 35th, `/decisions` (issue 1262) the 36th and `/costs` (issue 21) the 37th.
     let built = registry::entries()
         .iter()
         .filter(|e| e.status == Availability::Built)
         .count();
-    assert_eq!(built, 36);
+    assert_eq!(built, 37);
 }
 
 #[test]

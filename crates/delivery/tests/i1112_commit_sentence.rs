@@ -32,6 +32,7 @@ const NO_CLAIM: &str = "The harness hosted the session, scanned the commits for 
 
 fn evidence() -> DirectEvidence {
     DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         copies: None,
         backend_version: None,

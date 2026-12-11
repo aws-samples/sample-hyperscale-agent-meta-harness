@@ -89,6 +89,7 @@ fn world() -> World {
 
 fn evidence() -> DirectEvidence {
     DirectEvidence {
+        refused_storage_writes: 0,
         message_before_review: None,
         copies: None,
         backend_version: None,
@@ -448,7 +449,9 @@ async fn a_symlink_stays_a_symlink_entry_that_holds_its_target() {
         0o100_000
     );
     assert_eq!(src["bin/run.sh"].1.map(|m| m & 0o777), Some(0o755));
-    // The manifest covers the link text, as it covers the bytes of every other entry.
+    // Issue 158: a link has no manifest line (an unzip program makes it a link, which `sha256sum -c` reads through); LINKS.json lists
+    // it with its exact target and the manifest covers LINKS.json. This assertion took the place of the one that pinned the link's
+    // manifest line to the SHA-256 of its link text.
     let top = top_dir(REPO, RUN, &w.head) + "/";
     let files: BTreeMap<String, Vec<u8>> = entries(&zip)
         .into_iter()
@@ -456,7 +459,21 @@ async fn a_symlink_stays_a_symlink_entry_that_holds_its_target() {
         .collect();
     let manifest = String::from_utf8(files["MANIFEST.sha256"].clone()).unwrap();
     assert!(
-        manifest.contains(&format!("{}  src/link.py\n", sha256_hex(b"src/calc.py"))),
+        !manifest
+            .lines()
+            .any(|l| l.ends_with("  src/link.py") || l.ends_with("  src/srclink")),
+        "{manifest}"
+    );
+    let links: Vec<serde_json::Value> = serde_json::from_slice(&files["LINKS.json"]).unwrap();
+    assert!(
+        links.contains(&json!({"path": "src/link.py", "target": "src/calc.py"})),
+        "{links:?}"
+    );
+    assert!(
+        manifest.contains(&format!(
+            "{}  LINKS.json\n",
+            sha256_hex(&files["LINKS.json"])
+        )),
         "{manifest}"
     );
 }

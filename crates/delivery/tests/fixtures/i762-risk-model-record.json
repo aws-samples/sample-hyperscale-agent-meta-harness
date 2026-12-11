@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "runId": "01M4X3Q7R9S0V1W2X3Y4Z5A6B7",
+  "base": {
+    "kind": "commit",
+    "sha": "1111111111111111111111111111111111111111"
+  },
+  "headSha": "2222222222222222222222222222222222222222",
+  "policySha256": "4444444444444444444444444444444444444444444444444444444444444444",
+  "fixedEvaluator": "delivery-risk/1",
+  "evaluator": "risk-model/3",
+  "advisory": true,
+  "state": "scored",
+  "reason": null,
+  "prompt": {
+    "sha256": "d6cbeffb518c602740fd7dbf2faab93755b6e41af60fd0c8765daf9d7a17bbd9"
+  },
+  "answerSchemaSha256": "f73bb6179551f00f116ec672f43c22c0f68eb4cd0a45e3ebd29d07479eecbe3a",
+  "model": {
+    "id": "us.anthropic.claude-haiku-5-5",
+    "region": "us-east-1",
+    "maxTokens": 1500,
+    "stop": "</scores>"
+  },
+  "judged": [
+    "blast-radius",
+    "reversibility",
+    "spec-ambiguity",
+    "verification-gaps",
+    "architectural-novelty"
+  ],
+  "uncertainFloor": 1,
+  "dimensions": [
+    {
+      "id": "blast-radius",
+      "score": 1,
+      "uncertain": false,
+      "supported": true,
+      "evidence": [
+        "Only the calculator module changes."
+      ],
+      "paths": [
+        "src/calc.py"
+      ]
+    },
+    {
+      "id": "reversibility",
+      "score": 0,
+      "uncertain": false,
+      "supported": true,
+      "evidence": [
+        "A pure function; reverting the commit undoes it."
+      ],
+      "paths": [
+        "src/calc.py"
+      ]
+    },
+    {
+      "id": "spec-ambiguity",
+      "score": 2,
+      "uncertain": false,
+      "supported": true,
+      "evidence": [
+        "The request does not say what pct(0, b) returns."
+      ],
+      "paths": [
+        "src/calc.py"
+      ]
+    },
+    {
+      "id": "verification-gaps",
+      "score": 3,
+      "uncertain": false,
+      "supported": true,
+      "evidence": [
+        "pct is added with no test."
+      ],
+      "paths": [
+        "src/calc.py"
+      ]
+    },
+    {
+      "id": "architectural-novelty",
+      "score": 0,
+      "uncertain": false,
+      "supported": true,
+      "evidence": [
+        "One function in an existing module."
+      ],
+      "paths": [
+        "src/calc.py"
+      ]
+    }
+  ],
+  "ignored": []
+}

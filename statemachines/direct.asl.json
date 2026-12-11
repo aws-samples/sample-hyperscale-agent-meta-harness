@@ -475,10 +475,48 @@
         {
           "Variable": "$.validated.result.pass",
           "BooleanEquals": true,
-          "Next": "HasPr"
+          "Next": "ScoreRisk"
         }
       ],
       "Default": "Repair"
+    },
+    "ScoreRisk": {
+      "Type": "Task",
+      "Comment": "Issue 762: run-session asks the utility model once for bounded scores of the judged dimensions of the fixed risk report and writes the record the packager merges. Advisory: its answer is dropped, and every failure goes on to the delivery.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${RunSessionArn}",
+        "Payload": {
+          "op": "score-risk",
+          "runId.$": "$.runId",
+          "headSha.$": "$.plan.result.validate.headSha"
+        }
+      },
+      "ResultPath": null,
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": null,
+          "Next": "HasPr"
+        }
+      ],
+      "Next": "HasPr"
     },
     "Repair": {
       "Type": "Task",

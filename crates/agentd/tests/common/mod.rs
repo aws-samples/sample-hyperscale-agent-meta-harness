@@ -171,7 +171,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 ///
 /// The goal plugin is not in the repository: `scripts/engine-fetch build goal-plugin` fetches and bundles it when the image is built.
 /// These tests place files, check them against a lock, and supervise a loop. They never run the plugin's JavaScript, which the image
-/// build checks with the 14 checks of `engine/plugins/build/plugin-unit.mjs`. So `goal/` holds the five stand-in files of [`GOAL_STAND_IN`],
+/// build checks with the 15 checks of `engine/plugins/build/plugin-unit.mjs`. So `goal/` holds the five stand-in files of [`GOAL_STAND_IN`],
 /// `harness-rounds/` is the repository's own observer plugin, and `lock.json` lists the SHA-256 of all seven files. The observer's hashes are read
 /// back against the tracked `engine/plugins/lock.json`, so the real lock stays under test.
 pub fn plugin_folder() -> PathBuf {

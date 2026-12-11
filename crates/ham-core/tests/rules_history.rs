@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// SHA-256 of the current `assets/default-rules.md`. A change to that file fails the test below until the text it replaces is in
 /// `fixtures/rules/default-earlier/` and its hash is in the history; then this value moves to the new text.
-const CURRENT_SHA256: &str = "516af9a9acc262710a61b162df517d7dc260bfe3d48f5c30ec6d52bd458c0443";
+const CURRENT_SHA256: &str = "a474f67e61032363b167a6b9bf8669d0a88bfd1b56c789f26cd8a0e9108f5b8a";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
