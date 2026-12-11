@@ -80,9 +80,12 @@ RUN --mount=type=bind,source=build,target=/build \
 
 # The Codex lock layer: Codex reads the system requirements file as a layer a session's config.toml cannot override, and the
 # engine's user (agent, in the uid mode) cannot write a file of root's, so the telemetry, update and feature switches it sets stay off
-# (images/worker-python/AGENTS.md). COPY's default owner is root; the RUN fails the build when the file or its folder is not root's
-# or the file is writable by anyone.
-COPY --chmod=0444 images/worker-python/codex/requirements.toml /etc/codex/requirements.toml
+# (images/worker-python/AGENTS.md). The folder is made first, root:root 0755, because a COPY that creates its destination folder leaves
+# that folder's mode to the builder (some give it the copy's --chmod mode); the file's owner and mode are then set outright. The last RUN
+# fails the build when the file or its folder is not root's or the file is writable by anyone.
+RUN install -d -o root -g root -m 0755 /etc/codex
+COPY images/worker-python/codex/requirements.toml /etc/codex/requirements.toml
+RUN chown root:root /etc/codex/requirements.toml && chmod 0444 /etc/codex/requirements.toml
 RUN test "$(stat -c '%U:%G %a' /etc/codex/requirements.toml)" = "root:root 444" && test "$(stat -c '%U:%G %a' /etc/codex)" = "root:root 755"
 
 RUN cd /opt/harness/bin \

@@ -6,6 +6,12 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.65] - 2026-12-11
+
+### Fixed
+
+- Updating a stage no longer fails while building the worker image.
+
 ## [5.64] - 2026-12-11
 
 ### Added
