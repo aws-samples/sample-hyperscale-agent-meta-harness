@@ -34,6 +34,8 @@ fn engine_row(id: &str, engine: &str, smoked: bool) -> Value {
     row["engine"] = json!(engine);
     row.as_object_mut().unwrap().remove("alternateRoutes");
     row.as_object_mut().unwrap().remove("default");
+    // Issue 277: the step after a content filter names a row of the Cline list, which this copy for another engine does not have.
+    row.as_object_mut().unwrap().remove("contentFilterNext");
     if smoked {
         row["smokeRecordId"] = json!(format!("b787:test:{engine}:{id}"));
         row["smokedAt"] = json!("2026-11-08T00:00:00Z");

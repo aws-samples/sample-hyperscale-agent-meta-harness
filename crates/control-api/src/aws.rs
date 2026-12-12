@@ -2115,6 +2115,9 @@ pub struct SfnExecution {
     /// Issue 1212: Service Quotas, for the tokens-per-minute quota of a model in the stage's own account (`Execution::tpm_quota`). Each call names the row's
     /// Region, so the client's own Region does not matter.
     pub quotas: aws_sdk_servicequotas::Client,
+    /// Issue 1283: CloudWatch, for the measured use of a model's tokens-per-minute quota (`Execution::tpm_use`). Each call names the row's Region.
+    /// `None` reads no metric: the model list leaves the member out.
+    pub metrics: Option<aws_sdk_cloudwatch::Client>,
     /// `/hamh/<stage>`: the deploy writes `<prefix>/deployment-digest` and
     /// `<prefix>/deployed-source-tree` after every stack is up.
     pub deployment_prefix: String,
@@ -2153,6 +2156,85 @@ fn start_error(
         StoreError::Refused(DisplayErrorContext(e).to_string())
     } else {
         unavailable(e)
+    }
+}
+
+impl SfnExecution {
+    /// Issue 1283: the highest one-minute value of `stat` of `metric` (`namespace`, one `dimension`) over the last `window_min` minutes, in
+    /// `region` (a per-call override of the client's Region); 0 for a window with no data. One GetMetricData, which takes no resource.
+    async fn highest_minute(
+        &self,
+        region: &str,
+        namespace: &str,
+        metric: &str,
+        dimension: (&str, &str),
+        stat: &str,
+        window_min: u32,
+    ) -> crate::quota::QuotaRead {
+        use crate::quota::QuotaRead;
+        use aws_sdk_cloudwatch::types::{Dimension, Metric, MetricDataQuery, MetricStat};
+        let Some(metrics) = &self.metrics else {
+            return QuotaRead::NotAsked;
+        };
+        let now = std::time::SystemTime::now();
+        let from = now - std::time::Duration::from_secs(u64::from(window_min) * 60);
+        let query = MetricDataQuery::builder()
+            .id("use")
+            .metric_stat(
+                MetricStat::builder()
+                    .metric(
+                        Metric::builder()
+                            .namespace(namespace)
+                            .metric_name(metric)
+                            .dimensions(
+                                Dimension::builder()
+                                    .name(dimension.0)
+                                    .value(dimension.1)
+                                    .build(),
+                            )
+                            .build(),
+                    )
+                    .period(60)
+                    .stat(stat)
+                    .build(),
+            )
+            .return_data(true)
+            .build();
+        let res = metrics
+            .get_metric_data()
+            .metric_data_queries(query)
+            .start_time(aws_sdk_cloudwatch::primitives::DateTime::from(from))
+            .end_time(aws_sdk_cloudwatch::primitives::DateTime::from(now))
+            .customize()
+            .config_override(
+                aws_sdk_cloudwatch::config::Builder::default()
+                    .region(aws_sdk_cloudwatch::config::Region::new(region.to_string())),
+            )
+            .send()
+            .await;
+        match res {
+            Ok(out) => {
+                let values = out
+                    .metric_data_results()
+                    .iter()
+                    .flat_map(|r| r.values().iter().copied());
+                QuotaRead::Value(values.filter(|v| v.is_finite()).fold(0.0, f64::max))
+            }
+            Err(e) => {
+                let code = e.as_service_error().and_then(|se| {
+                    use aws_sdk_cloudwatch::error::ProvideErrorMetadata;
+                    se.code().map(str::to_string)
+                });
+                QuotaRead::Unread(match code {
+                    Some(c) if c.contains("AccessDenied") => format!(
+                        "CloudWatch refused the read: the stage's role lacks cloudwatch:GetMetricData ({c})"
+                    ),
+                    Some(c) if c.contains("Throttl") => format!("the read was throttled ({c})"),
+                    Some(c) => format!("CloudWatch refused the read ({c})"),
+                    None => format!("no answer from CloudWatch: {}", DisplayErrorContext(e)),
+                })
+            }
+        }
     }
 }
 
@@ -2303,6 +2385,95 @@ impl Execution for SfnExecution {
         }
     }
 
+    async fn tpm_use(&self, region: &str, model: &str, window_min: u32) -> crate::quota::QuotaRead {
+        use harness_protocol::limits::{TPM_USE_DIMENSION, TPM_USE_METRIC, TPM_USE_NAMESPACE};
+        // Issue 1283: the Sum of each minute of the model's estimated quota use, in the row's Region; the highest minute is the use.
+        self.highest_minute(
+            region,
+            TPM_USE_NAMESPACE,
+            TPM_USE_METRIC,
+            (TPM_USE_DIMENSION, model),
+            "Sum",
+            window_min,
+        )
+        .await
+    }
+
+    async fn account_quota(&self, service: &str, code: &str) -> crate::quota::QuotaRead {
+        self.account_quota_of(service, code).await.into()
+    }
+
+    async fn account_quota_of(&self, service: &str, code: &str) -> crate::quota::AccountQuota {
+        use crate::quota::AccountQuota;
+        // Issue 1283: one GetServiceQuota of the one quota in the client's own Region, the stage's. Its answer names the quota's value, its unit
+        // and its period (review of issue 1283: the limit shows them and assumes no period of its own).
+        let res = self
+            .quotas
+            .get_service_quota()
+            .service_code(service)
+            .quota_code(code)
+            .send()
+            .await;
+        match res {
+            Ok(out) => match out.quota() {
+                Some(q) if q.value().is_some() => AccountQuota::Value {
+                    value: q.value().unwrap_or_default(),
+                    unit: q
+                        .unit()
+                        .filter(|u| !u.trim().is_empty())
+                        .map(str::to_string),
+                    period: q.period().and_then(|p| {
+                        let value = u32::try_from(p.period_value()?).ok()?;
+                        Some((value, p.period_unit()?.as_str().to_ascii_lowercase()))
+                    }),
+                },
+                _ => AccountQuota::Unread("Service Quotas answered no value".into()),
+            },
+            Err(e) => AccountQuota::Unread(match e.as_service_error() {
+                // The GetServiceQuota reference gives NoSuchResource for two cases: the service holds no such quota code, or the quota's
+                // applied value is not available (the quota is then not retrieved). The answer does not say which, so the reason names both.
+                Some(se) if se.is_no_such_resource_exception() => format!(
+                    "Service Quotas did not return quota {code} of service {service} in this Region: it holds no such quota code, or the quota's applied value is not available (NoSuchResourceException)"
+                ),
+                Some(se) if se.is_access_denied_exception() => format!(
+                    "Service Quotas refused the read: the stage's role lacks servicequotas:GetServiceQuota on {service} (AccessDeniedException)"
+                ),
+                Some(se) if se.is_too_many_requests_exception() => {
+                    "the read was throttled (TooManyRequestsException)".into()
+                }
+                Some(_) => "Service Quotas refused the read".into(),
+                None => format!("no answer from Service Quotas: {}", DisplayErrorContext(e)),
+            }),
+        }
+    }
+
+    async fn sessions_in_use(&self, window_min: u32) -> crate::quota::QuotaRead {
+        use harness_protocol::limits::{SESSIONS_DIMENSION, SESSIONS_METRIC, SESSIONS_NAMESPACE};
+        // Issue 1283: the highest minute of AgentCore's active sessions (statistic Maximum) in the stage's own Region.
+        let Some(region) = self.region() else {
+            return crate::quota::QuotaRead::Unread("the run machine names no Region".into());
+        };
+        let (dim, value) = SESSIONS_DIMENSION;
+        self.highest_minute(
+            &region,
+            SESSIONS_NAMESPACE,
+            SESSIONS_METRIC,
+            (dim, value),
+            "Maximum",
+            window_min,
+        )
+        .await
+    }
+
+    fn region(&self) -> Option<String> {
+        // The Region of the run machine (`arn:aws:states:<region>:...`), the stage's own.
+        self.state_machine_arn
+            .split(':')
+            .nth(3)
+            .filter(|r| !r.is_empty())
+            .map(str::to_string)
+    }
+
     async fn tpm_quota(&self, region: &str, code: &str) -> crate::quota::QuotaRead {
         use crate::quota::QuotaRead;
         // Issue 1212: one GetServiceQuota of the one quota, in the row's Region (a per-call override of the client's Region). GetAWSDefaultServiceQuota
@@ -2325,8 +2496,10 @@ impl Execution for SfnExecution {
             },
             Err(e) => {
                 let what = e.as_service_error().map(|se| {
+                    // The GetServiceQuota reference gives NoSuchResource for two cases, and the answer does not say which: the service
+                    // holds no such quota code, or the quota's applied value is not available.
                     if se.is_no_such_resource_exception() {
-                        "the account has no applied value, so the AWS default holds (NoSuchResourceException)"
+                        "Service Quotas did not return the quota: it holds no such quota code, or the quota's applied value is not available (NoSuchResourceException)"
                     } else if se.is_access_denied_exception() {
                         "Service Quotas refused the read: the stage's role lacks servicequotas:GetServiceQuota (AccessDeniedException)"
                     } else if se.is_too_many_requests_exception() {

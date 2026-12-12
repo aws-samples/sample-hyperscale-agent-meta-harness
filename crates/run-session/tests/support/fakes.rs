@@ -864,6 +864,7 @@ impl Mem {
             start_when: None,
             content_filter_switch: None,
             content_filter_lower_effort: None,
+            content_filter_other_vendor: None,
             uploads: Vec::new(),
             test_command: None,
             keep_uploads: None,

@@ -18,6 +18,7 @@ use crate::handler::{
 use crate::head::MAX_EVIDENCE_BYTES;
 use crate::ids::{new_ulid, now_rfc3339, sha256_hex};
 use ham_core::runtag::edit::{TagState, inherit, start_tag_refusal, start_tags};
+use ham_core::tables::group_digits;
 use harness_protocol::api::v1::{
     StartCheckAsRepo, StartCheckReason, StartCheckResponse, StartCheckRule, StartDirectRunRequest,
     StartRunResponse,
@@ -94,6 +95,17 @@ pub fn engine_refusal(
     if let Some(named) = r.engine
         && harness_core::engine_profile::known_engine(named.as_str()).is_err()
     {
+        // Issue 524: an engine whose rows the catalog holds before the build has its profile (rows that wait for their smoke records). A pending row of
+        // it is refused as not smoked, the words a later build with the profile gives too; a smoked pair still waits for the profile below.
+        if catalog.for_engine(named).is_some()
+            && let Err(e) = catalog.check(named, &r.model)
+        {
+            return Some(EngineRefusal {
+                status: 422,
+                code: e.code(),
+                message: e.to_string(),
+            });
+        }
         let names: Vec<String> = supported_engines(catalog)
             .into_iter()
             .map(|e| e.to_string())
@@ -334,6 +346,21 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
     // Settings for another engine than the run uses, after the settings check so that its words stay for the members it refuses.
     if let Some(e) = engine_config_mismatch(r) {
         return Some(error(e.status, e.code, &e.message));
+    }
+    if let Some(harness_protocol::direct::ContextWindow::Tokens(tokens)) =
+        r.engine_config.as_ref().and_then(|c| c.context_window())
+        && let Ok(model) = engine_list.check(&r.model)
+        && tokens.get() > u64::from(model.context_tokens)
+    {
+        return Some(error(
+            400,
+            "context-window-exceeds-model",
+            &format!(
+                "context.window_tokens exceeds the {}-token context window for {}.",
+                group_digits(u64::from(model.context_tokens)),
+                model.name
+            ),
+        ));
     }
     // The reasoning level the user asked for: the row of the chosen model must list it as accepted.
     if let Some(e) = reasoning_refusal(engine_list, r) {
@@ -644,6 +671,8 @@ pub(crate) async fn list_models<E: Execution>(
         crate::quota::READ_BOUND,
     )
     .await;
+    // Issue 1283: the use the stage measured of each quota it read, with its source.
+    crate::limits::annotate_use(&mut list, execution, account, crate::quota::READ_BOUND).await;
     json(200, &list)
 }
 
@@ -963,6 +992,10 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
     // member, `false` as sent.
     if request.content_filter_lower_effort == Some(true) {
         request.content_filter_lower_effort = None;
+    }
+    // Issue 277: the step to the next vendor's model after a content filter blocked every model of the first follows the same rule.
+    if request.content_filter_other_vendor == Some(true) {
+        request.content_filter_other_vendor = None;
     }
     // The worker's memory guard is on with its defaults unless the request says otherwise. What a request says that is the
     // default (`enabled: true`, the default floor, the default interval) is stored as no member, so the stored request of a default run

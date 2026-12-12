@@ -29,6 +29,7 @@ fn emitted(label: &str) -> (Value, String) {
         context_tokens: Some(1_000_000),
         compaction: None,
         command_limit_ms: None,
+        workspace: None,
     };
     let version =
         harness_core::engine_profile::bundled_profile(harness_protocol::common::Engine::OPENCODE)

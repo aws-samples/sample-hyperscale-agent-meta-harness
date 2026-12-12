@@ -160,13 +160,19 @@ fn k7_rows_count_nine_exercised_runs_within_thirty() {
 
 #[test]
 fn the_union_of_hidden_paths_is_the_fr10_list() {
-    let all = hidden_paths_union(&[profile("cline"), profile("opencode"), profile("fake-acp")]);
+    let all = hidden_paths_union(&[
+        profile("cline"),
+        profile("opencode"),
+        profile("codex"),
+        profile("fake-acp"),
+    ]);
     for h in [
         ".cline/hooks/**",
         ".cline/plugins/**",
         ".cline/agents/**",
         "opencode.json",
         ".opencode/**",
+        ".codex/**",
     ] {
         assert!(all.contains(h), "{h}");
     }
@@ -174,7 +180,7 @@ fn the_union_of_hidden_paths_is_the_fr10_list() {
 
 #[test]
 fn pinned_binary_hashes_are_sha256_hex_when_present() {
-    for name in ["cline", "opencode"] {
+    for name in ["cline", "opencode", "codex"] {
         if let Some(sha) = &profile(name).binary.sha256 {
             assert_eq!(sha.len(), 64, "{name}");
             assert!(

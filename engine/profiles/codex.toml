@@ -1,0 +1,103 @@
+# Codex through its ACP adapter, not selectable yet: no run can choose it until engine/catalog/models.json has a Codex row with a passing
+# smoke record, and the model rows of Codex are the GPT models on Bedrock only. Two pinned artifacts move as a pair (engine/lock.toml, the pair rule):
+# the adapter codex-acp 2.13.0, one JavaScript bundle at /opt/harness/engine/codex-acp/index.js (mode 0444) that the image's pinned Node runs, and the
+# Codex 0.172.0 binary at /opt/harness/bin/codex, which the adapter starts as its App Server through CODEX_PATH. [binary] pins the bundle; the binary's
+# hash is pinned in engine/lock.toml [codex] and the image's sha256sum line (crates/harness-core/tests/i524c_codex_profile.rs holds all of them together).
+schemaVersion = 1
+name = "codex"
+# The adapter's version, which it reports as agentInfo.version at ACP initialize (its package version).
+version = "2.13.0"
+hiddenPaths = [".codex/**"]
+# The keys the adapter or Codex would log in with; Bedrock credentials come only from credential_process (root invariant 2).
+envRemove = ["AWS_BEARER_TOKEN_BEDROCK", "OPENAI_API_KEY", "CODEX_API_KEY"]
+
+[binary]
+path = "/opt/harness/engine/codex-acp/index.js"
+# engine/lock.toml [codex-acp].bundleSha256
+sha256 = "a1c465ed2667750c1edf30dd459889bb975f7e011a48ea5f64463687ffe4a23b"
+
+# CODEX_PATH is the pinned Codex binary (engine/lock.toml [codex].binarySha256), so the adapter never resolves a bundled @openai/codex. Codex keeps its
+# config and state under CODEX_HOME, a per-session directory. NO_BROWSER hides the ChatGPT login. The run starts in full access, because the microVM is
+# the boundary. CODEX_ACP_PROMPT_SUGGESTIONS = "false" turns off the adapter's suggestions of a next prompt, a model call of its own (read in the
+# pinned bundle); agentd's kill-switch table requires it in every launch. Codex's own telemetry and update switches are keys of the config.toml agentd
+# writes (crates/agentd/src/engine/codex/config.rs) and of the image's requirements file; K0-X and K10-X judge them by effect.
+[env]
+CODEX_PATH = "/opt/harness/bin/codex"
+CODEX_HOME = "{dataDir}/codex"
+NO_BROWSER = "1"
+INITIAL_AGENT_MODE = "agent-full-access"
+CODEX_ACP_PROMPT_SUGGESTIONS = "false"
+
+# The harness tool server (code_search and the others): agentd renders this template once the server answers and keeps the file as the record of what was
+# registered; the template is a Codex mcp_servers entry, for the later agentd part that hands it to the engine. 16000 characters is the most a table may name.
+[mcp]
+via = "file"
+path = "{dataDir}/settings/codex-tools.json"
+template = "engine/profiles/templates/mcp-codex.json"
+maxResultChars = 16000
+shadow = []
+
+[transports.acp]
+argv = ["/opt/harness/gate-tools/lang/bin/node", "/opt/harness/engine/codex-acp/index.js"]
+stdin = "pipe"
+cancel = { method = "acp-cancel", killAfterS = 5 }
+
+[gate]
+name = "QG-X"
+
+[[rows]]
+id = "K0-X"
+class = "gating"
+local = true
+check = "Local binary: ACP initialize and session/new succeed; agentInfo.version 2.13.0"
+pass = { minPass = 1, runs = 1 }
+
+[[rows]]
+id = "K1-X"
+class = "gating"
+check = "microVM smoke on Codex: /ping HealthyBusy during the turn; hidden tests green on a clean clone; repo on /mnt/workspace"
+pass = { minPass = 1, runs = 1 }
+
+[[rows]]
+id = "K3-X"
+class = "gating"
+check = "every catalog route Codex serves (the GPT models on Bedrock) passes one tool-using turn"
+pass = { minPass = 1, runs = 1 }
+
+[[rows]]
+id = "K5-X"
+class = "gating"
+local = true
+check = "cancel within 10 s and the next prompt succeeds"
+pass = { minPass = 1, runs = 1, thresholds = { cancelWithinS = 10.0 } }
+
+[[rows]]
+id = "K6-X"
+class = "gating"
+check = "rules applied on Codex; repo .codex/ quarantined; the repo hook's marker file is never written"
+pass = { minPass = 1, runs = 1 }
+
+[[rows]]
+id = "K7-X"
+class = "gating"
+check = "reject-and-continue on Codex, counted as K7: 8 of 9 exercised runs within maxRuns; every run's diff only test_*.py with 0 reverts"
+pass = { minPass = 8, runs = 9, thresholds = { maxRuns = 30.0 } }
+
+[[rows]]
+id = "K10-X"
+class = "gating"
+check = "egress capture on Codex: 0 alerts, flows or queries outside the allowlist"
+pass = { minPass = 1, runs = 1 }
+
+[[rows]]
+id = "K13-X"
+class = "gating"
+check = "credential binding on Codex: every Bedrock call is harness-worker-session <run>.<agent>; broker stopped fails closed"
+pass = { minPass = 1, runs = 1 }
+
+[[rows]]
+id = "K16-X"
+class = "gating"
+local = true
+check = "command time limit on Codex, by effect: a hung command is cut at the run's limit with its process group; a limit the model names and a background call are kept; a background job started with the lifecycle pack's start line outlives a call that ends other than 0"
+pass = { minPass = 1, runs = 1, thresholds = { cutWithinS = 60.0, readyWithinS = 5.0 } }

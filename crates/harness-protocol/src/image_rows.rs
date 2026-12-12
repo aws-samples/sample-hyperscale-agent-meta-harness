@@ -62,6 +62,32 @@ const INVOCATION: &[&str] = &[
     "timeoutS",
     "turn",
 ];
+/// 1.85.0: `contentFilterChain`.
+const INVOCATION_1_85: &[&str] = &[
+    "agentId",
+    "contentFilterChain",
+    "credentials",
+    "delivery",
+    "engine",
+    "failover",
+    "inputWaitS",
+    "internalApiUrl",
+    "kind",
+    "model",
+    "nonce",
+    "packagesToken",
+    "packagesTokenExpiresAt",
+    "providerSilenceS",
+    "region",
+    "repo",
+    "request",
+    "runId",
+    "runtimeSessionId",
+    "slice",
+    "snapshotEveryS",
+    "timeoutS",
+    "turn",
+];
 const SLICE_1_76: &[&str] = &["baseSha", "brief", "last", "restoreHead", "sessionsBefore"];
 const SLICE_1_81: &[&str] = &[
     "baseSha",
@@ -323,6 +349,53 @@ const REQUEST_1_84: &[&str] = &[
     "uploads",
     "watchSession",
 ];
+/// 1.85.0: `contentFilterOtherVendor`.
+const REQUEST_1_85: &[&str] = &[
+    "attachments",
+    "baseRef",
+    "build",
+    "compute",
+    "contentFilterLowerEffort",
+    "contentFilterOtherVendor",
+    "contentFilterSwitch",
+    "continueFrom",
+    "deliveryNote",
+    "engine",
+    "engineConfig",
+    "externalRef",
+    "fetchBranches",
+    "goal",
+    "idleTimeoutRetries",
+    "inputWaitS",
+    "keepUploads",
+    "limits",
+    "maxRunS",
+    "memoryGuard",
+    "model",
+    "nudge",
+    "prIntoBase",
+    "prompt",
+    "providerSharing",
+    "readRepos",
+    "recoverAfterStop",
+    "removeEarlierRecords",
+    "reportStepS",
+    "reportTests",
+    "research",
+    "review",
+    "rules",
+    "schedule",
+    "secretRepair",
+    "skills",
+    "snapshotEveryS",
+    "startWhen",
+    "tags",
+    "target",
+    "testCommand",
+    "thirdParty",
+    "uploads",
+    "watchSession",
+];
 const CONTROLS: &[&str] = &[
     crate::messages::MESSAGE_NEXT_CONTROL,
     crate::messages::MESSAGE_NOW_CONTROL,
@@ -334,9 +407,18 @@ const fn row(
     slice: &'static [&'static str],
     request: &'static [&'static str],
 ) -> Row {
+    row_with(protocol, INVOCATION, slice, request)
+}
+
+const fn row_with(
+    protocol: &'static str,
+    invocation: &'static [&'static str],
+    slice: &'static [&'static str],
+    request: &'static [&'static str],
+) -> Row {
     Row {
         protocol,
-        invocation: INVOCATION,
+        invocation,
         slice,
         request,
         controls: CONTROLS,
@@ -356,6 +438,7 @@ pub const ROWS: &[Row] = &[
     row("1.82.0", SLICE_1_81, REQUEST_1_82),
     row("1.83.0", SLICE_1_81, REQUEST_1_82),
     row("1.84.0", SLICE_1_81, REQUEST_1_84),
+    row_with("1.85.0", INVOCATION_1_85, SLICE_1_81, REQUEST_1_85),
 ];
 
 /// The row of `protocol`; `None` for a version the table does not hold (older than [`OLDEST`], or newer than this build).

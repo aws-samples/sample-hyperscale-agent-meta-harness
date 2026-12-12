@@ -85,6 +85,60 @@ fn engine_config_events(d: &Direct) -> Vec<Value> {
         .collect()
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn i16_d287bfix_worker_places_the_smaller_of_the_setting_and_the_route_windows() {
+    let alternate = |id: &str, window, output| harness_protocol::direct::DirectModelSpec {
+        id: id.into(),
+        region: "us-east-1".into(),
+        protocol: harness_protocol::common::Protocol::Converse,
+        context_tokens: window,
+        max_output_tokens: output,
+        default_reasoning_effort: None,
+    };
+    for (value, failover, expected) in [
+        (Some(json!(32_000)), true, 32_000),
+        (Some(json!(400_000)), true, 220_000),
+        (Some(json!("max")), true, 220_000),
+        (None, true, 220_000),
+        (Some(json!("max")), false, 1_000_000),
+    ] {
+        let mut d = Direct::start(Opts {
+            failover: if failover {
+                vec![
+                    alternate("global.anthropic.claude-opus-5-5", 300_000, 48_000),
+                    alternate("us.anthropic.claude-sonnet-5-5", 220_000, 64_000),
+                ]
+            } else {
+                Vec::new()
+            },
+            ..Opts::default()
+        })
+        .await;
+        if let Some(value) = value {
+            with_members(
+                &mut d,
+                json!({"engineConfig": {
+                    "engine": "cline", "schema": 1, "settings": {"context": {"window_tokens": value}}
+                }}),
+            );
+        }
+        let response = run(&d).await;
+        assert_eq!(
+            response.outcome,
+            TurnOutcome::Completed,
+            "window setting did not reach the engine: {response:?}"
+        );
+        let providers = read_json(&providers_path(&d));
+        let settings = &providers["providers"]["bedrock"]["settings"];
+        assert_eq!(settings["contextWindow"], expected);
+        assert_eq!(
+            settings["maxTokens"],
+            if failover { 48_000 } else { 128_000 }
+        );
+        assert!(settings.get("compaction").is_none());
+    }
+}
+
 // ---- a run without the member is the run it was ----------------------------------------------------------------------------------------
 
 /// The text of every golden stream, by file name.
@@ -118,7 +172,7 @@ async fn a_run_without_the_member_leaves_the_13_golden_streams_unchanged() {
     );
     for (name, text) in &all {
         assert_eq!(
-            text.matches("\"protocol\": \"1.84.0\"").count(),
+            text.matches("\"protocol\": \"1.85.0\"").count(),
             1,
             "{name}: one protocol line, the one the latest bump changed"
         );

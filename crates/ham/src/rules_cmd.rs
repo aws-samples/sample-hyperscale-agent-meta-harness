@@ -16,7 +16,8 @@
 //! replaced by the current text and the output says `updated ... (was pack X.Y.Z; not edited by you)`. The same holds for the default rules file: one that holds exactly
 //! an earlier default (`crates/ham-core/assets/default-rules.history.json`) is replaced and the output says `updated ... (was an earlier default; not edited by you)`;
 //! an edited one is kept and the output says so. The review file is brought up to date the same way from its own list,
-//! with the same `updated` line; any other `review.md` is kept as it is. `edit` opens a file in
+//! with the same `updated` line; any other `review.md` is kept as it is. The nudge file
+//! `continue.md` is brought up to date from its list the same way (`crates/ham-core/assets/default-continue.history.json`, issue 1301). `edit` opens a file in
 //! `$VISUAL`, `$EDITOR`, else `vi`, then validates it; `show` prints what the next run would send, the skills included. None of them needs the
 //! network, a config file or AWS credentials; while `default_engine` is unset, the two texts that name the next run's engine
 //! ask the caller's read of the stage's default engine at the point where one is printed (issue 1161), so a command that prints neither
@@ -467,7 +468,7 @@ fn rule_words(e: &RuleError, engine: EngineFn<'_>) -> String {
 }
 
 /// `ham rules init`: the default rules file where the directory holds none, and `continue.md` and `review.md` where there is none. A default
-/// rules file or a review file that is already there is brought up to date when it holds exactly an earlier default (nobody edited it); an
+/// rules file, a nudge file or a review file that is already there is brought up to date when it holds exactly an earlier default (nobody edited it); an
 /// edited one is kept. `engine` gives the engine the line about a new nudge file names ([`next_run_engine`]); a nudge file that is kept names none.
 fn init(p: &Paths, engine: EngineFn<'_>, out: &mut dyn Write) -> Result<(), String> {
     ensure_dir(&p.dir, "the rules")?;
@@ -534,13 +535,24 @@ fn init(p: &Paths, engine: EngineFn<'_>, out: &mut dyn Write) -> Result<(), Stri
             ),
         );
     } else {
-        say(
-            out,
-            format!(
-                "kept {} (already there; not changed)",
-                p.continue_md.display()
+        // A nudge file that holds exactly an earlier default was never edited and is brought up to date, as the review file is (issue
+        // 1301: the default names the file in which the run's request is kept); any other file is the user's and is kept as it is.
+        match pack::refresh_default_continue(&p.continue_md)? {
+            Installed::Updated { .. } => say(
+                out,
+                format!(
+                    "updated {} (was an earlier default; not edited by you)",
+                    p.continue_md.display()
+                ),
             ),
-        );
+            Installed::Same | Installed::KeptEdited | Installed::Created => say(
+                out,
+                format!(
+                    "kept {} (already there; not changed)",
+                    p.continue_md.display()
+                ),
+            ),
+        }
     }
     // The review prompt: written where there is none. A file that is there and holds exactly an earlier default was never edited and
     // is brought up to date, as the default rules file is; any other file is the user's and is kept as it is.

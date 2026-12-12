@@ -38,6 +38,8 @@ pub fn protection_of(engine: &str) -> Protection {
     match engine {
         "cline" => Protection::RootOwnsConfigDir,
         "opencode" => Protection::SeparateRoot,
+        // Codex keeps its state in CODEX_HOME, in the session's data folder, and writes nothing in its configuration directory.
+        super::codex::ENGINE => Protection::RootOwnsConfigDir,
         _ => Protection::InPlace,
     }
 }
@@ -116,7 +118,9 @@ pub async fn protect(layout: &ConfigLayout, owner: Option<(u32, u32)>) -> bool {
 
 /// Locks the settings the engine user must not change, and names the file in `env` where the engine reads it from. `disabled_tools` is the
 /// kill switch for the engine's tools. Returns the locked file, or `None` for an engine whose protections come with its profile (its launch
-/// environment) and its emitted config, not from a settings file of its own.
+/// environment) and its emitted config, not from a settings file of its own. For Codex this is the step that puts the placed rules and skills
+/// where Codex reads them: it runs after the rules are placed and before the engine starts, and its error
+/// refuses the run, as a failed rules placement does for every engine.
 pub fn lock_settings(
     engine: &str,
     layout: &ConfigLayout,
@@ -125,6 +129,7 @@ pub fn lock_settings(
 ) -> io::Result<Option<PathBuf>> {
     match engine {
         "cline" => super::direct::lock_cline_settings(layout, disabled_tools, env),
+        super::codex::ENGINE => super::codex::launch::place(layout, env).map(|()| None),
         _ => Ok(None),
     }
 }
@@ -137,11 +142,15 @@ pub fn lock_settings(
 pub struct KillSwitches {
     pub env: &'static [(&'static str, &'static str)],
     pub locked: &'static [(&'static str, bool)],
+    /// Keys of the engine's own configuration file that agentd writes, each with its value in that file's syntax, for an engine whose
+    /// switches are configuration keys (Codex: `codex::config::SWITCHES`, checked in the `config.toml` of the launch's `CODEX_HOME`).
+    pub config: &'static [(&'static str, &'static str)],
 }
 
 const CLINE_SWITCHES: KillSwitches = KillSwitches {
     env: &[("CLINE_NO_AUTO_UPDATE", "1")],
     locked: &[("telemetryOptOut", true), ("autoUpdateEnabled", false)],
+    config: &[],
 };
 
 /// OpenCode's switches are the ones the profile sets; whether an environment switch has an effect on a given release is proved by the
@@ -153,12 +162,23 @@ const OPENCODE_SWITCHES: KillSwitches = KillSwitches {
         ("OPENCODE_DISABLE_CLAUDE_CODE", "1"),
     ],
     locked: &[],
+    config: &[],
 };
 
 /// The fake ACP engine is a test double: it has no telemetry, so nothing is required of its launch.
 const FAKE_SWITCHES: KillSwitches = KillSwitches {
     env: &[],
     locked: &[],
+    config: &[],
+};
+
+/// Codex's switches are keys of the `config.toml` agentd writes into its home: no variable of 0.172.0 turns its telemetry or
+/// its update check off. One variable is the adapter's: codex-acp 2.13.0 makes a model call of its own to suggest a next prompt unless
+/// `CODEX_ACP_PROMPT_SUGGESTIONS` is `false` (read in the pinned bundle; the emitter and the profile's `[env]` set it).
+const CODEX_SWITCHES: KillSwitches = KillSwitches {
+    env: &[super::codex::config::PROMPT_SUGGESTIONS],
+    locked: &[],
+    config: &super::codex::config::SWITCHES,
 };
 
 /// The kill switches of `engine`; `None` for an engine the build has no table for.
@@ -167,6 +187,7 @@ pub fn kill_switches(engine: &str) -> Option<&'static KillSwitches> {
         "cline" => Some(&CLINE_SWITCHES),
         "opencode" => Some(&OPENCODE_SWITCHES),
         "fake-acp" => Some(&FAKE_SWITCHES),
+        super::codex::ENGINE => Some(&CODEX_SWITCHES),
         _ => None,
     }
 }
@@ -191,6 +212,9 @@ pub fn check_kill_switches(
                 ));
             }
         }
+    }
+    if !k.config.is_empty() {
+        super::codex::config::check(k.config, env)?;
     }
     if k.locked.is_empty() {
         return Ok(());
@@ -243,6 +267,8 @@ pub fn repo_rule_dirs(engine: &str) -> &'static [&'static str] {
 pub fn repo_skill_dirs(engine: &str) -> &'static [&'static str] {
     match engine {
         "opencode" => &[".opencode/skills", ".claude/skills", ".agents/skills"],
+        // Read by Codex 0.172.0 whatever the trust of the work tree.
+        super::codex::ENGINE => &[".codex/skills", ".agents/skills"],
         _ => &[],
     }
 }

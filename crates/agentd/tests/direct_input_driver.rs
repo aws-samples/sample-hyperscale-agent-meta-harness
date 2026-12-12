@@ -1102,6 +1102,125 @@ async fn a_run_with_no_answer_window_writes_the_digest_of_its_one_stop() {
     );
 }
 
+/// A host that has an engine error log: the host of these tests with [`Respawn::stderr_tail`].
+struct WithStderr {
+    host: Host,
+    stderr: String,
+}
+
+impl Respawn for WithStderr {
+    type R = DuplexStream;
+    type W = DuplexStream;
+    fn respawn(&mut self) -> agentd::direct::driver::RespawnFuture<'_, DuplexStream, DuplexStream> {
+        self.host.respawn()
+    }
+
+    fn audit(&self) -> Option<Arc<dyn AuditSink>> {
+        self.host.audit()
+    }
+
+    fn stderr_tail(&self) -> Option<String> {
+        Some(self.stderr.clone())
+    }
+}
+
+/// A stop with a full ring, three long messages, a provider error and an error log of about 4 KB stays within the limit and keeps both
+/// members.
+#[tokio::test(start_paused = true)]
+async fn d277fix_a_full_stop_digest_with_a_provider_error_and_an_error_log_stays_within_its_limit()
+{
+    use agentd::direct::recorder::{
+        COMPACT_FIELD_BYTES, MESSAGE_BYTES, RING_CALLS, STOP_DIGEST_MAX_BYTES,
+    };
+    let mut steps = Vec::new();
+    for i in 1..=RING_CALLS + 2 {
+        // The last three calls follow a message of the longest size the recorder keeps.
+        if i + 3 > RING_CALLS + 2 {
+            steps.push(chunk(&format!("{i}{}", "m".repeat(MESSAGE_BYTES))));
+        }
+        let id = format!("t{i}");
+        steps.push(Step::Update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": id,
+            "title": format!("run_commands: make test {i}"), "kind": "execute", "status": "pending",
+            "rawInput": {"commands": ["x".repeat(9_000)]}}),
+        ));
+        steps.push(Step::Update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+            "status": "completed", "rawOutput": "o".repeat(40_000)}),
+        ));
+    }
+    steps.push(chunk(&"f".repeat(MESSAGE_BYTES)));
+    steps.push(Step::ErrorWith(
+        -32603,
+        "Internal error: ServiceUnavailableException: the service is unavailable",
+        json!({"errorName": "ServiceUnavailableException", "statusCode": 503, "isRetryable": true}),
+    ));
+    let p = spawn_engine(Script::new(vec![vec![steps]]));
+    let activity = Activity::new();
+    let mut client = AcpClient::new(p.r, p.w).with_activity(activity.clone());
+    let rec = EventRecorder::new("run1", "direct");
+    let mut collector = DirectCollector::new(rec);
+    let sink = Arc::new(Recorded::default());
+    // About 4 KB of whole lines: the most the engine host passes on (`STDERR_WINDOW_BYTES` of harness-core).
+    let stderr = (0..100)
+        .map(|i| format!("engine: stderr line {i:04} padding pad"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut host = WithStderr {
+        host: Host {
+            next: VecDeque::new(),
+            spawned: Arc::default(),
+            audit: Some(sink.clone() as Arc<dyn AuditSink>),
+        },
+        stderr,
+    };
+    let end = run_direct_stages(
+        &mut client,
+        &mut collector,
+        &activity,
+        &plan(1000, 900),
+        &NoProbe,
+        None,
+        &mut host,
+    )
+    .await;
+    assert_eq!(
+        classify(&end.raw).outcome,
+        DirectOutcome::StoppedProviderError
+    );
+    let puts = sink.puts.lock().unwrap().clone();
+    let (_, bytes) = puts
+        .iter()
+        .find(|(f, _)| f == "stop-digest-1.json")
+        .expect("the stop wrote its digest");
+    let digest: Value = serde_json::from_slice(bytes).unwrap();
+    assert!(
+        digest["providerError"]["code"] == -32603,
+        "the provider error is kept: {}",
+        digest["providerError"]
+    );
+    assert!(
+        digest["stderrTail"]
+            .as_str()
+            .is_some_and(|t| t.ends_with("engine: stderr line 0099 padding pad")),
+        "the error log is kept"
+    );
+    assert!(
+        digest["calls"]
+            .as_array()
+            .is_some_and(|calls| calls.iter().any(|c| {
+                c["inputHead"].as_str().map_or(0, str::len) <= COMPACT_FIELD_BYTES
+                    && c["inputBytes"].as_u64().unwrap_or(0) > COMPACT_FIELD_BYTES as u64
+            })),
+        "the ring filled the digest: older calls are shortened"
+    );
+    assert!(
+        bytes.len() <= STOP_DIGEST_MAX_BYTES,
+        "the digest is {} bytes, over the limit of {STOP_DIGEST_MAX_BYTES}",
+        bytes.len()
+    );
+}
+
 #[test]
 fn the_audit_keys_are_the_protocols_keys() {
     use harness_protocol::direct::s3;

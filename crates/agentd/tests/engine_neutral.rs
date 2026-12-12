@@ -1,6 +1,5 @@
-//! /: `agentd` core names no engine. A case-insensitive word-boundary search for `cline` or
-//! `opencode` in `crates/agentd/src`, outside `src/engine/` and `src/cli_transport/`, finds 0
-//! lines.
+//! /: `agentd` core names no engine. A case-insensitive word-boundary search for `cline`, `opencode`
+//! or `codex` in `crates/agentd/src`, outside `src/engine/` and `src/cli_transport/`, finds 0 lines.
 //!
 //! The tools of an engine are named in `src/engine/tools.rs` and nowhere else. The same search for the tool names of the qualified engine
 //! (`b789_agentd_src_outside_the_engine_directories_names_no_engine_tool`) finds 0 lines.
@@ -35,7 +34,7 @@ const TOOL_NAMES: &str = r#"\b(apply_patch|fetch_web_content|read_files|run_comm
 
 /// `(path relative to src, line number, line)` of every match of the engine words outside the engine directories.
 fn matches_in(src: &Path) -> Vec<(String, usize, String)> {
-    matches_of(src, &Regex::new(r"(?i)\b(cline|opencode)\b").unwrap())
+    matches_of(src, &Regex::new(r"(?i)\b(cline|opencode|codex)\b").unwrap())
 }
 
 /// `(path relative to src, line number, line)` of every match of `word` outside the engine directories.
@@ -145,6 +144,34 @@ fn b789_the_tool_scan_sees_each_tool_name_and_skips_the_engine_directories() {
             ("sub/c.rs".to_string(), 2),
             ("sub/c.rs".to_string(), 3),
             ("sub/c.rs".to_string(), 4),
+        ]
+    );
+}
+
+#[test]
+fn d524efix_the_scan_sees_the_codex_name_and_skips_the_engine_directories() {
+    let dir = common::scratch("engine-neutral-codex");
+    std::fs::create_dir_all(dir.join("engine/codex")).unwrap();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("engine/codex/mod.rs"), "// Codex lives here\n").unwrap();
+    std::fs::write(dir.join("sub/c.rs"), "ok\n// a CODEX word\n").unwrap();
+    // A longer word is another word: `_` is a word character, so `CODEX_HOME` and `codexes` do not hold the name; `-` is not one, so
+    // `codex-acp` does (the line of `f.rs`).
+    std::fs::write(
+        dir.join("d.rs"),
+        "// codexes are books\nlet h = \"CODEX_HOME\";\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("e.rs"), "x = \"codex\";\n").unwrap();
+    std::fs::write(dir.join("f.rs"), "let a = \"codex-acp\";\n").unwrap();
+    let found = matches_in(&dir);
+    let keys: Vec<(String, usize)> = found.iter().map(|(f, n, _)| (f.clone(), *n)).collect();
+    assert_eq!(
+        keys,
+        vec![
+            ("e.rs".to_string(), 1),
+            ("f.rs".to_string(), 1),
+            ("sub/c.rs".to_string(), 2)
         ]
     );
 }

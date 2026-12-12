@@ -225,6 +225,10 @@ mod config_verbs;
 
 mod config_writer;
 
+mod d1301fix_continue_refresh;
+
+mod d1302fix_review;
+
 mod d21fix_costs_cli;
 
 mod d21fixfix_cost_json;
@@ -339,6 +343,8 @@ mod i1262_decisions_cli;
 
 mod i1263_runs_runway;
 
+mod i1263b_backends_fanout;
+
 mod i1264_runs_ask;
 
 mod i1268_held_backends;
@@ -371,13 +377,27 @@ mod i1273_not_found;
 
 mod i1273_resume_backends;
 
+mod i1283_doctor_limits;
+
+mod i1283_tui_throttle;
+
 mod i1286_cargo_microvm_notice;
 
 mod i1286_no_end_record_rows;
 
+mod i1302_alias_sites;
+
+mod i1302_one_stage_aliases;
+
+mod i1304_watch_registration;
+
 mod i135_models_routes;
 
 mod i21_costs_cli;
+
+mod i277v_other_vendor_start;
+
+mod i524g_codex_choice;
 
 mod i540_story_cmd;
 

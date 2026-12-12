@@ -10,7 +10,8 @@ use crate::direct::classify::clean_message;
 use crate::direct::engine_stop::{AttemptFacts, LOOP_GUARD_CALLS};
 use crate::direct::hooks::{Event, Hooks, LadderEvent};
 use crate::direct::recorder::{
-    Anomaly, MESSAGES_KEPT, Recorder, RecorderCounters, StopContext, StopDigest, ToolNote,
+    Anomaly, MESSAGES_KEPT, Recorder, RecorderCounters, STOP_DIGEST_MAX_BYTES, StopContext,
+    StopDigest, StopExtras, ToolNote,
 };
 use crate::events::EventRecorder;
 use crate::logging::LogSink;
@@ -117,6 +118,11 @@ pub struct DirectCollector {
     deadline: Option<Instant>,
     /// Issue 1289: the run's log, for the lines of what the collector says ([`Self::with_log`]); `None` writes none.
     log: Option<Arc<dyn LogSink>>,
+    /// Issue 1301: the file that keeps the run's request (`task.md` of the context directory, [`Self::with_kept_task`]); `None` for a run
+    /// that has none, whose prompts never carry the note after a compaction.
+    kept_task: Option<std::path::PathBuf>,
+    /// Issue 1301: an answer of this session reported a compaction and no prompt that carried the note has been answered since.
+    compacted: bool,
 }
 
 /// Issue 1183: a progress line held back ([`PROGRESS_SHOWN_START_CHARS`], [`PROGRESS_HOLD_LIMIT`]). `slot` holds the line without the
@@ -189,6 +195,44 @@ impl DirectCollector {
             held: None,
             deadline: None,
             log: None,
+            kept_task: None,
+            compacted: false,
+        }
+    }
+
+    /// Issue 1301: the file that keeps the run's request. After an answer that reports a compaction, the next prompt of the session
+    /// carries [`crate::direct::kept_request::after_compaction_note`] on the wire ([`Self::compaction_note`]).
+    pub fn with_kept_task(mut self, task: Option<std::path::PathBuf>) -> Self {
+        self.kept_task = task;
+        self
+    }
+
+    /// Issue 1301: the kept file, when the collector has none yet (the driver gives it the file of the stage loop's context directory).
+    pub fn keep_task_if_unset(&mut self, task: std::path::PathBuf) {
+        if self.kept_task.is_none() {
+            self.kept_task = Some(task);
+        }
+    }
+
+    /// Issue 1301: an answer reported a compaction of the conversation.
+    pub fn note_compaction(&mut self) {
+        self.compacted = true;
+    }
+
+    /// Issue 1301: what the next prompt carries after its text on the wire: the note that names the kept file, while an answer of this
+    /// session reported a compaction that no answered prompt has carried the note for. It stays until such a prompt is answered
+    /// ([`Self::prompt_answered`]), so a prompt that fails and is sent again carries it too.
+    pub fn compaction_note(&self) -> Option<String> {
+        self.kept_task
+            .as_deref()
+            .filter(|_| self.compacted)
+            .map(crate::direct::kept_request::after_compaction_note)
+    }
+
+    /// Issue 1301: a prompt was answered; one that carried the note has done its work.
+    pub fn prompt_answered(&mut self, carried_note: bool) {
+        if carried_note {
+            self.compacted = false;
         }
     }
 
@@ -761,6 +805,11 @@ impl DirectCollector {
         self.recorder.failed_test_tail()
     }
 
+    /// Issue 277: the end of the engine's error output `raw` as the stop digest keeps it, redacted ([`Recorder::stderr_text`]).
+    pub fn stderr_text(&self, raw: &str) -> Option<String> {
+        self.recorder.stderr_text(raw)
+    }
+
     /// The error text of the newest failed call, on one line, at most 200 characters.
     pub fn last_error(&self) -> Option<String> {
         self.recorder.last_error()
@@ -776,13 +825,25 @@ impl DirectCollector {
         self.recorder.counters()
     }
 
-    /// The digest of stop number `n` (at most 64 KiB); the driver writes it to S3 at every stop. `ctx.final_message` defaults to the
+    /// The digest of stop number `n` (at most `STOP_DIGEST_MAX_BYTES`, 256 KiB); the driver writes it to S3 at every stop. `ctx.final_message` defaults to the
     /// message being written.
-    pub fn stop_digest(&self, n: u32, mut ctx: StopContext) -> StopDigest {
+    pub fn stop_digest(&self, n: u32, ctx: StopContext) -> StopDigest {
+        self.stop_digest_with(n, ctx, &StopExtras::default())
+    }
+
+    /// [`Self::stop_digest`] with the provider error and the engine's error log of the stop, fitted inside the limit with the
+    /// rest.
+    pub fn stop_digest_with(
+        &self,
+        n: u32,
+        mut ctx: StopContext,
+        extras: &StopExtras,
+    ) -> StopDigest {
         if ctx.final_message.is_none() {
             ctx.final_message = Some(self.final_message());
         }
-        self.recorder.stop_digest(n, &self.facts, &ctx)
+        self.recorder
+            .stop_digest_fitted(n, &self.facts, &ctx, extras, STOP_DIGEST_MAX_BYTES)
     }
 
     /// A question for the user (`turn.progress`, kind `needs-input`) whose event id IS the request id, flushed at once.
@@ -801,6 +862,8 @@ impl DirectCollector {
     /// The engine session the run is in (1 for the first, 2 after a fresh session); the outage notice and the card count it.
     pub fn set_session(&mut self, session: u32) {
         self.session = session.max(1);
+        // Issue 1301: a new session starts from a prompt that names the kept request itself.
+        self.compacted = false;
         // A new engine session is told again when its limit is not applied.
         self.limit_miss_told = false;
     }

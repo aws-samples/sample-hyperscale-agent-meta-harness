@@ -471,6 +471,7 @@ async fn b668_the_stage_adapter_answers_off_without_a_helper_and_asks_the_helper
             .into(),
         ssm: client!(aws_sdk_ssm, none),
         quotas: client!(aws_sdk_servicequotas, replay(vec![])),
+        metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };

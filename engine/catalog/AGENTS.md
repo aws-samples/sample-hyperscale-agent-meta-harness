@@ -63,6 +63,7 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   names it; the control plane lists it after the chosen route in the start request, the session credentials cover it, and agentd switches to it when the model's
   own route fails. Its window and output limit are the model's. GLM 5.3 has none (no smoked second profile). `crates/control-api/tests/direct_models.rs`
   compares each alternate with this file.
+- A row may carry `contentFilterNext`: the `id` of the row of the next vendor's similar-class model, a row of the same engine and of another vendor (`Catalog::parse` refuses any other name). The Claude Opus 5.5 and Claude Sonnet 5.5 rows of both engines name `us.openai.gpt-6.2-sol`. When the provider's content filter blocked a run's model and every other model of its vendor that the run may use, the run moves to that model (`Models::content_filter_chain_for` follows the names from the chosen model, skips a model that is not selectable for the engine, needs provider data sharing the run may not use, or forms an unmeasured pair with the chosen model or an earlier member, and ends at a vendor it already holds). A model of a third vendor joins the chain with its rows, their smoke records and one name on the row before it; the failover lists keep their order. The tests `crates/ham-core/tests/i277v_chain.rs` and `crates/run-session/tests/i277v_chain.rs` pin it.
 - Every row with a smoke record carries `reasoning`: `default`, the launch level the model reasons at when the user keeps `reasoning.effort = default`
   (`low`, `medium`, `high` or `xhigh`); `accepted`, the launch levels whose coding turn through the pinned engine passed; `smokeRecordId` and `smokedAt`, the
   live table it stands on. `default` is one of `accepted`; `Models::parse` refuses a row that breaks that, an unknown or repeated level or a blank record.
@@ -101,6 +102,17 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   linux-arm64 binary of the pin (the binary of the worker image) in place of the build host's linux-x64 binary, so `engineBinarySha256` is one of the two `member_sha256` values of `engine/sources/opencode.toml`. The Claude Fable 5.2 record still predates
   the check and names no model: that session could not call the model.
 - To add a route, copy a passing row and its smoke id; do not invent either.
+- Codex rows are `engine: "codex"` with `protocol` `mantle-responses` (the Responses API on
+  Mantle). The parser refuses a Codex row whose vendor is not `openai` or whose model is no `openai.gpt-` model, and a Codex alias that holds the word of
+  another vendor's family (`ham_core::engines::models_only_of`, the table `ALIAS_FAMILIES` of `models.rs`), so no Codex row, alias or default names another
+  vendor's model. A Codex row, and every row on the `mantle-responses` route, has the id `aws-mantle/<base id>` (GPT-6.2 Sol is the prefix `aws-mantle` and a slash before `openai.gpt-6.2-sol`, with
+  `baseModelId` the bare id): the session policy grants Mantle only for that form (`crates/dispatcher/src/policy.rs`) and agentd maps it to the bare id Codex takes and
+  back (`agentd::engine::codex::launch`), so the parser refuses another form (`ham_core::models::names_mantle_route`). Codex rows carry their own smoke records and quota codes. They come into `models.json` with their smoke records only after the maintainers' live smoke of the Codex
+  arm; until then the file holds none. The parser and control-api admit such rows today on a test catalog (`crates/ham-core/tests/i524g_codex_catalog.rs`,
+  `crates/control-api/tests/i524g_codex_catalog.rs`): a row without a smoke record is pending and refused (`model-not-smoked`), a smoked one is a choice of the
+  Codex list only (the Codex profile ships, so a smoked Codex row passes control-api; `ham` refuses Codex until its row in the client's table of engines, `crates/ham-core/src/engines.rs`,
+  is `Available`), and no Codex row is a failover target of a Cline or OpenCode run. The quota code of a Mantle route is a live fact the maintainers read; the
+  tests use a stand-in code of the right form.
 - This directory is outside the worker image key (`scripts/lib/digests.py` `IMAGE_EXCLUDED`): the image never reads it.
 
 ## Work Guidance

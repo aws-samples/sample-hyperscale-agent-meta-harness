@@ -265,6 +265,71 @@ fn message(v: &Value) -> &str {
     v["message"].as_str().unwrap()
 }
 
+#[tokio::test]
+async fn i16_d287bfix_start_refuses_a_window_above_the_selected_model_before_writes() {
+    let model = builtin().models().iter().find(|m| m.id == MODEL).unwrap();
+    let mut request = body();
+    let model_window = model.context_tokens;
+    for value in [json!(u64::from(model_window) + 1), json!(i64::MAX)] {
+        let f = Fake::direct();
+        request["engineConfig"] = json!({
+            "engine": "cline", "schema": 1, "settings": {"context": {"window_tokens": value}}
+        });
+        let (status, reply) = post(&f, "context-window-refused", &request).await;
+        assert_eq!(status, 400, "{reply}");
+        assert_eq!(code(&reply), "context-window-exceeds-model", "{reply}");
+        assert_eq!(
+            message(&reply),
+            format!(
+                "context.window_tokens exceeds the {}-token context window for {}.",
+                ham_core::tables::group_digits(u64::from(model_window)),
+                model.name
+            ),
+        );
+        assert!(
+            f.untouched(),
+            "nothing should be written for a refused window"
+        );
+    }
+
+    for value in [json!(1), json!(model_window), json!("max")] {
+        let f = Fake::direct();
+        request["engineConfig"]["settings"]["context"]["window_tokens"] = value.clone();
+        let (status, reply) = post(&f, "context-window-accepted", &request).await;
+        assert_eq!(status, 201, "{value}: {reply}");
+    }
+}
+
+#[tokio::test]
+async fn d287bfixfix_context_window_refusal_groups_the_model_limit() {
+    let model = builtin().models().iter().find(|m| m.id == MODEL).unwrap();
+    let f = Fake::direct();
+    let mut request = body();
+    request["engineConfig"] = json!({
+        "engine": "cline", "schema": 1,
+        "settings": {"context": {"window_tokens": u64::from(model.context_tokens) + 1}}
+    });
+    let (status, reply) = post(&f, "grouped-window-refusal", &request).await;
+    assert_eq!(status, 400, "{reply}");
+    assert_eq!(code(&reply), "context-window-exceeds-model", "{reply}");
+    let digits = model.context_tokens.to_string();
+    let grouped = digits
+        .as_bytes()
+        .rchunks(3)
+        .rev()
+        .map(|chunk| std::str::from_utf8(chunk).unwrap())
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        message(&reply),
+        format!(
+            "context.window_tokens exceeds the {grouped}-token context window for {}.",
+            model.name
+        ),
+        "the refusal should group the digits of the selected model's window"
+    );
+}
+
 // Issue 1135: the Run item records the backend version the stage reports when the run is created. The stand-in stage holds no release
 // label, so that is the version compiled in.
 #[tokio::test]

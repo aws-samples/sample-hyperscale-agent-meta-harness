@@ -34,6 +34,10 @@ fn earlier() -> Catalog {
         .as_array_mut()
         .unwrap()
         .retain(|r| !r["id"].as_str().unwrap().contains("gpt-6.2"));
+    // Issue 277: the rows copied here name GPT-6.2 Sol for the step after a content filter, a row this earlier list does not have.
+    for r in doc["models"].as_array_mut().unwrap() {
+        r.as_object_mut().unwrap().remove("contentFilterNext");
+    }
     Catalog::parse(&doc.to_string()).unwrap()
 }
 

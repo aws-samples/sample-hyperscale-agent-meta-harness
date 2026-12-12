@@ -28,6 +28,9 @@ pub struct EmitContext {
     /// The command time limit the engine's configuration must carry, in milliseconds: the limit of a shell command that names none,
     /// for an engine whose configuration holds it (`crate::engine::direct::run_limit`). `None` leaves the emitted files and environment as they were.
     pub command_limit_ms: Option<u64>,
+    /// The run's work tree (`<workspace root>/<run>/direct/repo`), for an engine whose configuration names it. `None` where no run's tree is
+    /// known; an engine that needs it refuses to write its configuration without it.
+    pub workspace: Option<PathBuf>,
 }
 
 impl EmitContext {

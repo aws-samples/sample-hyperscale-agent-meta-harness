@@ -2005,6 +2005,8 @@ pub struct Opts {
     pub packages_token: bool,
     /// The failover routes of the request (`DirectInvocationRequest.failover`); empty means none.
     pub failover: Vec<DirectModelSpec>,
+    /// Issue 277 (protocol 1.85.0): the chain of vendors of the invocation (`DirectInvocationRequest.contentFilterChain`); empty means none.
+    pub content_filter_chain: Vec<harness_protocol::direct::DirectChainRoute>,
     /// `DirectInvocationRequest.input_wait_s` (protocol 1.37.0): how long a stopped run waits for the user's answer; `None`: no wait.
     pub input_wait_s: Option<u32>,
     /// `StartDirectRunRequest.report_tests` (protocol 1.38.0): `Some(false)` switches the clean-checkout test report off. `None` leaves
@@ -2079,6 +2081,8 @@ pub struct Opts {
     /// Issue 1151: `StartDirectRunRequest.contentFilterSwitch`. `None` leaves the member out of `request.json`, so the request of every
     /// other test is byte for byte what it was.
     pub content_filter_switch: Option<bool>,
+    /// Issue 277: `contentFilterOtherVendor` of the stored request; `Some(false)` switches the step to the next vendor off.
+    pub content_filter_other_vendor: Option<bool>,
     /// Issue 1169: the goal plugin folder of the host a run is on. A folder makes a run in process take goal settings that read nothing
     /// else (`App::goal_settings`). Issue 1227: `None` gives the run an empty folder of its own, never the machine's
     /// (`AGENTD_GOAL_PLUGIN_DIR`, default `/opt/harness/engine/plugins`, which a ham session has and a build host has not): a run in
@@ -2155,6 +2159,7 @@ impl Default for Opts {
             edit_cfg: None,
             packages_token: false,
             failover: Vec::new(),
+            content_filter_chain: Vec::new(),
             input_wait_s: None,
             report_tests: None,
             report_step_s: None,
@@ -2177,6 +2182,7 @@ impl Default for Opts {
             memory_guard: None,
             idle_timeout_retries: None,
             content_filter_switch: None,
+            content_filter_other_vendor: None,
             host_plugin_dir: None,
             host_gitleaks: None,
             start_test: StartTest::default(),
@@ -2221,11 +2227,20 @@ const SKIP_RECORD_VAR: &str = "HAMH_TEST_SKIP_RECORD";
 /// Appends the `SKIPPED:` line of the test that runs on this thread to `record`. The line names the test by its own name: in the crate's one
 /// test program the thread is named `<file>::<test>`, and the line keeps the last segment.
 pub fn record_skip_in(record: &Path) {
+    record_skip_with(
+        record,
+        "this machine cannot start a process as the first one of a process-id namespace",
+    );
+}
+
+/// Appends the `SKIPPED: <test>: <reason>` line of the test that runs on this thread to `record`, in the form of [`record_skip_in`], for a
+/// test that skips for a reason of its own (X17: a case whose blocked state root does not hold).
+pub fn record_skip_with(record: &Path, reason: &str) {
     use std::io::Write;
     let thread = std::thread::current();
     let name = thread.name().unwrap_or("a test without a name");
     let line = format!(
-        "SKIPPED: {}: this machine cannot start a process as the first one of a process-id namespace\n",
+        "SKIPPED: {}: {reason}\n",
         name.rsplit("::").next().unwrap_or(name)
     );
     // One write of the whole line in append mode, so that the lines of tests that run at the same time do not mix.
@@ -3057,6 +3072,9 @@ const PRELUDES: &str = concat!(
      case \"$act\" in merge) git -c user.name=t -c user.email=t@example.com merge --no-ff --no-edit \"$ref\"; echo \"merge=$?\" ;; \
      pick:*) git -c user.name=t -c user.email=t@example.com cherry-pick \"${act#pick:}\"; echo \"pick=$?\" ;; esac; } \
      > \"$HOME/read-probe.txt\" 2>&1; fi\n",
+    // WRAP_STDERR_LINES: the engine writes the variable's text to its error output, one line per `|`, and then runs as usual,
+    // as an engine logs a provider failure before it answers the prompt with it.
+    "if [ -n \"$WRAP_STDERR_LINES\" ]; then printf '%s\\n' \"$WRAP_STDERR_LINES\" | tr '|' '\\n' >&2; fi\n",
     // WRAP_REDIRECT_TURNS: a link where agentd's end sequence once wrote the bundle (the worktree root belongs to the engine).
     "if [ -n \"$WRAP_REDIRECT_TURNS\" ]; then mkdir -p \"$HOME/redirect\"; ln -s \"$HOME/redirect\" ../turns; fi\n",
     // WRAP_CONFIG_WRITES: the engine user tries to change its configuration directory and writes each exit code. The one-line writer is a
@@ -3084,7 +3102,8 @@ fn wrapper(dir: &Path, opts: &Opts) -> PathBuf {
          if [ -n \"$WRAP_EXIT\" ]; then echo \"engine says: it cannot start\" >&2; exit \"$WRAP_EXIT\"; fi\n\
          cfg=$(dirname \"$(dirname \"$AWS_CONFIG_FILE\")\")\n\
          {{ pwd; echo '--- argv'; printf '%s\n' \"$@\"; echo '--- env'; env | sort; echo '--- rules'; ls -ln \"$cfg/rules\" 2>&1; echo '--- rules dir'; ls -ldn \"$cfg/rules\" 2>&1; \
-         echo '--- settings'; cat \"$CLINE_GLOBAL_SETTINGS_PATH\" 2>&1; echo '--- cline dir'; ls -a .cline 2>&1; }} > \"$HOME/engine-probe.txt\"\n\
+         echo '--- settings'; cat \"$CLINE_GLOBAL_SETTINGS_PATH\" 2>&1; echo '--- cline dir'; ls -a .cline 2>&1; \
+         if [ -n \"$CODEX_HOME\" ]; then echo '--- codex home'; ls -a \"$CODEX_HOME\" 2>&1; echo '--- codex config'; cat \"$CODEX_HOME/config.toml\" 2>&1; fi; }} > \"$HOME/engine-probe.txt\"\n\
          {preludes}\
          if [ -n \"$CLINE_MODEL\" ] && [ -z \"$FAKE_ACP_MODEL\" ]; then export FAKE_ACP_MODEL=\"$CLINE_MODEL\"; fi\n\
          {opencode_ready}\
@@ -3162,6 +3181,10 @@ fn process_env(cfg: &Config) -> Vec<(String, String)> {
     // The stage's switch of the review round travels to a process as its variable.
     if !cfg.direct.review_round {
         env.push(("AGENTD_DIRECT_REVIEW_ROUND".to_string(), "off".to_string()));
+    }
+    // Issue 1301: and so does the switch of the paragraph that names the kept request; a later entry of `Opts::agentd_env` replaces it.
+    if !cfg.direct.task_line {
+        env.push(("AGENTD_DIRECT_TASK_LINE".to_string(), "off".to_string()));
     }
     env
 }
@@ -3275,6 +3298,9 @@ impl Direct {
         if let Some(on) = opts.content_filter_switch {
             request_value["contentFilterSwitch"] = serde_json::json!(on);
         }
+        if let Some(on) = opts.content_filter_other_vendor {
+            request_value["contentFilterOtherVendor"] = serde_json::json!(on);
+        }
         if let Some(t) = &opts.test_command {
             request_value["testCommand"] = serde_json::json!(t);
         }
@@ -3306,6 +3332,9 @@ impl Direct {
             // The rows of the stop table are one prompt each, so the review round is off here; `direct_review_run.rs` turns it on
             // through `edit_cfg`.
             review_round: false,
+            // Issue 1301: the paragraph that names the kept request is off here too, so the first prompt of every test is the user's text
+            // as it was; `i1301_kept_request.rs` switches it on through `agentd_env`.
+            task_line: false,
             ..DirectConfig::default()
         };
         let mut cfg = Config {
@@ -3510,6 +3539,7 @@ impl Direct {
                 default_reasoning_effort: None,
             },
             failover: opts.failover.clone(),
+            content_filter_chain: opts.content_filter_chain.clone(),
             request: InputRef {
                 uri: uri(keys::request_key(RUN)),
                 sha256: sha(&hashed),

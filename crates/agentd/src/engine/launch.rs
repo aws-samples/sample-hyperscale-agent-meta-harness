@@ -212,6 +212,7 @@ pub fn standalone(s: &Standalone<'_>) -> Result<Launch, String> {
         context_tokens: Some(STAND_IN_LIMITS.1),
         compaction: None,
         command_limit_ms: run_limit(s.engine, &settings).map(CommandSeconds::millis),
+        workspace: Some(repo.clone()),
     };
     let built_in =
         emit_engine_for(&ectx, &profile.version).map_err(|e| format!("engine config: {e}"))?;

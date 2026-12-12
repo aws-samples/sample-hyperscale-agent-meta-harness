@@ -98,6 +98,12 @@ impl SessionWatchOptions {
     }
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 fn now_text() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -118,6 +124,9 @@ struct Read {
     fresh: Vec<String>,
     /// The runs the session holds, read or not yet.
     count: usize,
+    /// Issue 1304: the transitions, by run and id, whose status is past its settle time: this process first saw it at least that long ago,
+    /// or its record is that old. A zip still missing then will not come, and the notice says the run ended without one.
+    late: BTreeSet<(String, String)>,
 }
 
 /// The words of a failed read: what could not be read.
@@ -145,6 +154,8 @@ struct Known {
     newest: Option<i64>,
     /// The reads so far.
     reads: u64,
+    /// Issue 1304: the transitions past their settle time ([`Read::late`]); once late, a transition stays late.
+    late: BTreeSet<(String, String)>,
 }
 
 fn is_open(s: &RunSummary) -> bool {
@@ -160,6 +171,7 @@ async fn read<P: ControlPlane>(
     known: &mut Known,
     bound: Option<usize>,
     settle: Duration,
+    late_after: Duration,
 ) -> Result<Read, String> {
     known.reads += 1;
     let mark = bound.and(known.newest).map(|n| n - LIST_LAG_MARGIN_S);
@@ -211,7 +223,19 @@ async fn read<P: ControlPlane>(
         let waited = outstanding(&summary, transitions(&summary, &events, false));
         for t in &all {
             let key = (t.run_id.clone(), t.transition_id.clone());
-            let seen = *known.first_seen.entry(key).or_insert_with(Instant::now);
+            let seen = *known
+                .first_seen
+                .entry(key.clone())
+                .or_insert_with(Instant::now);
+            if seen.elapsed() >= late_after
+                || ham_core::session_watch::record_older_than(
+                    &t.transition_id,
+                    now_ms(),
+                    late_after,
+                )
+            {
+                known.late.insert(key);
+            }
             let ready = waited.iter().any(|w| w.transition_id == t.transition_id)
                 || seen.elapsed() >= settle;
             if ready {
@@ -228,6 +252,7 @@ async fn read<P: ControlPlane>(
         settled,
         fresh,
         count: known.runs.len(),
+        late: known.late.clone(),
     };
     for (id, (summary, all)) in &known.last {
         out.runs.insert(id.clone(), summary.clone());
@@ -270,8 +295,19 @@ fn registered(out: &mut impl Write, o: &SessionWatchOptions, s: &RunSummary) {
     );
 }
 
-fn transition(out: &mut impl Write, o: &SessionWatchOptions, t: &Transition) {
-    emit(out, o.json, t.json(&o.session), t.plain(&o.session));
+/// Whether `t` is past its settle time in `r` (issue 1304).
+fn is_late(r: &Read, t: &Transition) -> bool {
+    r.late
+        .contains(&(t.run_id.clone(), t.transition_id.clone()))
+}
+
+fn transition(out: &mut impl Write, o: &SessionWatchOptions, t: &Transition, late: bool) {
+    emit(
+        out,
+        o.json,
+        t.json_at(&o.session, None, late),
+        t.plain_at(&o.session, None, late),
+    );
 }
 
 /// `ham watch --session <name> --once`: one complete read, the runs, their outstanding transitions and a last line with the counts. Exit
@@ -285,7 +321,7 @@ pub async fn once<P: ControlPlane>(
         return once_all(api, o, &aliases, out).await;
     }
     let mut known = Known::default();
-    match read(api, &o.session, &mut known, None, Duration::ZERO).await {
+    match read(api, &o.session, &mut known, None, Duration::ZERO, o.settle).await {
         Err(why) => {
             emit(
                 &mut out,
@@ -313,7 +349,7 @@ pub async fn once<P: ControlPlane>(
                 registered(&mut out, o, s);
             }
             for t in &r.open {
-                transition(&mut out, o, t);
+                transition(&mut out, o, t, is_late(&r, t));
             }
             let c = counts(&r);
             emit(
@@ -424,7 +460,14 @@ pub async fn follow<P: ControlPlane>(
     let mut cycle: u32 = 0;
     loop {
         cycle += 1;
-        let reading = read(api, &o.session, &mut known, Some(MAX_RUN_READS), o.settle);
+        let reading = read(
+            api,
+            &o.session,
+            &mut known,
+            Some(MAX_RUN_READS),
+            o.settle,
+            o.settle,
+        );
         let Some(got) = tend(&mut out, o, &mut beat, started, reading).await else {
             return ERROR;
         };
@@ -437,7 +480,7 @@ pub async fn follow<P: ControlPlane>(
                 }
                 for t in &r.settled {
                     if printed.offer(t) {
-                        transition(&mut out, o, t);
+                        transition(&mut out, o, t, is_late(&r, t));
                     }
                 }
                 finish(&mut known, &printed, &r.fresh, o.settle);
@@ -515,7 +558,14 @@ pub async fn oldest<P: ControlPlane>(
     let mut cycle: u32 = 0;
     loop {
         cycle += 1;
-        let reading = read(api, &o.session, &mut known, Some(MAX_RUN_READS), o.settle);
+        let reading = read(
+            api,
+            &o.session,
+            &mut known,
+            Some(MAX_RUN_READS),
+            o.settle,
+            o.settle,
+        );
         let Some(got) = tend(&mut out, o, &mut beat, started, reading).await else {
             return ERROR;
         };
@@ -540,7 +590,7 @@ pub async fn oldest<P: ControlPlane>(
                         .find(|t| t.transition_id == first.transition_id)
                 });
                 if every_run_read && let Some(t) = ready {
-                    transition(&mut out, o, t);
+                    transition(&mut out, o, t, is_late(&r, t));
                     return 0;
                 }
                 beat.counts = counts(&r);
@@ -621,9 +671,10 @@ pub async fn ack<P: ControlPlane>(
     match api.ack_watch(&a.run_id, session, &a.transition_id).await {
         Ok(answer) => {
             // Issue 1271: with several backends and none named, the run's own read found its backend; the line names it.
+            // Issue 1302: a run of one stage reached under several aliases names them all, as `ham runs` does.
             let backend = api
                 .multi_aliases()
-                .and_then(|_| api.plane().backend_of(&a.run_id));
+                .and_then(|_| api.plane().backend_field(&a.run_id));
             emit(
                 &mut out,
                 json,
@@ -667,6 +718,8 @@ struct Each<P> {
     open: Vec<Transition>,
     /// `--oldest`: the settled outstanding transitions of each run, from the run's latest read in this call.
     settled: BTreeMap<String, Vec<Transition>>,
+    /// Issue 1304: its transitions past their settle time, as its latest complete read gives them.
+    late: BTreeSet<(String, String)>,
     /// Every run of the session that its list names was read in this call.
     every_run_read: bool,
     /// When its next read starts.
@@ -689,6 +742,7 @@ impl<P: ControlPlane> Each<P> {
             error: None,
             open: Vec::new(),
             settled: BTreeMap::new(),
+            late: BTreeSet::new(),
             every_run_read: false,
             next_at: started,
             reads: 0,
@@ -718,6 +772,7 @@ impl<P: ControlPlane> Each<P> {
         self.last_read = Some((Instant::now(), now_text()));
         self.error = None;
         self.open.clone_from(&r.open);
+        self.late.clone_from(&r.late);
         if let Some(k) = &self.known {
             self.every_run_read = k.runs.iter().all(|id| k.read_in.contains_key(id));
         }
@@ -757,7 +812,15 @@ where
             {
                 let (api, session, settle) = (e.api.clone(), o.session.clone(), o.settle);
                 set.spawn(async move {
-                    let r = read(&api, &session, &mut known, Some(MAX_RUN_READS), settle).await;
+                    let r = read(
+                        &api,
+                        &session,
+                        &mut known,
+                        Some(MAX_RUN_READS),
+                        settle,
+                        settle,
+                    )
+                    .await;
                     (i, known, r)
                 });
             }
@@ -856,11 +919,12 @@ async fn follow_all<P: ControlPlane>(
         }
         for t in &r.settled {
             if e.printed.offer(t) {
+                let late = is_late(r, t);
                 emit(
                     out,
                     o.json,
-                    t.json_on(&o.session, alias),
-                    t.plain_on(&o.session, alias),
+                    t.json_at(&o.session, alias, late),
+                    t.plain_at(&o.session, alias, late),
                 );
             }
         }
@@ -900,18 +964,23 @@ async fn oldest_all<P: ControlPlane>(
         // The oldest of every outstanding transition of every backend, settled or not; printed once it is settled, in its settled form.
         let open: Vec<Transition> = each.iter().flat_map(|e| e.open.iter().cloned()).collect();
         let first = oldest_of(&open)?;
-        let (alias, t) = each.iter().find_map(|e| {
+        let (alias, t, late) = each.iter().find_map(|e| {
             e.settled
                 .get(&first.run_id)?
                 .iter()
                 .find(|t| t.transition_id == first.transition_id)
-                .map(|t| (e.alias.as_str(), t))
+                .map(|t| {
+                    let late = e
+                        .late
+                        .contains(&(t.run_id.clone(), t.transition_id.clone()));
+                    (e.alias.as_str(), t, late)
+                })
         })?;
         emit(
             out,
             o.json,
-            t.json_on(&o.session, Some(alias)),
-            t.plain_on(&o.session, Some(alias)),
+            t.json_at(&o.session, Some(alias), late),
+            t.plain_at(&o.session, Some(alias), late),
         );
         Some(0)
     })
@@ -929,12 +998,12 @@ async fn once_all<P: ControlPlane>(
 ) -> i32 {
     let mut set = tokio::task::JoinSet::new();
     for (i, alias) in aliases.iter().enumerate() {
-        let (api, session) = (api.on(alias), o.session.clone());
+        let (api, session, settle) = (api.on(alias), o.session.clone(), o.settle);
         set.spawn(async move {
             let mut known = Known::default();
             (
                 i,
-                read(&api, &session, &mut known, None, Duration::ZERO).await,
+                read(&api, &session, &mut known, None, Duration::ZERO, settle).await,
             )
         });
     }
@@ -945,7 +1014,7 @@ async fn once_all<P: ControlPlane>(
         }
     }
     let mut states: Vec<BackendState> = Vec::new();
-    let mut transitions: Vec<(&str, &Transition)> = Vec::new();
+    let mut transitions: Vec<(&str, &Transition, bool)> = Vec::new();
     let mut lines: Vec<(serde_json::Value, String)> = Vec::new();
     for (alias, r) in aliases.iter().zip(&reads) {
         let mut s = BackendState {
@@ -962,7 +1031,7 @@ async fn once_all<P: ControlPlane>(
                         registered_plain_on(&o.session, &run.run_id, run.status, Some(alias)),
                     ));
                 }
-                transitions.extend(r.open.iter().map(|t| (alias.as_str(), t)));
+                transitions.extend(r.open.iter().map(|t| (alias.as_str(), t, is_late(r, t))));
             }
             Some(Err(why)) => s.error = Some(why.clone()),
             None => s.error = Some("the read ended without an answer".to_string()),
@@ -986,12 +1055,12 @@ async fn once_all<P: ControlPlane>(
     for (v, plain) in lines {
         emit(&mut out, o.json, v, plain);
     }
-    for (alias, t) in transitions {
+    for (alias, t, late) in transitions {
         emit(
             &mut out,
             o.json,
-            t.json_on(&o.session, Some(alias)),
-            t.plain_on(&o.session, Some(alias)),
+            t.json_at(&o.session, Some(alias), late),
+            t.plain_at(&o.session, Some(alias), late),
         );
     }
     emit(
@@ -1018,9 +1087,10 @@ pub fn say_newest<P: ControlPlane>(api: &Api<P>, run_id: &str) {
         return;
     }
     if !run_id.is_empty() {
+        // Issue 1302: a run of one stage reached under several aliases names them all, as `ham runs` does.
         let alias = api
             .plane()
-            .backend_of(run_id)
+            .backend_field(run_id)
             .unwrap_or_else(|| "?".to_string());
         eprintln!("ham: watching {run_id}, the newest run, on backend {alias}");
     }

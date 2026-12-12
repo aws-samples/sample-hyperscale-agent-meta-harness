@@ -243,6 +243,20 @@ pub struct DirectModelSpec {
     pub default_reasoning_effort: Option<String>,
 }
 
+/// Protocol 1.85.0: one route of the chain of vendors of a run (`DirectInvocationRequest.contentFilterChain`): a route of the
+/// next vendor's model that the session moves to when the provider's content filter blocked every model of the vendor it was on, and the
+/// ids of the routes of `failover` that the session leaves out once it is on that route's model, because the switch between their model and
+/// this one was not measured. The control plane builds the list from `engine/catalog/models.json`; agentd never reads the catalog.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DirectChainRoute {
+    /// The route: a model id with its Region and limits, as in `failover`.
+    pub route: DirectModelSpec,
+    /// Ids of routes of `failover` that the session leaves out after it moved onto `route`'s model. Empty: it leaves none out.
+    #[serde(default)]
+    pub leaves_out: Vec<String>,
+}
+
 /// `POST /invocations` body of a direct run. At most [`MAX_DIRECT_BODY_BYTES`].
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -271,6 +285,16 @@ pub struct DirectInvocationRequest {
     /// [`MAX_DIRECT_ROUTES`]; none repeats `model` or another route.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failover: Vec<DirectModelSpec>,
+    /// Protocol 1.85.0: the routes of the chain of vendors, in the order agentd may take them when the provider's content filter
+    /// blocked every model of the vendor the session was on and no route of `failover` of that vendor is left: the first model's own route,
+    /// then its other profiles, then the next model's. Each has a smoke record in `engine/catalog/models.json`; the session credentials cover
+    /// exactly these routes besides `model` and `failover`. Absent or empty: the run has no step to another vendor. At most
+    /// [`MAX_DIRECT_ROUTES`]; none repeats `model` or another route of the chain. A route may also be one of `failover` (the failover list of
+    /// a model that holds the next vendor's model already, for example the OpenCode lists): agentd then has one route for both. A worker
+    /// image that predates the member refuses a body that holds it, so run-session leaves it out for such an image (the image table,
+    /// `image_rows`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_filter_chain: Vec<DirectChainRoute>,
     /// `runs/<runId>/input/request.json` and its SHA-256: the prompt, the rules and the optional nudge.
     pub request: InputRef,
     /// `S3Bundle { uri: runs/<runId>/input/repo.bundle }`.
@@ -456,6 +480,12 @@ pub enum DirectInvocationError {
     TooManyFailoverRoutes,
     /// A failover route repeats the model or another route.
     DuplicateFailoverRoute,
+    /// A route of `contentFilterChain` breaks the rules of `model` (id, Region, windows) or lists a route to leave out that is no id (1.85.0).
+    BadChainRoute,
+    /// More than [`MAX_DIRECT_ROUTES`] routes in `contentFilterChain` (1.85.0).
+    TooManyChainRoutes,
+    /// A route of `contentFilterChain` repeats the model or another route of the chain (1.85.0).
+    DuplicateChainRoute,
     BadEngine,
     BadRequestRef,
     BadRepo,
@@ -518,6 +548,20 @@ impl fmt::Display for DirectInvocationError {
             Self::DuplicateFailoverRoute => {
                 write!(f, "a failover route repeats the model or another route")
             }
+            Self::BadChainRoute => write!(
+                f,
+                "each route of the content filter chain needs an id of [A-Za-z0-9._:-]+, an AWS Region name, windows of at least 1 and leavesOut ids of that form"
+            ),
+            Self::TooManyChainRoutes => {
+                write!(
+                    f,
+                    "the content filter chain lists at most {MAX_DIRECT_ROUTES} routes"
+                )
+            }
+            Self::DuplicateChainRoute => write!(
+                f,
+                "a route of the content filter chain repeats the model or another route of the chain"
+            ),
             Self::BadEngine => write!(
                 f,
                 "engine must be an engine profile name ({})",
@@ -655,6 +699,40 @@ pub fn validate_direct_invocation(
     let mut seen = std::collections::BTreeSet::from([m.id.as_str()]);
     if !req.failover.iter().all(|r| seen.insert(r.id.as_str())) {
         return Err(E::DuplicateFailoverRoute);
+    }
+    // 7c. the content filter chain (1.85.0)
+    if req.content_filter_chain.len() > MAX_DIRECT_ROUTES {
+        return Err(E::TooManyChainRoutes);
+    }
+    let id_ok = |id: &str| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    };
+    for c in &req.content_filter_chain {
+        let r = &c.route;
+        if !id_ok(&r.id)
+            || !region_name_ok(&r.region)
+            || r.context_tokens == 0
+            || r.max_output_tokens == 0
+            || !c.leaves_out.iter().all(|id| id_ok(id))
+        {
+            return Err(E::BadChainRoute);
+        }
+        if !reasoning_level_ok(r.default_reasoning_effort.as_deref()) {
+            return Err(E::BadReasoningEffort);
+        }
+    }
+    // A route of the chain may also be a route of `failover` (a model of the chain that the failover list holds too: agentd then has one route
+    // for both); it may not be the run's own model or another route of the chain.
+    let mut in_chain = std::collections::BTreeSet::from([m.id.as_str()]);
+    if !req
+        .content_filter_chain
+        .iter()
+        .all(|c| in_chain.insert(c.route.id.as_str()))
+    {
+        return Err(E::DuplicateChainRoute);
     }
     // 8. the engine
     if Engine::new(&req.engine).is_err() {

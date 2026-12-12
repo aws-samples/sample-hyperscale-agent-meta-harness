@@ -232,6 +232,12 @@ pub fn predates_content_filter_switch_words() -> String {
     "this stage predates the switch of the move to the same vendor's next model after a content filter, so it cannot start a run with run.content_filter_switch = false; run `ham config unset run.content_filter_switch` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
 }
 
+/// What `ham` says when the stage predates the step to the next vendor's model after a content filter: the key that put the
+/// member into the request, with its value, and the two ways out. The request is not sent again without the member.
+pub fn predates_content_filter_other_vendor_words() -> String {
+    "this stage predates the step to the next vendor's model after a content filter, so it cannot start a run with run.content_filter_other_vendor = false; run `ham config unset run.content_filter_other_vendor` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
+}
+
 /// What `ham` says when the stage predates the switch of the one more try at `high` after a content filter (issue 1198): the key that put
 /// the member into the request, with its value, and the two ways out. The request is not sent again without the member.
 pub fn predates_content_filter_lower_effort_words() -> String {
@@ -1168,6 +1174,23 @@ impl<P: ControlPlane> Api<P> {
             }
             (other, _) => other,
         };
+        // Issue 277: the step to the next vendor's model after a content filter, the `contentFilterOtherVendor` member of
+        // `run.content_filter_other_vendor = false`. The request is not sent again without the member.
+        let result = match (result, req.content_filter_other_vendor) {
+            (Err(ApiError::Http { status: 400, error }), Some(false))
+                if names_member(&error, &body, "contentFilterOtherVendor") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-content-filter-other-vendor".into(),
+                        message: predates_content_filter_other_vendor_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
         // Issue 1114: the switch of where the pull request of a run started from another branch points, the `prIntoBase` member of
         // `run.pr_into_base = false`. The request is not sent again without the member.
         let result = match (result, req.pr_into_base) {
@@ -2081,6 +2104,27 @@ impl<P: ControlPlane> Api<P> {
     ) -> Result<harness_protocol::decisions::DecisionsResponse, ApiError> {
         self.retried("DecisionsResponse", "GET", "/v1/decisions", &[], &[])
             .await
+    }
+
+    /// `GET /v1/limits` (issue 1283, `ham doctor` and the terminal app): the session quotas of the stage's account with the sessions in use, and
+    /// the caller's active runs a throttled retry holds back. A read, retried like the others. A stage that predates the route answers 404
+    /// `no such route`.
+    pub async fn limits(&self) -> Result<harness_protocol::limits::LimitsResponse, ApiError> {
+        self.retried("LimitsResponse", "GET", "/v1/limits", &[], &[])
+            .await
+    }
+
+    /// `GET /v1/limits?only=throttled` (review of issue 1283, the terminal app): the caller's active runs a throttled retry holds back, alone; the
+    /// stage reads no account quota and no metric for it. A stage that predates the route answers 404 `no such route`.
+    pub async fn throttled_limits(
+        &self,
+    ) -> Result<harness_protocol::limits::LimitsResponse, ApiError> {
+        let path = format!(
+            "/v1/limits?{}={}",
+            harness_protocol::limits::LIMITS_ONLY_QUERY,
+            harness_protocol::limits::ONLY_THROTTLED
+        );
+        self.retried("LimitsResponse", "GET", &path, &[], &[]).await
     }
 
     /// `GET /v1/costs` (issue 21, `ham costs`): the caller's cost totals by run, model and UTC day, for the runs created from `since` to

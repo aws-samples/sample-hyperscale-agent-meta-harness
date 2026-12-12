@@ -140,6 +140,45 @@ fn pids(group: &Group) -> Vec<u32> {
 
 // ---- the choice on the trees of the session machine ----
 
+/// Issue 524: a Codex machine as the launch makes it (no process table of a Codex session machine is recorded yet): the worker starts the
+/// Node adapter codex-acp (`node .../codex-acp/index.js`), whose one child is the Codex binary's app server (`codex app-server`), and a
+/// command runs below the app server. Neither Codex process is ended, whatever each holds; the command is, and the engine's own memory is
+/// the adapter's with the app server's.
+#[test]
+fn i524_on_codex_the_adapter_and_the_app_server_are_the_engine_and_never_ended() {
+    const CX_WORKER: u32 = 9;
+    const CX_ADAPTER: u32 = 48;
+    const CX_APP_SERVER: u32 = 58;
+    const CX_FILL: u32 = 120;
+    let codex = Started {
+        pid: CX_ADAPTER,
+        behind_helper: false,
+        server_child: session_in_server_child("codex"),
+    };
+    let tree = |adapter_mib: u64, server_mib: u64, fill_mib: u64| {
+        table(&[
+            proc_(1, 0, 0, 4),
+            proc_(CX_WORKER, 1, 0, 60),
+            proc_(CX_ADAPTER, CX_WORKER, AGENT, adapter_mib),
+            proc_(CX_APP_SERVER, CX_ADAPTER, AGENT, server_mib),
+            proc_(CX_FILL, CX_APP_SERVER, AGENT, fill_mib),
+        ])
+    };
+    let found = pick(&tree(90, 400, 6_000), codex, CX_WORKER);
+    let (group, engine_kb) = ended(&found);
+    assert_eq!(
+        (group.head, pids(group), engine_kb),
+        (CX_FILL, vec![CX_FILL], 490 * MIB),
+        "the command alone, never the adapter or the app server: {found:?}"
+    );
+    // The app server holds the most: nothing is ended.
+    let found = pick(&tree(90, 7_000, 500), codex, CX_WORKER);
+    assert!(
+        matches!(found.choice, Choice::Nothing { .. }),
+        "the app server is part of the engine and is never ended: {found:?}"
+    );
+}
+
 #[test]
 fn b1050_on_opencode_the_command_below_the_server_is_ended_and_the_server_is_not() {
     let t = opencode(102, 300, &[proc_(OC_FILL, OC_SERVER, AGENT, 6_200)]);
@@ -361,6 +400,9 @@ fn spec(sandbox: Option<Sandbox>) -> LaunchSpec {
 #[test]
 fn b1050_the_launch_says_that_opencode_runs_its_session_in_a_server_child() {
     assert!(session_in_server_child("opencode"));
+    // Issue 524: the process agentd starts for Codex is the Node adapter, whose one child is the Codex app server, so both Codex
+    // processes are the engine's and the guard takes neither for a command.
+    assert!(session_in_server_child("codex"));
     for other in ["cline", "fake-acp", "pi", ""] {
         assert!(!session_in_server_child(other), "{other:?}");
     }

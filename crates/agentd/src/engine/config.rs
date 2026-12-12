@@ -34,6 +34,22 @@ pub enum Confirm {
     Missing { headline: Option<String> },
 }
 
+/// What a run on `engine` is told when the engine has no place for a command time limit at all, so no limit cuts its commands, the user's
+/// included (X12: Codex 0.172.0, whose shell tool takes no timeout and whose configuration has no key for one, `super::direct::run_limit`);
+/// `None` for an engine whose limit is placed or that has its own.
+pub fn limit_not_supported(
+    engine: &str,
+    settings: &super::user_settings::UserSettings,
+) -> Option<String> {
+    match engine {
+        super::codex::ENGINE => Some(super::direct_words::limit_not_supported(
+            engine,
+            settings.command_timeout.map(|l| u64::from(l.get())),
+        )),
+        _ => None,
+    }
+}
+
 /// What a run is told when the harness's own default command time limit could not be placed, and the wait bound that fits the limit the engine
 /// then applies itself (seconds).
 pub fn limit_not_placed(
@@ -121,6 +137,7 @@ const OPENCODE_MODEL_PREFIX: &str = "amazon-bedrock/";
 pub fn acp_model_value(engine: &str, model: &str) -> String {
     match engine {
         "opencode" => format!("{OPENCODE_MODEL_PREFIX}{model}"),
+        super::codex::ENGINE => super::codex::launch::model_value(model),
         _ => model.to_string(),
     }
 }
@@ -133,6 +150,7 @@ pub fn catalog_model_id(engine: &str, value: &str) -> String {
             .strip_prefix(OPENCODE_MODEL_PREFIX)
             .unwrap_or(value)
             .to_string(),
+        super::codex::ENGINE => super::codex::launch::catalog_id(value),
         _ => value.to_string(),
     }
 }
@@ -150,14 +168,31 @@ pub fn emit_for(ctx: &EmitContext, version: &str) -> io::Result<Emitted> {
         super::opencode::ENGINE => {
             super::opencode::emit(ctx, super::opencode::Line::of_version(version))
         }
+        super::codex::ENGINE => super::codex::config::emit(ctx),
         _ => Ok(Emitted::default()),
     }
 }
 
+/// The title a session of `engine` is given with `session/set_title` before its first prompt, for an engine whose adapter otherwise calls a
+/// model of its own to name the session (X9); `None` for every other engine. Codex: codex-acp 2.13.0 asks a fixed model (`gpt-5.6-luna`, no
+/// catalog row of the run) for a title on the first prompt with text unless the session's title source is `explicit`, and
+/// `session/set_title` makes it so before it writes the name (read in the pinned bundle). The title is fixed, so it carries no prompt text.
+pub fn session_title(engine: &str) -> Option<&'static str> {
+    match engine {
+        super::codex::ENGINE => Some(CODEX_SESSION_TITLE),
+        _ => None,
+    }
+}
+
+/// The fixed title of a Codex session ([`session_title`]).
+pub const CODEX_SESSION_TITLE: &str = "ham run";
+
 /// The guard the prompts of `engine` pass before they are written; none for an engine that reads no prompt as a command.
+/// Codex gets the second engine's guard: codex-acp 2.13.0 trims the first text block of a prompt and reads one that starts with
+/// `/` as its command (`/goal` starts Codex's own goal, `/review` and `/compact` a turn of their own; read in its source), the same rule.
 pub fn prompt_guard(engine: &str) -> Option<crate::acp::PromptGuard> {
     match engine {
-        super::opencode::ENGINE => Some(super::opencode::guard_prompt),
+        super::opencode::ENGINE | super::codex::ENGINE => Some(super::opencode::guard_prompt),
         _ => None,
     }
 }
@@ -170,13 +205,20 @@ pub const CONTENT_FILTER_STOP_READ_ON: &str = "2.2.6";
 /// says so with a stop reason and not with an error. The second engine, read on [`CONTENT_FILTER_STOP_READ_ON`], ends such a prompt
 /// `refusal` and sends no error and none of the provider's text: its ACP layer gives `refusal` exactly for the finish `content-filter`
 /// (Bedrock's `content_filtered` and `guardrail_intervened`, Anthropic's own `refusal`) and for its error `provider.content-filter`. The
-/// first engine answers such a prompt with error -32603 and its own sentence, so its `refusal` stays the model's own stop: `None`.
+/// first engine answers such a prompt with error -32603 and its own sentence, so its `refusal` stays the model's own stop: `None`. Codex is
+/// `None` too, read in codex-acp's source on [`CODEX_STOP_READ_ON`]: a prompt ends `end_turn` or `cancelled`, a failed turn is an
+/// error or an `end_turn` that carries the failure, and no path turns a provider's block into `refusal`. How a real Codex prompt that the
+/// filter blocked ends is not run yet.
 pub fn content_filter_stop(engine: &str) -> Option<&'static str> {
     match engine {
         super::opencode::ENGINE => Some("refusal"),
         _ => None,
     }
 }
+
+/// Issue 524: the release of codex-acp, the adapter Codex is driven through, on which [`content_filter_stop`] was read for Codex.
+/// A later release is read again before its pin moves.
+pub const CODEX_STOP_READ_ON: &str = "2.13.0";
 
 /// The engine's last word on its launch environment, after the modules added theirs (the tool server's address) and the stage's kill
 /// switches are known. `template` is the profile's `[mcp]` template. An engine with nothing to add leaves the environment alone.
@@ -200,6 +242,17 @@ pub fn finalize_env(
                 env,
             )
         }
+        super::codex::ENGINE => super::codex::launch::finalize_env(env),
+        _ => Ok(()),
+    }
+}
+
+/// What the engine needs before the same launch is started again in a session (`direct::EngineHost::respawn`): the files of the launch that
+/// the engine's own user can change between two starts are put back, and the launch is refused when they cannot be. An engine with nothing
+/// of that kind is left alone.
+pub fn before_restart(engine: &str, env: &BTreeMap<String, String>) -> io::Result<()> {
+    match engine {
+        super::codex::ENGINE => super::codex::launch::before_restart(env),
         _ => Ok(()),
     }
 }
@@ -224,7 +277,11 @@ pub fn stand_in(
 fn emit_cline(ctx: &EmitContext) -> io::Result<Emitted> {
     let providers = providers_path(&ctx.data_dir);
     let mut settings = json!({ "provider": "bedrock", "model": ctx.model, "aws": { "authentication": "iam", "region": ctx.region } });
-    if let Some(n) = ctx.window() {
+    let requested_window = ctx.compaction.as_ref().and_then(|options| options.window);
+    let window = ctx
+        .window()
+        .map(|ceiling| requested_window.map_or(ceiling, |asked| asked.capped_at(ceiling)));
+    if let Some(n) = window {
         // The fork's `ProviderSettings.contextWindow` (maps to maxInputTokens): the harness names
         // the window, so a model the fork's catalog lacks (Sonnet 5.5, GPT-6.1 Sol) is not read as
         // 128K and a fork upgrade cannot change it.
@@ -235,10 +292,14 @@ fn emit_cline(ctx: &EmitContext) -> io::Result<Emitted> {
         // sends no max-token field to Mantle, which then reserves the model maximum.
         settings["maxTokens"] = json!(n);
     }
-    if let Some(block) = &ctx.compaction {
+    if let Some(block) = ctx
+        .compaction
+        .as_ref()
+        .and_then(|options| options.compaction_json())
+    {
         // The user's compaction settings (protocol 1.39.0): a typed block of a bool, one of two fixed words and a number, never a user string
         // (fork patch 0012 reads `settings.compaction`). Without them the file carries no compaction key.
-        settings["compaction"] = block.to_json();
+        settings["compaction"] = block;
     }
     write(
         &providers,

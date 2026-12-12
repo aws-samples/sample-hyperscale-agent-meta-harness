@@ -1151,7 +1151,7 @@ Print every config key.
 ham config
 ```
 
-The keys are `api_endpoint`, `region`, `aws_profile`, `default_repo`, `download_dir`, `default_model`, `input_wait_minutes`, `mouse`, `report_tests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `default_backend`, `customer_content`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib` and `run.container_signals`, `default_engine`, `update_source`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.content_filter_lower_effort`, `run.pr_into_base`, `run.wait_for_stage_update`, `run.keep_uploads`, `run.secret_repair`, `ui.signed_links`, `run.runway_ask_hours`, `run.same_ticket`.
+The keys are `api_endpoint`, `region`, `aws_profile`, `default_repo`, `download_dir`, `default_model`, `input_wait_minutes`, `mouse`, `report_tests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `default_backend`, `customer_content`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib` and `run.container_signals`, `default_engine`, `update_source`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.content_filter_lower_effort`, `run.content_filter_other_vendor`, `run.pr_into_base`, `run.wait_for_stage_update`, `run.keep_uploads`, `run.secret_repair`, `ui.signed_links`, `run.runway_ask_hours`, `run.same_ticket`, `run.watch_session`.
 
 Create your rules file and `continue.md`, the continuation file.
 
@@ -1168,13 +1168,27 @@ List the eight models offline; `*` marks the next-run model.
 ham models
 ```
 
-Check identity, api, versions, catalog, git-host, allowlist, model-quotas and provider-data-sharing.
+Check identity, api, versions, catalog, git-host, allowlist, model-quotas, the limits that can stop work (quota-use, session-limits, throttled-runs) and provider-data-sharing.
 
 ```bash
 ham doctor
 ```
 
 Each check prints one PASS, WARN or FAIL line. The exit code is 0 unless a check fails. A WARN line is advice. You see each repository allowlist entry indented on its own line directly under the `allowlist` line. With several backends, every line starts with the alias of its backend, and each backend's entries are listed under that backend's own `allowlist` line, so you see which account holds which repository. With `--json`, each entry of `allowlist` has a `backend` member with its alias (with one backend, entries have no such member). A backend whose allowlist cannot be read has its `FAIL allowlist` line and no entries; the other backends keep theirs. Each backend is checked at the same time as the others, with 20 seconds for all of its checks. A backend that cannot sign in names that one cause on each of its lines: its `identity` line names the profile and the cause, and its other lines say `not checked:` with the same cause. A backend whose endpoint does not answer is reported as `not reachable: <endpoint>: <reason>` on each line, without trying again, and its `identity` line says `not checked:` because no call reached it. The `versions` line of such a backend says that the version was not read and why. The `catalog` line states how old the newest model smoke record is and passes whatever its age. `ham doctor --catalog-max-age 24` prints `WARN catalog` when that record is more than 24 hours old; the value is a whole number of hours, 1 or more. The `git-host` line shows how each delivery target is reached: `cc:` (CodeCommit) uses the stage's role credentials and no git secret, and `gh:` (GitHub) and `gl:` (GitLab) are not supported. The `model-quotas` line shows the tokens-per-minute quota that the stage read for each model in its own AWS account, with the Service Quotas code, the account and the Region. It is a WARN that names each model whose quota is 0 (the stage refuses a run on it) and each model whose quota the stage could not read, with the reason; it is PASS when every quota was read and none is 0; it is a WARN with the error when the stage's model list cannot be read. It never fails and never changes the exit code. A stage that reads no quota (one older than this release) adds no such line. The `provider-data-sharing` line shows `run.provider_sharing` and the account's Bedrock data retention mode in the stage's Region; see "Models that need provider data sharing".
+
+#### The limits that can stop work (issue 1283)
+
+`ham doctor` names each limit that can stop a run, the use the stage measured against it, and where both numbers come from. The stage reads them in its own AWS account with its own role, at the time of the call, and keeps nothing. Each line is PASS or WARN, never FAIL, and never changes the exit code. A value the stage could not read is named "not read" with the reason, and nothing is refused for it.
+
+| Line | What it shows | Where the numbers come from |
+| --- | --- | --- |
+| `quota-use` | Each model's tokens-per-minute quota, the use at the busiest minute of the last 15 minutes, and the share of the quota that use is (`used 1.5M tok/min at the busiest minute of the last 15 min, 75%`). The share is information, never a warning. WARN only for a use that was not read. | The quota: Service Quotas, service Amazon Bedrock, the code of the model's row, in the row's Region (the same read as `model-quotas`). The use: the CloudWatch metric `EstimatedTPMQuotaUsage` (namespace AWS/Bedrock, dimension `ModelId`, the model id), the Sum of each minute. Bedrock calls it an estimate: it counts what calls consumed, not what they reserved for their output, so calls can be throttled below 100 percent. |
+| `session-limits` | The sessions the account allows at once (one run is one session, so this is the number of runs that can work at once), with the sessions in use (`3 of 5000`), and the rate of new runtime sessions (the runs that can start), with the period and unit the quota names (`new runtime sessions (runs that can start) per second: limit 25`). WARN when a value was not read. | The limits: Service Quotas, service `bedrock-agentcore`, codes `L-3E5722B2` (active session workloads) and `L-8EE2AEA2` (rate of new runtime session creation), in the stage's Region; the period is the one Service Quotas answers for the quota. The sessions in use: the CloudWatch metric `ActiveSessionCount` (namespace AWS/Bedrock-AgentCore, `Service` `AgentCore.Runtime`), the highest minute of the last 5 minutes. It counts every runtime session of the account in that Region, also those of other stages. |
+| `throttled-runs` | Your active runs whose current session holds a throttled retry, each with the model it is on now, the number of throttled retries on that model and the session (`run 01M9... on Claude Opus 5.5 (...): 2 throttled retries in session 1`). WARN from the first such retry; PASS when there is none. | The run's own events: each retry the harness makes after a provider failure is a progress event, and a retry whose error names a throttle (`ThrottlingException`, "Too many requests", "Too many tokens", "Rate exceeded", the status 429 as a number of its own) counts. The retries are counted per model: after the harness switches the run to another model, the line names that model's own throttled retries, and nothing while it has none. A new session of the run starts the count again. |
+
+The warning comes before throttling stops a run. The first throttled retry is the signal, and there is no other threshold: the harness then still has its retries, and its switches to other routes (see "When the model provider fails"). A run stops on a throttle only when they are spent. A stage older than this release adds none of these lines.
+
+The terminal app shows the same warning in one row, also on an 80x24 terminal. On a run's screen, from the first throttled retry, the row under the header says `throttled, 1 retry on Claude Opus 5.5: the provider caps the rate; the run retries, and ham doctor names the limits`. On the Runs screen, the title row names your runs that a throttled retry holds back (`ham · Runs · throttled: 01M9HJ4M, 2 retries`; a wider terminal adds the model). The app reads the throttled runs alone (`GET /v1/limits` with the query `only=throttled`, which reads no quota of the account) beside its reads of the Runs list, at most once every 30 seconds.
 
 Start a run without a repository.
 
@@ -1250,10 +1264,10 @@ You need to change nothing to use the defaults.
 With no file, a run sends the same request as before.
 The file that `setup.sh` writes also leaves that request unchanged.
 
-The file has 67 keys: `apiEndpoint`, `region`, `awsProfile`, `defaultRepo`, `downloadDir`, `defaultModel`, `inputWaitMinutes`, `mouse`, `reportTests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib`, `run.container_signals`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.content_filter_lower_effort`, `run.pr_into_base`, `run.wait_for_stage_update`, `run.keep_uploads`, `run.secret_repair`, `ui.signed_links`, `run.runway_ask_hours`, `run.same_ticket`, `defaultEngine`, `defaultBackend`, `customerContent` and `updateSource`.
+The file has 69 keys: `apiEndpoint`, `region`, `awsProfile`, `defaultRepo`, `downloadDir`, `defaultModel`, `inputWaitMinutes`, `mouse`, `reportTests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib`, `run.container_signals`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.content_filter_lower_effort`, `run.content_filter_other_vendor`, `run.pr_into_base`, `run.wait_for_stage_update`, `run.keep_uploads`, `run.secret_repair`, `ui.signed_links`, `run.runway_ask_hours`, `run.same_ticket`, `run.watch_session`, `defaultEngine`, `defaultBackend`, `customerContent` and `updateSource`.
 The first nine and the last four are top-level keys in camelCase.
-The fifty-four between them sit inside tables.
-The `[run]` table holds `goal`, `rules`, `skills`, `report_command_minutes`, `stall_calls`, `stall_window_minutes`, `stall_min_calls`, `command_grace_minutes`, `final_message`, `lifecycle_flow`, `review_round`, `compute`, `stall_new_calls`, `cargo_no_debug_info`, `cargo_no_incremental`, `exclude_target_dir`, `outside_checkout_note`, `max_run_hours`, `provider_sharing`, `max_interrupts`, `max_questions`, `max_fresh_sessions`, `container_signals`, `copy_every_minutes`, `copy_every_seconds`, `delivery_note`, `recover_after_stop`, `remove_earlier_records`, `prompt_as_goal`, `prompt_help`, `memory_guard`, `memory_guard_floor_mib`, `memory_guard_every_ms`, `idle_timeout_retries`, `content_filter_switch`, `content_filter_lower_effort`, `pr_into_base`, `wait_for_stage_update`, `keep_uploads`, `secret_repair`, `runway_ask_hours` and `same_ticket`.
+The fifty-six between them sit inside tables.
+The `[run]` table holds `goal`, `rules`, `skills`, `report_command_minutes`, `stall_calls`, `stall_window_minutes`, `stall_min_calls`, `command_grace_minutes`, `final_message`, `lifecycle_flow`, `review_round`, `compute`, `stall_new_calls`, `cargo_no_debug_info`, `cargo_no_incremental`, `exclude_target_dir`, `outside_checkout_note`, `max_run_hours`, `provider_sharing`, `max_interrupts`, `max_questions`, `max_fresh_sessions`, `container_signals`, `copy_every_minutes`, `copy_every_seconds`, `delivery_note`, `recover_after_stop`, `remove_earlier_records`, `prompt_as_goal`, `prompt_help`, `memory_guard`, `memory_guard_floor_mib`, `memory_guard_every_ms`, `idle_timeout_retries`, `content_filter_switch`, `content_filter_lower_effort`, `content_filter_other_vendor`, `pr_into_base`, `wait_for_stage_update`, `keep_uploads`, `secret_repair`, `runway_ask_hours`, `same_ticket` and `watch_session`.
 The `[research]` table holds `enabled`, `max_file_mib`, `max_unpacked_mib` and `max_run_mib`.
 The `[ui]` table holds `notify`, `bell`, `mascot`, `deprecation_notices`, `mascot_motion`, `copy_limit_kib`, `update_notice` and `signed_links`.
 Commands name a key of a table with the table name and a dot, as in the list above.
@@ -1293,7 +1307,7 @@ Use these commands to read, change, or check your settings.
 | `ham config show [--json]` | Shows every key, its value in force, its origin and when a change takes effect; the origin is `flag`, `env` with the variable name, `file` or `default`; with `[[backend]]` tables a `Backends:` block follows, one row for each backend; then lists the locked settings with their reasons |
 | `ham config check [--strict]` | Reads the file and sends nothing; prints each problem with its line; exits 0 when clean, 1 for a problem, or 2 for wrong usage; `--strict` also counts a warning as a problem; a clean file prints its path and `ok` |
 | `ham config edit` | Opens the file in `$VISUAL`, else `$EDITOR`, else `vi`; then runs `check` |
-| `ham config docs` | Prints the table of all keys; the next section holds the same table |
+| `ham config docs` | Prints the settings reference, with engine-owned entries marked by their file; the next section holds the same table |
 
 These commands need no network and no credentials.
 `ham config get default_engine` is the one exception: while the key is unset and your config names a stage, it asks the stage for its default engine, at most 5 seconds, and its note names that engine.
@@ -1381,6 +1395,7 @@ The Takes effect column says when a change applies.
 | `run.idle_timeout_retries` | whole retries, 0 to 6 | 1 retry | none | none | next run |
 | `run.content_filter_switch` | true or false | on | none | none | next run |
 | `run.content_filter_lower_effort` | true or false | on | none | none | next run |
+| `run.content_filter_other_vendor` | true or false | on | none | none | next run |
 | `run.pr_into_base` | true or false | on | none | none | next run |
 | `run.wait_for_stage_update` | true or false | on | none | none | next run |
 | `run.keep_uploads` | true or false | off | `--keep-uploads` | none | next run |
@@ -1388,6 +1403,8 @@ The Takes effect column says when a change applies.
 | `ui.signed_links` | true or false | on | none | `HAMH_NO_SIGNED_LINKS` (forces off) | now |
 | `run.runway_ask_hours` | whole hours, 0 to 720 | 24 hours | none | none | now |
 | `run.same_ticket` | allow, warn or refuse | warn | none | none | next run |
+| `run.watch_session` | a session name | not set | `--session` | none | next run |
+| `context.window_tokens` | positive whole number or `max` (in `engines/cline.toml`) | `max` | none | none | next run |
 <!-- ham-settings:end -->
 
 The key `ui.deprecation_notices` controls every compatibility notice that `ham` prints and defaults to on.
@@ -1610,7 +1627,7 @@ Run `ham config check` afterwards.
 
 ### Older and newer versions of ham
 
-Setting any of the fifty-four table keys adds a table.
+Setting any of the fifty-six table keys adds a table.
 It also adds `configVersion`, and so do `defaultBackend`, `customerContent` and a `[[backend]]` table.
 Older ham builds refuse a file that holds a table.
 They report `unknown field`.
@@ -1718,14 +1735,15 @@ timeout_seconds = 900
 [context]
 compaction = "agentic"
 compaction_trigger = 0.85
+window_tokens = 32000
 
 [tools]
 disable = ["fetch_web_content"]
 ```
 
-#### The five Cline settings
+#### The Cline settings
 
-You can set the five settings in this table.
+You can set the six settings in this table.
 The Settings screen also has them in the `Cline engine` group.
 
 | Key | Type | Allowed | Default | What it does |
@@ -1734,6 +1752,7 @@ The Settings screen also has them in the `Cline engine` group.
 | `commands.timeout_seconds` | whole seconds | 1 to 1800 | 600 | How long one shell command may run before Cline stops it. |
 | `context.compaction` | one word | `agentic`, `basic`, `off` | `agentic` | How Cline shortens a long conversation. |
 | `context.compaction_trigger` | share of the context window | 0.10 to 0.99 | 0.9 | The share of the context window at which a compaction starts. |
+| `context.window_tokens` | tokens | positive whole number or `max` | `max` | Caps the context window for the next run. |
 | `tools.disable` | list of words | `spawn_agent`, `fetch_web_content` | empty | Tools Cline may not use in the run. |
 
 - `reasoning.effort` sets the model's reasoning level for each run.
@@ -1755,13 +1774,17 @@ The Settings screen also has them in the `Cline engine` group.
   When Cline does not know the window, the line names the trigger as a share of the context window.
   Cline compares its own estimate with the trigger, so a count before the compaction that is below the trigger times the window does not mean the trigger failed.
   In the run's events each line is a `turn.progress` event of kind `notify` with the reason `compaction`.
+  A compaction keeps only the summary Cline writes of the earlier conversation, so the harness keeps your prompt and your messages where Cline can read them again; the section on what the run keeps of your prompt and messages says where.
+- `context.window_tokens` can lower the input window Cline uses. Use a positive whole number, or write `window_tokens = "max"` under `[context]` to use the proven limit, just as when the setting is absent.
+  The stage refuses a number larger than the selected model's context window and names the model and its window. A smaller window on any of the run's routes still takes precedence.
+  Run `ham engine cline set context.window_tokens 32000` or edit **Context window** in Settings. Change the engine file, not `config.toml`.
 - `tools.disable` lists tools Cline may not use in your run.
   Its members are `spawn_agent` and `fetch_web_content`, each at most once.
   Your list adds to the stage's own list of switched-off tools.
   It never removes a tool from that list.
 
-Both ends of a range are allowed.
-A value outside its range is refused, never clamped.
+Both ends of a fixed range are allowed.
+A value outside a fixed range is refused, never clamped. The context window also respects the runtime limit of the routes.
 Each value is a number in a range, a member of a closed set, or a list of such members.
 A value cannot hold free text.
 
@@ -1922,6 +1945,7 @@ Each setting goes where Cline reads it:
 - `commands.timeout_seconds` becomes the limit Cline puts on one shell command.
 - `context.compaction` goes into the compaction block of Cline's provider file.
 - `context.compaction_trigger` goes into that same block.
+- `context.window_tokens` caps `settings.contextWindow` in the same provider file without changing the output limit.
 - `tools.disable` joins the stage's own list of switched-off tools.
 - That list is in a file only root can change.
 
@@ -2009,7 +2033,7 @@ The runs it starts carry no engine settings, so they have no engine settings car
 #### What is refused
 
 ham, control-api, and agentd refuse the same things.
-A key outside the five settings is refused as not an engine setting.
+A key outside the engine's allow-list is refused as not an engine setting.
 
 You cannot set keys in these classes:
 
@@ -2101,15 +2125,26 @@ backend spare: apiEndpoint = https://<other-api-id>.execute-api.us-east-1.amazon
 
 **Reading and changing runs.** `ham runs` and the Runs screen list the runs of every backend, newest first, with a BACKEND column (and a `backend` member in `--json`). A backend that does not answer in time, is down, needs a new login, refuses your profile or answers with a server error does not hold up the others: its last good rows stay on screen and one line names it and the fix, for example `spare: sign in needed: aws sso login --profile spare`. A profile that signing in cannot fix (one your AWS config files do not define, one without credentials, or no Region for it) reads `spare: profile not usable: <the cause>; check awsProfile and region of this backend in config.toml`. A backend whose login has lapsed, or whose gateway refuses your profile (`spare: access refused: HTTP 403 ...`), is left alone by the 5-second refresh; `r` tries it again. `ham doctor` checks every backend at once and gives each 20 seconds, so one backend that does not answer costs 20 seconds and no more; an endpoint that refuses the connection is reported at once, and each backend's allowlist is listed under its own line.
 
-Commands about one run (`watch`, `cancel`, `say`, `pull`, `clone`) go to the backend that holds the run. You type the run id as before. If `ham` has not seen the run yet, it asks every backend; it says "not found" only when every backend has answered, and it refuses a run id that two backends hold. The not-found names the backends it asked, for example `ham: HTTP 404: no run <run id> on any backend (asked work and spare) (not-found)`, with the exit code of a not-found as before. `--backend <alias>` skips the asking.
+Commands about one run (`watch`, `cancel`, `say`, `pull`, `clone`) go to the backend that holds the run. You type the run id as before. If `ham` has not seen the run yet, it asks every backend; it says "not found" only when every backend has answered, and it refuses a run id that two different stages hold. A run of one stage that `config.toml` names under two aliases goes to that stage through the alias that comes first in `config.toml` (issue 1302). The not-found names the backends it asked, for example `ham: HTTP 404: no run <run id> on any backend (asked work and spare) (not-found)`, with the exit code of a not-found as before. `--backend <alias>` skips the asking.
 
-`ham resume --all --dry-run` reads the runs of every backend, and each line of its plan names the backend of its run after the run id, including the runs it skips. With `--json`, each object has `backend`. A run that `ham` cannot place, because two backends list it, reads `(its backend is not known)` in place of the alias, and its `backend` is null:
+`ham resume --all --dry-run` reads the runs of every backend, and each line of its plan names the backend of its run after the run id, including the runs it skips. With `--json`, each object has `backend`. A run of one stage that two aliases reach is planned once and names both, `run <run id> on work,spare: ...`, with `backend` (the first alias) and `aliases` in `--json` (issue 1302). A run that `ham` cannot place, because two different stages list it, reads `(its backend is not known)` in place of the alias, and its `backend` is null:
 
 ```text
 run 01M5A00000000000000000W002 on work: would start a follow-up run, a new run billed like any run
 run 01M5A00000000000000000S002 on spare: would start a follow-up run, a new run billed like any run
 run 01M5A00000000000000000S001 on spare: skipped: nothing was delivered to continue from
 ```
+
+**One stage under two aliases.** Two `[[backend]]` tables may reach one stage through two different addresses, for example `work` and `spare`. `ham` tells such a pair from two stages by the runs their lists name: they list a run in common, and neither lists an older run that the other lacks. When a list was read only in part (its newest page), only the runs from the oldest run of that page on are compared, so a run started between the two reads changes nothing. `ham runs` then lists each run of that stage once and names both aliases in its second field, in the order of `config.toml`, and with `--json` the run has `backend` (the first alias) and `aliases` (every alias), as the runway entry of that stage has (issue 1302). The Runs screen of the terminal app lists such a run once too, with `work,spare` in its BACKEND column, and so does the open box (`Ctrl-O`):
+
+```text
+01K6A0000000000000000000S7  work,spare  active (green)  s3-only  2026-11-04T10:00:09Z
+01K6A0000000000000000000W5  other  active (green)  s3-only  2026-11-04T09:30:00Z
+```
+
+Runs of two different stages list as before, one row each with its own backend. A run id that two different stages list (each also lists an older run the other does not) reads `?` in place of the alias, on a row for each stage, and a command about it is refused until you name the backend with `--backend`. Two aliases of a stage that holds no run yet cannot be told apart and list nothing twice. Two tables with the same address are refused: `the backends work and spare have the same apiEndpoint; give each backend its own address`.
+
+**Decisions and the runway.** `ham decisions` lists the open decisions of every backend, each with ` on <alias>` after its run id (`backend` in `--json`), and names each backend it could not read on standard error, exiting 1 then (see [Read the open decisions](#read-the-open-decisions)). `ham runs` prints one runway line for each deployment whose run list it read, and asks for more work once for each deployment whose own runway is below `run.runway_ask_hours`, naming that backend; one stage named under two aliases is one line and one ask naming both, `runway work, spare: ...` (see [The runway of your queue](#the-runway-of-your-queue)).
 
 **Versions.** Each stage reports its version. When two stages report different versions, the tag at the top reads `backend mixed`. A stage older than this `ham` supports (before 5.00), one that reports no version at all, or one of a newer major version is read-only: `ham` reads from it, including the download of a finished zip with `ham pull` or `ham clone`, and refuses to change anything there until you update `ham` or the stage. `ham update` updates every backend in turn, then `ham` (see [Update several backends](#update-several-backends) under "Update with ham update").
 
@@ -3584,7 +3619,7 @@ The answer is the same request as `ham say`, `ham new-session` or `ham try-model
 
 ### Settings
 
-The Settings screen shows every setting in `config.toml`, the settings file, and the five settings of the Cline engine file.
+The Settings screen shows every setting in `config.toml`, the settings file, and the six settings of the Cline engine file.
 It changes settings in place.
 Open it with `s` on Runs or `/settings` in a run's message box.
 
@@ -3651,18 +3686,19 @@ Up/Down move the mark.
 Enter chooses the model.
 Esc cancels.
 
-The `Cline engine` group shows the five settings of `engines/cline.toml`.
+The `Cline engine` group shows the six settings of `engines/cline.toml`.
 Its rows sit between the Run rows and the Interface rows.
 Each row shows its value in force, its source and when a change takes effect.
 The source reads `file` when the engine file sets the key and `default` when it does not.
 A change takes effect at the next run.
-Without a setting, Reasoning effort reads `model default`, Command time limit `600 s`, Compaction `agentic`, Compaction trigger `0.90` and Tools switched off `none`.
+Without a setting, Reasoning effort reads `model default`, Command time limit `600 s`, Compaction `agentic`, Compaction trigger `0.90`, Context window `max` and Tools switched off `none`.
+For Context window, `max` uses the smallest proven window among the run's routes.
 
 Enter on Reasoning effort goes to the next level: default, off, low, medium, high, xhigh and round again.
 Enter on Compaction does the same through agentic, basic and off.
 Enter on Tools switched off goes through none, `spawn_agent`, `fetch_web_content` and both.
-Enter on Command time limit or Compaction trigger opens a one-line box.
-Type a number and press Enter to save.
+Enter on Command time limit, Compaction trigger or Context window opens a one-line box.
+Type a number and press Enter to save. Context window also accepts `max`.
 Esc cancels.
 A value the check refuses stays in the box and the box says why.
 
@@ -3673,7 +3709,7 @@ The first change creates the file with `schema = 1`.
 Only the line that changes is written, so the file keeps its comments, its order and every other line.
 A change to the engine file asks for no second Enter and shows no note about older builds, because an older ham does not read the `engines/` folder.
 
-When `engines/cline.toml` cannot be read as TOML, the five rows are read-only.
+When `engines/cline.toml` cannot be read as TOML, the engine rows are read-only.
 That happens for a syntax error, a NUL byte, a file that is too large, text that is not UTF-8, or a file written for a newer schema.
 Enter then shows `engines/cline.toml cannot be changed here until it can be read; press e to edit the file`.
 The screen lists the problems under the rows, with their lines.
@@ -3867,6 +3903,18 @@ In the Ctrl-R search, the row under the bar shows the matching prompt on one lin
 Every place where your query occurs is reversed and bold, so the marks show without colour.
 Letter case does not matter, and an empty query marks nothing.
 A prompt wider than the terminal is cut around the first occurrence, with an ellipsis on each side that was cut.
+
+### What the run keeps of your prompt and messages
+
+A long run can outlast what Cline keeps of its conversation: Cline shortens a long conversation itself (`context.compaction`), and after that it holds only its own summary of your prompt.
+From the first session on, the harness keeps an exact copy of your prompt in the file `task.md`, and every message you send that reaches Cline in `user-messages.json` beside it (issue 1301).
+Both sit in the session machine's context directory, outside the repository.
+Cline can read them and cannot change them.
+Nothing of them reaches a commit, a copy of the work, the zip or a pull request.
+The variable `HAMH_TASK_FILE` in Cline's environment names `task.md`, and the run's first prompt names it in one line before your text.
+After a prompt in which Cline compacted the conversation, the next prompt the harness sends in that session asks Cline to re-read your request and your messages from those files before it answers whether the work is done.
+The default `continue.md` and the lifecycle rule `10-lifecycle.md` say the same: an item whose wording Cline lost is read again from `$HAMH_TASK_FILE`, not reported as lost.
+A session machine that cannot write the files runs as before, without them.
 
 ### Messages to a working Cline
 
@@ -4725,7 +4773,9 @@ You open the engine panel with `/engines`.
 The panel lists the engines.
 The engines you can choose read "available".
 The row of the engine the run on screen uses reads "selected".
-The other engines read "not available in this release".
+The other engines read "not available in this release", except Codex, whose row reads "not available yet".
+Codex is coming: it is to run only the GPT models on Bedrock, and it is not selectable yet.
+Choosing it (`--engine codex`, `default_engine` or `/engine codex`) says "Codex is not available yet; the engines you can choose are cline, opencode" and starts nothing; `ham engine codex` says the same with the id after the name.
 
 #### Choosing the engine of a run
 
@@ -4775,7 +4825,7 @@ In the terminal app, `/engine opencode` chooses OpenCode for the runs you start 
 | | Cline | OpenCode |
 |---|---|---|
 | Goal loop | Cline's goal plugin drives the loop. | The harness drives the loop. |
-| Settings file | `engines/cline.toml` holds five settings. | `engines/opencode.toml` holds one setting, the command time limit. |
+| Settings file | `engines/cline.toml` holds six settings. | `engines/opencode.toml` holds one setting, the command time limit. |
 | Shell command time limit | 600 seconds, or your `commands.timeout_seconds`. It is the most any command gets. | 600 seconds, or your `commands.timeout_seconds`, for a command that names no limit of its own. OpenCode's own limit is 120 seconds, so the harness sets this one in every launch. A limit the model names for a command is kept. |
 | Helper agents | Starts them with `spawn_agent`. | Starts them with `subagent`. |
 | Tool-idle limit | Off. | 3600 seconds. |
@@ -5002,7 +5052,7 @@ If the default file already holds the current default, it stays unchanged:
 kept <path> (already there; not changed)
 ```
 
-A default rules file or review file that still holds exactly an earlier default is replaced.
+A default rules file, `continue.md` or review file that still holds exactly an earlier default is replaced.
 A default rules file you edited is kept, and the line says so:
 
 ```text
@@ -5010,7 +5060,7 @@ updated <path> (was an earlier default; not edited by you)
 kept <path> (edited by you; not changed; the current default has sha256 <hex>)
 ```
 
-A `continue.md` that is there and a `review.md` you edited are kept with the line `kept <path> (already there; not changed)`.
+A `continue.md` and a `review.md` that you edited or that hold the current default are kept with the line `kept <path> (already there; not changed)`.
 
 To edit a rule, the nudge file or the review file, use:
 
@@ -5565,12 +5615,25 @@ ham "Write the parser tests" --s3-only --direct --no-follow --session coord-main
 
 The request carries the name as `watchSession`, the run's record on the stage keeps it, and `ham runs --json` and `ham watch <runId> --once --json` name it as `watchSession`.
 `ham watch --session <name>` then reports the run's transitions (see "Watching a session's runs").
-`ham continue <runId> --session <name>` puts the follow-up in a session; a follow-up started without the option is in none.
+`ham continue <runId> --session <name>` puts the follow-up in a session; a follow-up started without the option is in none, unless `run.watch_session` names one.
+
+To put every run you start in one session without typing the option, name the session once in the setting `run.watch_session` (issue 1304):
+
+```sh
+ham config set run.watch_session coord-main
+```
+
+From then on a start, `ham continue` and a follow-up typed in the terminal app send that name, and the stage registers the run in the session when it accepts the start, whether or not a watch runs at that moment or your machine stays connected.
+`--session <name>` on one start names another session for that run and wins over the setting.
+The start line says which session the run joined: with `--json` the members `watchSession` and `watchSessionSource` (`flag` or `file`), and in the plain form one line on standard error, `ham: the run joined watch session coord-main (run.watch_session); ham watch --session coord-main reports it`.
+`ham config set` and the file refuse a name the rule below refuses, with the rule, and a start with such a file sends nothing.
+`ham config unset run.watch_session` stops it; a start without the setting and without `--session` joins no session, as before.
+The Settings screen shows the key as Watch session in its Run group.
 A retry and a resume of the run keep its session: the new run joins it, with no acknowledged transition.
 A name is 1 to 64 lower-case letters, digits, `.`, `_` or `-`, and starts with a letter or a digit.
 `ham` refuses another name, the option given twice and the option without `--direct`, with exit code 2, before anything is sent; the stage refuses a name again with 400 `invalid-request`.
 The name is a label: the stage uses it for no key, branch, file or command.
-A stage that predates session watches refuses the start; `ham` says the stage needs `ham update` and never starts the run without the session.
+A stage that predates session watches refuses the start; `ham` says the stage needs `ham update` and never starts the run without the session. When the session came from `run.watch_session`, one more line names the key and `ham config unset run.watch_session`.
 The New run screen does not take `--session` yet: a start line typed in the chat box opens the form without it.
 
 #### Examples
@@ -5780,6 +5843,22 @@ Naming a subdirectory in your prompt does not change where the session starts.
 Repository hooks, plugins, and agents are moved aside during the session.
 They are restored before the commit.
 
+### Folders every run sets aside
+
+Before the engine starts, every run moves these paths of your repository out of the work tree, whichever engine runs:
+
+- `.cline/hooks/`, `.cline/plugins/`, `.cline/agents/` and `.clinerules/hooks/` (Cline)
+- `opencode.json`, `opencode.jsonc` and `.opencode/` (OpenCode)
+- `.codex/` (Codex, which is not an engine you can choose yet)
+
+No engine sees them during the session.
+Before the commit, the harness puts your repository's own files back as they were.
+Whatever the engine wrote at one of these paths during the session is dropped: it is in no commit, no copy and no delivery.
+To change one of these files, edit it yourself outside a run.
+
+The findings that block a delivery (the table under “The pull request”) list the engine configuration of Cline and OpenCode; `.codex/` is not on that list yet.
+It joins the list in the release that makes Codex an engine you can choose.
+
 ### What the default rules ask for
 
 These are requests to Cline.
@@ -5834,6 +5913,13 @@ Cline lists them with its own rules and skills commands.
 OpenCode reads them through a session configuration the harness writes.
 The harness checks that the files are on disk before the first model call.
 A rule or skill you write once works on both engines.
+
+When it ships, a run on Codex will differ from a run on Cline or OpenCode in four ways:
+
+- Codex reads no file of your repository as instructions, because the harness marks the work tree as untrusted for every Codex run. The harness copies your repository's root `AGENTS.md` into Codex's own instructions after your rules in `~/.config/ham/rules`, as it stood when the session started. Nested `AGENTS.md` files do not reach Codex, and a root `AGENTS.md` over 64 KiB is left out.
+- A session that is lost to a machine change starts a new Codex conversation from the copy of your work. The files are kept; the conversation is not.
+- The harness gives each Codex conversation a fixed title before the first prompt, so Codex makes no model call of its own to name it.
+- Codex has no command time limit: neither the default of 600 seconds nor your `commands.timeout_seconds` stops a command that hangs. The run says so once in a notice. The tool-idle limit still ends a call that sends nothing.
 
 ### The lifecycle pack, skills and follow-up runs
 
@@ -6934,8 +7020,11 @@ The default file has this frontmatter and text:
 ---
 max_nudges: 0
 ---
-Re-read my request. If anything is unmet, continue. If it is all done and the full tests pass, reply DONE and a summary.
+Re-read my request. The harness keeps it, byte for byte, in the file $HAMH_TASK_FILE names; an item whose wording you lost is in that file. If anything is unmet, continue. If it is all done and the full tests pass, reply DONE and a summary.
 ```
+
+`$HAMH_TASK_FILE` is the file in which the harness keeps your prompt (see "What the run keeps of your prompt and messages").
+`ham rules init` creates `continue.md` where there is none, and replaces a `continue.md` that holds exactly an earlier default (you never edited it) with the current default; the line reads `updated <path> (was an earlier default; not edited by you)`. A file you edited is kept as it is.
 
 With `max_nudges: 0`, nudges are off.
 The session never sends the default nudge.
@@ -7098,6 +7187,10 @@ A model without one appears as "pending" and is refused.
 The list is compiled into `ham` and the service.
 The service refuses ids outside the list.
 Refusals use HTTP 422 with `unknown-model` or `model-not-smoked`.
+
+The catalog shows the context window and maximum output for each selectable model. Cline uses the smallest context window of the run's routes by default, so a
+switch can keep the conversation within the new route's limit. Set `context.window_tokens` in the engine file or use **Context window** in Settings to lower it
+for future runs. Discovery does not make the model selectable. It still needs a passing smoke record for the engine.
 
 Aliases are lower-case in the list.
 Typed aliases match while ignoring letter case.
@@ -7376,9 +7469,9 @@ At most 8 routes follow the model you chose. Every route has a passing smoke rec
 
 A fallback route gets 1 resume after an error that passes by itself and none after any other error. A route that Bedrock refuses (model not found, access denied) is dropped for the rest of the run.
 
-When the model provider's content filter blocks a response (Cline's error says "the response was blocked by a content filter"; OpenCode ends its answer with the stop reason `refusal` and sends none of the provider's text, which the harness reads as the same block), another try on the same model does not help. The run moves to the next model of the same vendor in the list above: Claude Opus 5.5 moves to Claude Sonnet 5.5. It skips the blocked model's other profile and never moves to another vendor's model for it. The blocked model stays out for the rest of that session: a later prompt, such as the review round or your answer to a question, does not go back to it, and a question does not offer it. A new session may use it again. When the move cannot be made (no other model of that vendor is left, or each one is refused or does not answer), nothing more goes to the blocked model. A later prompt, such as your answer to a question, first asks for the move again, and it is not sent when the move still cannot be made. The run then stops on the provider as it did at the block: when the run has an answer window, it asks you, and you can choose another model it offers, start a new session or finish; otherwise it ends with "Cline stopped: the model provider failed". `run.content_filter_switch = false` switches the move off: the run then ends on the provider at the first block.
+When the model provider's content filter blocks a response (Cline's error says "the response was blocked by a content filter"; OpenCode ends its answer with the stop reason `refusal` and sends none of the provider's text, which the harness reads as the same block), another try on the same model does not help. The run moves to the next model of the same vendor in the list above: Claude Opus 5.5 moves to Claude Sonnet 5.5. It skips the blocked model's other profile. The blocked model stays out for the rest of that session: a later prompt, such as the review round or your answer to a question, does not go back to it, and a question does not offer it. A new session may use it again. When no other model of that vendor is left, the run takes one more step: it moves to the similar model of another vendor that the model list names and goes on. For Claude Opus 5.5 and Claude Sonnet 5.5 that is GPT-6.2 Sol, on both engines: if Claude Opus 5.5 and then Claude Sonnet 5.5 were blocked, the next prompt goes to GPT-6.2 Sol on its `us.` route (its `global.` route is next if Bedrock refuses the first). The step to another vendor's model also follows when, after the block, the move to a model of the same vendor was refused or did not answer and no other model of that vendor is left. The step is a switch of the kind `model` and the class `content_filter`, in the `provider-switch` event and in the summary's list of switches, and its detail says that the content filter blocked the response, that no model of the first vendor was left, and that the run moved to another vendor's model. After the step the same rule applies to the new vendor: a block on GPT-6.2 Sol moves the session to the next OpenAI model of the route list, then to the next vendor of the model list if it names one, and otherwise the run stops; it never goes back to a blocked model. The rule of a Region-bound vendor above holds on the new vendor too, so a block on the `global.` route of GPT-6.2 Sol stops there. The routes whose switch with the new model was not measured (today GLM 5.3 against GPT-6.2 Sol) are left out for the rest of the session. A Claude Fable 5.2 run and a GPT run get no such step: they end as before after the models of their own vendor. `run.content_filter_other_vendor = false` switches the step off, and the run then ends on the provider after the last model of its vendor, as it did before the step; `run.content_filter_switch = false` ends the run at the first block, so it turns both moves off. The model list holds the chain as data (the `contentFilterNext` name of a row of `engine/catalog/models.json`), so a model of a third vendor joins it with its own rows and a name, and no new code. When no move can be made (no other vendor's model is named, or each one is refused or does not answer), nothing more goes to the blocked model. A later prompt, such as your answer to a question, first asks for the move again, and it is not sent when the move still cannot be made. The run then stops on the provider as it did at the block: when the run has an answer window, it asks you, and you can choose another model it offers, start a new session or finish; otherwise it ends with "Cline stopped: the model provider failed". `run.content_filter_switch = false` switches the moves off: the run then ends on the provider at the first block.
 
-**A block at a high reasoning effort.** When the run reasons at `xhigh` or `max` and the content filter blocks a response, the run first tries the same model once more at `high`, the default level, and only a block after that moves it to the next model of the vendor. The maintainers report runs on Bedrock in which Claude Sonnet 5.5 and Claude Opus 5.5 were blocked at `xhigh` and answered the same prompt at `high`. The try is a switch of its own kind, `effort`, in the summary's list of switches, and the Detail line of the run card says "Lowered the reasoning effort to high after a content filter block." after the `Ran on` sentence. The try needs an engine that can change its level during a session: an engine that offers its level as a session option (an option of the category `thought_level`) gets it; Cline 3.0.71 fixes its level when it starts, so a Cline run gets the move to the next model at once. A run at `high` or lower gets no such try. To switch the try off, set `run.content_filter_lower_effort = false` (`ham config set run.content_filter_lower_effort off`); the run then moves at once as `run.content_filter_switch` says.
+**A block at a high reasoning effort.** When the run reasons at `xhigh` or `max` and the content filter blocks a response, the run first tries the same model once more at `high`, the default level, and only a block after that moves it to the next model of the vendor. The maintainers report runs on Bedrock in which Claude Sonnet 5.5 and Claude Opus 5.5 were blocked at `xhigh` and answered the same prompt at `high`. The try is a switch of its own kind, `effort`, in the summary's list of switches, and the Detail line of the run card says "Lowered the reasoning effort to high after a content filter block." after the `Ran on` sentence. The try needs an engine that can change its level during a session: an engine that offers its level as a session option (an option of the category `thought_level`) gets it; the pinned Cline (3.0.71 with the patches of `engine/cline/`) offers that option when it started with a reasoning level, and a session that offers none gets the move to the next model at once. A run at `high` or lower gets no such try. To switch the try off, set `run.content_filter_lower_effort = false` (`ham config set run.content_filter_lower_effort off`); the run then moves at once as `run.content_filter_switch` says.
 
 **Back to your model.** When the route in use fails, the harness first tries the model you chose once more. It does this only if that model last failed at least 2 minutes (120 seconds) earlier. A run that finishes on a fallback route stays there.
 
@@ -7403,7 +7496,7 @@ A run the model provider stopped is not finished work, and nothing calls it comp
 - Cline's own stop is not a provider failure. Its loop guard stops after 5 identical tool calls in a row. Its mistake limit stops after 6 failed tool calls in a row. The harness resumes the same session once on the same model. It never switches the model for this stop. After the resume, the harness asks you what to do. Cline waits for a long background job with one bounded wait that it sends again while the job runs. Its loop guard does not count a wait that is sent again: an identical call that follows one that took at least 50 seconds, with the default command time limit. Cline leaves such repeats out for up to two hours in one row of identical calls. After that, it counts them again from where the count stood. A repeat of a call that returned sooner counts as before. After those two hours the loop guard can still stop on such a wait. A stop of the loop guard is not counted as that one resume when Cline was waiting for a long background job with one bounded wait that it sent again, and each of those waits lasted at least 50 seconds. With a short command time limit that number is half of the session's wait bound, and it is never less than 5 seconds. The wait bound is nine tenths of the command time limit, and at most 240 seconds. The harness passes over at most three such stops in one session of a run. The 50 seconds, the 5 seconds, the three stops and the two hours are fixed, so that a session that only waits still comes to an end, and no setting changes them. The wait that the lifecycle pack names takes the session's bound, and a rules file that you kept from an earlier release names `timeout 100`: a stop on either wait is not counted. See the chapter “When Cline gets stuck”.
 - Before sending the whole conversation to another route, the harness sends that route a small test request. The bound is 12 provider-failed prompts in a row with no completed tool call. At that bound, it stops sending the conversation. It tests only the route you chose. After 30 minutes with every route down, it raises one notice. It keeps waiting.
 - The card shows the raw model id and never a display name, and its status box keeps the model you chose.
-- One output limit and one context window apply to the whole run: the smallest of all routes.
+- One output limit and one context window apply to the whole run. Each is at most the smallest of all routes; a Cline context-window setting can lower the window further.
 - Only `us-east-1` routes are used. The harness does not cycle Regions. A vendor whose encrypted reasoning is Region-bound never has its session moved to another Region or to a `global.` profile (OpenAI today; see "A Region-bound vendor stays in its Region" above).
 
 ```bash
@@ -7752,11 +7845,12 @@ The number is an estimate from the measured times of earlier runs, not a promise
 - A working run counts that time less what it has already run, never less than nothing. A run held until a time counts from that time. A run held after another run counts from that run's expected end; it counts from now when that run has delivered, and is not counted when that run ended without delivering, because the stage will not start it.
 - The stage starts every run that is ready at once, so the runs run side by side: the runway ends at the latest expected end, and is not the sum of the runs' times.
 - The end is written in your local date and time. A runway of `0.0 h` says `the queue runs out now`, and a list with no queued or working run prints `runway: none queued`.
-- With two backends or more, each backend that answered gets its own line, `runway <alias>: ...`, counted from its own runs.
+- With two backends or more, each deployment whose run list was read gets its own line, `runway <alias>: ...`, counted from its own runs. A backend whose run list could not be read gets no runway line: its line on standard error says why (`spare: not reachable: ...`, or `spare: its run list could not be read: ...`). With `--backend <alias>`, only that backend is read and gets a line.
+- One deployment that `config.toml` names twice, under two aliases (for example the same stage through two addresses), gets one line that names both, `runway work, spare: ...`, and each of its runs is counted once. `ham` tells it from two stages by the runs: two backends whose lists hold a run in common, and of which neither holds an older run the other lacks, are one deployment (issue 1302; see "One stage under two aliases" in [Several backends](#several-backends)). Two such aliases of a stage with no run yet cannot be told apart and get a line each.
 
-`ham runs --json` carries the same numbers as a `runway` object beside `runs`: `hours` (one decimal, the number of the line), `endsAt` (the expected end, written with `Z`; left out when none is queued), `runs` (the runs counted), `basis` (`median`, or `ceiling` for the limit of a run), `basisRuns` (the delivered runs measured, 0 for `ceiling`) and `basisSeconds` (the time each run is counted at). With two backends or more it carries a list `runways` of those objects, each with its `backend`, in place of `runway`. Neither holds the time it was read.
+`ham runs --json` carries the same numbers as a `runway` object beside `runs`: `hours` (one decimal, the number of the line), `endsAt` (the expected end, written with `Z`; left out when none is queued), `runs` (the runs counted), `basis` (`median`, or `ceiling` for the limit of a run), `basisRuns` (the delivered runs measured, 0 for `ceiling`) and `basisSeconds` (the time each run is counted at). With two backends or more it carries a list `runways` of those objects, each with its `backend`, in place of `runway`; the object of one deployment reached under two aliases has `backend` (the first alias) and `aliases` (every alias, in the order of `config.toml`). Neither holds the time it was read.
 
-`ham runs --no-runway` leaves out the line and the JSON member, and prints what `ham runs` printed before the runway existed.
+`ham runs --no-runway` leaves out the line and the JSON member. With one backend it prints what `ham runs` printed before the runway existed. With two backends or more it still names, on standard error, each backend that did not answer and each whose run list could not be read (`spare: its run list could not be read: ...`), because the list holds none of that backend's runs.
 
 #### When the runway is short, `ham runs` asks for more work
 
@@ -7778,7 +7872,7 @@ To answer it, start the work with your own prompt and its target: in the line, `
 
 - `ham "<prompt>" --s3-only --direct --after <runId>` starts the new run when that run delivers with the outcome its engine reported done. If that run ends any other way, the new run does not start and ends blocked with `did not start: ...` (see [Start a run later](#start-a-run-later)).
 - `ham "<prompt>" --s3-only --direct --start-at <time>` does not depend on another run, and the same command without `--after` or `--start-at` starts now.
-- With two backends or more, each backend gets its own ask after its own runway line, `runway <alias> below 24 h: ...`, and the command names `--backend <alias>`.
+- With two backends or more, the ask is judged for each deployment on its own runway: each one whose runway is below the setting gets its own ask after its own runway line, `runway <alias> below 24 h: ...`, and the command names `--backend <alias>`. A deployment at or above the setting asks nothing, and a backend whose run list was not read asks nothing. So with `work` at 30 hours and `spare` at 5 hours, `ham runs` prints one ask, `runway spare below 24 h: ...`. One deployment under two aliases gets one ask that names both, `runway work, spare below 24 h: ...`, with `--backend work`.
 
 To change when it asks, set the hours: `ham config set run.runway_ask_hours 12`, or the Runway ask row of the Settings screen. `0` switches the ask off; the most is 720. `ham runs` reads the setting each time it runs.
 
@@ -7826,7 +7920,7 @@ A follow that printed a transition with `missing` prints it once more, once, wit
 The lines, one per line; with `--json` each is one object `{"session": <name>, <kind of line>: {...}}`, and these are all the kinds:
 
 - `registered`: a run of the session, its id and status, once per run;
-- `transition`: `runId`, `transitionId`, `kind`, `reason`, `outcome`, `label`, `zip`, `prUrl`, `missing`, `next` and `ack`, the command that acknowledges it;
+- `transition`: `runId`, `transitionId`, `kind`, `reason`, `outcome`, `label`, `zip`, `prUrl`, `missing`, `next`, `ack`, the command that acknowledges it, `key`, `<runId>:<transitionId>`, and `notice`, with `readiness` and `text` (see "Notices" below);
 - `heartbeat`: every `--heartbeat` seconds (default 60), also while a read waits for the stage, `lastCompleteRead`, the counts `runs`, `open` and `outstanding`, and `silent`, the runs whose session the stage has heard nothing from for 150 seconds; a session no run carries says so. The counts of a run that is no longer read are those of its last read, so an acknowledgment of a run that has finished lowers `outstanding` in a later watch, not in this one;
 - `stale`: no read completed for `--stale-after` seconds (default 300); it names the last complete read and what could not be read. It comes at that moment, whether a read still waits for the stage or the last one failed, so it comes at most `--stale-after` seconds plus one wait between reads (5 seconds) after the last complete read;
 - `summary`: the last line of `--once`, with the counts;
@@ -7835,6 +7929,29 @@ The lines, one per line; with `--json` each is one object `{"session": <name>, <
 
 Every text from the stage is cleaned like every other string from the API.
 A harness that reads a command's lines as they come is woken by each line of the follow; one that waits for a command's end runs `--once` or `--oldest` instead.
+
+#### Notices
+
+Each `transition` line carries a notice (issue 1304): whether the run is ready for your next step or needs you, in `readiness`, and one sentence, `text`, that says what to do next.
+The plain line puts it before `next:`, for example `; blocker: the run stalled before its work was done; ...`.
+
+| Kind | `readiness` | What the notice says |
+| --- | --- | --- |
+| `complete` with a zip | `ready` | the run delivered that zip; `ham pull <runId>` downloads it, and your own review and checks decide what it is worth |
+| `complete` without a zip | `not_ready`, then `blocker` | the zip is not there yet; once 30 seconds passed since the status was recorded, or since the watch first saw it, the run ended without a zip and `ham pull <runId> --snapshot` downloads its latest saved copy |
+| `held` | `not_ready` | what it waits for (a time, the stage's update, or `held until run <runId> has delivered`); the stage starts it then, and the notice does not start it |
+| `lost` | `not_ready` | the stage starts a new session by itself when the run has time left: from the files it read back from the lost session's storage when its checks leave no doubt, else from its latest saved copy, else from the run's first files; otherwise the run ends, which is a transition of its own |
+| `waiting` | `blocker` | the run waits for your answer |
+| `paused`, `stalled` | `blocker` | the run stopped before its work was done, whether its zip is there, and `ham resume <runId>` continues it (a run started with uploaded files: `ham continue <runId>` with the same `--attach`) |
+| `blocked`, `usage_limited`, `budget_limited`, `cleared`, `stopped` | `blocker` | the run delivered nothing; `ham pull <runId> --snapshot` downloads its latest saved copy |
+
+A notice reports readiness or a blocker and nothing more: it never moves a hold, never starts, resumes or acknowledges anything, never calls a run verified, tested or certified, and never stands in for your review, your tests or the stage's own checks.
+The outcome label of a run stays the one in `label`.
+
+**One key per notice.** `key` is `<runId>:<transitionId>`, the text `--ack` takes: both parts are ids of the stage's records, so every read of the same stage gives the same key.
+A notice stays outstanding until it is acknowledged: a read before the `--ack`, or after an `--ack` that was lost on the way, prints the same key again, and a read after it never prints that key again.
+An `--ack` of a key the stage already holds answers `recorded: false` and changes nothing.
+Key your downstream check on `key`: start it only for a key you have not handled, and acknowledge the key once you have handled it, so a notice printed again starts no second check.
 
 `--oldest` (issue 1251) is the form for a coordinator that acts on one transition at a time.
 It reads the stage as a follow does, with the same reads, bounds, heartbeat lines and stale line, and prints no `registered` line.
@@ -7846,7 +7963,7 @@ It never prints a second transition and never acknowledges, so the loop is:
 
 1. `ham watch --session <name> --oldest --json`: wait for a transition and read it;
 2. act on it (its `next` names the command);
-3. `ham watch --session <name> --ack <runId>:<transitionId>`;
+3. `ham watch --session <name> --ack <key>`, the `key` of that line (`<runId>:<transitionId>`);
 4. back to 1.
 
 A call before the `--ack` prints the same transition again; a call after it prints the next oldest.
@@ -7923,6 +8040,7 @@ The harness tries cheap remedies first and asks you last. Model changes come las
    - Provider's retry-after: can lengthen a pause to at most 120 s
    - Error that will not pass by itself: 1 resume
    - Content filter, full context window, or output limit: no resumes
+   - Refused signature or credentials (HTTP 401 or the provider's authentication error): no resume and no switch, because every route uses the same credentials. An expired token is renewed by the harness and is retried, also with HTTP 401
 
 2. **Cline's own stop:** The harness resumes once when either guard ends the prompt. It keeps the same model for this stop.
    - Loop guard: 5 identical tool calls in a row
@@ -8463,6 +8581,23 @@ Each row names the run, the record's path, the question, the options, the pick, 
 `--json` prints the stage's answer as one JSON document.
 `--download <file>` writes every open decision to that one Markdown file and writes no other file.
 A stage that predates the list says so in one sentence that names `ham update`, and the command exits 1.
+
+With two backends or more (see [Several backends](#several-backends)), `ham decisions` asks every backend at once, gives each 15 seconds, and lists the decisions of every backend that answered, in the order of `config.toml`, each one with its backend after the run id:
+
+```text
+run <runId> on work  .ham/decisions/market.md
+  Question: Which market first?
+  ...
+run <runId> on spare  .ham/decisions/account.md
+  ...
+```
+
+`--json` gives each decision a `backend` member; `--download` adds a `- Backend:` line to each section.
+A backend that could not be read gets one line on standard error, for example `lab: its decisions could not be read: <why>` (a stage that predates the list names `ham update` there), and the decisions of the other backends are still listed.
+`--json` then also carries `partial: true` and `unread`, one `backend` and `reason` for each backend that was not read; the list on standard output ends with the line that some runs could not be read, and the `--download` file says so too, also when the backends that answered hold no decision.
+The command then exits 1, the code it gives when its one backend cannot be read, so a script does not take a list with a backend missing for a whole one; it exits 0 when every backend answered.
+`--backend <alias>` reads that one backend and prints what a client with one backend prints.
+A client with one backend prints exactly what it printed before.
 
 ### Answer a decision
 
@@ -9402,7 +9537,7 @@ Without any saved state, the run ends `blocked` with no zip.
 | Copy to the clipboard | At most 64 KiB | A longer text is refused whole and never cut; `/export` keeps it. `ui.copy_limit_kib` changes the limit; the settings table names its range. |
 | Changed file in a delivered run | At most 2 GB, the most CodeCommit takes over git | A larger file blocks the run's delivery. The bundle limit of 2 GiB applies as well. |
 | Research | A search asks for up to 20 results and 300 domains. A fetch names up to 20 addresses. The prompt names up to 150 web addresses. | A request above the limit of the search provider in use is refused by that provider. |
-| Stop digest | At most 64 KiB per stop, in S3 | An operator reads it. `ham` does not download it. |
+| Stop digest | At most 256 KiB per stop, in S3 | An operator reads it. `ham` does not download it. |
 | GPT-6 Astra | Blank tool argument names | GPT-6 Astra can return a tool call with a blank argument name. Bedrock refuses a blank key when it replays the conversation. The Cline build that the stage runs drops blank keys from replayed Bedrock tool inputs. A replay that Bedrock still refuses ends the run with “Cline stopped: the model provider failed” and a Bedrock error about the replayed conversation. |
 | Smoke records | `ham doctor` states their age | Doctor states the age of the newest record in the model list and passes. It prints `WARN catalog` and exits 0 only when you add `--catalog-max-age <hours>` and the record is older. |
 | Engines | Cline and OpenCode | A run uses one engine chosen at its start. |
@@ -9461,7 +9596,7 @@ Find your symptom below, then follow the fix in that row.
 | `Run: aws sso login --profile <name>` | Your IAM Identity Center sign-in has ended. | Run that command, then repeat the command that failed. |
 | `the AWS CLI was not found` or `older than 2.9.0` | SSO and assume-role profiles are read through the AWS CLI. It must be version 2.9.0 or later. | [Install or upgrade the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html). You can also set `HAMH_AWS_CLI` to a newer program's path. |
 | `did not answer within 30 seconds` | The AWS CLI took longer than the 30 seconds `ham` allows. `ham` stopped it. | Run `aws sts get-caller-identity --profile <name>` in a terminal to see why. Sign in again if needed. Then retry. |
-| `ham: config.toml: ...` or `unknown config key "<key>"; the keys are api_endpoint, region, aws_profile, default_repo, download_dir, default_model, input_wait_minutes, mouse, report_tests, run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, default_backend, customer_content, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, default_engine, update_source, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal, run.prompt_help, run.memory_guard, run.memory_guard_floor_mib, run.memory_guard_every_ms, run.idle_timeout_retries, run.content_filter_switch, run.content_filter_lower_effort, run.pr_into_base, run.wait_for_stage_update, run.keep_uploads, run.secret_repair, ui.signed_links, run.runway_ask_hours, run.same_ticket` | The file has an unknown key or bad TOML, or you typed the wrong key. `ham config set` never overwrites an unreadable file. | Fix ~/.config/ham/config.toml by hand. The thirteen top-level file keys use camelCase: apiEndpoint, region, awsProfile, defaultRepo, downloadDir, defaultModel, defaultEngine, inputWaitMinutes, mouse, reportTests, defaultBackend, customerContent and updateSource. The fifty-four table keys use the table name and a dot: run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal, run.prompt_help, run.memory_guard, run.memory_guard_floor_mib, run.memory_guard_every_ms, run.idle_timeout_retries, run.content_filter_switch, run.content_filter_lower_effort, run.pr_into_base, run.wait_for_stage_update, run.keep_uploads, run.secret_repair, ui.signed_links, run.runway_ask_hours and run.same_ticket. |
+| `ham: config.toml: ...` or `unknown config key "<key>"; the keys are api_endpoint, region, aws_profile, default_repo, download_dir, default_model, input_wait_minutes, mouse, report_tests, run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, default_backend, customer_content, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, default_engine, update_source, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal, run.prompt_help, run.memory_guard, run.memory_guard_floor_mib, run.memory_guard_every_ms, run.idle_timeout_retries, run.content_filter_switch, run.content_filter_lower_effort, run.content_filter_other_vendor, run.pr_into_base, run.wait_for_stage_update, run.keep_uploads, run.secret_repair, ui.signed_links, run.runway_ask_hours, run.same_ticket, run.watch_session` | The file has an unknown key or bad TOML, or you typed the wrong key. `ham config set` never overwrites an unreadable file. | Fix ~/.config/ham/config.toml by hand. The thirteen top-level file keys use camelCase: apiEndpoint, region, awsProfile, defaultRepo, downloadDir, defaultModel, defaultEngine, inputWaitMinutes, mouse, reportTests, defaultBackend, customerContent and updateSource. The fifty-six table keys use the table name and a dot: run.goal, run.rules, run.skills, research.enabled, ui.notify, ui.bell, ui.mascot, run.report_command_minutes, run.stall_calls, run.stall_window_minutes, run.stall_min_calls, run.command_grace_minutes, run.final_message, run.lifecycle_flow, run.review_round, run.compute, run.stall_new_calls, run.cargo_no_debug_info, run.cargo_no_incremental, run.exclude_target_dir, run.outside_checkout_note, ui.deprecation_notices, ui.mascot_motion, run.max_run_hours, run.provider_sharing, ui.copy_limit_kib, run.max_interrupts, run.max_questions, run.max_fresh_sessions, research.max_file_mib, research.max_unpacked_mib, research.max_run_mib, run.container_signals, run.copy_every_minutes, run.copy_every_seconds, run.delivery_note, run.recover_after_stop, ui.update_notice, run.remove_earlier_records, run.prompt_as_goal, run.prompt_help, run.memory_guard, run.memory_guard_floor_mib, run.memory_guard_every_ms, run.idle_timeout_retries, run.content_filter_switch, run.content_filter_lower_effort, run.content_filter_other_vendor, run.pr_into_base, run.wait_for_stage_update, run.keep_uploads, run.secret_repair, ui.signed_links, run.runway_ask_hours, run.same_ticket and run.watch_session. |
 | `config.toml was written by a newer ham (configVersion 2); update ham (run ham update) to change it. Nothing was written`, or `ham models` or `ham runs` refusing a file with "written by a newer ham" | The file's `configVersion` is higher than your ham knows. A command wants to change the file, or a run would use keys your ham does not know. | Update ham with `ham update`. If someone else runs your stage, update ham the way you installed it (see "Client only"). Or run `ham config check`, which still runs, and remove the keys your ham does not know. |
 | `config.toml changed on disk; reloaded; nothing written` | Another program or another ham changed the file after ham read it and before ham replaced it. | Run the command again. Nothing was lost. When two writers meet, the last write wins. |
 | ``line 5, column 1: unknown key `goall` in [run]; did you mean `goal`?`` or `line 6, column 2: unknown table [serch]; did you mean [research]?` from `ham config check`, `ham doctor`, `ham models` or a start | ham does not know a key or table in the file, often because of a typo. A top-level key typed below a `[table]` line belongs to that table. | Correct the line the message names, or run `ham config unset <key>` or `ham config edit`. `ham config get`, `show`, `check`, `edit`, `docs` and `ham doctor` still run on a file with a bad key. |
@@ -9488,7 +9623,7 @@ Find your symptom below, then follow the fix in that row.
 | `HTTP 404: this stage does not serve direct runs; ... (direct-runs-not-served)` | The endpoint belongs to a stage other than `direct`, the direct-run stage. | Use the `direct` endpoint. It ends in /direct. |
 | `HTTP 400: prompt is empty (bad-request)` | The prompt is empty. | Write a prompt. |
 | ``HTTP 400: StartDirectRunRequest: a member has the wrong type or a value this API does not accept (line 1, column 61) (bad-request)`` | The request body does not parse. This happens when you call the API by hand or when your ham and the stage are different versions. The message names the request type, the kind of problem and the place in the body (line, then the column counted in bytes). It never repeats what you sent, so a value or a name you pasted in by mistake does not come back in the answer. The other kinds are: the body is not valid JSON, the body ends before the JSON is complete, a number out of range, a required member is missing, a member this API does not know, a member twice, and any other mismatch. | Look at the body near the line and column the message names. Run `ham --version` and update ham (run `ham update`) if the stage is newer. |
-| `engines/cline.toml line <n>: ... Nothing was sent.` | The engine file holds something the check refuses: a key that is not one of the five settings, a locked key such as `aws.profile`, a value out of range, or settings without a `schema = 1` line. ham stopped before it sent anything. On the command line it exits with code 2. | Correct the line the message names. `ham engine cline check` lists the problems it finds. `ham engine cline unset <key>` removes a key. |
+| `engines/cline.toml line <n>: ... Nothing was sent.` | The engine file holds something the check refuses: a key outside the allow-list, a locked key such as `aws.profile`, a value out of range, or settings without a `schema = 1` line. ham stopped before it sent anything. On the command line it exits with code 2. | Correct the line the message names. `ham engine cline check` lists the problems it finds. `ham engine cline unset <key>` removes a key. |
 | ``this stage predates the switch of the delivery note, so it cannot start a run with run.delivery_note = false; run `ham config unset run.delivery_note` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the switch existed, and it refused the request. ham does not send the run again without the switch, because such a stage cannot leave the block out. | Run `ham config unset run.delivery_note`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | ``this stage predates the switch of reading a stopped session's storage back, so it cannot start a run with run.recover_after_stop = false; run `ham config unset run.recover_after_stop` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the switch existed, and it refused the request. ham does not send the run again without the switch. | Run `ham config unset run.recover_after_stop`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | ``this stage predates the switch for the earlier run's records, so it leaves them in place anyway; run `ham config unset run.remove_earlier_records` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the switch existed, and it refused the request. Such a stage takes no records out of a first request's work tree, nor out of a follow-up's, so the run would behave as the key asks. ham does not send the run again without the switch. | Run `ham config unset run.remove_earlier_records`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
@@ -9498,10 +9633,12 @@ Find your symptom below, then follow the fix in that row.
 | ``this stage predates the retries after the engine's idle timeout, so it cannot start a run with run.idle_timeout_retries = <n>; run `ham config unset run.idle_timeout_retries` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the retries after the engine's idle timeout existed, and it refused the request with the code `stage-predates-idle-timeout-retries`. Such a stage keeps its own count of resumes on the chosen route. ham does not send the run again without the setting, so that the run does not look as if it had taken it. | Run `ham config unset run.idle_timeout_retries`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | ``this stage predates the switch of the move to the same vendor's next model after a content filter, so it cannot start a run with run.content_filter_switch = false; run `ham config unset run.content_filter_switch` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the switch existed, and it refused the request with the code `stage-predates-content-filter-switch`. Such a stage ends a run on the model provider when its content filter blocks a response. ham does not send the run again without the setting, so that the run does not look as if it had taken it. | Run `ham config unset run.content_filter_switch`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | ``this stage predates the switch of the one more try at high after a content filter, so it cannot start a run with run.content_filter_lower_effort = false; run `ham config unset run.content_filter_lower_effort` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the switch existed, and it refused the request with the code `stage-predates-content-filter-lower-effort`. ham does not send the run again without the setting, so that the run does not look as if it had taken it. | Run `ham config unset run.content_filter_lower_effort`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
+| ``this stage predates the step to the next vendor's model after a content filter, so it cannot start a run with run.content_filter_other_vendor = false; run `ham config unset run.content_filter_other_vendor` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the setting existed, and it refused the request with the code `stage-predates-content-filter-other-vendor`. ham does not send the run again without the setting, so that the run does not look as if it had taken it. | Run `ham config unset run.content_filter_other_vendor`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | ``this stage predates the switch of where the pull request of a run started from another branch points, so it cannot start a run with run.pr_into_base = false; run `ham config unset run.pr_into_base` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage was deployed before the switch existed, and it refused the request with the code `stage-predates-pr-into-base`. Such a stage opens every pull request that is no follow-up into main. ham does not send the run again without the setting, so that the run does not look as if it had taken it. | Run `ham config unset run.pr_into_base`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | ``this stage predates copy intervals under one minute, so it cannot start a run with run.copy_every_seconds = <n>; set it to 60 or more, run `ham config unset run.copy_every_seconds` or update the stage (run ham update; ask the person who runs the stage if that is not you)`` | The stage runs a release whose shortest copy interval is one minute, and it refused the request. ham does not send the run again with another interval. | Set `run.copy_every_seconds` to 60 or more, or unset it, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | ``this stage predates engine settings; run `ham engine cline unset <key>` or update the stage (run ham update; ask the person who runs the stage if that is not you) (keys set: <list>)`` | The stage was deployed before engine settings existed, and it refused the request. ham does not send the run again without the settings. | Remove the keys with `ham engine cline unset <key>`, or update the stage with `ham update`. If someone else runs the stage, ask that person to update it. |
 | `HTTP 400: ... (invalid-engine-config)` | The stage's copy of the check refused the settings. That can happen when your ham and the stage are different versions. Nothing was written. | Run `ham engine cline check`. Update ham (run `ham update`), or ask the person who runs the stage. |
+| `HTTP 400: context.window_tokens exceeds the N-token context window for <model>. (context-window-exceeds-model)` | The configured window is larger than the selected model's proven limit. The request was refused before the run started. | Set `context.window_tokens` to a smaller number or `max`, or run `ham engine cline unset context.window_tokens`. Then start the run again. |
 | A run ends with the label `Cline did not start` and a detail that names engine settings, or that reads `request.json is not a StartDirectRunRequest` | agentd refused the settings or could not read back what it placed for Cline, or the worker image is older than your ham and refuses them. The run stopped before the first model call. | Tell the operator. Remove the keys with `ham engine cline unset <key>` and start the run again without those settings. |
 | You set a key, but the run shows no engine settings card | You may be running an older ham, which does not read the `engines/` folder. The file may set no key (an empty file, or only `schema = 1`). The run may not have placed the settings yet. | Run `ham engine cline show`. It prints the settings a run would send, or says that none is set. Update ham (run `ham update`) if it does not know the command. |
 | `--no-rules and --rules say opposite things; give one`, and similar usage errors, or `... is an option of a direct run; add --direct` | The flags do not go together. These errors exit with code 2. | Remove one of the conflicting flags. |

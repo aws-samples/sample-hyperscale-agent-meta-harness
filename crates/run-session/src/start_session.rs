@@ -22,7 +22,9 @@ use crate::events;
 use crate::finalize::end_session;
 use crate::ops::Deps;
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
-use crate::prepare::{failover_specs_for, model_spec_for, read_request};
+use crate::prepare::{
+    chain_routes, content_filter_chain_for, failover_specs_for, model_spec_for, read_request,
+};
 use crate::slices;
 use dispatcher::endpoints::{LIVE, Pin, choose_pin, version_endpoint};
 use dispatcher::ids::{role_session_name, runtime_session_id};
@@ -546,8 +548,32 @@ where
         &request.model,
         request.provider_sharing == Some(true),
     );
+    // Issue 277: the routes of the chain of vendors, unless the request switched the step off (a stored `contentFilterOtherVendor: false`, which an
+    // image that does not read it never starts on, `refuse_unread_request`). The credentials are minted once, with the first session, and a run on
+    // `live` may meet a newer image at a later slice, so they cover the chain whatever the first image reads: the routes are catalog routes the run
+    // may use, and a switch to a route the policy does not name would be refused by IAM. Only the body depends on the image: an image whose row
+    // does not read `contentFilterChain` gets the body it always read.
+    let chain_routes_of_run = if request.content_filter_other_vendor != Some(false) {
+        chain_routes(&content_filter_chain_for(
+            engine,
+            &request.model,
+            request.provider_sharing == Some(true),
+        ))
+    } else {
+        Vec::new()
+    };
+    let chain = if row.invocation.contains(&"contentFilterChain") {
+        chain_routes_of_run.clone()
+    } else {
+        Vec::new()
+    };
     let routes: Vec<(&str, &str)> = std::iter::once((model.id.as_str(), model.region.as_str()))
         .chain(failover.iter().map(|r| (r.id.as_str(), r.region.as_str())))
+        .chain(
+            chain_routes_of_run
+                .iter()
+                .map(|c| (c.route.id.as_str(), c.route.region.as_str())),
+        )
         .collect();
     let (agent, nonce) = if n == 1 {
         let nonce = session_nonce(deps, run_id).await?;
@@ -629,6 +655,7 @@ where
         engine: engine.as_str().to_string(),
         model: model.clone(),
         failover,
+        content_filter_chain: chain,
         request: InputRef {
             uri: harness_protocol::direct::s3::uri(
                 bucket,

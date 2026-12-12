@@ -365,6 +365,16 @@ export class ControlStack extends Stack {
             // AccessDenied, and control-api then lets the run start and logs one line.
             { Sid: "ReadModelQuotas", Effect: "Allow", Action: ["servicequotas:GetServiceQuota"],
               Resource: INFERENCE_REGIONS.map((r) => `arn:aws:servicequotas:${r}:${ACCOUNT}:bedrock/*`) },
+            // Issue 1283: GET /v1/limits names the limits that can stop work. The session quotas of AgentCore in this account and Region (active
+            // sessions, L-3E5722B2: one run is one session, so it caps the runs that work at once; the rate of new runtime sessions, L-8EE2AEA2,
+            // "Rate of new Runtime session creation", whose period is the quota's own) are read by their two codes, read only.
+            { Sid: "ReadSessionQuotas", Effect: "Allow", Action: ["servicequotas:GetServiceQuota"],
+              Resource: ["L-3E5722B2", "L-8EE2AEA2"].map((c) => `arn:aws:servicequotas:${region}:${ACCOUNT}:bedrock-agentcore/${c}`) },
+            // Issue 1283: the measured use of a model's tokens-per-minute quota is the CloudWatch metric EstimatedTPMQuotaUsage (AWS/Bedrock, the
+            // model id), read with GetMetricData in the row's Region, and the sessions in use beside the session quota are AgentCore's
+            // ActiveSessionCount (AWS/Bedrock-AgentCore, Service AgentCore.Runtime) in the stage's Region. The action takes no resource and no
+            // condition key, so its resource is `*`; it reads metrics only.
+            { Sid: "ReadQuotaUse", Effect: "Allow", Action: ["cloudwatch:GetMetricData"], Resource: "*" },
             { Sid: "OwnLogs", Effect: "Allow", Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: `${fnLogs.attrArn}` },
             { Sid: "Tracing", Effect: "Allow", Action: ["xray:PutTraceSegments", "xray:PutTelemetryRecords"], Resource: "*" },
           ],

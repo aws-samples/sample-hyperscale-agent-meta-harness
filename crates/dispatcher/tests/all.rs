@@ -11,6 +11,8 @@ mod b854_recovery_policy;
 
 mod endpoints;
 
+mod i1305_interface_consumer;
+
 mod ids;
 
 mod items;

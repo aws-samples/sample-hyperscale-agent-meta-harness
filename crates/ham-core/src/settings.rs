@@ -1,4 +1,4 @@
-//! The registry of the client's settings: one [`Row`] for each key of `config.toml`. The reader (`config::read_config`), `ham config`, the
+//! The registry of the client's settings: one [`Row`] for each key of `config.toml`, plus a reference entry for the engine-owned window. The reader (`config::read_config`), `ham config`, the
 //! run-settings resolver (`request::resolve_run_settings`) and the reference table (`ham config docs`, the user guide) take their facts from
 //! these rows; no list of keys is written anywhere else. A key is a variant of [`Key`], so a `match` on it that misses a variant does not
 //! compile and no catch-all arm can send an unnamed key to another key's field.
@@ -47,6 +47,11 @@
 //! content filter blocked a response. It is on unless the file says `false`, which is the only value that reaches a request (the
 //! `contentFilterSwitch` member).
 //!
+//! The row `run.content_filter_other_vendor` is the switch of the step to the next vendor's model after the model provider's content
+//! filter blocked the run's model and every other model of its vendor that the run may use (the model list names it: GPT-6.2 Sol for Claude Opus 5.5
+//! and Claude Sonnet 5.5). It is on unless the file says `false`, which is the only value that reaches a request (the `contentFilterOtherVendor`
+//! member). `run.content_filter_switch = false` ends the run at the first block, so it turns both moves off.
+//!
 //! The row `run.content_filter_lower_effort` (issue 1198) is the switch of the one more try on the same model at the reasoning effort `high`
 //! after the model provider's content filter blocked a response at `xhigh` or `max`. It is on unless the file says `false`, which is the
 //! only value that reaches a request (the `contentFilterLowerEffort` member).
@@ -76,6 +81,8 @@
 //! The row `run.same_ticket` says what a start that names a ticket (`--ref`) does while a run of the same ticket is active:
 //! `warn` (the default) starts and says so on standard error, `refuse` starts nothing, `allow` says nothing. `ham` reads it before such a
 //! start; it adds no member to a request.
+//! The row `run.watch_session` (issue 1304) names the watch session every run the client starts joins at acceptance: a start, `ham continue`
+//! and a follow-up of the terminal app send it as `watchSession` (protocol 1.82.0) unless `--session` names another; unset sends no member.
 //!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
@@ -175,6 +182,7 @@ pub enum Key {
     RunIdleTimeoutRetries,
     RunContentFilterSwitch,
     RunContentFilterLowerEffort,
+    RunContentFilterOtherVendor,
     RunPrIntoBase,
     RunWaitForStageUpdate,
     RunKeepUploads,
@@ -182,11 +190,12 @@ pub enum Key {
     UiSignedLinks,
     RunRunwayAskHours,
     RunSameTicket,
+    RunWatchSession,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 67] = [
+    pub const ALL: [Key; 69] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -247,6 +256,7 @@ impl Key {
         Key::RunIdleTimeoutRetries,
         Key::RunContentFilterSwitch,
         Key::RunContentFilterLowerEffort,
+        Key::RunContentFilterOtherVendor,
         Key::RunPrIntoBase,
         Key::RunWaitForStageUpdate,
         Key::RunKeepUploads,
@@ -254,6 +264,7 @@ impl Key {
         Key::UiSignedLinks,
         Key::RunRunwayAskHours,
         Key::RunSameTicket,
+        Key::RunWatchSession,
     ];
 
     /// The row of this key.
@@ -482,6 +493,12 @@ impl Key {
                     .get_or_insert_with(RunTable::default)
                     .content_filter_lower_effort,
             ),
+            Key::RunContentFilterOtherVendor => Slot::Bool(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .content_filter_other_vendor,
+            ),
             Key::RunSecretRepair => {
                 Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).secret_repair)
             }
@@ -517,6 +534,9 @@ impl Key {
             ),
             Key::RunSameTicket => {
                 Slot::SameTicket(&mut cfg.run.get_or_insert_with(RunTable::default).same_ticket)
+            }
+            Key::RunWatchSession => {
+                Slot::Text(&mut cfg.run.get_or_insert_with(RunTable::default).watch_session)
             }
         }
     }
@@ -612,6 +632,8 @@ pub enum Kind {
     Compute,
     /// One of the words `allow`, `warn` and `refuse`: what a start of a ticket does while a run of the same ticket is active.
     SameTicket,
+    /// The name of a coordinator's watch session (issue 1304), by the rule of `harness_protocol::session_watch::check_watch_session`.
+    Session,
     /// Container signals: entries separated by semicolons, each a signal or the word `default`, or the one word `none`. Stored as text.
     Signals,
     /// The id of an engine a person can choose (`crate::engines`), stored as the lower-case id.
@@ -633,6 +655,7 @@ impl Kind {
             Kind::Review => "review",
             Kind::Compute => "compute",
             Kind::SameTicket => "same-ticket",
+            Kind::Session => "session",
             Kind::Signals => "signals",
             Kind::Engine => "engine",
         }
@@ -675,6 +698,7 @@ impl Kind {
             Kind::Review => "auto or off".into(),
             Kind::Compute => "auto, microvm or instances".into(),
             Kind::SameTicket => "allow, warn or refuse".into(),
+            Kind::Session => "a session name".into(),
             Kind::Signals => "signals separated by semicolons, default or none".into(),
             Kind::Engine => "an engine id".into(),
         }
@@ -845,7 +869,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 67] = [
+pub static ROWS: [Row; 69] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1825,7 +1849,7 @@ pub static ROWS: [Row; 67] = [
             "run.content_filter_switch",
             Kind::Bool,
             "Filter switch",
-            "On, when the model provider's content filter blocks a response, the run moves to the next model of the same vendor that the run may use (Claude Opus 5.5 moves to Claude Sonnet 5.5), and the blocked model is not tried again in that session. Off, the run ends on the model provider: it is stalled, and its card shows the provider's text.",
+            "On, when the model provider's content filter blocks a response, the run moves to the next model of the same vendor that the run may use (Claude Opus 5.5 moves to Claude Sonnet 5.5), and the blocked model is not tried again in that session. Off, the run ends on the model provider at the first block: it is stalled, and its card shows the provider's text. That also turns off the step of run.content_filter_other_vendor, so it turns both moves off.",
         )
     },
     Row {
@@ -1841,6 +1865,21 @@ pub static ROWS: [Row; 67] = [
             Kind::Bool,
             "Filter at high",
             "On, when the model provider's content filter blocks a response while the run reasons at xhigh or max, the run tries the same model once more at high, the default level, before it moves to another model. Off, the run moves at once as the filter switch says. A run at high or lower, or on an engine that cannot change its level during a session, gets no such try.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(true),
+        default_text: "on",
+        wire: Some("contentFilterOtherVendor"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunContentFilterOtherVendor,
+            ("run", "content_filter_other_vendor"),
+            "run.content_filter_other_vendor",
+            Kind::Bool,
+            "Filter, 2nd vendor",
+            "On, when the model provider's content filter blocks a response and blocked the run's model and every other model of its vendor that the run may use, the run moves to the similar model of another vendor that the model list names (GPT-6.2 Sol for Claude Opus 5.5 and Claude Sonnet 5.5), says so in its events and its summary, and goes on. Off, the run ends on the model provider after the last model of its vendor, as before. run.content_filter_switch = false ends the run at the first block, so it turns both moves off.",
         )
     },
     Row {
@@ -1952,6 +1991,23 @@ pub static ROWS: [Row; 67] = [
             Kind::SameTicket,
             "Same ticket",
             "What a start that names a ticket with --ref does while one of your runs of the same ticket is active: warn starts the run and prints one line on standard error that names the active run, refuse starts nothing and exits with the usage code, allow starts it and says nothing. ham reads the list of your runs once before such a start; with several backends it reads every backend. A start without --ref is never checked.",
+        )
+    },
+    Row {
+        // Issue 1304: unset joins no session, the request of before; `--session` of one start wins over it.
+        default_text: "not set",
+        flag: "--session",
+        order: Order::FlagFile,
+        wire: Some("watchSession"),
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunWatchSession,
+            ("run", "watch_session"),
+            "run.watch_session",
+            Kind::Session,
+            "Watch session",
+            "The watch session every run you start joins when it is accepted: a start, ham continue and a follow-up typed in the terminal app send the name, and the stage keeps it with the run, so ham watch --session <name> reports the run even when it ended before the watch started. --session <name> on one start names another session for that run. 1 to 64 lower-case letters, digits, '.', '_' and '-', the first a letter or a digit. ham resume and /retry keep the session of the run they come from. Unset, a run joins a session only with --session.",
         )
     },
 ];
@@ -2158,8 +2214,16 @@ fn env_cell(row: &Row) -> String {
     format!("`{}`{note}", row.env)
 }
 
-/// The reference table of the settings, generated from [`ROWS`]: key, type, default, flag, environment variable and when a change takes
-/// effect. `ham config docs` prints it and the user guide holds the same text between two markers.
+/// Engine-owned entries in the settings reference. They are read and edited through the engine file, not through [`Key`] or `config.toml`.
+const ENGINE_REFERENCE: &[(&str, &str, &str, &str)] = &[(
+    harness_protocol::direct::DIRECT_ENGINE,
+    "context.window_tokens",
+    "positive whole number or `max`",
+    crate::engines::CONTEXT_WINDOW_DEFAULT,
+)];
+
+/// The reference table of the settings, generated from [`ROWS`] and the engine-owned entries: key, type, default, flag, environment variable
+/// and when a change takes effect. `ham config docs` prints it and the user guide holds the same text between two markers.
 pub fn reference_markdown() -> String {
     let mut out = String::from(
         "| Key | Type | Default | Flag | Environment variable | Takes effect |\n| --- | --- | --- | --- | --- | --- |\n",
@@ -2173,6 +2237,13 @@ pub fn reference_markdown() -> String {
             code_cell(row.flag),
             env_cell(row),
             row.applies.label()
+        ));
+    }
+    for (engine, path, kind, default) in ENGINE_REFERENCE {
+        out.push_str(&format!(
+            "| `{path}` | {} (in `engines/{engine}.toml`) | {} | none | none | next run |\n",
+            cell(kind),
+            code_cell(default)
         ));
     }
     out

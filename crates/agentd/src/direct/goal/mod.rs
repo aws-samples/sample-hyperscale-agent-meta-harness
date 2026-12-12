@@ -1681,7 +1681,14 @@ impl GoalHook {
         let told = end.time_left >= HELPER_NOTICE_MIN_LEFT;
         let (text, fields) = helper_stall_note(&stall, self.engine.label, true, told, count);
         self.note_with("helper-stall", &text, fields);
-        told.then(|| TurnVote::Prompt(helper_notice(&stall, count, self.engine.delegate_tool)))
+        // X13: the notice names the tool as the model knows it, which an engine's adapter may title otherwise on the wire.
+        told.then(|| {
+            TurnVote::Prompt(helper_notice(
+                &stall,
+                count,
+                self.engine.model_delegate_tool(),
+            ))
+        })
     }
 
     /// The user's cancel (`ham stop`) is up.

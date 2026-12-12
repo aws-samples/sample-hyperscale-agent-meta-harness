@@ -132,6 +132,10 @@ pub enum Effect {
     ReadStageModels {
         backend: String,
     },
+    /// Issue 1283: `GET /v1/limits` of the backend the app is aimed at. The event loop reads it beside each read of the Runs list it makes
+    /// (`LoadRuns`, `RefreshRuns`), at most once per [`LIMITS_EVERY_S`] seconds (`limits_due` in `mod.rs`), so no key and no tick sends
+    /// more than it sent; this effect asks for one read at once. The answer is [`Msg::Limits`].
+    ReadLimits,
     /// One read of the Runs list for the screen: the newest page for the timer, every page for `r`. The answer is
     /// [`Msg::RunsRead`], which is applied against the list held when it arrives.
     RefreshRuns(Refresh),
@@ -321,6 +325,9 @@ pub enum Msg {
     RunsOlder(Result<IndexedRead, String>),
     /// What each backend answered last, after a read of the list; `None` for a client with one backend.
     Backends(Option<ham_core::backends::BackendView>),
+    /// Issue 1283: the answer to [`Effect::ReadLimits`]: the caller's runs a throttled retry holds back (and the account's limits), or why it
+    /// could not be read.
+    Limits(Result<harness_protocol::limits::LimitsResponse, String>),
     /// The answer to [`Effect::ReadStageModels`]: that backend's list of models, or why it could not be read.
     StageModels {
         backend: String,
@@ -616,6 +623,9 @@ const MASCOT_TICKS_PER_FRAME: u32 = 1;
 /// The Runs list is read again by the timer every this many ticks,
 /// and never while the last timer read is unanswered.
 const RUNS_REFRESH_TICKS: u8 = 5;
+/// Issue 1283: the seconds between two reads of the limits beside the reads of the Runs list: a throttled run is named within this many
+/// seconds of the stage's answer (and of the 5 s read of the list).
+pub const LIMITS_EVERY_S: u64 = 30;
 
 /// The list ids and box numbers of the hit map (the screens number their own).
 pub(crate) const RUNS_LIST: ListId = ListId(0);
@@ -976,6 +986,12 @@ pub struct App {
     /// The backend the composer started on when the backends were attached (`--backend` or `default_backend`): the one whose list the
     /// start-up read laid ([`Self::set_stage_models`]), so the form keeps those defaults while that backend's own read is out or failed.
     start_backend: Option<String>,
+    /// Issue 1283: the caller's runs whose current session holds a throttled retry, from the newest answer of `GET /v1/limits`; empty before the
+    /// first answer, after one with none and after a read that failed.
+    pub(crate) throttled: Vec<harness_protocol::limits::ThrottledRun>,
+    /// Issue 1283: what the current session of the run on screen shows of throttling (`ham_core::limits::throttle_of` over its events), worked
+    /// out when its events change ([`Self::refresh`]) and kept, so a draw of an unchanged screen reads no event.
+    pub(crate) session_throttled: Option<ham_core::limits::Throttle>,
     /// A line for the Runs screen's status row, such as the paste it ignored; the next key clears it.
     pub(crate) runs_notice: Option<String>,
     /// `R` was last refused while no older runs were being loaded, so its sentence named `r` (`PartNote::follow` reads it while one of
@@ -1219,6 +1235,8 @@ impl App {
             declared: Vec::new(),
             backend_lists: HashMap::new(),
             start_backend: None,
+            throttled: Vec::new(),
+            session_throttled: None,
             runs_notice: None,
             runs_named_r: false,
             runs_detail: None,
@@ -1550,6 +1568,9 @@ impl App {
             return;
         };
         let v = state.view();
+        // Issue 1283: the throttled retries of the current session, once per change of the events rather than on every draw.
+        let events: Vec<_> = state.accepted().cloned().collect();
+        self.session_throttled = ham_core::limits::throttle_of(&events);
         let reason = self.detail_reason(&v.run_id);
         let v = v.with_status_reason(reason.as_deref());
         self.agent_rows = rows(&v);
@@ -5646,6 +5667,11 @@ impl App {
             }
             Msg::StageModels { backend, result } => {
                 self.stage_models_read(backend, result);
+                vec![]
+            }
+            // Issue 1283: the newest answer replaces what was held; a read that failed (a stage before the route among them) holds nothing.
+            Msg::Limits(result) => {
+                self.throttled = result.map(|a| a.throttled).unwrap_or_default();
                 vec![]
             }
             Msg::RunsRead(Err(e)) => {

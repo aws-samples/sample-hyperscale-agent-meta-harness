@@ -39,7 +39,7 @@ Owned by `engine/AGENTS.md`. `scripts/engine-fetch` (`scripts/lib/engine_fetch.p
   against (2.13.0 declares `@openai/codex` `^0.172.0`, its package-lock resolves 0.172.0), `[codex-acp] codexVersion` records it, and it equals `[codex]
   version`; the two pins move together, never one alone. `engine-fetch check` fails on a table that differs from its file, on a pair that moved one half and on a Codex asset URL
   that names another release than the file's `version`.
-  No engine profile selects Codex yet.
+  `engine/profiles/codex.toml` selects Codex; Codex is not selectable until smoked Codex rows reach the model list and the client's table of engines marks Codex available.
 - `recipes/<recipe>/` holds the small files we wrote that a build lays beside the fetched source: the stubs for the two imports of
   `createTool` that a JSON-schema tool never reaches, the manifest and notice templates of the plugin folder. They are our code (MIT-0), a few
   lines each, and `third_party_scan.py` allows exactly these paths.

@@ -83,6 +83,7 @@ fn non_defaults() -> Vec<(&'static str, &'static str, String)> {
         ("run.idle_timeout_retries", "0", "0".into()),
         ("run.content_filter_switch", "off", "false".into()),
         ("run.content_filter_lower_effort", "off", "false".into()),
+        ("run.content_filter_other_vendor", "off", "false".into()),
         ("run.pr_into_base", "off", "false".into()),
         ("run.wait_for_stage_update", "off", "false".into()),
         ("run.keep_uploads", "on", "true".into()),
@@ -90,6 +91,7 @@ fn non_defaults() -> Vec<(&'static str, &'static str, String)> {
         ("ui.signed_links", "off", "false".into()),
         ("run.runway_ask_hours", "6", "6".into()),
         ("run.same_ticket", "refuse", "refuse".into()),
+        ("run.watch_session", "fleet-a", "fleet-a".into()),
     ]
 }
 
@@ -105,8 +107,8 @@ fn all_set() -> Config {
 fn unset_of_each_new_key_leaves_the_other_sixteen_alone() {
     let full = all_set();
     // `run.copy_every_seconds` is not in the list: it cannot be set beside `run.copy_every_minutes` (tests/b823_copy_seconds_key.rs).
-    assert_eq!(non_defaults().len(), 66);
-    assert_eq!(KEYS.len(), 67);
+    assert_eq!(non_defaults().len(), 68);
+    assert_eq!(KEYS.len(), 69);
     for (key, _, printed) in non_defaults() {
         assert_eq!(
             get_key(&full, key).unwrap().as_deref(),

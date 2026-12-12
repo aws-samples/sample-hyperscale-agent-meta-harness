@@ -58,15 +58,17 @@ use tokio::sync::mpsc::error::TryRecvError;
 
 /// Tells the app what the plane knows about its backends before the first frame: who holds a run, which backend the composer
 /// starts on, whether each backend is declared safe for customer content (a one-backend client included), and the backends' state, so the
-/// composer knows from the start whether it holds one backend or several.
+/// composer knows from the start whether it holds one backend or several. Who holds a run is the run map's backend field
+/// ([`crate::backends::Backends::backend_field`], issue 1302): a run of one stage reached under several aliases names them all
+/// (`work,spare`) in the BACKEND column and the open box.
 pub fn attach_backends<P: ControlPlane>(
     app: &mut App,
-    plane: &std::sync::Arc<P>,
+    plane: &std::sync::Arc<crate::backends::Backends<P>>,
     pick: Option<String>,
 ) {
     let owner = std::sync::Arc::clone(plane);
     app.set_backends(
-        OwnerLookup(std::sync::Arc::new(move |id| owner.backend_of(id))),
+        OwnerLookup(std::sync::Arc::new(move |id| owner.backend_field(id))),
         pick,
     );
     app.set_declared(plane.declared_safe());
@@ -128,6 +130,17 @@ pub fn help_answer(
     }
 }
 
+/// Issue 1283: whether the limits are due beside a read of the list: never read, or read [`app::LIMITS_EVERY_S`] seconds ago or more. Marks the
+/// read as made.
+fn limits_due(at: &std::sync::Mutex<Option<Instant>>) -> bool {
+    let mut at = at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let due = at.is_none_or(|t| t.elapsed() >= Duration::from_secs(app::LIMITS_EVERY_S));
+    if due {
+        *at = Some(Instant::now());
+    }
+    due
+}
+
 /// [`perform`] with the environment the starts of a run find the user's settings and rules through (a test passes its own): the composer's
 /// start and the jobs of [`ext`]. Every other effect reads the environment of the process, as it always did.
 pub async fn perform_with_env<P: ControlPlane>(
@@ -159,6 +172,19 @@ pub async fn perform_with_env<P: ControlPlane>(
             };
             Msg::StageModels { backend, result }
         }
+        // Issue 1283: the limits, within the deadline of a read the app makes by itself. The app shows the throttled runs alone, so it asks for
+        // them alone and the stage reads no account quota for it (review of issue 1283).
+        Effect::ReadLimits => Msg::Limits(
+            match tokio::time::timeout(crate::api_multi::MANUAL_DEADLINE, api.throttled_limits())
+                .await
+            {
+                Ok(r) => r.map_err(|e| e.to_string()),
+                Err(_) => Err(format!(
+                    "no answer in {} s",
+                    crate::api_multi::MANUAL_DEADLINE.as_secs()
+                )),
+            },
+        ),
         Effect::RefreshRuns(how) => {
             Msg::RunsIndexed(api.read_runs_indexed(how).await.map_err(|e| e.to_string()))
         }
@@ -922,6 +948,8 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
     tick: Duration,
 ) -> Result<Option<ham_core::state::RunView>, String> {
     let (msg_tx, mut msg_rx) = tokio::sync::mpsc::unbounded_channel::<Msg>();
+    // Issue 1283: when the limits were last read beside a read of the list.
+    let limits_at: std::sync::Arc<std::sync::Mutex<Option<Instant>>> = Default::default();
     let dispatch = |effects: Vec<Effect>, quit: &mut bool| {
         for e in effects {
             if e == Effect::Quit {
@@ -929,6 +957,7 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
                 continue;
             }
             let (api, dir, tx) = (api.clone(), dir.clone(), msg_tx.clone());
+            let limits_at = limits_at.clone();
             tokio::spawn(async move {
                 let reads_runs = matches!(e, Effect::LoadRuns | Effect::RefreshRuns(_));
                 if e == Effect::LoadRuns {
@@ -943,6 +972,14 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
                 // A client with several backends hears how each answered after every read of the list.
                 if reads_runs && let Some(view) = api.plane().backend_view() {
                     let _ = tx.send(Msg::Backends(Some(view)));
+                }
+                // Issue 1283: the limits beside a read of the list, at most once per LIMITS_EVERY_S seconds, so a throttled run is named on the
+                // Runs screen without a key or a tick of its own.
+                if reads_runs
+                    && limits_due(&limits_at)
+                    && let Some(m) = perform(&api, &dir, Effect::ReadLimits).await
+                {
+                    let _ = tx.send(m);
                 }
             });
         }

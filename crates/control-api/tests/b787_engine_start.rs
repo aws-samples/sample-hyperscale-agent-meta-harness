@@ -64,11 +64,14 @@ fn catalog_with_opencode() -> Catalog {
     sol["smokeRecordId"] = json!("b787:test:opencode:sol");
     sol.as_object_mut().unwrap().remove("default");
     sol.as_object_mut().unwrap().remove("alternateRoutes");
+    // Issue 277: the step after a content filter names a row of the Cline list that this made-up list does not hold.
+    sol.as_object_mut().unwrap().remove("contentFilterNext");
     let mut sonnet = rows.iter().find(|m| m["id"] == SONNET).unwrap().clone();
     sonnet["engine"] = json!("opencode");
     sonnet.as_object_mut().unwrap().remove("smokeRecordId");
     sonnet.as_object_mut().unwrap().remove("default");
     sonnet.as_object_mut().unwrap().remove("alternateRoutes");
+    sonnet.as_object_mut().unwrap().remove("contentFilterNext");
     rows.push(sol);
     rows.push(sonnet);
     Catalog::parse(&v.to_string()).unwrap()

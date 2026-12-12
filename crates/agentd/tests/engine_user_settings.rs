@@ -279,6 +279,7 @@ fn emit_ctx(
         context_tokens: Some(1_000_000),
         compaction,
         command_limit_ms: None,
+        workspace: None,
     }
 }
 
@@ -503,6 +504,7 @@ fn every_accepted_document_leaves_the_locked_keys_in_force_in_the_written_files(
                             context_tokens: Some(200_000),
                             compaction: s.compaction_block(),
                             command_limit_ms: None,
+                            workspace: None,
                         };
                         emit_engine(&ctx).unwrap();
                         let mut env = BTreeMap::new();
@@ -688,6 +690,7 @@ impl Placement {
                 engine: "cline",
                 config_dir: &self.config_dir,
                 data_dir: &self.data_dir,
+                route_context_tokens: None,
                 argv: &self.argv,
                 env: &self.env,
                 stage_disabled: &self.stage,
@@ -809,6 +812,7 @@ fn an_engine_this_build_cannot_place_settings_for_is_refused() {
             engine: "fake-acp",
             config_dir: &p.config_dir,
             data_dir: &p.data_dir,
+            route_context_tokens: None,
             argv: &p.argv,
             env: &p.env,
             stage_disabled: &p.stage,
@@ -865,7 +869,7 @@ fn the_typed_values_match_the_key_table_of_the_protocol() {
     // a typed value here, or a range widened on one side only, would make a member that passed the check fail at startup: this test names it first.
     assert_eq!(
         CLINE_KEYS.len(),
-        5,
+        6,
         "a new key needs a typed value in agentd"
     );
     for row in CLINE_KEYS {
@@ -901,6 +905,12 @@ fn the_typed_values_match_the_key_table_of_the_protocol() {
             ("context.compaction_trigger", KeyKind::Float { min, max }) => {
                 assert_eq!(Trigger::MIN, min);
                 assert_eq!(Trigger::MAX, max);
+            }
+            ("context.window_tokens", KeyKind::PositiveIntOrMax) => {
+                for (value, expected) in [(json!(1), 1), (json!("max"), 50_000)] {
+                    let s = settings_of(json!({"context": {"window_tokens": value}}));
+                    assert_eq!(s.context_window.unwrap().capped_at(50_000), expected);
+                }
             }
             ("tools.disable", KeyKind::Set(tools)) => {
                 assert_eq!(tools.len(), 2);

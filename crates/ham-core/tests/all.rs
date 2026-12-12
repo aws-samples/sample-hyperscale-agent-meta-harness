@@ -242,6 +242,12 @@ mod d1247cfix_older_worker_notice;
 
 mod d1286fix_cargo_notice_words;
 
+mod d1302fix_review_core;
+
+mod d1302fix_review_pure;
+
+mod d1304fix_review;
+
 mod d135fix_region_notice;
 
 mod d21fix_costs_render;
@@ -396,13 +402,32 @@ mod i1273_resume_lines;
 
 mod i1277_stamps_and_markers;
 
+mod i1283_limit_words;
+
+mod i1283_throttle_rule;
+
 mod i1286_no_end_record_words;
 
 mod i1289_compaction_notice;
 
+mod i1301_continue_default;
+
+mod i1302_one_stage;
+
+mod i1304_watch_notices;
+
+mod i1304_watch_session_setting;
+
 mod i135_route_list;
 
 mod i21_costs_render;
+
+mod i277v_chain;
+
+mod i277v_content_filter_other_vendor_key;
+mod i524g_codex_catalog;
+
+mod i524g_codex_choice;
 
 mod i540_story;
 

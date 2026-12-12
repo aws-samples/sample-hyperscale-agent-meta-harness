@@ -213,6 +213,10 @@ pub struct RunTable {
     /// `ham` before a start; the request carries no member for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_ticket: Option<crate::ticket::SameTicket>,
+    /// Issue 1304: the watch session every run the client starts joins when no `--session` names another, by the rule of
+    /// `harness_protocol::session_watch::check_watch_session`. A start carries it as the request's `watchSession`; unset sends no member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_session: Option<String>,
     /// `false` leaves cargo's own debug-information setting in the session: the harness then sets neither `CARGO_PROFILE_DEV_DEBUG` nor
     /// `CARGO_PROFILE_TEST_DEBUG`. Unset and `true` keep the default. A run carries `false` as `build.cargoNoDebugInfo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,6 +304,10 @@ pub struct RunTable {
     /// `max`; the request carries only `false`, as `contentFilterLowerEffort`. Unset and `true` leave it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_filter_lower_effort: Option<bool>,
+    /// Issue 277: the switch of the step to the next vendor model after the model provider content filter blocked every model of the
+    /// vendor the run was on; the request carries only `false`, as `contentFilterOtherVendor`. Unset and `true` leave it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_filter_other_vendor: Option<bool>,
     /// Issue 470: the switch of the one repair attempt the harness starts itself when its delivery gate refused a run for secret findings
     /// alone; the request carries only `false`, as `secretRepair`. Unset and `true` leave it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -486,7 +494,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 67] = [
+pub const KEYS: [(&str, &str); 69] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -550,6 +558,10 @@ pub const KEYS: [(&str, &str); 67] = [
         "run.content_filter_lower_effort",
         "run.content_filter_lower_effort",
     ),
+    (
+        "run.content_filter_other_vendor",
+        "run.content_filter_other_vendor",
+    ),
     ("run.pr_into_base", "run.pr_into_base"),
     ("run.wait_for_stage_update", "run.wait_for_stage_update"),
     ("run.keep_uploads", "run.keep_uploads"),
@@ -557,6 +569,7 @@ pub const KEYS: [(&str, &str); 67] = [
     ("ui.signed_links", "ui.signed_links"),
     ("run.runway_ask_hours", "run.runway_ask_hours"),
     ("run.same_ticket", "run.same_ticket"),
+    ("run.watch_session", "run.watch_session"),
 ];
 
 /// The default of `run.runway_ask_hours` (issue 1264): `ham runs` asks for more work when the runway is below 24 hours.
@@ -742,6 +755,12 @@ pub fn set_key(cfg: &Config, key: &str, value: &str) -> Result<Config, ConfigErr
                 Some(crate::ticket::SameTicket::parse(value).ok_or_else(|| {
                     invalid(format!("takes allow, warn or refuse, got {value:?}"))
                 })?);
+        }
+        (Kind::Session, Slot::Text(slot)) => {
+            let name = value.trim();
+            harness_protocol::session_watch::check_watch_session(name)
+                .map_err(|rule| invalid(format!("takes a session name: {rule}; got {value:?}")))?;
+            *slot = Some(name.to_string());
         }
         (Kind::Signals, Slot::Text(slot)) => {
             let entries = crate::container_signals::parse_setting(value).map_err(invalid)?;
@@ -1268,6 +1287,17 @@ fn check(row: &Row, value: &DeValue<'_>) -> Result<Stored, (Code, String)> {
                     format!("`{name}` does not hold a list of container signals: {e}"),
                 )
             }),
+        (Kind::Session, DeValue::String(s)) => {
+            harness_protocol::session_watch::check_watch_session(s)
+                .map(|()| Stored::Text(s.to_string()))
+                .map_err(|rule| {
+                    (
+                        Code::BadType,
+                        format!("`{name}` takes a session name: {rule}"),
+                    )
+                })
+        }
+        (Kind::Session, _) => Err(bad("text in quotes: a session name")),
         (Kind::Signals, _) => Err(bad(
             "text in quotes: signals separated by semicolons, default or none",
         )),

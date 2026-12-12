@@ -104,6 +104,9 @@ fn the_template_comments_out_every_key_with_its_range() {
                     "{line}"
                 );
             }
+            KeyKind::PositiveIntOrMax => {
+                assert!(line.contains("positive whole number or max"), "{line}")
+            }
             KeyKind::Float { min, max } => {
                 assert!(
                     line.contains(&format!("{min:.2}")) && line.contains(&format!("{max:.2}")),
@@ -112,17 +115,55 @@ fn the_template_comments_out_every_key_with_its_range() {
             }
         }
     }
-    // `none`, `minimal` and `max` are never offered; `off` and `xhigh` are.
-    for held_back in ["\"none\"", "\"minimal\"", "\"max\""] {
-        assert!(!text.contains(held_back), "{held_back} in the template");
-    }
+    // `none`, `minimal` and `max` are never offered as a reasoning level; `off` and `xhigh` are. The check reads the effort line, so the
+    // `"max"` of `context.window_tokens` (the route's own limit, issue 16) is no level offered.
     let effort = text.lines().find(|l| l.starts_with("# effort = ")).unwrap();
+    for held_back in [
+        "\"none\"",
+        "\"minimal\"",
+        "\"max\"",
+        "none",
+        "minimal",
+        "max",
+    ] {
+        assert!(
+            !effort
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '"')
+                .any(|w| w == held_back),
+            "{held_back} on the effort line: {effort}"
+        );
+    }
+    // The template writes the value of `context.window_tokens` the way a person writes it, in double quotes.
+    let window = text
+        .lines()
+        .find(|l| l.starts_with("# window_tokens = "))
+        .unwrap();
+    assert!(window.starts_with("# window_tokens = \"max\""), "{window}");
     assert!(
         effort.contains("default, off, low, medium, high, xhigh"),
         "{effort}"
     );
     // Only an engine with a table has a template.
     assert!(engines::settings_template("pi").is_none());
+}
+
+#[test]
+fn d287bfixfix_uncommenting_the_template_window_keeps_the_route_limit() {
+    let template = engines::settings_template(ENGINE).unwrap();
+    let line = template
+        .lines()
+        .find_map(|line| line.strip_prefix("# window_tokens = "))
+        .unwrap();
+    let enabled = format!("schema = 1\n[context]\nwindow_tokens = {line}\n");
+    let reading = ham_core::engine_file::read_text(&enabled, ENGINE);
+    assert_eq!(
+        reading
+            .config
+            .as_ref()
+            .and_then(|c| c.get("context.window_tokens")),
+        Some(&serde_json::json!("max")),
+        "uncommenting the example must leave the route window in force"
+    );
 }
 
 #[test]

@@ -387,6 +387,7 @@ fn shown_value(row: &Row, e: &Effective, models: &Models) -> String {
             | Kind::Review
             | Kind::Compute
             | Kind::SameTicket
+            | Kind::Session
             | Kind::Signals => e.value.clone(),
         }
     };
@@ -999,7 +1000,11 @@ impl SettingsState {
                 };
                 self.propose_now(key, Op::Set(next.to_string()), cx)
             }
-            Kind::Minutes { .. } | Kind::Number { .. } | Kind::Text | Kind::Signals => {
+            Kind::Minutes { .. }
+            | Kind::Number { .. }
+            | Kind::Text
+            | Kind::Session
+            | Kind::Signals => {
                 let text: Vec<char> = view.in_file.unwrap_or_default().chars().collect();
                 let at = text.len();
                 self.mode = Mode::Text(TextBox {
@@ -1084,7 +1089,7 @@ impl SettingsState {
         self.snap()?.engine.as_ref()?.rows.get(j)
     }
 
-    /// Enter on a row of the engine's settings: a choice goes to its next level, a list to its next subset, a number opens the box.
+    /// Enter on a row of the engine's settings: a choice goes to its next level, a list to its next subset, and a number or window opens the box.
     fn enter_engine(&mut self, j: usize, _cx: &Cx) -> (Vec<Effect>, Exit) {
         if self.locked_open {
             return stay();
@@ -1130,7 +1135,7 @@ impl SettingsState {
                     .collect();
                 self.propose_engine_now(row.path, Op::Set(picked.join(",")))
             }
-            KeyKind::Int { .. } | KeyKind::Float { .. } => {
+            KeyKind::Int { .. } | KeyKind::Float { .. } | KeyKind::PositiveIntOrMax => {
                 let text: Vec<char> = if row.set {
                     row.raw.chars().collect()
                 } else {

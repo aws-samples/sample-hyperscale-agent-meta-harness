@@ -1019,7 +1019,11 @@ pub async fn dispatch(
                 (None, true, _) => crate::session_watch::once(api, &opts, out).await,
                 // Issue 1251: the oldest outstanding transition, once, for a coordinator that acts on one at a time.
                 (None, false, true) => crate::session_watch::oldest(api, &opts, out).await,
-                (None, false, false) => crate::session_watch::follow(api, &opts, out).await,
+                // The follow over every backend is a large future: it is boxed so the dispatch's own future does not carry it (a test that
+                // polls the dispatch on a thread of 2 MiB overflowed its stack once issue 1283 grew it).
+                (None, false, false) => {
+                    Box::pin(crate::session_watch::follow(api, &opts, out)).await
+                }
             }
         }
         _ => {
@@ -1194,13 +1198,16 @@ fn capacity_hints(
     }
     let backends = api.plane();
     let aliases = backends.aliases();
+    // Issue 1302: a run of one stage reached under several aliases is refused on the alias its calls go to (the first), and the stage's other
+    // aliases are that stage too, so none of them is offered.
     let Some(refused) = api
         .target()
         .map(str::to_string)
-        .or_else(|| backends.backend_of(run_id))
+        .or_else(|| backends.route_alias(run_id))
     else {
         return;
     };
+    let same_stage = backends.run_stage_aliases(run_id).unwrap_or_default();
     let follows = detail.is_some_and(|d| {
         d.summary.continue_from.is_some()
             || d.summary
@@ -1217,6 +1224,10 @@ fn capacity_hints(
             .map(|a| (a, ham_core::backends::ModelRead::Takes))
             .collect(),
     };
+    let others: Vec<_> = others
+        .into_iter()
+        .filter(|(a, _)| !same_stage.contains(a))
+        .collect();
     for line in ham_core::backends::cannot_take_lines(
         &refused,
         &ham_core::backends::Unable::Capacity,
@@ -1446,6 +1457,16 @@ async fn cmd_start_direct(
             if crate::api::model_quota_zero(&e) {
                 quota_hints(&cleared.api, &request).await;
             }
+            // Issue 1304: a session the setting named has no --session on the line to drop; the line names the key.
+            if let crate::api::ApiError::Http { error, .. } = &e
+                && request.watch_session.is_some()
+                && let Some(line) = ham_core::session_watch::setting_refused_line(
+                    &error.code,
+                    watch_source(&resolved) == ham_core::request::Origin::File,
+                )
+            {
+                eprintln!("{line}");
+            }
             return code;
         }
     };
@@ -1471,6 +1492,11 @@ async fn cmd_start_direct(
         if let Some(max_run_s) = request.max_run_s {
             start["maxRunS"] = json!(max_run_s);
         }
+        // Issue 1304: the watch session the run joined at acceptance, and the layer that named it (`flag` or `file`).
+        if let Some(session) = &request.watch_session {
+            start["watchSession"] = json!(session);
+            start["watchSessionSource"] = json!(watch_source(&resolved).label());
+        }
         // A follow-up says which target the new run has and where that came from.
         if let Some(note) = follows {
             start["target"] = note.target.clone();
@@ -1488,6 +1514,15 @@ async fn cmd_start_direct(
             chosen.0,
             chosen.2.label()
         );
+        if let Some(session) = &request.watch_session {
+            eprintln!(
+                "{}",
+                ham_core::session_watch::joined_line(
+                    session,
+                    watch_source(&resolved) == ham_core::request::Origin::File
+                )
+            );
+        }
     }
     // Issue 1197: a start that asks for the Instances machine says once, on stderr in both forms, what that session cannot run. stdout of
     // `--json` stays the start line.
@@ -1523,6 +1558,13 @@ async fn cmd_start_direct(
         return exit_code(Some(started.status));
     }
     follow_run(api, &started.run_id, follow, json, dir, cfg).await
+}
+
+/// The layer that named the watch session of a start (issue 1304): `--session` of the line, else `run.watch_session` of the file.
+fn watch_source(resolved: &ham_core::request::ResolvedRun) -> ham_core::request::Origin {
+    resolved
+        .origin(ham_core::settings::Key::RunWatchSession)
+        .unwrap_or(ham_core::request::Origin::Flag)
 }
 
 /// What `ham continue` adds to the start line of `--json`: the target of the new run as the service stores it (`{"mode":"repo","repo":"cc:calc"}`
@@ -2447,6 +2489,8 @@ async fn cmd_resume<P: ControlPlane>(
         }
         // Issue 1273: with two backends or more each line and object names the backend of its run, as the list read taught it
         // (`backend_on`); a run the client cannot place says so. One backend gives `None`, so the plan keeps the bytes of before.
+        // Issue 1302: a run of one stage reached under several aliases is planned once (the merged read keeps one row of it) and its line
+        // names every alias (`on work,spare`); its object has `backend` (the first alias) and `aliases`, as `ham runs --json` has.
         fn backend_on(owner: &Option<Option<String>>) -> Option<ham_core::resume::BackendOf<'_>> {
             owner.as_ref().map(|b| match b {
                 Some(alias) => ham_core::resume::BackendOf::Known(alias),
@@ -2454,24 +2498,40 @@ async fn cmd_resume<P: ControlPlane>(
             })
         }
         let multi = api.plane().backend_view().is_some();
-        let owner = |id: &str| multi.then(|| api.plane().backend_of(id));
+        let stages = if multi {
+            stage_aliases(&listed_by_backend(api))
+        } else {
+            StageAliases::new()
+        };
+        let owner = |id: &str| multi.then(|| backend_field(api, id, &stages));
         let resume_owners: Vec<Option<Option<String>>> =
             plan.resume.iter().map(|id| owner(id)).collect();
         let skipped_owners: Vec<Option<Option<String>>> =
             plan.skipped.iter().map(|s| owner(&s.run_id)).collect();
         let on = backend_on;
+        let first_of = |o: &Option<Option<String>>, id: &str| match stages.get(id) {
+            Some(aliases) => Some(Some(aliases[0].clone())),
+            None => o.clone(),
+        };
+        let with_aliases = |mut v: serde_json::Value, id: &str| {
+            if let (Some(aliases), Some(obj)) = (stages.get(id), v.as_object_mut()) {
+                obj.insert("aliases".into(), json!(aliases));
+            }
+            v
+        };
         let planned: Vec<serde_json::Value> = plan
             .resume
             .iter()
             .zip(&reads)
             .zip(&resume_owners)
-            .map(|((id, read), o)| ham_core::resume::dry_run_json_on(id, read, on(o)))
-            .chain(
-                plan.skipped
-                    .iter()
-                    .zip(&skipped_owners)
-                    .map(|(s, o)| ham_core::resume::skipped_json(s, on(o))),
-            )
+            .map(|((id, read), o)| {
+                let o = first_of(o, id);
+                with_aliases(ham_core::resume::dry_run_json_on(id, read, on(&o)), id)
+            })
+            .chain(plan.skipped.iter().zip(&skipped_owners).map(|(s, o)| {
+                let o = first_of(o, &s.run_id);
+                with_aliases(ham_core::resume::skipped_json(s, on(&o)), &s.run_id)
+            }))
             .collect();
         if json {
             for v in planned {
@@ -2545,11 +2605,14 @@ pub async fn configured_api() -> Result<Api<HttpsPlane>, String> {
 /// ` [a b c]`, and `--json` gives a run `tags` when its row has the member (an empty list too).
 /// Issue 1263: unless `--no-runway`, the runway of the deployment ([`ham_core::runway`], from every row read, probe runs included in
 /// the read and left out of the count) goes to standard error after the hidden-probes note and before the backend banners, and `--json`
-/// carries it as `runway` beside `runs`; standard output keeps one line per run. With two backends or more each backend that answered
-/// gets its own line, `runway <alias>: ...`, and `--json` a list `runways` of the objects with `backend`.
+/// carries it as `runway` beside `runs`; standard output keeps one line per run. With two backends or more each deployment whose list was
+/// read gets its own line, `runway <alias>: ...` ([`runways_of`]: one deployment under two aliases is one line, `runway work, spare: ...`,
+/// counting each run once), and `--json` a list `runways` of the objects with `backend` (the first alias) and, for such a deployment,
+/// `aliases`. A backend whose list could not be read gets no runway: its banner, or one line `<alias>: its run list could not be read: ...`;
+/// both name a backend missing from the list, so they are printed with `--no-runway` too.
 /// Issue 1264: `runway` is `None` for `--no-runway`, else the setting `run.runway_ask_hours`. When a runway's shown hours are below it
 /// ([`ham_core::runway::ask`]), the ask line follows that runway's line on standard error, and `--json` carries it as `runwayAsk` beside
-/// `runway` (inside each entry of `runways` with two backends or more). 0 asks nothing.
+/// `runway` (inside each entry of `runways` with two backends or more): the ask is judged for each deployment and names it. 0 asks nothing.
 async fn cmd_runs<P: ControlPlane>(
     api: &Api<P>,
     probes: bool,
@@ -2557,44 +2620,37 @@ async fn cmd_runs<P: ControlPlane>(
     json: bool,
     out: &Output,
 ) -> i32 {
-    let mut rows = match api.list_run_rows().await {
+    let (mut rows, unread) = match api.every_backend_rows().await {
         Ok(r) => r,
         Err(e) => return fail_out(out, e),
     };
     let runways = runway.map(|below| {
-        runways_of(api, &rows)
+        runways_of(api, &rows, &unread)
             .into_iter()
-            .map(|(alias, r)| {
+            .map(|(aliases, r)| {
                 let ask = ham_core::runway::ask(&r, below);
-                (alias, r, ask)
+                (aliases, r, ask)
             })
             .collect::<Vec<_>>()
     });
+    let stages = stage_aliases(&listed_by_backend(api));
+    once_per_stage(&mut rows, &stages);
     let all = rows.len();
     if !probes {
         rows.retain(|r| !r.summary.is_probe());
     }
     let hidden = all - rows.len();
     // With two backends or more each run names its backend: the second field of a line and a `backend` member of the JSON. A client with
-    // one backend prints what it always printed.
+    // one backend prints what it always printed. Issue 1302: a run of one stage reached under several aliases names them all.
     let multi = api.plane().backend_view().is_some();
     if json {
         let runs: Vec<serde_json::Value> = rows
             .iter()
-            .map(|r| {
-                let mut v = run_json(r);
-                if multi
-                    && let (Some(alias), Some(obj)) =
-                        (api.plane().backend_of(&r.summary.run_id), v.as_object_mut())
-                {
-                    obj.insert("backend".into(), json!(alias));
-                }
-                v
-            })
+            .map(|r| run_json_with_backend(api, r, multi, &stages))
             .collect();
         let mut body = json!({ "runs": runs });
         match (runways.as_deref(), body.as_object_mut()) {
-            (Some([(None, r, ask)]), Some(obj)) => {
+            (Some([(aliases, r, ask)]), Some(obj)) if aliases.is_empty() => {
                 obj.insert("runway".into(), r.json());
                 if let Some(a) = ask {
                     obj.insert("runwayAsk".into(), a.json());
@@ -2603,11 +2659,14 @@ async fn cmd_runs<P: ControlPlane>(
             (Some(list), Some(obj)) if multi => {
                 let each: Vec<serde_json::Value> = list
                     .iter()
-                    .map(|(alias, r, ask)| {
+                    .map(|(aliases, r, ask)| {
                         let mut v = r.json();
                         if let Some(o) = v.as_object_mut() {
-                            if let Some(alias) = alias {
-                                o.insert("backend".into(), json!(alias));
+                            if let Some(first) = aliases.first() {
+                                o.insert("backend".into(), json!(first));
+                            }
+                            if aliases.len() > 1 {
+                                o.insert("aliases".into(), json!(aliases));
                             }
                             if let Some(a) = ask {
                                 o.insert("runwayAsk".into(), a.json());
@@ -2625,7 +2684,7 @@ async fn cmd_runs<P: ControlPlane>(
         for r in &rows {
             let line = runs_row_line(r);
             out.out_line(if multi {
-                line_with_backend(&line, api.plane().backend_of(&r.summary.run_id))
+                line_with_backend(&line, backend_field(api, &r.summary.run_id, &stages))
             } else {
                 line
             });
@@ -2640,18 +2699,35 @@ async fn cmd_runs<P: ControlPlane>(
                 "{hidden} probe {runs_word} hidden; ham runs --probes shows {pronoun}"
             ));
         }
-        for (alias, r, ask) in runways.iter().flatten() {
-            out.err_line(r.line_for(alias.as_deref(), crate::link::local_date_clock));
+        for (aliases, r, ask) in runways.iter().flatten() {
+            let named: Vec<&str> = aliases.iter().map(String::as_str).collect();
+            let head = (!named.is_empty()).then(|| named.join(", "));
+            out.err_line(r.line_for(head.as_deref(), crate::link::local_date_clock));
             if let Some(a) = ask {
-                out.err_line(a.line_for(alias.as_deref()));
+                out.err_line(a.line_for_aliases(&named));
             }
         }
     }
-    // One line for each backend that did not answer, with the way forward.
+    // One line for each backend that did not answer, with the way forward, then one for each backend whose run list could not be
+    // read while its health shows none (a refusal of the service, an answer that does not parse): it has no runway and no ask.
+    let mut named: Vec<String> = Vec::new();
     if let Some(view) = api.plane().backend_view() {
-        for banner in view.banners() {
-            out.err_line(banner);
+        for b in &view.backends {
+            let one = ham_core::backends::BackendView {
+                backends: vec![b.clone()],
+            };
+            for banner in one.banners() {
+                named.push(b.alias.clone());
+                out.err_line(banner);
+            }
         }
+    }
+    for (alias, why) in unread.iter().filter(|(a, _)| !named.contains(a)) {
+        out.err_line(format!(
+            "{}: its run list could not be read: {}",
+            sanitize_line(alias),
+            sanitize_line(why)
+        ));
     }
     0
 }
@@ -2677,26 +2753,18 @@ async fn cmd_runs_of_ticket<P: ControlPlane>(
         rows.retain(|r| !r.summary.is_probe());
     }
     let multi = api.plane().backend_view().is_some();
+    let stages = stage_aliases(&listed_by_backend(api));
     if json {
         let runs: Vec<serde_json::Value> = rows
             .iter()
-            .map(|r| {
-                let mut v = run_json(r);
-                if multi
-                    && let (Some(alias), Some(obj)) =
-                        (api.plane().backend_of(&r.summary.run_id), v.as_object_mut())
-                {
-                    obj.insert("backend".into(), json!(alias));
-                }
-                v
-            })
+            .map(|r| run_json_with_backend(api, r, multi, &stages))
             .collect();
         out.out_line(json!({ "runs": runs }));
     } else {
         for r in &rows {
             let line = runs_ticket_line(r);
             out.out_line(if multi {
-                line_with_backend(&line, api.plane().backend_of(&r.summary.run_id))
+                line_with_backend(&line, backend_field(api, &r.summary.run_id, &stages))
             } else {
                 line
             });
@@ -2740,30 +2808,162 @@ pub fn runs_ticket_line(r: &ham_core::run_index::RunRow) -> String {
 }
 
 /// Issue 1263: the runway of each deployment in `rows` at the time now of the system clock. With one backend, one runway of every row
-/// and no alias. With two or more, one runway for each backend that answered, in config order, each of that backend's rows alone
-/// (`backend_of`); a backend that did not answer gets none (its banner says why).
+/// and no alias. With two or more, one runway for each deployment that answered, in config order: a backend's rows are the ones its own read
+/// gave in this listing, and backends whose lists show one stage ([`deployments_of`]) are one deployment reached under several aliases, whose
+/// runway counts each of its runs once and names every alias. A backend that did not answer, or whose list
+/// could not be read (`unread`), gets none: its banner or its line says why; with `--backend` (this Api aimed at one) only that backend is
+/// read and judged. Backends of one deployment that hold no run yet cannot be told apart and get a line each.
 fn runways_of<P: ControlPlane>(
     api: &Api<P>,
     rows: &[ham_core::run_index::RunRow],
-) -> Vec<(Option<String>, ham_core::runway::Runway)> {
+    unread: &[(String, String)],
+) -> Vec<(Vec<String>, ham_core::runway::Runway)> {
     let now = i64::try_from(crate::doctor::unix_now()).unwrap_or(i64::MAX);
     let Some(view) = api.plane().backend_view() else {
-        return vec![(None, ham_core::runway::of(rows, now))];
+        return vec![(Vec::new(), ham_core::runway::of(rows, now))];
     };
-    view.backends
+    let read: Vec<(String, Vec<ham_core::run_index::RunRow>)> = {
+        let seen = crate::api::lock_seen(&api.seen);
+        view.backends
+            .iter()
+            .filter(|b| b.health == ham_core::backends::Health::Up)
+            .filter(|b| !unread.iter().any(|(a, _)| *a == b.alias))
+            .filter(|b| api.target().is_none_or(|t| t == b.alias))
+            .map(|b| {
+                let own = seen.get(&b.alias).cloned().unwrap_or_else(|| {
+                    rows.iter()
+                        .filter(|r| {
+                            api.plane().backend_of(&r.summary.run_id).as_deref()
+                                == Some(b.alias.as_str())
+                        })
+                        .cloned()
+                        .collect()
+                });
+                (b.alias.clone(), own)
+            })
+            .collect()
+    };
+    deployments_of(read)
+        .into_iter()
+        .map(|(aliases, own)| (aliases, ham_core::runway::of(&own, now)))
+        .collect()
+}
+
+/// The backends of `read` (alias and its rows, in config order) as deployments: backends whose rows show them to be one stage reached under
+/// several aliases ([`ham_core::backends::deployments`], issue 1302: a run id in common and no older run that only one of them lists) are
+/// one, with the aliases in config order and each run once (the first backend's row of it). The deployments keep the order of their first
+/// alias.
+fn deployments_of(
+    read: Vec<(String, Vec<ham_core::run_index::RunRow>)>,
+) -> Vec<(Vec<String>, Vec<ham_core::run_index::RunRow>)> {
+    let lists: Vec<(String, std::collections::BTreeSet<String>)> = read
         .iter()
-        .filter(|b| b.health == ham_core::backends::Health::Up)
-        .map(|b| {
-            let own: Vec<ham_core::run_index::RunRow> = rows
+        .map(|(a, own)| {
+            (
+                a.clone(),
+                own.iter().map(|r| r.summary.run_id.clone()).collect(),
+            )
+        })
+        .collect();
+    ham_core::backends::deployments(&lists)
+        .into_iter()
+        .map(|aliases| {
+            let mut seen_ids = std::collections::HashSet::new();
+            let rows = read
                 .iter()
-                .filter(|r| {
-                    api.plane().backend_of(&r.summary.run_id).as_deref() == Some(b.alias.as_str())
-                })
-                .cloned()
+                .filter(|(a, _)| aliases.contains(a))
+                .flat_map(|(_, own)| own.iter().cloned())
+                .filter(|r| seen_ids.insert(r.summary.run_id.clone()))
                 .collect();
-            (Some(b.alias.clone()), ham_core::runway::of(&own, now))
+            (aliases, rows)
         })
         .collect()
+}
+
+/// Issue 1302: the run ids that each backend's own read of this listing named, in config order (the rows `Api::every_backend_rows` keeps for
+/// each backend; with `--backend`, that backend only). Empty with one backend, whose listing has no backend field.
+fn listed_by_backend<P: ControlPlane>(
+    api: &Api<P>,
+) -> Vec<(String, std::collections::BTreeSet<String>)> {
+    let Some(view) = api.plane().backend_view() else {
+        return Vec::new();
+    };
+    let seen = crate::api::lock_seen(&api.seen);
+    view.backends
+        .iter()
+        .filter(|b| api.target().is_none_or(|t| t == b.alias))
+        .filter_map(|b| {
+            seen.get(&b.alias).map(|own| {
+                let ids = own.iter().map(|r| r.summary.run_id.clone()).collect();
+                (b.alias.clone(), ids)
+            })
+        })
+        .collect()
+}
+
+/// Issue 1302: the aliases of each run that one stage holds under several aliases, in config order, from one grouping of the backends'
+/// lists for the whole listing ([`ham_core::backends::aliases_by_run`], the review of issue 1302: a lookup per row, not a grouping per
+/// row). A run of one backend, and a run id that two different stages hold, have no entry.
+type StageAliases = std::collections::HashMap<String, Vec<String>>;
+
+fn stage_aliases(lists: &[(String, std::collections::BTreeSet<String>)]) -> StageAliases {
+    if lists.len() < 2 {
+        return StageAliases::new();
+    }
+    let mut by_run = ham_core::backends::aliases_by_run(lists);
+    by_run.retain(|_, aliases| aliases.len() > 1);
+    by_run
+}
+
+/// Issue 1302: keeps one row of each run that one stage holds under several aliases (the first, newest first as merged); every other row
+/// stays, also both rows of a run id that two different stages hold.
+fn once_per_stage(rows: &mut Vec<ham_core::run_index::RunRow>, stages: &StageAliases) {
+    let mut shown = std::collections::HashSet::new();
+    rows.retain(|r| {
+        !stages.contains_key(&r.summary.run_id) || shown.insert(r.summary.run_id.clone())
+    });
+}
+
+/// The second field of a `ham runs` line with two backends or more: the run's backend, its aliases joined by `,` for a run of one stage
+/// under several aliases (issue 1302, `work,spare`), `None` (printed `?`) while the client cannot place the run.
+fn backend_field<P: ControlPlane>(
+    api: &Api<P>,
+    run_id: &str,
+    stages: &StageAliases,
+) -> Option<String> {
+    match stages.get(run_id) {
+        Some(aliases) => Some(aliases.join(",")),
+        None => api.plane().backend_of(run_id),
+    }
+}
+
+/// [`run_json`] with, for two backends or more, `backend` (the run's backend; the first alias for a run of one stage under several aliases)
+/// and, for such a run, `aliases` (every alias in config order, issue 1302), as the runway entries of `ham runs --json` name them.
+fn run_json_with_backend<P: ControlPlane>(
+    api: &Api<P>,
+    r: &ham_core::run_index::RunRow,
+    multi: bool,
+    stages: &StageAliases,
+) -> serde_json::Value {
+    let mut v = run_json(r);
+    if !multi {
+        return v;
+    }
+    let Some(obj) = v.as_object_mut() else {
+        return v;
+    };
+    match stages.get(&r.summary.run_id) {
+        Some(aliases) => {
+            obj.insert("backend".into(), json!(aliases[0]));
+            obj.insert("aliases".into(), json!(aliases));
+        }
+        None => {
+            if let Some(alias) = api.plane().backend_of(&r.summary.run_id) {
+                obj.insert("backend".into(), json!(alias));
+            }
+        }
+    }
+    v
 }
 
 /// A `ham runs` line with the backend of the run as its second field; the run id stays first.

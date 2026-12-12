@@ -124,6 +124,10 @@ pub struct DirectConfig {
     /// `AGENTD_DIRECT_REVIEW_ROUND` (default on; `0`, `off`, `false` or `no` switch it off for every run): the review round. A run cannot
     /// switch on what the stage switched off; the request's `review` member can switch it off for one run.
     pub review_round: bool,
+    /// `AGENTD_DIRECT_TASK_LINE` (default on; `0`, `off`, `false` or `no` switch it off for every run; issue 1301): the paragraph before the
+    /// user's text in the first prompt of a run's first session that names the file where the harness keeps the request
+    /// (`direct::kept_request::first_prompt_line`). The file and its engine variable do not depend on it.
+    pub task_line: bool,
     /// `AGENTD_DIRECT_REVIEW_GUARD_S` (default 1200, 60 to 28800): the least time a run must have left for the review round to start. The
     /// request's `review.guardS` replaces it. A value outside the range, or one that is not a whole number, is the default.
     pub review_guard: Duration,
@@ -345,6 +349,7 @@ impl DirectConfig {
             ),
             marker_owner: crate::direct::marker::TRUSTED_OWNER,
             review_round: on("AGENTD_DIRECT_REVIEW_ROUND"),
+            task_line: on("AGENTD_DIRECT_TASK_LINE"),
             review_guard: Duration::from_secs(
                 get("AGENTD_DIRECT_REVIEW_GUARD_S")
                     .and_then(|v| v.trim().parse::<u32>().ok())

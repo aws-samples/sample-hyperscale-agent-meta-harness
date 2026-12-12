@@ -18,6 +18,10 @@
 //! counted run that ends last ([`Runway::last`]), the run new work can start behind with `--after`. It is a function of the runway value and
 //! the setting alone: no clock, no I/O, no text member of a row. The product proposes no work: the line names what to type with the user's
 //! own prompt.
+//!
+//! Several backends (issue 1263): `ham` computes one runway for each deployment, from that deployment's rows alone; a deployment the client
+//! reaches under several aliases is one runway whose line ([`Runway::line_for`] with the aliases joined by `, `) and ask
+//! ([`Ask::line_for_aliases`]) name every alias.
 
 use crate::run_index::RunRow;
 use harness_protocol::api::v1::RunSummary;
@@ -329,8 +333,21 @@ impl Ask {
     /// The line `ham runs` prints on standard error right after the runway line, for the backend `alias` when the client has several:
     /// `runway below <N> h: ...` or `runway <alias> below <N> h: ...`. It holds no clock and no time now.
     pub fn line_for(&self, alias: Option<&str>) -> String {
-        let (head, backend) = match alias {
-            Some(a) => (format!("runway {a} below"), format!(" --backend {a}")),
+        match alias {
+            Some(a) => self.line_for_aliases(&[a]),
+            None => self.line_for_aliases(&[]),
+        }
+    }
+
+    /// [`Ask::line_for`] for one deployment that the client reaches under several aliases (issue 1263): the head names every alias,
+    /// `runway work, spare below <N> h: ...`, and the command names the first, `--backend work`, as one start goes to one backend. No alias
+    /// is the line of a client with one backend.
+    pub fn line_for_aliases(&self, aliases: &[&str]) -> String {
+        let (head, backend) = match aliases.first() {
+            Some(first) => (
+                format!("runway {} below", aliases.join(", ")),
+                format!(" --backend {first}"),
+            ),
             None => ("runway below".to_string(), String::new()),
         };
         let n = self.below_hours;

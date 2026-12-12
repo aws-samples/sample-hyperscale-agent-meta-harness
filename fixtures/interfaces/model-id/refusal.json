@@ -1,0 +1,6 @@
+{
+  "about": "The refusal input of the model-id interface of issue 1305: an id the dispatcher must refuse (a wildcard is no catalog id).",
+  "rows": [
+    {"id": "aws-mantle/openai.*"}
+  ]
+}

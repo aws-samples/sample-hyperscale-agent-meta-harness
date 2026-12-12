@@ -8,7 +8,7 @@
 //! - A Value of 0 is [`QuotaState::Zero`]: every call of the model would be throttled, so a start is refused with 422 [`MODEL_QUOTA_ZERO`] and only the
 //!   idempotency claim is written. This refuses a run that cannot call its model, like `compute-unavailable`; it is no gate on the work, so it has no setting.
 //! - A Value above 0 is [`QuotaState::Available`].
-//! - Every other answer is [`QuotaState::Unread`] with its reason: no applied value (NoSuchResource: the AWS default holds), a refused read
+//! - Every other answer is [`QuotaState::Unread`] with its reason: no such quota (NoSuchResource: the service holds no such quota code, or the quota's applied value is not available), a refused read
 //!   (AccessDenied: the stage's own setup), a throttle, a fault of the service, an answer without a value, or no answer within [`READ_BOUND`]. An unread
 //!   quota refuses nothing.
 //! - [`QuotaRead::NotAsked`] is an execution client that reads no quota (the default of the trait): the start logs nothing and the list leaves the member out.
@@ -37,6 +37,46 @@ pub enum QuotaRead {
     Unread(String),
 }
 
+/// Review of issue 1283: what one read of an account quota gave, with the unit and the period Service Quotas answered for it, so a limit names
+/// the quota's own period and never assumes one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AccountQuota {
+    /// The execution client reads no quota.
+    NotAsked,
+    /// Service Quotas answered this value, with its `Unit` and its `Period` (`(value, unit in lower case)`) when it named them.
+    Value {
+        value: f64,
+        unit: Option<String>,
+        period: Option<(u32, String)>,
+    },
+    /// The read gave no value; the text says why.
+    Unread(String),
+}
+
+impl From<QuotaRead> for AccountQuota {
+    fn from(r: QuotaRead) -> Self {
+        match r {
+            QuotaRead::NotAsked => Self::NotAsked,
+            QuotaRead::Value(value) => Self::Value {
+                value,
+                unit: None,
+                period: None,
+            },
+            QuotaRead::Unread(why) => Self::Unread(why),
+        }
+    }
+}
+
+impl From<AccountQuota> for QuotaRead {
+    fn from(q: AccountQuota) -> Self {
+        match q {
+            AccountQuota::NotAsked => Self::NotAsked,
+            AccountQuota::Value { value, .. } => Self::Value(value),
+            AccountQuota::Unread(why) => Self::Unread(why),
+        }
+    }
+}
+
 /// The quota of `code` in `region`, read through `execution` within `bound`, as the wire names it; `None` when the client reads no quota.
 pub async fn read<E: Execution>(
     execution: &E,
@@ -59,6 +99,7 @@ pub async fn read<E: Execution>(
         state,
         value,
         reason,
+        used: None,
     };
     match got {
         QuotaRead::NotAsked => None,

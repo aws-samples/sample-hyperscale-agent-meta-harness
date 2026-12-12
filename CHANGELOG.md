@@ -6,6 +6,31 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.66] - 2026-12-12
+
+### Added
+
+- By default, `run.content_filter_other_vendor` switches a run to the similar model listed for another vendor after a content filter blocks every model the run can use from its own vendor. The switch appears in the run's events and summary. The other vendor's model for Claude Opus 5.5 and Claude Sonnet 5.5 is GPT-6.2 Sol, on both engines. Claude Fable 5.2 and GPT runs get no step to another vendor after a content-filter block. With `run.content_filter_other_vendor = false`, the run ends after the last model of its own vendor is blocked. With `run.content_filter_switch = false`, the run ends at the first block. Older stages refuse starts with `run.content_filter_other_vendor = false` and point to `ham update`.
+- `run.watch_session` names the watch session that new runs, `ham continue` runs and follow-ups from the terminal app join when the stage accepts the run. `--session` overrides the setting for one start. `ham watch --session <name>` reports the run even if it ended before the watch started. The start line names the session the run joined. With `--json`, the start line includes `watchSession` and `watchSessionSource`.
+- Each `transition` line in `ham watch --session` gives `readiness` and a sentence in `text` that says what to do next. The `key` for `--ack` is `<runId>:<transitionId>` and stays the same on every read of the stage. Notices do not move holds, start or resume runs, or acknowledge transitions.
+- `ham doctor` shows the limits that can stop a run, the use measured against each limit and where both numbers come from. The new lines are `quota-use`, `session-limits` and `throttled-runs`. `throttled-runs` lists your active runs whose current session holds a throttled retry, with the model and retry count. It shows `WARN` from the first throttled retry. The new lines show `PASS` or `WARN` without changing the exit code. Older stages omit these lines.
+- The terminal app shows the throttle warning under the header on a run's screen and in the title row on the Runs screen.
+- The Cline setting `context.window_tokens` takes a positive whole number to lower the input window. Use `max` or leave the setting unset to keep the proven limit. If the number exceeds the selected model's context window, the stage refuses it and names the model and its window. Set it with `ham engine cline set context.window_tokens 32000` or the `Context window` row of Settings.
+- From the first session, the harness keeps an exact copy of your prompt in `task.md` and every message you send that reaches Cline in `user-messages.json`. After Cline compacts the conversation, the next prompt in that session asks it to reread both files.
+- `/engines` lists Codex as not available yet. Trying to choose it with `--engine codex`, `default_engine` or `/engine codex` says it is not available yet and starts nothing. Codex is planned to run only GPT models on Bedrock.
+- `docs/engine-onboarding.md` names the file to change and the test for each step of adding an engine. It uses Cline, OpenCode and Codex as examples.
+
+### Changed
+
+- `ham rules init` replaces `continue.md` with the current default if the file exactly matches an earlier default. It keeps files you edited.
+- With two or more backends, `ham decisions` asks all of them at once and gives each 15 seconds to answer. It lists decisions from the backends that answered in `config.toml` order, with the backend after each run id. `--json` gives each decision a `backend` member. `--download` adds a `- Backend:` line to each section. The command writes one line to standard error for each backend it could not read. It exits 1 if any backend could not be read and 0 if all answered.
+- With two or more backends, each deployment gets a runway line counted from its own runs. The ask for more work uses that deployment's runway and asks nothing at or above the setting. A backend whose run list could not be read gets no runway line and no ask.
+- With two or more backends, `ham runs --no-runway` still names backends that did not answer or whose run lists could not be read on standard error.
+- When two backends reach the same stage, `ham runs` lists each run once and names both aliases. It treats the backends as one stage if their lists share a run and neither lists an older run the other lacks. With `--json`, `backend` gives the first alias and `aliases` gives all aliases. The Runs screen shows one row per run with both aliases. That stage gets one runway line, and one ask for more work when an ask is due, both naming both aliases.
+- A command for one run on a stage that two backends reach uses the first alias in `config.toml`. `ham resume --all --dry-run` plans the run once and names both aliases. With `--json`, the plan gives the first alias in `backend` and all aliases in `aliases`.
+- The stop digest that an operator reads in S3 holds at most 256 KiB per stop. A stop that a JSON-RPC error ended includes `providerError`, and `stderrTail` keeps whole lines from the end of the engine's error output.
+- `ham config docs` prints the settings reference with engine-owned entries marked by their file.
+
 ## [5.65] - 2026-12-11
 
 ### Fixed

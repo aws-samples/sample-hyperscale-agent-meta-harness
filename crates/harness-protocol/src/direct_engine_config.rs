@@ -27,7 +27,7 @@
 //! (`{"tools": {}}`), are accepted and set nothing. Check a member before it is serialized, hashed or forwarded: the check is bounded by the size
 //! limit, the other functions are not.
 //!
-//! The key table ([`CLINE_KEYS`]) holds the five settings that a probe on the pinned engine binary admitted; the table of the second engine
+//! The key table ([`CLINE_KEYS`]) holds the settings a probe on the pinned engine binary admitted and the harness's context-window ceiling; the table of the second engine
 //! ([`OPENCODE_KEYS`]) holds one of them, the shell command time limit. Adding a key or widening a range keeps
 //! `schema`; removing a key, narrowing a range or changing a type or a meaning bumps it. The levels of `reasoning.effort` are the single constant
 //! `EFFORT_LEVELS` below: the probe package decides that list, and [`key_table_sha256`] is pinned by a test so that an edit is a conscious one.
@@ -144,6 +144,12 @@ impl EngineConfig {
         Some(cur)
     }
 
+    /// The requested Cline context window, or `None` when unset. Call after the shared check.
+    pub fn context_window(&self) -> Option<ContextWindow> {
+        self.get("context.window_tokens")
+            .and_then(ContextWindow::from_value)
+    }
+
     /// How many keys of the table the settings hold (a list counts once, whatever its length).
     pub fn key_count(&self) -> u32 {
         let n = keys_for(&self.engine).map_or(0, |rows| {
@@ -193,6 +199,35 @@ impl DirectEngineConfigRef {
 
 // ---- the key table -------------------------------------------------------------------------------------------------------
 
+/// The Cline context-window setting. The upper limit on a token count depends on the selected model, not on the key table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextWindow {
+    /// Use the proven route window, the same as leaving the setting unset.
+    Max,
+    /// A positive TOML integer, in whole tokens.
+    Tokens(std::num::NonZeroU64),
+}
+
+impl ContextWindow {
+    fn from_value(value: &Value) -> Option<Self> {
+        if value.as_str() == Some("max") {
+            return Some(Self::Max);
+        }
+        let tokens = u64::try_from(value.as_i64()?).ok()?;
+        std::num::NonZeroU64::new(tokens).map(Self::Tokens)
+    }
+
+    /// The applied window cannot exceed any of the run's routes.
+    pub fn capped_at(self, route_window: u32) -> u32 {
+        match self {
+            Self::Max => route_window,
+            Self::Tokens(tokens) => {
+                u32::try_from(tokens.get()).map_or(route_window, |n| n.min(route_window))
+            }
+        }
+    }
+}
+
 /// What a key holds. The check reads only this; the labels and help text of the keys live in the client (`ham-core`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum KeyKind {
@@ -200,6 +235,8 @@ pub enum KeyKind {
     Choice(&'static [&'static str]),
     /// A whole number in `min..=max`.
     Int { min: i64, max: i64 },
+    /// A positive TOML integer or the literal `max`.
+    PositiveIntOrMax,
     /// A finite number in `min..=max`; a whole number is read as a number.
     Float { min: f64, max: f64 },
     /// A list of distinct members of the closed set.
@@ -228,6 +265,7 @@ impl KeyKind {
         match self {
             KeyKind::Choice(_) => "a text",
             KeyKind::Int { .. } => "a whole number",
+            KeyKind::PositiveIntOrMax => "a positive whole number or max",
             KeyKind::Float { .. } => "a number",
             KeyKind::Set(_) => "a list of text",
         }
@@ -238,6 +276,7 @@ impl KeyKind {
         match self {
             KeyKind::Choice(set) => format!("one of: {}", set.join(", ")),
             KeyKind::Int { min, max } => format!("a whole number from {min} to {max}"),
+            KeyKind::PositiveIntOrMax => self.type_name().to_string(),
             KeyKind::Float { min, max } => {
                 format!("a number from {} to {}", float_text(*min), float_text(*max))
             }
@@ -251,6 +290,7 @@ impl KeyKind {
         match self {
             KeyKind::Choice(set) => format!("choice|{}", set.join(",")),
             KeyKind::Int { min, max } => format!("int|{min}..={max}"),
+            KeyKind::PositiveIntOrMax => "positive-int-or-max|1..=i64::MAX,max".to_string(),
             KeyKind::Float { min, max } => format!("float|{min}..={max}"),
             KeyKind::Set(members) => format!("set|{}", members.join(",")),
         }
@@ -308,8 +348,8 @@ pub const REASONING_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
 /// or the user's `off` (protocol 1.47.0).
 pub const REASONING_SOURCES: &[&str] = &["default", "explicit", "off"];
 
-/// The five keys of the Cline engine (protocol 1.39.0). A key enters this table only with a probe record on the pinned engine binary at its
-/// minimum, default and maximum, and a golden of the argv, environment or file it produces (admission rule of the design).
+/// The Cline engine keys. Engine knobs are backed by probes on the pinned binary and tests of their placement. The window setting lowers the
+/// window the harness already writes to the provider file; control-api checks the catalog limit separately from this table.
 pub const CLINE_KEYS: &[KeyRow] = &[
     KeyRow {
         path: "reasoning.effort",
@@ -336,6 +376,12 @@ pub const CLINE_KEYS: &[KeyRow] = &[
             max: 0.99,
         },
         default: "0.9",
+        required_by: &[],
+    },
+    KeyRow {
+        path: "context.window_tokens",
+        kind: KeyKind::PositiveIntOrMax,
+        default: "max",
         required_by: &[],
     },
     KeyRow {
@@ -410,7 +456,10 @@ pub fn table_problems(rows: &[KeyRow]) -> Vec<String> {
                 "{path}: needs {levels} levels; the limit is {MAX_ENGINE_CONFIG_DEPTH}"
             ));
         }
-        if classify(&parts).is_some() {
+        // This exact key counts tokens; it never carries a credential even though its name matches the denial pattern.
+        let counts_tokens =
+            path == "context.window_tokens" && row.kind == KeyKind::PositiveIntOrMax;
+        if !counts_tokens && classify(&parts).is_some() {
             out.push(format!("{path}: a denied class names this key"));
         }
         let default_ok = match row.kind {
@@ -419,6 +468,9 @@ pub fn table_problems(rows: &[KeyRow]) -> Vec<String> {
                 .default
                 .parse::<i64>()
                 .is_ok_and(|x| row.kind.admits_i64(x)),
+            KeyKind::PositiveIntOrMax => {
+                row.default == "max" || row.default.parse::<i64>().is_ok_and(|n| n > 0)
+            }
             KeyKind::Float { .. } => row
                 .default
                 .parse::<f64>()
@@ -1019,6 +1071,15 @@ fn check_value(row: &KeyRow, path: &[String], value: &Value) -> Result<(), Engin
             } else {
                 Err(out_of_range(key))
             }
+        }
+        KeyKind::PositiveIntOrMax => {
+            if !value.is_string() && value.as_i64().is_none() {
+                return Err(bad_type(key));
+            }
+            if ContextWindow::from_value(value).is_none() {
+                return Err(out_of_range(key));
+            }
+            Ok(())
         }
         KeyKind::Float { .. } => {
             let Value::Number(n) = value else {

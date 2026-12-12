@@ -19,7 +19,9 @@
 //! An install is brought up to date by `ham rules init`: a file in the user's own folders that equals an earlier text of the same pack
 //! path (`lifecycle/pack.history.json`, [`History`]) was never edited and is replaced; every other file is the user's and is kept. A
 //! repository (`ham lifecycle init`) is never changed this way. The user's default rules file (`00-my-rules.md`) is brought up to date the same
-//! way from its own list of earlier texts (`assets/default-rules.history.json`, [`refresh_default_rules`]), and so is the user's review file.
+//! way from its own list of earlier texts (`assets/default-rules.history.json`, [`refresh_default_rules`]), and so is the user's review file
+//! and the nudge file (`continue.md`;
+//! `assets/default-continue.history.json`, [`refresh_default_continue`]; issue 1301).
 
 use crate::config::LifecycleFlow;
 use crate::rules::{self, RuleError, rule_file, validate_rule};
@@ -54,6 +56,9 @@ pub const DEFAULT_RULES_HISTORY: &str = include_str!("../assets/default-rules.hi
 /// frontmatter and the review prompt of that time, as `ham rules init` wrote them) and the date that text became the default. The form of
 /// [`DEFAULT_RULES_HISTORY`].
 pub const DEFAULT_REVIEW_HISTORY: &str = include_str!("../assets/default-review.history.json");
+/// `assets/default-continue.history.json` (issue 1301): for `continue.md`, the SHA-256 of every text the default nudge file had before the
+/// current one and the date that text became the default. The form of [`DEFAULT_RULES_HISTORY`].
+pub const DEFAULT_CONTINUE_HISTORY: &str = include_str!("../assets/default-continue.history.json");
 /// Where the skills sit in the pack and in a repository.
 pub const SKILLS_DIR: &str = ".agents/skills";
 /// The kind of skill folder a pack skill has: `lifecycle-<step>`.
@@ -410,6 +415,13 @@ impl<'a> History<'a> {
         REVIEW.get_or_init(|| History::parse_dated(DEFAULT_REVIEW_HISTORY).unwrap_or_default())
     }
 
+    /// The default nudge file's own history, from [`DEFAULT_CONTINUE_HISTORY`] (read once; issue 1301). A history that does not parse leaves it
+    /// empty, so no file is ever replaced on the strength of a damaged list.
+    pub fn default_continue() -> &'static History<'static> {
+        static CONTINUE: OnceLock<History<'static>> = OnceLock::new();
+        CONTINUE.get_or_init(|| History::parse_dated(DEFAULT_CONTINUE_HISTORY).unwrap_or_default())
+    }
+
     /// The last pack version whose lock held exactly `content` as the text of `path`, when `content` is an earlier text of that path (for the
     /// default rules' history: the date the text became the default).
     pub fn earlier_version(&self, path: &str, content: &[u8]) -> Option<&'a str> {
@@ -546,7 +558,25 @@ pub fn refresh_default_review_with(
     refresh_default_file(history, rules::REVIEW_NAME, path, content)
 }
 
-/// The compare of [`refresh_default_rules`] and [`refresh_default_review`] for the file that `history` lists under `name`.
+/// Brings the user's nudge file `path` (`~/.config/ham/continue.md`, which must be there) up to date with the current default
+/// ([`rules::DEFAULT_CONTINUE`]), exactly as [`refresh_default_review`] does for the review file (issue 1301): a file that holds exactly an
+/// earlier default ([`History::default_continue`]) was never edited and is replaced (`Updated`); the current text is `Same`; any other file,
+/// a link and a folder are the user's and are `KeptEdited`.
+pub fn refresh_default_continue(path: &Path) -> Result<Installed, String> {
+    refresh_default_continue_with(History::default_continue(), path, rules::DEFAULT_CONTINUE)
+}
+
+/// [`refresh_default_continue`] with the history and the current text given, so a test can name an earlier text of its own.
+pub fn refresh_default_continue_with(
+    history: &History<'_>,
+    path: &Path,
+    content: &str,
+) -> Result<Installed, String> {
+    refresh_default_file(history, rules::CONTINUE_NAME, path, content)
+}
+
+/// The compare of [`refresh_default_rules`], [`refresh_default_review`] and [`refresh_default_continue`] for the file that `history` lists under
+/// `name`.
 fn refresh_default_file(
     history: &History<'_>,
     name: &str,

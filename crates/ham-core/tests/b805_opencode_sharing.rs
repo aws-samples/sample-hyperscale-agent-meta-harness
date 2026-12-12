@@ -30,6 +30,8 @@ fn catalog_with_opencode_fable(fable_flag: Option<bool>) -> Result<Catalog, Mode
         o.remove("default");
         o.remove("alternateRoutes");
         o.remove("reasoning");
+        // Issue 277: the step after a content filter names a row this made-up list does not hold.
+        o.remove("contentFilterNext");
         if id == FABLE {
             match fable_flag {
                 Some(f) => o.insert("requiresProviderSharing".into(), json!(f)),

@@ -51,6 +51,8 @@ fn catalog_with_opencode() -> Catalog {
         let o = row.as_object_mut().unwrap();
         o.remove("default");
         o.remove("alternateRoutes");
+        // Issue 277: the step after a content filter names a row of the Cline list that this made-up list does not hold.
+        o.remove("contentFilterNext");
         rows.push(row);
     }
     Catalog::parse(&v.to_string()).unwrap()

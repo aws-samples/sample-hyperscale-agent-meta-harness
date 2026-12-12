@@ -96,6 +96,8 @@ fn hide_string(text: &str, member: &str) -> String {
 
 fn seeded(extra: Value) -> Mem {
     let mem = Mem::default();
+    // Issue 277: this test pins what a worker image before protocol 1.85.0 is sent; the stage serves that image here.
+    mem.image_protocol("7", "1.84.0");
     mem.seed_with_members(
         repo_target(),
         "Add percent_change(a, b) with tests",

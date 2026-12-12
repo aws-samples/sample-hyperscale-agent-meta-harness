@@ -4,7 +4,7 @@
 //!
 //! An engine that has no table of its own gets the generic one: the common title style, no tool the harness checks and no helper-agent tool. An
 //! engine with a table gets the parts it has measured, so no engine is judged by another engine's names. The table of an engine whose real titles are
-//! not recorded yet says so (OpenCode, until a recorded session settles it).
+//! not recorded yet says so (Codex, until a recorded session settles it).
 
 /// The parameters of one tool of an engine, read from the tool specs of its model requests. A tool that is not listed is checked for blank keys and
 /// for an input that is not an object only.
@@ -23,6 +23,9 @@ pub enum TitleStyle {
     /// OpenCode v2: a call is titled by its tool name while it is pending and a shell call by its command once it runs. The `tool_call` carries
     /// `rawInput: {}`: the input arrives with the first `in_progress` update ([`TitleStyle::input_is_late`]), and the answer is in `content`.
     NameThenCommand,
+    /// Codex through codex-acp 2.13.0 (X13): [`TitleStyle::NameColonArgs`], except that a call of the harness's tool server is titled
+    /// `<server>: <tool>` (the adapter's `McpToolCallReporter`), so for that server the name after the colon is the tool.
+    ServerOrNameColonArgs,
 }
 
 impl TitleStyle {
@@ -41,6 +44,16 @@ impl TitleStyle {
                     title.to_string()
                 } else {
                     String::new()
+                }
+            }
+            Self::ServerOrNameColonArgs => {
+                match title
+                    .strip_prefix(harness_protocol::tools::SERVER_NAME)
+                    .and_then(|rest| rest.strip_prefix(": "))
+                {
+                    // The whole rest is the tool's name (`ham: code_search`); it passes the name rule of a pending call.
+                    Some(tool) => Self::NameThenCommand.tool_of(tool),
+                    None => Self::NameColonArgs.tool_of(title),
                 }
             }
             Self::NameColonArgs => match title.split_once(':') {
@@ -63,6 +76,15 @@ impl TitleStyle {
     pub fn calls(self, title: &str, tool: &str) -> bool {
         match self {
             Self::NameThenCommand => title == tool,
+            Self::ServerOrNameColonArgs => {
+                match title
+                    .strip_prefix(harness_protocol::tools::SERVER_NAME)
+                    .and_then(|rest| rest.strip_prefix(": "))
+                {
+                    Some(name) => name == tool,
+                    None => Self::NameColonArgs.calls(title, tool),
+                }
+            }
             Self::NameColonArgs => {
                 title == tool
                     || title
@@ -101,6 +123,11 @@ pub const QUALIFIED_DELEGATE: &str = "spawn_agent";
 
 /// The helper-agent tool of OpenCode v2 (`task` in v1): the model calls `subagent`, and the ACP layer titles the call `subagent`.
 pub const OPENCODE_DELEGATE: &str = "subagent";
+
+/// The helper-agent tool of Codex as its ACP adapter titles the call: the model calls `spawn_agent` (Codex 0.172.0, the
+/// `collaboration` tools of `codex debug prompt-input`), and codex-acp 2.13.0 titles a collaboration call by Codex's own name of the tool,
+/// `spawnAgent` (read in the adapter's source; no recorded session holds one yet).
+pub const CODEX_DELEGATE: &str = "spawnAgent";
 
 /// The tools of the qualified engine's pinned build, read from the tool specs of its Bedrock requests.
 const QUALIFIED: EngineTools = EngineTools {
@@ -155,6 +182,19 @@ const OPENCODE: EngineTools = EngineTools {
     pending_runs: false,
 };
 
+/// Codex 0.172.0 through codex-acp 2.13.0. What the adapter's source writes: the command itself for a shell call, `Editing files` for a patch,
+/// `Read file '<path>'` and the like for an action, `<server>: <tool>` for a tool server's tool, and Codex's own tool name for a helper-agent
+/// call ([`CODEX_DELEGATE`]). Its style ([`TitleStyle::ServerOrNameColonArgs`]) reads that name, takes the tool after the colon of a call of
+/// the harness's tool server (`ham: code_search` is `code_search`, not `ham`), and never takes a command for a name. The table checks the
+/// input keys of no tool: the adapter's `rawInput` is its own shape, not the model's parameters. No recorded Codex session shows whether the
+/// adapter announces a call `pending` before it runs, so `pending` reads as the model still writing, as for an engine with no table.
+const CODEX: EngineTools = EngineTools {
+    title: TitleStyle::ServerOrNameColonArgs,
+    known: &[],
+    delegate: Some(CODEX_DELEGATE),
+    pending_runs: false,
+};
+
 /// An engine this build has no table for.
 const GENERIC: EngineTools = EngineTools {
     title: TitleStyle::NameColonArgs,
@@ -169,6 +209,7 @@ pub fn engine_tools(engine: &str) -> &'static EngineTools {
     match engine {
         "cline" | "fake-acp" | "" => &QUALIFIED,
         "opencode" => &OPENCODE,
+        super::codex::ENGINE => &CODEX,
         _ => &GENERIC,
     }
 }
@@ -182,6 +223,19 @@ pub fn tool_of(engine: &str, title: &str) -> String {
 pub fn calls_tool(engine: &str, title: &str, tool: &str) -> bool {
     engine_tools(engine).title.calls(title, tool)
 }
+
+/// The name the model of `engine` knows a tool by, for a tool the engine titles otherwise on the wire (X13); the name as given for every other.
+/// Codex: the adapter titles a helper call by the app server's name (`spawnAgent`), and the model's tool is `spawn_agent` (the binary's tool
+/// text, Codex 0.172.0), so the words the model reads name `spawn_agent`.
+pub fn model_tool_name<'a>(engine: &str, wire: &'a str) -> &'a str {
+    match (engine, wire) {
+        (super::codex::ENGINE, CODEX_DELEGATE) => CODEX_MODEL_DELEGATE,
+        _ => wire,
+    }
+}
+
+/// The model's name of the helper-agent tool of Codex 0.172.0 ([`model_tool_name`]).
+pub const CODEX_MODEL_DELEGATE: &str = "spawn_agent";
 
 /// The spec of the tool `name` of `engine`, when the harness checks it.
 pub fn known_tool(engine: &str, name: &str) -> Option<&'static ToolSpec> {

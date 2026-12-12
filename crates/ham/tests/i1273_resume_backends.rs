@@ -215,15 +215,20 @@ async fn i1273_every_object_of_the_dry_run_json_has_the_backend_of_its_run() {
     );
 }
 
-/// A run that both backends list (two aliases of one stage) cannot be placed: its lines say so and its object has `backend: null`.
+/// A run that two backends list and the client cannot place cannot be named: its lines say so and its object has `backend: null`. Since
+/// issue 1302 two aliases of one stage are placed (`on work,spare`, `d1302fix_review.rs`), so the two backends here are two different
+/// stages that hold one run id: each also lists an older run the other lacks.
 #[tokio::test]
 async fn i1273_a_run_listed_by_two_backends_names_none_and_says_so() {
     let both = run(W2, "paused", "follow_up", "2026-12-09T10:00:09Z");
-    let p = dry_run(
-        vec![("work", vec![both.clone()]), ("spare", vec![both.clone()])],
-        &[],
-    )
-    .await;
+    let only = |id: &str| run(id, "complete", "none", "2026-12-09T10:00:01Z");
+    let stages = || {
+        vec![
+            ("work", vec![both.clone(), only(W1)]),
+            ("spare", vec![both.clone(), only(S1)]),
+        ]
+    };
+    let p = dry_run(stages(), &[]).await;
     assert_eq!(p.code, 0, "{}", p.out);
     for line in p.out.lines() {
         assert!(
@@ -233,11 +238,7 @@ async fn i1273_a_run_listed_by_two_backends_names_none_and_says_so() {
         );
     }
     assert!(p.out.contains(FOLLOW), "{}", p.out);
-    let j = dry_run(
-        vec![("work", vec![both.clone()]), ("spare", vec![both])],
-        &["--json"],
-    )
-    .await;
+    let j = dry_run(stages(), &["--json"]).await;
     for l in j.out.lines() {
         let v: Value = serde_json::from_str(l).unwrap();
         assert_eq!(v["backend"], Value::Null, "{l}");

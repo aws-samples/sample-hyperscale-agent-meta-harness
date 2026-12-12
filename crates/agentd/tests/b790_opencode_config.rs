@@ -195,6 +195,7 @@ fn b790_the_user_s_compaction_setting_reaches_the_engine_s_own_key() {
         enabled: Some(false),
         strategy: None,
         threshold_ratio: None,
+        window: None,
     });
     opencode::emit(&c, Line::V1).unwrap();
     let doc = main_file(&c);

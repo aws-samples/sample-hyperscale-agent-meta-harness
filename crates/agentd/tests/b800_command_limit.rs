@@ -361,6 +361,7 @@ fn placed<'a>(
         engine,
         config_dir,
         data_dir: Path::new("/nonexistent-b800"),
+        route_context_tokens: None,
         argv: &[],
         env,
         stage_disabled: &[],

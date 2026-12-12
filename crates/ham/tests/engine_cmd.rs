@@ -99,6 +99,43 @@ fn names_in_engines_dir(h: &Home) -> Vec<String> {
 const TWO_KEYS: &str =
     "# a note\nschema = 1\n[reasoning]\neffort = \"high\"\n[commands]\ntimeout_seconds = 900\n";
 
+#[tokio::test]
+async fn i16_d287bfix_engine_file_checks_and_edits_window_tokens_and_max() {
+    let h = bare("window-tokens");
+    let key = "context.window_tokens";
+    put(
+        &h,
+        "# keep this\nschema = 1\n[context]\nwindow_tokens = 32000\n",
+    );
+    let checked = ham(&h, &["engine", "cline", "check"]).await;
+    assert_eq!(code(&checked), 0, "{}", both(&checked));
+
+    for (word, toml_value) in [("max", "\"max\""), ("32000", "32000")] {
+        let set = ham(&h, &["engine", "cline", "set", key, word]).await;
+        assert_eq!(code(&set), 0, "{}", both(&set));
+        assert_eq!(
+            read(&h),
+            format!("# keep this\nschema = 1\n[context]\nwindow_tokens = {toml_value}\n")
+        );
+        let checked = ham(&h, &["engine", "cline", "check"]).await;
+        assert_eq!(code(&checked), 0, "{}", both(&checked));
+    }
+    let before = read(&h);
+    for bad in ["0", "3.5", "MAX"] {
+        assert_ne!(
+            code(&ham(&h, &["engine", "cline", "set", key, bad]).await),
+            0
+        );
+        assert_eq!(read(&h), before);
+    }
+    let config_set = ham(&h, &["config", "set", key, "32000"]).await;
+    assert_ne!(
+        code(&config_set),
+        0,
+        "the Cline key is not a config.toml key"
+    );
+}
+
 // ---- init and import -----------------------------------------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

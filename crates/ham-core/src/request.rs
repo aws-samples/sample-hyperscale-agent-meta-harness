@@ -113,6 +113,7 @@ pub fn direct_run_request(
         start_when: None,
         content_filter_switch: None,
         content_filter_lower_effort: None,
+        content_filter_other_vendor: None,
         uploads: inputs.uploads.iter().map(|u| u.item.clone()).collect(),
         // Issue 1157: only the switch's `true` is sent; without it the stage deletes the uploads at the run's end.
         keep_uploads: args.keep_uploads.then_some(true),
@@ -284,6 +285,10 @@ pub enum SettingsError {
     /// change nothing. The words name the layer that switched the loop off.
     #[error("--command-grace-minutes needs the goal loop, and {0}")]
     CommandGraceGoalOff(&'static str),
+    /// `run.watch_session` of a `Config` that did not come through the reader (issue 1304); the reader and `ham config set` refuse such a
+    /// name first. The words are the rule of a session name.
+    #[error("run.watch_session: {0}")]
+    WatchSession(&'static str),
 }
 
 /// What the flags, the environment and `config.toml` decide for one run (see [`resolve_run_settings`]).
@@ -352,6 +357,9 @@ pub struct ResolvedRun {
     /// Issue 1198: `run.content_filter_lower_effort` of the file: only `false` reaches the request, as `contentFilterLowerEffort`; on, or
     /// nothing set, sends no member.
     pub content_filter_lower_effort: Option<bool>,
+    /// Issue 277: `run.content_filter_other_vendor` of the file: only `false` reaches the request, as `contentFilterOtherVendor`; on, or nothing
+    /// set, sends no member.
+    pub content_filter_other_vendor: Option<bool>,
     /// Issue 1114: `run.pr_into_base` of the file: only `false` reaches the request, as `prIntoBase`; on, or nothing set, sends no member.
     pub pr_into_base: Option<bool>,
     /// Issue 1176: `--keep-uploads` or `run.keep_uploads = true` of the file: the request carries `keepUploads: true`, so the stage keeps the
@@ -427,6 +435,7 @@ impl ResolvedRun {
             .map(|r| with_idle_timeout_retries_setting(r, self.idle_timeout_retries))
             .map(|r| with_content_filter_switch_setting(r, self.content_filter_switch))
             .map(|r| with_content_filter_lower_effort_setting(r, self.content_filter_lower_effort))
+            .map(|r| with_content_filter_other_vendor_setting(r, self.content_filter_other_vendor))
             .map(|r| with_pr_into_base_setting(r, self.pr_into_base))
             .map(|r| with_keep_uploads_setting(r, self.keep_uploads))
             .map(|r| with_limits_setting(r, &self.limits))
@@ -674,6 +683,17 @@ fn resolve_run_settings_of(
         ));
     }
     out.research = args.research.or(research.enabled);
+    // Issue 1304: `--session` of this start wins over `run.watch_session` of the file; with neither the run joins no session.
+    if args.watch_session.is_none()
+        && let Some(name) = run.watch_session.as_deref()
+        && let Err(rule) = harness_protocol::session_watch::check_watch_session(name)
+    {
+        return Err(SettingsError::WatchSession(rule));
+    }
+    out.watch_session = args
+        .watch_session
+        .clone()
+        .or_else(|| run.watch_session.clone());
     out.no_rules = args.no_rules || (args.rules.is_none() && run.rules == Some(false));
     out.no_skills = args.no_skills || (args.skills.is_none() && run.skills == Some(false));
     let layer = |flag: bool, file: bool| {
@@ -872,6 +892,10 @@ fn resolve_run_settings_of(
         Key::RunContentFilterLowerEffort,
         layer(false, run.content_filter_lower_effort.is_some()),
     ));
+    origins.push((
+        Key::RunContentFilterOtherVendor,
+        layer(false, run.content_filter_other_vendor.is_some()),
+    ));
     origins.push((Key::RunPrIntoBase, layer(false, run.pr_into_base.is_some())));
     origins.push((
         Key::RunSecretRepair,
@@ -881,6 +905,10 @@ fn resolve_run_settings_of(
     origins.push((
         Key::RunKeepUploads,
         layer(args.keep_uploads, run.keep_uploads.is_some()),
+    ));
+    origins.push((
+        Key::RunWatchSession,
+        layer(args.watch_session.is_some(), run.watch_session.is_some()),
     ));
     origins.sort_by_key(|(k, _)| *k);
     Ok(ResolvedRun {
@@ -931,6 +959,7 @@ fn resolve_run_settings_of(
             .filter(|n| *n != harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES),
         content_filter_switch: run.content_filter_switch.filter(|on| !on),
         content_filter_lower_effort: run.content_filter_lower_effort.filter(|on| !on),
+        content_filter_other_vendor: run.content_filter_other_vendor.filter(|on| !on),
         pr_into_base: run.pr_into_base.filter(|on| !on),
         keep_uploads: args.keep_uploads || run.keep_uploads == Some(true),
         limits: RunLimits {
@@ -1185,6 +1214,18 @@ pub fn with_content_filter_lower_effort_setting(
 ) -> StartDirectRunRequest {
     let mut request = request;
     request.content_filter_lower_effort = (on == Some(false)).then_some(false);
+    request
+}
+
+/// `request` with the user's `run.content_filter_other_vendor`: the step to the next vendor's model after a content filter blocked
+/// every model of the vendor the run was on is on by default, so only `false` is sent (`contentFilterOtherVendor: false`); on, or no setting,
+/// leaves the member out and the request as it was.
+pub fn with_content_filter_other_vendor_setting(
+    request: StartDirectRunRequest,
+    on: Option<bool>,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    request.content_filter_other_vendor = (on == Some(false)).then_some(false);
     request
 }
 

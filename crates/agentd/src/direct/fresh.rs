@@ -140,6 +140,8 @@ where
     if let Some(note) = host.confirm().await {
         collector.record_notify(crate::engine::direct::LIMIT_REASON, None, &note);
     }
+    // X9: a new session is given its title before its first prompt, as the first one is.
+    crate::direct::driver::set_session_title(client, collector, &plan.engine, &session_id).await;
     let hooks = collector.hooks().clone();
     if let Some(old) = &inner.session_id {
         hooks.event(&Event::SessionEnded(SessionEnded {

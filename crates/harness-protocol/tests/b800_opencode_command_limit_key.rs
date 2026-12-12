@@ -51,8 +51,8 @@ fn b800_the_table_hash_is_pinned_so_that_an_edit_of_the_row_is_a_conscious_one()
         key_table_sha256(OPENCODE_KEYS),
         "3a832ebec8f6c9c78aac1f01c59da6546f1bd7946777aaaae0087c8a0f4d2f2b"
     );
-    // The first engine's table does not move: its own pin is in engine_config_check.rs.
-    assert_eq!(CLINE_KEYS.len(), 5);
+    // The first engine has the context-window row; its exact table is pinned separately in engine_config_check.rs.
+    assert_eq!(CLINE_KEYS.len(), 6);
 }
 
 #[test]

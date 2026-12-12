@@ -102,6 +102,30 @@ fn change_the_compaction_trigger(ctx: &mut StartupCtx<'_>) {
     });
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn i16_d287bfix_review_checks_the_window_after_startup_hooks() {
+    let mut d = Direct::start(Opts::default()).await;
+    with_members(
+        &mut d,
+        json!({"engineConfig": {"engine": "cline", "schema": 1,
+        "settings": {"context": {"window_tokens": 32000}}}}),
+    );
+    let result = run_with(&d, |ctx| {
+        edit_json(&ctx.data_dir.join("settings/providers.json"), |v| {
+            v["providers"]["bedrock"]["settings"]["contextWindow"] = json!(64000);
+        });
+    })
+    .await;
+    assert_eq!(
+        result.outcome,
+        TurnOutcome::Failed,
+        "a mismatched window must prevent startup"
+    );
+    assert_eq!(d.summary().outcome, DirectOutcome::StoppedSetupFailed);
+    assert!(d.aws.progress("engine-config").is_empty());
+    assert!(d.prompts_received().is_empty());
+}
+
 fn empty_the_locked_tool_list(ctx: &mut StartupCtx<'_>) {
     edit_json(&ctx.config_dir.join("locked/global-settings.json"), |v| {
         v["disabledTools"] = json!([]);
@@ -233,6 +257,7 @@ async fn startup_without_a_placement(
         request: &request,
         config_dir: &config_dir,
         data_dir: &data_dir,
+        route_context_tokens: None,
         argv: &[],
         engine_env: &mut engine_env,
     });

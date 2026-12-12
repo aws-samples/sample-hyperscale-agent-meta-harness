@@ -22,6 +22,13 @@
 //!   protocol 1.82.0; [`quota_check`]): a WARN that names each model whose quota is 0 with its code, account and Region and says a run on it is refused,
 //!   and each model whose quota was not read with the reason; PASS when every row was read and none is 0; a WARN with the error when the list cannot be read;
 //!   no line when no row carries the member (a backend before 1.82.0, a stage that reads no quota). Advice: it never fails and never changes the exit code.
+//! - `quota-use`, `session-limits` and `throttled-runs` (issue 1283, protocol 1.85.0; [`limits_checks`], the words of `ham_core::limits`): after
+//!   `model-quotas`. `quota-use` names each model's tokens-per-minute quota with the use the stage measured (the busiest minute of the last 15 of
+//!   CloudWatch `EstimatedTPMQuotaUsage`), its share of the quota (information, never a warning) and the source of both, from `tpmQuota.use` of `GET /v1/direct/models`;
+//!   `session-limits` names the AgentCore session quotas of the stage's account (sessions at once, which caps runs at once; the rate of new
+//!   runtime sessions, with the period Service Quotas answers for it) with the sessions in use (AgentCore `ActiveSessionCount`) and both sources; `throttled-runs` names the caller's active runs whose
+//!   current session holds a throttled retry, with the model and the count, from `GET /v1/limits`. An unread value is named with its reason. A
+//!   stage before the member or the route gives none of these lines. Advice: PASS or WARN, never a failure, never the exit code.
 //! - `provider-data-sharing`: whether `run.provider_sharing` is on and which Bedrock data retention mode the account has in the stage's Region,
 //!   read with the user's own credentials (`GET /data-retention`). It is advice and never a failure: it warns when the setting is on and the mode does not
 //!   let such a model run (a mode other than `provider_data_share` and `aws_review`), says that ham switches it when such a run starts and names the AWS
@@ -356,6 +363,38 @@ pub fn quota_check(
     })
 }
 
+/// Issue 1283: the lines of the limits that can stop work, after `model-quotas`: `quota-use` from the stage's model list (each quota with the use the
+/// stage measured and both sources; no line when no quota carries a use, as from a stage before protocol 1.85.0), then `session-limits` and
+/// `throttled-runs` from `GET /v1/limits` (the session quotas of the account with the sessions in use, and the caller's runs a throttled retry
+/// holds back; no line from a stage that answers 404, before the route). Every line is advice: a WARN or a PASS, never a failure, so the exit
+/// code stays what the other checks make it. Another failure of the read is one WARN `session-limits` line with the error.
+pub fn limits_checks(
+    list: Option<&ham_core::models::ModelList>,
+    limits: Result<&harness_protocol::limits::LimitsResponse, &ApiError>,
+) -> Vec<Check> {
+    let advice = |l: ham_core::limits::DoctorLine| {
+        if l.warn {
+            warning(l.name, l.detail)
+        } else {
+            check(l.name, true, l.detail)
+        }
+    };
+    let mut out: Vec<Check> = list
+        .and_then(ham_core::limits::quota_use_line)
+        .into_iter()
+        .map(advice)
+        .collect();
+    match limits {
+        Ok(a) => out.extend(ham_core::limits::limits_lines(a).into_iter().map(advice)),
+        Err(ApiError::Http { status: 404, .. }) => {}
+        Err(e) => out.push(warning(
+            ham_core::limits::SESSION_LIMITS_CHECK,
+            format!("GET /v1/limits: {e}"),
+        )),
+    }
+    out
+}
+
 /// The checks against `api` (`profile` names the credentials in the failure text), with no catalog age limit.
 pub async fn checks<P: ControlPlane>(api: &Api<P>, endpoint: &str, profile: &str) -> Doctor {
     checks_at(api, endpoint, profile, None, unix_now()).await
@@ -433,14 +472,15 @@ pub async fn checks_at<P: ControlPlane>(
         }
     };
     // Issue 1212: the tokens-per-minute quotas the stage read for its models, after the allowlist; no line when its list carries none.
-    if let Some(c) = quota_check(
-        api.direct_models()
-            .await
-            .as_ref()
-            .map_err(|e| e as &dyn std::fmt::Display),
-    ) {
+    let models = api.direct_models().await;
+    if let Some(c) = quota_check(models.as_ref().map_err(|e| e as &dyn std::fmt::Display)) {
         out.push(c);
     }
+    // Issue 1283: the measured use of each quota, the account's session limits and the runs a throttled retry holds back.
+    out.extend(limits_checks(
+        models.as_ref().ok(),
+        api.limits().await.as_ref(),
+    ));
     let seen = version::backend();
     out.insert(
         versions_at,
@@ -632,6 +672,13 @@ async fn later_checks<P: ControlPlane>(
     if let Some(c) = quota_check(quotas.as_ref().map_err(|e| e as &dyn std::fmt::Display)) {
         push(c);
     }
+    // Issue 1283: the limit lines of this backend, from what it answered. A backend that runs out of time before this read gets none of them
+    // (`timed_out` names only the checks of before), so a slow backend's lines are what they were.
+    wait("session-limits", "GET /v1/limits");
+    let limits = api.limits().await;
+    for c in limits_checks(quotas.as_ref().ok(), limits.as_ref()) {
+        push(c);
+    }
     partial(p).waiting = ("", "");
 }
 
@@ -666,6 +713,13 @@ fn timed_out(t: &DoctorTarget, mut p: Partial, deadline: Duration) -> Partial {
             check(n, false, format!("not checked: {why}"))
         };
         p.checks.push(line);
+    }
+    // Issue 1283: the limits read was the one still waiting: its line says so, as advice.
+    if name == ham_core::limits::SESSION_LIMITS_CHECK && !have(&p, name) {
+        p.checks.push(warning(
+            ham_core::limits::SESSION_LIMITS_CHECK,
+            format!("not checked: {why}"),
+        ));
     }
     p.unread.get_or_insert(why);
     p

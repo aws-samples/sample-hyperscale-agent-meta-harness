@@ -124,6 +124,7 @@ fn operation_types(g: &mut SchemaGenerator, operation_id: &str) -> (Option<Schem
             g.subschema_for::<crate::decisions::DecisionsResponse>(),
         ),
         "listCosts" => (None, g.subschema_for::<crate::api::v1::CostsResponse>()),
+        "listLimits" => (None, g.subschema_for::<crate::limits::LimitsResponse>()),
         "getRun" => (None, g.subschema_for::<RunDetail>()),
         "cancelRun" => (None, g.subschema_for::<RunControlResponse>()),
         "answerInput" => (
@@ -252,6 +253,14 @@ fn parameters(route: &Route) -> Vec<Value> {
                     "schema": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
                 }));
             }
+        }
+        // Protocol 1.85.0 (issue 1283): the throttled runs alone, the read of the terminal app.
+        "listLimits" => {
+            params.push(json!({
+                "name": crate::limits::LIMITS_ONLY_QUERY, "in": "query", "required": false,
+                "description": "throttled: the caller's throttled runs alone, with no account limit and no read of Service Quotas or CloudWatch.",
+                "schema": {"type": "string", "enum": [crate::limits::ONLY_THROTTLED]}
+            }));
         }
         "getEvents" => {
             params.push(json!({"name": "shard", "in": "query", "required": true, "schema": {"type": "integer", "minimum": 0, "maximum": 31}}));

@@ -331,7 +331,7 @@ impl<P: ControlPlane> Backends<P> {
         }
     }
 
-    fn learn_from(&self, alias: &str, route: Route<'_>, method: &str, r: &Response) {
+    fn learn_from(&self, alias: &str, route: Route<'_>, method: &str, path: &str, r: &Response) {
         if !(200..300).contains(&r.status) || !learns_from(route, method) {
             return;
         }
@@ -348,8 +348,13 @@ impl<P: ControlPlane> Backends<P> {
                     .flatten()
                 {
                     if let Some(id) = row.get("runId").and_then(|x| x.as_str()) {
-                        map.learn(alias, id);
+                        map.learn_listed(alias, id);
                     }
+                }
+                // Issue 1302 after its review: the last page of a read of the whole list (no filter, no next token) has named every run of
+                // the backend; until then its ids are the newest part of its list, compared as such (`one_stage_read`).
+                if v.get("nextToken").is_none_or(serde_json::Value::is_null) && unfiltered(path) {
+                    map.learn_whole(alias);
                 }
             }
             Route::Start | Route::Run(_) if method == "POST" => {
@@ -382,7 +387,7 @@ impl<P: ControlPlane> Backends<P> {
         let r = plane.call(method, path, headers, body).await;
         self.note(alias, &r);
         if let Ok(resp) = &r {
-            self.learn_from(alias, route, method, resp);
+            self.learn_from(alias, route, method, path, resp);
         }
         r
     }
@@ -428,9 +433,14 @@ impl<P: ControlPlane> Backends<P> {
     /// The backend of a run, asking every backend when the map does not know it. `Ok(Err(response))` is the answer of the backend that holds the
     /// run to the `GET /v1/runs/<id>` that found it, or the 404 of the first backend when none holds it.
     async fn locate(&self, run_id: &str) -> Result<Located, TransportError> {
-        match lock(&self.map).lookup(run_id) {
+        let order = self.aliases();
+        let known = lock(&self.map).lookup_by_stage(run_id, &order);
+        match known {
             Lookup::One(a) => return Ok(Located::Alias(a)),
             Lookup::Ambiguous(aliases) => {
+                if let Some(a) = self.one_stage_owner(run_id, &aliases).await {
+                    return Ok(Located::Alias(a));
+                }
                 return Err(TransportError::Local(Local::Ambiguous {
                     run_id: run_id.to_string(),
                     aliases,
@@ -446,9 +456,17 @@ impl<P: ControlPlane> Backends<P> {
                 Ok(Located::Found(a, answer))
             }
             Decision::Ambiguous(aliases) => {
-                let mut map = lock(&self.map);
-                for a in &aliases {
-                    map.learn(a, run_id);
+                {
+                    let mut map = lock(&self.map);
+                    for a in &aliases {
+                        map.learn(a, run_id);
+                    }
+                }
+                // Issue 1302: backends whose run lists show them to be one stage reached under two addresses hold the run as one; it is
+                // reached through the first of them in config order.
+                if let Some(a) = self.one_stage_owner(run_id, &aliases).await {
+                    let answer = asked.winner.filter(|(w, _)| *w == a).map(|(_, r)| r);
+                    return Ok(Located::Found(a, answer));
                 }
                 Err(TransportError::Local(Local::Ambiguous {
                     run_id: run_id.to_string(),
@@ -475,6 +493,29 @@ impl<P: ControlPlane> Backends<P> {
                 checked,
                 unresolved,
             })),
+        }
+    }
+
+    /// Issue 1302: the backend through which a run that the backends `holders` all hold is reached, when their run lists show them to be one
+    /// stage ([`ham_core::backends::one_stage_read`]): the first of them in config order. A backend whose list this client has not read yet
+    /// gets one read of its newest page ([`PROBE_DEADLINE`], [`Route::List`], which teaches the map); a list that cannot be read tells
+    /// nothing, and the run stays ambiguous. The reads are made one after the other: a run that starts between them pushes the oldest row
+    /// off the later page only, and a newest page is compared from the oldest id both pages reach, so such a race leaves the stage one.
+    async fn one_stage_owner(&self, run_id: &str, holders: &[String]) -> Option<String> {
+        for a in holders {
+            let listed = lock(&self.map).has_listed(a);
+            if listed {
+                continue;
+            }
+            let read = self.forward(a, Route::List, "GET", "/v1/runs", &[], Vec::new());
+            if tokio::time::timeout(PROBE_DEADLINE, read).await.is_err() {
+                return None;
+            }
+        }
+        let known = lock(&self.map).lookup_by_stage(run_id, &self.aliases());
+        match known {
+            Lookup::One(a) => Some(a),
+            _ => None,
         }
     }
 
@@ -940,6 +981,14 @@ impl<P: ControlPlane> Backends<P> {
     }
 }
 
+/// True for a list path that reads the whole list: no query, or only the token of a later page.
+fn unfiltered(path: &str) -> bool {
+    path.split_once('?').is_none_or(|(_, q)| {
+        q.split('&')
+            .all(|kv| kv.is_empty() || kv.starts_with("nextToken="))
+    })
+}
+
 enum Located {
     /// The map knew the run.
     Alias(String),
@@ -1097,6 +1146,10 @@ impl<P: ControlPlane> ControlPlane for Backends<P> {
         lock(&self.map).backend_of(run_id).map(str::to_string)
     }
 
+    fn backend_field(&self, run_id: &str) -> Option<String> {
+        Backends::backend_field(self, run_id)
+    }
+
     fn retry_down(&self) {
         for e in lock(&self.entries).iter_mut() {
             e.failed_at = None;
@@ -1141,6 +1194,32 @@ impl<P: ControlPlane> std::fmt::Debug for Backends<P> {
 }
 
 impl<P: ControlPlane> Backends<P> {
+    /// Issue 1302 after its review: the backend field of a run in a view of the list (the terminal app's BACKEND column and its open box):
+    /// the one backend that holds it, or every alias of one stage reached under several aliases, in config order, joined by `,` (`work,spare`),
+    /// from the run map's one grouping of the backends' list reads ([`RunMap::stage_aliases`]). `None` while the client cannot place the
+    /// run: an id it has not seen, or one that two different stages hold.
+    pub fn backend_field(&self, run_id: &str) -> Option<String> {
+        self.run_stage_aliases(run_id)
+            .map(|aliases| aliases.join(","))
+    }
+
+    /// Issue 1302: every alias of the stage that holds `run_id`, in config order (one alias for a run of one backend, several for a run of
+    /// one stage reached under several aliases; [`RunMap::stage_aliases`]). `None` while the client cannot place the run.
+    pub fn run_stage_aliases(&self, run_id: &str) -> Option<Vec<String>> {
+        let order = self.aliases();
+        lock(&self.map).stage_aliases(run_id, &order)
+    }
+
+    /// Issue 1302: the backend a call about `run_id` goes to, as the routing of a call chooses it ([`RunMap::lookup_by_stage`]): the one
+    /// backend that holds it, or the first alias of one stage reached under several aliases. `None` for an unknown run and for a run id that
+    /// two different stages hold.
+    pub fn route_alias(&self, run_id: &str) -> Option<String> {
+        match lock(&self.map).lookup_by_stage(run_id, &self.aliases()) {
+            Lookup::One(alias) => Some(alias),
+            _ => None,
+        }
+    }
+
     /// The backend that holds a run: from the map, else by asking every backend. Used where a command continues a run and must start the new
     /// run where the old one is.
     pub async fn owner(&self, run_id: &str) -> Result<String, TransportError> {

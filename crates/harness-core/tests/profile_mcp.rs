@@ -125,6 +125,21 @@ fn b790_the_opencode_profile_registers_the_tool_server_in_a_record_file_and_a_te
     }
 }
 
+/// Issue 524: harness-core accepts the Codex profile's table: a record file under its data directory, a template that exists, 16,000 characters.
+#[test]
+fn i524c_the_codex_profile_registers_the_tool_server_in_a_record_file_and_a_template_that_exists() {
+    let p = profile("codex");
+    let mcp = p.mcp.as_ref().expect("codex has the table");
+    assert_eq!(mcp.via, McpVia::File);
+    assert!(mcp.shadow.is_empty());
+    let reg = mcp.registration().expect("a file registration");
+    assert_eq!(reg.path, "{dataDir}/settings/codex-tools.json");
+    assert_eq!(reg.template, "engine/profiles/templates/mcp-codex.json");
+    assert_eq!(reg.max_result_chars, 16_000);
+    assert!(repo().join(reg.template).is_file());
+    assert!(p.hidden_paths.iter().any(|h| h == ".codex/**"));
+}
+
 #[test]
 fn the_profile_directory_holds_the_templates_in_a_subdirectory_the_loaders_skip() {
     // The loaders read `*.toml` files only, and the image copies the whole directory (images/worker-python/Dockerfile).
@@ -132,7 +147,7 @@ fn the_profile_directory_holds_the_templates_in_a_subdirectory_the_loaders_skip(
     assert!(dir.join("templates").is_dir());
     let engines = harness_core::engine_profile::load_profiles(&dir).unwrap();
     let names: Vec<&str> = engines.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["cline", "fake-acp", "opencode"]);
+    assert_eq!(names, ["cline", "codex", "fake-acp", "opencode"]);
     assert_eq!(harness_core::engine_profile::bundled_names(), names);
     assert_eq!(MCP_TEMPLATES_ROOT, "engine/profiles/templates");
 }

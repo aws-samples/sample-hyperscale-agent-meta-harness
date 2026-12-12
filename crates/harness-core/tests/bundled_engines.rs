@@ -45,7 +45,7 @@ fn a_name_without_a_profile_or_of_the_wrong_shape_is_unknown() {
     assert!(matches!(e, UnknownEngine::NoProfile { .. }), "{e:?}");
     let text = e.to_string();
     assert!(text.contains("engine/profiles/pi.toml"), "{text}");
-    assert!(text.contains("cline, fake-acp, opencode"), "{text}");
+    assert!(text.contains("cline, codex, fake-acp, opencode"), "{text}");
     assert!(matches!(known_engine("Bad"), Err(UnknownEngine::Name(_))));
     assert!(matches!(
         known_engine("../cline"),

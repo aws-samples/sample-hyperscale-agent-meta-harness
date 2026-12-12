@@ -140,7 +140,8 @@ fn edit_value(row: &KeyRow, value: &str) -> Result<EditValue, String> {
     let bad = || format!("{} takes {}", row.path, row.kind.describe());
     match row.kind {
         KeyKind::Choice(_) => Ok(EditValue::Str(value.to_string())),
-        KeyKind::Int { .. } => value
+        KeyKind::PositiveIntOrMax if value.trim() == "max" => Ok(EditValue::Str("max".to_string())),
+        KeyKind::Int { .. } | KeyKind::PositiveIntOrMax => value
             .trim()
             .parse::<i64>()
             .map(EditValue::Int)

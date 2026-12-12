@@ -397,6 +397,7 @@ async fn the_run_execution_is_named_after_the_run_and_a_repeat_start_is_not_an_e
             .into(),
         ssm: client!(aws_sdk_ssm, replay(vec![])),
         quotas: client!(aws_sdk_servicequotas, replay(vec![])),
+        metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -646,6 +647,7 @@ async fn i1135_the_deployment_read_also_reads_the_release_label() {
             .into(),
         ssm: client!(aws_sdk_ssm, r),
         quotas: client!(aws_sdk_servicequotas, replay(vec![])),
+        metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -679,6 +681,7 @@ async fn the_deployment_is_read_from_the_stages_two_ssm_parameters_each_read_fre
             .into(),
         ssm: client!(aws_sdk_ssm, r),
         quotas: client!(aws_sdk_servicequotas, replay(vec![])),
+        metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -737,6 +740,7 @@ async fn the_instances_runtime_parameter_is_read_and_each_failure_has_its_own_er
             .into(),
         ssm: client!(aws_sdk_ssm, r),
         quotas: client!(aws_sdk_servicequotas, replay(vec![])),
+        metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -1660,6 +1664,7 @@ async fn b804_admit_the_adapter_reads_the_one_lock_parameter_with_the_time_ssm_w
             .into(),
         ssm: client!(aws_sdk_ssm, r),
         quotas: client!(aws_sdk_servicequotas, replay(vec![])),
+        metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -1788,6 +1793,7 @@ async fn i1145_the_hold_starts_and_stops_on_the_machine_beside_the_run_machine()
             .into(),
         ssm: client!(aws_sdk_ssm, replay(vec![])),
         quotas: client!(aws_sdk_servicequotas, replay(vec![])),
+        metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -1827,6 +1833,7 @@ async fn i1145_the_hold_starts_and_stops_on_the_machine_beside_the_run_machine()
         state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:other".into(),
         ssm: client!(aws_sdk_ssm, replay(vec![])),
         quotas: client!(aws_sdk_servicequotas, replay(vec![])),
+        metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };
@@ -1901,8 +1908,8 @@ async fn b1053_a_queued_start_is_one_update_of_the_queue_item_that_answers_the_r
 }
 
 /// Issue 1212: the quota read is one GetServiceQuota of service `bedrock` and the row's quota code, sent to Service Quotas in the row's Region (the call
-/// overrides the client's own Region), and each answer maps to one outcome: a Value of 0 is 0, a Value above 0 is that value, and NoSuchResource (no applied
-/// value: the AWS default holds), AccessDenied, TooManyRequests, a ServiceException and an answer without a Value are unread with their reason.
+/// overrides the client's own Region), and each answer maps to one outcome: a Value of 0 is 0, a Value above 0 is that value, and NoSuchResource (no such
+/// quota code, or no applied value available), AccessDenied, TooManyRequests, a ServiceException and an answer without a Value are unread with their reason.
 #[tokio::test]
 async fn i1212_the_quota_read_is_one_get_service_quota_in_the_rows_region_and_maps_each_answer() {
     use control_api::quota::QuotaRead;
@@ -1933,6 +1940,7 @@ async fn i1212_the_quota_read_is_one_get_service_quota_in_the_rows_region_and_ma
             .into(),
         ssm: client!(aws_sdk_ssm, replay(vec![])),
         quotas: client!(aws_sdk_servicequotas, r),
+        metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };

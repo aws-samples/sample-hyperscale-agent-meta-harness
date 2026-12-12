@@ -164,3 +164,37 @@ fn i1151_the_vendor_word_of_every_shipped_route_is_its_catalog_vendor() {
         }
     }
 }
+
+/// Issue 524 (X18): the value Codex's ACP `model` option takes maps back to the catalog id for every GPT route of the shipped model list
+/// (each row's id, its alternate routes and the Mantle route `aws-mantle/<base id>` a Codex row names). The loop came from
+/// `crates/agentd/tests/i524_codex_launch.rs`, which keeps a fixed fixture, for the reason in this file's first lines.
+#[test]
+fn i524_the_codex_model_value_round_trips_for_every_shipped_gpt_route() {
+    use agentd::engine::config::{acp_model_value, catalog_model_id};
+    let text = std::fs::read_to_string(repo_root().join("engine/catalog/models.json")).unwrap();
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    let mut ids = Vec::new();
+    for row in doc["models"].as_array().unwrap() {
+        let id = row["id"].as_str().unwrap();
+        if !id.contains("openai.gpt-") {
+            continue;
+        }
+        ids.push(id.to_string());
+        for alt in row["alternateRoutes"].as_array().into_iter().flatten() {
+            ids.push(alt["id"].as_str().unwrap().to_string());
+        }
+        // The Mantle route of the model, the form a Codex row names: Codex takes the bare Mantle id.
+        let base = row["baseModelId"].as_str().unwrap();
+        let mantle = format!("aws-mantle/{base}");
+        assert_eq!(acp_model_value("codex", &mantle), base);
+        ids.push(mantle);
+    }
+    assert!(!ids.is_empty(), "the shipped list holds no GPT row");
+    for id in &ids {
+        assert_eq!(
+            catalog_model_id("codex", &acp_model_value("codex", id)),
+            *id,
+            "{id}"
+        );
+    }
+}

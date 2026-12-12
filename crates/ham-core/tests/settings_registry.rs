@@ -66,7 +66,7 @@ fn file_name(row: &ham_core::settings::Row) -> String {
 
 #[test]
 fn every_key_variant_has_one_row_and_every_row_one_variant() {
-    assert_eq!(Key::ALL.len(), 67);
+    assert_eq!(Key::ALL.len(), 69);
     assert_eq!(ROWS.len(), Key::ALL.len());
     for (i, key) in Key::ALL.iter().enumerate() {
         assert_eq!(ROWS[i].key, *key, "row {i} is out of the variant order");
@@ -110,12 +110,12 @@ fn every_key_variant_has_one_row_and_every_row_one_variant() {
         }
     }
     let names: std::collections::BTreeSet<_> = ROWS.iter().map(|r| r.name).collect();
-    assert_eq!(names.len(), 67, "names are unique");
+    assert_eq!(names.len(), 69, "names are unique");
 }
 
 #[test]
 fn the_nine_legacy_rows_keep_name_type_range_env_and_spelling() {
-    assert_eq!(KEYS.len(), 67);
+    assert_eq!(KEYS.len(), 69);
     let today: Vec<(&str, &str)> = LEGACY.iter().map(|(f, s, ..)| (*f, *s)).collect();
     assert_eq!(&KEYS[..9], &today[..]);
     for (i, (file, snake, kind, env, alias)) in LEGACY.iter().enumerate() {
@@ -198,6 +198,28 @@ fn the_security_rows_are_the_seven_of_today() {
 }
 
 #[test]
+fn d287bfixfix_the_context_window_default_reads_max_in_the_reference_and_settings() {
+    let key = "context.window_tokens";
+    let markdown = reference_markdown();
+    let reference = markdown
+        .lines()
+        .find(|line| line.starts_with("| `context.window_tokens` |"))
+        .and_then(|line| line.split('|').nth(3))
+        .unwrap()
+        .trim()
+        .trim_matches('`');
+    let settings = ham_core::engines::setting_texts(harness_protocol::direct::DIRECT_ENGINE)
+        .iter()
+        .find(|text| text.path == key)
+        .unwrap();
+    assert_eq!(
+        (reference, settings.default_shown),
+        ("max", "max"),
+        "the generated reference and Settings must both match the engine-keys default"
+    );
+}
+
+#[test]
 fn the_reference_table_lists_every_row_with_origin_flag_env_and_effect() {
     let md = reference_markdown();
     let lines: Vec<&str> = md.lines().collect();
@@ -206,14 +228,25 @@ fn the_reference_table_lists_every_row_with_origin_flag_env_and_effect() {
         "| Key | Type | Default | Flag | Environment variable | Takes effect |"
     );
     assert_eq!(lines[1], "| --- | --- | --- | --- | --- | --- |");
-    assert_eq!(lines.len(), 2 + 67, "67 body rows:\n{md}");
-    for (line, row) in lines[2..].iter().zip(ROWS.iter()) {
+    assert_eq!(
+        lines.len(),
+        2 + 69 + 1,
+        "69 client rows and one engine row:\n{md}"
+    );
+    let (client, engine) = lines[2..].split_at(69);
+    for (line, row) in client.iter().zip(ROWS.iter()) {
         assert!(
             line.starts_with(&format!("| `{}` |", file_name(row))),
             "{line}"
         );
         assert_eq!(line.matches(" | ").count(), 5, "six cells: {line}");
     }
+    assert_eq!(
+        engine,
+        [
+            "| `context.window_tokens` | positive whole number or `max` (in `engines/cline.toml`) | `max` | none | none | next run |"
+        ]
+    );
     assert!(md.ends_with('\n'));
     // Two rows, exactly.
     assert!(

@@ -49,6 +49,10 @@ pub const NOTES_LISTED: usize = 30;
 pub const ANOMALIES_KEPT: usize = 16;
 /// Longest tail of a failed test run kept, in bytes.
 pub const TEST_TAIL_BYTES: usize = 65_536;
+/// Issue 277: the longest tail of the engine's error output a stop digest keeps, in bytes. The engine host passes at most the last
+/// `STDERR_WINDOW_BYTES` (4,096) of the log (`harness_core::engine_diagnostic`, read by `engine::stderr`), so that window bounds the tail of a
+/// real run; this limit binds only a caller that passes a longer text.
+pub const STDERR_TAIL_BYTES: usize = 24_576;
 /// Longest `last_error`, in characters (the needs-input card's `evidence.lastError`).
 pub const LAST_ERROR_CHARS: usize = 200;
 /// The digest written at a stop never exceeds this many bytes.
@@ -165,6 +169,16 @@ pub struct StopContext {
     pub final_message: Option<String>,
 }
 
+/// Issue 277 (review): what the driver adds to a stop's digest beside [`StopContext`], given to [`Recorder::stop_digest_fitted`] so it
+/// is inside [`STOP_DIGEST_MAX_BYTES`] with the rest.
+#[derive(Clone, Debug, Default)]
+pub struct StopExtras {
+    /// The provider error that ended the stage ([`DigestProviderError::of`]); `None` for every other stop.
+    pub provider_error: Option<DigestProviderError>,
+    /// The end of the engine's error output as the host read it, raw: the digest keeps it through [`Recorder::stderr_text`].
+    pub stderr: Option<String>,
+}
+
 /// The digest of one stop. [`StopDigest::to_json`] is at most [`STOP_DIGEST_MAX_BYTES`].
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -182,6 +196,74 @@ pub struct StopDigest {
     /// Older calls left out to stay inside the limit (0 when all fit).
     pub dropped_calls: u32,
     pub failed_test_tail: Option<String>,
+    /// Issue 277: the provider error that ended the stage, as the engine sent it; absent
+    /// when the stage did not end in a JSON-RPC error, so the digest of every other stop is as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_error: Option<DigestProviderError>,
+    /// Issue 277 (phase 2 of the recovery ladder): the end of the engine's error output at the stop, redacted as the rest of the digest,
+    /// at most [`STDERR_TAIL_BYTES`] and whole lines; absent when the engine wrote nothing there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stderr_tail: Option<String>,
+}
+
+/// Issue 277: what the digest of a stop keeps of the JSON-RPC error that ended the stage: the code, the provider's structure that the
+/// engine carries in `data` (fork patch 0009: `errorName`, `statusCode`, `phase`, `isRetryable`), each only when it is a short safe word or
+/// a number, and the class agentd gave the failure ([`crate::direct::retry::classify_failure`]). The error's text is the harness
+/// `detail` beside it; nothing of the text is copied here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DigestProviderError {
+    pub code: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_retryable: Option<bool>,
+    /// The word of the class (`RetryClass::as_str`): `transient`, `permanent`, `never`, ...
+    pub retry_class: String,
+}
+
+/// A word of the error's structure that may be stored: at most 64 letters, digits, `_`, `-` or `.`.
+fn safe_word(v: Option<&Value>) -> Option<String> {
+    let s = v?.as_str()?.trim();
+    (!s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+    .then(|| s.to_string())
+}
+
+impl DigestProviderError {
+    /// The provider error of `err` when it is a JSON-RPC error; `None` for every other failure (a closed pipe, a protocol break).
+    pub fn of(err: &crate::acp::AcpError) -> Option<Self> {
+        let crate::acp::AcpError::Rpc { code, data, .. } = err else {
+            return None;
+        };
+        let data = data.as_ref().and_then(Value::as_object);
+        let field = |k: &str| data.and_then(|d| d.get(k));
+        Some(Self {
+            code: *code,
+            // The name the class read, kept only when it is a safe word: never another key's.
+            error_name: safe_word(
+                crate::direct::retry::error_name(data)
+                    .map(|n| Value::String(n.to_string()))
+                    .as_ref(),
+            ),
+            status_code: field("statusCode")
+                .or_else(|| field("status"))
+                .and_then(Value::as_u64)
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|n| (100..=599).contains(n)),
+            phase: safe_word(field("phase")),
+            is_retryable: field("isRetryable").and_then(Value::as_bool),
+            retry_class: crate::direct::retry::classify_failure(err)
+                .as_str()
+                .to_string(),
+        })
+    }
 }
 
 /// The harness facts at the head of the digest.
@@ -652,6 +734,19 @@ impl Recorder {
         redact_named_secrets(&redact_key_ids(&self.secrets.redact(text)))
     }
 
+    /// Issue 277: the end of the engine's error output as a stop digest keeps it: control characters other than line ends removed,
+    /// redacted, the last [`STDERR_TAIL_BYTES`] from the start of a line; `None` when nothing but blanks is left.
+    pub fn stderr_text(&self, raw: &str) -> Option<String> {
+        let r = self.redact(clean_message(raw).trim());
+        let tail = tail_bytes(&r, STDERR_TAIL_BYTES);
+        let tail = match tail.find('\n') {
+            Some(i) if tail.len() < r.len() => &tail[i + 1..],
+            _ => tail,
+        };
+        let tail = tail.trim();
+        (!tail.is_empty()).then(|| tail.to_string())
+    }
+
     /// A message of the engine as the record keeps it: control characters removed, redacted, trimmed, at most [`MESSAGE_BYTES`] (the end is kept).
     pub fn message_text(&self, raw: &str) -> String {
         let cleaned = clean_message(raw);
@@ -1030,6 +1125,21 @@ impl Recorder {
         ctx: &StopContext,
         max_bytes: usize,
     ) -> StopDigest {
+        self.stop_digest_fitted(n, facts, ctx, &StopExtras::default(), max_bytes)
+    }
+
+    /// [`Self::stop_digest_within`] with the members only the driver knows ([`StopExtras`]: the provider error and the engine's error log),
+    /// put in before the digest is fitted, so they count against `max_bytes` like the rest. If the fixed part is over
+    /// the limit, the error log goes after the failed test tail and before the anomaly lines; the provider error (a few words and
+    /// numbers) stays.
+    pub fn stop_digest_fitted(
+        &self,
+        n: u32,
+        facts: &AttemptFacts,
+        ctx: &StopContext,
+        extras: &StopExtras,
+        max_bytes: usize,
+    ) -> StopDigest {
         let ctx_text = |s: &Option<String>, max: usize| {
             s.as_deref()
                 .map(|t| {
@@ -1075,6 +1185,8 @@ impl Recorder {
             calls: Vec::new(),
             dropped_calls: 0,
             failed_test_tail: self.failed_test_tail(),
+            provider_error: extras.provider_error.clone(),
+            stderr_tail: extras.stderr.as_deref().and_then(|s| self.stderr_text(s)),
         };
         // The fixed part always fits in practice (at most about 32 KB); if it ever did not, the least important parts go first.
         while digest.to_json().len() > max_bytes {
@@ -1082,6 +1194,8 @@ impl Recorder {
                 digest.messages.remove(0);
             } else if digest.failed_test_tail.is_some() {
                 digest.failed_test_tail = None;
+            } else if digest.stderr_tail.is_some() {
+                digest.stderr_tail = None;
             } else if !digest.anomalies.is_empty() {
                 digest.anomalies.remove(0);
             } else {

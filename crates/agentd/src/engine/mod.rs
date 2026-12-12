@@ -2,7 +2,7 @@
 //! optional uid split (`setpriv` to the engine user when agentd runs as root).
 //!
 //! The engine-specific code of agentd lives here and nowhere else in `src`:
-//! `config` (built-in config files and the ACP model value), `opencode` (the OpenCode arm: its session configuration, launch additions and defaults), `watchdog` (the tool-idle limit each engine starts with), `goal` (the goal plugin the loop of a run uses and the files it keeps), `launch`, `layout` (where the harness's files for an engine go, how that place is protected and which kill switches the launch carries), `direct` (what an engine says
+//! `config` (built-in config files and the ACP model value), `opencode` (the OpenCode arm: its session configuration, launch additions and defaults), `codex`, `watchdog` (the tool-idle limit each engine starts with), `goal` (the goal plugin the loop of a run uses and the files it keeps), `launch`, `layout` (where the harness's files for an engine go, how that place is protected and which kill switches the launch carries), `direct` (what an engine says
 //! about its rules, its launch settings and its configuration directory in a direct run), `direct_words` (the plain words of the
 //! user correction path that name the engine) and `faults` (the text an
 //! engine gives for its own timeout), `tools` (the tool names and the title convention of each engine) and `user_settings` (the user's engine settings of protocol 1.39.0, typed, and where each one is placed). The generic modules ask these by engine name.
@@ -10,6 +10,7 @@
 //! The engine process's end is described here too, and the engine-neutral modules ask for it: `exit` (how the process ended,
 //! in words) and `stderr` (the rotated stderr log and agentd's own handle on it), for the failed turn's error text.
 
+pub mod codex;
 pub mod config;
 pub mod direct;
 pub mod direct_words;
@@ -120,10 +121,13 @@ pub fn sandbox_starts_behind_helper(sandbox: Option<&crate::sandbox::Sandbox>) -
 /// Whether the engine of the profile `engine` runs its session in a server that the started engine makes as its one child, with
 /// every command of the engine below that server. OpenCode's `acp` command, the profile's only transport, does: it starts
 /// `opencode serve --stdio --port 0` as its child, and the session and every tool call run there (the process table of a session
-/// machine of OpenCode 2.2.6). Cline runs its session and starts its commands itself. What reads the engine's commands by their
-/// place in the process tree (the memory guard) is told so.
+/// machine of OpenCode 2.2.6). Codex does too: the process agentd starts is the Node adapter codex-acp, which starts the Codex
+/// binary as `codex app-server` (its `CODEX_PATH`) as its one child, and the app server runs the session and every command.
+/// Cline runs its session and
+/// starts its commands itself. What reads the engine's commands by their place in the process tree (the memory guard) is told so, so
+/// neither of the two Codex processes is ever taken for a command.
 pub fn session_in_server_child(engine: &str) -> bool {
-    engine == opencode::ENGINE
+    engine == opencode::ENGINE || engine == codex::ENGINE
 }
 
 /// Starts a process with its stderr in a new `stderr_log` that truncates the one there (a short-lived command; the engine
@@ -156,6 +160,14 @@ pub fn spawn_captured(spec: &LaunchSpec) -> std::io::Result<(Child, StderrCaptur
         stderr::restore_rotated(&spec.stderr_log);
     }
     started
+}
+
+/// Starts the engine of `engine` again with the same launch `spec` (a fresh session on a dead or hung engine): first the engine's own word on
+/// what its user may have changed since the last start, then [`spawn_captured`]. A refusal of that
+/// word starts nothing.
+pub fn spawn_again(engine: &str, spec: &LaunchSpec) -> std::io::Result<(Child, StderrCapture)> {
+    config::before_restart(engine, &spec.env)?;
+    spawn_captured(spec)
 }
 
 fn launch(spec: &LaunchSpec, argv: &[String], stderr: std::fs::File) -> std::io::Result<Child> {

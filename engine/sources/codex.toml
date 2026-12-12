@@ -1,6 +1,5 @@
-# The pin equals engine/lock.toml [codex]; `engine-fetch check` fails when they differ. Pair rule: Codex reaches the ACP client through its adapter codex-acp
-# (codex-acp.toml), and codex-acp 2.13.0 declares @openai/codex ^0.172.0 (its package-lock resolves 0.172.0). The two pins move together, never one alone;
-# engine/lock.toml [codex-acp] codexVersion records the Codex it was built against.
+# The pin equals engine/lock.toml [codex]; `engine-fetch check` fails when they differ. Pair rule: Codex reaches the ACP client through its adapter codex-acp (codex-acp.toml), and codex-acp 2.13.0 declares @openai/codex ^0.172.0
+# (its package-lock resolves 0.172.0). The two pins move together, never one alone; engine/lock.toml [codex-acp] codexVersion records the Codex it was built against.
 schema = "1"
 name = "codex"
 kind = "release-asset"

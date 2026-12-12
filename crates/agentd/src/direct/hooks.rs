@@ -353,6 +353,8 @@ pub struct StartupCtx<'a> {
     pub repo: &'a Path,
     pub config_dir: &'a Path,
     pub data_dir: &'a Path,
+    /// The smallest route window passed to the provider emitter.
+    pub(crate) route_context_tokens: Option<u32>,
     pub home: &'a Path,
     pub tmp: &'a Path,
     /// `(uid, gid)` the engine runs as, when agentd drops privileges; `None` when it runs as agentd's own user.
@@ -414,6 +416,7 @@ impl<'a> StartupCtx<'a> {
             repo,
             config_dir,
             data_dir,
+            route_context_tokens: None,
             home,
             tmp,
             engine_uid,

@@ -18,6 +18,7 @@ use std::time::Duration;
 pub fn engine_label(engine: &str) -> &'static str {
     match engine {
         "cline" => "Cline",
+        super::codex::ENGINE => "Codex",
         _ => "the engine",
     }
 }
@@ -166,7 +167,9 @@ pub fn model_idle_env(engine: &str, silence: Duration) -> Option<(&'static str, 
 
 /// The command time limit the configuration of `engine` must carry: for the second engine the user's limit, else
 /// [`CommandSeconds::DEFAULT`], the ten minutes Cline's runs end up with, in every launch, because that engine's own limit for a shell command
-/// that names none is two minutes. `None` for an engine whose configuration holds no such limit.
+/// that names none is two minutes. `None` for an engine whose configuration holds no such limit. Codex 0.172.0 is one: its shell
+/// tool `exec_command` takes no timeout and no key of its configuration holds one (`codex debug prompt-input` and the binary's keys, read
+/// on [`CODEX_COMMAND_LIMIT_READ_ON`]), and a key it does not know is ignored without a word, so nothing is written that would look like a limit.
 pub fn run_limit(engine: &str, settings: &UserSettings) -> Option<CommandSeconds> {
     match engine {
         "opencode" => Some(
@@ -177,6 +180,10 @@ pub fn run_limit(engine: &str, settings: &UserSettings) -> Option<CommandSeconds
         _ => None,
     }
 }
+
+/// Issue 524: the Codex release on which [`run_limit`] found no place for a command time limit.
+/// A later release is read again before its pin moves.
+pub const CODEX_COMMAND_LIMIT_READ_ON: &str = "0.172.0";
 
 /// The reason word of the notices about the command time limit (`turn.progress`, kind `notify`).
 pub const LIMIT_REASON: &str = "command_limit";
@@ -200,11 +207,12 @@ pub fn wait_seconds_of_ms(limit_ms: u64) -> u32 {
         .clamp(1, WAIT_MAX_S)
 }
 
-/// The bound of one wait a launch of `engine` carries, in seconds: for both engines the limit is the user's setting, else
-/// [`CommandSeconds::DEFAULT`]. `None` for an engine with no arm (the pack's wait is then 100 seconds).
+/// The bound of one wait a launch of `engine` carries, in seconds: for every engine with an arm the limit is the user's setting, else
+/// [`CommandSeconds::DEFAULT`]. For Codex, whose commands no limit cuts ([`run_limit`]), the bound keeps a wait under the prompt cache all
+/// the same. `None` for an engine with no arm (the pack's wait is then 100 seconds).
 pub fn wait_bound(engine: &str, settings: &UserSettings) -> Option<u32> {
     match engine {
-        "cline" | "opencode" => Some(wait_seconds(
+        "cline" | "opencode" | super::codex::ENGINE => Some(wait_seconds(
             settings
                 .command_timeout
                 .unwrap_or_else(CommandSeconds::default_limit),

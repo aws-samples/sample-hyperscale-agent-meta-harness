@@ -1,6 +1,6 @@
 //! The parity of the engines.
 //! One row per protection or
-//! tool, asserted for both engines that run (Cline and OpenCode) or carrying a named, justified exception. `engine/PARITY.md` holds the table
+//! tool, asserted for every engine the build has a profile for or carrying a named, justified exception. `engine/PARITY.md` holds the table
 //! this file renders; a row added here without the table, or the other way round, fails.
 //!
 //! A row that waits on work of another lane says so (`Owed`): the table lists it, and the test `b789_parity_no_row_is_owed` fails while any is left,
@@ -39,8 +39,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-/// The engines that run. A profile the build bundles for another engine (the fake ACP engine is a test double) is no engine of the product.
-const ENGINES: [&str; 2] = ["cline", "opencode"];
+/// The engines the build has a profile for. A profile the build bundles for the fake ACP engine (a test double) is no engine of the product.
+/// Codex has its column before a person can choose it: its profile ships, and each of its protections is asserted or named here.
+pub(crate) const ENGINES: [&str; 3] = ["cline", "opencode", "codex"];
 const MODEL: &str = "us.anthropic.claude-opus-5-5";
 
 /// What a row says of one engine.
@@ -61,6 +62,7 @@ struct Row {
     what: &'static str,
     cline: Proof,
     opencode: Proof,
+    codex: Proof,
 }
 
 impl Row {
@@ -68,6 +70,7 @@ impl Row {
         match engine {
             "cline" => self.cline,
             "opencode" => self.opencode,
+            "codex" => self.codex,
             other => panic!("no column for engine {other}"),
         }
     }
@@ -272,6 +275,17 @@ fn tool_tables(engine: &str) -> Result<(), String> {
                 return Err("the title style does not read name: args".into());
             }
         }
+        // Codex (X13): `name: args`, and a call of the harness's tool server titled `<server>: <tool>` is the tool.
+        TitleStyle::ServerOrNameColonArgs => {
+            let server = harness_protocol::tools::SERVER_NAME;
+            if tool_of(engine, "name_1: args") != "name_1"
+                || tool_of(engine, &format!("{server}: code_search")) != "code_search"
+            {
+                return Err(
+                    "the title style does not read name: args or a tool server call".into(),
+                );
+            }
+        }
         TitleStyle::NameThenCommand => {
             if tool_of(engine, "name_1") != "name_1" {
                 return Err("the title style does not read a tool name alone".into());
@@ -343,6 +357,7 @@ fn credentials_binding(engine: &str) -> Result<(), String> {
         context_tokens: None,
         compaction: None,
         command_limit_ms: None,
+        workspace: None,
     };
     let cfg = emit_aws_config(&ctx).map_err(|e| e.to_string())?;
     let text = std::fs::read_to_string(&cfg).unwrap();
@@ -389,6 +404,7 @@ fn hidden_paths(engine: &str) -> Result<(), String> {
     let own = match engine {
         "cline" => ".cline/hooks/**",
         "opencode" => "opencode.json",
+        "codex" => ".codex/**",
         _ => return Err("no engine file named".into()),
     };
     if !p.hidden_paths.iter().any(|h| h == own) {
@@ -420,6 +436,7 @@ fn opencode_emitted(label: &str) -> (EmitContext, agentd::emit::Emitted) {
         context_tokens: Some(1_000_000),
         compaction: None,
         command_limit_ms: None,
+        workspace: None,
     };
     let out = agentd::emit::emit_engine_for(&ctx, &profile("opencode").version).unwrap();
     (ctx, out)
@@ -510,6 +527,8 @@ fn tool_idle_limit(engine: &str) -> Result<(), String> {
     let want = match engine {
         "cline" => None,
         "opencode" => Some(Duration::from_secs(3600)),
+        // X10: above the longest quiet call Codex makes on its own (an hour).
+        "codex" => Some(Duration::from_secs(5400)),
         other => return Err(format!("no default named for {other}")),
     };
     if default != want {
@@ -527,7 +546,7 @@ fn slash_prompt(engine: &str) -> Result<(), String> {
     let guard = agentd::engine::config::prompt_guard(engine);
     match engine {
         "cline" if guard.is_none() => Ok(()),
-        "opencode" => {
+        "opencode" | "codex" => {
             let g = guard.ok_or("no guard")?;
             for word in ["/goal", "/init", "/review", "/compact"] {
                 let task = format!("{word} do it");
@@ -605,6 +624,8 @@ fn quiet_engine(value: String) -> (Client, Wire) {
                     out.flush().await.unwrap();
                     std::future::pending::<()>().await;
                 }
+                // Any other request (`session/set_title` of a Codex session, X9) is answered at once.
+                _ if id.is_some() => out.write_all(reply(json!({})).as_bytes()).await.unwrap(),
                 _ => {}
             }
             out.flush().await.unwrap();
@@ -873,6 +894,7 @@ fn command_time_limit(engine: &str) -> Result<(), String> {
             context_tokens: None,
             compaction: None,
             command_limit_ms: Some(ms),
+            workspace: None,
         };
         let out = agentd::emit::emit_engine_for(&ctx, &profile(engine).version)
             .map_err(|e| e.to_string())?;
@@ -906,6 +928,254 @@ fn limit_proof(engine: &str) -> Result<(), String> {
     gating_row(engine, "K16")
 }
 
+// ---- the Codex column ------------------------------------------------------------------------------------------
+
+/// A GPT model on its Mantle route, as a Codex run names it: Codex serves the GPT models on Bedrock only.
+const CODEX_MODEL: &str = "aws-mantle/openai.gpt-6.2-sol";
+
+/// A Codex turn's emitted `config.toml` (in `CODEX_HOME`), its layout and the launch environment with the root variable, in a fresh folder.
+fn codex_emitted(
+    label: &str,
+) -> (
+    agentd::engine::layout::ConfigLayout,
+    BTreeMap<String, String>,
+) {
+    let base = common::scratch(label);
+    std::fs::create_dir_all(base.join("repo")).unwrap();
+    let ctx = EmitContext {
+        engine: "codex".into(),
+        model: CODEX_MODEL.into(),
+        region: "us-west-2".into(),
+        data_dir: base.join("data"),
+        config_dir: base.join("config"),
+        agentd_exe: PathBuf::from("/opt/harness/bin/agentd"),
+        socket: base.join("creds.sock"),
+        max_output_tokens: None,
+        context_tokens: None,
+        compaction: None,
+        command_limit_ms: None,
+        workspace: Some(base.join("repo")),
+    };
+    let out = agentd::emit::emit_engine_for(&ctx, &profile("codex").version).unwrap();
+    let layout = config_layout("codex", &ctx.config_dir);
+    let mut env = out.env.clone();
+    let (root_var, root_value) = config_root_env(&layout);
+    env.insert(root_var.into(), root_value);
+    (layout, env)
+}
+
+/// Codex reads the user's rules from `$CODEX_HOME/AGENTS.md` and the run's skills from `$CODEX_HOME/skills`; the launch step that refuses a
+/// run puts both there from the placed files.
+fn rules_reach_codex(_engine: &str) -> Result<(), String> {
+    let (layout, mut env) = codex_emitted("parity-cx-rules");
+    layout.prepare().map_err(|e| e.to_string())?;
+    let rules = [RuleFile {
+        path: "00-my-rules.md".into(),
+        sha256: sha(b"Write the test first.\n"),
+        content: "Write the test first.\n".into(),
+    }];
+    place_rules(&layout.rules, &rules)?;
+    let placed = lock_settings("codex", &layout, &[], &mut env).map_err(|e| e.to_string());
+    unlock(&layout.rules);
+    placed?;
+    let home = PathBuf::from(&env["CODEX_HOME"]);
+    let text = std::fs::read_to_string(home.join("AGENTS.md")).map_err(|e| e.to_string())?;
+    if text != "Write the test first.\n" {
+        return Err(format!("$CODEX_HOME/AGENTS.md is {text:?}"));
+    }
+    if std::fs::read_link(home.join("skills")).ok() != Some(layout.skills.clone()) {
+        return Err("$CODEX_HOME/skills is no link to the placed skills".into());
+    }
+    Ok(())
+}
+
+/// Codex's locked settings are the `config.toml` agentd writes into `CODEX_HOME`, kept again in the root of the harness's files, which the
+/// engine's user cannot write; a restart of the engine puts the kept copy back over whatever the engine changed.
+fn locked_settings_codex(_engine: &str) -> Result<(), String> {
+    let (layout, env) = codex_emitted("parity-cx-lock");
+    let home = PathBuf::from(&env["CODEX_HOME"]);
+    let kept = layout.root.join("codex-config.toml");
+    if protection_of("codex") != Protection::RootOwnsConfigDir || !kept.is_file() {
+        return Err("the kept copy is not in the root the engine user cannot write".into());
+    }
+    let file = home.join("config.toml");
+    std::fs::write(&file, "check_for_update_on_startup = true\n").unwrap();
+    agentd::engine::config::before_restart("codex", &env).map_err(|e| e.to_string())?;
+    if std::fs::read(&file).unwrap() != std::fs::read(&kept).unwrap() {
+        return Err("a restart did not put the kept config.toml back".into());
+    }
+    Ok(())
+}
+
+/// Codex takes the bare Mantle id of a GPT model and reports it back; the catalog id comes back from it.
+fn model_value_codex(engine: &str) -> Result<(), String> {
+    let value = acp_model_value(engine, CODEX_MODEL);
+    if value != "openai.gpt-6.2-sol" || catalog_model_id(engine, &value) != CODEX_MODEL {
+        return Err(format!("{value} does not map back to {CODEX_MODEL}"));
+    }
+    Ok(())
+}
+
+/// Codex's switches are keys of the written `config.toml`: a launch with the file passes, one whose file lacks a switch is refused by its name.
+fn telemetry_kill_switches_codex(engine: &str) -> Result<(), String> {
+    let k = kill_switches(engine).ok_or("no kill-switch table")?;
+    if k.config.is_empty() {
+        return Err("nothing is required of the launch".into());
+    }
+    let (_, env) = codex_emitted("parity-cx-kill");
+    check_kill_switches(engine, &env, None)?;
+    let file = PathBuf::from(&env["CODEX_HOME"]).join("config.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replace("check_for_update_on_startup = false\n", ""),
+    )
+    .unwrap();
+    match check_kill_switches(engine, &env, None) {
+        Err(e) if e.contains("check_for_update_on_startup") => Ok(()),
+        other => Err(format!(
+            "a config.toml without the update switch gave {other:?}"
+        )),
+    }
+}
+
+/// The harness's tool server reaches Codex as `[mcp_servers.ham]` of its `config.toml`, once the tools module named its address.
+fn tool_server_codex(engine: &str) -> Result<(), String> {
+    tool_server_cline(engine)?;
+    let (_, mut env) = codex_emitted("parity-cx-tools");
+    env.insert("HAMH_TOOLS_URL".into(), "http://127.0.0.1:4/mcp".into());
+    agentd::engine::codex::launch::finalize_env(&mut env).map_err(|e| e.to_string())?;
+    let text =
+        std::fs::read_to_string(PathBuf::from(&env["CODEX_HOME"]).join("config.toml")).unwrap();
+    if !text.contains("[mcp_servers.ham]\nurl = \"http://127.0.0.1:4/mcp\"\n") {
+        return Err(format!("the tool server is not in config.toml: {text}"));
+    }
+    Ok(())
+}
+
+// ---- the memory guard ------------------------------------------------------------------------------------
+
+/// The processes of each engine's session as its launch makes them, the one the worker starts first: Cline runs its session and its
+/// commands itself; OpenCode's `acp` command starts `opencode serve` as its one child, which runs the commands; Codex's Node adapter
+/// codex-acp starts the Codex binary as `codex app-server` (its `CODEX_PATH`) as its one child, which runs the commands. The entries are
+/// labels of the test's own, not read from a profile or from the engine module of agentd: they give the guard a tree of the right shape
+/// (how many engine processes, in which order) and name a process in a failure. What the row checks of the launch is agentd's fact
+/// `session_in_server_child` on that shape; the labels themselves are not checked against the profile's `argv`.
+fn engine_tree(engine: &str) -> Result<&'static [&'static str], String> {
+    match engine {
+        "cline" => Ok(&["cline --acp"]),
+        "opencode" => Ok(&["opencode acp", "opencode serve --stdio --port 0"]),
+        "codex" => Ok(&[
+            "node /opt/harness/engine/codex-acp/index.js",
+            "codex app-server",
+        ]),
+        other => Err(format!("no process tree is named for {other}")),
+    }
+}
+
+/// The memory guard as the worker starts it for `engine` (`session_in_server_child`), on that engine's tree.
+fn memory_guard(engine: &str) -> Result<(), String> {
+    memory_guard_as(engine, agentd::engine::session_in_server_child(engine))
+}
+
+/// Under the floor the guard ends the command of the engine that holds the most memory, never a process of the engine itself: on the
+/// engine's tree, with the worker's launch fact `server_child`, a large command is the one picked with the engine's processes counted as
+/// the engine's own memory, and each process of the engine that holds the most is never picked. Both launches are judged: the engine
+/// started by the worker itself, and the engine behind the identity helper of the nobody route.
+fn memory_guard_as(engine: &str, server_child: bool) -> Result<(), String> {
+    use agentd::direct::memory_procs::{Choice, Proc, Started, Table, look};
+    const MIB: u64 = 1024;
+    const AGENT: u32 = 901;
+    const WORKER: u32 = 9;
+    const HELPER: u32 = 30;
+    let tree = engine_tree(engine)?;
+    let proc_ = |pid: u32, ppid: u32, uid: u32, mib: u64| Proc {
+        pid,
+        ppid,
+        start: u64::from(pid) * 10,
+        state: 'S',
+        kernel: false,
+        users: Some((uid, uid)),
+        rss_kb: Some(mib * MIB),
+    };
+    for behind_helper in [false, true] {
+        let first: u32 = 40;
+        let pids: Vec<u32> = (0..tree.len()).map(|i| first + i as u32).collect();
+        let command = 120;
+        let table = |held: &[u64], command_mib: u64| -> Table {
+            let mut t: Table = BTreeMap::new();
+            for p in [proc_(1, 0, 0, 4), proc_(WORKER, 1, 0, 60)] {
+                t.insert(p.pid, p);
+            }
+            let mut parent = WORKER;
+            if behind_helper {
+                t.insert(HELPER, proc_(HELPER, WORKER, AGENT, 2));
+                parent = HELPER;
+            }
+            for (pid, mib) in pids.iter().zip(held) {
+                t.insert(*pid, proc_(*pid, parent, AGENT, *mib));
+                parent = *pid;
+            }
+            t.insert(command, proc_(command, parent, AGENT, command_mib));
+            t
+        };
+        let started = Started {
+            pid: if behind_helper { HELPER } else { first },
+            behind_helper,
+            server_child,
+        };
+        let launch = if behind_helper {
+            "behind the identity helper"
+        } else {
+            "started by the worker"
+        };
+        // A command that holds more than the engine is ended alone, and the engine's memory is the sum of its own processes.
+        let held: Vec<u64> = (0..tree.len()).map(|i| 90 + 300 * i as u64).collect();
+        let found = look(&table(&held, 6_000), started, WORKER, &|_| None, &|_| false);
+        match &found.choice {
+            Choice::End { group, engine_kb } => {
+                let members: Vec<u32> = group.members.iter().map(|m| m.pid).collect();
+                if group.head != command || members != [command] {
+                    return Err(format!(
+                        "{launch}: the guard picked {members:?} below {}, not the command alone",
+                        tree.join(" -> ")
+                    ));
+                }
+                if *engine_kb != held.iter().sum::<u64>() * MIB {
+                    return Err(format!(
+                        "{launch}: the engine's own memory is {engine_kb} kB, not the sum of {}",
+                        tree.join(" and ")
+                    ));
+                }
+            }
+            Choice::Nothing { .. } => {
+                return Err(format!(
+                    "{launch}: a command of 6000 MiB below {} was not picked",
+                    tree.join(" -> ")
+                ));
+            }
+        }
+        // Each process of the engine that holds the most is never picked: it is the engine's own.
+        for (i, name) in tree.iter().enumerate() {
+            let mut held: Vec<u64> = vec![90; tree.len()];
+            held[i] = 7_000;
+            let found = look(&table(&held, 500), started, WORKER, &|_| None, &|_| false);
+            if let Choice::End { group, .. } = &found.choice {
+                return Err(format!(
+                    "{launch}: the guard would end {name} (pid {}), a process of the engine, with its command",
+                    group.head
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+const CODEX_NO_LIMIT: &str = "Codex 0.172.0 has no place for a command time limit: its shell tool takes no timeout and no configuration key holds one (measured with codex debug prompt-input), so nothing is placed and a run on Codex says that the user's limit has no effect.";
+const CODEX_NO_LIMIT_PROOF: &str = "Codex 0.172.0 has no command time limit to judge: row K16-X of its profile waits for a release that reads one, and until then a run on Codex says that the user's limit has no effect.";
+const CODEX_DELIVERY: &str = "Every run sets the repository's .codex/ aside and drops what an engine wrote there (the row hidden paths); the delivery's list of engine configuration takes .codex/ in the release that makes Codex choosable.";
+const CODEX_SHARING: &str = "Codex serves the GPT models on Bedrock only, and the model that needs provider data sharing is no GPT model, so no Codex row may list it.";
+
 fn rows() -> Vec<Row> {
     // `Owed` stays imported for the next lane that owes a row.
     #[allow(unused_imports)]
@@ -916,72 +1186,105 @@ fn rows() -> Vec<Row> {
             what: "the user's rules are placed read-only under the root of the layout and checked before any model call",
             cline: A(rules_placement),
             opencode: A(rules_placement),
+            codex: A(rules_placement),
         },
         Row {
             name: "skills placement",
             what: "the run's skills are placed read-only under the root of the layout and checked before any model call",
             cline: A(skills_placement),
             opencode: A(skills_placement),
+            codex: A(skills_placement),
+        },
+        Row {
+            name: "skills reach the engine",
+            what: "under the harness's launch the engine is told the folder of the placed skills, reads them there byte for byte, and the engine's user can list and read them",
+            cline: A(crate::i524h_codex_skills_dox::skills_reach),
+            opencode: A(crate::i524h_codex_skills_dox::skills_reach),
+            codex: A(crate::i524h_codex_skills_dox::skills_reach),
+        },
+        Row {
+            name: "DOX starter reaches the engine",
+            what: "the root AGENTS.md the harness commits before the first prompt is where the engine reads its instructions when its session starts, readable by the engine's user",
+            cline: A(crate::i524h_codex_skills_dox::starter_reaches),
+            opencode: E(crate::i524h_codex_skills_dox::OPENCODE_NO_STARTER),
+            codex: A(crate::i524h_codex_skills_dox::starter_reaches),
         },
         Row {
             name: "rules reach the engine",
             what: "the engine is told to load the placed rules",
             cline: A(rules_placement),
             opencode: A(rules_reach_opencode),
+            codex: A(rules_reach_codex),
         },
         Row {
             name: "config protection",
             what: "the engine user cannot rewrite what the harness placed",
             cline: A(config_protection),
             opencode: A(config_protection),
+            codex: A(config_protection),
         },
         Row {
             name: "locked settings",
             what: "settings the engine user cannot rewrite",
             cline: A(locked_settings_cline),
             opencode: A(locked_settings_opencode),
+            codex: A(locked_settings_codex),
         },
         Row {
             name: "config root variable",
             what: "HAMH_ENGINE_CONFIG_ROOT names the root of the harness's files in every launch",
             cline: A(config_root_variable),
             opencode: A(config_root_variable),
+            codex: A(config_root_variable),
         },
         Row {
             name: "model value on the ACP wire",
             what: "the catalog id is mapped to the engine's own value at the ACP boundary only",
             cline: A(model_value),
             opencode: A(model_value),
+            codex: A(model_value_codex),
         },
         Row {
             name: "tool and title tables",
             what: "each engine's tool names and title style live in one table; none is judged by another's",
             cline: A(tool_tables),
             opencode: A(tool_tables),
+            codex: A(tool_tables),
         },
         Row {
             name: "permission answering",
             what: "every permission request is answered at once, allow once",
             cline: A(permission_answering),
             opencode: A(permission_answering),
+            codex: A(permission_answering),
         },
         Row {
             name: "idle watchdog",
             what: "an engine silent past the limit is cancelled and given up on",
             cline: A(idle_watchdog),
             opencode: A(idle_watchdog),
+            codex: A(idle_watchdog),
         },
         Row {
             name: "tool-idle limit",
             what: "a tool call that runs while the engine sends nothing is cancelled after the limit; each engine starts with its own default, one setting replaces it",
             cline: A(tool_idle_limit),
             opencode: A(tool_idle_limit),
+            codex: A(tool_idle_limit),
+        },
+        Row {
+            name: "memory guard",
+            what: "under the memory floor the guard ends the engine's command that holds the most memory and never a process of the engine itself: Cline's one process, OpenCode's acp command and the server it starts, Codex's Node adapter and the Codex app server it starts",
+            cline: A(memory_guard),
+            opencode: A(memory_guard),
+            codex: A(memory_guard),
         },
         Row {
             name: "command time limit",
             what: "the shell command time limit of the engine is one setting, placed where the engine reads it, and is ten minutes when the user sets none",
             cline: A(command_time_limit),
             opencode: A(command_time_limit),
+            codex: E(CODEX_NO_LIMIT),
         },
         Row {
             name: "command time limit by effect",
@@ -990,90 +1293,105 @@ fn rows() -> Vec<Row> {
                 "Cline's limit is the fork's own code (patch 0015): the model cannot name a limit, and probe FK1 runs the fork's binary with a command past the old limit and with a hung command at every fork build.",
             ),
             opencode: A(limit_proof),
+            codex: E(CODEX_NO_LIMIT_PROOF),
         },
         Row {
             name: "task text that starts with a slash",
             what: "a task that starts with / reaches the model as a task, and an engine that reads no prompt as a command gets its prompts byte for byte",
             cline: A(slash_prompt),
             opencode: A(slash_prompt),
+            codex: A(slash_prompt),
         },
         Row {
             name: "telemetry kill switches",
             what: "telemetry and self-update are off in every launch, and a launch without them is refused",
             cline: A(telemetry_kill_switches),
             opencode: A(telemetry_kill_switches),
+            codex: A(telemetry_kill_switches_codex),
         },
         Row {
             name: "credentials binding",
             what: "the engine reaches AWS through the agent profile and agentd creds, with no raw key",
             cline: A(credentials_binding),
             opencode: A(credentials_binding),
+            codex: A(credentials_binding),
         },
         Row {
             name: "telemetry proof by effect",
             what: "the engine's profile gates it on an egress capture of a full turn: no name outside the allowlist",
             cline: A(egress_proof),
             opencode: A(egress_proof),
+            codex: A(egress_proof),
         },
         Row {
             name: "credential proof by effect",
             what: "the engine's profile gates it on credential binding: every call is signed by the session profile and a stopped broker fails closed",
             cline: A(credentials_proof),
             opencode: A(credentials_proof),
+            codex: A(credentials_proof),
         },
         Row {
             name: "egress allowlist",
             what: "the network source names the hosts the firewall drops, and no engine profile points at one",
             cline: A(egress_allowlist),
             opencode: A(egress_allowlist),
+            codex: A(egress_allowlist),
         },
         Row {
             name: "hidden paths",
             what: "the engine's own config files are hidden from the work (the hiddenPaths of its profile)",
             cline: A(hidden_paths),
             opencode: A(hidden_paths),
+            codex: A(hidden_paths),
         },
         Row {
             name: "delivery refusal of the config file",
             what: "the delivery validator refuses every config file of the engine",
             cline: A(hidden_paths),
             opencode: A(delivery_refusal_opencode),
+            codex: E(CODEX_DELIVERY),
         },
         Row {
             name: "harness tool server (code_search)",
             what: "the harness's tool server is registered with the engine",
             cline: A(tool_server_cline),
             opencode: A(tool_server_opencode),
+            codex: A(tool_server_codex),
         },
         Row {
             name: "ripgrep",
             what: "the engine is told to search with rg",
             cline: A(rg_in_the_shipped_rules),
             opencode: A(rg_in_the_shipped_rules),
+            codex: A(rg_in_the_shipped_rules),
         },
         Row {
             name: "provider data sharing agreement",
             what: "a model that needs provider data sharing carries the mark on the rows of every engine that lists it, so a run that did not agree is refused before any call",
             cline: A(provider_sharing_agreement),
             opencode: A(provider_sharing_agreement),
+            codex: E(CODEX_SHARING),
         },
         Row {
             name: "AgentCore MCP gateway tools",
             what: "tools of the AgentCore MCP gateway",
             cline: E(GATEWAY),
             opencode: E(GATEWAY),
+            codex: E(GATEWAY),
         },
         Row {
             name: "semantic-engine access",
             what: "semantic search for the engine",
             cline: E(SEMANTIC),
             opencode: E(SEMANTIC),
+            codex: E(SEMANTIC),
         },
         Row {
             name: "AWS API MCP access",
             what: "an AWS API MCP for the engine",
             cline: E(AWS_API),
             opencode: E(AWS_API),
+            codex: E(AWS_API),
         },
     ]
 }
@@ -1094,23 +1412,26 @@ fn word(p: Proof) -> &'static str {
 /// The table, the exceptions and the owed rows, as `engine/PARITY.md` carries them between its markers.
 fn render() -> String {
     let rows = rows();
-    let mut out = String::from("| Row | What it covers | Cline | OpenCode |\n|---|---|---|---|\n");
+    let mut out = String::from(
+        "| Row | What it covers | Cline | OpenCode | Codex |\n|---|---|---|---|---|\n",
+    );
     for r in &rows {
         out.push_str(&format!(
-            "| {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} |\n",
             r.name,
             r.what,
             word(r.cline),
-            word(r.opencode)
+            word(r.opencode),
+            word(r.codex)
         ));
     }
     out.push_str("\n### Exceptions\n\n");
     let mut any = false;
     for r in &rows {
-        match (r.cline, r.opencode) {
-            (Proof::Exception(a), Proof::Exception(b)) if a == b => {
+        match (r.cline, r.opencode, r.codex) {
+            (Proof::Exception(a), Proof::Exception(b), Proof::Exception(c)) if a == b && b == c => {
                 any = true;
-                out.push_str(&format!("- {} (both engines): {}\n", r.name, a));
+                out.push_str(&format!("- {} (every engine): {}\n", r.name, a));
             }
             _ => {
                 for e in ENGINES {
@@ -1268,14 +1589,22 @@ fn b800_parity_the_command_time_limit_is_a_row_of_the_table_asserted_for_both_en
         .into_iter()
         .find(|r| r.name == "command time limit")
         .expect("the row \"command time limit\" is missing");
-    for engine in ENGINES {
+    for engine in ["cline", "opencode"] {
         match row.proof(engine) {
             Proof::Asserted(f) => f(engine).unwrap_or_else(|e| panic!("{engine}: {e}")),
             _ => panic!("the command time limit is not asserted for {engine}"),
         }
     }
+    // Issue 524: Codex 0.172.0 has no place for the limit; the row names why, and the run says so (the notice of `engine::direct`).
+    match row.proof("codex") {
+        Proof::Exception(why) => {
+            assert!(why.contains("no place for a command time limit"), "{why}")
+        }
+        _ => panic!("the Codex half of the row must carry its reason"),
+    }
     // The assertion can fail: an engine it has no placement for, and a table without the key, are refused by name.
     assert!(command_time_limit("pi").unwrap_err().contains("pi"));
+    assert!(command_time_limit("codex").unwrap_err().contains("codex"));
 }
 
 #[test]
@@ -1327,6 +1656,34 @@ fn b793_parity_the_proofs_by_effect_are_rows_of_the_table_for_both_engines() {
             }
         }
     }
+}
+
+/// Issue 524 lane 8: the memory guard is a row of the table, asserted for every engine, and its Codex half holds both Codex processes
+/// (the Node adapter codex-acp and the Codex app server it starts) as the engine's own, whatever each holds.
+#[test]
+fn i524h_parity_the_memory_guard_row_covers_both_codex_processes() {
+    let row = rows()
+        .into_iter()
+        .find(|r| r.name == "memory guard")
+        .expect("the row \"memory guard\" is missing");
+    for engine in ENGINES {
+        match row.proof(engine) {
+            Proof::Asserted(f) => f(engine).unwrap_or_else(|e| panic!("{engine}: {e}")),
+            _ => panic!("the memory guard is not asserted for {engine}"),
+        }
+    }
+    assert!(
+        row.what.contains("Node adapter") && row.what.contains("app server"),
+        "{}",
+        row.what
+    );
+    let codex = engine_tree("codex").unwrap();
+    assert_eq!(codex.len(), 2, "the adapter and the app server: {codex:?}");
+    assert!(codex[0].contains("codex-acp") && codex[1].contains("app-server"));
+    // The assertion can fail: a launch that took the app server for a command would end it, and an engine with no tree is refused.
+    let wrong = memory_guard_as("codex", false).unwrap_err();
+    assert!(wrong.contains("codex app-server"), "{wrong}");
+    assert!(memory_guard("pi").unwrap_err().contains("pi"));
 }
 
 #[test]

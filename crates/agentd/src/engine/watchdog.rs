@@ -3,7 +3,7 @@
 //! this table. An engine with no entry has no limit, so its runs are what they were. `AGENTD_DIRECT_TOOL_IDLE_S` replaces the default for
 //! every engine; `0` switches the limit off.
 
-use super::opencode;
+use super::{codex, opencode};
 use std::time::Duration;
 
 /// The longest limit: a day, which is the longest run.
@@ -21,6 +21,7 @@ pub fn tool_idle(engine: &str, setting: Option<u64>) -> Option<Duration> {
 fn default_of(engine: &str) -> Option<Duration> {
     match engine {
         opencode::ENGINE => Some(Duration::from_secs(opencode::TOOL_IDLE_S)),
+        codex::ENGINE => Some(Duration::from_secs(codex::TOOL_IDLE_S)),
         _ => None,
     }
 }

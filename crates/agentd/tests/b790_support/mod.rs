@@ -53,6 +53,7 @@ pub fn ctx(model: &str) -> EmitContext {
         context_tokens: Some(1_000_000),
         compaction: None,
         command_limit_ms: None,
+        workspace: None,
     }
 }
 

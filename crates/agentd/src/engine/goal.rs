@@ -3,7 +3,7 @@
 //! Everything that names the engine is here, so `crate::direct::goal` stays engine-neutral. `None` means this engine has no goal
 //! plugin: the goal module is then off for the run.
 
-use super::tools::{OPENCODE_DELEGATE, QUALIFIED_DELEGATE, TitleStyle};
+use super::tools::{CODEX_DELEGATE, OPENCODE_DELEGATE, QUALIFIED_DELEGATE, TitleStyle};
 
 /// Who drives the goal loop of an engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +38,9 @@ pub struct GoalEngine {
     /// The tool the model uses to start a helper agent. A call of it that has not been answered is a wait for delegated work: the brake
     /// inside a round holds back while one is open. `None` when the engine has no such tool.
     pub delegate_tool: Option<&'static str>,
+    /// The name the model knows [`GoalEngine::delegate_tool`] by, when the engine's adapter titles it otherwise on the wire (X13: Codex titles
+    /// `spawnAgent`, the model calls `spawn_agent`); `None` when the two are one name.
+    pub model_delegate: Option<&'static str>,
     /// How the engine writes the title of a tool call: the watch reads the completion and helper-agent calls by it.
     pub title: TitleStyle,
     /// Who drives the loop.
@@ -52,6 +55,7 @@ const CLINE: GoalEngine = GoalEngine {
     rounds_file: "plugins/harness-rounds/rounds.jsonl",
     completion_tool: "mark_goal_complete",
     delegate_tool: Some(QUALIFIED_DELEGATE),
+    model_delegate: None,
     title: TitleStyle::NameColonArgs,
     kind: LoopKind::Plugin,
 };
@@ -65,15 +69,41 @@ const OPENCODE: GoalEngine = GoalEngine {
     rounds_file: "",
     completion_tool: "",
     delegate_tool: Some(OPENCODE_DELEGATE),
+    model_delegate: None,
     title: TitleStyle::NameThenCommand,
     kind: LoopKind::Harness,
 };
+
+/// Codex: no plugin and no files; the harness drives the loop, as for OpenCode. Codex has a goal of its own (`features.goals`, on by
+/// default in 0.172.0) and codex-acp 2.13.0 runs `/goal <objective>` as a turn, but the goal's state (active, paused, blocked, complete, limited)
+/// lives in Codex's own thread store and reaches the client only through the adapter's extension, and no round of it was ever recorded on the
+/// wire, so the end of that loop cannot be told from a pause by what the harness sees.
+const CODEX: GoalEngine = GoalEngine {
+    label: "Codex",
+    plugins: &[],
+    env: &[],
+    state_file: "",
+    rounds_file: "",
+    completion_tool: "",
+    delegate_tool: Some(CODEX_DELEGATE),
+    model_delegate: Some(super::tools::CODEX_MODEL_DELEGATE),
+    title: TitleStyle::ServerOrNameColonArgs,
+    kind: LoopKind::Harness,
+};
+
+impl GoalEngine {
+    /// The helper-agent tool as the model knows it: [`GoalEngine::model_delegate`], else [`GoalEngine::delegate_tool`].
+    pub fn model_delegate_tool(&self) -> Option<&'static str> {
+        self.model_delegate.or(self.delegate_tool)
+    }
+}
 
 /// The goal plugin of `engine` (the profile name of the request), or `None`.
 pub fn goal_engine(engine: &str) -> Option<&'static GoalEngine> {
     match engine {
         "cline" => Some(&CLINE),
         "opencode" => Some(&OPENCODE),
+        super::codex::ENGINE => Some(&CODEX),
         _ => None,
     }
 }

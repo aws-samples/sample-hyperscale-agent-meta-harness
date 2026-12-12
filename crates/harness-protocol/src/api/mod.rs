@@ -62,6 +62,12 @@ pub const V1_ROUTES: &[Route] = &[
         "listCosts",
         "The caller's cost totals by run, by model and by UTC day, with the price table's version (issue 21; declared, answered 422 costs-not-served until it is served)",
     ),
+    route(
+        "GET",
+        "/v1/limits",
+        "listLimits",
+        "The applied session quotas of the stage's account with the count in use, and the caller's active runs a throttled retry holds back (issue 1283)",
+    ),
     route("GET", "/v1/runs/{runId}", "getRun", "Read one run"),
     route(
         "POST",

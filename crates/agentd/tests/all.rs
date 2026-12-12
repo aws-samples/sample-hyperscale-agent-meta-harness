@@ -25,6 +25,8 @@ mod direct_transcript_support;
 
 mod hook_support;
 
+mod i524_support;
+
 mod research_support;
 
 mod still_there_support;
@@ -343,6 +345,8 @@ mod binary;
 mod creds;
 
 mod d308fix_seed_step;
+
+mod d524efix_codex_run;
 
 mod direct_activity;
 
@@ -722,6 +726,13 @@ mod i1257_first_prompt_message;
 #[cfg(target_os = "linux")]
 mod i297_fault_rig;
 
+#[cfg(target_os = "linux")]
+mod i277_recovery_rows;
+
+mod i277v_ladder;
+
+mod i277v_whole_run;
+
 mod i1238_no_command_reason;
 
 mod i1241_list_exit;
@@ -741,6 +752,18 @@ mod i308_seed_from_tail;
 mod i461_goal_question;
 
 mod i274_pending_call_runs;
+
+mod i524_codex_config;
+
+mod i524_codex_launch;
+
+mod i524_codex_rows;
+
+mod i524_engine_guard;
+
+mod i524_title_model;
+
+mod i524h_codex_skills_dox;
 
 mod i605_conflict_409;
 
@@ -835,3 +858,6 @@ mod workspace;
 mod workspace_redirect;
 
 mod i135_region_bound;
+
+#[cfg(target_os = "linux")]
+mod i1301_kept_request;

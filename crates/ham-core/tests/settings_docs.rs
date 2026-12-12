@@ -54,3 +54,19 @@ fn the_user_guide_reference_equals_the_registry_output() {
         "docs/user-guide.md must hold the output of `ham config docs` between the two ham-settings marker lines; replace the block with the registry text"
     );
 }
+
+#[test]
+fn i16_d287bfix_generated_settings_reference_lists_the_engine_owned_window() {
+    let generated = reference_markdown();
+    assert!(
+        generated.lines().any(|line| {
+            line.starts_with("| `context.window_tokens` |")
+                && line.contains("positive whole")
+                && line.contains("`max`")
+                && line.contains("`engines/cline.toml`")
+                && line.ends_with("next run |")
+        }),
+        "the generated reference must name the context window, the two forms and the file that owns it"
+    );
+    assert!(ham_core::settings::Key::lookup("context.window_tokens").is_none());
+}

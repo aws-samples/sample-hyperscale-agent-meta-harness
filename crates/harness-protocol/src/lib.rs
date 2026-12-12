@@ -39,6 +39,7 @@ pub mod evidence;
 pub mod export;
 pub mod goal;
 pub mod image_rows;
+pub mod limits;
 pub mod messages;
 pub mod orchestration;
 pub mod output_pins;

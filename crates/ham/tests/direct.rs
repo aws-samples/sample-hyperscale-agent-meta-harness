@@ -370,6 +370,7 @@ async fn the_servers_refusal_of_a_model_is_shown_verbatim_and_not_retried() {
         start_when: None,
         content_filter_switch: None,
         content_filter_lower_effort: None,
+        content_filter_other_vendor: None,
         uploads: Vec::new(),
         test_command: None,
         keep_uploads: None,

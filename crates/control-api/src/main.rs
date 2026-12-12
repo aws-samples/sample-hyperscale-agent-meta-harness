@@ -40,6 +40,8 @@ async fn main() -> Result<(), Error> {
             ssm: aws_sdk_ssm::Client::new(&config),
             // Issue 1212: the quota read of a run's model; each call names the row's Region.
             quotas: aws_sdk_servicequotas::Client::new(&config),
+            // Issue 1283: the measured use of each model's quota; each call names the row's Region.
+            metrics: Some(aws_sdk_cloudwatch::Client::new(&config)),
             deployment_prefix: env("DEPLOYMENT_PARAMETER_PREFIX")?,
             helper: RunSessionHelper::from_lookup(&config, |k| std::env::var(k).ok()),
         },

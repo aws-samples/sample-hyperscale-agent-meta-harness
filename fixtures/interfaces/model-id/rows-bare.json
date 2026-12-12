@@ -1,0 +1,7 @@
+{
+  "about": "Recorded producer rows of the model-id case of issue 1305, in the form the producer lane wrote them: the bare id, without aws-mantle/.",
+  "rows": [
+    {"id": "openai.gpt-6.2-sol"},
+    {"id": "openai.gpt-6.2-astra"}
+  ]
+}

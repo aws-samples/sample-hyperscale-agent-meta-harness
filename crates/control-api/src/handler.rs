@@ -754,6 +754,52 @@ pub trait Execution: Send + Sync {
         let _ = (region, code);
         async { crate::quota::QuotaRead::NotAsked }
     }
+    /// Issue 1283: the use of the tokens-per-minute quota of `model` in `region`, the highest minute of the last `window_min` minutes of the
+    /// CloudWatch metric `harness_protocol::limits::TPM_USE_METRIC` (`crate::limits`). Defaults to [`crate::quota::QuotaRead::NotAsked`]: an
+    /// execution client that reads no metric, for which the list leaves the member out.
+    fn tpm_use(
+        &self,
+        region: &str,
+        model: &str,
+        window_min: u32,
+    ) -> impl Future<Output = crate::quota::QuotaRead> + Send {
+        let _ = (region, model, window_min);
+        async { crate::quota::QuotaRead::NotAsked }
+    }
+    /// Issue 1283: the applied value of the Service Quotas quota `code` of service `service` in the stage's own Region (`crate::limits`).
+    /// Defaults to [`crate::quota::QuotaRead::NotAsked`]: the limits answer leaves the limit out.
+    fn account_quota(
+        &self,
+        service: &str,
+        code: &str,
+    ) -> impl Future<Output = crate::quota::QuotaRead> + Send {
+        let _ = (service, code);
+        async { crate::quota::QuotaRead::NotAsked }
+    }
+    /// Review of issue 1283: [`Self::account_quota`] with the unit and the period Service Quotas answered for the quota (`crate::limits` shows
+    /// them). Defaults to [`Self::account_quota`] with neither.
+    fn account_quota_of(
+        &self,
+        service: &str,
+        code: &str,
+    ) -> impl Future<Output = crate::quota::AccountQuota> + Send {
+        let read = self.account_quota(service, code);
+        async move { read.await.into() }
+    }
+    /// Issue 1283: the sessions in use in the stage's own account and Region: the highest minute of AgentCore's CloudWatch metric
+    /// `harness_protocol::limits::SESSIONS_METRIC` over the last `window_min` minutes (`crate::limits`). Each run that works holds one session.
+    /// Defaults to [`crate::quota::QuotaRead::NotAsked`]: an execution client that counts nothing.
+    fn sessions_in_use(
+        &self,
+        window_min: u32,
+    ) -> impl Future<Output = crate::quota::QuotaRead> + Send {
+        let _ = window_min;
+        async { crate::quota::QuotaRead::NotAsked }
+    }
+    /// Issue 1283: the Region of the stage's own client calls, where the account limits are read. Defaults to `None`.
+    fn region(&self) -> Option<String> {
+        None
+    }
     /// Prompt help: asks the helper model for a clearer wording of `prompt` and waits for the answer. The route has checked the
     /// prompt before it calls this (`crate::prompt_help`). `Ok` is the helper's own answer with its state word; `Err` is a call that did not
     /// come back with one. Defaults to `off`: an execution client without a helper serves no prompt help.
@@ -995,6 +1041,8 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         // Issue 21: the caller's cost totals by run, model and day.
         (["v1", "costs"], "GET") => crate::costs::list(&req, &caller, deps).await,
         (["v1", "decisions"], "GET") => crate::decisions::list(&caller, deps).await,
+        // Issue 1283: the account's limits of sessions with the count in use, and the caller's runs a throttled retry holds back.
+        (["v1", "limits"], "GET") => crate::limits::list(&req, &caller, deps).await,
         (["v1", "runs", "index"], "POST") => crate::run_index::backfill(&req, &caller, deps).await,
         (["v1", "runs", id], "GET") => get_run(id, &caller, deps).await,
         (["v1", "runs", id, "events"], "GET") => {

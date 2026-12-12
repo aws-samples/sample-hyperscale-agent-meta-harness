@@ -57,6 +57,7 @@ pub struct StartParts<'a> {
     pub request: &'a StartDirectRunRequest,
     pub config_dir: &'a Path,
     pub data_dir: &'a Path,
+    pub route_context_tokens: Option<u32>,
     /// The engine's argv.
     pub argv: &'a [String],
     /// The environment the engine will get; step 0 may lower the wait bound in it.
@@ -101,6 +102,7 @@ impl EngineConfigHook {
             request,
             config_dir,
             data_dir,
+            route_context_tokens,
             argv,
             engine_env,
         } = parts;
@@ -109,8 +111,13 @@ impl EngineConfigHook {
             LimitStep::Held => {}
             LimitStep::Ended(why) => return Err(why),
             LimitStep::Told { notice, wait_s } => {
-                env.log
-                    .line("direct engine command limit not placed: the engine's own limit applies");
+                env.log.line(
+                    if crate::engine::config::limit_not_supported(&env.engine, &settings).is_some() {
+                        "direct engine command limit not placed: the engine has no command time limit"
+                    } else {
+                        "direct engine command limit not placed: the engine's own limit applies"
+                    },
+                );
                 env.rec
                     .record(EventType::TurnProgress, limit_notice(&notice));
                 engine_env.insert(WAIT_ENV.into(), wait_s.to_string());
@@ -127,6 +134,7 @@ impl EngineConfigHook {
                 engine: &env.engine,
                 config_dir,
                 data_dir,
+                route_context_tokens,
                 argv,
                 env: &*engine_env,
                 stage_disabled: &env.cfg.direct.disabled_tools,
@@ -164,6 +172,7 @@ impl DirectHook for EngineConfigHook {
                 request: ctx.request,
                 config_dir: ctx.config_dir,
                 data_dir: ctx.data_dir,
+                route_context_tokens: ctx.route_context_tokens,
                 argv: &argv,
                 engine_env: &mut *ctx.engine_env,
             })
@@ -185,7 +194,8 @@ pub enum LimitStep {
     /// The user's own limit could not be read back: as every user setting, the run does not start. The text names the part and no value.
     Ended(String),
     /// The harness's own default could not be placed: the run is told `notice` once and goes on with the engine's own limit; `wait_s` is the
-    /// bound of a wait that fits that limit.
+    /// bound of a wait that fits that limit. Also an engine that has no command time limit at all (X12, `engine::config::limit_not_supported`): the run is told so once and its
+    /// wait bound stays the one of the run's limit.
     Told { notice: String, wait_s: u32 },
 }
 
@@ -196,6 +206,12 @@ pub fn limit_step(
     engine_env: &BTreeMap<String, String>,
     settings: &crate::engine::user_settings::UserSettings,
 ) -> LimitStep {
+    // X12: an engine with no place for a limit is told so; the wait bound of its launch stays the one of the run's limit.
+    if let Some(notice) = crate::engine::config::limit_not_supported(engine, settings) {
+        let wait_s = crate::engine::direct::wait_bound(engine, settings)
+            .unwrap_or(crate::engine::direct::WAIT_MAX_S);
+        return LimitStep::Told { notice, wait_s };
+    }
     match check_command_limit(engine, config_dir, engine_env, settings) {
         Ok(()) => LimitStep::Held,
         Err(why) if settings.command_timeout.is_some() => LimitStep::Ended(why),

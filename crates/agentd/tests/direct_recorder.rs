@@ -3,7 +3,7 @@
 //! `rawInput` and `rawOutput` Cline sends over ACP and kept a cut title and a status; a command that exited 1 or hit the 30 s shell
 //! cut read "completed". These tests pin the record (ring, heads and tails, verdicts), the trusted anomaly lines, the redaction, the
 //! counters, the accessors the needs-input card and the fresh-session digest read, and the digest written at every stop (at most
-//! 64 KiB). Pure: no engine, no clock, no network. Test stand-ins for key IDs and `name=value` secrets are built at run time.
+//! `STOP_DIGEST_MAX_BYTES`, 256 KiB). Pure: no engine, no clock, no network. Test stand-ins for key IDs and `name=value` secrets are built at run time.
 #![allow(clippy::unwrap_used)]
 
 use agentd::acp::AcpHandler;
@@ -1349,6 +1349,106 @@ fn a_recorder_that_saw_nothing_has_zero_counters() {
         d.to_value()["harness"]["session"],
         1,
         "a session is at least the first"
+    );
+}
+
+/// The digest now reads the same keys as the class beside it.
+#[test]
+fn d277fix_the_stop_digest_reads_the_error_name_from_the_keys_the_class_reads() {
+    use agentd::acp::AcpError;
+    use agentd::direct::recorder::DigestProviderError;
+    let err = AcpError::Rpc {
+        code: -32603,
+        message: "Internal error: socket hang up".into(),
+        data: Some(json!({"code": "ECONNRESET"})),
+    };
+    let e = DigestProviderError::of(&err).expect("a JSON-RPC error");
+    assert_eq!(e.retry_class, "transient", "the class reads the code");
+    assert_eq!(e.error_name.as_deref(), Some("ECONNRESET"), "{e:?}");
+    // The first key that holds a name wins, in the order of the class.
+    let both = AcpError::Rpc {
+        code: -32603,
+        message: "Internal error: x".into(),
+        data: Some(json!({"code": "ECONNRESET", "errorName": "ThrottlingException"})),
+    };
+    let e = DigestProviderError::of(&both).unwrap();
+    assert_eq!(
+        e.error_name.as_deref(),
+        Some("ThrottlingException"),
+        "{e:?}"
+    );
+}
+
+/// Review of the fix of finding 3: the class takes the first key that holds a string, whatever the string; the digest took the first
+/// key that holds a safe word, so a name with spaces in `errorName` made the class read that name and the digest show `code`. The digest
+/// now reads the same key and leaves the name out when it is not a safe word.
+#[test]
+fn d277fix_the_stop_digest_takes_the_name_from_the_key_the_class_takes() {
+    use agentd::acp::AcpError;
+    use agentd::direct::recorder::DigestProviderError;
+    let err = AcpError::Rpc {
+        code: -32603,
+        message: "Internal error: x".into(),
+        data: Some(json!({"errorName": "a name with spaces", "code": "ECONNRESET"})),
+    };
+    let e = DigestProviderError::of(&err).unwrap();
+    assert_eq!(
+        e.retry_class, "permanent",
+        "the class reads errorName: {e:?}"
+    );
+    assert_eq!(
+        e.error_name, None,
+        "the digest names no other key than the class read: {e:?}"
+    );
+}
+
+#[test]
+fn d277fix_a_long_error_log_is_left_out_when_the_fixed_part_is_over_the_limit() {
+    use agentd::acp::AcpError;
+    use agentd::direct::recorder::{DigestProviderError, StopExtras};
+    let r = Recorder::new(vec![]);
+    let err = AcpError::Rpc {
+        code: -32603,
+        message: "Internal error: ServiceUnavailableException".into(),
+        data: Some(json!({"errorName": "ServiceUnavailableException", "statusCode": 503})),
+    };
+    let extras = StopExtras {
+        provider_error: DigestProviderError::of(&err),
+        stderr: Some(
+            (0..100)
+                .map(|i| format!("engine: stderr line {i:04} padding pad"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+    };
+    let limit = 1_500;
+    let d = r.stop_digest_fitted(1, &facts(0, 0, 0, 0), &ctx(), &extras, limit);
+    assert!(
+        d.to_json().len() <= limit,
+        "{} bytes, over the limit of {limit}",
+        d.to_json().len()
+    );
+    assert!(d.stderr_tail.is_none(), "the error log went");
+    assert_eq!(
+        d.provider_error.as_ref().map(|e| e.code),
+        Some(-32603),
+        "the provider error stays"
+    );
+    // With room for it, the same log is kept.
+    let roomy = r.stop_digest_fitted(
+        1,
+        &facts(0, 0, 0, 0),
+        &ctx(),
+        &extras,
+        STOP_DIGEST_MAX_BYTES,
+    );
+    assert!(
+        roomy
+            .stderr_tail
+            .as_deref()
+            .is_some_and(|t| t.ends_with("engine: stderr line 0099 padding pad")),
+        "{:?}",
+        roomy.stderr_tail
     );
 }
 

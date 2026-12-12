@@ -145,7 +145,8 @@ pub enum RetryClass {
     /// The provider refuses the route itself: the model is not found, or access to it is denied. The same route cannot work, so
     /// there is no resume on it, and with failover the route is out for the session.
     Unavailable,
-    /// Another try cannot help: the output limit was hit, or the failure is not a provider failure this slice handles.
+    /// Another try cannot help: the output limit was hit, the provider refused the request's credentials,
+    /// or the failure is not a provider failure this slice handles.
     Never,
     /// The provider's content filter blocked the model's response (issue 1151): the engine's sentence says another try is unlikely to
     /// help. No resume on the route; with failover the ladder moves the session to another model of the same vendor
@@ -388,6 +389,35 @@ const TRANSIENT_NAMES: [&str; 15] = [
 /// Names of an error that mean the route itself is refused (lower case, without the `Exception` suffix).
 const UNAVAILABLE_NAMES: [&str; 3] = ["accessdenied", "resourcenotfound", "modelnotfound"];
 
+/// Issue 277 (review): the names of a token that expired (lower case, without the `Exception` suffix). agentd renews the session
+/// credentials, so these stay [`RetryClass::Transient`] whatever status carries them, 401 included; they are also in [`TRANSIENT_NAMES`].
+const EXPIRED_NAMES: [&str; 2] = ["expiredtoken", "requestexpired"];
+
+/// The keys of a JSON-RPC error's `data` that may hold the provider's error name, in the order they are read: the first that holds
+/// a string is the name. [`classify_failure`] and the stop digest (`recorder::DigestProviderError::of`) read the same list.
+pub const ERROR_NAME_KEYS: [&str; 4] = ["errorName", "errorType", "name", "code"];
+
+/// The provider's error name in `data`, as given: the string of the first of [`ERROR_NAME_KEYS`] that holds one. [`classify_failure`]
+/// reads it and the stop digest stores it (only when it is a safe word), so both name the same key.
+pub fn error_name(data: Option<&serde_json::Map<String, Value>>) -> Option<&str> {
+    ERROR_NAME_KEYS
+        .iter()
+        .find_map(|k| data.and_then(|d| d.get(*k)).and_then(Value::as_str))
+}
+
+/// Issue 277: names of an error (lower case, without the `Exception` suffix) that say the request's signature or credentials were
+/// refused. The pinned engine sends its own auth-required error (-32000) only when its text test of the error matches; one it does not
+/// recognise comes as -32603 with these names (fork patch 0009). Every try and every route of a run signs with the same session
+/// credentials, so such a failure is [`RetryClass::Never`]: no resume, no switch. A token that expired is not here: agentd renews the
+/// session credentials, so `ExpiredToken` and `RequestExpired` stay in [`TRANSIENT_NAMES`], also with status 401 ([`EXPIRED_NAMES`]).
+const AUTH_NAMES: [&str; 5] = [
+    "unrecognizedclient",
+    "invalidsignature",
+    "incompletesignature",
+    "missingauthenticationtoken",
+    "signaturedoesnotmatch",
+];
+
 /// Words that mean the route itself is refused: the model id is not valid for this account, Region or call.
 const UNAVAILABLE_WORDS: [&str; 5] = [
     "model identifier is invalid",
@@ -398,8 +428,9 @@ const UNAVAILABLE_WORDS: [&str; 5] = [
 ];
 
 /// The class of a failure that ended the prompt. Only a JSON-RPC internal error (-32603), the code the engine uses for a failed model
-/// request, is retried here; every other error is [`RetryClass::Never`]. A replayed history the provider refuses is
-/// [`RetryClass::HistoryUnusable`] whatever the retry flag says.
+/// request, is retried here; every other error is [`RetryClass::Never`], and so is a -32603 whose name or status says the credentials
+/// were refused. A replayed history the provider refuses is [`RetryClass::HistoryUnusable`] whatever
+/// the retry flag says.
 pub fn classify_failure(err: &AcpError) -> RetryClass {
     // Issue 1151: an engine's own stop for a content-filter block is the same block as the first engine's error.
     if matches!(err, AcpError::EngineBlocked { .. }) {
@@ -435,10 +466,14 @@ pub fn classify_failure(err: &AcpError) -> RetryClass {
     let status = field("statusCode")
         .or_else(|| field("status"))
         .and_then(Value::as_u64);
-    let name = ["errorName", "errorType", "name", "code"]
-        .iter()
-        .find_map(|k| field(k).and_then(Value::as_str))
-        .map(|n| n.to_lowercase().trim_end_matches("exception").to_string());
+    let name = error_name(data).map(|n| n.to_lowercase().trim_end_matches("exception").to_string());
+    // Issue 277: a refused signature or credential (an authentication name, or HTTP 401) gets no resume and no switch. A token that
+    // expired is renewed by agentd and stays transient, also at 401.
+    let expired = name.as_deref().is_some_and(|n| EXPIRED_NAMES.contains(&n));
+    if (status == Some(401) && !expired) || name.as_deref().is_some_and(|n| AUTH_NAMES.contains(&n))
+    {
+        return RetryClass::Never;
+    }
     if flag == Some(true)
         || name
             .as_deref()
@@ -748,9 +783,14 @@ where
 /// The detail of a switch record: the failure as before (`None` when it is empty), with the ladder's note of the routes it left out for a
 /// Region-bound vendor after it. Without a note the detail is the failure, byte for byte.
 fn switch_detail(ladder: &mut Ladder, detail: &str) -> Option<String> {
+    // Issue 277: the step to another vendor's model says so after the failure, and the Region note, if any, follows it.
+    let detail = match ladder.take_chain_note() {
+        Some(note) => detail_with_note(detail, &note),
+        None => detail.to_string(),
+    };
     match ladder.take_region_note() {
-        Some(note) => Some(detail_with_note(detail, &note)),
-        None => Some(detail.to_string()).filter(|d| !d.is_empty()),
+        Some(note) => Some(detail_with_note(&detail, &note)),
+        None => Some(detail).filter(|d| !d.is_empty()),
     }
 }
 

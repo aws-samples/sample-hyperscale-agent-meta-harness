@@ -141,6 +141,8 @@ mod i1193_fetch_branches;
 
 mod i1198_lower_effort_switch;
 
+mod i277v_other_vendor_switch;
+
 mod i1201_start_check;
 
 mod i1212_model_quota;
@@ -150,6 +152,10 @@ mod i1217_fetch_base;
 mod i1257_held_run_message;
 
 mod i1262_decisions_route;
+
+mod i1283_aws_limits;
+
+mod i1283_limits_route;
 
 mod i21_costs_route;
 
@@ -166,6 +172,8 @@ mod i859_label_read;
 mod i894_price_rows;
 
 mod i757_ticket_index;
+
+mod i524g_codex_catalog;
 
 mod input;
 

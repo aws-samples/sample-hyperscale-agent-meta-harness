@@ -7,7 +7,8 @@
 use crate::support;
 
 use dispatcher::stage::{ACCOUNT, REGION};
-use ham_core::models::builtin;
+use ham_core::models::{builtin, builtin_catalog};
+use harness_protocol::common::Engine;
 use harness_protocol::direct::{DirectInvocationRequest, validate_direct_invocation};
 use run_session::ops::{Op, handle};
 use serde_json::{Value, json};
@@ -89,6 +90,13 @@ async fn the_credentials_are_minted_with_a_policy_that_covers_every_route_and_fi
         let mut want = BTreeSet::new();
         let mut all = vec![id.clone()];
         all.extend(builtin().failover_routes(&id).into_iter().map(|r| r.id));
+        // Issue 277: and the routes of the model's chain of vendors, which the catalog names for some models (the engine here is the default one).
+        all.extend(
+            builtin_catalog()
+                .content_filter_chain_for(Engine::CLINE, &id, false)
+                .into_iter()
+                .flat_map(|step| step.routes.into_iter().map(|r| r.id)),
+        );
         for r in &all {
             want.insert(format!(
                 "arn:aws:bedrock:{REGION}:{ACCOUNT}:inference-profile/{r}"

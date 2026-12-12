@@ -13,7 +13,12 @@ pub const ENGINE_NAME_PATTERN: &str = "^[a-z][a-z0-9-]{0,31}$";
 
 /// How a person reads the name of an engine: the one table of display names. An engine with no entry is shown by its own name, so a new
 /// engine reads right before this table is edited. Every sentence that names the engine of a run takes the name from [`Engine::display_name`].
-pub const ENGINE_DISPLAY_NAMES: &[(&str, &str)] = &[("cline", "Cline"), ("opencode", "OpenCode")];
+/// Codex has its entry before its engine runs, so its first run reads "Codex reported done" and never the profile word.
+pub const ENGINE_DISPLAY_NAMES: &[(&str, &str)] = &[
+    ("cline", "Cline"),
+    ("opencode", "OpenCode"),
+    ("codex", "Codex"),
+];
 
 /// Coding-agent engine: the name of its profile
 /// `engine/profiles/<name>.toml`, so an engine enters through a profile and its fixtures with no

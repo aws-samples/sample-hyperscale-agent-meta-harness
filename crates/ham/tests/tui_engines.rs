@@ -49,12 +49,15 @@ fn engines_lists_cline_selected_and_every_other_engine_as_not_available() {
         "{cline}"
     );
     let mut others = 0;
-    for engine in ["pi", "codex", "kiro"] {
+    for engine in ["pi", "kiro"] {
         let row = first_row(&text, engine);
         assert!(row.contains("not available in this release"), "{row}");
         others += 1;
     }
-    assert_eq!(others, 3);
+    assert_eq!(others, 2);
+    // Codex is on its way: its row reads as its chooser does.
+    let row = first_row(&text, "codex");
+    assert!(row.contains("not available yet"), "{row}");
     // OpenCode can be chosen: its row says so and names the flag.
     let row = first_row(&text, "opencode");
     assert!(

@@ -155,6 +155,36 @@ fn a_route_the_provider_refuses_is_unavailable_and_gets_no_resume() {
 }
 
 #[test]
+fn d277fix_an_expired_token_at_status_401_stays_transient() {
+    for name in ["ExpiredTokenException", "ExpiredToken", "RequestExpired"] {
+        assert_eq!(
+            classify_failure(&rpc(
+                "Internal error: The security token included in the request is expired",
+                Some(json!({"errorName": name, "statusCode": 401}))
+            )),
+            RetryClass::Transient,
+            "{name} at 401"
+        );
+    }
+    assert_eq!(
+        classify_failure(&rpc(
+            "Internal error: Unauthorized",
+            Some(json!({"statusCode": 401}))
+        )),
+        RetryClass::Never,
+        "a bare 401"
+    );
+    assert_eq!(
+        classify_failure(&rpc(
+            "Internal error: The request signature we calculated does not match",
+            Some(json!({"errorName": "InvalidSignatureException", "statusCode": 401}))
+        )),
+        RetryClass::Never,
+        "a refused signature at 401"
+    );
+}
+
+#[test]
 fn the_real_error_for_a_profile_id_that_does_not_exist_is_unavailable() {
     let e = rpc(
         "Internal error: The provided model identifier is invalid.",

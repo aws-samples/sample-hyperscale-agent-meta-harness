@@ -451,6 +451,7 @@ fn sfn(r: &StaticReplayClient) -> SfnExecution {
                 .http_client(replay(vec![]))
                 .build(),
         ),
+        metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     }

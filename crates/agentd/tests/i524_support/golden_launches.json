@@ -1,0 +1,88 @@
+{
+  "cline": {
+    "argv": [
+      "/opt/harness/bin/cline",
+      "--acp",
+      "--auto-approve",
+      "true",
+      "--config",
+      "<root>/config",
+      "--data-dir",
+      "<root>/data"
+    ],
+    "emitted": [
+      "<root>/data/settings/providers.json",
+      "<root>/config/global-settings.json"
+    ],
+    "env": {
+      "AWS_CONFIG_FILE": "<root>/config/aws/config",
+      "AWS_DEFAULT_REGION": "us-west-2",
+      "AWS_EC2_METADATA_DISABLED": "true",
+      "AWS_PROFILE": "agent",
+      "AWS_REGION": "us-west-2",
+      "AWS_SDK_LOAD_CONFIG": "1",
+      "AWS_SHARED_CREDENTIALS_FILE": "<root>/config/aws/no-shared-credentials",
+      "CLINE_GLOBAL_SETTINGS_PATH": "<root>/config/locked/global-settings.json",
+      "CLINE_MODEL": "us.anthropic.claude-opus-5-5",
+      "CLINE_NO_AUTO_UPDATE": "1",
+      "CLINE_PROVIDER": "bedrock",
+      "CLINE_RUN_COMMANDS_TIMEOUT_MS": "300000",
+      "CLINE_SESSION_BACKEND_MODE": "local",
+      "HAMH_ENGINE_CONFIG_ROOT": "<root>/config",
+      "HAMH_WAIT_S": "240",
+      "HOME": "<root>/home",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "TMPDIR": "<root>/tmp",
+      "USER": "agent"
+    },
+    "files": {
+      "<root>/config/locked/global-settings.json": "{\n  \"autoUpdateEnabled\": false,\n  \"disabledTools\": [],\n  \"telemetryOptOut\": true\n}\n",
+      "<root>/data/settings/providers.json": "{\n  \"lastUsedProvider\": \"bedrock\",\n  \"modes\": {},\n  \"providers\": {\n    \"bedrock\": {\n      \"settings\": {\n        \"aws\": {\n          \"authentication\": \"iam\",\n          \"region\": \"us-west-2\"\n        },\n        \"contextWindow\": 1000000,\n        \"maxTokens\": 64000,\n        \"model\": \"us.anthropic.claude-opus-5-5\",\n        \"provider\": \"bedrock\"\n      },\n      \"tokenSource\": \"manual\",\n      \"updatedAt\": \"<time>\"\n    }\n  },\n  \"version\": 1\n}\n",
+      "<root>/home/.gitconfig": "# The identity the engine's work is committed as. A repository's own user.name and user.email outrank it.\n[user]\n\tname = ham agent\n\temail = agent@harness.invalid\n# The run's own folders, where git works whoever the folders belong to. A command that names its own HOME or GIT_CONFIG_GLOBAL reads none of them.\n[safe]\n\tdirectory = \"<root>/repo\"\n\tdirectory = \"<root>/repo/*\"\n\tdirectory = \"<root>/tmp/*\"\n"
+    },
+    "readyLine": null
+  },
+  "opencode": {
+    "argv": [
+      "/opt/harness/bin/opencode",
+      "acp"
+    ],
+    "emitted": [
+      "<root>/harness-config/opencode.json",
+      "<root>/harness-config/plugins/hamh-shell-limit/index.js"
+    ],
+    "env": {
+      "AWS_CONFIG_FILE": "<root>/config/aws/config",
+      "AWS_DEFAULT_REGION": "us-west-2",
+      "AWS_EC2_METADATA_DISABLED": "true",
+      "AWS_PROFILE": "agent",
+      "AWS_REGION": "us-west-2",
+      "AWS_SDK_LOAD_CONFIG": "1",
+      "AWS_SHARED_CREDENTIALS_FILE": "<root>/config/aws/no-shared-credentials",
+      "HAMH_ENGINE_CONFIG_ROOT": "<root>/harness-config",
+      "HAMH_WAIT_S": "240",
+      "HOME": "<root>/home",
+      "OPENCODE_CONFIG": "<root>/harness-config/opencode.json",
+      "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"enabled_providers\":[\"amazon-bedrock\"],\"instructions\":[\"<root>/harness-config/rules/*.md\"],\"lsp\":false,\"model\":\"amazon-bedrock/us.anthropic.claude-opus-5-5\",\"permission\":{\"external_directory\":\"allow\",\"plan_enter\":\"deny\",\"plan_exit\":\"deny\",\"question\":\"deny\",\"read\":\"allow\",\"websearch\":\"deny\"},\"plugins\":[{\"options\":{\"timeoutMs\":300000},\"package\":\"<root>/harness-config/plugins/hamh-shell-limit\"}],\"provider\":{\"amazon-bedrock\":{\"models\":{\"us.anthropic.claude-opus-5-5\":{\"limit\":{\"context\":1000000,\"output\":64000},\"name\":\"us.anthropic.claude-opus-5-5\",\"tool_call\":true}},\"options\":{\"profile\":\"agent\",\"region\":\"us-west-2\"}}},\"share\":\"disabled\",\"skills\":{\"paths\":[\"<root>/harness-config/skills\"]},\"small_model\":\"amazon-bedrock/us.anthropic.claude-opus-5-5\",\"snapshots\":false,\"update\":\"disable\"}",
+      "OPENCODE_DISABLE_AUTOUPDATE": "1",
+      "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+      "OPENCODE_DISABLE_MODELS_FETCH": "1",
+      "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+      "OPENCODE_LOG_LEVEL": "WARN",
+      "OPENCODE_PRINT_LOGS": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "TMPDIR": "<root>/tmp",
+      "USER": "agent",
+      "XDG_CACHE_HOME": "<root>/data/cache",
+      "XDG_CONFIG_HOME": "<root>/config",
+      "XDG_DATA_HOME": "<root>/data/share",
+      "XDG_STATE_HOME": "<root>/data/state"
+    },
+    "files": {
+      "<root>/harness-config/opencode.json": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"enabled_providers\": [\n    \"amazon-bedrock\"\n  ],\n  \"instructions\": [\n    \"<root>/harness-config/rules/*.md\"\n  ],\n  \"lsp\": false,\n  \"model\": \"amazon-bedrock/us.anthropic.claude-opus-5-5\",\n  \"permission\": {\n    \"external_directory\": \"allow\",\n    \"plan_enter\": \"deny\",\n    \"plan_exit\": \"deny\",\n    \"question\": \"deny\",\n    \"read\": \"allow\",\n    \"websearch\": \"deny\"\n  },\n  \"plugins\": [\n    {\n      \"options\": {\n        \"timeoutMs\": 300000\n      },\n      \"package\": \"<root>/harness-config/plugins/hamh-shell-limit\"\n    }\n  ],\n  \"provider\": {\n    \"amazon-bedrock\": {\n      \"models\": {\n        \"us.anthropic.claude-opus-5-5\": {\n          \"limit\": {\n            \"context\": 1000000,\n            \"output\": 64000\n          },\n          \"name\": \"us.anthropic.claude-opus-5-5\",\n          \"tool_call\": true\n        }\n      },\n      \"options\": {\n        \"profile\": \"agent\",\n        \"region\": \"us-west-2\"\n      }\n    }\n  },\n  \"share\": \"disabled\",\n  \"skills\": {\n    \"paths\": [\n      \"<root>/harness-config/skills\"\n    ]\n  },\n  \"small_model\": \"amazon-bedrock/us.anthropic.claude-opus-5-5\",\n  \"snapshots\": false,\n  \"update\": \"disable\"\n}\n",
+      "<root>/harness-config/plugins/hamh-shell-limit/index.js": "// The run's command time limit for the engine's shell tool (the setting commands.timeout_seconds).\n// A foreground call that names no timeout gets the run's limit. A timeout the model names (0 included) and a background call stay as they are.\n// No text the model reads is changed. No network call, no child process, no file is written.\n// One line on standard error says that the hook is in place.\nexport default {\n  id: \"hamh.shell-limit\",\n  setup: async (ctx) => {\n    const ms = Number(ctx.options && ctx.options.timeoutMs);\n    if (!Number.isInteger(ms) || ms < 1000 || ms > 1800000) {\n      throw new Error(\"hamh.shell-limit: options.timeoutMs must be a whole number of milliseconds from 1000 to 1800000\");\n    }\n    let said = false;\n    await ctx.tool.hook(\"execute.before\", (event) => {\n      try {\n        if (event.tool !== \"shell\") return;\n        const input = event.input;\n        if (input === null || typeof input !== \"object\" || Array.isArray(input) || input.background === true) return;\n        if (input.timeout !== undefined && input.timeout !== null) return;\n        event.input = { ...input, timeout: ms };\n      } catch (error) {\n        if (said) return;\n        said = true;\n        try {\n          process.stderr.write(`hamh.shell-limit: execute.before failed: ${error && error.message ? error.message : String(error)}\\n`);\n        } catch {}\n      }\n    });\n    process.stderr.write(`hamh.shell-limit: ready ${ms}\\n`);\n  },\n};\n",
+      "<root>/home/.gitconfig": "# The identity the engine's work is committed as. A repository's own user.name and user.email outrank it.\n[user]\n\tname = ham agent\n\temail = agent@harness.invalid\n# The run's own folders, where git works whoever the folders belong to. A command that names its own HOME or GIT_CONFIG_GLOBAL reads none of them.\n[safe]\n\tdirectory = \"<root>/repo\"\n\tdirectory = \"<root>/repo/*\"\n\tdirectory = \"<root>/tmp/*\"\n"
+    },
+    "readyLine": "hamh.shell-limit: ready 300000"
+  }
+}

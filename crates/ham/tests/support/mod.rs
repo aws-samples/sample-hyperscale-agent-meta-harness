@@ -1719,6 +1719,11 @@ pub struct Faults {
     pub decisions_missing: std::sync::atomic::AtomicBool,
     /// Issue 21: `GET /v1/costs` is answered as a stage of a release before the route: 404 `no such route`.
     pub costs_missing: std::sync::atomic::AtomicBool,
+    /// Issue 1283: `GET /v1/limits` is answered with this body (the JSON of a `LimitsResponse`) in place of the stage's own answer. `None`
+    /// answers as the stage does.
+    pub limits_answer: Mutex<Option<String>>,
+    /// Issue 1283: `GET /v1/limits` is answered as a stage of a release before the route: 404 `no such route`.
+    pub limits_missing: std::sync::atomic::AtomicBool,
     /// Review of issue 21: `GET /v1/costs` is answered as a stage of the protocol raise that declares the route and does not serve it: 422
     /// `costs-not-served`.
     pub costs_not_served: std::sync::atomic::AtomicBool,
@@ -1965,6 +1970,16 @@ impl Fake {
                 "unavailable",
                 "the harness is unavailable; retry with the same Idempotency-Key",
             );
+        }
+        if method == Method::GET && v1_path == "/v1/limits" {
+            if self.faults.limits_missing.load(Ordering::SeqCst) {
+                return api_error(404, "not-found", "no such route");
+            }
+            let served = self.faults.limits_answer.lock().unwrap().clone();
+            if let Some(body) = served {
+                return (StatusCode::OK, [("content-type", "application/json")], body)
+                    .into_response();
+            }
         }
         if method == Method::GET && v1_path == "/v1/direct/models" {
             let served = self.faults.models_answer.lock().unwrap().clone();

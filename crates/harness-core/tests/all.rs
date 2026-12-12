@@ -19,6 +19,10 @@ mod engine_profile;
 
 mod i524_codex_pin;
 
+mod i524c_codex_profile;
+
+mod i524h_engine_onboarding;
+
 mod profile_mcp;
 
 mod real_profiles;

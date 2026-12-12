@@ -479,3 +479,44 @@ async fn a_refusal_of_the_head_route_keeps_its_status_and_code() {
     let f = result.unwrap_err();
     assert_eq!((f.status, f.code.as_str()), (409, "no-delivered-head"));
 }
+
+/// Issue 1304: a follow-up typed in the terminal app joins the watch session `run.watch_session` names, as a start on the command line does;
+/// without the setting it sends no member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1304_a_follow_up_of_the_terminal_app_joins_the_session_of_the_setting() {
+    for (setting, want) in [(Some("fleet-a"), Some("fleet-a")), (None, None)] {
+        let plane = Arc::new(Scripted::default());
+        let api = Api::new(plane.clone());
+        let (env, root) = env_with_rules("i1304");
+        if let Some(name) = setting {
+            std::fs::write(
+                root.join("config/ham/config.toml"),
+                format!("configVersion = 1\n[run]\nwatch_session = \"{name}\"\n"),
+            )
+            .unwrap();
+        }
+        let done = perform_with_env(
+            &api,
+            Job::StartFollowUp {
+                run_id: RUN.into(),
+                text: "now the docs".into(),
+                head: None,
+                engine: None,
+                stage_models: Default::default(),
+            },
+            &env,
+        )
+        .await;
+        assert!(
+            matches!(done, Done::FollowUpStarted { result: Ok(_), .. }),
+            "{done:?}"
+        );
+        let calls = plane.calls.lock().unwrap().clone();
+        let body = &calls.last().unwrap().3;
+        assert_eq!(
+            body.get("watchSession").and_then(Value::as_str),
+            want,
+            "{body}"
+        );
+    }
+}

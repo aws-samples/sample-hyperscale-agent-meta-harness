@@ -426,6 +426,12 @@ async fn b584_two_backends_with_one_address_are_refused_and_a_lone_backend_print
     let r = ham(&home("twice", &twice), &["runs"]).await;
     assert_eq!(r.code, 1, "{}{}", r.out, r.err);
     assert!(r.err.contains("same apiEndpoint"), "{}", r.err);
+    // The review of issue 1302: the sentence says what is refused.
+    assert!(
+        r.err.contains("give each backend its own address"),
+        "{}",
+        r.err
+    );
 
     let h = home(
         "one",

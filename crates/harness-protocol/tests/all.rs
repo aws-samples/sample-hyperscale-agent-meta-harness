@@ -185,9 +185,15 @@ mod i1250_maxfail_collection;
 
 mod i1262_decisions;
 
+mod i1283_limits_wire;
+
 mod i1291_review_prompt_no_time_box;
 
+mod i277v_other_vendor_members;
+
 mod i308_heartbeat_tail;
+
+mod i524g_codex_labels;
 
 mod i567_week_raise;
 

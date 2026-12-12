@@ -202,6 +202,7 @@ async fn cancel_stops_the_named_execution_and_a_missing_one_is_already_stopped()
         state_machine_arn: MACHINE.into(),
         ssm: client!(aws_sdk_ssm, replay(vec![])),
         quotas: client!(aws_sdk_servicequotas, replay(vec![])),
+        metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
     };

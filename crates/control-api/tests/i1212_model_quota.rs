@@ -154,7 +154,7 @@ async fn i1212_a_quota_above_zero_or_one_that_was_not_read_starts_the_run_and_lo
         ),
         (
             QuotaRead::Unread(
-                "the account has no applied value, so the AWS default holds (NoSuchResourceException)"
+                "Service Quotas did not return the quota: it holds no such quota code, or the quota's applied value is not available (NoSuchResourceException)"
                     .into(),
             ),
             "NoSuchResourceException",

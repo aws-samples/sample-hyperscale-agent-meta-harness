@@ -90,6 +90,37 @@ fn switch_unmeasured(a: &str, b: &str) -> bool {
 /// Prefixes of cross-Region inference profile ids (`dispatcher::policy`, `agentd::direct::failover`).
 const GEO_PREFIXES: [&str; 8] = ["us", "us-gov", "eu", "apac", "jp", "au", "ca", "global"];
 
+/// Words of an alias that name a model family of a vendor: an alias of a row of an engine that serves only some families
+/// ([`crate::engines::models_only_of`]) may not hold the word of another vendor's family, so `claude-opus` is no alias of a GPT row.
+const ALIAS_FAMILIES: &[(&str, &str)] = &[
+    ("claude", "anthropic"),
+    ("opus", "anthropic"),
+    ("sonnet", "anthropic"),
+    ("haiku", "anthropic"),
+    ("fable", "anthropic"),
+    ("glm", "zai"),
+    ("llama", "meta"),
+    ("nova", "amazon"),
+    ("mistral", "mistral"),
+    ("deepseek", "deepseek"),
+    ("gemini", "google"),
+    ("gpt", "openai"),
+];
+
+/// The prefix of a model's Mantle route (`aws-mantle/<base id>`), the one form for which the session policy grants Mantle (`crates/dispatcher/src/policy.rs`).
+pub const MANTLE_ROUTE_PREFIX: &str = "aws-mantle/";
+
+/// Whether `id` is a Mantle route: [`MANTLE_ROUTE_PREFIX`] and a bare model id `<vendor>.<model>` with no inference-profile prefix, no `/` and no
+/// `:`, the form agentd maps to the bare id and back to this id.
+pub fn names_mantle_route(id: &str) -> bool {
+    id.strip_prefix(MANTLE_ROUTE_PREFIX).is_some_and(|rest| {
+        rest.split_once('.').is_some_and(|(vendor, model)| {
+            !vendor.is_empty() && !model.is_empty() && !GEO_PREFIXES.contains(&vendor)
+        }) && !rest.contains('/')
+            && !rest.contains(':')
+    })
+}
+
 /// The model an id names without its profile type.
 pub(crate) fn base_model(id: &str) -> &str {
     match id.split_once('.') {
@@ -148,6 +179,11 @@ pub struct Model {
     /// run; absent means the stage reads nothing for the row.
     #[serde(default)]
     pub tpm_quota_code: Option<String>,
+    /// Issue 277: the id of the row of the next vendor's similar-class model that a run moves to when the provider's content filter blocked
+    /// this model and every other model of its vendor the run may use. A row of the same engine and of another vendor ([`Catalog::parse`]
+    /// refuses any other); absent: the row starts no step to another vendor. The chain of a run follows these names ([`Models::content_filter_chain_for`]).
+    #[serde(default)]
+    pub content_filter_next: Option<String>,
 }
 
 /// Issue 1212: a Service Quotas code as Service Quotas writes it: `L-` and 8 characters 0-9 and A-F.
@@ -174,6 +210,16 @@ impl Model {
         self.reasoning
             .as_ref()
             .is_some_and(|r| r.accepted.iter().any(|a| a == level))
+    }
+
+    /// Issue 277: the routes of this row as the invocation names them: its own route, then its other profiles.
+    pub fn route_specs(&self) -> Vec<DirectModelSpec> {
+        routes_of(self)
+    }
+
+    /// Issue 277: whether the switch between this row and `other` was not measured ([`UNMEASURED_SWITCH_PAIRS`]).
+    pub fn unmeasured_with(&self, other: &Model) -> bool {
+        switch_unmeasured(&self.id, &other.id)
     }
 
     /// A passing smoke record exists, so the model may be chosen.
@@ -430,6 +476,24 @@ impl Models {
                 }
             }
         }
+        // Issue 277: the next vendor's model that a content filter step names is a row of this list and of another vendor.
+        for m in &doc.models {
+            let Some(next) = m.content_filter_next.as_deref() else {
+                continue;
+            };
+            let Some(row) = doc.models.iter().find(|r| r.id == next) else {
+                return invalid(format!(
+                    "model {}: contentFilterNext {next:?} is no row of the same engine's list",
+                    m.id
+                ));
+            };
+            if row.vendor == m.vendor {
+                return invalid(format!(
+                    "model {}: contentFilterNext {next:?} is a row of the same vendor ({}); the step is to the next vendor's model",
+                    m.id, m.vendor
+                ));
+            }
+        }
         let mut aliases: Vec<&str> = Vec::new();
         for m in &doc.models {
             if let Some(a) = m.alias.as_deref() {
@@ -479,6 +543,54 @@ impl Models {
             }
         }
         let defaults: Vec<&Model> = doc.models.iter().filter(|m| m.default).collect();
+        // An engine that serves only some model families: every row, and every alias, of its list names one of them.
+        if let Some(engine) = doc.models.first().map(|m| m.engine)
+            && let Some(families) = crate::engines::models_only_of(engine.as_str())
+        {
+            let words = crate::engines::families_words(engine.as_str());
+            let of_family = |vendor: &str, base: &str| {
+                families
+                    .iter()
+                    .any(|(v, prefix)| vendor == *v && base.starts_with(prefix))
+            };
+            for m in &doc.models {
+                let route_free = |id: &'_ str| -> String {
+                    base_model(id.rsplit_once('/').map_or(id, |(_, rest)| rest)).to_string()
+                };
+                if !of_family(&m.vendor, &route_free(&m.id))
+                    || !of_family(&m.vendor, &m.base_model_id)
+                {
+                    return invalid(format!(
+                        "model {} of vendor {}: this engine serves {words}",
+                        m.id, m.vendor
+                    ));
+                }
+                if let Some(alias) = m.alias.as_deref()
+                    && let Some(other) =
+                        ALIAS_FAMILIES.iter().find(|(word, _)| alias.contains(word))
+                    && !families.iter().any(|(v, _)| *v == other.1)
+                {
+                    return invalid(format!(
+                        "model {}: the alias {alias:?} names a model of vendor {}; this engine serves {words}",
+                        m.id, other.1
+                    ));
+                }
+            }
+        }
+        // Issue 524: a row on the Mantle Responses route, and every row of an engine that runs only there,
+        // names the Mantle route, so the session policy grants Mantle and agentd reads back the row's own id. After the family rule, whose
+        // words name the models the engine serves.
+        for m in &doc.models {
+            if (m.protocol == Protocol::MantleResponses
+                || crate::engines::mantle_only(m.engine.as_str()))
+                && !names_mantle_route(&m.id)
+            {
+                return invalid(format!(
+                    "model {} of engine {}: a row on the Mantle Responses route names it as {MANTLE_ROUTE_PREFIX}<base id> (such as {MANTLE_ROUTE_PREFIX}openai.gpt-6.2-sol), the form the session policy grants Mantle for",
+                    m.id, m.engine
+                ));
+            }
+        }
         if defaults.len() > 1 {
             return invalid("more than one model is marked default".into());
         }
@@ -659,6 +771,66 @@ impl Models {
         out
     }
 
+    /// Issue 277: the chain of a run on `chosen`: the models it moves to, in this order, when the provider's content filter blocked its model and
+    /// every other model of that vendor the run may use. It follows `content_filter_next` from the chosen model's row. A name is skipped, and the
+    /// walk goes on from it, when its row is not selectable, needs provider data sharing the run may not use (the rule of
+    /// [`Models::failover_routes_for`]), or forms an unmeasured pair with the chosen model or an earlier member ([`UNMEASURED_SWITCH_PAIRS`]).
+    /// The walk ends at a vendor the chain already holds (the chosen model's own included), at a row with no name, and at a name that is no
+    /// row. Each step also names the routes of the run's failover list that the session leaves out once it is on the member (they are the
+    /// routes of a model whose switch with the member was not measured). `chosen` is a model id or the id of one of its alternate routes; an
+    /// unknown id has no chain.
+    pub fn content_filter_chain_for(&self, chosen: &str, sharing: bool) -> Vec<ChainStep> {
+        let Some(home) = self
+            .models
+            .iter()
+            .find(|m| m.id == chosen || m.alternate_routes.iter().any(|a| a.id == chosen))
+        else {
+            return Vec::new();
+        };
+        let allow_sharing = sharing && home.requires_provider_sharing;
+        let failover = self.failover_routes_for(chosen, sharing);
+        let mut vendors: Vec<&str> = vec![home.vendor.as_str()];
+        let mut held: Vec<&Model> = vec![home];
+        let mut out: Vec<ChainStep> = Vec::new();
+        let mut at = home;
+        // At most one step for each row: the vendor rule ends a walk sooner, and this bound ends one that a catalog of a test makes cycle.
+        for _ in 0..self.models.len() {
+            let Some(next) = at
+                .content_filter_next
+                .as_deref()
+                .and_then(|id| self.models.iter().find(|m| m.id == id))
+            else {
+                break;
+            };
+            if vendors.contains(&next.vendor.as_str()) {
+                break;
+            }
+            at = next;
+            let usable = next.selectable()
+                && (allow_sharing || !next.requires_provider_sharing)
+                && !held.iter().any(|h| switch_unmeasured(&h.id, &next.id));
+            if !usable {
+                continue;
+            }
+            vendors.push(next.vendor.as_str());
+            held.push(next);
+            let leaves_out = failover
+                .iter()
+                .filter(|r| {
+                    self.find_route(&r.id)
+                        .is_some_and(|m| switch_unmeasured(&m.id, &next.id))
+                })
+                .map(|r| r.id.clone())
+                .collect();
+            out.push(ChainStep {
+                model_id: next.id.clone(),
+                routes: routes_of(next),
+                leaves_out,
+            });
+        }
+        out
+    }
+
     /// The selectable models as `alias = id` words, for an error message.
     pub fn choices(&self) -> Vec<String> {
         self.models
@@ -670,6 +842,16 @@ impl Models {
             })
             .collect()
     }
+}
+
+/// Issue 277: one model of the chain of a run ([`Models::content_filter_chain_for`]): its routes, in the order the session may take them
+/// (its own route, then its other profiles), and the ids of the routes of the run's failover list that the session leaves out once it
+/// is on this model, because the switch between their model and this one was not measured ([`UNMEASURED_SWITCH_PAIRS`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainStep {
+    pub model_id: String,
+    pub routes: Vec<DirectModelSpec>,
+    pub leaves_out: Vec<String>,
 }
 
 /// The model list of every engine: one [`Models`] list for each engine that has rows in `models.json`, the default engine first. An (engine, model) pair is
@@ -841,6 +1023,21 @@ impl Catalog {
     ) -> Vec<DirectModelSpec> {
         self.for_engine(engine)
             .map(|l| l.failover_routes_for(chosen, sharing))
+            .unwrap_or_default()
+    }
+}
+
+impl Catalog {
+    /// Issue 277: the chain of a run of `engine` on `chosen` ([`Models::content_filter_chain_for`] of that engine's list): the chain never mixes the
+    /// rows of two engines. Empty for an engine with no rows.
+    pub fn content_filter_chain_for(
+        &self,
+        engine: Engine,
+        chosen: &str,
+        sharing: bool,
+    ) -> Vec<ChainStep> {
+        self.for_engine(engine)
+            .map(|l| l.content_filter_chain_for(chosen, sharing))
             .unwrap_or_default()
     }
 }

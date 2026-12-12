@@ -1,7 +1,8 @@
 //! The engine-neutral surface of the chat client.
 //!
 //! This is the one module of the client that names an engine: the display names of the engines this build knows about, the table of
-//! which of them a person can choose (Cline and OpenCode; the others are "not available in this release"), the engine each run is on and
+//! which of them a person can choose (Cline and OpenCode; the others are "not available in this release", and a choice of an engine on its way, Codex,
+//! says it is "not available yet"), the engine each run is on and
 //! the texts that say so. The table is data: a new engine is one more row, and the chooser, the flag, the setting, the panel and the
 //! sentences read it. Everything else in `ham` reads the
 //! **capability record** of a session instead: one `session.capabilities` event per session that agentd writes from the engine's own
@@ -26,6 +27,11 @@ use std::sync::{Mutex, OnceLock};
 
 /// What the panel and the popup say of an engine this release does not run.
 pub const NOT_AVAILABLE: &str = "not available in this release";
+/// What a choice of an engine on its way says: a template of the engine's display
+/// name and the ids a person can choose. Read it with [`not_yet_words`].
+pub const NOT_YET: &str = "{engine} is not available yet; the engines you can choose are {choices}";
+/// What the panel row of an engine on its way says ([`Engine::coming`], X21): the words of [`NOT_YET`] without the engine's name.
+pub const NOT_YET_SHORT: &str = "not available yet";
 /// The label of a run whose capability record has not arrived (or never will: a run on an older image).
 pub const CAPABILITIES_UNKNOWN: &str = "capabilities unknown";
 /// What the box says when the run cannot take a message (an image without message control, or a run that is ending). A template: read it
@@ -83,6 +89,10 @@ pub struct Engine {
     pub id: &'static str,
     pub name: &'static str,
     pub state: EngineState,
+    /// Issue 524: the engine is on its way. Its row stays [`EngineState::NotAvailable`] until the release whose gate for it passed, and a choice of
+    /// it says it is not available yet ([`NOT_YET`]) in place of "not available in this release"; its panel row says the same
+    /// ([`NOT_YET_SHORT`]).
+    pub coming: bool,
 }
 
 impl Engine {
@@ -105,6 +115,39 @@ impl Engine {
 /// The id of the engine a run uses when the request names none.
 pub const DEFAULT_ENGINE_ID: &str = "cline";
 
+/// The model families an engine may serve, for an engine that serves only some:
+/// the vendor and the start of the base model id of each family. `None` for an engine that serves
+/// any model of the list. The model list's one parser refuses a row of such an engine, or an alias of one, that names another model
+/// ([`models_only_of`] is read by `crate::models`).
+const MODEL_FAMILIES: &[(&str, &[(&str, &str)])] = &[("codex", &[("openai", "openai.gpt-")])];
+
+/// The (vendor, base model id prefix) families the engine `id` may serve; `None` when it may serve any model.
+pub fn models_only_of(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    MODEL_FAMILIES
+        .iter()
+        .find(|(e, _)| *e == id)
+        .map(|(_, f)| *f)
+}
+
+/// The engines whose every row names the Mantle route `aws-mantle/<base id>`: Codex calls the Responses API
+/// on Mantle, the session policy grants Mantle only for an id of that form (`crates/dispatcher/src/policy.rs`), and agentd maps that form to the bare id the
+/// engine's `model` option takes and back (`agentd::engine::codex::launch`). The model list's one parser refuses a row of such an engine in
+/// another form ([`mantle_only`] is read by `crate::models`).
+const MANTLE_ONLY: &[&str] = &["codex"];
+
+/// Whether every row of the engine `id` must name the Mantle route.
+pub fn mantle_only(id: &str) -> bool {
+    MANTLE_ONLY.contains(&id)
+}
+
+/// How a person reads the families of [`models_only_of`] in a refusal: the GPT models for Codex.
+pub fn families_words(id: &str) -> &'static str {
+    match id {
+        "codex" => "the GPT models on Bedrock only",
+        _ => "the models of its list",
+    }
+}
+
 /// The engine other than the default one whose default model a stage may set: OpenCode. control-api reads that model from
 /// `HAMH_OPENCODE_DEFAULT_MODEL` and marks its row of this engine `default` in `GET /v1/direct/models`; `ham` takes it for a run on this engine.
 pub const OPENCODE_WIRE: harness_protocol::common::Engine =
@@ -120,26 +163,33 @@ const ROADMAP: [Engine; 5] = [
         id: "cline",
         name: "Cline",
         state: EngineState::Available,
+        coming: false,
     },
     Engine {
         id: "opencode",
         name: "OpenCode",
         state: EngineState::Available,
+        coming: false,
     },
     Engine {
         id: "pi",
         name: "Pi",
         state: EngineState::NotAvailable,
+        coming: false,
     },
     Engine {
         id: "codex",
         name: "Codex",
         state: EngineState::NotAvailable,
+        // Issue 524 (the GPT models on Bedrock only): the row moves to `Available` in the release whose Codex gate passed, when its
+        // catalog rows carry their smoke records. Until then a stage that lists smoked Codex rows still gets the sentence of `NOT_YET` from this ham.
+        coming: true,
     },
     Engine {
         id: "kiro",
         name: "Kiro CLI",
         state: EngineState::NotAvailable,
+        coming: false,
     },
 ];
 
@@ -182,6 +232,14 @@ pub enum ChoiceError {
     Unknown { word: String, choices: String },
     #[error("{id} is not available in this release; the engines are {choices}")]
     NotAvailable { id: &'static str, choices: String },
+    /// Issue 524: an engine on its way ([`Engine::coming`]); the words are [`not_yet_words`].
+    #[error("{words}")]
+    NotYet { id: &'static str, words: String },
+}
+
+/// What a choice of `e`, an engine on its way, says: [`NOT_YET`] with its display name and the ids a person can choose.
+pub fn not_yet_words(e: &Engine) -> String {
+    e.say(NOT_YET).replace("{choices}", &choices_text())
 }
 
 /// A choice that is wrong, with the layer that made it (`--engine`, `default_engine in config.toml`).
@@ -201,6 +259,10 @@ pub fn choose(word: &str) -> Result<&'static Engine, ChoiceError> {
     let id = word.trim().to_ascii_lowercase();
     match find(&id) {
         Some(e) if e.state == EngineState::Available => Ok(e),
+        Some(e) if e.coming => Err(ChoiceError::NotYet {
+            id: e.id,
+            words: not_yet_words(e),
+        }),
         Some(e) => Err(ChoiceError::NotAvailable {
             id: e.id,
             choices: choices_text(),
@@ -347,6 +409,9 @@ pub fn describe(e: &Engine) -> String {
              or for good with `ham config set default_engine {id}`.",
             id = e.id
         )),
+        EngineState::NotAvailable if e.coming => {
+            format!("{}.", not_yet_words(e)).replacen(e.name, &format!("{} ({})", e.name, e.id), 1)
+        }
         EngineState::NotAvailable => format!("{} ({}) is {NOT_AVAILABLE}.", e.name, e.id),
     };
     if e.state == EngineState::Available {
@@ -381,7 +446,9 @@ pub struct SettingText {
     pub default_shown: &'static str,
 }
 
-const CLINE_TEXTS: [SettingText; 5] = [
+pub(crate) const CONTEXT_WINDOW_DEFAULT: &str = "max";
+
+const CLINE_TEXTS: [SettingText; 6] = [
     SettingText {
         path: "reasoning.effort",
         label: "Reasoning effort",
@@ -405,6 +472,12 @@ const CLINE_TEXTS: [SettingText; 5] = [
         label: "Compaction trigger",
         help: "The share of the context window that starts a compaction, from 0.10 to 0.99. It is unused while compaction is off.",
         default_shown: "0.90",
+    },
+    SettingText {
+        path: "context.window_tokens",
+        label: "Context window",
+        help: "Enter a positive whole number of tokens or max. The selected model sets the maximum, and a smaller route window takes precedence.",
+        default_shown: CONTEXT_WINDOW_DEFAULT,
     },
     SettingText {
         path: "tools.disable",
@@ -445,6 +518,7 @@ pub fn shown_value(path: &str, raw: &str) -> String {
         "context.compaction_trigger" => raw
             .parse::<f64>()
             .map_or_else(|_| raw.to_string(), |x| format!("{x:.2}")),
+        "context.window_tokens" if raw != "max" => format!("{raw} tokens"),
         "tools.disable" => {
             let parts: Vec<&str> = raw
                 .split(',')
@@ -481,12 +555,18 @@ pub fn settings_template(id: &str) -> Option<String> {
         }
         let example = match row.kind {
             KeyKind::Choice(_) => format!("\"{}\"", row.default),
+            KeyKind::PositiveIntOrMax => format!("\"{}\"", row.default),
             KeyKind::Int { .. } | KeyKind::Float { .. } | KeyKind::Set(_) => {
                 row.default.to_string()
             }
         };
+        let note = if matches!(row.kind, KeyKind::PositiveIntOrMax) {
+            "; leave unset to use the route window"
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "# {key} = {example}   # {}\n",
+            "# {key} = {example}   # {}{note}\n",
             row.kind.describe()
         ));
     }
@@ -847,7 +927,8 @@ pub fn panel_title() -> &'static str {
 
 /// The rows of the `/engines` panel: a heading, then one row for each engine of the table. Every row but the heading is an engine. The row of
 /// `current`, the engine the run is on, is `selected` and carries what the session said (or [`CAPABILITIES_UNKNOWN`] and the catalog's
-/// defaults); another engine a person can choose says `available`; the rest say [`NOT_AVAILABLE`]. Rows are short enough not to wrap in a
+/// defaults); another engine a person can choose says `available`; an engine on its way says [`NOT_YET_SHORT`]; the rest say [`NOT_AVAILABLE`].
+/// Rows are short enough not to wrap in a
 /// 76-column panel.
 pub fn panel_rows(caps: &Capabilities, current: &Engine) -> Vec<String> {
     let mut rows = vec!["Engines of this release:".to_string()];
@@ -877,6 +958,10 @@ pub fn panel_rows(caps: &Capabilities, current: &Engine) -> Vec<String> {
                     format!("{CAPABILITIES_UNKNOWN} \u{b7} {defaults}")
                 };
                 rows.push(format!("{:<10} selected \u{b7} {detail}", e.id));
+            }
+            // X21: an engine on its way reads as its chooser does.
+            EngineState::NotAvailable if e.coming => {
+                rows.push(format!("{:<10} {NOT_YET_SHORT}", e.id));
             }
             EngineState::NotAvailable => rows.push(format!("{:<10} {NOT_AVAILABLE}", e.id)),
         }

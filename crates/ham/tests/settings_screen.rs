@@ -184,7 +184,7 @@ fn row_of(app: &App, label: &str) -> String {
 fn goto(app: &mut App, clock: &mut Clock, label: &str) {
     // From the top: the mark may be below the row.
     step(app, clock, KeyCode::Home);
-    // The registry rows, the five of the engine and the locked line, and two spare.
+    // The registry rows, the six of the engine, the locked line and one spare.
     for _ in 0..(ROWS.len() + 8) {
         if row_label(&format!(" {}", marked(app))).as_deref() == Some(label) {
             return;
@@ -194,9 +194,8 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
     panic!("the mark never reached {label}:\n{}", screen(app));
 }
 
-/// The height of the window that holds the whole list of the Settings screen.
-// Added one row, the delivery note one, reading a stopped session's storage back one, the update notice. Added one row, the earlier records. Added one row, the prompt as the goal, and one more, prompt help.
-const WHOLE_LIST_ROWS: u16 = 82;
+/// The fixture that holds the whole list: 69 client rows, 6 engine rows, 6 headings, a locked row, and a title, notice and footer.
+const WHOLE_LIST_ROWS: u16 = 85;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -224,11 +223,12 @@ fn screen_text(app: &App, w: u16, h: u16) -> String {
     out
 }
 
-const CLINE_ROWS: [&str; 5] = [
+const CLINE_ROWS: [&str; 6] = [
     "Reasoning effort",
     "Command time limit",
     "Compaction",
     "Compaction trigger",
+    "Context window",
     "Tools switched off",
 ];
 
@@ -280,6 +280,51 @@ fn the_screen_draws_the_engine_group_between_the_run_rows_and_the_interface_rows
     // Reading changes nothing and makes no folder.
     assert_eq!(w.read(), OWNER);
     assert!(!w.root.join("cfg/ham/engines").exists());
+}
+
+#[test]
+fn i16_d287bfix_settings_screen_edits_and_unsets_the_context_window() {
+    let w = World::new("eng-context-window", Some(OWNER));
+    let (mut app, mut clock) = open(&w);
+    let label = "Context window";
+    let original = row_of(&app, label);
+    assert!(original.contains("max") && original.contains("default"));
+    goto(&mut app, &mut clock, label);
+
+    let key = "context.window_tokens";
+    for (input, expected) in [
+        ("max", serde_json::json!("max")),
+        ("32000", serde_json::json!(32_000)),
+    ] {
+        assert!(step(&mut app, &mut clock, KeyCode::Enter).is_empty());
+        for _ in 0.."max".len() {
+            // Clear the previous value if present.
+            step(&mut app, &mut clock, KeyCode::Backspace);
+        }
+        type_in(&mut app, &mut clock, input);
+        let effects = step(&mut app, &mut clock, KeyCode::Enter);
+        assert!(feed(&mut app, &w, effects).is_empty());
+        let reading = ham_core::engine_file::read_text(&w.read_engine(), "cline");
+        assert_eq!(
+            reading.config.as_ref().and_then(|c| c.get(key)),
+            Some(&expected)
+        );
+        assert!(row_of(&app, label).contains("file"));
+        assert_eq!(
+            value_of(&app, label),
+            if input == "max" {
+                "max"
+            } else {
+                "32000 tokens"
+            }
+        );
+    }
+
+    let effects = step(&mut app, &mut clock, KeyCode::Char('u'));
+    assert!(feed(&mut app, &w, effects).is_empty());
+    assert!(!w.read_engine().contains("window_tokens"));
+    assert!(row_of(&app, label).contains("default"));
+    assert_eq!(w.read(), OWNER);
 }
 
 #[test]
@@ -510,7 +555,7 @@ fn the_locked_line_text_equals_the_harness_protocol_table() {
         assert_eq!((client.label, client.reason), (table.label, table.reason));
     }
     // The screen's registry rows are untouched by the new group.
-    assert_eq!(ROWS.len(), 67);
+    assert_eq!(ROWS.len(), 69);
 }
 
 // ---- the OpenCode group -------------------------------------------------------------------------------------------------------

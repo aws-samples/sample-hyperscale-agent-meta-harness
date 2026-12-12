@@ -250,14 +250,16 @@ pub fn sentences(read: &Reported, engine: &str) -> Vec<String> {
 }
 
 /// Says the compactions of the answered prompt `result`: one notice and one log line per sentence ([`sentences`]), in order. An answer
-/// without a readable compaction says nothing.
-pub fn say(collector: &DirectCollector, result: &Value) {
+/// without a readable compaction says nothing. Returns whether the answer reported one (issue 1301: the next prompt then names the file
+/// that keeps the request, `kept_request.rs`).
+pub fn say(collector: &DirectCollector, result: &Value) -> bool {
     let reported = read(result);
     if reported.entries.is_empty() {
-        return;
+        return false;
     }
     for sentence in sentences(&reported, collector.engine_label()) {
         collector.record_note(NOTE_REASON, &sentence);
         collector.log_line(&format!("direct turn compaction: {sentence}"));
     }
+    true
 }

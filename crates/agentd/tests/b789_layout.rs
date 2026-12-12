@@ -220,14 +220,73 @@ fn b789_every_engine_the_build_has_a_profile_for_declares_its_kill_switches() {
     for name in bundled_names() {
         let k: &KillSwitches = kill_switches(name)
             .unwrap_or_else(|| panic!("engine {name} has a profile and no kill-switch table"));
-        if matches!(name, "cline" | "opencode") {
+        if matches!(name, "cline" | "opencode" | "codex") {
             assert!(
-                !k.env.is_empty() || !k.locked.is_empty(),
+                !k.env.is_empty() || !k.locked.is_empty() || !k.config.is_empty(),
                 "{name}: telemetry and self-update are off by something"
             );
         }
     }
     assert!(kill_switches("an-engine-with-no-table").is_none());
+}
+
+/// Issue 524 (X1, X2): Codex's switches are keys of the locked `config.toml` agentd writes into `CODEX_HOME`; the table requires the
+/// analytics, the three OpenTelemetry exporters, the update check and the feedback upload off, each with the value the file must hold.
+#[test]
+fn i524_the_codex_kill_switch_table_requires_the_locked_config() {
+    let k = kill_switches("codex").expect("codex has a kill-switch table");
+    assert!(k.locked.is_empty(), "{k:?}");
+    for (key, want) in [
+        ("analytics.enabled", "false"),
+        ("otel.exporter", "\"none\""),
+        ("otel.metrics_exporter", "\"none\""),
+        ("otel.trace_exporter", "\"none\""),
+        ("check_for_update_on_startup", "false"),
+        ("feedback.enabled", "false"),
+    ] {
+        assert!(
+            k.config.contains(&(key, want)),
+            "codex: the table does not require {key} = {want}: {:?}",
+            k.config
+        );
+    }
+    // A launch whose CODEX_HOME holds no config is refused by name, as one with no table is (its variable set, so the file decides).
+    let home = common::scratch("i524-kill-none");
+    let env = BTreeMap::from([
+        ("CODEX_HOME".to_string(), home.display().to_string()),
+        (
+            "CODEX_ACP_PROMPT_SUGGESTIONS".to_string(),
+            "false".to_string(),
+        ),
+    ]);
+    let err = check_kill_switches("codex", &env, None).unwrap_err();
+    assert!(err.contains("config.toml of codex"), "{err}");
+}
+
+/// X2: the adapter's prompt suggestions (a model call of codex-acp 2.13.0 that `CODEX_ACP_PROMPT_SUGGESTIONS=false` turns off, read in the
+/// pinned bundle) are off by a variable of the profile's `[env]`, which the table requires in every launch.
+#[test]
+fn i524_codex_launches_carry_the_adapters_prompt_suggestions_switch_off() {
+    let k = kill_switches("codex").unwrap();
+    assert!(
+        k.env.contains(&("CODEX_ACP_PROMPT_SUGGESTIONS", "false")),
+        "{:?}",
+        k.env
+    );
+    let profile = bundled_profile(known_engine("codex").unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        profile
+            .env
+            .get("CODEX_ACP_PROMPT_SUGGESTIONS")
+            .map(String::as_str),
+        Some("false")
+    );
+    let home = common::scratch("i524-kill-env");
+    let env = BTreeMap::from([("CODEX_HOME".to_string(), home.display().to_string())]);
+    let err = check_kill_switches("codex", &env, None).unwrap_err();
+    assert!(err.contains("CODEX_ACP_PROMPT_SUGGESTIONS"), "{err}");
 }
 
 #[test]

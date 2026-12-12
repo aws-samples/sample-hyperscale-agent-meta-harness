@@ -378,15 +378,175 @@ fn with_backend(mut v: Value, kind: &str, backend: Option<&str>) -> Value {
     v
 }
 
+/// What a notice tells the coordinator (issue 1304): `Ready` (the run delivered a zip, so its own check can start), `NotReady` (nothing to
+/// act on yet: a held run, a session the stage starts again by itself, a zip that may still come) or `Blocker` (the run needs the
+/// coordinator: it stalled, paused, waits for an answer, or ended without a usable zip). It never moves a hold, certifies a result or
+/// stands for an outcome label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readiness {
+    Ready,
+    NotReady,
+    Blocker,
+}
+
+impl Readiness {
+    /// The word of the JSON line: `ready`, `not_ready`, `blocker`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Readiness::Ready => "ready",
+            Readiness::NotReady => "not_ready",
+            Readiness::Blocker => "blocker",
+        }
+    }
+
+    /// The words of the plain line: `ready`, `not ready`, `blocker`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Readiness::Ready => "ready",
+            Readiness::NotReady => "not ready",
+            Readiness::Blocker => "blocker",
+        }
+    }
+}
+
+/// The notice of a transition (issue 1304): readiness or a blocker, and one sentence that says what the coordinator does next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub readiness: Readiness,
+    pub text: String,
+}
+
+/// The exception of a resume, in the notice of a paused or stalled run: a resume cannot carry the files a start uploaded.
+const RESUME_UPLOADS: &str =
+    "a run started with uploaded files: ham continue <runId> with the same --attach";
+
+/// The Unix milliseconds of a ULID's time part (its first ten characters), or `None` for a text that is no ULID.
+pub fn record_ms(id: &str) -> Option<u64> {
+    if !harness_protocol::common::is_ulid(id) {
+        return None;
+    }
+    const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    id.bytes().take(10).try_fold(0u64, |ms, c| {
+        let digit = CROCKFORD.iter().position(|d| *d == c)?;
+        Some((ms << 5) | digit as u64)
+    })
+}
+
+/// Whether the record whose ULID is `id` is at least `age` old at `now_ms` (Unix milliseconds); `false` for an id that is no ULID. A watch
+/// reads the age of a status from its record, so a run that ended long before the watch started is judged by when it ended.
+pub fn record_older_than(id: &str, now_ms: u64, age: std::time::Duration) -> bool {
+    let age_ms = u64::try_from(age.as_millis()).unwrap_or(u64::MAX);
+    record_ms(id).is_some_and(|at| now_ms >= at.saturating_add(age_ms))
+}
+
 impl Transition {
-    /// `{"session": <name>, "transition": {...}}`.
+    /// `<runId>:<transitionId>` (issue 1304): the key of this transition's notice, the text `--ack` takes. Both parts are ULIDs of the
+    /// stage's records, so every read of the same stage gives the same key, and a coordinator that dedupes its downstream check on it
+    /// starts that check once however often the notice is printed again.
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.run_id, self.transition_id)
+    }
+
+    /// The notice of this transition (issue 1304). `late` says that the settle time passed since the status was recorded (or since this
+    /// watch first saw it): a zip that is still missing then will not come, and the run ended without a usable artifact.
+    pub fn notice(&self, late: bool) -> Notice {
+        let run = &self.run_id;
+        let snapshot = format!("ham pull {run} --snapshot downloads its latest saved copy");
+        let no_zip = self.missing.iter().any(|m| m == "zip");
+        let zip_words = || match (&self.zip, no_zip, late) {
+            (Some(z), _, _) => format!("zip {} is there", z.artifact_id),
+            (None, true, false) => "its zip is not there yet".to_string(),
+            _ => format!("it ended without a zip: {snapshot}"),
+        };
+        let (readiness, text) = match self.kind {
+            Kind::Held => (
+                Readiness::NotReady,
+                format!(
+                    "{}; the stage starts it then, and this notice does not start it; {} follows it",
+                    self.reason.as_deref().unwrap_or("held"),
+                    self.next
+                ),
+            ),
+            Kind::Lost => (
+                Readiness::NotReady,
+                format!(
+                    "the stage starts a new session by itself when the run has time left: from the files it read back from the lost session's storage when its checks leave no doubt, else from its latest saved copy, else from the run's first files; otherwise the run ends, which is a transition of its own; {} follows it",
+                    self.next
+                ),
+            ),
+            Kind::Waiting => (
+                Readiness::Blocker,
+                format!("the run waits for an answer; {} shows the question", self.next),
+            ),
+            Kind::Complete => match (&self.zip, late) {
+                (Some(z), _) => (
+                    Readiness::Ready,
+                    format!(
+                        "the run delivered zip {}; {} downloads it, and your own review and checks decide what it is worth",
+                        z.artifact_id, self.next
+                    ),
+                ),
+                (None, false) => (
+                    Readiness::NotReady,
+                    "the run is complete and its zip is not there yet; read the session again before you act".to_string(),
+                ),
+                (None, true) => (
+                    Readiness::Blocker,
+                    format!("the run ended without a zip; {snapshot}"),
+                ),
+            },
+            Kind::Stalled => (
+                Readiness::Blocker,
+                format!("the run stalled before its work was done; {}; {} continues it ({RESUME_UPLOADS})", zip_words(), self.next),
+            ),
+            Kind::Paused => (
+                Readiness::Blocker,
+                format!("the run paused before its work was done; {}; {} continues it ({RESUME_UPLOADS})", zip_words(), self.next),
+            ),
+            Kind::Blocked => (Readiness::Blocker, format!("the run is blocked and delivered nothing; {snapshot}")),
+            Kind::UsageLimited => (
+                Readiness::Blocker,
+                format!("the run stopped at a usage limit and delivered nothing; {snapshot}"),
+            ),
+            Kind::BudgetLimited => (
+                Readiness::Blocker,
+                format!("the run stopped at its budget and delivered nothing; {snapshot}"),
+            ),
+            Kind::Cleared => (Readiness::Blocker, format!("the run was cleared and delivered nothing; {snapshot}")),
+            Kind::Stopped => (Readiness::Blocker, format!("the run was stopped and delivered nothing; {snapshot}")),
+        };
+        Notice { readiness, text }
+    }
+
+    /// [`Transition::json_on`] with the notice of `late` (issue 1304).
+    pub fn json_at(&self, session: &str, backend: Option<&str>, late: bool) -> Value {
+        let mut v = self.bare_json(session);
+        if let Some(alias) = backend {
+            v["transition"]["backend"] = json!(alias);
+        }
+        let n = self.notice(late);
+        v["transition"]["notice"] = json!({"readiness": n.readiness.word(), "text": n.text});
+        v
+    }
+
+    /// [`Transition::plain_on`] with the notice of `late` (issue 1304).
+    pub fn plain_at(&self, session: &str, backend: Option<&str>, late: bool) -> String {
+        self.line_of(session, backend, late)
+    }
+
+    /// `{"session": <name>, "transition": {...}}`, with the key and the notice of a status recorded within its settle time.
     pub fn json(&self, session: &str) -> Value {
+        self.json_at(session, None, false)
+    }
+
+    fn bare_json(&self, session: &str) -> Value {
         let mut t = json!({
             "runId": self.run_id,
             "transitionId": self.transition_id,
             "kind": self.kind.word(),
             "next": self.next,
             "ack": self.ack_command(session),
+            "key": self.key(),
         });
         for (k, v) in [
             ("reason", &self.reason),
@@ -410,10 +570,7 @@ impl Transition {
 
     /// The command that acknowledges it.
     pub fn ack_command(&self, session: &str) -> String {
-        format!(
-            "ham watch --session {session} --ack {}:{}",
-            self.run_id, self.transition_id
-        )
+        format!("ham watch --session {session} --ack {}", self.key())
     }
 
     /// One plain line: the session, the run, the kind and the id, then what the records say and the next command.
@@ -423,16 +580,16 @@ impl Transition {
 
     /// [`Transition::json`] of a watch over several backends (issue 1271): `backend` adds the member `backend`; `None` gives the same bytes.
     pub fn json_on(&self, session: &str, backend: Option<&str>) -> Value {
-        let mut v = self.json(session);
-        if let Some(alias) = backend {
-            v["transition"]["backend"] = json!(alias);
-        }
-        v
+        self.json_at(session, backend, false)
     }
 
     /// [`Transition::plain`] of a watch over several backends (issue 1271): `backend` adds ` on <alias>` after the run id; `None` gives the
     /// same bytes.
     pub fn plain_on(&self, session: &str, backend: Option<&str>) -> String {
+        self.plain_at(session, backend, false)
+    }
+
+    fn line_of(&self, session: &str, backend: Option<&str>, late: bool) -> String {
         let mut s = format!(
             "session {session}: run {}{} {} (transition {})",
             self.run_id,
@@ -458,6 +615,8 @@ impl Transition {
         if !self.missing.is_empty() {
             s.push_str(&format!("; not there yet: {}", self.missing.join(", ")));
         }
+        let n = self.notice(late);
+        s.push_str(&format!("; {}: {}", n.readiness.label(), n.text));
         s.push_str(&format!(
             "; next: {}; acknowledge: {}",
             self.next,
@@ -465,6 +624,28 @@ impl Transition {
         ));
         s
     }
+}
+
+/// Issue 1304: what a start says about the watch session its run joined, on standard error beside the start line: the session, the layer
+/// that named it (`--session`, or the setting `run.watch_session`) and the command that reports the run. `from_file` is true when the
+/// setting named it.
+pub fn joined_line(session: &str, from_file: bool) -> String {
+    let by = if from_file {
+        "run.watch_session"
+    } else {
+        "--session"
+    };
+    format!(
+        "ham: the run joined watch session {session} ({by}); ham watch --session {session} reports it"
+    )
+}
+
+/// Issue 1304: the line after the refusal of a stage that predates session watches, for a start whose session the setting named: the start
+/// line had no `--session` to drop, so the line names the key and how to start without it. `None` for a start whose `--session` named it.
+pub fn setting_refused_line(code: &str, from_file: bool) -> Option<String> {
+    (from_file && code == "stage-predates-session-watch").then(|| {
+        "ham: the session came from run.watch_session; run ham config unset run.watch_session to start without a session on this stage".to_string()
+    })
 }
 
 /// A run of the session the watch found: `registered`.

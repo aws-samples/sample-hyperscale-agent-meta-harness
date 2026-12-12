@@ -308,6 +308,28 @@
         }
       ]
     },
+    "DirectChainRoute": {
+      "additionalProperties": false,
+      "description": "Protocol 1.85.0: one route of the chain of vendors of a run (`DirectInvocationRequest.contentFilterChain`): a route of the\nnext vendor's model that the session moves to when the provider's content filter blocked every model of the vendor it was on, and the\nids of the routes of `failover` that the session leaves out once it is on that route's model, because the switch between their model and\nthis one was not measured. The control plane builds the list from `engine/catalog/models.json`; agentd never reads the catalog.",
+      "properties": {
+        "leavesOut": {
+          "default": [],
+          "description": "Ids of routes of `failover` that the session leaves out after it moved onto `route`'s model. Empty: it leaves none out.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "route": {
+          "$ref": "#/$defs/DirectModelSpec",
+          "description": "The route: a model id with its Region and limits, as in `failover`."
+        }
+      },
+      "required": [
+        "route"
+      ],
+      "type": "object"
+    },
     "DirectCopyFailure": {
       "description": "Why a copy of the work could not be saved (protocol 1.70.0), as the summary records it for the last failed copy of a session. The\nworker reads it from the failure's own error text; a failure it cannot place is `other`.",
       "oneOf": [
@@ -935,6 +957,13 @@
         "agentId": {
           "description": "[`DIRECT_AGENT_ID`].",
           "type": "string"
+        },
+        "contentFilterChain": {
+          "description": "Protocol 1.85.0: the routes of the chain of vendors, in the order agentd may take them when the provider's content filter\nblocked every model of the vendor the session was on and no route of `failover` of that vendor is left: the first model's own route,\nthen its other profiles, then the next model's. Each has a smoke record in `engine/catalog/models.json`; the session credentials cover\nexactly these routes besides `model` and `failover`. Absent or empty: the run has no step to another vendor. At most\n[`MAX_DIRECT_ROUTES`]; none repeats `model` or another route of the chain. A route may also be one of `failover` (the failover list of\na model that holds the next vendor's model already, for example the OpenCode lists): agentd then has one route for both. A worker\nimage that predates the member refuses a body that holds it, so run-session leaves it out for such an image (the image table,\n`image_rows`).",
+          "items": {
+            "$ref": "#/$defs/DirectChainRoute"
+          },
+          "type": "array"
         },
         "credentials": {
           "$ref": "#/$defs/ProcessCredentials",

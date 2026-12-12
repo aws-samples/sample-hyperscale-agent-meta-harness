@@ -190,6 +190,46 @@ pub fn failover_specs_in(
     catalog.failover_routes_for(engine, model, sharing)
 }
 
+/// Issue 277: the chain of vendors of a run of `engine` on `model` (`Catalog::content_filter_chain_for`): each member with its routes and the
+/// ids of the failover routes the session leaves out once it is on that member. The failover routes are not part of it, and the chain is
+/// empty for a model whose row names no next vendor, so the run ends at a content filter as it did.
+pub fn content_filter_chain_for(
+    engine: Engine,
+    model: &str,
+    sharing: bool,
+) -> Vec<ham_core::models::ChainStep> {
+    content_filter_chain_in(builtin_catalog(), engine, model, sharing)
+}
+
+/// [`content_filter_chain_for`] over any catalog.
+pub fn content_filter_chain_in(
+    catalog: &Catalog,
+    engine: Engine,
+    model: &str,
+    sharing: bool,
+) -> Vec<ham_core::models::ChainStep> {
+    catalog.content_filter_chain_for(engine, model, sharing)
+}
+
+/// Issue 277: the invocation's `contentFilterChain` for a chain: one entry for each route of each member, in order, with the ids that the
+/// member's step leaves out. At most [`harness_protocol::direct::MAX_DIRECT_ROUTES`] entries; a chain that would hold more is cut at the limit.
+pub fn chain_routes(
+    steps: &[ham_core::models::ChainStep],
+) -> Vec<harness_protocol::direct::DirectChainRoute> {
+    steps
+        .iter()
+        .flat_map(|s| {
+            s.routes
+                .iter()
+                .map(|r| harness_protocol::direct::DirectChainRoute {
+                    route: r.clone(),
+                    leaves_out: s.leaves_out.clone(),
+                })
+        })
+        .take(harness_protocol::direct::MAX_DIRECT_ROUTES)
+        .collect()
+}
+
 pub async fn prepare<S, T, M, R, B, P>(deps: &Deps<S, T, M, R, B, P>, run_id: &str) -> Res<Prepared>
 where
     S: Store,

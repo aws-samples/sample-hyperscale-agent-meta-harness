@@ -1,6 +1,85 @@
 {
   "components": {
     "schemas": {
+      "AccountLimit": {
+        "description": "One applied quota of the stage's own account and the count in use against it.",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "code": {
+            "description": "The quota code.",
+            "type": "string"
+          },
+          "inUse": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The count in use; absent for a limit the stage does not count."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LimitKind"
+          },
+          "period": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuotaPeriod"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The period Service Quotas answered for the quota (its `Period`); absent for a quota without one, such as the sessions at once."
+          },
+          "reason": {
+            "description": "Why the value was not read; present for `unread`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "region": {
+            "type": "string"
+          },
+          "service": {
+            "description": "The Service Quotas service code.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/UseState"
+          },
+          "unit": {
+            "description": "The unit Service Quotas answered for the quota (its `Unit`, such as `None` for a count); absent when it named none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "The applied value; present when read.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "service",
+          "code",
+          "account",
+          "region",
+          "state"
+        ],
+        "type": "object"
+      },
       "Admission": {
         "description": "Whether new messages are admitted. It closes once, in the seal (or at finalize or cancel), and never opens again.",
         "enum": [
@@ -1057,6 +1136,43 @@
           }
         ]
       },
+      "InUse": {
+        "description": "The count in use against an [`AccountLimit`].",
+        "properties": {
+          "atLeast": {
+            "description": "The count is a lower bound: the stage stopped counting at a page limit. Left out when false.",
+            "type": "boolean"
+          },
+          "count": {
+            "description": "The count; present when read.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "Why the count was not read; present for `unread`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Where the count comes from, in words.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/UseState"
+          }
+        },
+        "required": [
+          "state",
+          "source"
+        ],
+        "type": "object"
+      },
       "InputAccepted": {
         "description": "The reply to [`InputAnswer`]: 202 `queued` or `re-queued`, 200 `already-queued`. Queued means the answer is in the run's control queue,\nnot that Cline has taken it: the `input-received` event says so.",
         "properties": {
@@ -1126,6 +1242,47 @@
         ],
         "type": "string"
       },
+      "LimitKind": {
+        "description": "What a limit counts.",
+        "oneOf": [
+          {
+            "const": "sessions",
+            "description": "The sessions that work at once; one run is one session, so it caps the runs that work at once.",
+            "type": "string"
+          },
+          {
+            "const": "session-starts",
+            "description": "The sessions that may start in the period of the quota ([`AccountLimit::period`]).",
+            "type": "string"
+          }
+        ]
+      },
+      "LimitsResponse": {
+        "description": "`GET /v1/limits` (protocol 1.85.0, issue 1283).",
+        "properties": {
+          "limits": {
+            "default": [],
+            "description": "The account's limits of sessions, in the stage's Region.",
+            "items": {
+              "$ref": "#/components/schemas/AccountLimit"
+            },
+            "type": "array"
+          },
+          "partial": {
+            "description": "Some of the caller's active runs were not looked at (a time or page limit, a read that failed): `throttled` may lack some. Left out when false.",
+            "type": "boolean"
+          },
+          "throttled": {
+            "default": [],
+            "description": "The caller's active runs whose current session holds a throttled retry, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/ThrottledRun"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "ListArtifactsResponse": {
         "properties": {
           "artifacts": {
@@ -1172,6 +1329,46 @@
         },
         "required": [
           "runs"
+        ],
+        "type": "object"
+      },
+      "MeasuredUse": {
+        "description": "The use the stage measured of a tokens-per-minute quota (`ModelQuota.use`).",
+        "properties": {
+          "reason": {
+            "description": "Why it was not read; present for `unread`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Where the number comes from, in words: the metric, its namespace and dimension, the Region and the account.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/UseState"
+          },
+          "tokensPerMinute": {
+            "description": "The tokens per minute of the highest minute of the window; present when read (0 when the window holds no data).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "windowMinutes": {
+            "description": "The minutes the window covers.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "state",
+          "windowMinutes",
+          "source"
         ],
         "type": "object"
       },
@@ -1516,6 +1713,17 @@
           "state": {
             "$ref": "#/components/schemas/QuotaState"
           },
+          "use": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeasuredUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.85.0 (issue 1283): the use the stage measured of the quota, with its source ([`crate::limits::MeasuredUse`]). Left out when\nthe stage did not measure it, so a quota without it is byte for byte one of 1.84.0."
+          },
           "value": {
             "description": "The value Service Quotas answered, in tokens per minute, as a whole number; present when the quota was read.",
             "format": "uint64",
@@ -1791,6 +1999,25 @@
             "type": "string"
           }
         ]
+      },
+      "QuotaPeriod": {
+        "description": "The period of a quota as Service Quotas answers it (`Period` of GetServiceQuota): `value` of `unit`.",
+        "properties": {
+          "unit": {
+            "description": "The unit in lower case: `second`, `minute`, `hour`, `day`, `week`, `millisecond` or `microsecond` (Service Quotas' `PeriodUnit`).",
+            "type": "string"
+          },
+          "value": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "value",
+          "unit"
+        ],
+        "type": "object"
       },
       "QuotaState": {
         "description": "Issue 1212: what the stage knows of a quota.",
@@ -2848,6 +3075,13 @@
               "null"
             ]
           },
+          "contentFilterOtherVendor": {
+            "description": "Protocol 1.85.0: `false` switches off the step to the next vendor's model after the provider's content filter blocked every\nmodel of the vendor the run was on, from the user's `run.content_filter_other_vendor`. Otherwise the worker moves the run to the model\n`engine/catalog/models.json` names for the model the run chose (GPT-6.2 Sol for Claude Opus 5.5 and Claude Sonnet 5.5), records the\nswitch and goes on. Absent (the default) and `true` leave the step on; only `false` is ever sent or stored, so a request that keeps\nthe default is byte for byte the request of protocol 1.84.0. `contentFilterSwitch: false` ends the run at the first block and so\nswitches both moves off. A stage that predates the member refuses a request that holds it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "contentFilterSwitch": {
             "description": "Protocol 1.73.0 (issue 1151): `false` switches off the move to another model of the same vendor after the provider's content filter\nblocked a response, from the user's `run.content_filter_switch`. Otherwise the worker answers such a block with no resume on the\nblocked model and switches the session to the first failover route, in the request's order, of another model of the same vendor.\nWith `false` the run ends on the provider, as in the releases before. Absent (the default) and `true` leave the switch on; only\n`false` is ever sent or stored, so a request that keeps the default is byte for byte the request of protocol 1.70.0. A stage that\npredates the member refuses a request that holds it.",
             "type": [
@@ -3301,6 +3535,46 @@
           }
         ]
       },
+      "ThrottledRun": {
+        "description": "One of the caller's active runs whose current session holds a throttled provider retry.",
+        "properties": {
+          "lastAt": {
+            "description": "When the newest throttled retry was written (RFC 3339).",
+            "type": "string"
+          },
+          "model": {
+            "description": "The model id the session is on; absent when its events do not name it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retries": {
+            "description": "The throttled retries of the session, from the first.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "session": {
+            "description": "The number of the session.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "runId",
+          "retries",
+          "lastAt"
+        ],
+        "type": "object"
+      },
       "Upload": {
         "additionalProperties": false,
         "description": "One file of `uploads`: what `ham` puts at [`crate::store::s3::upload_key`] before the run starts.",
@@ -3390,6 +3664,21 @@
         ],
         "type": "object"
       },
+      "UseState": {
+        "description": "Whether a number was read.",
+        "oneOf": [
+          {
+            "const": "read",
+            "description": "The stage read the number.",
+            "type": "string"
+          },
+          {
+            "const": "unread",
+            "description": "The stage could not read it; `reason` says why. Nothing is refused for it.",
+            "type": "string"
+          }
+        ]
+      },
       "WatchAckRequest": {
         "additionalProperties": false,
         "description": "The body of `POST /v1/runs/{runId}/watch/ack`: the session the reader watches and the id of the transition it acknowledges (a ULID:\nthe id of the record the transition comes from). A member the service does not know is refused.",
@@ -3466,7 +3755,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.84.0"
+    "version": "1.85.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
@@ -3745,6 +4034,53 @@
           }
         ],
         "summary": "Check a start without starting it: the body of a start in, every repository refusal the start would get out; nothing is written (direct stage only)"
+      }
+    },
+    "/v1/limits": {
+      "get": {
+        "operationId": "listLimits",
+        "parameters": [
+          {
+            "description": "throttled: the caller's throttled runs alone, with no account limit and no read of Service Quotas or CloudWatch.",
+            "in": "query",
+            "name": "only",
+            "required": false,
+            "schema": {
+              "enum": [
+                "throttled"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sigv4": []
+          }
+        ],
+        "summary": "The applied session quotas of the stage's account with the count in use, and the caller's active runs a throttled retry holds back (issue 1283)"
       }
     },
     "/v1/models": {

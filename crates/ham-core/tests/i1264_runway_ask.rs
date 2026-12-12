@@ -1,5 +1,5 @@
 //! Issue 1264: the client setting `run.runway_ask_hours` and the ask for new work that `ham runs` prints when the runway of a deployment
-//! falls below it. The row is the one before the last of the registry: whole hours from 0 to the longest time one run may be given, 24 by default, 0
+//! falls below it. The row is the third from the end of the registry: whole hours from 0 to the longest time one run may be given, 24 by default, 0
 //! off; it rides in no request and `ham runs` is its one reader. The ask (`ham_core::runway::ask`) is a pure function of the runway value
 //! and the setting: no clock, no I/O and no text member of a row. Each case builds its rows from JSON as `GET /v1/runs` sends them and fixes
 //! the time now, so no test reads a clock.
@@ -89,18 +89,18 @@ fn one_working(ago: i64) -> Vec<RunRow> {
 #[test]
 fn i1264_the_ask_setting_is_the_last_row_of_the_registry() {
     let key = Key::lookup("run.runway_ask_hours").expect("the registry knows run.runway_ask_hours");
-    assert_eq!(Key::ALL.len(), 67);
-    assert_eq!(ROWS.len(), 67);
-    assert_eq!(KEYS.len(), 67);
-    // The row of the same ticket follows it, the newest.
+    assert_eq!(Key::ALL.len(), 69);
+    assert_eq!(ROWS.len(), 69);
+    assert_eq!(KEYS.len(), 69);
+    // The row of the same ticket follows it, then the row of the watch session (issue 1304), the newest.
     assert_eq!(
-        Key::ALL[Key::ALL.len() - 2],
+        Key::ALL[Key::ALL.len() - 3],
         key,
-        "the row before the newest"
+        "the second row before the newest"
     );
-    assert_eq!(ROWS[ROWS.len() - 2].key, key);
+    assert_eq!(ROWS[ROWS.len() - 3].key, key);
     assert_eq!(
-        KEYS[KEYS.len() - 2],
+        KEYS[KEYS.len() - 3],
         ("run.runway_ask_hours", "run.runway_ask_hours")
     );
     let row = key.row();

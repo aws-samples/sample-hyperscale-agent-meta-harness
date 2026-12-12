@@ -2,9 +2,9 @@
 
 ## Purpose
 
-One engine profile per engine, `<name>.toml`: launch argv per transport, environment, optional config
-emitters, `hiddenPaths`, the binary pin, the qualification gate and its K rows with pass values. The
-profiles here are `cline`, `fake-acp` and `opencode`.
+One engine profile per engine, `<name>.toml`: launch argv per transport, environment, optional config emitters,
+`hiddenPaths`, the binary pin, the qualification gate and its K rows with pass values. The profiles here are
+`cline`, `codex`, `fake-acp` and `opencode`.
 
 ## Ownership
 
@@ -33,8 +33,8 @@ validates profiles.
   launch (`agentd::engine::direct::direct_launch_argv`; the microVM is the boundary, no permission
   request reaches the client). `crates/harness-core/tests/real_profiles.rs` pins the profile's argv
   and `crates/agentd/tests/direct_launch.rs` the direct launch.
-- `crates/harness-core/tests/real_profiles.rs` also pins the binary hashes: the `cline` and
-  `opencode` profiles carry the SHA-256 values of `engine/lock.toml`. `crates/harness-core/tests/b792_engine_pin.rs` holds the OpenCode release to one
+- `crates/harness-core/tests/real_profiles.rs` also pins the binary hashes: the `cline`,
+  `opencode` and `codex` profiles carry the SHA-256 values of `engine/lock.toml`. `crates/harness-core/tests/b792_engine_pin.rs` holds the OpenCode release to one
   fact in four places
   and requires a release with the `/goal` command (2.2.1 or later).
 - `hiddenPaths` are repo-relative; `agentd` hides the union across every profile.
@@ -53,6 +53,22 @@ validates profiles.
   configuration (`OPENCODE_CONFIG_CONTENT`) once the modules ran, so no file the engine can write decides which tools it has
   (`crates/agentd/src/engine/opencode.rs`, `finalize_env`). Its `hiddenPaths` name every file the engine reads its project configuration from
   (`opencode.json`, `opencode.jsonc`, `.opencode/**`); the launch also closes project configuration in the engine itself.
+- `codex.toml` launches Codex through its ACP adapter codex-acp: `[transports.acp] argv` is the image's pinned Node
+  (`/opt/harness/gate-tools/lang/bin/node`) and the adapter's bundle (`/opt/harness/engine/codex-acp/index.js`, mode 0444). The pair has two
+  artifacts and `[binary]` holds one path and one hash, so `[binary]` pins the bundle (the program the launch runs, `engine/lock.toml`
+  `[codex-acp] bundleSha256`; `version` is the adapter's, which it reports as `agentInfo.version`), and `[env] CODEX_PATH` names the Codex binary
+  the adapter starts, `/opt/harness/bin/codex`, whose hash is pinned in `engine/lock.toml` `[codex]`, `engine/sources/codex.toml` and the image's
+  `sha256sum -c` line, not in the profile. `crates/harness-core/tests/i524c_codex_profile.rs` holds the profile to all of them and fails when one
+  moves alone. `[env]` also sets `CODEX_HOME = {dataDir}/codex`, `NO_BROWSER = 1`, `INITIAL_AGENT_MODE = agent-full-access` and
+  `CODEX_ACP_PROMPT_SUGGESTIONS = false` (the adapter's suggestions of a next prompt, a model call of its own, off) and no credential;
+  `envRemove` removes `AWS_BEARER_TOKEN_BEDROCK`, `OPENAI_API_KEY` and `CODEX_API_KEY`. Its `hiddenPaths` is `.codex/**`, the folder of a
+  project's Codex layers; it joins the union, so it is hidden from the runs of every engine. Its `[mcp]` table names
+  `{dataDir}/settings/codex-tools.json`, `templates/mcp-codex.json` (a Codex `mcp_servers` entry: `url`, `enabled`, `tool_timeout_sec = 120`)
+  and 16,000 characters. The rows are QG-X: `K0-X`, `K1-X`, `K3-X`, `K5-X`, `K6-X`, `K7-X`, `K10-X`, `K13-X`, `K16-X`, with `K0-X`, `K5-X` and
+  `K16-X` local. The file makes `codex` a known engine name in every build, but Codex is not selectable until `engine/catalog/models.json`
+  has Codex rows with passing smoke records (control-api `supported_engines`), and the client lists it as not available
+  (`crates/ham-core/src/engines.rs`). agentd's Codex arm (`crates/agentd/src/engine/codex/`) writes the session's `config.toml` and its
+  kill-switch table requires its keys and `CODEX_ACP_PROMPT_SUGGESTIONS=false` in every Codex launch.
 - Neutrality: a profile and its template are where an engine word lives. No tool name, description or input type names an engine
   (`crates/harness-protocol/src/tools.rs`), and no agentd source outside `crates/agentd/src/engine/` does
   (`crates/agentd/tests/engine_neutral.rs`). A second engine gets a table and a template here with no change to the tool table.
@@ -66,7 +82,7 @@ validates profiles.
 ## Verification
 
 ```bash
-scripts/cargo-slot.sh cargo nextest run -p harness-core --test all engine_profile:: real_profiles:: bundled_engines:: profile_mcp::
+scripts/cargo-slot.sh cargo nextest run -p harness-core --test all engine_profile:: real_profiles:: bundled_engines:: profile_mcp:: i524c_codex_profile::
 scripts/cargo-slot.sh cargo nextest run -p harness-protocol --test all mcp_template:: engine_profile::
 ```
 

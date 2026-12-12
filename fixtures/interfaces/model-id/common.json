@@ -1,0 +1,6 @@
+{
+  "about": "The common fixture of the model-id interface of issue 1305: one row in the form producer and consumer agree on (aws-mantle/ before the id).",
+  "rows": [
+    {"id": "aws-mantle/openai.gpt-6.2-sol"}
+  ]
+}

@@ -181,6 +181,7 @@ fn list_with(state: Option<QuotaState>) -> ModelList {
                 state: s,
                 value: (s == QuotaState::Available).then_some(1_000),
                 reason: (s == QuotaState::Unread).then(|| "throttled".to_string()),
+                used: None,
             });
         }
     }

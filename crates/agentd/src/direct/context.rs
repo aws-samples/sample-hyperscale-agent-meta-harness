@@ -2,7 +2,8 @@
 //! work tree, so that nothing in it can reach the end commit, the snapshots, the zip or the pull request. It holds the original
 //! prompt (`task.md`, byte for byte) and the digest of the earlier session (`fresh-session-<n>.md`, at most
 //! [`harness_protocol::direct::DIGEST_BUDGET_BYTES`] bytes), for a new engine session to read. A copy of each digest is uploaded
-//! under the run's `agents/direct/` prefix for audit; it is not delivered.
+//! under the run's `agents/direct/` prefix for audit; it is not delivered. Issue 1301: `task.md` is written in the first session too, before
+//! the engine starts, so the engine can re-read the request after it compacts the conversation (`kept_request.rs`).
 //!
 //! agentd runs as root and the engine owns the work tree: the directory is created by root with mode 0755 and its files with
 //! mode 0644, so the engine reads them and cannot change them. A path that already exists as a link, or as anything but a

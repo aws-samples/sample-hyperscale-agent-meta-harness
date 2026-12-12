@@ -378,7 +378,12 @@ impl App {
                 .title(Line::from(format!(" {} ", s(&d.title))));
             f.render_widget(Paragraph::new(detail_lines).block(rule), panel);
         }
-        title_line(f, split.title_over(title), "ham · Runs");
+        // Issue 1283: the caller's runs a throttled retry holds back, in the room the version tag leaves on the title row (`GET /v1/limits`).
+        let title_text = match self.runs_throttle_words(split.title.width) {
+            Some(words) => format!("ham · Runs · {words}"),
+            None => "ham · Runs".to_string(),
+        };
+        title_line(f, split.title_over(title), &title_text);
         let filter = &self.runs_filter;
         let visible = self.runs_visible();
         // The table is a window onto the shown list: its box has a border above and below and a header row, and the rows between hold the runs
@@ -1099,6 +1104,11 @@ impl App {
                 )
             })
         });
+        // Issue 1283: the first throttled retry of the current session takes the banner row under the header while no connection overlay
+        // needs it, before the retries are spent: the header row of an 80-column screen holds the run id and the state and no more.
+        // The words come from what the app kept of the run's events (`App::session_throttled`) and the view the draw holds, so an unchanged screen
+        // copies no view and reads no event.
+        let banner = banner.or_else(|| self.session_throttle(v));
         let notice = self.notice.as_deref().or(self.mouse_hint.as_deref()).map(s);
         // A preview that asks for a typed answer has the cursor; one that waits for Enter alone leaves it in the box.
         let answering = self.armed.as_ref().is_some_and(Armed::wants_cursor);
@@ -1374,6 +1384,44 @@ impl App {
                 Rect::new(area.x, area.y + 1, area.width, 1),
             );
         }
+    }
+
+    /// Issue 1283: `throttled, 1 retry on <model>: ...` while the current session of the run on screen holds throttled retries and the run goes
+    /// on, from its own events (`ham_core::limits::throttle_of`, worked out when they change: `App::session_throttled`); `None` otherwise. The
+    /// banner row of the run screen shows it.
+    fn session_throttle(&self, v: &RunView) -> Option<String> {
+        if v.has_ended() {
+            return None;
+        }
+        let t = self.session_throttled.as_ref()?;
+        let model = t
+            .model
+            .as_deref()
+            .map(|m| format!(" on {}", ham_core::render::model_name(m)))
+            .unwrap_or_default();
+        let retries = if t.retries == 1 {
+            "1 retry".to_string()
+        } else {
+            format!("{} retries", t.retries)
+        };
+        Some(format!(
+            "throttled, {retries}{model}: the provider caps the rate; the run retries, and ham doctor names the limits"
+        ))
+    }
+
+    /// Issue 1283: the words of the caller's throttled runs for the Runs title row of `width` columns, less the name and the version tag's room.
+    fn runs_throttle_words(&self, width: u16) -> Option<String> {
+        // The tag's overlay cuts a title that reaches the cell before its gap (`version_tag::overlay_with`), so that cell is no room either.
+        let room = usize::from(width)
+            .saturating_sub(cols("ham · Runs · ") + 1)
+            .saturating_sub(super::version_tag::reserve_with(
+                width,
+                0,
+                self.update_notice_words().as_ref(),
+            ));
+        (room >= 12)
+            .then(|| ham_core::limits::throttle_banner(&self.throttled, room))
+            .flatten()
     }
 
     /// The header of the chat view from the run's view and detail.

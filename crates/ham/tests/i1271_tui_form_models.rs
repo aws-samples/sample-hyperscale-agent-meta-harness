@@ -84,6 +84,7 @@ fn zero_quota() -> ModelQuota {
         state: QuotaState::Zero,
         value: Some(0),
         reason: None,
+        used: None,
     }
 }
 

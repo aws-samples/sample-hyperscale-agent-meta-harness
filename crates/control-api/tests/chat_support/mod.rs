@@ -261,6 +261,19 @@ pub struct World {
     pub quota_reads: Mutex<Vec<(String, String)>>,
     /// Issue 1212: a quota read never answers.
     pub quota_hangs: AtomicBool,
+    /// Issue 1283: what `Execution::tpm_use` answers, by model id. `None` (the default) reads no metric: the list leaves the member out.
+    pub tpm_use: Mutex<Option<BTreeMap<String, control_api::quota::QuotaRead>>>,
+    /// Issue 1283: a metric read (`Execution::tpm_use`) or an account quota read never answers; the quota read of issue 1212 answers.
+    pub use_hangs: AtomicBool,
+    /// Issue 1283: what `Execution::account_quota` answers, by quota code. `None` (the default) reads no account quota.
+    pub account_quotas: Mutex<Option<BTreeMap<String, control_api::quota::QuotaRead>>>,
+    /// Review of issue 1283: what `Execution::account_quota_of` answers, with the unit and the period, by quota code. `None` (the default) answers
+    /// from `account_quotas`, with no unit and no period.
+    pub account_quotas_of: Mutex<Option<BTreeMap<String, control_api::quota::AccountQuota>>>,
+    /// Review of issue 1283: `list_runs` hands back the runs of every owner, as a store whose partition read went wrong would.
+    pub list_any_owner: AtomicBool,
+    /// Issue 1283: what `Execution::sessions_in_use` answers. `None` (the default) counts nothing.
+    pub sessions: Mutex<Option<control_api::quota::QuotaRead>>,
     /// Issue 1262: the decision items by run (`RUN#<run>` / `DECISIONS#direct`).
     pub decisions: Mutex<BTreeMap<String, harness_protocol::decisions::DecisionsItem>>,
     /// Issue 1262: the reads of a decision item fail for this run.
@@ -519,7 +532,9 @@ impl Store for &World {
             .lock()
             .unwrap()
             .values()
-            .filter(|r| r.owner_principal_arn == owner)
+            .filter(|r| {
+                self.list_any_owner.load(Ordering::SeqCst) || r.owner_principal_arn == owner
+            })
             .cloned()
             .collect();
         rows.sort_by(|a, b| (&b.created_at, &b.run_id).cmp(&(&a.created_at, &a.run_id)));
@@ -1386,6 +1401,67 @@ impl Execution for &World {
     async fn deploy_lock(&self) -> Result<Option<control_api::handler::DeployLock>, StoreError> {
         self.log("deploy_lock");
         self.deploy_lock.lock().unwrap().clone().transpose()
+    }
+    async fn tpm_use(
+        &self,
+        region: &str,
+        model: &str,
+        window_min: u32,
+    ) -> control_api::quota::QuotaRead {
+        self.log(format!("tpm_use {region} {model} {window_min}"));
+        if self.use_hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        self.tpm_use
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(control_api::quota::QuotaRead::NotAsked, |m| {
+                m.get(model)
+                    .cloned()
+                    .unwrap_or(control_api::quota::QuotaRead::NotAsked)
+            })
+    }
+    async fn account_quota(&self, service: &str, code: &str) -> control_api::quota::QuotaRead {
+        self.log(format!("account_quota {service} {code}"));
+        if self.use_hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        self.account_quotas.lock().unwrap().as_ref().map_or(
+            control_api::quota::QuotaRead::NotAsked,
+            |m| {
+                m.get(code)
+                    .cloned()
+                    .unwrap_or(control_api::quota::QuotaRead::NotAsked)
+            },
+        )
+    }
+    async fn account_quota_of(
+        &self,
+        service: &str,
+        code: &str,
+    ) -> control_api::quota::AccountQuota {
+        let set = self
+            .account_quotas_of
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|m| m.get(code).cloned());
+        match set {
+            Some(answer) => {
+                self.log(format!("account_quota {service} {code}"));
+                answer.unwrap_or(control_api::quota::AccountQuota::NotAsked)
+            }
+            None => self.account_quota(service, code).await.into(),
+        }
+    }
+    async fn sessions_in_use(&self, window_min: u32) -> control_api::quota::QuotaRead {
+        self.log(format!("sessions_in_use {window_min}"));
+        self.sessions
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(control_api::quota::QuotaRead::NotAsked)
     }
     async fn tpm_quota(&self, region: &str, code: &str) -> control_api::quota::QuotaRead {
         let answer = self

@@ -165,6 +165,12 @@ pub trait ControlPlane: Send + Sync + 'static {
         None
     }
 
+    /// Issue 1302: the backend field of a run in a line about it: [`ControlPlane::backend_of`], or, for a run of one stage reached under
+    /// several aliases, every alias of that stage in config order joined by `,` (`work,spare`), as `ham runs` names it.
+    fn backend_field(&self, run_id: &str) -> Option<String> {
+        self.backend_of(run_id)
+    }
+
     /// Makes the backends that were left alone after a failure (a lapsed login, a backend that was down) tried again at the next call.
     fn retry_down(&self) {}
 

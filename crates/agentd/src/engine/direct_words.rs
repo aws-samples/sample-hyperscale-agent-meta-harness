@@ -188,6 +188,18 @@ pub fn limit_not_placed(engine: &str, limit_s: u64, engine_default_s: u64) -> St
     )
 }
 
+/// The notice of a run on an engine that has no place for a command time limit at all (X12, Codex 0.172.0): no limit cuts a command, the
+/// user's included. `limit_s` is the user's limit, `None` when the user set none. It fits the 160 characters the client shows of a notice.
+pub fn limit_not_supported(engine: &str, limit_s: Option<u64>) -> String {
+    let yours = limit_s.map_or_else(String::new, |s| {
+        format!(", so your {s} seconds have no effect")
+    });
+    format!(
+        "{} has no command time limit{yours}: no limit stops a command that hangs. The tool-idle limit still ends a quiet call.",
+        display(engine)
+    )
+}
+
 /// The notice of a session whose engine did not confirm the command time limit in time. True when the sign is only late and when the
 /// limit is not in force. Like the other two it fits the 160 characters the client shows of a notice, for every limit of the setting's range.
 pub fn limit_not_confirmed(engine: &str, limit_s: u64, engine_default_s: u64) -> String {

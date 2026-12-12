@@ -307,21 +307,55 @@ impl<P: ControlPlane> Api<P> {
                 Local::AllFailed { reasons },
             )));
         }
+        let stages = stage_aliases_of(&pages);
         if all {
             let rows: Vec<MergedRow<RunRow>> = merge_all(pages);
             return Ok((
-                rows.into_iter().map(|m| m.payload).collect(),
+                once_per_stage(rows.into_iter().map(|m| m.payload), &stages),
                 false,
                 failures,
             ));
         }
         let merged = merge_first(pages);
         Ok((
-            merged.rows.into_iter().map(|m| m.payload).collect(),
+            once_per_stage(merged.rows.into_iter().map(|m| m.payload), &stages),
             merged.has_more,
             failures,
         ))
     }
+}
+
+/// Issue 1302 after its review: the backends of each run id the pages of one read name, for the ids whose backends are one stage reached
+/// under several aliases ([`ham_core::backends::aliases_by_run_read`], one grouping for the whole read; a page with more after it is the
+/// newest part of its list). With one page, none.
+fn stage_aliases_of(pages: &[Page<RunRow>]) -> std::collections::HashMap<String, Vec<String>> {
+    if pages.len() < 2 {
+        return std::collections::HashMap::new();
+    }
+    let lists: Vec<(String, std::collections::BTreeSet<String>, bool)> = pages
+        .iter()
+        .map(|p| {
+            let ids = p.rows.iter().map(|(_, id, _)| id.clone()).collect();
+            (p.alias.clone(), ids, !p.more)
+        })
+        .collect();
+    let mut by_run = ham_core::backends::aliases_by_run_read(&lists);
+    by_run.retain(|_, aliases| aliases.len() > 1);
+    by_run
+}
+
+/// The merged rows with one row of each run that one stage holds under several aliases (the first, newest first as merged, issue 1302): the
+/// Runs screen, `ham resume --all` and every other reader of the merged list see such a run once. Both rows of a run id that two different
+/// stages hold stay.
+fn once_per_stage(
+    rows: impl Iterator<Item = RunRow>,
+    stages: &std::collections::HashMap<String, Vec<String>>,
+) -> Vec<RunRow> {
+    let mut shown = std::collections::HashSet::new();
+    rows.filter(|r| {
+        !stages.contains_key(&r.summary.run_id) || shown.insert(r.summary.run_id.clone())
+    })
+    .collect()
 }
 
 /// Why a timer read leaves `alias` alone (issue 1271), from the health the view holds: a backend whose credentials failed is

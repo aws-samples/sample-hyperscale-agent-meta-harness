@@ -1,0 +1,7 @@
+{
+  "about": "Recorded producer rows of the model-id case of issue 1305, in the form the dispatcher reads as a Mantle model: aws-mantle/ before the id.",
+  "rows": [
+    {"id": "aws-mantle/openai.gpt-6.2-sol"},
+    {"id": "aws-mantle/openai.gpt-6.2-astra"}
+  ]
+}

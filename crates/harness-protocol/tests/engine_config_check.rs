@@ -52,7 +52,26 @@ fn row(path: &str) -> &'static KeyRow {
 // ---- the table -------------------------------------------------------------------------------------------------------------
 
 #[test]
-fn the_cline_table_has_the_five_keys_of_the_design_and_other_engines_have_none() {
+fn i16_d287bfix_context_window_accepts_positive_whole_tokens_or_max_only() {
+    let path = "context.window_tokens";
+    for value in [json!(1), json!(32_000), json!(i64::MAX), json!("max")] {
+        assert_eq!(check(nested(path, value.clone())), Ok(()), "{value}");
+    }
+    for value in [json!(0), json!(-1), json!("32000"), json!("MAX")] {
+        assert_eq!(code(nested(path, value)), "out_of_range");
+    }
+    for value in [json!(32_000.0), json!(true), json!(null), json!(["max"])] {
+        assert_eq!(code(nested(path, value)), "bad_type");
+    }
+    let mut other = cfg(nested(path, json!("max")));
+    other.engine = "opencode".into();
+    assert!(check_engine_config(&other).is_err());
+    assert!(check(nested("contextWindow", json!(32_000))).is_err());
+    assert!(check(json!({})).is_ok());
+}
+
+#[test]
+fn the_cline_table_has_the_six_keys_and_the_other_engines_without_a_table_have_none() {
     let paths: Vec<&str> = CLINE_KEYS.iter().map(|r| r.path).collect();
     assert_eq!(
         paths,
@@ -61,6 +80,7 @@ fn the_cline_table_has_the_five_keys_of_the_design_and_other_engines_have_none()
             "commands.timeout_seconds",
             "context.compaction",
             "context.compaction_trigger",
+            "context.window_tokens",
             "tools.disable",
         ]
     );
@@ -94,7 +114,9 @@ fn the_cline_table_has_the_five_keys_of_the_design_and_other_engines_have_none()
     assert!(!levels.contains(&"none") && !levels.contains(&"max"));
     assert_eq!(row("reasoning.effort").default, "default");
 
-    assert_eq!(keys_for("cline").unwrap().len(), 5);
+    assert_eq!(row("context.window_tokens").kind, KeyKind::PositiveIntOrMax);
+    assert_eq!(row("context.window_tokens").default, "max");
+    assert_eq!(keys_for("cline").unwrap().len(), 6);
     for other in ["pi", "kiro", "codex", "", "Cline", "cline "] {
         assert!(keys_for(other).is_none(), "{other:?}");
     }
@@ -154,7 +176,7 @@ fn the_key_table_hash_is_pinned() {
     // frozen contract. These goldens force that edit to be a conscious one.
     assert_eq!(
         key_table_sha256(CLINE_KEYS),
-        "f9fdc476751b16521c34ba9150ec22420a235b4d370f02ba515af642050a2a9d"
+        "a5cceced53b1ede1c4b85d10cc3021bf61c5a853aa3cb90f6587215b1a8417f9"
     );
     assert_eq!(
         denied_table_sha256(),
@@ -208,6 +230,11 @@ fn every_key_passes_at_min_and_max_and_fails_one_past_each() {
                         r.path
                     );
                 }
+            }
+            KeyKind::PositiveIntOrMax => {
+                check(nested(r.path, json!("max"))).unwrap();
+                check(nested(r.path, json!(1))).unwrap();
+                assert_eq!(code(nested(r.path, json!(0))), "out_of_range");
             }
             KeyKind::Float { min, max } => {
                 for ok in [min, max, (min + max) / 2.0] {
@@ -538,6 +565,7 @@ fn a_key_of_the_table_is_never_classified_as_denied_because_the_allow_list_comes
     for r in CLINE_KEYS {
         check(match r.kind {
             KeyKind::Int { min, .. } => nested(r.path, json!(min)),
+            KeyKind::PositiveIntOrMax => nested(r.path, json!(1)),
             KeyKind::Float { min, .. } => nested(r.path, json!(min)),
             KeyKind::Choice(c) => nested(r.path, json!(c[0])),
             KeyKind::Set(_) => nested(r.path, json!([])),
@@ -963,6 +991,9 @@ fn oracle_accepts(settings: &Map<String, Value>) -> bool {
         match kind {
             KeyKind::Choice(set) => v.as_str().is_some_and(|s| set.contains(&s)),
             KeyKind::Int { min, max } => v.as_i64().is_some_and(|x| x >= *min && x <= *max),
+            KeyKind::PositiveIntOrMax => {
+                v.as_i64().is_some_and(|x| x > 0) || v.as_str() == Some("max")
+            }
             KeyKind::Float { min, max } => v.as_f64().is_some_and(|x| x >= *min && x <= *max),
             KeyKind::Set(members) => v.as_array().is_some_and(|items| {
                 let mut seen = std::collections::HashSet::new();

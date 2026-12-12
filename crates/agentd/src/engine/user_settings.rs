@@ -13,6 +13,7 @@
 //! | `reasoning.effort` | the argument `--thinking <level>`; `default` takes the level of the model spec (`DirectModelSpec.defaultReasoningEffort`, the model's catalog row), `off` adds none | `direct::direct_launch_argv` |
 //! | `commands.timeout_seconds` | the variable `CLINE_RUN_COMMANDS_TIMEOUT_MS` (milliseconds) when the user set it; for OpenCode the plugin `hamh.shell-limit` named in the session document, with the limit in its options (the user's limit or 600 s, in every launch): the limit of a shell call that names none | `direct::launch_env`; for OpenCode `opencode::emit` |
 //! | `context.compaction`, `context.compaction_trigger` | `settings.compaction` of `providers.json` | `config::emit` through [`CompactionBlock`] |
+//! | `context.window_tokens` | `settings.contextWindow` of `providers.json`, capped at the smallest route window | `config::emit` through [`CompactionBlock`] |
 //! | `tools.disable` | the union with the stage's list in the locked `global-settings.json` | [`UserSettings::disabled_tools`], `direct::lock_global_settings` |
 //!
 //! [`read_back`] proves, before the first model call, that the argument, the variable and the two files hold what the settings call for. It proves
@@ -21,7 +22,7 @@
 
 use super::config::providers_path;
 use super::direct::{command_limit, locked_settings_path, run_limit};
-use harness_protocol::direct::EngineConfig;
+use harness_protocol::direct::{ContextWindow, EngineConfig};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -209,12 +210,13 @@ impl UserTool {
     }
 }
 
-/// The compaction block of `providers.json` (`settings.compaction`): only the keys the user's settings name.
+/// User context settings sent to the provider emitter. `window` applies to the separate `settings.contextWindow` field, not the compaction block.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CompactionBlock {
     pub enabled: Option<bool>,
     pub strategy: Option<&'static str>,
     pub threshold_ratio: Option<Trigger>,
+    pub window: Option<ContextWindow>,
 }
 
 impl CompactionBlock {
@@ -232,6 +234,12 @@ impl CompactionBlock {
         }
         Value::Object(block)
     }
+
+    /// A window-only setting must not create a `compaction` block.
+    pub(super) fn compaction_json(&self) -> Option<Value> {
+        (self.enabled.is_some() || self.strategy.is_some() || self.threshold_ratio.is_some())
+            .then(|| self.to_json())
+    }
 }
 
 // ---- the settings -----------------------------------------------------------------------------------------------------------------------
@@ -243,6 +251,7 @@ pub struct UserSettings {
     pub command_timeout: Option<CommandSeconds>,
     pub compaction: Option<CompactionMode>,
     pub compaction_trigger: Option<Trigger>,
+    pub context_window: Option<ContextWindow>,
     /// Distinct, in the key table's order.
     pub disable_tools: Vec<UserTool>,
 }
@@ -282,6 +291,12 @@ impl UserSettings {
                 v.as_f64()
                     .and_then(Trigger::new)
                     .ok_or_else(|| bad("context.compaction_trigger"))?,
+            );
+        }
+        if cfg.get("context.window_tokens").is_some() {
+            s.context_window = Some(
+                cfg.context_window()
+                    .ok_or_else(|| bad("context.window_tokens"))?,
             );
         }
         if let Some(v) = cfg.get("tools.disable") {
@@ -329,7 +344,7 @@ impl UserSettings {
         }
     }
 
-    /// The compaction block the settings call for; `None` leaves `providers.json` as the harness wrote it before.
+    /// User context settings for the provider emitter; `None` leaves its defaults intact.
     pub fn compaction_block(&self) -> Option<CompactionBlock> {
         let enabled = self
             .compaction
@@ -339,11 +354,13 @@ impl UserSettings {
             Some(CompactionMode::Basic) => Some("basic"),
             _ => None,
         };
-        (enabled.is_some() || self.compaction_trigger.is_some()).then_some(CompactionBlock {
-            enabled,
-            strategy,
-            threshold_ratio: self.compaction_trigger,
-        })
+        (enabled.is_some() || self.compaction_trigger.is_some() || self.context_window.is_some())
+            .then_some(CompactionBlock {
+                enabled,
+                strategy,
+                threshold_ratio: self.compaction_trigger,
+                window: self.context_window,
+            })
     }
 
     /// The tools to switch off: the stage's list as it is, then the user's tools that the stage does not already name. A user cannot remove a
@@ -410,6 +427,8 @@ pub struct Placed<'a> {
     pub engine: &'a str,
     pub config_dir: &'a Path,
     pub data_dir: &'a Path,
+    /// The smallest route window passed to the emitter; independent of the provider file.
+    pub route_context_tokens: Option<u32>,
     pub argv: &'a [String],
     pub env: &'a BTreeMap<String, String>,
     pub stage_disabled: &'a [String],
@@ -420,7 +439,7 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 /// Reads the placement back and compares it with what the settings call for: the `--thinking` level in the argv, the command time limit in the
-/// environment, `settings.compaction` and `updatedAt` in `providers.json`, and in the locked global settings the two locked keys and the union of the
+/// environment, `settings.compaction`, an explicit context window and `updatedAt` in `providers.json`, and in the locked global settings the two locked keys and the union of the
 /// tools switched off, read from the file the engine's variable names. Only what the user set is looked at: a stage may set its own default for
 /// the variable or the level. The error names the part that differs and never a value.
 pub fn read_back(placed: &Placed<'_>, settings: &UserSettings) -> Result<(), String> {
@@ -457,9 +476,22 @@ pub fn read_back(placed: &Placed<'_>, settings: &UserSettings) -> Result<(), Str
     if !entry["updatedAt"].as_str().is_some_and(|t| !t.is_empty()) {
         return Err(provider_problem());
     }
-    let want = settings.compaction_block().map(|b| b.to_json());
+    let want = settings
+        .compaction_block()
+        .and_then(|b| b.compaction_json());
     if entry["settings"].get("compaction") != want.as_ref() {
         return Err(provider_problem());
+    }
+    if let Some(window) = settings.context_window
+        && !placed.route_context_tokens.is_some_and(|ceiling| {
+            entry["settings"]["contextWindow"].as_u64()
+                == Some(u64::from(window.capped_at(ceiling)))
+        })
+    {
+        return Err(
+            "engine settings: the provider file does not hold the effective context window"
+                .to_string(),
+        );
     }
     let locked_problem =
         || "engine settings: the locked global settings do not hold what was written".to_string();

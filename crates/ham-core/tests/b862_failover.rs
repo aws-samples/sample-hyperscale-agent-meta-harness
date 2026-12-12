@@ -64,6 +64,10 @@ fn earlier_text() -> String {
         .as_array_mut()
         .unwrap()
         .retain(|r| !r["id"].as_str().unwrap().contains("gpt-6.2"));
+    // Issue 277: the rows copied here name GPT-6.2 Sol for the step after a content filter; this list has none, and these tests read failover routes only.
+    for r in doc["models"].as_array_mut().unwrap() {
+        r.as_object_mut().unwrap().remove("contentFilterNext");
+    }
     doc.to_string()
 }
 

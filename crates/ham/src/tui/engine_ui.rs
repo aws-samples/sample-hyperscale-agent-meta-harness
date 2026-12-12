@@ -4,7 +4,7 @@
 //! - **Popup.** The built commands the session offers, then the engine's own commands named with a second slash (`//review`).
 //! - **Status words.** The mode and the plain options of the session are added to the header's state (`active · mode act`).
 //! - **`/engines`.** A panel: the selected engine with what the session said (or `capabilities unknown`), and every other engine of the
-//!   roadmap as "not available in this release".
+//!   roadmap as "not available in this release", or "not available yet" for an engine on its way (`ham_core::engines::NOT_YET_SHORT`).
 //! - **`//word`.** A typed double slash that the record advertises is sent to the engine as a message with one slash; any other double
 //!   slash is the router's refusal that names `/send`. A pasted draft is never forwarded.
 

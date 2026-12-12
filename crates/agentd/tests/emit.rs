@@ -26,6 +26,7 @@ fn ctx(engine: &str, model: &str) -> EmitContext {
         context_tokens: None,
         compaction: None,
         command_limit_ms: None,
+        workspace: None,
     }
 }
 

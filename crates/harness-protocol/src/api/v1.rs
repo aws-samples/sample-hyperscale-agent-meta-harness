@@ -242,6 +242,14 @@ pub struct StartDirectRunRequest {
     /// keeps the default is byte for byte the request of protocol 1.78.0. A stage that predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_filter_lower_effort: Option<bool>,
+    /// Protocol 1.85.0: `false` switches off the step to the next vendor's model after the provider's content filter blocked every
+    /// model of the vendor the run was on, from the user's `run.content_filter_other_vendor`. Otherwise the worker moves the run to the model
+    /// `engine/catalog/models.json` names for the model the run chose (GPT-6.2 Sol for Claude Opus 5.5 and Claude Sonnet 5.5), records the
+    /// switch and goes on. Absent (the default) and `true` leave the step on; only `false` is ever sent or stored, so a request that keeps
+    /// the default is byte for byte the request of protocol 1.84.0. `contentFilterSwitch: false` ends the run at the first block and so
+    /// switches both moves off. A stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_filter_other_vendor: Option<bool>,
     /// Protocol 1.74.0: the files of `--attach` that do not fit in one request (issue 1146). `ham` puts each one at
     /// [`crate::store::s3::upload_key`] before the run starts, and the stage starts the run only when every one is there with its size; agentd
     /// checks each SHA-256 and places the files read-only with the attachments. [`crate::direct::check_uploads`] is the one check of `ham`,
@@ -412,6 +420,10 @@ pub struct ModelQuota {
     /// Why the quota was not read (a refused read, a throttle, no answer in time, no value applied in the account); present for `unread`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Protocol 1.85.0 (issue 1283): the use the stage measured of the quota, with its source ([`crate::limits::MeasuredUse`]). Left out when
+    /// the stage did not measure it, so a quota without it is byte for byte one of 1.84.0.
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    pub used: Option<crate::limits::MeasuredUse>,
 }
 
 /// Issue 1212: what the stage knows of a quota.

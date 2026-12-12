@@ -115,6 +115,15 @@ impl From<&DirectModelSpec> for Route {
     }
 }
 
+/// Issue 277: one route of the chain of vendors of a run (the invocation's `contentFilterChain`): a route of the next vendor's model that the
+/// session moves to when the content filter blocked every model of the vendor it was on, and the ids of the routes the session leaves out
+/// once it is on that route's model (their model and this one were not measured as a pair).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainRoute {
+    pub route: Route,
+    pub leaves_out: Vec<String>,
+}
+
 /// The model an id names without its profile type (`us.`, `global.`, ...) or Mantle prefix.
 fn base_model(id: &str) -> &str {
     let id = id.strip_prefix("aws-mantle/").unwrap_or(id);
@@ -427,8 +436,9 @@ pub fn effective_limits(routes: &[Route]) -> (u32, u32) {
     (out, ctx)
 }
 
-/// The numbers of the ladder. The waits follow the signed route ladder of the old line (`engine/policy/ladder/v3.json`: wait base 30 s,
-/// factor 1.5, cap 300 s; `returnMinDwellS` 120).
+/// The numbers of the ladder. The waits follow the signed route ladder of the old line (its `v3.json`: wait base 30 s, factor 1.5, cap
+/// 300 s; `returnMinDwellS` 120). That file is not in this repository: these numbers are its record, and one changes only with a
+/// measurement behind it.
 #[derive(Clone, Debug)]
 pub struct LadderPolicy {
     /// Resumes and waits on the preferred route: the first slice's policy.
@@ -448,6 +458,9 @@ pub struct LadderPolicy {
     /// Issue 1151: a response the provider's content filter blocked moves the session to another model of the same vendor. `false` (the
     /// request's `contentFilterSwitch: false`, the user's `run.content_filter_switch`) stops the ladder on it, as before.
     pub content_filter_switch: bool,
+    /// Issue 277: when no model of the blocked vendor is left, the session moves to the next vendor's model of the chain. `false` (the request's
+    /// `contentFilterOtherVendor: false`, the user's `run.content_filter_other_vendor`) keeps today's stop there.
+    pub other_vendor: bool,
     /// Issue 1198: a content filter at `xhigh` or `max` first gets one more try on the same model at `high`. `false` (the request's
     /// `contentFilterLowerEffort: false`, the user's `run.content_filter_lower_effort`) answers it as issue 1151 says at once.
     pub lower_effort: bool,
@@ -472,6 +485,7 @@ impl LadderPolicy {
             wait_cap: Duration::from_secs(300),
             idle_timeout_retries: harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES,
             content_filter_switch: true,
+            other_vendor: true,
             lower_effort,
             region_bound_vendors: region_bound_vendors(),
             region_rules: region_rules().to_vec(),
@@ -529,6 +543,13 @@ struct Slot {
     /// Used in the current pass.
     visited: bool,
     last_failed: Option<Instant>,
+    /// Issue 277: a route of the chain that no failover route stands for: it is out of every walk until the step to another vendor opens its
+    /// model (and out for good once the provider refused it or the model was blocked).
+    closed: bool,
+    /// Issue 277: the place of this route in the chain of vendors; `None` for a route that is no chain member.
+    chain_pos: Option<usize>,
+    /// Issue 277: the ids of the routes the session leaves out once it is on this one ([`ChainRoute::leaves_out`]).
+    leaves_out: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -570,6 +591,15 @@ pub struct Ladder {
     effort: Option<String>,
     /// Issue 135: why routes were left out for a Region-bound vendor, until the next switch record takes it ([`Ladder::take_region_note`]).
     region_note: Option<String>,
+    /// Issue 277: how many slots are failover routes (the first ones); the slots after them are chain routes no failover route stands for.
+    base_len: usize,
+    /// Issue 277: the model the step to another vendor moved to, until the engine is on it: its other routes are the first targets if the
+    /// first is refused or does not answer.
+    filter_prefer: Option<String>,
+    /// Issue 277: the words of the step to another vendor, until the next switch record takes them ([`Ladder::take_chain_note`]).
+    chain_note: Option<String>,
+    /// Issue 277: the vendors the step to another vendor already went to in this ladder.
+    chain_vendors_tried: Vec<String>,
 }
 
 fn class_word(c: RetryClass) -> &'static str {
@@ -597,6 +627,54 @@ impl Ladder {
         l
     }
 
+    /// Issue 277: the ladder with the chain of vendors. The slots after the first `base_len` are the chain routes no failover route stands for
+    /// ([`FailoverPlan::ladder`] appends them): they are closed. Every slot of a chain route, appended or not, learns its place in the chain and
+    /// the routes it leaves out. A ladder that starts on one of them has its model open and the routes of that model's pair left out.
+    pub fn with_chain(mut self, base_len: usize, chain: &[ChainRoute]) -> Self {
+        self.base_len = base_len.min(self.slots.len());
+        for (pos, c) in chain.iter().enumerate() {
+            if let Some(s) = self.slots.iter_mut().find(|s| s.route.id == c.route.id) {
+                s.chain_pos = Some(pos);
+                s.leaves_out = c.leaves_out.clone();
+            }
+        }
+        for i in self.base_len..self.slots.len() {
+            self.slots[i].closed = true;
+            self.slots[i].excluded = true;
+        }
+        let cur = self.cur;
+        if self.slots[cur].closed {
+            self.open_model(cur);
+        }
+        self.leave_out_after(cur);
+        self
+    }
+
+    /// Issue 277: every closed slot of the model slot `i` is a route of, is open.
+    fn open_model(&mut self, i: usize) {
+        let id = self.slots[i].route.id.clone();
+        for s in &mut self.slots {
+            if s.closed && same_model(&s.route.id, &id) {
+                s.closed = false;
+                s.excluded = false;
+            }
+        }
+    }
+
+    /// Issue 277: the routes the slot `i` leaves out are out for the rest of the session: the engine is on its model, and their model and
+    /// this one were not measured as a pair.
+    fn leave_out_after(&mut self, i: usize) {
+        let ids = self.slots[i].leaves_out.clone();
+        if ids.is_empty() {
+            return;
+        }
+        for s in &mut self.slots {
+            if ids.contains(&s.route.id) {
+                s.excluded = true;
+            }
+        }
+    }
+
     /// `routes[0]` is the route the user chose and the engine starts on.
     pub fn new(routes: Vec<Route>, policy: LadderPolicy) -> Self {
         let mut slots: Vec<Slot> = routes
@@ -606,8 +684,12 @@ impl Ladder {
                 excluded: false,
                 visited: false,
                 last_failed: None,
+                closed: false,
+                chain_pos: None,
+                leaves_out: Vec::new(),
             })
             .collect();
+        let base_len = slots.len();
         if let Some(first) = slots.first_mut() {
             first.visited = true;
         }
@@ -632,6 +714,10 @@ impl Ladder {
             blocked: Vec::new(),
             effort: None,
             region_note: None,
+            base_len,
+            filter_prefer: None,
+            chain_note: None,
+            chain_vendors_tried: Vec::new(),
         }
     }
 
@@ -942,25 +1028,92 @@ impl Ladder {
         self.next_of_vendor()
     }
 
-    /// The first usable route, in the request's order, of the vendor a content filter is being answered for; none: the ladder stops.
+    /// The first usable route, in the request's order, of the vendor a content filter is being answered for. None: the step to another vendor
+    /// when the run has a chain, else the ladder stops.
     fn next_of_vendor(&mut self) -> Next {
         self.screen_regions();
-        let vendor = self.filter_vendor.clone().unwrap_or_default();
-        let target = (0..self.slots.len()).find(|i| {
+        loop {
+            let vendor = self.filter_vendor.clone().unwrap_or_default();
+            if let Some(to) = self.target_of(&vendor) {
+                return Next::Switch {
+                    to,
+                    kind: self.kind_to(to),
+                };
+            }
+            if !self.open_next_vendor(&vendor) {
+                self.filter_vendor = None;
+                self.filter_prefer = None;
+                self.chain_note = None;
+                return Next::Stop(StopWhy::Never);
+            }
+            // The routes of the model just opened are screened by the Region rule like every other route.
+            self.screen_regions();
+        }
+    }
+
+    /// The first usable route of `vendor` in the request's order, that of the model the step to another vendor chose first ([`Ladder::filter_prefer`]).
+    fn target_of(&self, vendor: &str) -> Option<usize> {
+        let fits = |i: &usize| {
             !self.slots[*i].excluded
                 && !self.filter_skip.contains(i)
-                && vendor_of(&self.slots[*i].route.id) == Some(vendor.as_str())
-        });
-        match target {
-            Some(to) => Next::Switch {
-                to,
-                kind: self.kind_to(to),
-            },
-            None => {
-                self.filter_vendor = None;
-                Next::Stop(StopWhy::Never)
-            }
+                && vendor_of(&self.slots[*i].route.id) == Some(vendor)
+        };
+        if let Some(prefer) = &self.filter_prefer
+            && let Some(i) = (0..self.slots.len())
+                .filter(fits)
+                .find(|i| same_model(&self.slots[*i].route.id, prefer))
+        {
+            return Some(i);
         }
+        (0..self.slots.len()).find(fits)
+    }
+
+    /// The vendors of the models the content filter blocked in this session.
+    fn blocked_vendors(&self) -> Vec<&str> {
+        self.blocked.iter().filter_map(|b| vendor_of(b)).collect()
+    }
+
+    /// Issue 277: no model of `from` is left, so the session moves to the next vendor's model of the chain: the first member, in the chain's order,
+    /// whose vendor no block touched and no earlier step went to. Its routes are opened, and the same-vendor rule then applies to the new vendor
+    /// (`filter_vendor`), the chain's model first (`filter_prefer`). `false`: the step is off, the run has no chain, or no such member is left.
+    fn open_next_vendor(&mut self, from: &str) -> bool {
+        if !self.policy.other_vendor {
+            return false;
+        }
+        let blocked = self.blocked_vendors();
+        let mut members: Vec<(usize, usize)> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.chain_pos.map(|p| (p, i)))
+            .collect();
+        members.sort_unstable();
+        let Some(&(_, at)) = members.iter().find(|(_, i)| {
+            vendor_of(&self.slots[*i].route.id).is_some_and(|v| {
+                !blocked.contains(&v) && !self.chain_vendors_tried.iter().any(|t| t == v)
+            })
+        }) else {
+            return false;
+        };
+        let id = self.slots[at].route.id.clone();
+        let Some(vendor) = vendor_of(&id).map(str::to_string) else {
+            return false;
+        };
+        self.open_model(at);
+        self.chain_vendors_tried.push(vendor.clone());
+        self.filter_vendor = Some(vendor.clone());
+        self.filter_prefer = Some(id);
+        self.filter_skip.clear();
+        self.chain_note = Some(format!(
+            "the content filter blocked the response and no model of {from} was left, so the run moved to another vendor's model ({vendor})"
+        ));
+        true
+    }
+
+    /// Issue 277: the words of the step to another vendor since the last call, for the detail of the next switch record ([`detail_with_note`]);
+    /// `None` when the switch is no such step.
+    pub fn take_chain_note(&mut self) -> Option<String> {
+        self.chain_note.take()
     }
 
     /// Issue 1151: a later prompt of the session would go to `model`, which the content filter blocked earlier in the session (the plan
@@ -982,6 +1135,7 @@ impl Ladder {
     /// The engine is on route `to` now.
     pub fn switched(&mut self, to: usize) {
         self.filter_vendor = None;
+        self.filter_prefer = None;
         self.filter_skip.clear();
         let returning = to == 0 && self.cur != 0;
         self.cur = to;
@@ -990,6 +1144,8 @@ impl Ladder {
         self.fresh = true;
         self.awaiting_first = true;
         self.return_trial = returning;
+        // Issue 277: on a route of the chain, the routes whose pair with this model was not measured are out for the session.
+        self.leave_out_after(to);
     }
 
     /// The engine refused route `route` (or it cannot be selected): it is out for the session, and the next one is chosen.
@@ -1142,12 +1298,18 @@ pub struct FailoverPlan {
     pub notice_after: Duration,
     /// The route the engine is on when this plan's first prompt is sent; `None` means `routes[0]`, the user's choice.
     pub start: Option<usize>,
+    /// Issue 277: the id of the route the plan starts on, when it is one of the chain's ([`FailoverPlan::starting_on`]): the ladder finds its slot.
+    pub start_id: Option<String>,
     /// End the call at the cap of [`FRUITLESS_PROMPTS_MAX`] fruitless prompts instead of holding and waiting for the deadline: set for a
     /// run that can ask its user what to do. Off, the ladder holds as it always did.
     pub stop_at_cap: bool,
     /// Issue 1151: a content filter moves the session to another model of the same vendor ([`LadderPolicy::content_filter_switch`]);
     /// `false` from the request's `contentFilterSwitch: false`.
     pub content_filter_switch: bool,
+    /// Issue 277: the chain of vendors ([`ChainRoute`], from the invocation's `contentFilterChain`); empty: no step to another vendor.
+    pub chain: Vec<ChainRoute>,
+    /// Issue 277: `false` from the request's `contentFilterOtherVendor: false`: the chain is not used ([`LadderPolicy::other_vendor`]).
+    pub other_vendor: bool,
     /// Issue 135: the vendors whose session never moves mid-session to a route that may serve from another Region
     /// ([`LadderPolicy::region_bound_vendors`]); [`region_bound_vendors`] unless a test sets other words.
     pub region_bound_vendors: Vec<String>,
@@ -1172,8 +1334,11 @@ impl FailoverPlan {
             wait_slice: Duration::from_secs(30),
             notice_after: Duration::from_secs(OUTAGE_NOTICE_AFTER_S),
             start: None,
+            start_id: None,
             stop_at_cap: false,
             content_filter_switch: true,
+            chain: Vec::new(),
+            other_vendor: true,
             region_bound_vendors: region_bound_vendors(),
             region_rules: region_rules().to_vec(),
             blocked: Vec::new(),
@@ -1190,6 +1355,17 @@ impl FailoverPlan {
     /// `None` (the user's choice).
     pub fn starting_on(mut self, model_id: Option<&str>) -> Self {
         self.start = model_id.and_then(|m| self.routes.iter().position(|r| r.id == m));
+        // Issue 277: a route of the chain that no failover route stands for has a slot after the failover routes.
+        self.start_id = model_id
+            .filter(|m| self.start.is_none() && self.chain.iter().any(|c| c.route.id == *m))
+            .map(str::to_string);
+        self
+    }
+
+    /// Issue 277: the plan with the chain of vendors ([`ChainRoute`]): the routes of the next vendor's model the session moves to when the
+    /// content filter blocked every model of the vendor it was on. The ladder gives each route no failover route stands for a slot of its own.
+    pub fn with_chain(mut self, chain: Vec<ChainRoute>) -> Self {
+        self.chain = chain;
         self
     }
 
@@ -1205,18 +1381,46 @@ impl FailoverPlan {
         policy.fallback_transient_retries = self.fallback_retries;
         policy.idle_timeout_retries = self.idle_timeout_retries;
         policy.content_filter_switch = self.content_filter_switch;
+        policy.other_vendor = self.other_vendor;
         policy.region_bound_vendors = self.region_bound_vendors.clone();
         policy.region_rules = self.region_rules.clone();
         policy.return_dwell = self.return_dwell;
         policy.wait_base = self.wait_base;
         policy.wait_cap = self.wait_cap;
-        let mut l = Ladder::new_at(self.routes.clone(), policy, self.start.unwrap_or(0));
+        // Issue 277: the chain routes no failover route stands for have a slot each, after the failover routes; with no chain the ladder is the
+        // one it always was.
+        let mut routes = self.routes.clone();
+        let base_len = routes.len();
+        for c in &self.chain {
+            if !routes.iter().any(|r| r.id == c.route.id) {
+                routes.push(c.route.clone());
+            }
+        }
+        let start = self
+            .start
+            .or_else(|| {
+                self.start_id
+                    .as_ref()
+                    .and_then(|id| routes.iter().position(|r| r.id == *id))
+            })
+            .unwrap_or(0);
+        let mut l = Ladder::new_at(routes, policy, start);
+        if !self.chain.is_empty() {
+            l = l.with_chain(base_len, &self.chain);
+        }
         l.carry_blocked(&self.blocked);
         l
     }
 
+    /// The smallest limits of every route the session may be on, the chain's too: no step sends a limit a route does not allow.
     pub fn effective_limits(&self) -> (u32, u32) {
-        effective_limits(&self.routes)
+        let all: Vec<Route> = self
+            .routes
+            .iter()
+            .cloned()
+            .chain(self.chain.iter().map(|c| c.route.clone()))
+            .collect();
+        effective_limits(&all)
     }
 }
 

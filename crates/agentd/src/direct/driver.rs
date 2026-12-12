@@ -453,6 +453,12 @@ pub trait Respawn: Send {
         None
     }
 
+    /// Issue 277: the end of the engine's error output as it stands now, read through the host's own handle and without the harness's own
+    /// lines; the stop digest keeps it redacted. `None`, the default, keeps none.
+    fn stderr_tail(&self) -> Option<String> {
+        None
+    }
+
     /// Looks for the engine's own sign that this launch's command time limit is in force. `None`: confirmed, or the engine gives no
     /// sign. `Some(sentence)`: not confirmed; the host has written its log line and the caller tells the run. Nothing ends.
     fn confirm(&mut self) -> BoxFuture<'_, Option<String>> {
@@ -598,6 +604,13 @@ where
     let deadline = started + plan.timeout;
     collector.set_deadline(deadline);
     let mut machine = input.map(|w| Machine::new(w, started));
+    // Issue 1301: the stage loop's context directory holds the request when the run wrote it there.
+    if let Some(m) = &machine {
+        let task = m.w.context.task_path();
+        if task.is_file() {
+            collector.keep_task_if_unset(task);
+        }
+    }
     let mut stage = Stage::Prompt(plan.prompt.clone());
     let mut first = true;
     let mut max_silent_gap_s: Option<u32> = None;
@@ -729,6 +742,7 @@ where
         stops += 1;
         write_stop_digest(
             host.audit(),
+            host.stderr_tail(),
             collector,
             &raw,
             files,
@@ -1098,6 +1112,7 @@ where
     if let Some(detail) = &hook_stop {
         write_stop_digest(
             host.audit(),
+            host.stderr_tail(),
             collector,
             &raw,
             last_files,
@@ -1556,6 +1571,46 @@ where
     }
 }
 
+/// The reason word of the notice that a session could not be given its title (X9).
+pub const TITLE_REASON: &str = "session_title";
+
+/// Gives the new session `session_id` the title of its engine ([`crate::engine::config::session_title`]) before its first prompt, for an
+/// engine whose adapter would otherwise call a model of its own to name it. An engine with no such title is sent nothing. A refusal or no
+/// answer is a notice and the run goes on: the title is no part of the run's work, and the adapter's title call would then go ahead.
+pub(crate) async fn set_session_title<R, W>(
+    client: &mut AcpClient<R, W>,
+    collector: &mut DirectCollector,
+    engine: &str,
+    session_id: &str,
+) where
+    R: AsyncRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
+{
+    let Some(title) = crate::engine::config::session_title(engine) else {
+        return;
+    };
+    let params = json!({ "sessionId": session_id, "title": title });
+    if let Err(f) = step(
+        client,
+        collector,
+        "session/set_title",
+        "session/set_title",
+        params,
+    )
+    .await
+    {
+        collector.record_notify(
+            TITLE_REASON,
+            None,
+            &format!(
+                "The session could not be given its title, so {} may ask a model of its own to name it: {}",
+                crate::engine::direct::engine_label(engine),
+                f.err
+            ),
+        );
+    }
+}
+
 pub(crate) async fn send_prompt<R, W>(
     client: &mut AcpClient<R, W>,
     collector: &mut DirectCollector,
@@ -1580,6 +1635,13 @@ where
     }
     // The modules and the recorder see the text as it was asked; the wire gets it through the engine's guard (none for most engines).
     let wire = client.wire_text(text).into_owned();
+    // Issue 1301: after an answer that reported a compaction, the prompt names the file that keeps the request, on the wire only: a
+    // module knows its own prompt by its text.
+    let note = collector.compaction_note();
+    let wire = match &note {
+        Some(n) => format!("{wire}\n\n{n}"),
+        None => wire,
+    };
     let reply = client
         .request(
             "session/prompt",
@@ -1602,8 +1664,11 @@ where
         }));
     }
     let p = reply?;
+    collector.prompt_answered(note.is_some());
     // Issue 1289: the compactions the engine did in this prompt come with its answer; each is said as a notice of the run.
-    crate::direct::compaction::say(collector, &p);
+    if crate::direct::compaction::say(collector, &p) {
+        collector.note_compaction();
+    }
     let reported = read_usage(&p);
     Ok((
         PromptDone {
@@ -1714,6 +1779,7 @@ const STOP_DIGEST_UPLOAD_LIMIT: Duration = Duration::from_secs(30);
 #[allow(clippy::too_many_arguments)]
 async fn write_stop_digest(
     audit: Option<Arc<dyn AuditSink>>,
+    stderr: Option<String>,
     collector: &DirectCollector,
     raw: &RawEnd,
     files: Option<u32>,
@@ -1762,7 +1828,17 @@ async fn write_stop_digest(
         ),
         final_message: None,
     };
-    let bytes = collector.stop_digest(n, ctx).to_json().into_bytes();
+    // Issue 277: the provider error that ended the stage, with the structure the engine sent (phase 2 of the recovery ladder), and the
+    // end of the engine's error log: both go in before the digest is fitted, so they count against its limit.
+    let extras = crate::direct::recorder::StopExtras {
+        provider_error: match &raw.watched {
+            Watched::Done(Err(e)) => crate::direct::recorder::DigestProviderError::of(e),
+            _ => None,
+        },
+        stderr,
+    };
+    let digest = collector.stop_digest_with(n, ctx, &extras);
+    let bytes = digest.to_json().into_bytes();
     let file = format!("stop-digest-{n}.json");
     // The sink logs a failure; the result is of no further use here.
     let _ = tokio::time::timeout(STOP_DIGEST_UPLOAD_LIMIT, audit.put(&file, bytes)).await;
@@ -2751,6 +2827,7 @@ where
     if let Some(note) = host.confirm().await {
         collector.record_notify(crate::engine::direct::LIMIT_REASON, None, &note);
     }
+    set_session_title(client, collector, &plan.engine, &session_id).await;
     collector
         .hooks()
         .event(&Event::SessionStarted(SessionStarted {

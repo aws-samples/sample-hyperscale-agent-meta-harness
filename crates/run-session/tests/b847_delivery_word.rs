@@ -158,6 +158,8 @@ async fn b850_a_worker_of_the_release_before_the_member_reads_every_session_requ
  {
     for target in [RunTarget::S3Only, repo_target()] {
         let mem = Mem::default();
+        // Issue 277: this test pins what a worker image before protocol 1.85.0 is sent; the stage serves that image here.
+        mem.image_protocol("7", "1.84.0");
         mem.set_now_ms(T0);
         mem.set_slice_deadline(SLICE_S);
         mem.seed_with_members(target.clone(), PROMPT, MODEL, json!({"maxRunS": 4_500}));
@@ -223,6 +225,8 @@ async fn b850_the_worker_reads_how_the_run_delivers_from_the_stored_request() {
 #[tokio::test]
 async fn b850_the_switch_rides_in_the_stored_request_and_not_in_the_session_request() {
     let mem = Mem::default();
+    // Issue 277: this test pins what a worker image before protocol 1.85.0 is sent; the stage serves that image here.
+    mem.image_protocol("7", "1.84.0");
     mem.seed_with_members(
         RunTarget::S3Only,
         PROMPT,
@@ -252,6 +256,8 @@ async fn b842_b850_every_session_of_a_run_with_the_note_off_gets_a_request_witho
  {
     for target in [RunTarget::S3Only, repo_target()] {
         let mem = Mem::default();
+        // Issue 277: this test pins what a worker image before protocol 1.85.0 is sent; the stage serves that image here.
+        mem.image_protocol("7", "1.84.0");
         mem.set_now_ms(T0);
         mem.set_slice_deadline(SLICE_S);
         mem.seed_with_members(

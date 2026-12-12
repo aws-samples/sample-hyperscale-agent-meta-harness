@@ -130,18 +130,18 @@ const OLD_CHECK_SKILL_1_23_0: &str =
 const PINS: [(LifecycleFlow, usize, &str); 3] = [
     (
         LifecycleFlow::Full,
-        10219,
-        "1e1423fbd3fc837c69e2e31464c47d4161df3bec3be0981c7991c839f66b04f9",
+        10277,
+        "a8cbd6c26fc11f7e6b742d792aaed8eab1fdfacac807e588a28d10649b73724f",
     ),
     (
         LifecycleFlow::Quick,
-        7033,
-        "3d88aab10dbf34ea6190470b34919fbe5a550b4c6475bde2b08c14882e971438",
+        7088,
+        "c3b8dcee152d667f9688a852f0742e0d8c5c8709e041e39dfca978c72d07ea93",
     ),
     (
         LifecycleFlow::Auto,
-        12883,
-        "d2a78cadd906eafbc171d97a00f56bceb7a787cc7a34226b6f068742b05464e5",
+        12933,
+        "fe82dc88c08a7b22b26e2255668f72370edbb42d19fd8ebadd4fc7e18df5fd99",
     ),
 ];
 
@@ -191,9 +191,9 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_final_message_row() {
-    assert_eq!(Key::ALL.len(), 67);
-    assert_eq!(ROWS.len(), 67);
-    assert_eq!(KEYS.len(), 67);
+    assert_eq!(Key::ALL.len(), 69);
+    assert_eq!(ROWS.len(), 69);
+    assert_eq!(KEYS.len(), 69);
     assert_eq!(Key::ALL[21], Key::RunFinalMessage);
     assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
     let row = Key::RunLifecycleFlow.row();
@@ -391,7 +391,7 @@ fn the_texts_differ_and_stay_inside_their_caps() {
     assert!(auto != full && auto != quick && full != quick);
     assert!(full.len() <= 10300, "{}", full.len());
     assert!(quick.len() <= 7100, "{}", quick.len());
-    assert!(auto.len() <= 12900, "{}", auto.len());
+    assert!(auto.len() <= 13000, "{}", auto.len());
     // Rendering is a pure function of the setting: the same word, the same bytes.
     for flow in LifecycleFlow::ALL {
         assert_eq!(pack::contract_text(flow), pack::contract_text(flow));
@@ -595,8 +595,9 @@ fn the_history_names_the_1_2_0_contract_and_an_install_of_any_flow_replaces_it()
 #[test]
 fn the_pack_is_version_1_27_0_and_its_contract_is_the_auto_text() {
     // Pack 1.27.0 adds the skill lifecycle-adr, the skip-marker rule of the scorer and LC-4 from the base level with the
-    // guarded NOT RUN call (issue 1288); the contract texts are those of 1.26.0.
-    assert_eq!(pack::version(), "1.27.0");
+    // guarded NOT RUN call (issue 1288); the contract texts are those of 1.26.0. Pack 1.28.0 (issue 1301) sends a lost item of the request to
+    // the file the harness keeps it in.
+    assert_eq!(pack::version(), "1.28.0");
     let lock: serde_json::Value = serde_json::from_str(pack::LOCK).unwrap();
     assert_eq!(
         lock["files"]["AGENTS.md"].as_str(),
@@ -1388,8 +1389,8 @@ const OLD_DELIVERY_SKILL_1_25_0: &str =
 #[test]
 fn i1262_rules_init_replaces_an_unedited_1_25_0_copy_and_keeps_an_edited_one() {
     // Pack 1.27.0 changes no contract text and no delivery skill of 1.26.0, so the 1.25.0 texts are still the earlier
-    // texts this case reads.
-    assert_eq!(pack::version(), "1.27.0");
+    // texts this case reads; pack 1.28.0 (issue 1301) adds the 1.27.0 texts and keeps them.
+    assert_eq!(pack::version(), "1.28.0");
     for (label, old) in [("auto", OLD_AUTO_1_25_0), ("full", OLD_FULL_1_25_0)] {
         assert_eq!(
             History::pack().earlier_version("AGENTS.md", old.as_bytes()),
@@ -1451,6 +1452,82 @@ fn i1262_rules_init_replaces_an_unedited_1_25_0_copy_and_keeps_an_edited_one() {
             .unwrap(),
         Installed::KeptEdited
     );
+}
+
+// The three texts of pack 1.27.0 (the 1.26.0 texts, which 1.27.0 did not change), before a lost item of the request was re-read from the
+// kept file (issue 1301, pack 1.28.0): the pack lists `auto`, and `lock.py --earlier` lists `full` and `quick`. Taken with `git show` at the
+// base of issue 1301 (the client copies `crates/ham-core/assets/lifecycle-rules*.md`).
+const OLD_AUTO_1_27_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.27.0-AGENTS.md.txt");
+const OLD_FULL_1_27_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.27.0-AGENTS-full.md.txt");
+const OLD_QUICK_1_27_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.27.0-AGENTS-quick.md.txt");
+
+#[test]
+fn d1301fix_rules_init_replaces_an_unedited_1_27_0_copy_and_keeps_an_edited_one() {
+    // Issue 1301: the 1.27.0 texts joined the history by hash only, and this case feeds them through it.
+    assert_eq!(pack::version(), "1.28.0");
+    for (label, old, digest) in [
+        (
+            "auto",
+            OLD_AUTO_1_27_0,
+            "d2a78cadd906eafbc171d97a00f56bceb7a787cc7a34226b6f068742b05464e5",
+        ),
+        (
+            "full",
+            OLD_FULL_1_27_0,
+            "1e1423fbd3fc837c69e2e31464c47d4161df3bec3be0981c7991c839f66b04f9",
+        ),
+        (
+            "quick",
+            OLD_QUICK_1_27_0,
+            "3d88aab10dbf34ea6190470b34919fbe5a550b4c6475bde2b08c14882e971438",
+        ),
+    ] {
+        assert_eq!(
+            sha(old.as_bytes()),
+            digest,
+            "{label}: the fixture is the 1.27.0 text"
+        );
+        assert_eq!(
+            History::pack().earlier_version("AGENTS.md", old.as_bytes()),
+            Some("1.27.0"),
+            "{label}"
+        );
+        assert!(!old.contains("HAMH_TASK_FILE"), "{label}");
+        for flow in LifecycleFlow::ALL {
+            let rule = scratch(&format!("rule-1-27-0-{label}-{}", flow.word()));
+            std::fs::write(rule.join(pack::CONTRACT_RULE), old).unwrap();
+            assert_eq!(
+                pack::install_rule(&rule, pack::CONTRACT_RULE, pack::contract_text(flow)).unwrap(),
+                Installed::Updated {
+                    was: "1.27.0".to_string()
+                },
+                "{label} to {}",
+                flow.word()
+            );
+            let now = std::fs::read_to_string(rule.join(pack::CONTRACT_RULE)).unwrap();
+            assert_eq!(now, pack::contract_text(flow));
+            assert!(
+                now.contains("$HAMH_TASK_FILE"),
+                "{label} to {}",
+                flow.word()
+            );
+            let edited = format!("{old}\n- my own line\n");
+            std::fs::write(rule.join(pack::CONTRACT_RULE), &edited).unwrap();
+            assert_eq!(
+                pack::install_rule(&rule, pack::CONTRACT_RULE, pack::contract_text(flow)).unwrap(),
+                Installed::KeptEdited,
+                "{label} to {}",
+                flow.word()
+            );
+            assert_eq!(
+                std::fs::read_to_string(rule.join(pack::CONTRACT_RULE)).unwrap(),
+                edited
+            );
+        }
+    }
 }
 
 #[test]

@@ -38,6 +38,7 @@ pub mod git_settings;
 pub mod goal;
 pub mod hooks;
 pub mod input;
+pub mod kept_request;
 pub mod local_fault;
 pub mod marker;
 pub mod memory_guard;
@@ -81,7 +82,7 @@ use crate::direct::driver::{
     AuditSink, GitProbe, InputWiring, NoProbe, Nudge, PromptPlan, Respawn, TreeProbe,
     run_direct_stages,
 };
-use crate::direct::failover::{FailoverPlan, Route, effective_limits};
+use crate::direct::failover::{ChainRoute, FailoverPlan, Route, effective_limits};
 use crate::direct::hooks::{EngineStop, Event, HookEnv, Hooks, RestoreCtx, StartupCtx};
 use crate::direct::probe::BedrockProbe;
 use crate::direct::request::{rule_refs, rules_digest, rules_manifest};
@@ -692,6 +693,8 @@ struct State {
     /// Issue 1239: the line of the first prompt of a run with `--fetch-branch` and its records on: the step that merges a fetched branch and
     /// keeps the records of both runs (`fetch_branches::merged_records_line`).
     merged_records_line: Option<String>,
+    /// Issue 1301: `task.md` of the context directory, when the run's prompt was written there before the engine started.
+    task_file: Option<PathBuf>,
     /// The block on how the run delivers that was put before the first prompt of this session, as written, for the summary; `None`
     /// when the engine was told nothing about the delivery, which includes a session that ended before its first prompt was written.
     delivery_note: Option<String>,
@@ -1173,6 +1176,8 @@ async fn start_and_prompt(
     // Issue 1151: the move to another model of the same vendor after a content filter, unless the request switched it off.
     let filter_switch = request::content_filter_switch(&start);
     let lower_effort = request::content_filter_lower_effort(&start);
+    // Issue 277: the step to the next vendor's model after the filter blocked every model of the first, unless the request switched it off.
+    let other_vendor = request::content_filter_other_vendor(&start);
     st.request_sha = req.request.sha256.clone();
     st.prompt_bytes = start.prompt.len() as u64;
     st.nudge_max = start.nudge.as_ref().map(|n| n.max_nudges);
@@ -1716,8 +1721,26 @@ async fn start_and_prompt(
     } else {
         Vec::new()
     };
+    // Issue 277: the chain of vendors of the invocation: the ladder moves to its routes only after a content filter, but the engine's settings carry
+    // one window and one output limit for the run, so the chain's routes count for them too.
+    let chain: Vec<ChainRoute> = if routes.len() > 1 {
+        req.content_filter_chain
+            .iter()
+            .map(|c| ChainRoute {
+                route: Route::from(&c.route),
+                leaves_out: c.leaves_out.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let (max_output_tokens, context_tokens) = if routes.len() > 1 {
-        effective_limits(&routes)
+        let all: Vec<Route> = routes
+            .iter()
+            .cloned()
+            .chain(chain.iter().map(|c| c.route.clone()))
+            .collect();
+        effective_limits(&all)
     } else {
         (req.model.max_output_tokens, req.model.context_tokens)
     };
@@ -1734,6 +1757,7 @@ async fn start_and_prompt(
         compaction: user_settings.compaction_block(),
         command_limit_ms: crate::engine::direct::run_limit(&req.engine, &user_settings)
             .map(crate::engine::user_settings::CommandSeconds::millis),
+        workspace: Some(wt.repo.clone()),
     };
     let aws_config = emit_aws_config(&ectx).map_err(|e| format!("aws config: {e}"))?;
     let built_in =
@@ -1827,6 +1851,22 @@ async fn start_and_prompt(
         }
     }
     env.extend(containers_env);
+    // Issue 1301: the prompt the run started with, byte for byte, in the context directory from the first session on, written before the
+    // engine starts (the sandbox grants the folder only when it exists), and named in the engine's environment. The file is a convenience:
+    // a folder that cannot be written is a log line and the run goes on without the variable.
+    match ContextDir::create(&agent_data).and_then(|c| c.write_task(&start.prompt)) {
+        Ok(task) => {
+            env.insert(
+                kept_request::TASK_FILE_ENV.to_string(),
+                task.display().to_string(),
+            );
+            st.task_file = Some(task);
+        }
+        Err(e) => app.log.line(&format!(
+            "direct turn request not kept: {}",
+            scrub_detail(&e)
+        )),
+    }
     if let Some(k) = &launch.model_env {
         env.insert(k.clone(), acp_model_value(&req.engine, &req.model.id));
     }
@@ -1993,6 +2033,7 @@ async fn start_and_prompt(
                 profile.mcp.as_ref(),
                 cargo_config_text.as_deref(),
             );
+            ctx.route_context_tokens = ectx.window();
             // The runtime's processes were named when it started, before the engine existed: the engine cannot have chosen them.
             ctx.runtime_pids.clone_from(&runtime_pids);
             // What the repository step found and what it computes for the seed of a follow-up, for the `continue_from` tripwire.
@@ -2210,7 +2251,8 @@ async fn start_and_prompt(
             .with_secret_set(st.secrets.clone())
             .with_hooks(hooks.clone())
             .with_tree_wake(tree_wake.clone())
-            .with_log(app.log.clone());
+            .with_log(app.log.clone())
+            .with_kept_task(st.task_file.clone());
         if let Some(watch) = &storage {
             collector = collector.with_storage_watch(watch.clone());
         }
@@ -2237,6 +2279,13 @@ async fn start_and_prompt(
             None => None,
         };
         let first = slice_prompt.as_deref().unwrap_or(&start.prompt);
+        // Issue 1301: the first session's first prompt names the file that keeps the request, in one paragraph before the user's text,
+        // unless the stage switched the line off. A later session's first prompt names it in its own words.
+        let task_line = st
+            .task_file
+            .as_deref()
+            .filter(|_| restored.is_none() && cfg.direct.task_line)
+            .map(kept_request::first_prompt_line);
         // What the engine is told about the delivery: the delivery of the stored request's target, unless the user switched the
         // block off (`deliveryNote: false`) or the invocation carries a member that differs from that target.
         let delivery = delivery_word::for_run(req.delivery.as_ref(), &start);
@@ -2269,6 +2318,7 @@ async fn start_and_prompt(
                     st.records_line.as_deref(),
                     st.checker_line.as_deref(),
                     st.merged_records_line.as_deref(),
+                    task_line.as_deref(),
                 ]
                     .into_iter()
                     .flatten()
@@ -2308,6 +2358,8 @@ async fn start_and_prompt(
                 f.fallback_retries = cfg.direct.failover_retries;
                 f.idle_timeout_retries = idle_retries;
                 f.content_filter_switch = filter_switch;
+                f.other_vendor = other_vendor;
+                f.chain = chain.clone();
                 f.return_dwell = cfg.direct.failover_dwell;
                 f.wait_base = cfg.direct.failover_wait;
                 f.wait_cap = cfg.direct.failover_wait_cap;
@@ -2459,8 +2511,9 @@ impl Respawn for EngineHost {
             let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
             self.hooks
                 .event(&Event::EngineStopped(EngineStop::Restarted));
-            let (mut child, capture) =
-                spawn_captured(&self.spec).map_err(|e| format!("engine start: {e}"))?;
+            // The files of the launch that the engine's user could change since the last start are put back first.
+            let (mut child, capture) = crate::engine::spawn_again(&self.engine, &self.spec)
+                .map_err(|e| format!("engine start: {e}"))?;
             let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
                 kill_group(&mut child).await;
                 return Err("engine start: no stdio".to_string());
@@ -2475,6 +2528,22 @@ impl Respawn for EngineHost {
 
     fn audit(&self) -> Option<Arc<dyn AuditSink>> {
         Some(self.audit.clone())
+    }
+
+    fn stderr_tail(&self) -> Option<String> {
+        let tail = self.capture.tail().ok()?;
+        // The read is the last bytes of a longer log when `cut`: it begins inside a line, which is left out (whole lines only).
+        let bytes = match (tail.cut, tail.bytes.iter().position(|b| *b == b'\n')) {
+            (true, Some(i)) => &tail.bytes[i + 1..],
+            (true, None) => &[][..],
+            (false, _) => &tail.bytes[..],
+        };
+        let rest = crate::engine::without_lines_starting(
+            bytes,
+            crate::engine::config::HARNESS_LINE_PREFIX,
+        );
+        let text = String::from_utf8_lossy(&rest).trim().to_string();
+        (!text.is_empty()).then_some(text)
     }
 
     fn confirm(&mut self) -> BoxFuture<'_, Option<String>> {

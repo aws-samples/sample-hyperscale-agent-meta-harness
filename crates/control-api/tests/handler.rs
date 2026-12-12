@@ -1614,6 +1614,8 @@ fn walk_rows(id: &str, art: &str, msg: &str) -> Vec<WalkRow> {
         get("GET /v1/decisions", "/v1/decisions".to_string(), vec![]),
         // Issue 21: the cost totals of the caller's runs; a stranger's totals hold none of the owner's.
         get("GET /v1/costs", "/v1/costs".to_string(), vec![]),
+        // Issue 1283: the account's limits and the caller's runs a throttled retry holds back; a stranger's answer names none of the owner's runs.
+        get("GET /v1/limits", "/v1/limits".to_string(), vec![]),
         get("GET /v1/search", "/v1/search".to_string(), vec![("q", "percent_change")]),
     ]
 }
@@ -1812,6 +1814,7 @@ async fn b633_every_run_scoped_route_refuses_a_caller_who_does_not_own_the_run()
                 *os == 200 && v["decisions"].as_array().is_some_and(Vec::is_empty)
             }
             "GET /v1/costs" => *os == 200 && v["byRun"].as_array().is_some_and(Vec::is_empty),
+            "GET /v1/limits" => *os == 200 && v["throttled"].as_array().is_some_and(Vec::is_empty),
             // A search is partitioned by the caller, not by run id: the stranger gets no hit; a store with no search table answers 503 to both callers.
             "GET /v1/search" => {
                 (*os == 200 && v["hits"].as_array().is_some_and(Vec::is_empty)) || *os == 503
@@ -1832,7 +1835,11 @@ async fn b633_every_run_scoped_route_refuses_a_caller_who_does_not_own_the_run()
         let mask = |b: &str, run: &str| b.replace(run, "<ID>");
         let run_scoped = !matches!(
             r.route,
-            "GET /v1/search" | "GET /v1/runs" | "GET /v1/decisions" | "GET /v1/costs"
+            "GET /v1/search"
+                | "GET /v1/runs"
+                | "GET /v1/decisions"
+                | "GET /v1/costs"
+                | "GET /v1/limits"
         );
         if run_scoped && (os != gs || mask(ob, &id) != mask(gb, missing)) {
             failures.push(format!(

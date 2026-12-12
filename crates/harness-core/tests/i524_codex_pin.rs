@@ -3,7 +3,7 @@
 //! `engine/sources/codex.toml` and `engine/sources/codex-acp.toml`, `images/codebuild/worker-python.yml` (the download, the hash check and
 //! the build arguments) and `images/worker-python/Dockerfile` (the install, the check inside the image, the pins and the labels). The two
 //! move as a pair: [codex-acp] codexVersion, the Codex the adapter declares, equals the Codex version. `pin_problems` is the check; the
-//! tests that feed it a changed copy show that it reports a changed version, URL or hash in each place. No engine profile selects Codex yet.
+//! tests that feed it a changed copy show that it reports a changed version, URL or hash in each place. `engine/profiles/codex.toml` names both (`i524c_codex_profile.rs`).
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
 use std::path::PathBuf;

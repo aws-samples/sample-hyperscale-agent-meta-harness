@@ -625,7 +625,9 @@ describe("control stack", () => {
       .find((r) => r.RoleName === "hamh-direct-control-api");
     const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
     const quota = stmts.filter((x: any) => [x.Action].flat().some((a: string) => a.startsWith("servicequotas:")));
-    expect(quota.map((x: any) => x.Sid)).toEqual(["ReadModelQuotas"]);
+    // Issue 1283 adds the second statement, the two AgentCore session quotas by their codes (test/i1283-limits-grants.test.ts).
+    expect(quota.map((x: any) => x.Sid)).toEqual(["ReadModelQuotas", "ReadSessionQuotas"]);
+    for (const q of quota) expect([q.Action].flat(), q.Sid).toEqual(["servicequotas:GetServiceQuota"]);
     expect(quota[0].Effect).toBe("Allow");
     expect([quota[0].Action].flat()).toEqual(["servicequotas:GetServiceQuota"]);
     expect([quota[0].Resource].flat().sort()).toEqual(
@@ -644,7 +646,7 @@ describe("control stack", () => {
     const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
     expect(stmts.map((x: any) => x.Sid).sort()).toEqual([
       "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "HelpPromptThroughRunSession", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OwnLogs",
-      "PresignArtifacts", "ReadModelQuotas", "ReadRunRequests", "ReadTranscriptChunks", "RepositoryAllowlist", "RouteHealthRead", "RouteHealthReset", "RunControl", "RunIndex", "RunRequests",
+      "PresignArtifacts", "ReadModelQuotas", "ReadQuotaUse", "ReadRunRequests", "ReadSessionQuotas", "ReadTranscriptChunks", "RepositoryAllowlist", "RouteHealthRead", "RouteHealthReset", "RunControl", "RunIndex", "RunRequests",
       "RunsByOwner", "SnapshotDownload", "StartRun", "TagRunUploads", "Tracing", "UpdateQueue", "UploadRunFiles", "VerifyRouteLadder",
     ]);
     const index = stmts.find((x: any) => x.Sid === "RunIndex");
