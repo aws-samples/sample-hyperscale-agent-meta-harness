@@ -307,3 +307,220 @@ async fn i1102_a_round_that_changed_no_file_records_no_delivered_paths() {
     assert_eq!(r.delivered_changed_path_count, None);
     assert_eq!(r.delivered_changed_paths, None);
 }
+
+// Issue 1293: the review round changed the product after the work turn's checks.
+/// `review_round_edits`: the review answer writes `docs/review.md` beside a note under `.ham/`, after a work turn that left two files outside
+/// `.ham/` uncommitted. Three paths outside `.ham/` differ between the head the round began at and the delivered head, so the round's sentence
+/// in the summary's record says in one line, after the sentence that counts the paths, that goal checks before the round ran on an earlier head.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1293_a_review_change_outside_ham_puts_the_goal_line_in_the_summary() {
+    let d = Direct::start(Opts {
+        scenario: "review_round_edits",
+        ..opts()
+    })
+    .await;
+    d.invoke().await;
+    let s = d.summary();
+    s.validate().unwrap();
+    let r = s.review.expect("the summary records the round");
+    assert_eq!(r.status, REVIEW_RAN);
+    assert_eq!(r.delivered_changed_path_count, Some(3), "{r:?}");
+    let sentence = r.sentence();
+    assert_eq!(
+        sentence
+            .matches("Goal checks that ran before the round ran on an earlier head: the delivered head differs, outside .ham/, from the head the round began at. A VERIFY table for the final commit, if the round gave one, is in the round's last message.")
+            .count(),
+        1,
+        "{sentence}"
+    );
+}
+
+/// `review_round_records_only`: the work turn writes a note under `.ham/` and the review answer another one; no path outside `.ham/` differs
+/// from the head the round began at, so the summary's record has no goal line.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1293_a_review_change_inside_ham_only_puts_no_goal_line_in_the_summary() {
+    let d = Direct::start(Opts {
+        scenario: "review_round_records_only",
+        ..opts()
+    })
+    .await;
+    d.invoke().await;
+    let sent = d.prompts_received();
+    assert_eq!(sent.len(), 2, "the round ran: {sent:?}");
+    let s = d.summary();
+    s.validate().unwrap();
+    let r = s.review.expect("the summary records the round");
+    assert_eq!(r.status, REVIEW_RAN);
+    assert_eq!(r.result.as_deref(), Some(REVIEW_COMPLETED));
+    assert_eq!(r.changed_files, Some(true), "{r:?}");
+    assert_eq!(r.delivered_changed_path_count, Some(0), "{r:?}");
+    let sentence = r.sentence();
+    assert!(
+        sentence.contains("No path outside .ham/ differs between"),
+        "{sentence}"
+    );
+    assert!(!sentence.contains("Goal checks"), "{sentence}");
+}
+
+// The review of issue 1293's change: the goal line states only what the harness read from git.
+/// `review_round_records_after_work`: the work turn of `nudge_done` leaves `src/calc.py` and `tests/test_calc.py` changed and uncommitted,
+/// and the review answer writes only a note under `.ham/`. Two paths outside `.ham/` differ between the head the round began at and the
+/// delivered head, and both are the work turn's own: the review changed nothing outside `.ham/`, so the default prompt never asked it for a
+/// VERIFY table, and the work turn's checks may have run on those files. The line says that the goal checks before the round ran on an earlier head
+/// and that the heads differ; it names the round's last message only as where a VERIFY table would be, if the round gave one.
+#[tokio::test(flavor = "multi_thread")]
+async fn d1293fix_a_review_that_writes_only_ham_after_uncommitted_work_claims_no_goal_checks() {
+    let d = Direct::start(Opts {
+        scenario: "review_round_records_after_work",
+        ..opts()
+    })
+    .await;
+    d.invoke().await;
+    let sent = d.prompts_received();
+    assert_eq!(sent.len(), 2, "the round ran: {sent:?}");
+    let s = d.summary();
+    s.validate().unwrap();
+    let r = s.review.expect("the summary records the round");
+    assert_eq!(r.status, REVIEW_RAN);
+    assert_eq!(r.result.as_deref(), Some(REVIEW_COMPLETED));
+    assert_eq!(r.changed_files, Some(true), "{r:?}");
+    assert_eq!(r.delivered_changed_path_count, Some(2), "{r:?}");
+    assert_eq!(
+        r.delivered_changed_paths.as_deref(),
+        Some(&["src/calc.py".to_string(), "tests/test_calc.py".to_string()][..]),
+        "{r:?}"
+    );
+    let sentence = r.sentence();
+    assert_eq!(
+        sentence
+            .matches("Goal checks that ran before the round ran on an earlier head: the delivered head differs, outside .ham/, from the head the round began at. A VERIFY table for the final commit, if the round gave one, is in the round's last message.")
+            .count(),
+        1,
+        "{sentence}"
+    );
+    for claim in [
+        "read the goal checks of the final commit in the round's last message",
+        "do not cover the delivered head",
+    ] {
+        assert!(
+            !sentence.contains(claim),
+            "the sentence claims \"{claim}\": {sentence}"
+        );
+    }
+}
+
+// Issue 1321: the run card carries the review round's goal-check line. The end-of-round event is built before the end sequence measures
+// the delivered head, so agentd records one more `review-round` event, phase `delivered`, where it fills the delivered count, with the text
+// of `DirectReview::goal_checks_sentence` of the filled record; none when that sentence does not exist.
+
+fn review_round_events(d: &Direct) -> Vec<serde_json::Value> {
+    d.events_of(EventType::TurnProgress)
+        .into_iter()
+        .filter(|v| v["kind"] == "review-round")
+        .collect()
+}
+
+/// `review_round_edits`: three paths outside `.ham/` differ from the head the round began at. After the round's two events, a third one,
+/// phase `delivered`, carries the goal-check line of the summary's record, with the members the end event has and no other.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1321_a_review_change_outside_ham_puts_the_goal_line_on_the_card() {
+    let d = Direct::start(Opts {
+        scenario: "review_round_edits",
+        ..opts()
+    })
+    .await;
+    d.invoke().await;
+    let s = d.summary();
+    let r = s.review.expect("the summary records the round");
+    assert_eq!(r.delivered_changed_path_count, Some(3), "{r:?}");
+    let goal = r
+        .goal_checks_sentence()
+        .expect("the record has the goal line");
+    let events = review_round_events(&d);
+    let phases: Vec<&str> = events
+        .iter()
+        .map(|v| v["phase"].as_str().unwrap())
+        .collect();
+    assert_eq!(phases, ["start", "end", "delivered"], "{events:?}");
+    let delivered = &events[2];
+    assert_eq!(
+        delivered,
+        &json!({"turn": 1, "kind": "review-round", "phase": "delivered", "text": goal}),
+    );
+    assert!(
+        goal.starts_with("Goal checks that ran before the round ran on an earlier head: the delivered head differs, outside .ham/"),
+        "{goal}"
+    );
+}
+
+/// The end-of-round event stays as it was: its text is the round's sentence of the record before the end sequence measured the delivered
+/// head, so it holds neither the delivered sentence nor the goal line.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1321_the_end_of_round_event_stays_as_it_was() {
+    let d = Direct::start(Opts {
+        scenario: "review_round_edits",
+        ..opts()
+    })
+    .await;
+    d.invoke().await;
+    let s = d.summary();
+    let mut before = s.review.clone().expect("the summary records the round");
+    before.delivered_changed_path_count = None;
+    before.delivered_changed_paths = None;
+    let events = review_round_events(&d);
+    let end = events
+        .iter()
+        .find(|v| v["phase"] == "end")
+        .expect("the round's end event");
+    assert_eq!(
+        end,
+        &json!({"turn": 1, "kind": "review-round", "phase": "end", "result": "completed", "text": before.sentence()}),
+    );
+    assert!(!before.sentence().contains("Goal checks"));
+}
+
+/// `review_round_records_only`: no path outside `.ham/` differs (a count of zero), so the card gets no delivered-phase event. A round that
+/// changed no file (`nudge_done`) gets none either.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1321_no_delivered_event_at_a_count_of_zero_or_without_changes() {
+    for scenario in ["review_round_records_only", "nudge_done"] {
+        let d = Direct::start(Opts { scenario, ..opts() }).await;
+        d.invoke().await;
+        let r = d.summary().review.expect("the summary records the round");
+        assert_eq!(r.status, REVIEW_RAN, "{scenario}");
+        assert!(r.goal_checks_sentence().is_none(), "{scenario}: {r:?}");
+        let phases: Vec<String> = review_round_events(&d)
+            .iter()
+            .map(|v| v["phase"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(phases, ["start", "end"], "{scenario}");
+    }
+}
+
+/// Issue 1321: the delivered-phase event is recorded only once the bundle of the delivered head is stored. A run whose bundle never
+/// goes up is delivered from a snapshot, and run-session's header and EVIDENCE.md then carry no goal-check line, so the card gets none
+/// either; the same run with its bundle stored gets it (the guard).
+#[tokio::test(flavor = "multi_thread")]
+async fn i1321_no_delivered_event_when_the_bundle_of_the_delivered_head_is_not_stored() {
+    let d = Direct::start(Opts {
+        scenario: "review_round_edits",
+        ..opts()
+    })
+    .await;
+    d.aws.fail_puts(
+        &harness_protocol::direct::s3::bundle_key(direct_support::RUN),
+        u32::MAX,
+    );
+    d.invoke().await;
+    let s = d.summary();
+    assert_eq!(s.git.bundle_uri, None, "the bundle was not stored");
+    let phases: Vec<String> = review_round_events(&d)
+        .iter()
+        .map(|v| v["phase"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        phases,
+        ["start", "end"],
+        "no goal-check line for a head delivered from a snapshot"
+    );
+}

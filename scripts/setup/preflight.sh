@@ -104,8 +104,10 @@ COMMIT_ORDER_NOTE=""
 # scripts/tests/test_setup_update_scenarios.py keeps these three lists equal to them): whole numbers without leading zeros, case-free words in lower case, comma lists without
 # the spaces around their commas and without empty items. pf_canonical gives that form, so setup shows, sends and compares the value the stage's record holds (A4.8).
 PF_NUMBER_SETTINGS="HAMH_INSTANCES_ROOT_FREE_GIB HAMH_INSTANCES_WORKSPACE_GIB HAMH_INSTANCES_LIFETIME_S HAMH_INSTANCES_IDLE_S HAMH_TAVILY_KEY_MAX_AGE_DAYS HAMH_LOG_RETENTION_DAYS HAMH_PR_CHECK_MINUTES HAMH_PROVIDER_SILENCE_S HAMH_SLICE_DEADLINE_S HAMH_RELEASE_LABEL_READ_MS"
-PF_LOWER_SETTINGS="HAMH_COMPUTE_INSTANCES HAMH_TOOLS_MODE HAMH_TAVILY_ALARMS HAMH_PR_CHECK_COMPUTE HAMH_UTILITY_MODEL HAMH_UTILITY_PURPOSES HAMH_KEEP_TAG HAMH_STAGE_KIND HAMH_TEST_STORAGE_REFUSAL"
+PF_LOWER_SETTINGS="HAMH_COMPUTE_INSTANCES HAMH_TOOLS_MODE HAMH_TAVILY_ALARMS HAMH_PR_CHECK_COMPUTE HAMH_UTILITY_MODEL HAMH_UTILITY_PURPOSES HAMH_KEEP_TAG HAMH_STAGE_KIND HAMH_TEST_STORAGE_REFUSAL HAMH_DELIVERY_WORKFLOW_FILES"
 PF_LIST_SETTINGS="HAMH_INSTANCES_TYPES HAMH_UTILITY_PURPOSES HAMH_AGENTCORE_STORAGE_ACCOUNTS"
+# Issue 1317: the words the deploy writes in upper case (UPPER_SETTINGS of the deploy engine): the platform versions V1 and V2 of the worker runtime.
+PF_UPPER_SETTINGS="HAMH_RUNTIME_PLATFORM"
 # Variables of the registry's families that are no stage setting but documented controls of the worker or the client: an exported one is not refused.
 PF_CONTROLS="HAMH_RESEARCH_URL HAMH_RESEARCH_WAIT_S HAMH_TOOLS_URL HAMH_TOOLS_SERVER_BIN"
 # Families of the registry in which only the registry's exact names are stage settings, each named by the first word after HAMH_ with the underscores around it. The
@@ -340,7 +342,7 @@ pf_trim() {
 }
 
 # pf_canonical <name> <trimmed value>: the one spelling of a value that its pattern took, as canonical() of the deploy engine writes it into the stage's record: a number
-# without its leading zeros, a case-free word in lower case, a comma list without the spaces around its commas and without empty items.
+# without its leading zeros, a case-free word in lower case (a word of PF_UPPER_SETTINGS in upper case), a comma list without the spaces around its commas and without empty items.
 pf_canonical() {
   local _n=$1 _v=$2
   case " $PF_NUMBER_SETTINGS " in
@@ -354,6 +356,9 @@ pf_canonical() {
   esac
   case " $PF_LOWER_SETTINGS " in
     *" $_n "*) _v=$(printf '%s' "$_v" | tr '[:upper:]' '[:lower:]') ;;
+  esac
+  case " $PF_UPPER_SETTINGS " in
+    *" $_n "*) _v=$(printf '%s' "$_v" | tr '[:lower:]' '[:upper:]') ;;
   esac
   case " $PF_LIST_SETTINGS " in
     *" $_n "*)

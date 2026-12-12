@@ -194,8 +194,8 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
     panic!("the mark never reached {label}:\n{}", screen(app));
 }
 
-/// The fixture that holds the whole list: 69 client rows, 6 engine rows, 6 headings, a locked row, and a title, notice and footer.
-const WHOLE_LIST_ROWS: u16 = 85;
+/// The fixture that holds the whole list: 71 client rows, 6 engine rows, 6 headings, a locked row, and a title, notice and footer.
+const WHOLE_LIST_ROWS: u16 = 87;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -555,7 +555,7 @@ fn the_locked_line_text_equals_the_harness_protocol_table() {
         assert_eq!((client.label, client.reason), (table.label, table.reason));
     }
     // The screen's registry rows are untouched by the new group.
-    assert_eq!(ROWS.len(), 69);
+    assert_eq!(ROWS.len(), 71);
 }
 
 // ---- the OpenCode group -------------------------------------------------------------------------------------------------------
@@ -622,4 +622,53 @@ fn b800_the_screen_of_opencode_has_one_engine_row_and_writes_the_file_of_that_en
         "the file of the other engine was written"
     );
     assert_eq!(value_of(&app, "Command time limit"), "900 s");
+}
+
+/// Issue 1281, the review: the row of `run.allowed_models` opens a one-line box like a text row; the names typed are
+/// written as their full ids and the row shows the stored list. A name the model list does not know is not written: the box stays open.
+#[test]
+fn dnew_r45bcov_the_allowed_models_row_opens_a_box_and_writes_the_full_ids() {
+    let w = World::new("allowed-models", Some(OWNER));
+    let (mut app, mut clock) = open(&w);
+    goto(&mut app, &mut clock, "Allowed models");
+    assert!(
+        step(&mut app, &mut clock, KeyCode::Enter).is_empty(),
+        "Enter opens the box"
+    );
+    type_in(&mut app, &mut clock, "opus, nope");
+    let effects = step(&mut app, &mut clock, KeyCode::Enter);
+    let rest = feed(&mut app, &w, effects);
+    assert!(rest.is_empty(), "{rest:?}");
+    assert!(
+        !w.read().contains("allowed_models"),
+        "a name that is no model was written:\n{}",
+        w.read()
+    );
+    for _ in 0.."nope".len() {
+        step(&mut app, &mut clock, KeyCode::Backspace);
+    }
+    type_in(&mut app, &mut clock, "sonnet");
+    // The first table of the file asks to be confirmed (a client before the tables refuses the file): Enter confirms.
+    let effects = step(&mut app, &mut clock, KeyCode::Enter);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(screen(&app).contains("Enter confirm"), "{}", screen(&app));
+    let effects = step(&mut app, &mut clock, KeyCode::Enter);
+    let rest = feed(&mut app, &w, effects);
+    assert!(rest.is_empty(), "{rest:?}");
+    let file = w.read();
+    assert!(
+        file.contains(
+            "allowed_models = \"us.anthropic.claude-opus-5-5, global.anthropic.claude-sonnet-5-5\""
+        ),
+        "{file}\n{}",
+        screen(&app)
+    );
+    assert!(
+        file.contains("# keep this note"),
+        "the comments stay:\n{file}"
+    );
+    assert_eq!(
+        value_of(&app, "Allowed models"),
+        "us.anthropic.claude-opus-5-5, global.anthropic.claude-sonnet-5-5"
+    );
 }

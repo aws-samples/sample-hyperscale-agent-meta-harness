@@ -48,6 +48,11 @@ struct Fake {
     recorded_down: bool,
     /// The controls that wait for the agent: handed out once.
     queued: Mutex<Vec<PendingControl>>,
+    /// Issue 1281: the read of the controls fails.
+    controls_down: bool,
+    /// Issue 1281: what lands right after the first read of the next events answer (of the controls or of the notices): a control queued
+    /// for the agent, then the admission of message `n`, as control-api puts a message's switch before the ledger admits the message.
+    landing: Mutex<Option<(u32, PendingControl)>>,
 }
 
 impl Fake {
@@ -63,10 +68,34 @@ impl Fake {
             recorded: AtomicBool::new(false),
             recorded_down: false,
             queued: Mutex::default(),
+            controls_down: false,
+            landing: Mutex::default(),
         }
     }
     fn ledger(&self) -> Ledger<MemTable, ManualClock> {
         Ledger::with_clock(self.table.clone(), self.clock.clone())
+    }
+    /// Issue 1281: queues the control of [`Fake::landing`] and admits its message, once.
+    async fn land(&self) {
+        let landing = self.landing.lock().unwrap().take();
+        let Some((n, control)) = landing else {
+            return;
+        };
+        self.queued.lock().unwrap().push(control);
+        self.ledger()
+            .admit(
+                RUN,
+                OWNER,
+                &SendMessageRequest {
+                    model: Some("global.anthropic.claude-sonnet-5-5".into()),
+                    message_id: mid(n),
+                    text: "go on on the other model".into(),
+                    mode: MessageMode::Next,
+                    confirms: None,
+                },
+            )
+            .await
+            .unwrap();
     }
     fn gate(&self) -> Result<(), LedgerError> {
         if self.no_ledger {
@@ -122,7 +151,12 @@ impl Store for Fake {
         Ok(())
     }
     async fn take_controls(&self, _: &str, _: &str) -> Result<Vec<PendingControl>, StoreError> {
-        Ok(std::mem::take(&mut *self.queued.lock().unwrap()))
+        if self.controls_down {
+            return Err(StoreError::Unavailable("controls read throttled".into()));
+        }
+        let taken = std::mem::take(&mut *self.queued.lock().unwrap());
+        self.land().await;
+        Ok(taken)
     }
     async fn cancel_requested(&self, _: &str) -> Result<bool, StoreError> {
         if self.recorded_down {
@@ -136,7 +170,9 @@ impl Store for Fake {
             return Err(LedgerError::Unavailable("notices throttled".into()));
         }
         self.gate()?;
-        self.ledger().notices(run).await
+        let notices = self.ledger().notices(run).await;
+        self.land().await;
+        notices
     }
     async fn cancel_queued(&self, _: &str, _: &str) -> Result<bool, StoreError> {
         if self.cancel_down {
@@ -274,6 +310,7 @@ async fn admit(d: &Deps<Fake, NoMint, NoCallbacks>, n: u32, text: &str, mode: Me
             RUN,
             OWNER,
             &SendMessageRequest {
+                model: None,
                 message_id: mid(n),
                 text: text.into(),
                 mode,
@@ -622,6 +659,7 @@ async fn the_seal_returns_a_late_message_and_then_closes_admission_for_good() {
             RUN,
             OWNER,
             &SendMessageRequest {
+                model: None,
                 message_id: mid(2),
                 text: "x".into(),
                 mode: MessageMode::Next,
@@ -872,4 +910,66 @@ async fn b853_a_failed_read_of_the_cancel_record_is_logged_and_tells_nothing() {
     let (out, log) = handle_logged(req("message-claim", arn("direct"), &base(GEN, "s1")), &d).await;
     assert_eq!(out.status, 200);
     assert!(log.iter().any(|l| l.contains("cancel record")), "{log:?}");
+}
+
+// ---- issue 1281: the switch of a message is never handed out after the message's notice -------------------------------------------
+
+/// control-api stores the switch a message asks for (`switchModel`) before the ledger admits the message. Here both land between the
+/// reads of one events answer, right after its first read. The answer reads the notices before it takes the controls, so the switch is
+/// handed out in the answer that first holds the message's notice or in an earlier one, never in a later one: agentd has the switch when
+/// it claims the message. Before, the controls were read first, and the notice came one answer before its switch.
+#[tokio::test]
+async fn dnew_r45bfixfixfix_the_switch_stored_before_its_message_never_comes_after_the_notice() {
+    let d = deps(Fake::new());
+    call(&d, "message-session", sess(GEN, "s1")).await;
+    *d.store.landing.lock().unwrap() = Some((
+        1,
+        PendingControl::SwitchModel {
+            message_id: mid(1),
+            model: "global.anthropic.claude-sonnet-5-5".into(),
+        },
+    ));
+    let (mut switch_at, mut notice_at) = (None, None);
+    for n in 0..3usize {
+        let r = events(&d, None).await;
+        if switch_at.is_none()
+            && r.pending.iter().any(
+                |c| matches!(c, PendingControl::SwitchModel { message_id, .. } if *message_id == mid(1)),
+            )
+        {
+            switch_at = Some(n);
+        }
+        if notice_at.is_none() && notices(&r).iter().any(|x| x.message_id == mid(1)) {
+            notice_at = Some(n);
+        }
+    }
+    let (Some(switch_at), Some(notice_at)) = (switch_at, notice_at) else {
+        panic!("the switch ({switch_at:?}) or the notice ({notice_at:?}) was never handed out");
+    };
+    assert!(
+        switch_at <= notice_at,
+        "the notice came in answer {notice_at}, its switch only in answer {switch_at}"
+    );
+}
+
+/// The controls of an events answer could not be read, so a switch that waits stays queued for the next answer. The notices of that
+/// answer are left out too: they are read, not taken, so they come with the next answer, beside the controls, and agentd never claims a
+/// message whose switch is still queued. The answer is still 200 with the read's failure in the log.
+#[tokio::test]
+async fn dnew_r45bfixfixfix_an_answer_whose_controls_were_not_read_hands_out_no_notice() {
+    let mut f = Fake::new();
+    f.controls_down = true;
+    let d = deps(f);
+    call(&d, "message-session", sess(GEN, "s1")).await;
+    admit(&d, 1, "go on", MessageMode::Next).await;
+    let body = json!({"runId": RUN, "agentId": "direct", "events": []});
+    let (out, log) = handle_logged(req("events", arn("direct"), &body), &d).await;
+    assert_eq!(out.status, 200, "{}", out.body);
+    assert!(log.iter().any(|l| l.contains("not read")), "{log:?}");
+    let r: EventsBatchResponse = serde_json::from_str(&out.body).unwrap();
+    assert!(
+        notices(&r).is_empty(),
+        "a notice was handed out without the controls beside it: {:?}",
+        r.pending
+    );
 }

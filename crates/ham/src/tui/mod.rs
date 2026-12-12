@@ -372,14 +372,23 @@ pub async fn perform_with_env<P: ControlPlane>(
             argv,
         },
         Effect::Ext(job) => Msg::Ext(ext::perform_with_env(api, job, env).await),
-        // The edit route: the batches go one after the other, and a request that fails as a whole stops the ones behind it.
+        // The edit route: the batches go one after the other, and a request that fails as a whole stops the ones behind it. Review of
+        // issue 1315: with several backends a run that no backend holds is a 404 of the plane that names it, which is a run not found, never a
+        // stage without the route (`api::run_on_no_backend`, as `ham tag` reads it).
         Effect::EditTags { origin, batches } => {
             let mut results = Vec::with_capacity(batches.len());
             for batch in &batches {
                 match api.edit_tags(batch).await {
                     Ok(answer) => results.push(Ok(answer)),
                     Err(e) => {
-                        results.push(Err(crate::api::tags_failure(&e)));
+                        let unknown = batch
+                            .edits
+                            .iter()
+                            .find_map(|edit| crate::api::run_on_no_backend(&e, &edit.run_id));
+                        results.push(Err(match unknown {
+                            Some(words) => format!("run not found: {words}"),
+                            None => crate::api::tags_failure(&e),
+                        }));
                         break;
                     }
                 }

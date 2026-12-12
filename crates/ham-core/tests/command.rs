@@ -426,6 +426,7 @@ fn every_command_variant_round_trips_through_to_argv() {
             no_wait: true,
             next: false,
             now: false,
+            model: None,
         },
         Command::NewSession {
             run_id: "R1".into(),

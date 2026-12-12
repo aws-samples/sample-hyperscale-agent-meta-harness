@@ -127,6 +127,7 @@ fn req(w: &World) -> PackageRequest {
         head_sha: w.head.clone(),
         objective: "Add percent_change(a, b) with tests".into(),
         target: Default::default(),
+        workflow_files: false,
         pr_url: Some(PR.into()),
         direct: evidence(),
     }

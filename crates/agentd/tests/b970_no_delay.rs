@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::net::unix::pipe;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tower_service::Service;
 
@@ -69,7 +69,7 @@ struct StandIn {
 
 impl StandIn {
     async fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = common::reachable_tokio_listener();
         let addr = listener.local_addr().unwrap();
         let (tx, seen) = mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -415,7 +415,7 @@ async fn b970_a_streamed_put_of_the_worker_does_not_wait_for_the_acknowledgement
 /// built as the worker's was before, has not (TRIGGER PRESENT: the library still leaves Nagle's algorithm on).
 #[tokio::test]
 async fn b970_a_connection_of_the_workers_connector_has_no_delay_set() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = common::reachable_tokio_listener();
     let uri: http::Uri = format!("http://{}/", listener.local_addr().unwrap())
         .parse()
         .unwrap();

@@ -80,6 +80,7 @@ pub fn rig() -> Rig {
 
 pub fn send(n: u32, text: &str) -> SendMessageRequest {
     SendMessageRequest {
+        model: None,
         message_id: mid(n),
         text: text.to_string(),
         mode: MessageMode::Next,

@@ -668,6 +668,12 @@ mod i1252_toolchain_entry;
 
 mod i1262_decisions_hook;
 
+mod i1295_reachable_ports;
+
+mod i1322_as_process_port;
+
+mod i1322_no_bare_binds;
+
 mod i602_code_search_shapes;
 
 mod i1289_compaction_reader;
@@ -675,6 +681,10 @@ mod i1289_compaction_reader;
 mod i1289_compaction_run;
 
 mod i1289_estimate_words;
+
+mod i1294_report_short_tmp;
+
+mod i1296_report_no_shared_budget;
 
 mod i1193_fetch_branches;
 
@@ -724,6 +734,9 @@ mod i1233_sealed_message;
 mod i1257_first_prompt_message;
 
 #[cfg(target_os = "linux")]
+mod i1281_model_switch;
+
+#[cfg(target_os = "linux")]
 mod i297_fault_rig;
 
 #[cfg(target_os = "linux")]
@@ -738,6 +751,9 @@ mod i1238_no_command_reason;
 mod i1241_list_exit;
 
 mod i1250_report_test_extras;
+
+#[cfg(target_os = "linux")]
+mod i1275_python_test_extra;
 
 mod i1234_grace_clock;
 
@@ -861,3 +877,11 @@ mod i135_region_bound;
 
 #[cfg(target_os = "linux")]
 mod i1301_kept_request;
+
+mod i1323_loopback_bind;
+
+mod i1323_sandbox_closed_ports;
+
+mod i1324_unfinished_round_error;
+
+mod i1319_held_back_words;

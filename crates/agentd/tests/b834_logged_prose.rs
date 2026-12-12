@@ -346,6 +346,7 @@ fn env_for(bin: &Path) -> RunEnv {
         engine_env: BTreeMap::new(),
         engine_home: None,
         cargo_config: None,
+        tmp: None,
     }
 }
 

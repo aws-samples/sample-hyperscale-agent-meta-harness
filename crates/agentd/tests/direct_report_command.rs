@@ -53,6 +53,7 @@ fn env_with(work: &Path, system: bool) -> RunEnv {
         engine_env: BTreeMap::new(),
         engine_home: None,
         cargo_config: None,
+        tmp: None,
     }
 }
 

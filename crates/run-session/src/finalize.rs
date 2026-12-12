@@ -49,6 +49,8 @@ pub struct Finalized {
 
 /// A delivered run that stopped for a reason of its own. `paused` is a stop at the total time the run was given; `stalled` is a stop
 /// because the run lost its progress. Both name the reason as `code: sentence` and can go on as a follow-up from the code they delivered.
+/// Issue 1324: `complete` with the resume mode `none` is a run the harness ended under `unfinished-claim`: it delivered, and the reason
+/// says why the harness ended its goal loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunStop {
     pub status: GoalStatus,
@@ -64,13 +66,38 @@ fn stop_reason(code: &str, sentence: &str) -> String {
 /// ([`PlannedDelivery::no_end_record`]); `ham` reads it (`ham_core::render::NO_END_RECORD_CODE`).
 pub const NO_END_RECORD_CODE: &str = "no_end_record";
 
+/// Issue 1324: the goal loop's rule word for a claim of the goal whose round did not end completed with a message (agentd's
+/// `Rule::Unfinished`), as the summary's typed `goalStop` names it.
+pub const UNFINISHED_CLAIM_RULE: &str = "unfinished-claim";
+
+/// Issue 1324: the code of the `statusReason` of a run the harness ended under [`UNFINISHED_CLAIM_RULE`]. The run stays `complete`.
+pub const UNFINISHED_CLAIM_CODE: &str = "unfinished_claim";
+
+/// Issue 1324: the sentence of the reason of a run the harness ended under [`UNFINISHED_CLAIM_RULE`]: the stop of the run's detail as the
+/// summary recorded it (agentd's words, which begin with [`HARNESS_STOP_PREFIX`] and carry `Rule: unfinished-claim.`), on one line and
+/// at most [`MAX_DIRECT_DETAIL_CHARS`] characters. A detail that is not such a stop gives the harness's own sentence with the rule word.
+fn unfinished_claim_sentence(plan: &PlannedDelivery) -> String {
+    let stop = plan
+        .detail
+        .as_deref()
+        .map(|d| d.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|d| d.starts_with(HARNESS_STOP_PREFIX));
+    match stop {
+        Some(d) => head_chars(&d, MAX_DIRECT_DETAIL_CHARS).to_string(),
+        None => format!(
+            "{HARNESS_STOP_PREFIX} the goal-complete tool was called, but its round did not end completed with a message. Rule: {UNFINISHED_CLAIM_RULE}."
+        ),
+    }
+}
+
 /// The status a delivered run ends in. The loop's own end reason decides first; without one the outcome does: a run that stopped at the
 /// time limit is paused, a run whose session was lost or whose Cline went silent is stalled, a run the model provider stopped (issue 1151:
 /// `stopped_provider_error`, after the worker's resumes and switches) is stalled with the reason `provider_error`, a run the goal loop's
 /// brake stopped for no progress with no file changed outside the run's records (issue 1174: the summary's typed `goalStop`) is stalled
 /// with the reason `no_progress`, a run whose last session sent no record of its end-of-run files (issue 1286: the plan's typed
-/// `noEndRecord`) is stalled with the reason `no_end_record`, and every other end (Cline's own, a refusal, the mistake limit) stays
-/// `complete` with its label, as before.
+/// `noEndRecord`) is stalled with the reason `no_end_record`, a run the goal loop's brake ended under `unfinished-claim` (issue 1324: the
+/// summary's typed `goalStop`) stays `complete` with the reason `unfinished_claim: <the stop>`, and every other end (Cline's own, a refusal,
+/// the mistake limit) stays `complete` with its label and no reason, as before.
 pub fn run_stop(plan: &PlannedDelivery, engine_name: &str) -> Option<RunStop> {
     let paused = |code: &str, sentence: &str| RunStop {
         status: GoalStatus::Paused,
@@ -123,19 +150,24 @@ pub fn run_stop(plan: &PlannedDelivery, engine_name: &str) -> Option<RunStop> {
         // Issue 1174: the goal loop's brake ended the run for no progress and no file outside the run's records changed. The typed stop
         // of the summary decides, never the words of the detail: a refusal of the final files and a cancel no session answered read
         // no summary and keep their end.
-        (None, DirectOutcome::StoppedOther) => plan
-            .goal_stop
-            .as_ref()
-            .filter(|g| g.left_no_work())
-            .map(|g| {
-                stalled(
-                    "no_progress",
-                    &format!(
-                        "the harness ended the run because {engine_name} made no progress (rule {}), and no file changed outside the run's records",
-                        g.rule
-                    ),
-                )
+        (None, DirectOutcome::StoppedOther) => match plan.goal_stop.as_ref() {
+            Some(g) if g.left_no_work() => Some(stalled(
+                "no_progress",
+                &format!(
+                    "the harness ended the run because {engine_name} made no progress (rule {}), and no file changed outside the run's records",
+                    g.rule
+                ),
+            )),
+            // Issue 1324: the harness ended the loop after the engine called its goal-complete tool, because the round after the call did
+            // not end completed with a message. The run delivered, so it stays `complete`; its reason is the stop the summary recorded,
+            // which names the rule and how that round ended (its own error, its status, or no message).
+            Some(g) if g.rule == UNFINISHED_CLAIM_RULE => Some(RunStop {
+                status: GoalStatus::Complete,
+                reason: stop_reason(UNFINISHED_CLAIM_CODE, &unfinished_claim_sentence(plan)),
+                mode: ResumeMode::None,
             }),
+            _ => None,
+        },
         (Some(EndReason::RunEnded), _) | (None, _) => None,
     }
 }
@@ -368,14 +400,29 @@ pub fn uploads_stay(stored: Res<Option<Vec<u8>>>) -> (bool, Option<String>) {
 /// same sentence in EVIDENCE.md.
 fn zip_notice(validated: &Value) -> Option<String> {
     let findings = validated.get("findings").and_then(Value::as_array)?;
-    let paths = |rule: &str| -> Vec<String> {
+    let detail_has = |f: &Value, words: &str| {
+        f.get("detail")
+            .and_then(Value::as_str)
+            .is_some_and(|d| d.contains(words))
+    };
+    let paths_where = |rule: &str, keep: &dyn Fn(&Value) -> bool| -> Vec<String> {
         findings
             .iter()
-            .filter(|f| f.get("rule").and_then(Value::as_str) == Some(rule))
+            .filter(|f| f.get("rule").and_then(Value::as_str) == Some(rule) && keep(f))
             .filter_map(|f| f.get("path").and_then(Value::as_str))
             .map(str::to_string)
             .collect()
     };
+    let paths = |rule: &str| paths_where(rule, &|_| true);
+    // Issue 1319: a pull request that took workflow files reports them as findings too, in its own words, and (its review) one it removes.
+    let holds = |f: &Value| detail_has(f, "the pull request holds it");
+    let removes = |f: &Value| detail_has(f, "the pull request removes it");
+    if findings.iter().any(|f| holds(f) || removes(f)) {
+        return harness_protocol::direct::pull_request_workflows(
+            &paths_where("workflow-file", &holds),
+            &paths_where("workflow-file", &removes),
+        );
+    }
     harness_protocol::direct::zip_holds(&paths("workflow-file"), &paths("buildspec"))
 }
 

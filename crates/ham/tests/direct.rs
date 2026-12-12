@@ -332,6 +332,7 @@ async fn the_servers_refusal_of_a_model_is_shown_verbatim_and_not_retried() {
         base: std::time::Duration::from_millis(10),
     });
     let request = harness_protocol::api::v1::StartDirectRunRequest {
+        allowed_models: Vec::new(),
         tags: Vec::new(),
         schedule: None,
         external_ref: None,
@@ -371,6 +372,7 @@ async fn the_servers_refusal_of_a_model_is_shown_verbatim_and_not_retried() {
         content_filter_switch: None,
         content_filter_lower_effort: None,
         content_filter_other_vendor: None,
+        delivery_workflow_files: None,
         uploads: Vec::new(),
         test_command: None,
         keep_uploads: None,

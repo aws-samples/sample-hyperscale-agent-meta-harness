@@ -12,7 +12,6 @@ mod common;
 use agentd::sandbox::ipc;
 use common::{repo_root, scratch};
 use serde_json::Value;
-use std::net::TcpListener;
 use std::process::Command;
 
 const CHILD: &str = "HAMH_IPC_NETWORK_CHILD";
@@ -25,7 +24,7 @@ fn script() -> std::path::PathBuf {
 /// Runs the probe next to a listener on a loopback port of this test (agentd's port stands in for it) and returns the report.
 fn run_probe(name: &str) -> Value {
     let dir = scratch(name);
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = common::reachable_listener();
     let port = listener.local_addr().unwrap().port();
     let private = dir.join("private.txt");
     std::fs::write(&private, "private").unwrap();

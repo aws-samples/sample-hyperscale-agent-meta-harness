@@ -3,8 +3,6 @@ source: crates/ham/tests/tui_settings.rs
 expression: "screen_text(&app, 80, 24)"
 ---
 ham · Settings · config.toml (no file yet)
-   Copy interval        15 seconds                        default  next run
-   Delivery note        on                                default  next run
    Read back on stop    on                                default  next run
    Earlier records      on                                default  next run
    Memory guard         on                                default  next run
@@ -16,6 +14,8 @@ ham · Settings · config.toml (no file yet)
    Filter, 2nd vendor   on                                default  next run
    PR into base         on                                default  next run
    Secret repair        on                                default  next run
+   Allowed models       none                              default  next run
+   Workflow files       off                               default  next run
  Connection
    Service address      none                              default  restart
    Region               AWS chain                         default  restart

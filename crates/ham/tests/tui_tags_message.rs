@@ -265,9 +265,11 @@ fn a_preview_does_not_outlive_the_run_it_was_made_for() {
 #[test]
 fn tag_is_a_registered_remote_mutation_word() {
     let e = registry::find("tag").expect("the registry holds /tag");
-    assert_eq!(e.kind, Kind::TuiOnly);
+    // Issue 1315: the entry is the subcommand `ham tag <runId> <tag>...` as well; `/tag` stays the screen's word on the run on screen
+    // (the tests above, and `i1315_` in `ham-core/tests/router.rs`).
+    assert_eq!(e.kind, Kind::Subcommand);
     assert_eq!(e.status, Availability::Built);
-    assert_eq!(e.run_arg, RunArg::None);
+    assert_eq!(e.run_arg, RunArg::Required);
     assert_eq!(e.text, TextArg::Required);
     assert!(e.effects.contains(Effects::REMOTE_MUTATION));
     assert!(
@@ -275,7 +277,7 @@ fn tag_is_a_registered_remote_mutation_word() {
         "a word that writes the server asks for a second Enter"
     );
     assert_eq!(e.usage, "<+kind:value | -kind:value | word>...");
-    assert_eq!(e.help, "Add or remove tags on this run");
+    assert_eq!(e.help, "Add or remove the tags of a run");
     // The help panel and the popup list it.
     let help = registry::help_text();
     assert!(help.contains("/tag"), "{help}");
@@ -294,5 +296,5 @@ fn the_help_panel_of_the_box_lists_tag() {
     let mut clock = Clock::new();
     send(&mut app, &mut clock, "/help tag");
     let text = screen(&app);
-    assert!(text.contains("Add or remove tags on this run"), "{text}");
+    assert!(text.contains("Add or remove the tags of a run"), "{text}");
 }

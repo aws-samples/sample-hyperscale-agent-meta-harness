@@ -202,7 +202,7 @@ const NO_ADDRESS: &str = "127.0.0.1:no-port";
 /// A port this test holds: a listener of its own that answers every request with 200, as another worker on the port would answer
 /// `/ping`. Returns its address as the worker's `--listen` value.
 fn a_taken_port() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = common::reachable_listener();
     let addr = listener.local_addr().unwrap().to_string();
     answers_200(listener);
     addr
@@ -226,7 +226,7 @@ fn answers_200(listener: std::net::TcpListener) {
 /// Issue 960: a port this test holds with a listener that takes every connection and never answers, as a process that is stuck
 /// would. Returns its address as the worker's `--listen` value; the listener lives as long as the test process.
 fn a_port_that_never_answers() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = common::reachable_listener();
     let addr = listener.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
         let mut held = Vec::new();

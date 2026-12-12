@@ -769,7 +769,8 @@ fn the_settings_come_from_the_environment_with_the_documented_defaults() {
         Settings::from_vars(&none),
         Settings {
             enabled: true,
-            budget: Duration::from_secs(480),
+            // Issue 1296: no overall time unless the stage turns it on.
+            budget: Duration::ZERO,
             step: Duration::from_secs(300),
             tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
             guess_build: None,
@@ -802,7 +803,7 @@ fn the_settings_come_from_the_environment_with_the_documented_defaults() {
         let s = Settings::from_vars(&g);
         assert_eq!(
             (s.budget, s.step),
-            (Duration::from_secs(480), Duration::from_secs(300)),
+            (Duration::ZERO, Duration::from_secs(300)),
             "{bad:?} is the default"
         );
     }

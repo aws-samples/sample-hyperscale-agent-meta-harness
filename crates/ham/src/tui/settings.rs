@@ -388,7 +388,8 @@ fn shown_value(row: &Row, e: &Effective, models: &Models) -> String {
             | Kind::Compute
             | Kind::SameTicket
             | Kind::Session
-            | Kind::Signals => e.value.clone(),
+            | Kind::Signals
+            | Kind::Models => e.value.clone(),
         }
     };
     sanitize_line(&text)
@@ -1004,7 +1005,8 @@ impl SettingsState {
             | Kind::Number { .. }
             | Kind::Text
             | Kind::Session
-            | Kind::Signals => {
+            | Kind::Signals
+            | Kind::Models => {
                 let text: Vec<char> = view.in_file.unwrap_or_default().chars().collect();
                 let at = text.len();
                 self.mode = Mode::Text(TextBox {

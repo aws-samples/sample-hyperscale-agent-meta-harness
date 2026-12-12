@@ -266,6 +266,8 @@ pub struct DriverEnd {
     /// The last stage ended on error -32603 while the session disk was short: the cause with its numbers. The end sequence reads
     /// the run as the harness's own stop that names the disk ([`crate::direct::classify::with_disk`]).
     pub disk_full: Option<crate::direct::disk::DiskFull>,
+    /// The end sequence adds them to the detail ([`crate::direct::classify::with_off_list`]).
+    pub off_list: Option<String>,
     /// What the review round did, or why it did not run; `None` for a run without the stage loop.
     pub review: Option<DirectReview>,
     /// The engine's last message of the turn before the review round, when the round ran and the run did not fall back to that turn (the
@@ -793,12 +795,7 @@ where
             let first_stop = stops == 1 || new_session;
             let mut held = Held::default();
             let vote = loop {
-                let classified = classify_stage(
-                    &raw,
-                    files,
-                    collector,
-                    inner.failover.stage.disk_full.as_ref(),
-                );
+                let classified = classify_stage(&raw, files, collector, &inner.failover.stage);
                 let (voted, idle_dropped) = consult(
                     &hooks,
                     false,
@@ -966,13 +963,8 @@ where
                 // A run that can ask goes on to `after_stage`, which asks when its rule asks, and the seal ends the run otherwise.
                 Some(TurnVote::StopUnlessAsked { detail })
                     if machine.as_ref().is_none_or(|m| m.w.policy.wait.is_zero())
-                        || classify_stage(
-                            &raw,
-                            files,
-                            collector,
-                            inner.failover.stage.disk_full.as_ref(),
-                        )
-                        .outcome
+                        || classify_stage(&raw, files, collector, &inner.failover.stage)
+                            .outcome
                             != DirectOutcome::StoppedNoChanges =>
                 {
                     hook_stop = Some(detail);
@@ -1012,12 +1004,7 @@ where
         // Everything else says the run is over: the one atomic last question of the modules, before the run is sealed. After a failed review round
         // nothing is sent into the session: a late message stays undelivered, as it does when any turn fails.
         if !hooks.is_empty() && !round_failed {
-            let classified = classify_stage(
-                &raw,
-                files,
-                collector,
-                inner.failover.stage.disk_full.as_ref(),
-            );
+            let classified = classify_stage(&raw, files, collector, &inner.failover.stage);
             match consult(
                 &hooks,
                 true,
@@ -1130,6 +1117,7 @@ where
     let engine_stop = engine_stop_of(&raw, collector);
     // The last stage's cause: a stage that began later (the person's message) starts its facts over.
     let disk_full = inner.failover.stage.disk_full.take();
+    let off_list = inner.failover.stage.off_list.take();
     // A round that was not sent is recorded with the first rule that stopped it, read from how the run ended.
     let review_note = review_note.or_else(|| {
         review.as_ref().map(|rp| {
@@ -1196,6 +1184,7 @@ where
         late_answers,
         hook_stop,
         disk_full,
+        off_list,
         review: review_note,
         message_before_review,
     }
@@ -1794,14 +1783,8 @@ async fn write_stop_digest(
         return;
     };
     let known = end.is_some();
-    let classified = end.unwrap_or_else(|| {
-        classify_stage(
-            raw,
-            files,
-            collector,
-            inner.failover.stage.disk_full.as_ref(),
-        )
-    });
+    let classified =
+        end.unwrap_or_else(|| classify_stage(raw, files, collector, &inner.failover.stage));
     let label = if known {
         let engine = harness_protocol::common::Engine::new(&plan.engine)
             .unwrap_or(harness_protocol::common::Engine::DEFAULT);
@@ -2018,7 +2001,7 @@ fn classify_stage(
     raw: &RawEnd,
     files: Option<u32>,
     collector: &DirectCollector,
-    disk: Option<&DiskFull>,
+    stage: &crate::direct::engine_stop::StageFacts,
 ) -> Classified {
     let c = refine(
         classify(raw),
@@ -2030,7 +2013,8 @@ fn classify_stage(
         Some(report) => refine_engine_stop(c, &report),
         None => c,
     };
-    with_disk(c, disk)
+    let c = crate::direct::classify::with_off_list(c, stage.off_list.as_deref());
+    with_disk(c, stage.disk_full.as_ref())
 }
 
 /// True while the engine's output can still be read.
@@ -2159,12 +2143,7 @@ impl Machine {
         W: AsyncWrite + Unpin + Send,
     {
         self.drain_stale();
-        let mut classified = classify_stage(
-            raw,
-            files,
-            collector,
-            inner.failover.stage.disk_full.as_ref(),
-        );
+        let mut classified = classify_stage(raw, files, collector, &inner.failover.stage);
         let mut facts = self.stage_facts(collector, plan, inner, raw, files);
         // Silence (the recovery ladder's class 7): the driver wrote the cancel at the stall; the run resumes the same session once, and
         // the second silence is a question.
@@ -2233,12 +2212,8 @@ impl Machine {
                         Asked::Run(stage) => return After::Run(stage),
                         Asked::Finish => return After::Finish,
                         Asked::Reassess => {
-                            classified = classify_stage(
-                                raw,
-                                files,
-                                collector,
-                                inner.failover.stage.disk_full.as_ref(),
-                            );
+                            classified =
+                                classify_stage(raw, files, collector, &inner.failover.stage);
                             facts.client_alive = false;
                             facts.prompt_answered = false;
                         }
@@ -2622,6 +2597,11 @@ where
 /// (issue 1151). A fresh session begins on the route the user chose, with no block.
 fn stage_plan(plan: &PromptPlan, inner: &Inner, on_real_route: bool) -> PromptPlan {
     let mut p = plan.clone();
+    // Issue 1281: the model the user asked for with a message is the run's preferred route from then on: the ladder's route 0, where a
+    // return goes back to.
+    if let Some(f) = p.failover.take() {
+        p.failover = Some(f.preferring(inner.failover.preferred.as_deref()));
+    }
     if on_real_route && let Some(f) = p.failover.take() {
         p.failover = Some(
             f.starting_on(inner.failover.final_model.as_deref())
@@ -2630,6 +2610,134 @@ fn stage_plan(plan: &PromptPlan, inner: &Inner, on_real_route: bool) -> PromptPl
     }
     p
 }
+
+/// Issue 1281: before the next prompt, moves the engine session to the model the user asked for with a message ([`Hooks::take_requested_model`]), or back to the
+/// preferred model after a fresh session ([`FailoverRecord::reapply`]). A switch the engine confirmed is recorded with the class `requested`, and the model
+/// becomes the run's preferred route. Nothing happens without a request.
+async fn apply_requested_model<R, W>(
+    client: &mut AcpClient<R, W>,
+    collector: &mut DirectCollector,
+    plan: &PromptPlan,
+    inner: &mut Inner,
+    session_id: &str,
+) where
+    R: AsyncRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
+{
+    use harness_protocol::direct::MAX_DIRECT_SWITCHES;
+    use harness_protocol::model_choice::{
+        REQUESTED_CLASS, allows, not_a_route_sentence, not_allowed_sentence, same_model,
+    };
+    let requested = collector.hooks().take_requested_model().map(|(_, m)| m);
+    let Some(model) = requested.or_else(|| inner.failover.reapply.take()) else {
+        return;
+    };
+    let on = inner
+        .failover
+        .final_model
+        .clone()
+        .unwrap_or_else(|| plan.model.clone());
+    let allowed: &[String] = plan
+        .failover
+        .as_ref()
+        .map_or(&[], |f| f.allowed_models.as_slice());
+    if !allows(allowed, &model) {
+        collector.record_notify(
+            MODEL_REFUSED_REASON,
+            None,
+            &not_allowed_sentence(&model, allowed),
+        );
+        return;
+    }
+    let routes: Vec<&Route> = plan
+        .failover
+        .as_ref()
+        .map(|f| f.routes.iter().collect())
+        .unwrap_or_default();
+    let Some(route) = routes.iter().find(|r| r.id == model).map(|r| (*r).clone()) else {
+        let ids: Vec<String> = if routes.is_empty() {
+            vec![plan.model.clone()]
+        } else {
+            routes.iter().map(|r| r.id.clone()).collect()
+        };
+        collector.record_notify(
+            MODEL_REFUSED_REASON,
+            None,
+            &not_a_route_sentence(&model, &ids),
+        );
+        return;
+    };
+    if route.id == on {
+        inner.failover.preferred = Some(route.id);
+        return;
+    }
+    // Issue 1281: summary.json lists at most MAX_DIRECT_SWITCHES switches, as the ladder holds there; a requested
+    // switch with the list full is refused in one sentence, and the message still goes out on the model the run is on.
+    if inner.failover.switches.len() >= MAX_DIRECT_SWITCHES {
+        collector.record_notify(
+            MODEL_REFUSED_REASON,
+            None,
+            &format!(
+                "The run has made {MAX_DIRECT_SWITCHES} model switches, the most it records, so it stays on {on} and does not switch to {}.",
+                route.id
+            ),
+        );
+        return;
+    }
+    // A session of a vendor whose encrypted reasoning is bound to the Region that wrote it never moves to a
+    // route that may serve from another Region.
+    let here = routes.iter().find(|r| r.id == on).map(|r| (*r).clone());
+    if let (Some(f), Some(here)) = (plan.failover.as_ref(), here)
+        && f.region_refuses(&here, &route)
+    {
+        collector.record_notify(
+            MODEL_REFUSED_REASON,
+            None,
+            &format!(
+                "Model {} may serve from another Region, and the conversation on {on} is bound to its Region, so the run stays on {on}.",
+                route.id
+            ),
+        );
+        return;
+    }
+    let timeout = plan
+        .failover
+        .as_ref()
+        .map_or(Duration::from_secs(30), |f| f.switch_timeout);
+    if let Err(why) = set_model(client, collector, session_id, &plan.engine, &route, timeout).await
+    {
+        collector.record_notify(
+            MODEL_REFUSED_REASON,
+            None,
+            &format!(
+                "The engine did not take model {}, so the run stays on {on}: {why}.",
+                route.id
+            ),
+        );
+        return;
+    }
+    let switch = DirectSwitch {
+        n: u32::try_from(inner.failover.switches.len() + 1).unwrap_or(u32::MAX),
+        at: format_rfc3339(now_unix()),
+        from: on.clone(),
+        to: route.id.clone(),
+        kind: if same_model(&on, &route.id) {
+            DirectSwitchKind::Route
+        } else {
+            DirectSwitchKind::Model
+        },
+        // The person asked for it: the ladder's fruitless-switch bound never sees it.
+        class: REQUESTED_CLASS.to_string(),
+        detail: None,
+    };
+    collector.record_provider_switch(&switch);
+    inner.failover.final_model = Some(route.id.clone());
+    inner.failover.preferred = Some(route.id);
+    inner.failover.switches.push(switch);
+}
+
+/// Issue 1281: the reason word of the `notify` event that refuses a model the user asked for.
+pub const MODEL_REFUSED_REASON: &str = "model_refused";
 
 fn no_session() -> Box<Fail> {
     Box::new(Fail {
@@ -2902,6 +3010,10 @@ where
     // After the memory guard ended a command, the next prompt the harness writes says so in one sentence.
     let noted = crate::direct::memory_words::with_note(activity, text);
     let text: &str = &noted;
+    // Issue 1281: a model the user asked for with a message takes the session before this prompt, the next turn.
+    apply_requested_model(client, collector, plan, inner, session_id).await;
+    let preferred = (inner.failover.preferred.is_some()).then(|| stage_plan(plan, inner, true));
+    let plan: &PromptPlan = preferred.as_ref().unwrap_or(plan);
     let (mut done, reported) = prompt_with_retry_from(
         client,
         collector,

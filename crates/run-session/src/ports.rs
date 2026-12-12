@@ -214,8 +214,9 @@ pub trait Store: Send + Sync {
         let _ = named;
         async { Ok(Vec::new()) }
     }
-    /// [`Store::set_run_status`] for a run that stopped delivered, and (issue 1107) for a run that is blocked: the same move and the
-    /// same event, and the Run item also gets the plain reason (`code: sentence`) and the resume mode, in the same write.
+    /// [`Store::set_run_status`] for a run that stopped delivered, (issue 1107) for a run that is blocked, and (issue 1324) for a
+    /// `complete` run whose goal loop the harness ended under `unfinished-claim`: the same move and the same event, and the Run item also
+    /// gets the plain reason (`code: sentence`) and the resume mode, in the same write.
     fn set_run_stop(
         &self,
         run: &RunItem,

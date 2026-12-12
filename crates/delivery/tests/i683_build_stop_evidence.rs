@@ -92,6 +92,7 @@ fn md(s: TestReportSummary) -> String {
         head_sha: HEAD.into(),
         objective: "Add a member".into(),
         target: Default::default(),
+        workflow_files: false,
         pr_url: None,
         direct: d,
     })

@@ -17,14 +17,16 @@ fn vars(budget: Option<&'static str>) -> impl Fn(&str) -> Option<String> {
 fn b776w_c3_a_stage_budget_above_an_hour_is_taken() {
     let s = Settings::from_vars(&vars(Some("7200")));
     assert_eq!(s.budget, Duration::from_secs(7200));
+    // Issue 1296: a stage that sets no overall time gives the report none (the old default of 480 s is gone).
     let d = Settings::from_vars(&vars(None));
-    assert_eq!(d.budget, Duration::from_secs(480));
+    assert_eq!(d.budget, Duration::ZERO);
     assert_eq!(d.step, Duration::from_secs(300));
 }
 
 #[test]
 fn b776w_c3_a_run_step_limit_of_four_hours_lengthens_the_budget_by_the_same_time() {
-    let s = Settings::from_vars(&vars(None)).with_step_s(Some(14_400));
+    // The stage turned on its overall time of 480 s (issue 1296: it is an option now).
+    let s = Settings::from_vars(&vars(Some("480"))).with_step_s(Some(14_400));
     assert_eq!(s.step, Duration::from_secs(14_400));
     // The stage keeps 180 s of headroom over its step limit: 480 - 300.
     assert_eq!(s.budget, Duration::from_secs(14_400 + 180));
@@ -36,7 +38,8 @@ fn b776w_c3_the_ceiling_is_the_slice_and_the_deadline_still_clamps_the_report() 
     assert!(report_step_s_ok(27_900));
     assert!(!report_step_s_ok(27_901));
     assert!(!report_step_s_ok(0));
-    let s = Settings::from_vars(&vars(None)).with_step_s(Some(27_900));
+    // The stage turned on its overall time of 480 s (issue 1296: it is an option now).
+    let s = Settings::from_vars(&vars(Some("480"))).with_step_s(Some(27_900));
     // Plenty of time left: the whole budget.
     assert_eq!(
         report_budget(&s, Duration::from_secs(60_000)),

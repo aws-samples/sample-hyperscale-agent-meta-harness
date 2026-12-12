@@ -109,6 +109,7 @@ impl Rig {
             mcp: Some(&self.mcp),
             launch: self.launch.clone(),
             engine_env: &mut self.engine_env,
+            closed: agentd::direct::loopback::ClosedPorts::none(),
         }
     }
 

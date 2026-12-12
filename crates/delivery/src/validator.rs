@@ -33,6 +33,11 @@
 //! delivers such a file, and the answer names it under `findings`. A request without the member is a pull request: that is what a caller
 //! of an earlier release sends. The engine's executable configuration is refused for both, because a follow-up run starts an engine in
 //! the delivered tree. The findings are what this run changed, not a list of every such file in the zip.
+//!
+//! `workflowFiles` (issue 1319): `true` lets a delivery to a repository take a change under `.github/workflows/`, reported under `findings`
+//! as a zip reports it; the root `buildspec.yml` stays refused. Without it the refusal of a workflow file names the setting
+//! ([`WORKFLOW_SETTING_WORDS`]) before its last words, which still end with the kind of change. The rules match `.github/workflows/` at the root of the tree only, so a copy the engine keeps under
+//! `.ham/held-back/` is an ordinary path.
 
 use crate::bundle::load_verified;
 use crate::checks::{check_head_sha, harness_ref, run_object_key};
@@ -114,6 +119,12 @@ pub struct ValidateRequest {
     /// off the wire: the history `base..head` is judged and delivered as it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flatten: bool,
+    /// Issue 1319: `true` lets a delivery to a repository take a change under `.github/workflows/`: it is held to the globs like any other
+    /// path and, when the head holds the file, reported under `findings`, as a zip reports it. The root `buildspec.yml` stays refused (the
+    /// pull request check runs it). run-session writes it when the stored request holds `deliveryWorkflowFiles: true`; `false`, the default,
+    /// is left off the wire, and the refusal of such a change then names the setting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workflow_files: bool,
 }
 
 /// What [`Validator::judge`] found over one range.
@@ -330,9 +341,29 @@ pub struct Evaluated {
 
 /// The per-path rules for a delivery to `target`. A pull request refuses a change to a workflow file and to the root build
 /// specification; a zip takes it like any other path (the globs still decide) and, when the head holds the file, reports it. The
-/// engine's configuration is refused for both.
+/// engine's configuration is refused for both. A pull request that takes workflow files is [`evaluate_with`] (issue 1319).
 pub fn evaluate_for(
     target: DeliveryTarget,
+    mode: EngineConfigMode,
+    changes: &[Change],
+    tree: &BTreeMap<String, TreeEntry>,
+    globs: &[String],
+    limits: &Limits,
+) -> Evaluated {
+    evaluate_with(target, false, mode, changes, tree, globs, limits)
+}
+
+/// The setting that lets a delivery to a repository take files under `.github/workflows/` (issue 1319): the one text of the protocol, which
+/// the refusal of a workflow file says before its last words, so the blocked reason that quotes the refusal names it.
+pub use harness_protocol::direct::WORKFLOW_SETTING_WORDS;
+
+/// [`evaluate_for`] with the request's `workflowFiles` (issue 1319): `true` lets a delivery to a repository take a change under
+/// `.github/workflows/` as a zip takes it (the globs decide, and a file the head holds is reported). The root build specification stays
+/// refused for a repository, and the engine's configuration for both.
+#[allow(clippy::too_many_arguments)] // the request's two delivery facts and the judged range are named by the caller; a struct would only rename them
+pub fn evaluate_with(
+    target: DeliveryTarget,
+    workflow_files: bool,
     mode: EngineConfigMode,
     changes: &[Change],
     tree: &BTreeMap<String, TreeEntry>,
@@ -345,16 +376,20 @@ pub fn evaluate_for(
         let p = c.path.as_str();
         let at_head = tree.get(p);
         let kind = protected_in(mode, p);
-        // Nothing runs a zip: the two rules that protect a repository do not refuse it.
+        // Nothing runs a zip: the two rules that protect a repository do not refuse it. Issue 1319: a repository run with `workflowFiles`
+        // takes a workflow file too; the root build specification stays refused, because the pull request check runs it.
         let zip_takes_it = target == DeliveryTarget::Zip
             && matches!(kind, Some(Protected::Workflow | Protected::Buildspec));
+        let pull_request_takes_it = target == DeliveryTarget::PullRequest
+            && workflow_files
+            && kind == Some(Protected::Workflow);
         match kind {
-            Some(kind) if !zip_takes_it => {
+            Some(kind) if !zip_takes_it && !pull_request_takes_it => {
                 let (rule, detail) = match kind {
                     Protected::Workflow => (
                         Rule::WorkflowFile,
                         format!(
-                            "{p} is a workflow file, which a git host runs; a delivery to a repository refuses the change ({})",
+                            "{p} is a workflow file, which a git host runs; {WORKFLOW_SETTING_WORDS}, and until then a delivery to a repository refuses the change ({})",
                             c.status
                         ),
                     ),
@@ -382,6 +417,17 @@ pub fn evaluate_for(
                     format!("{p} ({}) is outside the allowed globs", c.status),
                 ));
             }
+            // Review of issue 1319: a pull request that takes workflow files removes such a file from the repository when the run deletes
+            // it, so the removal is reported like a file it holds.
+            Some(Protected::Workflow) if c.status == 'D' && pull_request_takes_it => {
+                found.findings.push(violation(
+                    Rule::WorkflowFile,
+                    Some(p),
+                    format!(
+                        "{p} is a workflow file; the pull request removes it, and a git host that runs such files no longer runs it once the branch is merged there"
+                    ),
+                ));
+            }
             // A deletion puts nothing in the zip, so there is nothing to report.
             Some(kind) if c.status != 'D' => {
                 let (rule, detail) = match kind {
@@ -389,6 +435,12 @@ pub fn evaluate_for(
                         Rule::Buildspec,
                         format!(
                             "{p} is a build specification; the zip holds it, and a build service runs it only if a build project builds this code"
+                        ),
+                    ),
+                    _ if pull_request_takes_it => (
+                        Rule::WorkflowFile,
+                        format!(
+                            "{p} is a workflow file; the pull request holds it, and a git host that runs such files runs it once the branch is pushed there"
                         ),
                     ),
                     _ => (
@@ -888,8 +940,9 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
             .into_iter()
             .map(|e| (e.path.clone(), e))
             .collect();
-        let judged = evaluate_for(
+        let judged = evaluate_with(
             r.target,
+            r.workflow_files,
             r.engine_config,
             &changes,
             &tree,

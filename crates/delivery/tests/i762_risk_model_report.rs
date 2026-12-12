@@ -159,6 +159,7 @@ impl World {
                 target: Default::default(),
                 source_run_ids: Vec::new(),
                 flatten: false,
+                workflow_files: false,
             })
             .await
             .unwrap();
@@ -188,6 +189,7 @@ impl World {
                 head_sha: self.head.clone(),
                 objective: "Add pct(a, b)".into(),
                 target: DeliveryTarget::PullRequest,
+                workflow_files: false,
                 pr_url: None,
                 direct: evidence(),
             })

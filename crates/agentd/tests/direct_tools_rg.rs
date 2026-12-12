@@ -2250,7 +2250,7 @@ async fn serve(fake: Fake) -> Served {
     );
     let backend = CodeSearch::with_program("rg");
     let shared = Shared::new(vec![Box::new(backend)], ctx, log.clone(), 7_500);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = common::reachable_tokio_listener();
     let handle = server::start(listener, shared.clone());
     Served {
         shared,

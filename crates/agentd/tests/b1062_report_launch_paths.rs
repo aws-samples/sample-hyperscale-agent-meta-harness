@@ -117,6 +117,7 @@ async fn b1062_a_report_step_with_a_test_user_runs_through_setpriv_as_that_user(
         engine_env: BTreeMap::new(),
         engine_home: None,
         cargo_config: None,
+        tmp: None,
     };
     let s = run_in(
         &env,
@@ -246,6 +247,7 @@ fn step_env(l: &Layout, sandbox: Sandbox) -> RunEnv {
         engine_env: BTreeMap::new(),
         engine_home: None,
         cargo_config: None,
+        tmp: None,
     }
 }
 

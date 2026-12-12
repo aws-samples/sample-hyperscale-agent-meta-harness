@@ -60,6 +60,9 @@ async fn main() -> Result<(), Error> {
             |k| std::env::var(k).ok(),
         )
         .map_err(Error::from)?,
+        // Issue 1319: the stage's setting HAMH_DELIVERY_WORKFLOW_FILES; a word other than on or off stops the start.
+        workflow_files: control_api::direct::workflow_files_from_lookup(|k| std::env::var(k).ok())
+            .map_err(Error::from)?,
     };
     let deps = &deps;
     let release = ReleaseLabel::new(SsmReleaseLabel {

@@ -110,11 +110,11 @@ GitHub and GitLab delivery are not supported.
 
 ## Scope
 
-This repository holds code only: the Rust Cargo workspace (`crates/`), toolchain pins (`tools.lock`), engine pins and profiles (`engine/`), images, state machines, the CDK app (`infra/`), the lifecycle pack (`lifecycle/`), contract schemas (`schemas/`), fixtures, and scripts.
-`accounts.json` at the root lists the AWS accounts once, each entry with a role: `active`, `history` or `test`. `active` is the default entry; `history` is an earlier account whose records stay valid; `test` is for deploys and live tests, chosen only by name, never the default and
-never the active entry. `HAMH_AWS_PROFILE` names the target entry; unset means the active entry. Each entry names its stage Availability Zones, their AgentCore AZ IDs, and its invocation-logging mode; it may name the stage's repository names (`repoNames`, default `hamh-e2e-*`).
-Scripts (`scripts/lib/aws_target.py`, `scripts/lib/aws-target.sh`), the CDK app (`infra/lib/config.ts`) and every Rust binary (the `harness-protocol` build script) read it; Rust binaries carry the selection they were built with. `HAMH_ACCOUNTS_FILE`, an absolute path, makes every one
-of those readers use another file in place of the committed one (the account file `setup.sh` generates for a user's own account; `scripts/AGENTS.md` lists the readers); unset, the committed file is read.
+This repository holds code only: the Rust Cargo workspace (`crates/`), toolchain pins (`tools.lock`), engine pins and profiles (`engine/`), images, state machines, the CDK app (`infra/`), the lifecycle pack (`lifecycle/`), contract schemas (`schemas/`), fixtures, the CodeQL workflow
+of the public repository (`.github/workflows/`), and scripts. `accounts.json` at the root lists the AWS accounts once, each entry with a role: `active`, `history` or `test`. `active` is the default entry; `history` is an earlier account whose records stay valid; `test` is for deploys
+and live tests, chosen only by name, never the default and never the active entry. `HAMH_AWS_PROFILE` names the target entry; unset means the active entry. Each entry names its stage Availability Zones, their AgentCore AZ IDs, and its invocation-logging mode; it may name the stage's
+repository names (`repoNames`, default `hamh-e2e-*`). Scripts (`scripts/lib/aws_target.py`, `scripts/lib/aws-target.sh`), the CDK app (`infra/lib/config.ts`) and every Rust binary (the `harness-protocol` build script) read it; Rust binaries carry the selection they were built with.
+`HAMH_ACCOUNTS_FILE`, an absolute path, makes every one of those readers use another file in place of the committed one (the account file `setup.sh` generates for a user's own account; `scripts/AGENTS.md` lists the readers); unset, the committed file is read.
 
 The documentation set is `README.md` and `docs/` (`docs/AGENTS.md`). `setup.sh` at the root is the single entry point for a person's own machine: it asks first for the client only or the full setup
 (the backend built and deployed in the user's own AWS account by a runner it installs, and the client built there and downloaded), and its AWS lifecycle lives in `scripts/setup/`;

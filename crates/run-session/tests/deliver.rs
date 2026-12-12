@@ -1090,3 +1090,77 @@ async fn i1151_a_run_that_ends_otherwise_leaves_no_providers_text() {
         );
     }
 }
+
+// ---- issue 1321: the goal-check line of the review round in the header ----------------------------------------------------------
+
+/// The header of a run whose round changed files, with paths outside `.ham/` that differ from the head the round began at, carries the
+/// round's goal-check line as EVIDENCE.md does: a paragraph of its own right after the review line, which stays as it was.
+#[tokio::test]
+async fn i1321_the_header_carries_the_goal_check_line_after_the_review_line() {
+    let mem = seeded(repo_target());
+    mem.put_bundle();
+    let mut s = summary(DirectOutcome::ReportedDone, Some("Done."), true);
+    s.git.committed_by_harness = false;
+    let review = review_changed(2, &["docs/held.md", "src/app/backend.py"]);
+    s.review = Some(review.clone());
+    mem.put_summary(&s);
+    let p = plan(&mem, done_session()).await;
+    let description = p["pushPr"]["description"].as_str().unwrap();
+    let lines: Vec<&str> = description.lines().collect();
+    assert_eq!(
+        lines[3],
+        "After Cline's work turn, the review round changed files. The delivered head differs from a1b2c3d4e5f6, the head when the round began, in 2 paths outside .ham/: docs/held.md, src/app/backend.py.",
+        "{description}"
+    );
+    assert_eq!(lines[4], "", "{description}");
+    assert_eq!(
+        lines[5],
+        "Goal checks that ran before the round ran on an earlier head: the delivered head differs, outside .ham/, from the head the round began at. A VERIFY table for the final commit, if the round gave one, is in the round's last message.",
+        "{description}"
+    );
+    assert_eq!(lines[6], "", "{description}");
+    let goal = review.goal_checks_sentence().unwrap();
+    assert_eq!(lines[5], goal);
+    assert_eq!(description.matches(&goal).count(), 1, "{description}");
+    assert_eq!(banned_claim_word(description), None, "{description}");
+}
+
+/// A count of zero, a round that changed no file and a lost session's snapshot head give the header of today: no goal-check line.
+#[tokio::test]
+async fn i1321_no_goal_check_line_for_a_count_of_zero_a_round_without_changes_or_a_snapshot() {
+    let quiet = {
+        let mut r = review_changed(0, &[]);
+        r.changed_files = Some(true);
+        r
+    };
+    let mut unchanged = review_changed(1, &["src/app.py"]);
+    unchanged.changed_files = Some(false);
+    for review in [quiet, unchanged] {
+        let mem = seeded(repo_target());
+        mem.put_bundle();
+        let mut s = summary(DirectOutcome::ReportedDone, Some("Done."), true);
+        s.review = Some(review.clone());
+        mem.put_summary(&s);
+        let p = plan(&mem, done_session()).await;
+        let description = p["pushPr"]["description"].as_str().unwrap();
+        assert!(
+            !description.contains("Goal checks"),
+            "{review:?}: {description}"
+        );
+    }
+    let mem = seeded(repo_target());
+    mem.put_snapshot("3333333333333333333333333333333333333333");
+    let mut s = summary(DirectOutcome::ReportedDone, Some("Done."), true);
+    s.review = Some(review_changed(2, &["docs/held.md", "src/app/backend.py"]));
+    mem.put_summary(&s);
+    let p = plan(&mem, lost_session()).await;
+    assert_eq!(p["headSource"], "snapshot", "{p}");
+    // The snapshot's header exists and says it is a snapshot, so the absence below is no empty header.
+    let description = p["pushPr"]["description"].as_str().unwrap();
+    assert!(description.contains("last saved snapshot"), "{description}");
+    assert!(!description.contains("Goal checks"), "{description}");
+    assert!(
+        !description.contains("the review round changed files"),
+        "{description}"
+    );
+}

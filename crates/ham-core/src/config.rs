@@ -217,6 +217,10 @@ pub struct RunTable {
     /// `harness_protocol::session_watch::check_watch_session`. A start carries it as the request's `watchSession`; unset sends no member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_session: Option<String>,
+    /// Issue 1281: the run's approved model list, the full ids separated by `, ` (`ham config set` and the reader store each id or alias as
+    /// its full id). A start sends it as `allowedModels`; unset sends no member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_models: Option<String>,
     /// `false` leaves cargo's own debug-information setting in the session: the harness then sets neither `CARGO_PROFILE_DEV_DEBUG` nor
     /// `CARGO_PROFILE_TEST_DEBUG`. Unset and `true` keep the default. A run carries `false` as `build.cargoNoDebugInfo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,6 +266,10 @@ pub struct RunTable {
     /// request carries it as `deliveryNote: false`. Unset and `true` leave the block on and send no member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_note: Option<bool>,
+    /// `true` lets a delivery to a repository take files under `.github/workflows/` (issue 1319); the request carries it as
+    /// `deliveryWorkflowFiles: true`. Unset and `false` keep the refusal and send no member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_workflow_files: Option<bool>,
     /// `false` switches off reading a stopped session's storage back before the next session starts, and acting on the worker's notice
     /// that its session is being ended; the request carries it as `recoverAfterStop: false`. Unset and `true` leave both on and
     /// send no member.
@@ -494,7 +502,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 69] = [
+pub const KEYS: [(&str, &str); 71] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -570,6 +578,8 @@ pub const KEYS: [(&str, &str); 69] = [
     ("run.runway_ask_hours", "run.runway_ask_hours"),
     ("run.same_ticket", "run.same_ticket"),
     ("run.watch_session", "run.watch_session"),
+    ("run.allowed_models", "run.allowed_models"),
+    ("run.delivery_workflow_files", "run.delivery_workflow_files"),
 ];
 
 /// The default of `run.runway_ask_hours` (issue 1264): `ham runs` asks for more work when the runway is below 24 hours.
@@ -765,6 +775,9 @@ pub fn set_key(cfg: &Config, key: &str, value: &str) -> Result<Config, ConfigErr
         (Kind::Signals, Slot::Text(slot)) => {
             let entries = crate::container_signals::parse_setting(value).map_err(invalid)?;
             *slot = Some(crate::container_signals::setting_text(&entries));
+        }
+        (Kind::Models, Slot::Text(slot)) => {
+            *slot = Some(models_setting(value).map_err(invalid)?);
         }
         (Kind::Engine, Slot::Text(slot)) => {
             *slot = Some(
@@ -1300,6 +1313,15 @@ fn check(row: &Row, value: &DeValue<'_>) -> Result<Stored, (Code, String)> {
         (Kind::Session, _) => Err(bad("text in quotes: a session name")),
         (Kind::Signals, _) => Err(bad(
             "text in quotes: signals separated by semicolons, default or none",
+        )),
+        (Kind::Models, DeValue::String(s)) => models_setting(s).map(Stored::Text).map_err(|e| {
+            (
+                Code::BadType,
+                format!("`{name}` does not hold a list of models: {e}"),
+            )
+        }),
+        (Kind::Models, _) => Err(bad(
+            "text in quotes: model ids or aliases separated by commas",
         )),
         (Kind::Minutes { max }, DeValue::Integer(i)) => whole(i)
             .and_then(|n| u32::try_from(n).ok())
@@ -1910,4 +1932,42 @@ pub fn parse_config_bytes(bytes: &[u8], file_len: u64) -> Result<Config, ConfigE
 pub fn render_config(cfg: &Config) -> String {
     // A struct of optional text, numbers and booleans, and tables of the same, always serializes.
     toml::to_string(cfg).unwrap_or_default()
+}
+
+/// Issue 1281: the models of `run.allowed_models`, ids or aliases separated by commas, as the full ids of the model list joined by `, `. A name
+/// the list does not know, an empty entry and a model named twice are refused with words that name them.
+pub fn models_setting(value: &str) -> Result<String, String> {
+    let models = crate::models::builtin();
+    let mut ids: Vec<String> = Vec::new();
+    for entry in value.split(',').map(str::trim) {
+        if entry.is_empty() {
+            return Err(
+                "an entry of the list is empty; name models separated by commas".to_string(),
+            );
+        }
+        let id = crate::models::resolve_given(models, entry)
+            .map(|r| r.model.id.clone())
+            .map_err(|e| e.to_string())?;
+        if ids.contains(&id) {
+            return Err(format!("{entry} names {id}, which the list holds already"));
+        }
+        ids.push(id);
+    }
+    harness_protocol::model_choice::check_allowed_models(&ids).map_err(|e| e.to_string())?;
+    Ok(ids.join(", "))
+}
+
+/// Issue 1281: the approved model list of `cfg` (`run.allowed_models`), the full ids in the file's order; empty when unset.
+pub fn allowed_models(cfg: &Config) -> Vec<String> {
+    cfg.run
+        .as_ref()
+        .and_then(|r| r.allowed_models.as_deref())
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
 }

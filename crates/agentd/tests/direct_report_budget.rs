@@ -52,3 +52,12 @@ fn the_overall_budget_is_never_more_than_480_seconds_with_the_defaults() {
     // Close to the deadline the budget is what is left, below the default.
     assert_eq!(report_budget(&settings(480), s(500)), Some(s(320)));
 }
+
+// Review of issue 1296, finding 9: the notes print the margin from the protocol's constant, so agentd's margin is that constant.
+#[test]
+fn d1296fix_the_margin_of_agentd_is_the_one_the_notes_print() {
+    assert_eq!(
+        DEADLINE_MARGIN,
+        Duration::from_secs(harness_protocol::direct::DEADLINE_MARGIN_S)
+    );
+}

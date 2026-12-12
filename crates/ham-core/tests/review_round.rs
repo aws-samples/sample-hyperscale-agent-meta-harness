@@ -45,9 +45,9 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_lifecycle_flow_row() {
-    assert_eq!(Key::ALL.len(), 69);
-    assert_eq!(ROWS.len(), 69);
-    assert_eq!(KEYS.len(), 69);
+    assert_eq!(Key::ALL.len(), 71);
+    assert_eq!(ROWS.len(), 71);
+    assert_eq!(KEYS.len(), 71);
     assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
     assert_eq!(Key::ALL[23], Key::RunReviewRound);
     let row = Key::RunReviewRound.row();
@@ -395,4 +395,109 @@ fn the_two_events_of_the_round_are_notices_with_the_harnesss_own_words() {
     let bare = notice_of(&progress(3, json!({"turn": 1, "kind": "review-round"}))).unwrap();
     assert_eq!(bare.kind, NoticeKind::Notify);
     assert_eq!(bare.text, "Review round.");
+}
+
+// Issue 1321: agentd records a third event of the round, phase `delivered`, with the goal-check line of the delivered head; the app shows
+// its own text as a notice, and the run view holds it after the round's end.
+#[test]
+fn i1321_the_delivered_phase_event_shows_its_goal_check_line() {
+    let line = "Goal checks that ran before the round ran on an earlier head: the delivered head differs, outside .ham/, from the head the round began at. A VERIFY table for the final commit, if the round gave one, is in the round's last message.";
+    let event = progress(
+        3,
+        json!({"turn": 1, "kind": "review-round", "phase": "delivered", "text": line}),
+    );
+    let n = notice_of(&event).unwrap();
+    assert_eq!(n.kind, NoticeKind::Notify);
+    assert_eq!(n.text, line);
+    let mut s = ham_core::state::RunState::new("01M4ZHFBV5SDX7J92E6YRH4QTW");
+    s.apply(progress(
+        1,
+        json!({"turn": 1, "kind": "review-round", "phase": "end", "result": "completed", "text": "The harness asked Cline once to review its own delivery as the maintainer who must merge it."}),
+    ));
+    s.apply(event);
+    let texts: Vec<String> = s.view().notices.iter().map(|n| n.text.clone()).collect();
+    assert_eq!(texts.last().map(String::as_str), Some(line), "{texts:?}");
+}
+
+// Issue 1321: the notice of the delivered phase holds the longest goal-check line the protocol can build (a count of u32::MAX) whole, and
+// is still one bounded line; every other notice of the round is cut at `NOTICE_MAX_CHARS` as before.
+#[test]
+fn i1321_the_longest_goal_check_line_is_whole_and_other_round_notices_keep_their_bound() {
+    use ham_core::notice::NOTICE_MAX_CHARS;
+    let record: harness_protocol::direct::DirectReview = serde_json::from_value(json!({
+        "status": "ran",
+        "commitBefore": "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0",
+        "changedFiles": true,
+        "result": "completed",
+        "deliveredChangedPathCount": u32::MAX,
+        "deliveredChangedPaths": ["src/app.py"],
+    }))
+    .unwrap();
+    let longest = record.goal_checks_sentence().unwrap();
+    assert!(longest.chars().count() > NOTICE_MAX_CHARS, "{longest}");
+    let n = notice_of(&progress(
+        4,
+        json!({"turn": 1, "kind": "review-round", "phase": "delivered", "text": longest}),
+    ))
+    .unwrap();
+    assert_eq!(n.text, longest);
+    // A longer text in that phase is still cut, at no more than two notice lines, on one line.
+    let flood = "w ".repeat(400);
+    let n = notice_of(&progress(
+        5,
+        json!({"turn": 1, "kind": "review-round", "phase": "delivered", "text": flood}),
+    ))
+    .unwrap();
+    let len = n.text.chars().count();
+    assert!(
+        len >= longest.chars().count() && len <= 2 * NOTICE_MAX_CHARS,
+        "{len}"
+    );
+    assert!(n.text.ends_with('\u{2026}'), "{}", n.text);
+    assert!(!n.text.contains('\n'));
+    // The end of the round and its start keep the bound of every notice.
+    for phase in ["start", "end"] {
+        let n = notice_of(&progress(
+            6,
+            json!({"turn": 1, "kind": "review-round", "phase": phase, "text": flood}),
+        ))
+        .unwrap();
+        assert_eq!(n.text.chars().count(), NOTICE_MAX_CHARS, "{phase}");
+    }
+}
+
+// Issue 1321, the run screen: the conversation the run screen draws holds the goal-check line of the delivered-phase event whole, as a
+// block of its own after the round's end.
+#[test]
+fn i1321_the_run_screen_conversation_shows_the_whole_goal_check_line() {
+    use ham_core::chat::{ChatInputs, ChatModel, FinalMessage};
+    let line = "Goal checks that ran before the round ran on an earlier head: the delivered head differs, outside .ham/, from the head the round began at. A VERIFY table for the final commit, if the round gave one, is in the round's last message.";
+    let end = "The harness asked Cline once to review its own delivery as the maintainer who must merge it.";
+    let mut s = ham_core::state::RunState::new("01M4ZHFBV5SDX7J92E6YRH4QTW");
+    s.apply(progress(
+        1,
+        json!({"turn": 1, "kind": "review-round", "phase": "end", "result": "completed", "text": end}),
+    ));
+    s.apply(progress(
+        2,
+        json!({"turn": 1, "kind": "review-round", "phase": "delivered", "text": line}),
+    ));
+    let chat = ChatModel::from_progress_feed(
+        &s,
+        &ChatInputs {
+            prompt: Some(PROMPT),
+            final_message: FinalMessage::Text("Done."),
+            zip_path: None,
+        },
+    );
+    let bodies: Vec<&str> = chat.blocks.iter().map(|b| b.body.as_str()).collect();
+    let at_end = bodies
+        .iter()
+        .position(|b| *b == end)
+        .expect("the end notice");
+    let at_line = bodies
+        .iter()
+        .position(|b| *b == line)
+        .unwrap_or_else(|| panic!("the whole line is a block: {bodies:?}"));
+    assert!(at_end < at_line, "{bodies:?}");
 }

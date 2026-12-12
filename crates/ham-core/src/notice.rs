@@ -5,7 +5,7 @@
 //! correction path, as `needs-input`, `input-received`, `input-ignored`, `input-closed` and `new-session`. [`notice_of`] reads
 //! one event and returns its [`Notice`]; the run view lists the run notices and the chat view shows all of them. A line says what
 //! happened to the run and never judges the work. Every line is one line, terminal safe ([`display_line`]), redacted and at most
-//! [`NOTICE_MAX_CHARS`] characters.
+//! [`NOTICE_MAX_CHARS`] characters; the review round's `delivered` notice, its goal-check line, at most [`REVIEW_DELIVERED_MAX_CHARS`].
 //!
 //! These events carry agent authority (agentd posts them from inside the microVM), so their text is as trusted as the "Cline needs
 //! you" card built from the same stream; the numbers and words here come from fixed formats, and only an error's `detail` is free text.
@@ -159,6 +159,8 @@ fn switch(v: &Value) -> String {
         Some("content_filter") => {
             ", because the model provider's content filter blocked a response".to_string()
         }
+        // Issue 1281: the user asked for the model with `ham say --model`; no failure caused it.
+        Some("requested") => ", as you asked".to_string(),
         Some(other) => format!(", after a failure ({})", class_words(other)),
         None => String::new(),
     };
@@ -812,6 +814,22 @@ pub fn notice_of_for(e: &Envelope, engine: &crate::engines::Engine) -> Option<No
         event_id: e.event_id.clone(),
         ts: e.ts.clone(),
         kind,
-        text: cut(&clean(&text), NOTICE_MAX_CHARS),
+        text: cut(&clean(&text), notice_bound(e.event_type, value)),
     })
+}
+
+/// Issue 1321: the longest text of the review round's `delivered` notice: two notice lines. It holds the round's goal-check line whole
+/// (`DirectReview::goal_checks_sentence`, 230 characters, which names no count) on the run screen, which wraps the block.
+pub const REVIEW_DELIVERED_MAX_CHARS: usize = 2 * NOTICE_MAX_CHARS;
+
+/// The bound of a notice's text: [`NOTICE_MAX_CHARS`], and [`REVIEW_DELIVERED_MAX_CHARS`] for the review round's `delivered` notice.
+fn notice_bound(t: EventType, v: &Value) -> usize {
+    if t == EventType::TurnProgress
+        && string(v, "kind") == Some("review-round")
+        && string(v, "phase") == Some("delivered")
+    {
+        REVIEW_DELIVERED_MAX_CHARS
+    } else {
+        NOTICE_MAX_CHARS
+    }
 }

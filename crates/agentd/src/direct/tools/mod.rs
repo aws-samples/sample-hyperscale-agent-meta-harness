@@ -15,7 +15,7 @@
 //! The hook ([`ToolsHook`], registered by `Hooks::standard` right after `research`):
 //!
 //! - `on_startup`: with no `[mcp]` table in the engine's profile (or `via = "none"`) it does nothing at all. Otherwise it takes the backends
-//!   ([`backends::all`], minus the tools `AGENTD_TOOLS_DISABLE` names; none left means no server), binds the port (3130, any free port when taken),
+//!   ([`backends::all`], minus the tools `AGENTD_TOOLS_DISABLE` names; none left means no server), binds the port (3130, else a free port the engine may connect to: [`crate::direct::loopback::bind`]),
 //!   starts the server, asks it a `ping` (so that the file never names a port another process serves), renders the profile's template and writes
 //!   the registration file, and puts `HAMH_TOOLS_URL` in the engine's environment. Any failure leaves the run as it was: one log line, a summary note
 //!   with a reason, no server, no file, no variable. It never ends a run.
@@ -42,6 +42,7 @@ use crate::direct::compat;
 use crate::direct::hooks::{
     CleanLaunch, DirectHook, Event, HookEnv, Shutdown, StartupCtx, SummaryCtx,
 };
+use crate::direct::loopback::{self, ClosedPorts};
 use crate::direct::tools::backend::{SpecFn, ToolBackend, ToolContext};
 use crate::direct::tools::connect::{Connect, DEFAULT_WINDOW, Watch};
 use crate::direct::tools::register::Target;
@@ -103,6 +104,8 @@ pub struct StartParts<'a> {
     pub launch: CleanLaunch,
     /// The environment the engine will get: `HAMH_TOOLS_URL` is added when the registration is in place.
     pub engine_env: &'a mut BTreeMap<String, String>,
+    /// The ports the engine's sandbox closes to connect (`StartupCtx::closed_ports`): the server is never bound on one (issue 1323).
+    pub closed: ClosedPorts,
 }
 
 /// The registration as written: where, what and for whom. Kept so that the file can be put back.
@@ -193,6 +196,8 @@ pub struct ToolsHook {
     settings: Settings,
     factory: BackendFactory,
     window: Duration,
+    /// Ports closed to the engine beside its policy's (tests; issue 1323): the bind never hands the server one of them.
+    closed: ClosedPorts,
     inner: Arc<Inner>,
 }
 
@@ -217,12 +222,20 @@ impl ToolsHook {
             settings,
             factory: Arc::new(factory),
             window: DEFAULT_WINDOW,
+            closed: ClosedPorts::none(),
             inner: Arc::new(Inner {
                 state: Mutex::new(State::default()),
                 log: Mutex::new(None),
                 t0: Instant::now(),
             }),
         }
+    }
+
+    /// The same module, whose bind also treats these ports as closed to the engine (tests; issue 1323).
+    #[must_use]
+    pub fn with_closed_ports(mut self, closed: ClosedPorts) -> Self {
+        self.closed = closed;
+        self
     }
 
     /// The time after the first prompt of a session in which the engine is expected to connect (30 s; a test shortens it).
@@ -328,8 +341,9 @@ impl ToolsHook {
                 return;
             }
         };
-        // 4. the port, then the server on it.
-        let listener = match server::bind(self.settings.port).await {
+        // 4. the port, then the server on it: the fixed port, else a free port the engine may connect to (issue 1323).
+        let closed = parts.closed.clone().or(self.closed.clone());
+        let listener = match loopback::bind(self.settings.port, &closed, "tools").await {
             Ok(l) => l,
             Err(_) => {
                 self.decide_off("bind-failed");
@@ -551,6 +565,7 @@ impl DirectHook for ToolsHook {
                 engine_uid: ctx.engine_uid,
                 mcp: ctx.mcp(),
                 launch: ctx.clean_launch(),
+                closed: ctx.closed_ports(),
                 engine_env: &mut *ctx.engine_env,
             };
             self.start_with(parts, backends).await;

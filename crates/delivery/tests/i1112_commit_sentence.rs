@@ -114,6 +114,7 @@ fn req(w: &World, d: DirectEvidence) -> PackageRequest {
         head_sha: w.head.clone(),
         objective: "Add pct(a, b)".into(),
         target: DeliveryTarget::PullRequest,
+        workflow_files: false,
         pr_url: None,
         direct: d,
     }

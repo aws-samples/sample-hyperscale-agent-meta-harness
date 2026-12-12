@@ -41,6 +41,8 @@ pub mod goal;
 pub mod image_rows;
 pub mod limits;
 pub mod messages;
+/// Protocol 1.86.0 (issue 1281): the approved model list of a run and the model a message asks for.
+pub mod model_choice;
 pub mod orchestration;
 pub mod output_pins;
 /// Protocol 1.84.0: the checks, codes and words of the members declared before their features are built.

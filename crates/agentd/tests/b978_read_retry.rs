@@ -176,9 +176,8 @@ async fn b978_no_further_tries_is_the_read_of_before() {
 #[tokio::test(flavor = "multi_thread")]
 async fn b978_a_store_that_answers_no_connection_is_asked_again_and_the_sentence_names_the_tries() {
     // Bound and never listening: the port refuses every connection, and no other process can take it while this test runs.
-    let held = tokio::net::TcpSocket::new_v4().unwrap();
-    held.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-        .unwrap();
+    // Issue 1322: a port this process may connect to, so the refusal is the address's, also inside a ham session's Landlock domain.
+    let held = common::reachable_unlistened_port();
     let port = held.local_addr().unwrap().port();
     assert!(
         std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),

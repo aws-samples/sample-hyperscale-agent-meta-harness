@@ -327,7 +327,9 @@ export class ControlStack extends Stack {
             { Sid: "RunIndex", Effect: "Allow", Action: ["dynamodb:UpdateItem"],
               Resource: table, Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["OWNER#*"] } } },
             // Run control updates only the fields it owns on run items (status, version, budget, cancelRequestedAt, and the
-            // watchAcks of POST /v1/runs/{runId}/watch/ack, issue 1245), never a whole-item Put.
+            // watchAcks of POST /v1/runs/{runId}/watch/ack, issue 1245), never a whole-item Put. Issue 1281: it also sets `deliveredAt` of a
+            // `switchModel` control (CTRL#, in the run's RUN# partition) that it takes back for a message the ledger refused or does not hold
+            // (crates/control-api/src/aws.rs `retire_control`).
             { Sid: "RunControl", Effect: "Allow", Action: ["dynamodb:UpdateItem"],
               Resource: table, Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["RUN#*"] } } },
             // A start that arrives while a deploy holds the stage and asks to wait goes to the end of the stage's queue: one UpdateItem of the
@@ -407,6 +409,8 @@ export class ControlStack extends Stack {
         HAMH_REPO_NAMES: REPO_NAMES.join(","),
         // Issue 859, point 4: the limit of the release-label read in milliseconds (HAMH_RELEASE_LABEL_READ_MS, 100 to 5,000); absent, control-api's own 500.
         ...(cfg.releaseLabelReadMs === undefined ? {} : { RELEASE_LABEL_READ_MS: String(cfg.releaseLabelReadMs) }),
+        // Issue 1319: the stage's setting HAMH_DELIVERY_WORKFLOW_FILES, only when it is on (crates/control-api/src/direct.rs `workflow_files_from_lookup`); off, the variable is absent.
+        ...(cfg.deliveryWorkflowFiles ? { HAMH_DELIVERY_WORKFLOW_FILES: "on" } : {}),
         // Issue 1065: the stage's own default model from the account file, which GET /v1/direct/models serves; absent, the list's own default.
         ...(DEFAULT_MODEL ? { HAMH_DEFAULT_MODEL: DEFAULT_MODEL } : {}),
         // Issue 1065: the stage's own default engine from the account file, which GET /v1/direct/models serves as defaultEngine; absent, none.

@@ -79,6 +79,9 @@ struct Script {
     sessions: Vec<Vec<Vec<Step>>>,
     /// `session/set_config_option` answers with the model the engine is on, not the one asked for.
     refuse_model: bool,
+    /// Every `session/new` starts on the launch model `model`, as the real engine does (issue 1281: the move of a fresh session back to
+    /// the requested model); off, a new session keeps the model the process was switched to.
+    new_session_on_launch_model: bool,
 }
 
 impl Script {
@@ -87,6 +90,7 @@ impl Script {
             model: MODEL,
             sessions,
             refuse_model: false,
+            new_session_on_launch_model: false,
         }
     }
 }
@@ -127,6 +131,9 @@ fn spawn_engine(script: Script) -> Proc {
                 "session/new" => {
                     session_no += 1;
                     prompt_no.push(0);
+                    if script.new_session_on_launch_model {
+                        model = script.model.to_string();
+                    }
                     let options = json!([{"id": "model", "currentValue": model, "options": []}]);
                     out.write_all(
                         frame(reply(
@@ -352,6 +359,8 @@ struct Setup {
     tree: Vec<Option<u32>>,
     routes: Vec<harness_protocol::direct::NeedsInputModel>,
     audit: Option<Arc<Recorded>>,
+    /// The modules of the run (issue 1281: one that hands the driver a requested model); none by default.
+    hooks: agentd::direct::hooks::Hooks,
 }
 
 impl Setup {
@@ -364,6 +373,7 @@ impl Setup {
             tree: vec![Some(0), Some(3)],
             routes: Vec::new(),
             audit: None,
+            hooks: agentd::direct::hooks::Hooks::none(),
         }
     }
 }
@@ -405,10 +415,11 @@ fn start(s: Setup) -> Live {
         review: None,
     };
     let rec2 = rec.clone();
+    let hooks = s.hooks;
     let handle = tokio::spawn(async move {
         let mut client = client;
         let mut host = host;
-        let mut collector = DirectCollector::new(rec2);
+        let mut collector = DirectCollector::new(rec2).with_hooks(hooks);
         run_direct_stages(
             &mut client,
             &mut collector,
@@ -1873,4 +1884,84 @@ async fn i1151_opencode_s_block_with_no_switch_asks_as_after_clines() {
     live.answer(&id, InstructAction::Finish, None, None).await;
     let (end, _, _) = live.finish().await;
     assert!(end.switches.is_empty(), "{:?}", end.switches);
+}
+
+/// Issue 1281, the review (finding 9): the model the user asked for stays the run's preferred model across a fresh session
+/// in the live process: the new session starts on the run's own model and moves to the preferred one before its first prompt, with a second
+/// switch of the class `requested`. A session that replaces a lost one is another process and starts on the run's own model.
+#[tokio::test(start_paused = true)]
+async fn dnew_r45bcov_a_fresh_session_moves_back_to_the_model_the_user_asked_for() {
+    use agentd::direct::hooks::{DirectHook, Hooks};
+    use harness_protocol::api::internal::PendingControl;
+    struct None_;
+    impl DirectHook for None_ {
+        fn name(&self) -> &'static str {
+            "none"
+        }
+    }
+    let mut script = Script::new(vec![
+        vec![end_turn("I read the files.")],
+        vec![end_turn("Added it.")],
+    ]);
+    script.new_session_on_launch_model = true;
+    let mut s = Setup::new(script);
+    s.plan.failover = Some(FailoverPlan::new(vec![
+        route(MODEL),
+        route(MODEL_B),
+        route(MODEL_C),
+    ]));
+    s.hooks = Hooks::new(vec![
+        std::sync::Arc::new(None_) as std::sync::Arc<dyn DirectHook>
+    ]);
+    // The user's request reaches the driver before its first prompt, as an events response hands it out.
+    s.hooks.controls(&[PendingControl::SwitchModel {
+        message_id: "01M5A2R7K3C9XJ4D8E6F000001".into(),
+        model: MODEL_C.into(),
+    }]);
+    let mut live = start(s);
+    let q = live.needs_input(1).await;
+    let id = q["requestId"].as_str().unwrap().to_string();
+    live.answer(
+        &id,
+        InstructAction::NewSessionWithPrompt,
+        Some("try again carefully"),
+        None,
+    )
+    .await;
+    let (end, _, procs) = live.finish().await;
+    assert_eq!(classify(&end.raw).outcome, DirectOutcome::ReportedDone);
+    let sent = procs[0].lock().unwrap().clone();
+    let sets: Vec<&str> = sent
+        .iter()
+        .filter(|m| m["method"] == "session/set_config_option")
+        .map(|m| m["params"]["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(sets, [MODEL_C, MODEL_C], "one switch per session: {sent:?}");
+    let order: Vec<&str> = sent
+        .iter()
+        .filter_map(|m| m["method"].as_str())
+        .filter(|m| *m != "initialize")
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "session/new",
+            "session/set_config_option",
+            "session/prompt",
+            "session/new",
+            "session/set_config_option",
+            "session/prompt"
+        ]
+    );
+    assert_eq!(end.switches.len(), 2, "{:?}", end.switches);
+    assert!(
+        end.switches
+            .iter()
+            .all(|w| w.class == "requested" && w.to == MODEL_C)
+    );
+    assert_eq!(
+        end.switches[1].from, MODEL,
+        "the fresh session started on the run's own model"
+    );
+    assert_eq!(end.final_model.as_deref(), Some(MODEL_C));
 }

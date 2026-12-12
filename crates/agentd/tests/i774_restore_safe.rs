@@ -58,7 +58,7 @@ fn i774_without_the_reseed_two_restored_generators_would_repeat_each_other() {
 #[tokio::test]
 async fn i774_ping_reports_not_healthy_until_start_up_has_finished() {
     let app = App::starting(Config::from_env(), MemoryLog::new());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::common::reachable_tokio_listener();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, router(app.clone())).into_future());
     let ping = || async move {
@@ -339,7 +339,7 @@ async fn i774_agentd_serve_answers_healthy_well_within_the_120_seconds_of_a_v2_s
     // AgentCore Runtime V2 needs the first healthy `/ping` within 120 s of the start, or the create or update fails. The real binary, started as
     // the image starts it (`agentd serve`), with the settings of a test: its first healthy answer comes within 10 s, and every answer before it is not healthy.
     let dir = tempfile::tempdir().unwrap();
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let probe = crate::common::reachable_listener();
     let port = probe.local_addr().unwrap().port();
     drop(probe);
     let began = std::time::Instant::now();

@@ -50,6 +50,7 @@ fn env(label: &str) -> RunEnv {
         engine_env: BTreeMap::new(),
         engine_home: None,
         cargo_config: None,
+        tmp: None,
     }
 }
 
@@ -149,7 +150,9 @@ async fn i1132_a_command_stopped_at_its_own_limit_keeps_its_reason_and_note() {
 // default is that constant, and so is the driver's ceiling for the report step, so the note cannot name another number.
 #[test]
 fn i1132_the_worker_default_of_the_report_time_is_the_constant_the_note_prints() {
+    // Issue 1296: the report has no overall time of its own unless a stage turns it on; 480 s is the driver's own ceiling for a module that
+    // asks for no more, and the worker's default of the limit for one command stays the constant the note prints.
     let default = Duration::from_secs(u64::from(harness_protocol::direct::DEFAULT_REPORT_BUDGET_S));
-    assert_eq!(Settings::from_vars(&|_| None).budget, default);
+    assert_eq!(Settings::from_vars(&|_| None).budget, Duration::ZERO);
     assert_eq!(agentd::direct::hooks::Limits::default().report, default);
 }

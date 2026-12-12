@@ -130,7 +130,7 @@ async fn serve_one(mut conn: tokio::net::TcpStream, state: Arc<StoreState>) {
 
 impl Store {
     pub(crate) async fn start() -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = common::reachable_tokio_listener();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(StoreState::default());
         let served = state.clone();
@@ -1318,8 +1318,27 @@ fn summary_t2(d: &Direct) -> harness_protocol::direct::DirectSummary {
     serde_json::from_slice(&d.aws.get(&keys::summary_key_t(RUN, 2)).unwrap()).unwrap()
 }
 
+pub(crate) fn detail_t2(d: &Direct) -> String {
+    match d.aws.get(&keys::summary_key_t(RUN, 2)) {
+        Some(bytes) => format!(
+            "{:?}",
+            serde_json::from_slice::<harness_protocol::direct::DirectSummary>(&bytes)
+                .map(|s| s.detail)
+        ),
+        None => format!(
+            "no summary of slice 2 was stored; the log: {:?}",
+            d.log.lines()
+        ),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn i1188_a_later_slice_reads_the_list_at_the_runs_original_base() {
+    a_later_slice_reads_the_list_at_the_runs_original_base().await;
+}
+
+/// The scenario of [`i1188_a_later_slice_reads_the_list_at_the_runs_original_base`], which issue 1295 also runs where most ports are closed.
+pub(crate) async fn a_later_slice_reads_the_list_at_the_runs_original_base() {
     let store = Store::start().await;
     let t = good();
     store.hold(&t);
@@ -1329,8 +1348,8 @@ async fn i1188_a_later_slice_reads_the_list_at_the_runs_original_base() {
     assert_eq!(
         resp.outcome,
         TurnOutcome::Completed,
-        "{resp:?} {:?}",
-        summary_t2(&d).detail
+        "{resp:?} {}",
+        detail_t2(&d)
     );
     assert_eq!(store.gets_of(&record_path(&t.sha)), 1);
     assert_eq!(

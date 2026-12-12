@@ -493,7 +493,7 @@ pub fn parse_log_line(line: &str) -> Option<(String, LoggedRun)> {
 }
 
 /// The text of `rel` under `root`, when it is a regular file that stays inside the tree.
-fn read_source(root: &Path, rel: &str) -> Option<String> {
+pub(crate) fn read_source(root: &Path, rel: &str) -> Option<String> {
     let real = root.join(rel).canonicalize().ok()?;
     if !real.starts_with(root) || !real.is_file() {
         return None;
@@ -654,7 +654,7 @@ fn missing_relative_path(root: &Path, value: &str) -> bool {
 }
 
 /// A word as a shell reads it back: plain words stay, others go in single quotes.
-fn shell_word(w: &str) -> String {
+pub(crate) fn shell_word(w: &str) -> String {
     if !w.is_empty()
         && w.chars()
             .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
@@ -1234,7 +1234,7 @@ fn without_included_groups(value: &str, groups: &[String]) -> String {
 }
 
 /// The `name` of the `[project]` table of a `pyproject.toml` (or the dotted key `project.name`), in its normal form ([`package_name`]).
-fn project_name(text: &str) -> Option<String> {
+pub(crate) fn project_name(text: &str) -> Option<String> {
     let mut table = String::new();
     for raw in text.lines() {
         let line = without_comment(raw).unwrap_or(raw).trim();
@@ -1270,7 +1270,7 @@ fn project_name(text: &str) -> Option<String> {
 
 /// Whether the requirement `spec` is the project `own` itself with one of its extras (`x[test]` in project `x`), and not from a URL: it
 /// names the packages of that extra, which are read on their own.
-fn names_own_extra(spec: &str, own: &str) -> bool {
+pub(crate) fn names_own_extra(spec: &str, own: &str) -> bool {
     let rest = spec
         .trim()
         .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
@@ -1424,7 +1424,7 @@ pub const IMAGE_PYTHON_PACKAGES: [&str; 5] =
 /// The name of the Python requirement `spec` (`pytest>=8.3.5`, `PyTest[testing]`, `pytest_cov ; python_version > "3.8"`) in its normal form:
 /// lower case, each run of `-`, `_` and `.` written `-` (PEP 503). A line that is no requirement (`-r dev.txt`, `./lib`, `{[base]deps}`)
 /// gives a word that is no package of the image.
-fn package_name(spec: &str) -> String {
+pub(crate) fn package_name(spec: &str) -> String {
     let spec = spec.trim();
     let mut name = String::new();
     for c in spec
@@ -1441,7 +1441,7 @@ fn package_name(spec: &str) -> String {
 }
 
 /// Whether the requirement `spec` names a package the worker image carries ([`IMAGE_PYTHON_PACKAGES`]).
-fn image_package(spec: &str) -> bool {
+pub(crate) fn image_package(spec: &str) -> bool {
     IMAGE_PYTHON_PACKAGES.contains(&package_name(spec).as_str())
 }
 
@@ -1843,159 +1843,18 @@ fn needs_no_node(command: &str) -> bool {
 /// `requirements.txt` ([`VENV_INSTALL`]), and pip with the requirements after it.
 const VENV_PIP_INSTALL: &str =
     "python3 -m venv --system-site-packages .ham-venv && .ham-venv/bin/python -m pip install -q";
-/// The names of the extra of `[project.optional-dependencies]` that holds the packages of the tests, in the order they are looked for
-/// (issue 1250): the first one the file has is installed.
-const TEST_EXTRAS: [&str; 3] = ["test", "tests", "testing"];
-
-/// A key or a table name of TOML without its blanks and quotes: `"optional-dependencies" . test` is `optional-dependencies.test`.
-fn bare_key(key: &str) -> String {
-    key.chars()
-        .filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
-        .collect()
-}
-
-/// An extra of `[project.optional-dependencies]`: its name in normal form and its requirements.
-type Extra = (String, Vec<String>);
-
-/// The `[project]` arrays of a `pyproject.toml` that [`test_extra_install`] reads: the `dependencies` and every extra of
-/// `optional-dependencies` whose name is one of [`TEST_EXTRAS`], each as its strings. `None` when the reading is not sure what the file
-/// says: a value of any key that never closes or holds a string that does not end, a value of one of these keys that is no array of
-/// strings, an inline table of the extras that the reading cannot split. The keys are read in the table form (`[project]`,
-/// `[project.optional-dependencies]`), as dotted keys (`project.dependencies`, `optional-dependencies.test` under `[project]`) and in the
-/// inline form (`optional-dependencies = {test = [...]}`).
-fn project_test_arrays(text: &str) -> Option<(Vec<String>, Vec<Extra>)> {
-    const EXTRAS_KEY: &str = "project.optional-dependencies";
-    let test_extra = |name: &str| TEST_EXTRAS.contains(&package_name(name).as_str());
-    // A value that is one array of strings, and nothing else.
-    let array = |buf: &str| {
-        let (depth, strings) = array_state(buf)?;
-        (depth == 0 && buf.starts_with('[') && buf.ends_with(']') && !buf.contains('{'))
-            .then_some(strings)
-    };
-    let mut dependencies = Vec::new();
-    let mut extras: Vec<Extra> = Vec::new();
-    let mut table = String::new();
-    let mut lines = text.lines();
-    while let Some(raw) = lines.next() {
-        let line = without_comment(raw).unwrap_or(raw).trim();
-        if let Some(header) = line.strip_prefix('[') {
-            table = bare_key(
-                header
-                    .trim_start_matches('[')
-                    .split(']')
-                    .next()
-                    .unwrap_or_default(),
-            );
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = bare_key(key);
-        let path = if table.is_empty() {
-            key
-        } else {
-            format!("{table}.{key}")
-        };
-        // The value may run over several lines: read on until its brackets close.
-        let mut buf = value.trim().to_string();
-        while array_state(&buf).is_none_or(|(depth, _)| depth > 0) {
-            let next = lines.next()?;
-            buf.push(' ');
-            buf.push_str(without_comment(next).unwrap_or(next).trim());
-        }
-        if path == "project.dependencies" {
-            dependencies = array(&buf)?;
-        } else if path == EXTRAS_KEY {
-            for (name, value) in inline_table(&buf)? {
-                if test_extra(&name) {
-                    extras.push((package_name(&name), array(&value)?));
-                }
-            }
-        } else if let Some(name) = path
-            .strip_prefix(EXTRAS_KEY)
-            .and_then(|rest| rest.strip_prefix('.'))
-            .filter(|name| !name.contains('.') && test_extra(name))
-        {
-            extras.push((package_name(name), array(&buf)?));
-        }
-    }
-    Some((dependencies, extras))
-}
-
-/// The keys and values of a TOML inline table (`{test = ["pytest"], docs = ["sphinx"]}`), split at the commas outside strings and
-/// brackets. `None` for a value that is no such table or that the reading cannot split.
-fn inline_table(value: &str) -> Option<Vec<(String, String)>> {
-    let inner = value.trim().strip_prefix('{')?.strip_suffix('}')?;
-    let mut parts = vec![String::new()];
-    let (mut depth, mut quote, mut escaped) = (0i32, None::<char>, false);
-    for c in inner.chars() {
-        match quote {
-            Some(_) if escaped => escaped = false,
-            Some(q) if c == '\\' && q == '"' => escaped = true,
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None => match c {
-                '"' | '\'' => quote = Some(c),
-                '[' | '{' => depth += 1,
-                ']' | '}' => depth -= 1,
-                ',' if depth == 0 => {
-                    parts.push(String::new());
-                    continue;
-                }
-                _ => {}
-            },
-        }
-        parts.last_mut()?.push(c);
-    }
-    if quote.is_some() || depth != 0 {
-        return None;
-    }
-    parts
-        .into_iter()
-        .filter(|p| !p.trim().is_empty())
-        .map(|p| {
-            let (key, value) = p.split_once('=')?;
-            Some((bare_key(key), value.trim().to_string()))
-        })
-        .collect()
-}
-
 /// The install step of a Python tree whose `pyproject.toml` names the packages of its tests in an extra of `[project.optional-dependencies]`
 /// called `test`, `tests` or `testing` (the first of these it has; issue 1250): the report's virtual environment ([`VENV_PIP_INSTALL`])
-/// with the requirements of `[project] dependencies` and of that extra, each one shell word ([`shell_word`]). The project itself is not
-/// built or installed, as for `requirements.txt`: a requirement that names the project with one of its extras ([`names_own_extra`]) is
-/// left out. `None`, so that the commands run as written, for a tree with no such extra, when every requirement names a package the image
-/// carries ([`image_package`]), when a requirement is empty, starts with `-` (an option of pip), holds `://` (a URL) or a control
-/// character, when the reading is not sure of the file ([`project_test_arrays`]), and when the step would be longer than
-/// [`MAX_REPORT_COMMAND_CHARS`]. `[dependency-groups]`, Poetry, a `Pipfile` and `setup.py` get no step.
+/// with the requirements of `[project] dependencies` and of that extra, each one shell word ([`shell_word`]). Which extra and which
+/// requirements is the rule the first prompt shares (`crate::direct::test_extra::declared`, issue 1275): the project itself is not built
+/// or installed, as for `requirements.txt`, so a requirement that names the project with one of its extras is left out, and there is no
+/// step, so that the commands run as written, for a tree with no such extra, when every requirement names a package the image carries
+/// ([`image_package`]), when a requirement is empty, starts with `-` (an option of pip), holds `://` (a URL) or a control character, and
+/// when the reading is not sure of the file. Neither is there one when the step would be longer than [`MAX_REPORT_COMMAND_CHARS`].
+/// `[dependency-groups]`, Poetry, a `Pipfile` and `setup.py` get no step.
 fn test_extra_install(root: &Path) -> Option<String> {
-    let text = read_source(root, "pyproject.toml")?;
-    let (dependencies, extras) = project_test_arrays(&text)?;
-    let (_, extra) = TEST_EXTRAS
-        .iter()
-        .find_map(|name| extras.iter().find(|(n, _)| n == name))?;
-    let own = project_name(&text);
-    let refused = |r: &&String| {
-        r.trim().is_empty()
-            || r.trim().starts_with('-')
-            || r.contains("://")
-            || r.chars().any(char::is_control)
-    };
-    if dependencies.iter().chain(extra).any(|r| refused(&r)) {
-        return None;
-    }
-    let requirements: Vec<&str> = dependencies
-        .iter()
-        .chain(extra)
-        .map(|r| r.trim())
-        .filter(|r| !own.as_deref().is_some_and(|own| names_own_extra(r, own)))
-        .collect();
-    if requirements.iter().all(|r| image_package(r)) {
-        return None;
-    }
-    let words: Vec<String> = requirements.iter().map(|r| shell_word(r)).collect();
-    let command = format!("{VENV_PIP_INSTALL} {}", words.join(" "));
+    let extra = crate::direct::test_extra::declared(root)?;
+    let command = format!("{VENV_PIP_INSTALL} {}", extra.words());
     (command.chars().count() <= MAX_REPORT_COMMAND_CHARS).then_some(command)
 }
 
@@ -3046,7 +2905,7 @@ struct CargoManifest {
 }
 
 /// `line` without a comment: everything from the first `#` that is not inside a string. `None` for a string that does not end on the line.
-fn without_comment(line: &str) -> Option<&str> {
+pub(crate) fn without_comment(line: &str) -> Option<&str> {
     let mut quote: Option<char> = None;
     let mut escaped = false;
     for (i, c) in line.char_indices() {
@@ -3071,7 +2930,7 @@ fn without_comment(line: &str) -> Option<&str> {
 }
 
 /// How deep the brackets of `text` are left open, ignoring brackets inside strings; the strings of `text` as well. `None` for a string that does not end.
-fn array_state(text: &str) -> Option<(i32, Vec<String>)> {
+pub(crate) fn array_state(text: &str) -> Option<(i32, Vec<String>)> {
     let mut depth = 0i32;
     let mut strings = Vec::new();
     let mut chars = text.chars();

@@ -22,8 +22,8 @@ use harness_core::refusal::redact;
 use harness_protocol::direct::{
     IN_PLACE_PREFIX, LEFT_OUT_PREFIX, LoggedRun, MAX_PLAN_LINE_COMMAND_CHARS, NEEDS_PREFIX,
     NO_STAND_IN_PREFIX, NOT_AS_WRITTEN, NOT_RUN_MARK, NOT_RUN_PREFIX, PLAN_NOTE_COMMAND,
-    PLAN_NOTE_PREFIX, STAND_IN_PREFIX, TestCommandSource, TestCounts, TestStep, TestStepRole,
-    plan_note_line, skipped_for_setup_reason,
+    PLAN_NOTE_PREFIX, RAN_IN_PREFIX, STAND_IN_PREFIX, TestCommandSource, TestCounts, TestStep,
+    TestStepRole, plan_note_line, skipped_for_setup_reason,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -55,9 +55,17 @@ pub struct RunEnv {
     /// The cargo `config.toml` the package proxy gave this run (crates.io replaced by the proxy's registry; no secret). The steps get a file
     /// with this text, never a file the engine wrote; `None` when the run had no proxy.
     pub cargo_config: Option<String>,
+    /// The steps' `TMPDIR` when the report made a short folder for it ([`make_scratch`], issue 1294); `None` is `<work>/tmp`. The folder is short so
+    /// that a Unix socket a test makes there fits the 107 bytes of `sun_path`.
+    pub tmp: Option<PathBuf>,
 }
 
 impl RunEnv {
+    /// The folder the steps get as `TMPDIR`: the short folder of the report, or `tmp` in its work folder.
+    pub fn step_tmp(&self) -> PathBuf {
+        self.tmp.clone().unwrap_or_else(|| self.work.join("tmp"))
+    }
+
     /// The session started a container runtime: the engine's environment names its endpoint.
     pub fn has_container_runtime(&self) -> bool {
         self.engine_env.contains_key("DOCKER_HOST")
@@ -543,6 +551,50 @@ fn is_head_line(line: &str) -> bool {
         || line.starts_with(NO_STAND_IN_PREFIX)
 }
 
+/// Writes `line` ([`harness_protocol::direct::ran_in_line`], issue 1294) at the head of the output of `step`, the first step of a report: behind the
+/// `NOT RUN:` line and every other head line agentd wrote (the plan lines, `NEEDS:`, `STAND-IN:`, `NO STAND-IN:`), in front of the command's own output,
+/// which stays as it was, byte for byte. A line of that form the command printed at that place is removed first, also when there is none to write, so
+/// the output of a command cannot say where the report ran; the output gives way from its front when the whole would pass `cap`. A step with no such
+/// line and none to write is left as it is.
+pub fn set_ran_in_line(step: &mut TestStep, line: Option<&str>, cap: usize) {
+    let tail = std::mem::take(&mut step.output_tail);
+    let parts: Vec<&str> = tail.split_inclusive('\n').collect();
+    let mut at = usize::from(
+        step.is_not_run() && parts.first().is_some_and(|l| l.starts_with(NOT_RUN_PREFIX)),
+    );
+    while parts.get(at).is_some_and(|l| {
+        l.starts_with(PLAN_NOTE_PREFIX)
+            || l.starts_with(NEEDS_PREFIX)
+            || l.starts_with(STAND_IN_PREFIX)
+            || l.starts_with(NO_STAND_IN_PREFIX)
+    }) {
+        at += 1;
+    }
+    let mut end = at;
+    while parts.get(end).is_some_and(|l| l.starts_with(RAN_IN_PREFIX)) {
+        end += 1;
+    }
+    if line.is_none() && end == at {
+        step.output_tail = tail;
+        return;
+    }
+    let head: String = parts[..at].concat();
+    let rest: String = parts[end..].concat();
+    let written = line.map(|l| format!("{l}\n")).unwrap_or_default();
+    let (rest, cut) = last_bytes(&rest, cap.saturating_sub(head.len() + written.len()));
+    // A cut may bring a line of this form that the command printed further down right behind agentd's lines.
+    let mut rest = rest.as_str();
+    while rest
+        .lines()
+        .next()
+        .is_some_and(|l| l.starts_with(RAN_IN_PREFIX))
+    {
+        rest = rest.split_once('\n').map_or("", |(_, after)| after);
+    }
+    step.output_tail = format!("{head}{written}{rest}");
+    step.output_truncated |= cut;
+}
+
 /// Where the runtime block is in the output of `step`, as `(skip, lines)`: the number of head lines (the plan note and the like) between
 /// the `NOT RUN:` line and the block, and the number of lines of the block, which are the lines behind [`RUNTIME_PREFIX`]. Only a step that was
 /// not run for want of a container runtime ([`NO_RUNTIME`], [`RUNTIME_DOWN`]) has a block: a line of that shape in the output of any other step is
@@ -915,7 +967,7 @@ pub async fn run_step(
 pub async fn capture(env: &RunEnv, command: &str, cwd: &Path, limit: Duration) -> Option<String> {
     let launch = read_command(env, command, cwd).await.ok()?;
     let home = env.work.join("home");
-    let tmp = env.work.join("tmp");
+    let tmp = env.step_tmp();
     prepare_dirs(&Host, env, &home, &tmp).await;
     let mut vars = step_env(env, &home, &tmp);
     vars.extend(launch.env);
@@ -1043,7 +1095,7 @@ async fn run_step_files(
         }
     };
     let home = env.work.join("home");
-    let tmp = env.work.join("tmp");
+    let tmp = env.step_tmp();
     prepare_dirs(calls, env, &home, &tmp).await;
     let mut vars = step_env(env, &home, &tmp);
     vars.extend(launch.env);

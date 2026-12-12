@@ -1338,6 +1338,13 @@ where
     if matches!(run.target, RunTarget::S3Only) {
         validate["target"] = json!("zip");
     }
+    // Issue 1319: a repository run whose stored request takes workflow files says so, and the validator then delivers a change under
+    // `.github/workflows/` and reports it; the root build specification stays refused. A run without the member sends the payload it had.
+    let workflow_files =
+        request.delivery_workflow_files == Some(true) && !matches!(run.target, RunTarget::S3Only);
+    if workflow_files {
+        validate["workflowFiles"] = json!(true);
+    }
     // The validator reads the version agentd recorded for the bundle and checks its digest, not the object at the key.
     if head_source == HeadSource::Final
         && let Trust::Pinned(p) = &trust
@@ -1419,6 +1426,14 @@ where
     // the same files; without one both read every file of the head. A repository run sends neither member.
     if matches!(run.target, RunTarget::S3Only) {
         package["target"] = json!("zip");
+        if let Some(b) = &judged.base {
+            package["judgedBaseSha"] = json!(b);
+        }
+    }
+    // Issue 1319: the packager names each workflow file such a pull request holds, read from the commit the validator judges from (as
+    // push-pr reads it from `workflowBase`), which can be further back than the staged base.
+    if workflow_files {
+        package["workflowFiles"] = json!(true);
         if let Some(b) = &judged.base {
             package["judgedBaseSha"] = json!(b);
         }
@@ -1562,6 +1577,14 @@ where
                         member["pullRequestUrl"] = json!(u);
                     }
                     push["followUp"] = member;
+                }
+                // Issue 1319: the description names each workflow file the pull request holds, the changes from the base the validator
+                // judged the run from.
+                if workflow_files {
+                    push["workflowFiles"] = json!(true);
+                    if let Some(b) = &judged.base {
+                        push["workflowBase"] = json!(b);
+                    }
                 }
                 // Issue 1114: the gateway aims the pull request at the branch the run started from while that branch holds the commit it had.
                 if let (None, Some(branch), Some(commit), true) =

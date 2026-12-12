@@ -380,7 +380,8 @@ fn a_step_stopped_at_the_time_limit_blocks_the_claim() {
     assert_eq!(s.claim(), None);
     assert_eq!(
         s.sentence(),
-        "`sleep 600` timed out after 1 s; the commands that finished are listed in the report."
+        // Review of issue 1296, finding 3: the finished command is named beside the stop.
+        "`sleep 600` timed out after 1 s; the commands that finished are listed in the report. Commands that finished: `python3 -m pytest -q` ended with exit 0 and 3 of 3 passed."
     );
 }
 

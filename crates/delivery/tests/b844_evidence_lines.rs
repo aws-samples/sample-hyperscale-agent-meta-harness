@@ -67,6 +67,7 @@ fn md_with(steps: Vec<TestStep>, note: Option<&str>) -> String {
         head_sha: HEAD.into(),
         objective: "Build a small repository with two parts".into(),
         target: Default::default(),
+        workflow_files: false,
         pr_url: None,
         direct: DirectEvidence {
             refused_storage_writes: 0,

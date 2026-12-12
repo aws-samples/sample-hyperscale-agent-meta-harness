@@ -12,14 +12,15 @@ use ham_core::settings::{
 #[test]
 fn i1236_the_switch_is_the_last_row_of_the_registry() {
     let key = Key::lookup("ui.signed_links").expect("the registry knows ui.signed_links");
-    // The row of the runway ask (issue 1264) follows it, then the row of the same ticket and the row of the watch session (issue 1304), the newest.
+    // The row of the runway ask (issue 1264) follows it, then the row of the same ticket, the row of the watch session (issue 1304),
+    // the row of the approved model list (issue 1281) and the row of the workflow files (issue 1319), the newest.
     assert_eq!(
-        Key::ALL[Key::ALL.len() - 4],
+        Key::ALL[Key::ALL.len() - 6],
         key,
-        "the third row before the newest"
+        "the fifth row before the newest"
     );
-    assert_eq!(ROWS[ROWS.len() - 4].key, key);
-    assert_eq!(KEYS[KEYS.len() - 4], ("ui.signed_links", "ui.signed_links"));
+    assert_eq!(ROWS[ROWS.len() - 6].key, key);
+    assert_eq!(KEYS[KEYS.len() - 6], ("ui.signed_links", "ui.signed_links"));
     let row = key.row();
     assert_eq!(row.name, "ui.signed_links");
     assert_eq!(row.file, ("ui", "signed_links"));
@@ -69,8 +70,9 @@ fn i1236_the_key_is_written_read_and_listed_in_the_user_guide() {
     assert!(set_key(&Default::default(), "ui.signed_links", "maybe").is_err());
 
     let line = "| `ui.signed_links` | true or false | on | none | `HAMH_NO_SIGNED_LINKS` (forces off) | now |";
-    // The rows of the runway ask (issue 1264), the same ticket and the watch session (issue 1304) follow this client row, then comes the engine's context window.
-    assert_eq!(reference_markdown().lines().rev().nth(4), Some(line));
+    // The rows of the runway ask (issue 1264), the same ticket, the watch session (issue 1304), the approved model list
+    // (issue 1281) and the workflow files (issue 1319) follow this client row, then comes the engine's context window.
+    assert_eq!(reference_markdown().lines().rev().nth(6), Some(line));
     let guide = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/user-guide.md"),
     )

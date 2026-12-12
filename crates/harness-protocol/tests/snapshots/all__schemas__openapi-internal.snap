@@ -1447,6 +1447,27 @@ expression: value
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "description": "Protocol 1.86.0 (issue 1281): the user asked, with the message `message_id`, that the run's next turn run on `model` (a catalog id of\none of the run's routes, on the run's approved list). control-api puts it as a control item before the ledger admits the message; agentd\nswitches the engine session to the model before the prompt that carries that message and records the switch with the class `requested`. An agentd\nbuilt before 1.86.0 sets the item aside (`lenient_pending`).",
+            "properties": {
+              "kind": {
+                "const": "switchModel",
+                "type": "string"
+              },
+              "messageId": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "messageId",
+              "model"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2503,7 +2524,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness internal API",
-    "version": "1.85.0"
+    "version": "1.86.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

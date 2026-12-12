@@ -7,8 +7,10 @@
 //! cannot run, such as a program or an access it lacks. Point 5's own `timeout <limit>` for each revert try is not a time box and stays
 //! (`tests/b1037_review_default_text.rs`).
 //!
-//! The change exchanges one line of the text that issue 1128 made (the default of releases 5.51 to 5.63, recorded as the entry of commit
-//! 7e114a04b in `fixtures/rules/review-defaults.json`) and no other.
+//! The change exchanges one line of the text that issue 1128 made
+//! and no other. Issue 1293 later added a line after it
+//! (`tests/i1293_review_goal_checks.rs`), so the one-line test reads the text this change made from its recorded copy,
+//! as `i1128_review_prompt_points.rs` moved to the copy of 7e114a04b when this change replaced its text.
 #![allow(clippy::unwrap_used)]
 
 use harness_protocol::direct::{DEFAULT_REVIEW_PROMPT, ReviewOptions};
@@ -137,11 +139,37 @@ fn i1291_the_default_allows_not_run_only_for_a_check_the_session_cannot_run() {
     }
 }
 
+/// The default review prompt as this change made it, the default of releases 5.64 to 5.65 that issue 1293 replaced: the body of its recorded
+/// copy in `fixtures/rules/review-defaults.json` (found by the hash of the file, the hash of its prompt checked).
+fn made_by_i1291() -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/rules/review-defaults.json");
+    let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let entry = doc["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["sha256"] == "ce8c7221f5bdc48aac1e14f88b2eb76232c35632d5fbe895dec9cd4429c97991")
+        .expect("the recorded copy of the default of releases 5.64 to 5.65");
+    assert_eq!(entry["commit"], "0fd10c1ce", "the copy of commit 0fd10c1ce");
+    let text = entry["text"].as_str().unwrap();
+    let body = &text[text.find("\n---\n").unwrap() + "\n---\n".len()..];
+    assert_eq!(
+        ReviewOptions::with_text(body, None).sha256.as_deref(),
+        Some("8ce13e83ff6ccc0f7b52f7c7575b99de51e7c136f61c599122ed4745fd277bf9"),
+        "the review prompt this change made"
+    );
+    body.to_string()
+}
+
+/// The text this change made differs from the copy of 7e114a04b in one line and no other. Its subject is the recorded copy of commit
+/// 0fd10c1ce, not `DEFAULT_REVIEW_PROMPT`: issue 1293 later added a line, pinned by its own test.
 #[test]
 fn i1291_the_default_is_the_copy_of_7e114a04b_with_one_line_exchanged() {
     let before_text = made_by_i1128();
     let before: Vec<&str> = before_text.lines().collect();
-    let now: Vec<&str> = DEFAULT_REVIEW_PROMPT.lines().collect();
+    let made = made_by_i1291();
+    let now: Vec<&str> = made.lines().collect();
     assert_eq!(before.len(), now.len(), "the default keeps its lines");
     let changed: Vec<usize> = (0..before.len())
         .filter(|&i| before[i] != now[i])
@@ -159,5 +187,7 @@ fn i1291_the_default_is_the_copy_of_7e114a04b_with_one_line_exchanged() {
     );
     assert_eq!(before_text.matches(OLD_LINE).count(), 1);
     let expected = before_text.replacen(OLD_LINE, NEW_LINE, 1);
-    assert_eq!(DEFAULT_REVIEW_PROMPT, expected);
+    assert_eq!(made, expected);
+    // The line issue 1291 made is still the default's line of the checks, word for word.
+    assert_eq!(DEFAULT_REVIEW_PROMPT.lines().nth(LINE - 1), Some(NEW_LINE));
 }

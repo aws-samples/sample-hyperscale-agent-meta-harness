@@ -870,3 +870,65 @@ fn i1081_the_title_drops_the_heading_marks_of_the_prompt_s_first_line() {
         format!("ham: {}…", "x".repeat(120))
     );
 }
+
+// Issue 1321: the pull request header carries the review round's goal-check line (`DirectReview::goal_checks_sentence`), as EVIDENCE.md does:
+// a paragraph of its own right after the review line, under exactly the conditions of that line. The review line itself stays as it was
+// (the assertions of issues 1102 and 1137 above).
+
+#[test]
+fn i1321_the_goal_check_line_follows_the_review_line_in_the_description() {
+    let r = changed_round(1, vec!["src/app.py".to_string()]);
+    let goal = r.goal_checks_sentence().unwrap();
+    assert_eq!(
+        goal,
+        "Goal checks that ran before the round ran on an earlier head: the delivered head differs, outside .ham/, from the head the round began at. A VERIFY table for the final commit, if the round gave one, is in the round's last message."
+    );
+    let mut f = facts(Some("m"), Some(61));
+    f.review = Some(&r);
+    let review = text::review_line(&f).unwrap();
+    let d = text::description(&f);
+    assert!(d.contains(&format!("\n\n{review}\n\n{goal}\n\n")), "{d}");
+    assert_eq!(d.matches(&goal).count(), 1, "{d}");
+    let lines: Vec<&str> = d.lines().collect();
+    assert_eq!(lines[3], review, "{d}");
+    assert_eq!(lines[4], "", "{d}");
+    assert_eq!(lines[5], goal, "{d}");
+    // With the harness's end commit the review line ends with its sentence, and the goal-check line still follows it.
+    f.committed_by_harness = true;
+    let d = text::description(&f);
+    assert_eq!(d.lines().nth(5), Some(goal.as_str()), "{d}");
+    // A failed round: the goal-check line ends after its first part, as in EVIDENCE.md.
+    let mut failed = r.clone();
+    failed.result = Some("failed".to_string());
+    let failed_goal = failed.goal_checks_sentence().unwrap();
+    assert!(!failed_goal.contains("VERIFY"));
+    f.review = Some(&failed);
+    let d = text::description(&f);
+    assert_eq!(d.lines().nth(5), Some(failed_goal.as_str()), "{d}");
+    // OpenCode's run carries the same line: it names no engine.
+    f.review = Some(&r);
+    f.engine = Engine::new("opencode").unwrap();
+    let d = text::description(&f);
+    assert_eq!(d.lines().nth(5), Some(goal.as_str()), "{d}");
+}
+
+#[test]
+fn i1321_no_goal_check_line_for_a_snapshot_a_count_of_zero_or_a_round_without_changes() {
+    let r = changed_round(2, vec!["a.py".to_string(), "b.py".to_string()]);
+    let mut f = facts(Some("m"), Some(61));
+    f.review = Some(&r);
+    f.from_snapshot = true;
+    assert!(!text::description(&f).contains("Goal checks"));
+    let zero = changed_round(0, Vec::new());
+    let mut unchanged = changed_round(2, vec!["a.py".to_string(), "b.py".to_string()]);
+    unchanged.changed_files = Some(false);
+    let skipped = harness_protocol::direct::DirectReview::skipped("off");
+    for review in [&zero, &unchanged, &skipped] {
+        let mut g = facts(Some("m"), Some(61));
+        g.review = Some(review);
+        let d = text::description(&g);
+        assert!(!d.contains("Goal checks"), "{review:?}: {d}");
+        g.review = None;
+        assert_eq!(text::description(&g), d, "{review:?}: today's header");
+    }
+}

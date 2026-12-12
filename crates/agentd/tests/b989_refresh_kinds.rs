@@ -176,7 +176,7 @@ async fn service(status: u16, body: &str) -> String {
             async move { (StatusCode::from_u16(status).unwrap(), body).into_response() }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = common::reachable_tokio_listener();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     base
@@ -237,9 +237,8 @@ async fn b989_an_answer_200_that_is_no_refresh_stays_what_it_is() {
 #[tokio::test]
 async fn b989_a_refresh_that_gets_no_answer_may_be_another_answer_a_moment_later() {
     // Bound and never listening: the port refuses every connection, and no other process can take it while this test runs.
-    let held = tokio::net::TcpSocket::new_v4().unwrap();
-    held.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-        .unwrap();
+    // Issue 1322: a port this process may connect to, so the refusal is the address's, also inside a ham session's Landlock domain.
+    let held = common::reachable_unlistened_port();
     let addr = held.local_addr().unwrap();
     assert!(
         std::net::TcpListener::bind(addr).is_err(),

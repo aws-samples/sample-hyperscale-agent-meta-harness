@@ -68,6 +68,7 @@ fn stub(d: DirectEvidence, target: DeliveryTarget) -> PackageRequest {
         target,
         pr_url: None,
         direct: d,
+        workflow_files: false,
     }
 }
 
@@ -176,6 +177,7 @@ fn req(w: &World, target: DeliveryTarget, detail: Option<&str>) -> PackageReques
         target,
         pr_url: None,
         direct: evidence(Some(NOTE), detail),
+        workflow_files: false,
     }
 }
 
@@ -311,6 +313,7 @@ fn follow_up_req(c: &Chain, judged: Option<&str>) -> PackageRequest {
         head_sha: c.b_head.clone(),
         objective: "Go on with the work".into(),
         target: DeliveryTarget::Zip,
+        workflow_files: false,
         pr_url: None,
         direct: evidence(Some(NOTE), None),
     }

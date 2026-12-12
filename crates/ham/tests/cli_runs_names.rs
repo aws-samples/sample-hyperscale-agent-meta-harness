@@ -1,7 +1,7 @@
 //! `ham runs` with run names. The text line keeps every byte it had up to and including `createdAt`, so `cut -d ' ' -f 1` still
 //! returns the id; the name follows after two spaces, and the trailers (`ended early`, `needs input`, `probe`) follow the name. A run
 //! without a name prints the line it printed before. An escape sequence in a name is removed. `--json` adds `name` and `nameSource` to a
-//! run that has them, and the row's `model`, `lastActivity` and `outcome` when it carries them; never the row's `title`. The runs come
+//! run that has them, and the row's `title` (issue 1299), `model`, `lastActivity` and `outcome` when it carries them. The runs come
 //! from `GET /v1/runs` as rows; a backend without names sends bare summaries.
 #![allow(clippy::unwrap_used)]
 
@@ -222,19 +222,29 @@ async fn json_adds_name_and_name_source_only_to_a_run_that_has_them() {
     );
     assert_eq!(runs[0]["nameSource"], "ai");
     let mut want = summary_keys(R1);
-    want.extend(["name", "nameSource", "model", "lastActivity", "outcome"].map(str::to_string));
+    want.extend(
+        [
+            "name",
+            "nameSource",
+            "title",
+            "model",
+            "lastActivity",
+            "outcome",
+        ]
+        .map(str::to_string),
+    );
     want.sort();
     assert_eq!(
         keys(&runs[0]),
         want,
-        "the summary's members plus the name, its source and the row's model, last activity and outcome, nothing else"
+        "the summary's members plus the name, its source and the row's title (issue 1299), model, last activity and outcome, nothing else"
     );
     assert_eq!(runs[0]["model"], "Claude Sonnet 5.5");
     assert_eq!(runs[0]["lastActivity"], "2026-10-20T12:50:00Z");
     assert_eq!(runs[0]["outcome"], "Cline reported done");
-    assert!(
-        runs[0].get("title").is_none(),
-        "title is not a member of `ham runs --json`"
+    assert_eq!(
+        runs[0]["title"], "Prompt title",
+        "issue 1299: the row's title, the prompt's first line, is a member of `ham runs --json`"
     );
     // A run without a name prints the members it printed before.
     assert_eq!(keys(&runs[1]), summary_keys(R2));
@@ -444,9 +454,9 @@ async fn i1077_json_carries_the_last_activity_of_the_row() {
     );
 }
 
-// Issue 1080: a script reads from the run list the model a run was started with.
+// Issue 1080: a script reads from the run list the model a run was started with. Issue 1299: and the title of its prompt.
 #[tokio::test]
-async fn i1080_json_carries_the_model_of_the_row_and_still_no_title() {
+async fn i1080_json_carries_the_model_of_the_row_and_its_title() {
     let (p, _) = ham_runs(
         vec![json!({"runs": [named(R1, "Login redirect loop fix", "ai"), run(R2, json!({}))]})],
         &["--json"],
@@ -456,13 +466,17 @@ async fn i1080_json_carries_the_model_of_the_row_and_still_no_title() {
     let v: Value = serde_json::from_str(p.out.trim()).unwrap();
     let runs = v["runs"].as_array().unwrap();
     assert_eq!(runs[0]["model"], "Claude Sonnet 5.5");
-    assert!(
-        runs[0].get("title").is_none(),
-        "the prompt's first line is not a member"
+    assert_eq!(
+        runs[0]["title"], "Prompt title",
+        "the prompt's first line is a member (issue 1299)"
     );
     assert!(
         runs[1].get("model").is_none(),
         "a row without the member has none"
+    );
+    assert!(
+        runs[1].get("title").is_none(),
+        "a row without a title has none"
     );
 }
 

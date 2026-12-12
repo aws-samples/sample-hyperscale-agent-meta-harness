@@ -101,6 +101,10 @@ mod i1233_messages_not_delivered;
 
 mod i1259_end_commit_files;
 
+mod i1296_evidence_stop;
+
+mod i1319_held_back_delivery;
+
 mod i158_manifest_links;
 
 mod i683_build_stop_evidence;

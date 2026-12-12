@@ -115,6 +115,18 @@ pub fn memory_guard(
         }))
 }
 
+/// Issue 1281: the `allowedModels` member of the stored request, checked again with the one check `ham` and control-api call
+/// (`harness_protocol::model_choice::check_allowed_models`), and the model the run starts on held to it: a start on a model the list does
+/// not approve ends the run before any model call, in the sentence of the refusal. Empty approves every model.
+pub fn allowed_models(start: &StartDirectRunRequest, model: &str) -> Result<Vec<String>, String> {
+    use harness_protocol::model_choice::{allows, check_allowed_models, not_allowed_sentence};
+    check_allowed_models(&start.allowed_models).map_err(|e| e.to_string())?;
+    if !allows(&start.allowed_models, model) {
+        return Err(not_allowed_sentence(model, &start.allowed_models));
+    }
+    Ok(start.allowed_models.clone())
+}
+
 /// The `contentFilterSwitch` member of the stored request (issue 1151): whether a response the provider's content filter blocked moves
 /// the session to another model of the same vendor (`FailoverPlan::content_filter_switch`). Absent and `true` are on; only `false` is off.
 pub fn content_filter_switch(start: &StartDirectRunRequest) -> bool {

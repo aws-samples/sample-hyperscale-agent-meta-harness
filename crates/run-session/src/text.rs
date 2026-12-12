@@ -438,8 +438,18 @@ pub fn review_line(f: &PrFacts<'_>) -> Option<String> {
     ))
 }
 
+/// Issue 1321: the review round's goal-check line in the header, the paragraph right after [`review_line`] and under exactly its conditions:
+/// [`DirectReview::goal_checks_sentence`], the one sentence EVIDENCE.md carries after the delivered sentence (goal checks that ran before the
+/// round ran on an earlier head). `None` whenever [`review_line`] is `None` (a snapshot head, a round that did not run or changed no file, a
+/// count of zero) and when the record has no such sentence.
+pub fn review_goal_line(f: &PrFacts<'_>) -> Option<String> {
+    review_line(f)?;
+    f.review?.goal_checks_sentence()
+}
+
 /// The description: the label on its own line; `Run <runId>. Model <modelId>. Wall time <h m s>.`; a blank line; the line about the review
-/// round ([`review_line`]) and a blank line when there is one; for a follow-up run, the sentence
+/// round ([`review_line`]) and a blank line when there is one, then the round's goal-check line ([`review_goal_line`], issue 1321) and a blank
+/// line when there is one; for a follow-up run, the sentence
 /// that names the run it continues and that run's pull request, and a blank line; for a run that started from another branch than
 /// [`PR_DESTINATION_BRANCH`], the sentence that names it (issue 1114), and a blank line;
 /// `Cline's last message:` and the message as a quote, cut to [`DESCRIPTION_MESSAGE_CHARS`]; a blank line; for a head that is
@@ -530,6 +540,10 @@ fn description_parts(f: &PrFacts<'_>, with_report: bool, switch_room: usize) -> 
         }
     }
     if let Some(line) = review_line(f) {
+        out.push_str(&line);
+        out.push_str("\n\n");
+    }
+    if let Some(line) = review_goal_line(f) {
         out.push_str(&line);
         out.push_str("\n\n");
     }

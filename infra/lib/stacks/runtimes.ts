@@ -273,7 +273,7 @@ export class RuntimesStack extends Stack {
           lifecycleConfiguration,
           environmentVariables: s.environmentVariables,
           metadataConfiguration: { requireMMDSV2: true },
-          // Issue 774: the stage's platform version (lib/config.ts RUNTIME_PLATFORM): V1 unless the entry names V2. A V2 runtime starts each session from a
+          // Issue 774: the stage's platform version (lib/config.ts RUNTIME_PLATFORM): the setting, else the entry, else V1. A V2 runtime starts each session from a
           // snapshot taken after the first healthy /ping; scripts/lib/deploy.py waits for READY before and after the runtimes stack (not between
           // this call and the `live` endpoint below) and checks the version on the live runtime.
           platformVersion: RUNTIME_PLATFORM,

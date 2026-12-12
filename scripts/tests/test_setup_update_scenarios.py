@@ -1035,7 +1035,8 @@ class A48CanonicalCase(ScenarioBase):
         finally:
             sys.path.pop(0)
         text = (self.SETUP_DIR / "preflight.sh").read_text()
-        for var, want in (("PF_NUMBER_SETTINGS", deploy.NUMBER_SETTINGS), ("PF_LOWER_SETTINGS", deploy.LOWER_SETTINGS), ("PF_LIST_SETTINGS", deploy.LIST_SETTINGS)):
+        for var, want in (("PF_NUMBER_SETTINGS", deploy.NUMBER_SETTINGS), ("PF_LOWER_SETTINGS", deploy.LOWER_SETTINGS), ("PF_LIST_SETTINGS", deploy.LIST_SETTINGS),
+                          ("PF_UPPER_SETTINGS", deploy.UPPER_SETTINGS)):
             with self.subTest(list=var):
                 import re
                 m = re.search(rf'(?m)^{var}="([^"]+)"$', text)
@@ -1044,7 +1045,8 @@ class A48CanonicalCase(ScenarioBase):
         cases = [("HAMH_TOOLS_MODE", " ON\t"), ("HAMH_TOOLS_MODE", "off"), ("HAMH_COMPUTE_INSTANCES", "On"), ("HAMH_LOG_RETENTION_DAYS", " 365 "), ("HAMH_TAVILY_KEY_MAX_AGE_DAYS", "007"),
                  ("HAMH_SLICE_DEADLINE_S", "000600"), ("HAMH_PR_CHECK_COMPUTE", "2XLarge"), ("HAMH_UTILITY_MODEL", "Haiku"), ("HAMH_UTILITY_PURPOSES", "Run-Name , run-TAGS"),
                  ("HAMH_INSTANCES_TYPES", "m7g.4xlarge , c7g.large"), ("HAMH_AGENTCORE_STORAGE_ACCOUNTS", f", us-east-1={ACCOUNT} ,, us-west-2={ACCOUNT}+999988887777 ,"),
-                 ("HAMH_RESEARCH_PROVIDER", "tavily"), ("HAMH_RESEARCH_ALARM_TOPIC_ARN", f"arn:aws:sns:us-east-1:{ACCOUNT}:Alarms"), ("HAMH_STAGE_KIND", "TEST"), ("HAMH_KEEP_TAG", "oFF")]
+                 ("HAMH_RESEARCH_PROVIDER", "tavily"), ("HAMH_RESEARCH_ALARM_TOPIC_ARN", f"arn:aws:sns:us-east-1:{ACCOUNT}:Alarms"), ("HAMH_STAGE_KIND", "TEST"), ("HAMH_KEEP_TAG", "oFF"),
+                 ("HAMH_RUNTIME_PLATFORM", " v2 ")]
         # the trimmed value goes to pf_canonical through a pipe: the text handed to the shell on its command line holds no command substitution
         driver = '. "$1/lib.sh"; . "$1/preflight.sh"; pf_trim "$3" | { ' + READ_WHOLE + 'pf_canonical "$2" "$whole"; }'
         for name, value in cases:

@@ -555,6 +555,10 @@ if args[:2] == ["cdk", "deploy"]:
             # Issue 774: the platform version the app's custom resource sends, from the entry the app selects (infra/lib/config.ts RUNTIME_PLATFORM), and the reads
             # for which the update stays unfinished (FAKE_RUNTIME_PENDING, then FAKE_RUNTIME_ENDS or READY).
             def entry_platform():
+                # Issue 1317: the stage setting HAMH_RUNTIME_PLATFORM comes first (config.ts resolveRuntimePlatform), in any letter case, then the entry's field.
+                given = (os.environ.get("HAMH_RUNTIME_PLATFORM") or "").strip(" \t\n\r\f\v").upper()
+                if given:
+                    return given
                 try:
                     doc = json.load(open(os.environ.get("HAMH_ACCOUNTS_FILE") or os.path.join(os.getcwd(), "..", "accounts.json")))
                     want = os.environ.get("HAMH_AWS_PROFILE") or ""

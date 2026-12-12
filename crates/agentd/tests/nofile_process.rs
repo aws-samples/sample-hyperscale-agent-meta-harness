@@ -104,6 +104,7 @@ async fn children_of_a_capped_process_see_the_cap_through_the_engine_launcher_an
         engine_env: BTreeMap::new(),
         engine_home: None,
         cargo_config: None,
+        tmp: None,
     };
     let step = PlannedStep {
         role: TestStepRole::Test,

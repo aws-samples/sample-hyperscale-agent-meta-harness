@@ -36,6 +36,7 @@ use crate::error::DeliveryError;
 use crate::files::{scratch, sha256_file, sha256_hex};
 use crate::git::EMPTY_TREE;
 use crate::git::Git;
+use crate::held_back::HeldBack;
 use crate::ports::{Artifacts, Blobs, PutMeta};
 use crate::validator::{DeliveryTarget, Protected, protected};
 use harness_protocol::common::Usage;
@@ -63,9 +64,10 @@ pub struct PackageRequest {
     pub base_sha: Option<String>,
     /// The commit the bundle validator judged the delivery from (`validate.baseSha` of the same plan). It is further back than
     /// `baseSha` for a follow-up of a run that was not delivered.
-    /// Read only for a zip (`target`): the packager names the workflow files and the root build specification that changed between it and
+    /// Read for a zip (`target`) and for a pull request with `workflowFiles` (issue 1319): the packager names the workflow files and the root build specification that changed between it and
     /// the head, which are the paths the validator reported and the run card shows. Absent means the empty tree, as the validator reads a
-    /// request without a base: every file of the head. `plan-delivery` writes it for a zip run only.
+    /// request without a base: every file of the head. `plan-delivery` writes it for a zip run and for a repository run with `workflowFiles`
+    /// (issue 1319).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judged_base_sha: Option<String>,
     pub head_sha: String,
@@ -75,6 +77,12 @@ pub struct PackageRequest {
     /// specification the zip holds, in EVIDENCE.md and in the zip's copy of `evidence/direct.json` (`zipHolds`).
     #[serde(default, skip_serializing_if = "DeliveryTarget::is_pull_request")]
     pub target: DeliveryTarget,
+    /// Issue 1319: the pull request of this run takes files under `.github/workflows/` (`plan-delivery` writes `true` when the stored
+    /// request holds `deliveryWorkflowFiles: true`, as it writes `workflowFiles` for the validator). The packager then names each such file
+    /// the run changed and the head holds, at the end of the Detail row, in the words of the pull request description. `false`, the default,
+    /// is left off the wire.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workflow_files: bool,
     #[serde(default)]
     pub pr_url: Option<String>,
     /// What Cline said about its own stop: the outcome label, Cline's last
@@ -401,6 +409,27 @@ pub fn render_evidence_risk(
     links: bool,
     risk: bool,
 ) -> String {
+    render_evidence_held(
+        r, zip_holds, copy, plan, record, zip, flat, end, links, risk, None,
+    )
+}
+
+/// [`render_evidence_risk`] with what the run kept under `.ham/held-back/` (issue 1319, [`HeldBack`]): the section
+/// [`crate::held_back::HEADING`] stands after the engine's last message, before the clean-checkout test report. `None` adds nothing.
+#[allow(clippy::too_many_arguments)] // the request and each fact the packager read are named by the callers; a struct would only rename them
+pub fn render_evidence_held(
+    r: &PackageRequest,
+    zip_holds: Option<&str>,
+    copy: Option<&CopyDiffers>,
+    plan: &PlanFacts,
+    record: Option<&RecordFacts>,
+    zip: ZipKind,
+    flat: Option<&Flattened>,
+    end: Option<&EndCommit>,
+    links: bool,
+    risk: bool,
+    held_back: Option<&HeldBack>,
+) -> String {
     let d = &r.direct;
     // The engine that ran the session: every line that says who reported, left, stopped or worked takes its name from here.
     let name = d.engine_or_default().display_name().to_string();
@@ -553,6 +582,15 @@ pub fn render_evidence_risk(
         None => line(format!("{name} left no final message.")),
     }
     line(String::new());
+    // Issue 1319: what the run kept under `.ham/held-back/`, the changes it held back from a delivery to a repository.
+    if let Some(h) = held_back {
+        line(crate::held_back::HEADING.into());
+        line(String::new());
+        for l in h.lines(true) {
+            line(l);
+        }
+        line(String::new());
+    }
     // The clean-checkout test report: one sentence from the summary, which holds the one allowed wording. It sits beside the label
     // and never in it.
     let report = d.test_report.as_ref();
@@ -1424,10 +1462,27 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         }
         // Issue 1112: EVIDENCE.md says what the zip's own copy of the plan's record says, so it is written after the record is read.
         // Issue 1116: the evidence zip has its own, whose list names what this zip holds and the source zip for `src/` and `repo.bundle`.
+        // Issue 1319: what the run kept under `.ham/held-back/`, read from the head being packaged; a read that fails names nothing.
+        let held = match HeldBack::read(&self.git, repo, &r.head_sha).await {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!(
+                    "packager: run {}: the files under {} were not read, so EVIDENCE.md names none: {e}",
+                    r.run_id,
+                    crate::held_back::FOLDER
+                );
+                None
+            }
+        };
+        // Issue 1319: a pull request that takes workflow files names each one at the end of the Detail row, where a zip names its own.
+        let detail_holds = match &zip_holds {
+            Some(h) => Some(h.clone()),
+            None => self.pull_request_holds(repo, r).await,
+        };
         let render = |zip: ZipKind| {
-            render_evidence_risk(
+            render_evidence_held(
                 r,
-                zip_holds.as_deref(),
+                detail_holds.as_deref(),
                 copy.as_ref(),
                 &plan,
                 record.as_ref(),
@@ -1436,6 +1491,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 end.as_ref(),
                 has_links && zip == ZipKind::Source,
                 risk.is_some(),
+                held.as_ref(),
             )
             .into_bytes()
         };
@@ -1502,7 +1558,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
     /// Issue 761: the advisory risk report of the change this package delivers ([`crate::risk`]), by the policy of the base commit, with the
     /// commands the harness ran in the clean checkout (`evidence/test-report.json`), as the bytes of `RISK.md` and `evidence/risk.json`.
     /// The base is the commit the validator judged from: the export's parent, else `judgedBaseSha`, else `baseSha` (run-session sends
-    /// `judgedBaseSha` for a zip run only). `None` when that policy says `report = "off"`. A report that cannot be computed is logged and
+    /// `judgedBaseSha` for a zip run and a repository run with `workflowFiles`). `None` when that policy says `report = "off"`. A report that cannot be computed is logged and
     /// its two files say so ([`crate::risk::unavailable`]); it never fails the package.
     async fn risk(
         &self,
@@ -1610,6 +1666,44 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
             Err(e) => {
                 eprintln!(
                     "packager: run {}: what the end commit took in was not read, so EVIDENCE.md names no file of it: {e}",
+                    r.run_id
+                );
+                None
+            }
+        }
+    }
+
+    /// Issue 1319: the sentence on the workflow files a pull request that takes them holds or removes (`harness_protocol::direct::pull_request_workflows`,
+    /// the words of the pull request description), read from the changes between the base the validator judged the pull request from
+    /// (`judgedBaseSha`, which plan-delivery writes for such a run; the empty tree without one, as the validator reads it) and the head. `None` for a run without `workflowFiles`, for a zip and
+    /// for a pull request with no such file. It ends the Detail row of EVIDENCE.md; the zip's copy of `evidence/direct.json` is not changed
+    /// by it. A read that fails is logged and never fails the package.
+    async fn pull_request_holds(&self, repo: &Path, r: &PackageRequest) -> Option<String> {
+        if r.target != DeliveryTarget::PullRequest || !r.workflow_files {
+            return None;
+        }
+        let base = r.judged_base_sha.as_deref().unwrap_or(EMPTY_TREE);
+        match self.git.diff_tree(repo, base, &r.head_sha).await {
+            Ok(changes) => {
+                // Review of issue 1319: the files the pull request holds, and the ones it removes.
+                let workflows = |removed: bool| -> Vec<String> {
+                    changes
+                        .iter()
+                        .filter(|c| {
+                            (c.status == 'D') == removed
+                                && protected(&c.path) == Some(Protected::Workflow)
+                        })
+                        .map(|c| c.path.clone())
+                        .collect()
+                };
+                harness_protocol::direct::pull_request_workflows(
+                    &workflows(false),
+                    &workflows(true),
+                )
+            }
+            Err(e) => {
+                eprintln!(
+                    "packager: run {}: the changes of the pull request were not read, so EVIDENCE.md names no workflow file: {e}",
                     r.run_id
                 );
                 None

@@ -392,6 +392,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
+        workflow_files: false,
     }
 }
 

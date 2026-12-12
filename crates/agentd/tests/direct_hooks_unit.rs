@@ -641,3 +641,101 @@ fn every_event_has_its_word() {
         ]
     );
 }
+
+// ---- issue 1281, the second review: a requested model goes with its own message --------------------------------------
+
+/// A module that sends the user's messages and names the one the next prompt carries (`None`: it carries none).
+struct Carrier(Mutex<Option<String>>);
+
+impl DirectHook for Carrier {
+    fn name(&self) -> &'static str {
+        "carrier"
+    }
+    fn carried_message(&self) -> Option<Option<String>> {
+        Some(self.0.lock().unwrap().clone())
+    }
+}
+
+fn switch(id: &str, model: &str) -> PendingControl {
+    PendingControl::SwitchModel {
+        message_id: id.into(),
+        model: model.into(),
+    }
+}
+
+#[test]
+fn dnew_r45bfixfix_the_driver_takes_the_request_of_the_message_its_prompt_carries_and_no_other() {
+    let carrier = Arc::new(Carrier(Mutex::new(None)));
+    let h = Hooks::new(vec![carrier.clone() as Arc<dyn DirectHook>]);
+    h.controls(&[switch("m1", "a"), switch("m2", "b")]);
+    // The prompt carries no message: nothing is taken, and both requests wait.
+    assert_eq!(h.take_requested_model(), None);
+    *carrier.0.lock().unwrap() = Some("m2".into());
+    assert_eq!(h.take_requested_model(), Some(("m2".into(), "b".into())));
+    assert_eq!(h.take_requested_model(), None, "a request is taken once");
+    *carrier.0.lock().unwrap() = Some("m1".into());
+    assert_eq!(h.take_requested_model(), Some(("m1".into(), "a".into())));
+    // A message whose request never came (one that asks for no model) takes nothing.
+    *carrier.0.lock().unwrap() = Some("m3".into());
+    assert_eq!(h.take_requested_model(), None);
+}
+
+#[test]
+fn dnew_r45bfixfix_a_later_request_of_the_same_message_replaces_the_earlier_and_the_oldest_goes_past_the_bound()
+ {
+    use agentd::direct::hooks::MAX_REQUESTED;
+    let carrier = Arc::new(Carrier(Mutex::new(Some("m1".into()))));
+    let h = Hooks::new(vec![carrier.clone() as Arc<dyn DirectHook>]);
+    h.controls(&[switch("m1", "a")]);
+    h.controls(&[switch("m1", "b")]);
+    assert_eq!(h.take_requested_model(), Some(("m1".into(), "b".into())));
+    assert_eq!(h.take_requested_model(), None, "one request per message");
+    // Past the bound the oldest request is dropped, the newest kept.
+    for n in 0..=MAX_REQUESTED {
+        h.controls(&[switch(&format!("x{n}"), "c")]);
+    }
+    *carrier.0.lock().unwrap() = Some("x0".into());
+    assert_eq!(h.take_requested_model(), None, "the oldest was dropped");
+    *carrier.0.lock().unwrap() = Some(format!("x{MAX_REQUESTED}"));
+    assert_eq!(
+        h.take_requested_model(),
+        Some((format!("x{MAX_REQUESTED}"), "c".into()))
+    );
+    *carrier.0.lock().unwrap() = Some("x1".into());
+    assert_eq!(h.take_requested_model(), Some(("x1".into(), "c".into())));
+}
+
+#[test]
+fn dnew_r45bfixfix_a_set_where_no_module_sends_messages_takes_the_newest_request() {
+    let calls = Arc::default();
+    let h = Hooks::new(vec![
+        Arc::new(Fake::new("plain", &calls)) as Arc<dyn DirectHook>
+    ]);
+    assert_eq!(h.carried_message(), None);
+    h.controls(&[switch("m1", "a"), switch("m2", "b")]);
+    assert_eq!(h.take_requested_model(), Some(("m2".into(), "b".into())));
+    assert_eq!(
+        h.take_requested_model(),
+        None,
+        "the older request is dropped with it"
+    );
+}
+
+#[test]
+fn dnew_r45bfixfix_the_first_module_that_names_a_message_is_heard() {
+    let none = Arc::new(Carrier(Mutex::new(None)));
+    let named = Arc::new(Carrier(Mutex::new(Some("m1".into()))));
+    let h = Hooks::new(vec![
+        none as Arc<dyn DirectHook>,
+        named as Arc<dyn DirectHook>,
+    ]);
+    assert_eq!(h.carried_message(), Some(Some("m1".to_string())));
+    // And in the other order: a module asked later that carries none does not hide the message.
+    let named = Arc::new(Carrier(Mutex::new(Some("m1".into()))));
+    let none = Arc::new(Carrier(Mutex::new(None)));
+    let h = Hooks::new(vec![
+        named as Arc<dyn DirectHook>,
+        none as Arc<dyn DirectHook>,
+    ]);
+    assert_eq!(h.carried_message(), Some(Some("m1".to_string())));
+}

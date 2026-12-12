@@ -58,11 +58,11 @@ fn docs() -> std::collections::BTreeMap<&'static str, Value> {
 }
 
 #[test]
-fn i567_the_protocol_is_1_85_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.85.0");
+fn i567_the_protocol_is_1_86_0_in_both_openapi_documents() {
+    assert_eq!(PROTOCOL_VERSION, "1.86.0");
     let d = docs();
-    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.85.0");
-    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.85.0");
+    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.86.0");
+    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.86.0");
 }
 
 #[test]

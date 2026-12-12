@@ -164,6 +164,14 @@ pub struct StartDirectRunRequest {
     /// a stored request that holds it, and tells the engine nothing about the delivery of a request that does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_note: Option<bool>,
+    /// Protocol 1.86.0 (issue 1319): `true` lets the delivery of a run to a repository take files under `.github/workflows/`: the bundle
+    /// validator delivers such a change and reports it, the pull request description and EVIDENCE.md name each file, and the worker tells
+    /// the engine that the pull request takes them. The root `buildspec.yml` stays refused. `ham` sends it for the user's
+    /// `run.delivery_workflow_files = true`; control-api stores `true` when the request or the stage's `HAMH_DELIVERY_WORKFLOW_FILES` says
+    /// so for a repository target, and stores no member otherwise (`false`, absent, a zip run). So a request and a stored request that keep
+    /// the default are byte for byte those of the version before. A stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_workflow_files: Option<bool>,
     /// Protocol 1.63.0: `false` switches off reading a stopped session's storage back, from the user's `run.recover_after_stop`.
     /// Otherwise, when a session of the run is stopped from outside or stops answering, the service reads that session's own storage
     /// back before the next session starts and uses those files when the checks leave no doubt, and a stop the worker hears of ends the
@@ -250,6 +258,14 @@ pub struct StartDirectRunRequest {
     /// switches both moves off. A stage that predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_filter_other_vendor: Option<bool>,
+    /// Protocol 1.86.0 (issue 1281): the models the run may use, as the user approved them (`run.allowed_models`). A model is on the list when
+    /// the list names it or another route of it (`crate::model_choice::allows`). control-api refuses a start whose model is not on it (422
+    /// `model-not-allowed`, one sentence that names the model and the list) and a message that asks for such a model; the worker leaves every
+    /// route that is not on it out of the run's failover routes. [`crate::model_choice::check_allowed_models`] is the one check of `ham`,
+    /// control-api (400 `invalid-allowed-models`) and the worker. Empty (the default) approves every model and is left out, so a request
+    /// without it is byte for byte one of 1.85.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_models: Vec<String>,
     /// Protocol 1.74.0: the files of `--attach` that do not fit in one request (issue 1146). `ham` puts each one at
     /// [`crate::store::s3::upload_key`] before the run starts, and the stage starts the run only when every one is there with its size; agentd
     /// checks each SHA-256 and places the files read-only with the attachments. [`crate::direct::check_uploads`] is the one check of `ham`,

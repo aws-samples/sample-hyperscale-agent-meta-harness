@@ -183,7 +183,7 @@ async fn a_port_in_use_falls_back_and_the_file_names_the_new_port() {
 
 /// A port that was free a moment ago, so that a test can see later whether the module left a server on it.
 async fn a_free_port() -> u16 {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let l = common::reachable_tokio_listener();
     l.local_addr().unwrap().port()
 }
 

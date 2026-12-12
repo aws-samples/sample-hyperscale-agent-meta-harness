@@ -229,6 +229,10 @@ mod d1301fix_continue_refresh;
 
 mod d1302fix_review;
 
+mod d1315hfix_run_on_no_backend;
+
+mod d1315hfix_tag_unknown_run;
+
 mod d21fix_costs_cli;
 
 mod d21fixfix_cost_json;
@@ -240,6 +244,8 @@ mod direct;
 mod direct_card;
 
 mod direct_review;
+
+mod dnew_r45b_say_model;
 
 mod doctor_catalog;
 
@@ -385,11 +391,29 @@ mod i1286_cargo_microvm_notice;
 
 mod i1286_no_end_record_rows;
 
+mod i1296_tests_line;
+
+mod i1298_update_any_folder;
+
+mod i1299_runs_q;
+
+mod i1299_search_keeps_rows;
+
 mod i1302_alias_sites;
 
 mod i1302_one_stage_aliases;
 
 mod i1304_watch_registration;
+
+mod i1315_explorer_unknown_run;
+
+mod i1315_start_tags_older_stage;
+
+mod i1315_tag_cli;
+
+mod i1316_scoped_runway;
+
+mod i1319_workflow_files_start;
 
 mod i135_models_routes;
 

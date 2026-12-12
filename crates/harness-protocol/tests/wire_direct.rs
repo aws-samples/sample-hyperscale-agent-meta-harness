@@ -58,6 +58,7 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         max_nudges: 3,
     };
     let r = StartDirectRunRequest {
+        allowed_models: Vec::new(),
         pr_into_base: None,
         // Leading and trailing whitespace and newlines are the user's: the prompt travels unchanged.
         prompt: "  Fix the bug.\n\nThen add tests.  \n".into(),
@@ -97,6 +98,7 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         content_filter_switch: None,
         content_filter_lower_effort: None,
         content_filter_other_vendor: None,
+        delivery_workflow_files: None,
         uploads: Vec::new(),
         test_command: None,
         keep_uploads: None,

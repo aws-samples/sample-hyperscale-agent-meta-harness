@@ -9,7 +9,6 @@ use harness_protocol::api::internal::ProcessCredentials;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 fn route(id: &str) -> Route {
     Route {
@@ -48,7 +47,7 @@ async fn stub(
     error_type: Option<&'static str>,
     body: &'static str,
 ) -> (String, Arc<Mutex<Vec<Seen>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::common::reachable_tokio_listener();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
     let log = seen.clone();

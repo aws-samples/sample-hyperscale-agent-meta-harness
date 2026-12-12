@@ -118,6 +118,7 @@ impl World {
             target: Default::default(),
             source_run_ids: Vec::new(),
             flatten: false,
+            workflow_files: false,
         }
     }
     /// Validates the head (it must pass, and the change record is written as before) and answers the risk record, if one was written.
@@ -728,6 +729,7 @@ async fn package_with(base_files: &[(&str, &str)], report: Option<Value>) -> Pac
         head_sha: head.clone(),
         objective: "Add pct(a, b)".into(),
         target: DeliveryTarget::PullRequest,
+        workflow_files: false,
         pr_url: None,
         direct: evidence(),
     })

@@ -221,7 +221,7 @@ impl Rig {
         };
         let ctx = ToolContext::for_directory(work.clone(), Counters::new());
         let shared = Shared::with_limits(backends, ctx, log.clone(), cap, limits);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = super::common::reachable_tokio_listener();
         let handle = server::start(listener, shared.clone());
         let addr = handle.addr();
         Self {

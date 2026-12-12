@@ -249,6 +249,7 @@ use RunArg::{None as NoRun, Optional, Required};
 const SEND_NAME: &str = "send";
 const NOW_NAME: &str = "now";
 const CONTINUE_NAME: &str = "continue";
+const TAG_NAME: &str = "tag";
 
 /// The registry. The subcommands come first, in the order of `command::SUBCOMMANDS`; the terminal app's own words follow.
 pub const ENTRIES: &[Entry] = &[
@@ -345,6 +346,20 @@ pub const ENTRIES: &[Entry] = &[
         Required,
         1,
     ),
+    // The tags of the run on screen. It writes the service (a tag edit), so it asks for a second Enter like every word that changes a run.
+    // Issue 1315: the same word is the subcommand `ham tag <runId> <tag>...` of a shell; in the chat box `/tag` stays the screen's own word on
+    // the run on screen ([`is_screen_tag`]), and `ham tag <runId> ...` typed there runs the subcommand.
+    Entry {
+        text: TextArg::Required,
+        ..sub(
+            TAG_NAME,
+            "<+kind:value | -kind:value | word>...",
+            "Add or remove the tags of a run",
+            Fx::REMOTE_MUTATION,
+            Required,
+            2,
+        )
+    },
     sub(
         "emptied",
         "<older copy> <newer copy> [--base <file>]",
@@ -503,18 +518,6 @@ pub const ENTRIES: &[Entry] = &[
             Built,
         )
     },
-    // The tags of the run on screen. It writes the service (a tag edit), so it asks for a second Enter like every word that changes a run.
-    Entry {
-        text: TextArg::Required,
-        effects: Fx::REMOTE_MUTATION,
-        ..tui(
-            "tag",
-            "<+kind:value | -kind:value | word>...",
-            "Add or remove tags on this run",
-            NoRun,
-            Built,
-        )
-    },
     // The blocked run on screen is started again with the request it was started with. It starts a billable run, so the screen asks for a
     // second Enter (or a second `r`). It has no argv form: `ham continue` is the command line's follow-up.
     Entry {
@@ -613,6 +616,12 @@ pub fn is_now(entry: &Entry) -> bool {
 /// True for the entry that sends literal chat (`/send`).
 pub fn is_send(entry: &Entry) -> bool {
     entry.kind == Kind::TuiOnly && entry.name == SEND_NAME
+}
+
+/// True for the entry of `/tag` (issue 1315): typed with a slash it is the screen's word on the run on screen, never the subcommand, whose
+/// shell form `ham tag <runId> <tag>...` names its run.
+pub fn is_screen_tag(entry: &Entry) -> bool {
+    entry.kind == Kind::Subcommand && entry.name == TAG_NAME
 }
 
 /// True for the entry that starts a follow-up run (`/continue`): the one text command that bills, so its payload is checked for a run id.
@@ -839,6 +848,7 @@ pub fn effects_of(command: &Command) -> Effects {
         },
         Command::Runs { .. }
         | Command::TicketRuns { .. }
+        | Command::RunsMatching { .. }
         | Command::Watch { .. }
         | Command::Models
         | Command::ModelsServer
@@ -859,6 +869,8 @@ pub fn effects_of(command: &Command) -> Effects {
         // Issue 1245: a session watch reads; its `--ack` records an acknowledgment on the stage.
         Command::WatchSession(w) if w.ack.is_some() => Effects::REMOTE_MUTATION,
         Command::WatchSession(_) => Effects::NONE,
+        // Issue 1315: one edit of the person's tags on one run.
+        Command::Tag { .. } => Effects::REMOTE_MUTATION,
         Command::Cancel { .. }
         | Command::Say { .. }
         | Command::NewSession { .. }

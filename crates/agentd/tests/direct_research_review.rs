@@ -274,7 +274,7 @@ impl Rig {
             work.clone(),
             MemoryLog::new(),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = common::reachable_tokio_listener();
         let server = api::start(listener, shared);
         Self {
             data,
@@ -376,7 +376,7 @@ async fn a_listener_that_is_not_on_the_loopback_address_is_not_served() {
         work.clone(),
         MemoryLog::new(),
     );
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let listener = common::reachable_wildcard_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     let server = api::start(listener, shared);
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;

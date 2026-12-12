@@ -116,7 +116,7 @@ pub fn from_events<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> Option
     let first = words.split(QUOTE).next().unwrap_or(words);
     let first = clean(first).trim().to_string();
     let headline = if !first.is_empty() {
-        cut(&first, NOTICE_MAX_CHARS)
+        cut_closing_quote(&first, NOTICE_MAX_CHARS)
     } else if rule.is_empty() {
         "The harness ended the run.".to_string()
     } else {
@@ -132,6 +132,18 @@ pub fn from_events<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> Option
         blocked_line: goal_blocked_line(brake),
         files_changed: v.get("filesChanged").and_then(Value::as_u64),
     })
+}
+
+/// Issue 1324: [`cut`], and a cut that falls inside a quote (the error an `unfinished-claim` stop quotes) closes it after the ellipsis,
+/// still within `max` characters.
+fn cut_closing_quote(text: &str, max: usize) -> String {
+    let out = cut(text, max);
+    if out == text || out.matches('"').count().is_multiple_of(2) {
+        return out;
+    }
+    let mut head: String = text.chars().take(max.saturating_sub(2)).collect();
+    head.push_str("\u{2026}\"");
+    head
 }
 
 impl GoalBrakeCard {
@@ -153,7 +165,7 @@ impl GoalBrakeCard {
             "text-only-stall" => "Several rounds in a row had no tool call and changed no file, so the harness stopped the loop.".to_string(),
             "no-progress" => "Several rounds in a row changed no file, so the harness stopped the loop.".to_string(),
             "dead-loop" => "The goal loop stopped and the harness's continues did not start it again.".to_string(),
-            "unfinished-claim" => say("{engine} called its goal-complete tool, but the round did not end with a message."),
+            "unfinished-claim" => say("{engine} called its goal-complete tool, but the round after it failed or ended with no message; the first line says which."),
             "goal-cleared" => say("The goal left the loop's state and {engine} never completed it."),
             _ => "The harness stopped the goal loop by a rule this client has no words for.".to_string(),
         }

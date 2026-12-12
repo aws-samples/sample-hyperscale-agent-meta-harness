@@ -56,6 +56,91 @@ async fn cleared_copy<P: ControlPlane>(api: &Api<P>, run_id: &str) -> ClearedCop
     }
 }
 
+/// `ham tag <runId> <tag>...` (issue 1315): one edit of the person's tags on one run, through the route `/tag` uses (`POST /v1/tags/edit`,
+/// [`Api::edit_tags`]); with several backends the plane sends it to the backend that holds the run. The words were read and checked by the
+/// parser with the rules of `/tag`. It prints the run's tags after the edit as `/tag` says them (`tags now: ...`, `no change · tags now: ...`),
+/// after the run id, and with `--json` the result of the edit. The exit code is 0 when the edit is stored or changed nothing, and 1 when the
+/// stage refuses it: the rule of an invalid edit, a run it does not hold, a conflict, a stage without the route ([`crate::api::tags_failure`]).
+/// With several backends a run that none of them holds is `run not found` with the plane's words ([`crate::api::run_on_no_backend`]).
+pub async fn cmd_tag<P: ControlPlane>(
+    api: &Api<P>,
+    run_id: &str,
+    add: &[String],
+    remove: &[String],
+    json: bool,
+    out: &Output,
+) -> i32 {
+    use ham_core::runtag::wire::{EditStatus, TagEdit, TagEditRequest};
+    let req = TagEditRequest {
+        edits: vec![TagEdit {
+            run_id: run_id.to_string(),
+            add: add.to_vec(),
+            remove: remove.to_vec(),
+        }],
+    };
+    let id = sanitize_line(run_id);
+    let answer = match api.edit_tags(&req).await {
+        Ok(a) => a,
+        // Review of issue 1315: with several backends a run that no backend holds is a 404 of the plane, which names the backends it asked;
+        // it is a run not found, never a stage without the route.
+        Err(e) => {
+            return match crate::api::run_on_no_backend(&e, run_id) {
+                Some(words) => fail(out, format!("tag {id}: run not found: {words}")),
+                None => fail(out, format!("tag {id}: {}", crate::api::tags_failure(&e))),
+            };
+        }
+    };
+    let Some(result) = answer.results.into_iter().find(|r| r.run_id == run_id) else {
+        return fail(
+            out,
+            format!("tag {id}: the service answered without a result for this run"),
+        );
+    };
+    if json {
+        out.out_line(json!(result));
+    }
+    match result.status {
+        EditStatus::Ok | EditStatus::Unchanged => {
+            if !json {
+                let now = if result.tags.is_empty() {
+                    "none".to_string()
+                } else {
+                    result
+                        .tags
+                        .iter()
+                        .map(|t| sanitize_line(t))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                let said = if result.status == EditStatus::Unchanged {
+                    format!("no change \u{b7} tags now: {now}")
+                } else {
+                    format!("tags now: {now}")
+                };
+                out.out_line(format!("{id}  {said}"));
+            }
+            0
+        }
+        EditStatus::Invalid => {
+            let why = result.message.unwrap_or_default();
+            let why = if why.trim().is_empty() {
+                "the service refused the tags".to_string()
+            } else {
+                why
+            };
+            fail(out, format!("tag {id}: nothing was changed: {why}"))
+        }
+        EditStatus::NotFound => fail(
+            out,
+            format!("tag {id}: run not found: the service has no run with this id for you"),
+        ),
+        EditStatus::Conflict => fail(
+            out,
+            format!("tag {id}: the tags changed while the edit was sent: try again"),
+        ),
+    }
+}
+
 /// `ham cancel <runId> [--discard]`: on the direct stage Cline is asked to stop and the work is kept. The exit code is 0 when the stage
 /// accepted the cancel, whatever the run's status then is: 15 is the code of a start command or a `ham watch` that follows a cleared run.
 /// The service records a cancel that keeps the work and answers what it recorded; the lines after the status line say it
@@ -332,6 +417,8 @@ pub struct AnswerOptions {
     /// `--no-wait`: return when the answer is queued.
     pub no_wait: bool,
     pub timing: Timing,
+    /// Issue 1281: `ham say --model <id|alias>`: the message asks for the run's next turn to run on this model.
+    pub model: Option<String>,
 }
 
 /// Why an answer was not sent or not accepted.
@@ -739,7 +826,7 @@ pub async fn cmd_say<P: ControlPlane>(
     out: &Output,
 ) -> i32 {
     if let Some(mode) = send {
-        return say_message(api, run_id, text, mode, json, out).await;
+        return say_message(api, run_id, text, mode, opts.model.as_deref(), json, out).await;
     }
     let want = Want::Say(text.to_string());
     let result = match answer(api, run_id, &want, opts).await {
@@ -793,6 +880,7 @@ async fn say_message<P: ControlPlane>(
     run_id: &str,
     text: &str,
     mode: MessageMode,
+    model: Option<&str>,
     json: bool,
     out: &Output,
 ) -> i32 {
@@ -869,6 +957,15 @@ async fn say_message<P: ControlPlane>(
     }
     let message_id = mint_message_id();
     let request = ham_core::messages::plain(message_id.clone(), text, mode);
+    // Issue 1281: `--model` asks for the next turn on that model, named by its full id; a name the model list does not know is refused here
+    // and nothing is sent. The stage holds it to the run's routes and its approved list.
+    let request = match model {
+        Some(m) => match ham_core::messages::with_model(request, m) {
+            Ok(r) => r,
+            Err(e) => return fail(out, format!("{e}; the message was not sent")),
+        },
+        None => request,
+    };
     match api.send_message(run_id, &request).await {
         Ok(sent) => {
             let m = &sent.message;
@@ -896,16 +993,18 @@ async fn say_message<P: ControlPlane>(
                     ham_core::messages::held_status_line(Some(engine.id), m, m.epoch_no)
                 ));
             } else {
-                // Issue 1233: a `--next` message that waits while the run's turn retries after a provider failure names the retry chain.
+                // Issue 1233: a `--next` message that waits while the run's turn retries after a provider failure names the retry chain;
+                // issue 1281: one that names a model waits for the turn end, and says so.
                 out.out_line(format!(
                     "message {} for run {id} is {}: {}",
                     m.message_id,
                     m.state.word(),
-                    ham_core::messages::status_line_during_retry(
+                    ham_core::messages::status_line_during_retry_for(
                         Some(engine.id),
                         m,
                         m.epoch_no,
-                        view.retry_now()
+                        view.retry_now(),
+                        model.is_some()
                     )
                 ));
             }

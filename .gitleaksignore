@@ -6,8 +6,8 @@
 crates/agentd/tests/creds.rs:aws-access-token:129
 
 # a made-up key id that the test passes to a fake credential provider; no cloud account issued it
-crates/agentd/tests/direct_probe.rs:generic-api-key:28
-crates/agentd/tests/direct_probe.rs:generic-api-key:135
+crates/agentd/tests/direct_probe.rs:generic-api-key:27
+crates/agentd/tests/direct_probe.rs:generic-api-key:134
 
 # a test input that holds only the header and the footer of a private key, with no key material between them
 crates/harness-core/tests/engine_diagnostic_fuzz.rs:private-key:132

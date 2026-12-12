@@ -13,13 +13,15 @@
 //! Hooks it uses: `on_startup` (keeps what the steps need: the test user, the package-source variables, the engine's home) and
 //! `on_report` (does the work: the driver calls it once the head is committed, bundled and uploaded and `summary.json` is in the bucket,
 //! while the package proxy, the container runtime and the heartbeat still run, before `turn.ended` and `turn-complete`; the driver bounds
-//! it by `Limits::report`, 480 s, and the module budgets itself by the run's deadline: [`report_budget`]). The 15-second `on_finalize` hook is not used: a report
-//! step takes minutes.
+//! it by `Limits::report`, 480 s, unless the module asks for more ([`DirectHook::report_time`]), which it always does: the report has no overall time
+//! of its own, so it asks for all the run has left and is bounded by the run's deadline ([`report_budget`], issue 1296). The 15-second `on_finalize`
+//! hook is not used: a report step takes minutes.
 //!
 //! Settings: `AGENTD_REPORT_TESTS` (`0`, `off`, `false`, `no`: the module is off for the stage), `AGENTD_REPORT_BUDGET_S` and
 //! `AGENTD_REPORT_STEP_S`. The request's `reportTests: false` switches it off for one run, and its `reportStepS`
-//! replaces the stage's step limit for one run: [`Settings::with_step_s`] lengthens the whole budget by the same
-//! time and the module asks the driver for a matching ceiling ([`DirectHook::report_time`]). While it works the module writes `turn.progress`
+//! replaces the stage's step limit for one run: [`Settings::with_step_s`] lengthens an overall time that a stage turned on
+//! by the same time. `AGENTD_REPORT_BUDGET_S` is off unless a stage sets it (issue 1296): the commands then share no time of the report's own.
+//! The steps get a short `TMPDIR` made for the report ([`make_scratch`], issue 1294). While it works the module writes `turn.progress`
 //! events of kind `report` ([`progress`]) so the screen can say what the harness is doing and the report records the limit each command was given.
 
 pub mod command;
@@ -39,11 +41,13 @@ use crate::s3::{PutNew, S3Objects};
 use crate::time::{format_rfc3339, now_unix};
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
-    DEFAULT_REPORT_BUDGET_S, DEFAULT_REPORT_STEP_S, DEFAULT_REPORT_TAIL_BYTES, DirectOutcome,
-    MAX_REPORT_BYTES, MAX_REPORT_STEP_S, MAX_REPORT_TAIL_BYTES, NEEDS_PREFIX, NO_TIME_FOR_CHOICE,
-    REPORT_SKIPPED_NO_TIME, REST_OF_TIME_REASON, STOPPED_CHOICE, TestCommandSource, TestReport,
-    TestReportStatus, TestStep, TestStepRole, announces_tests, check_test_command, in_place_line,
-    left_out_line_of, report_step_s_ok, s3,
+    DEADLINE_BETWEEN_REASON, DEADLINE_NOT_STARTED, DEADLINE_REASON, DEFAULT_REPORT_STEP_S,
+    DEFAULT_REPORT_TAIL_BYTES, DirectOutcome, MAX_REPORT_BYTES, MAX_REPORT_STEP_S,
+    MAX_REPORT_TAIL_BYTES, NEEDS_PREFIX, NO_TIME_FOR_CHOICE, OWN_LIMIT_REASON,
+    REPORT_SKIPPED_NO_TIME, REST_OF_TIME_REASON, STAGE_TIME_BETWEEN_REASON, STAGE_TIME_NOT_STARTED,
+    STOPPED_CHOICE, TestCommandSource, TestReport, TestReportStatus, TestStep, TestStepRole,
+    announces_tests, check_test_command, in_place_line, left_out_line_of, ran_in_line,
+    report_step_s_ok, s3,
 };
 use harness_protocol::envelope::EventType;
 use harness_protocol::output_pins::OutputPin;
@@ -56,6 +60,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// What the run's deadline keeps out of the report's budget: the report may use what is left of the deadline less this.
+/// It equals the protocol's
+/// `DEADLINE_MARGIN_S`, which the notes print as minutes; `direct_report_budget.rs` pins the two equal (review of issue 1296).
 pub const DEADLINE_MARGIN: Duration = Duration::from_secs(180);
 /// Less than this left after the margin and the report is skipped: a `not_run` report says so.
 pub const MIN_BUDGET: Duration = Duration::from_secs(60);
@@ -65,21 +71,75 @@ const UPLOAD_RESERVE: Duration = Duration::from_secs(15);
 /// foreign object.
 const REPORT_PUT_RETRIES: u32 = 2;
 
-/// The overall budget of one report given `time_left` before the run's deadline: the module's budget, or what is left of the deadline after
-/// [`DEADLINE_MARGIN`] when that is less; `None` when what is left is under [`MIN_BUDGET`] (the report is skipped). `time_left` is the
-/// clock: the driver hands it over as the run's deadline minus now.
+/// The overall time one report may use given `time_left` before the run's deadline (issue 1296): what is left of the deadline after
+/// [`DEADLINE_MARGIN`], or the overall time a stage turned on with `AGENTD_REPORT_BUDGET_S` when that is less; `None` when what is left is
+/// under [`MIN_BUDGET`] (the report is skipped). A stage that sets no overall time gives the report the whole of what is left of the deadline,
+/// so the run's deadline is the only bound the commands share. `time_left` is the clock: the driver hands it over as the run's deadline minus now.
 pub fn report_budget(settings: &Settings, time_left: Duration) -> Option<Duration> {
     let remaining = time_left.saturating_sub(DEADLINE_MARGIN);
-    (remaining >= MIN_BUDGET).then(|| settings.budget.min(remaining))
+    (remaining >= MIN_BUDGET).then(|| match settings.overall() {
+        Some(own) => own.min(remaining),
+        None => remaining,
+    })
+}
+
+/// What ended the time of a report's commands (issue 1296): the overall time a stage turned on, or the run's deadline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeEnd {
+    /// The stage's `AGENTD_REPORT_BUDGET_S`.
+    StageTime,
+    /// The run's deadline less [`DEADLINE_MARGIN`].
+    Deadline,
+}
+
+impl TimeEnd {
+    /// What bounds a report of `settings` given `time_left` before the deadline: the stage's overall time when it is shorter than what the
+    /// deadline leaves, else the deadline.
+    pub fn of(settings: &Settings, time_left: Duration) -> Self {
+        let remaining = time_left.saturating_sub(DEADLINE_MARGIN);
+        match settings.overall() {
+            Some(own) if own < remaining => Self::StageTime,
+            _ => Self::Deadline,
+        }
+    }
+
+    /// The first line of the report's `reason` when a command that was given what was left of the time is stopped.
+    fn stopped_reason(self) -> &'static str {
+        match self {
+            Self::StageTime => REST_OF_TIME_REASON,
+            Self::Deadline => DEADLINE_REASON,
+        }
+    }
+
+    /// The reason when the time ran out between two commands.
+    fn between_reason(self) -> &'static str {
+        match self {
+            Self::StageTime => STAGE_TIME_BETWEEN_REASON,
+            Self::Deadline => DEADLINE_BETWEEN_REASON,
+        }
+    }
+
+    /// The reason of each command of the file that the time kept from starting (review of issue 1296): it is listed as not run.
+    fn not_started_reason(self) -> &'static str {
+        match self {
+            Self::StageTime => STAGE_TIME_NOT_STARTED,
+            Self::Deadline => DEADLINE_NOT_STARTED,
+        }
+    }
 }
 
 /// What the driver's ceiling for `on_report` allows beyond the module's own budget when the request set the step limit: the time the upload and
 /// its two retries may take after the last command, so the driver does not cut the hook off in the middle of the upload.
 pub const CEILING_GRACE: Duration = Duration::from_secs(30);
 
-/// The ceiling the module asks the driver for (and gets while the run's deadline allows it): its budget and [`CEILING_GRACE`].
+/// The ceiling the module asks the driver for (and gets while the run's deadline allows it): the overall time a stage turned on and
+/// [`CEILING_GRACE`], or, with no overall time of the report's own, everything the run has left, which the driver grants up to the run's
+/// deadline (issue 1296), so the driver never cuts the report at its own ceiling.
 pub fn ceiling_for(settings: &Settings) -> Duration {
-    settings.budget + CEILING_GRACE
+    match settings.overall() {
+        Some(own) => own + CEILING_GRACE,
+        None => Duration::MAX,
+    }
 }
 
 /// The settings of the module, from `AGENTD_REPORT_*` environment variables.
@@ -87,9 +147,11 @@ pub fn ceiling_for(settings: &Settings) -> Duration {
 pub struct Settings {
     /// `AGENTD_REPORT_TESTS`: `0`, `off`, `false` or `no` switch the module off for the stage; anything else leaves it on.
     pub enabled: bool,
-    /// `AGENTD_REPORT_BUDGET_S` (default 480, 1 to 27,900): the overall time of a report (checkout, steps and upload), less when the run's deadline
-    /// leaves less ([`report_budget`]); the driver's ceiling for the step is 480 s, so a larger value does not lengthen it, unless the run's
-    /// request sets a step limit that differs from the stage's ([`ceiling_for`]).
+    /// `AGENTD_REPORT_BUDGET_S` (off unless set, 1 to 27,900; issue 1296): an overall time a stage turns on for a report (checkout, steps and
+    /// upload), less when the run's deadline leaves less ([`report_budget`]). [`Duration::ZERO`] is no overall time: the commands share none, each
+    /// has its own limit ([`Settings::step`]) and the run's deadline is the only other bound. A stage that turns it on keeps the old behaviour:
+    /// the driver's ceiling for the step is 480 s, so a larger value does not lengthen it unless the run's request sets a step limit that
+    /// differs from the stage's ([`ceiling_for`]).
     pub budget: Duration,
     /// `AGENTD_REPORT_STEP_S` (default 300, 1 to 27,900): the time one step may take.
     pub step: Duration,
@@ -104,6 +166,11 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The overall time a stage turned on, or `None` (issue 1296).
+    pub fn overall(&self) -> Option<Duration> {
+        (!self.budget.is_zero()).then_some(self.budget)
+    }
+
     pub fn from_vars(get: &impl Fn(&str) -> Option<String>) -> Self {
         let secs = |key: &str, default: u64| {
             Duration::from_secs(
@@ -121,7 +188,7 @@ impl Settings {
         });
         Self {
             enabled: !off,
-            budget: secs("AGENTD_REPORT_BUDGET_S", u64::from(DEFAULT_REPORT_BUDGET_S)),
+            budget: secs("AGENTD_REPORT_BUDGET_S", 0),
             step: secs("AGENTD_REPORT_STEP_S", u64::from(DEFAULT_REPORT_STEP_S)),
             tail: get("AGENTD_REPORT_TAIL_KIB")
                 .and_then(|v| v.trim().parse::<usize>().ok())
@@ -140,6 +207,10 @@ impl Settings {
             return self;
         };
         let step = Duration::from_secs(u64::from(s));
+        // No overall time stays none: the one long command has all the time the run has left.
+        if self.budget.is_zero() {
+            return Self { step, ..self };
+        }
         let headroom = self.budget.saturating_sub(self.step);
         Self {
             step,
@@ -198,8 +269,8 @@ pub fn sent_test_command(
 pub struct ReportHook {
     settings: Settings,
     startup: Mutex<Option<Startup>>,
-    /// What the module asks the driver for in `on_report`: set at startup, and only when the request carried a valid step limit, so a stage that
-    /// sets `AGENTD_REPORT_BUDGET_S` above the driver's 480 s sees no change.
+    /// What the module asks the driver for in `on_report`: set at startup. With no overall time of the report's own (issue 1296) it is all the run has
+    /// left; a stage that turned an overall time on keeps the driver's 480 s unless the request carried a step limit that differs from the stage's.
     ceiling: Mutex<Option<Duration>>,
 }
 
@@ -256,7 +327,10 @@ impl DirectHook for ReportHook {
             }
         };
         if let Ok(mut slot) = self.ceiling.lock() {
-            *slot = (settings != self.settings).then(|| ceiling_for(&settings));
+            // With no overall time of its own the report asks for all the time the run has left; with a stage's, only a request that sets a
+            // step limit differing from the stage's asks for more than the driver gives.
+            *slot = (settings.overall().is_none() || settings != self.settings)
+                .then(|| ceiling_for(&settings));
         }
         let kept = Startup {
             report_tests: ctx.request.report_tests != Some(false),
@@ -331,6 +405,8 @@ impl DirectHook for ReportHook {
                 &env.agent_data,
                 &env.cfg.engine_path,
                 &progress,
+                TimeEnd::of(&kept.settings, r.time_left),
+                &env.cfg.data_root,
             )
             .await;
             progress.ended(report.status);
@@ -345,6 +421,80 @@ impl DirectHook for ReportHook {
     }
 }
 
+/// The longest path of the short temp folder a report makes for its commands, in bytes (issue 1294). A Unix socket path holds 107 bytes, and a test
+/// that makes a socket in `TMPDIR` adds a folder of its own and a file name; 48 leaves them 59.
+pub const SHORT_TMP_MAX: usize = 48;
+
+/// A fresh folder for the report's commands to use as `TMPDIR`, short enough for a socket path (issue 1294): `r` and eight characters of a new
+/// ULID under the first of `bases` where the whole path is at most [`SHORT_TMP_MAX`] bytes. It is made with one `mkdir` that fails on a name that is
+/// there (an existing folder, a file or a link is never reused or followed), with mode 0700, and given to the test user. `None` when no base has
+/// room or none can be written: the commands then use `tmp` in the report's work folder, as before.
+///
+/// The bases are agentd's data folder first, which a stage keeps short (`/var/lib/agentd`) and which is no shared scratch folder, so a test that
+/// puts its own run folders in `TMPDIR` finds `/tmp` writable as in a session; then `/tmp`, for a data folder too deep for a socket.
+pub fn make_scratch(bases: &[&Path], owner: Option<(u32, u32)>) -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    for base in bases {
+        for _ in 0..4 {
+            let id = crate::time::new_ulid();
+            let tail = id.get(id.len().saturating_sub(8)..)?;
+            let dir = base.join(format!("r{tail}"));
+            if dir.as_os_str().len() > SHORT_TMP_MAX {
+                break;
+            }
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {
+                    if let Some((uid, gid)) = owner {
+                        let _ = std::os::unix::fs::chown(&dir, Some(uid), Some(gid));
+                    }
+                    return Some(dir);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => break,
+            }
+        }
+    }
+    None
+}
+
+/// The sandbox of the report's steps: the engine's system grants with the report's work folder and its short temp folder ([`make_scratch`])
+/// writable, and the shared scratch folders granted again ([`Sandbox::rebased`]). A short folder inside a shared scratch folder (the fallback
+/// under `/tmp` for a data folder too deep for a socket) is no grant of its own while that shared folder is granted: a grant inside it would
+/// leave the shared folder out of the steps' sandbox (review of issue 1296). When the shared folder is left out anyway (the work folder lies
+/// inside it), the short folder is granted again, so the steps can write their `TMPDIR`.
+pub fn steps_sandbox(
+    engine: &crate::sandbox::Sandbox,
+    work: &Path,
+    scratch: Option<&Path>,
+) -> crate::sandbox::Sandbox {
+    let Some(dir) = scratch else {
+        return engine.rebased(&[work]);
+    };
+    let without = engine.rebased(&[work]);
+    let writable_through_shared = without.policy.read_write.iter().any(|g| {
+        crate::sandbox::SHARED_TMP
+            .iter()
+            .any(|shared| g.path == Path::new(shared) && dir.starts_with(&g.path))
+    });
+    if writable_through_shared {
+        without
+    } else {
+        engine.rebased(&[work, dir])
+    }
+}
+
+/// The short temp folder of one report ([`make_scratch`]), removed when it is dropped: at the end of the report, and also when the driver cuts the
+/// report off and drops its future, so no folder of a report is left in a shared folder (issue 1294).
+struct ScratchGuard(Option<PathBuf>);
+
+impl Drop for ScratchGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 /// The report of the delivered head: checkout, plan, steps. Every failure becomes a report that says why.
 #[allow(clippy::too_many_arguments)]
 async fn make_report(
@@ -356,6 +506,8 @@ async fn make_report(
     agent_data: &Path,
     path: &[PathBuf],
     progress: &Progress,
+    end: TimeEnd,
+    data_root: &Path,
 ) -> TestReport {
     let started = Instant::now();
     let started_at = format_rfc3339(now_unix());
@@ -403,14 +555,24 @@ async fn make_report(
             return r;
         }
     };
+    // Issue 1294: the commands get a short temp folder of their own, so a socket a test makes in `TMPDIR` fits `sun_path`.
+    let scratch = make_scratch(
+        &[data_root, Path::new(crate::sandbox::SHARED_TMP[0])],
+        kept.engine_uid,
+    );
+    let _scratch_guard = ScratchGuard(scratch.clone());
     let mut env = RunEnv {
         work: work.clone(),
         run_as: kept.engine_uid,
-        sandbox: kept.sandbox.as_ref().map(|s| s.rebased(&[&work])),
+        sandbox: kept
+            .sandbox
+            .as_ref()
+            .map(|s| steps_sandbox(s, &work, scratch.as_deref())),
         path: path.to_vec(),
         engine_env: kept.engine_env.clone(),
         engine_home: Some(kept.engine_home.clone()),
         cargo_config: kept.cargo_config.clone(),
+        tmp: scratch.clone(),
     };
     // The services the repository declares and the report has a local server for are started before the steps and stopped after the last one,
     // whatever the steps did.
@@ -440,12 +602,13 @@ async fn make_report(
     for step in &mut service_steps {
         services::scrub(step, &secrets);
     }
-    let (mut done, status, reason) = run_planned(
+    let (mut done, status, reason) = run_planned_until(
         &env,
         &steps,
         &notes,
         &checkout_dir,
         settings,
+        end,
         started,
         progress,
         &live,
@@ -460,12 +623,24 @@ async fn make_report(
     // The services of the Compose file the report started no server for are listed on the first step, whatever it is. A line of
     // that form the command printed there is removed, also when there is none to write.
     let unstarted = services::without_stand_in(&checkout_dir);
+    let did_not_pass = done
+        .iter()
+        .any(|s| !s.is_not_run() && (s.timed_out || s.exit_code != Some(0)));
     if let Some(first) = done.first_mut() {
         services::set_no_stand_in_lines(
             first,
             &services::no_stand_in_lines(&unstarted),
             settings.tail,
         );
+        // Behind them, when a command did not pass, the line that says where the commands ran (issue 1294): the work folder and the temp folder
+        // they got, which differ from the session's. A report whose commands all passed is as it was; a first step that was not run ran nowhere.
+        let line = (!first.is_not_run() && did_not_pass).then(|| {
+            ran_in_line(
+                &work.display().to_string(),
+                &env.step_tmp().display().to_string(),
+            )
+        });
+        run::set_ran_in_line(first, line.as_deref(), settings.tail);
         services::scrub(first, &secrets);
     }
     TestReport {
@@ -559,7 +734,16 @@ pub async fn run_steps(
 ) -> (Vec<TestStep>, TestReportStatus, Option<String>) {
     let all = steps.len();
     run_steps_from(
-        env, steps, all, cwd, settings, started, progress, live, secrets,
+        env,
+        steps,
+        all,
+        cwd,
+        settings,
+        TimeEnd::StageTime,
+        started,
+        progress,
+        live,
+        secrets,
     )
     .await
 }
@@ -576,6 +760,7 @@ async fn run_steps_from(
     chosen_from: usize,
     cwd: &Path,
     settings: &Settings,
+    end: TimeEnd,
     started: Instant,
     progress: &Progress,
     live: &[services::Live],
@@ -586,10 +771,14 @@ async fn run_steps_from(
     let members = plan::detected_workspace_members(steps, cwd);
     // The installs of the report that failed, with the reason each gives the steps that need it.
     let mut failed_installs: Vec<(Install, String)> = Vec::new();
+    let mut own_limit_stop = false;
     for (i, planned) in steps.iter().enumerate() {
         let chosen = i >= chosen_from;
-        let left = settings.budget.saturating_sub(started.elapsed());
-        if left.is_zero() {
+        // Issue 1296: with no overall time (`Settings::overall`) the commands share none; what is left is `None`, and each command has its own limit.
+        let left = settings
+            .overall()
+            .map(|own| own.saturating_sub(started.elapsed()));
+        if left.is_some_and(|l| l.is_zero()) {
             if chosen {
                 // Every step from here on is the report's own addition: none is started.
                 done.extend(steps[i..].iter().map(|later| {
@@ -603,10 +792,26 @@ async fn run_steps_from(
                 }));
                 break;
             }
+            // The commands from here on never start: each is listed as not run with the time that kept it from starting (review of issue
+            // 1296), so the report names every command of the file; one the report added behind them keeps its own reason.
+            done.extend(steps[i..].iter().enumerate().map(|(k, later)| {
+                let why = if i + k >= chosen_from {
+                    NO_TIME_FOR_CHOICE
+                } else {
+                    end.not_started_reason()
+                };
+                TestStep::not_run(
+                    later.role,
+                    later.source,
+                    &redact(&later.command),
+                    why,
+                    later.logged,
+                )
+            }));
             return (
                 done,
                 TestReportStatus::TimedOut,
-                Some("the report time limit ended before every command ran".into()),
+                Some(end.between_reason().into()),
             );
         }
         // A test step whose install failed runs the command the log wrote when it has one, else it is listed as not run.
@@ -638,10 +843,10 @@ async fn run_steps_from(
             },
             _ => planned,
         };
-        let limit = settings.step.min(left);
-        // Issue 1132: the command gets what is left of the report's overall time when that is less than the limit for one command; a stop
-        // there is the shared time running out, and the report's reason says so.
-        let rest_of_time = left < settings.step;
+        let limit = left.map_or(settings.step, |l| settings.step.min(l));
+        // Issues 1132 and 1296: the command gets what is left of the report's time when that is less than the limit for one command; a stop
+        // there is that time running out (the stage's overall time or the run's deadline), and the report's reason says which.
+        let rest_of_time = left.is_some_and(|l| l < settings.step);
         // The screen hears which command starts and with how long to run; the report records the same limit on the command.
         let limit_s = progress.running(i + 1, steps.len(), &planned.command, limit);
         // Issue 683: a test command the report guessed may build for the allowance only (the step limit still bounds it).
@@ -705,14 +910,16 @@ async fn run_steps_from(
             }
             continue;
         }
-        if timed_out {
-            let why = if rest_of_time {
-                REST_OF_TIME_REASON
-            } else {
-                "a command was stopped at the report time limit"
-            };
-            return (done, TestReportStatus::TimedOut, Some(why.into()));
+        if timed_out && rest_of_time {
+            // The time ran out under this command, so no command behind it can run either (issue 1296).
+            return (
+                done,
+                TestReportStatus::TimedOut,
+                Some(end.stopped_reason().into()),
+            );
         }
+        // A command stopped at its own limit stops only itself: it is listed with its result and the next command starts (issue 1296).
+        own_limit_stop |= timed_out;
         if disk_full {
             // The volume is still full, so what the later commands would print says nothing about the repository: each is listed as not run.
             done.extend(steps[i + 1..].iter().map(|later| {
@@ -746,6 +953,13 @@ async fn run_steps_from(
             break;
         }
     }
+    if own_limit_stop {
+        return (
+            done,
+            TestReportStatus::TimedOut,
+            Some(OWN_LIMIT_REASON.into()),
+        );
+    }
     (done, TestReportStatus::Ran, None)
 }
 
@@ -764,6 +978,36 @@ pub async fn run_planned(
     live: &[services::Live],
     secrets: &[String],
 ) -> (Vec<TestStep>, TestReportStatus, Option<String>) {
+    run_planned_until(
+        env,
+        steps,
+        notes,
+        cwd,
+        settings,
+        TimeEnd::StageTime,
+        started,
+        progress,
+        live,
+        secrets,
+    )
+    .await
+}
+
+/// [`run_planned`] that says what bounds the time of `settings` ([`TimeEnd`], issue 1296): the report of a run bounds it by the run's deadline
+/// unless a stage turned on an overall time that is shorter.
+#[allow(clippy::too_many_arguments)]
+async fn run_planned_until(
+    env: &RunEnv,
+    steps: &[PlannedStep],
+    notes: &PlanNotes,
+    cwd: &Path,
+    settings: &Settings,
+    end: TimeEnd,
+    started: Instant,
+    progress: &Progress,
+    live: &[services::Live],
+    secrets: &[String],
+) -> (Vec<TestStep>, TestReportStatus, Option<String>) {
     let chosen_from = notes.chosen_from.unwrap_or(steps.len());
     let (mut done, status, reason) = run_steps_from(
         env,
@@ -771,6 +1015,7 @@ pub async fn run_planned(
         chosen_from,
         cwd,
         settings,
+        end,
         started,
         progress,
         live,

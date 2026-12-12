@@ -1379,7 +1379,7 @@ impl FakeAws {
     pub async fn start() -> Self {
         let state: Shared = Arc::default();
         let app = Self::routes(&state);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = crate::common::reachable_tokio_listener();
         let addr = listener.local_addr().unwrap();
         // Every request carries the connection it came on, so the store can tell when a client has closed one.
         let app = app.into_make_service_with_connect_info::<Connection>();
@@ -1397,7 +1397,7 @@ impl FakeAws {
     pub async fn start_holding_acks() -> Self {
         let state: Shared = Arc::default();
         let app = Self::routes(&state);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = crate::common::reachable_tokio_listener();
         let addr = listener.local_addr().unwrap();
         let app = app.into_make_service_with_connect_info::<Connection>();
         let listener = AckHolding {
@@ -1981,7 +1981,18 @@ pub struct StartTest {
     pub child_within: Option<Duration>,
     /// The wait for the worker's first answer, for a test whose case ends at that limit.
     pub up_within: Option<Duration>,
+    /// Issue 1322: the one connection the rig tries to the port a worker it gave port 0 names in its listening line, in place of a
+    /// `connect` from this process: a test injects a refusal by the machine (`EACCES`), which a build host never gives.
+    pub connect: Option<PortConnect>,
+    /// Issue 1322: how many workers the rig starts before it gives up on refused ports, in place of [`AS_PROCESS_PORT_TRIES`].
+    pub port_tries: Option<usize>,
 }
+
+/// Issue 1322: how the rig tries one connection to the address of a worker it started ([`StartTest::connect`]).
+pub type PortConnect = Arc<dyn Fn(std::net::SocketAddr) -> std::io::Result<()> + Send + Sync>;
+
+/// Issue 1322: how many times the rig starts `agentd serve` on port 0 before it gives up on ports this process may not connect to.
+pub const AS_PROCESS_PORT_TRIES: usize = 16;
 
 pub struct Opts {
     /// The engine profile name in the request: `cline` (a test profile that runs the fake engine under the real profile's
@@ -2083,6 +2094,9 @@ pub struct Opts {
     pub content_filter_switch: Option<bool>,
     /// Issue 277: `contentFilterOtherVendor` of the stored request; `Some(false)` switches the step to the next vendor off.
     pub content_filter_other_vendor: Option<bool>,
+    /// Issue 1281: `StartDirectRunRequest.allowedModels`, the run's approved model list. Empty leaves the member out of `request.json`, so
+    /// the request of every other test is byte for byte what it was.
+    pub allowed_models: Vec<&'static str>,
     /// Issue 1169: the goal plugin folder of the host a run is on. A folder makes a run in process take goal settings that read nothing
     /// else (`App::goal_settings`). Issue 1227: `None` gives the run an empty folder of its own, never the machine's
     /// (`AGENTD_GOAL_PLUGIN_DIR`, default `/opt/harness/engine/plugins`, which a ham session has and a build host has not): a run in
@@ -2183,6 +2197,7 @@ impl Default for Opts {
             idle_timeout_retries: None,
             content_filter_switch: None,
             content_filter_other_vendor: None,
+            allowed_models: Vec::new(),
             host_plugin_dir: None,
             host_gitleaks: None,
             start_test: StartTest::default(),
@@ -2430,6 +2445,17 @@ async fn look(
     }
 }
 
+/// Issue 1322: whether one connection to `at`, the address of a worker the rig started, is refused by the machine (`EACCES`, `EPERM`),
+/// as a ham session's Landlock domain refuses a port it closes. Any other answer, a connection made or refused by the address, is no
+/// such refusal. A test gives the try itself ([`StartTest::connect`]).
+fn refused_by_the_machine(start: &StartTest, at: std::net::SocketAddr) -> bool {
+    let tried = match &start.connect {
+        Some(connect) => connect(at),
+        None => std::net::TcpStream::connect(at).map(drop),
+    };
+    matches!(tried, Err(e) if matches!(e.raw_os_error(), Some(libc::EACCES) | Some(libc::EPERM)))
+}
+
 /// What `/proc/<pid>/stat` says of a process the rig looks at from outside: its state letter, and the page faults of the
 /// children it has waited for. The second is 0 for a process that has waited for no child and above 0 once it has: the kernel adds a
 /// child's count to its parent when the parent collects the child. That tells a namespace program that waited for no child from
@@ -2609,6 +2635,25 @@ impl Held {
     }
 }
 
+/// The last lines of the error output file `path`, whatever its bytes are, for the sentence of a start that failed.
+fn error_output_words_of(path: &Path) -> String {
+    let text = std::fs::read(path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let path = path.display();
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.iter().all(|line| line.trim().is_empty()) {
+        return format!("the error output ({path}) is empty");
+    }
+    let from = lines.len().saturating_sub(ERROR_OUTPUT_LINES);
+    format!(
+        "the error output ({path}), its last {} of {} lines:\n{}",
+        lines.len() - from,
+        lines.len(),
+        lines[from..].join("\n")
+    )
+}
+
 /// The real `agentd serve` binary, killed when the test ends.
 pub struct Process {
     child: std::process::Child,
@@ -2685,19 +2730,7 @@ impl Process {
 
     /// The last lines of the error output, for the sentence of a start that failed.
     fn error_output_words(&self) -> String {
-        let text = self.error_output();
-        let path = self.log_file.display();
-        let lines: Vec<&str> = text.lines().collect();
-        if lines.iter().all(|line| line.trim().is_empty()) {
-            return format!("the error output ({path}) is empty");
-        }
-        let from = lines.len().saturating_sub(ERROR_OUTPUT_LINES);
-        format!(
-            "the error output ({path}), its last {} of {} lines:\n{}",
-            lines.len() - from,
-            lines.len(),
-            lines[from..].join("\n")
-        )
+        error_output_words_of(&self.log_file)
     }
 
     /// The first child of the namespace program the rig has just started: `agentd serve` as process 1 of its namespace. The
@@ -3301,6 +3334,9 @@ impl Direct {
         if let Some(on) = opts.content_filter_other_vendor {
             request_value["contentFilterOtherVendor"] = serde_json::json!(on);
         }
+        if !opts.allowed_models.is_empty() {
+            request_value["allowedModels"] = serde_json::json!(opts.allowed_models);
+        }
         if let Some(t) = &opts.test_command {
             request_value["testCommand"] = serde_json::json!(t);
         }
@@ -3413,7 +3449,7 @@ impl Direct {
         let (listener, mut addr) = if as_process {
             (None, std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         } else {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let listener = crate::common::reachable_tokio_listener();
             let addr = listener.local_addr().unwrap();
             (Some(listener), addr)
         };
@@ -3423,94 +3459,133 @@ impl Direct {
             let log_file = dir.join("agentd.log");
             let fixed = opts.start_test.listen.clone();
             let listen = fixed.clone().unwrap_or_else(|| addr.to_string());
-            let mut command = if opts.first_process {
-                first_process_command(&opts.start_test, Path::new(env!("CARGO_BIN_EXE_agentd")))
-            } else {
-                std::process::Command::new(env!("CARGO_BIN_EXE_agentd"))
-            };
-            command
-                .args(["serve", "--listen", &listen])
-                .args(opts.serves_itself.then_some(agentd::first::WORKER_FLAG))
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .envs(env)
-                .stderr(std::fs::File::create(&log_file).unwrap());
-            if opts.writes_profile {
-                with_coverage_profile(&mut command);
-            }
-            let began = Instant::now();
-            // A process takes the processors of the thread that starts it.
-            let all = opts.one_processor.then(on_one_processor);
-            let child = command.spawn().unwrap();
-            // The rig's process value exists before any wait of the start, so that a start that fails ends what it started.
-            let mut started = Process {
-                child,
-                in_namespace: None,
-                held: None,
-                under_namespace_program: opts.first_process,
-                log_file,
-                start_took: Duration::ZERO,
-            };
-            if let Some(all) = all {
-                rustix::thread::sched_setaffinity(None, &all).unwrap();
-            }
-            if let Some(told) = &opts.start_test.started {
-                told(&Started {
-                    pid: started.child.id(),
-                    listen: listen.clone(),
-                });
-            }
-            if opts.first_process {
-                let within = opts.start_test.child_within.unwrap_or(FIRST_CHILD_WITHIN);
-                let first = started.first_child_within(within, began);
-                started.in_namespace = Some(first);
-                // Issue 917: held only while the namespace program still lists it as its child: a number that went to another
-                // process between the look and the hold names no child of that program.
-                started.held = Held::child_of(first, started.child.id());
-            } else {
-                // A child the rig has not waited for keeps its number, even after it has ended.
-                started.held = Held::of(started.child.id());
-            }
-            let up_within = opts.start_test.up_within.unwrap_or(REAL_WORK_WITHIN);
-            let deadline = Instant::now() + up_within;
-            // A first process is looked for every 5 ms, so that the cost test can tell two starts apart; every other test keeps
-            // its 50 ms.
-            let pause = Duration::from_millis(if opts.first_process { 5 } else { 50 });
-            let mut another_answers: Option<String> = None;
-            loop {
-                // Issue 960: the worker says in its listening line which address its listener got. The rig looks there, or, for a
-                // test that gave the worker a fixed address, at that address, also before the worker has said anything.
-                let said = listening_address(&started.error_output());
-                let look_at = fixed.clone().or_else(|| said.clone());
-                if let Some(at) = &look_at {
-                    let ping = format!("http://{at}/ping");
-                    if look(&ping, &mut started.child, deadline, pause).await == Some(200) {
-                        // An answer is the worker's when the worker's own error output says that it listens at the address.
-                        // On a taken port another process may answer while the worker has ended, or is about to.
-                        if said.as_deref() == Some(at.as_str()) {
-                            addr = at
-                                .parse()
-                                .expect("the address of the worker's listening line");
+            // Issue 1322: the port the worker took may be one this process may not connect to (a ham session's Landlock domain
+            // closes a few ports to connect and bind, and the worker's bind to port 0 can be handed one). The rig ends that worker
+            // and starts another, at most `AS_PROCESS_PORT_TRIES` times, and names every refused port when none is left.
+            let tries = opts.start_test.port_tries.unwrap_or(AS_PROCESS_PORT_TRIES);
+            let mut refused: Vec<u16> = Vec::new();
+            let mut kept: Vec<PathBuf> = Vec::new();
+            let started = loop {
+                let mut command = if opts.first_process {
+                    first_process_command(&opts.start_test, Path::new(env!("CARGO_BIN_EXE_agentd")))
+                } else {
+                    std::process::Command::new(env!("CARGO_BIN_EXE_agentd"))
+                };
+                command
+                    .args(["serve", "--listen", &listen])
+                    .args(opts.serves_itself.then_some(agentd::first::WORKER_FLAG))
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .envs(env.clone())
+                    .stderr(std::fs::File::create(&log_file).unwrap());
+                if opts.writes_profile {
+                    with_coverage_profile(&mut command);
+                }
+                let began = Instant::now();
+                // A process takes the processors of the thread that starts it.
+                let all = opts.one_processor.then(on_one_processor);
+                let child = command.spawn().unwrap();
+                // The rig's process value exists before any wait of the start, so that a start that fails ends what it started.
+                let mut started = Process {
+                    child,
+                    in_namespace: None,
+                    held: None,
+                    under_namespace_program: opts.first_process,
+                    log_file: log_file.clone(),
+                    start_took: Duration::ZERO,
+                };
+                if let Some(all) = all {
+                    rustix::thread::sched_setaffinity(None, &all).unwrap();
+                }
+                if let Some(told) = &opts.start_test.started {
+                    told(&Started {
+                        pid: started.child.id(),
+                        listen: listen.clone(),
+                    });
+                }
+                if opts.first_process {
+                    let within = opts.start_test.child_within.unwrap_or(FIRST_CHILD_WITHIN);
+                    let first = started.first_child_within(within, began);
+                    started.in_namespace = Some(first);
+                    // Issue 917: held only while the namespace program still lists it as its child: a number that went to another
+                    // process between the look and the hold names no child of that program.
+                    started.held = Held::child_of(first, started.child.id());
+                } else {
+                    // A child the rig has not waited for keeps its number, even after it has ended.
+                    started.held = Held::of(started.child.id());
+                }
+                let up_within = opts.start_test.up_within.unwrap_or(REAL_WORK_WITHIN);
+                let deadline = Instant::now() + up_within;
+                // A first process is looked for every 5 ms, so that the cost test can tell two starts apart; every other test keeps
+                // its 50 ms.
+                let pause = Duration::from_millis(if opts.first_process { 5 } else { 50 });
+                let mut another_answers: Option<String> = None;
+                // Issue 1322: the port of the worker's listening line is tried once, before the first look at it.
+                let mut checked = fixed.is_some();
+                let mut refused_port = None;
+                loop {
+                    // Issue 960: the worker says in its listening line which address its listener got. The rig looks there, or, for a
+                    // test that gave the worker a fixed address, at that address, also before the worker has said anything.
+                    let said = listening_address(&started.error_output());
+                    if !checked && let Some(at) = said.as_deref().and_then(|at| at.parse().ok()) {
+                        checked = true;
+                        if refused_by_the_machine(&opts.start_test, at) {
+                            refused_port = Some(at.port());
                             break;
                         }
-                        another_answers = Some(ping);
                     }
+                    let look_at = fixed.clone().or_else(|| said.clone());
+                    if let Some(at) = &look_at {
+                        let ping = format!("http://{at}/ping");
+                        if look(&ping, &mut started.child, deadline, pause).await == Some(200) {
+                            // An answer is the worker's when the worker's own error output says that it listens at the address.
+                            // On a taken port another process may answer while the worker has ended, or is about to.
+                            if said.as_deref() == Some(at.as_str()) {
+                                addr = at
+                                    .parse()
+                                    .expect("the address of the worker's listening line");
+                                break;
+                            }
+                            another_answers = Some(ping);
+                        }
+                    }
+                    // A start that cannot come up any more says so at once, with the status and the worker's own words, in
+                    // place of one sentence after the whole wait. Issue 960: a look above ends as soon as the program has ended
+                    // ([`look`]), so a worker that has ended is seen here at once, whatever sits at its address.
+                    let answers_at = another_answers.as_deref();
+                    if let Some(words) = started.ended_words(began, answers_at) {
+                        panic!("agentd serve did not come up: {words}");
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "agentd serve did not come up: {}",
+                        started.still_runs_words(up_within, answers_at)
+                    );
+                    tokio::time::sleep(pause).await;
                 }
-                // A start that cannot come up any more says so at once, with the status and the worker's own words, in
-                // place of one sentence after the whole wait. Issue 960: a look above ends as soon as the program has ended
-                // ([`look`]), so a worker that has ended is seen here at once, whatever sits at its address.
-                let answers_at = another_answers.as_deref();
-                if let Some(words) = started.ended_words(began, answers_at) {
-                    panic!("agentd serve did not come up: {words}");
-                }
+                let Some(port) = refused_port else {
+                    started.start_took = began.elapsed();
+                    break started;
+                };
+                refused.push(port);
+                drop(started);
+                // Review of issue 1322: the refused worker has ended; its error output is kept under the number of its try, so the next
+                // worker's `agentd.log` does not overwrite it.
+                let kept_log = dir.join(format!("agentd.refused-{}.log", refused.len()));
+                std::fs::rename(&log_file, &kept_log).unwrap();
+                kept.push(kept_log);
                 assert!(
-                    Instant::now() < deadline,
-                    "agentd serve did not come up: {}",
-                    started.still_runs_words(up_within, answers_at)
+                    refused.len() < tries,
+                    "agentd serve did not come up: {} workers named a port this process may not connect to ({refused:?}); the error \
+                     output of each refused worker is kept: {}; the last one's: {}",
+                    refused.len(),
+                    kept.iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    error_output_words_of(kept.last().expect("a kept error output"))
                 );
-                tokio::time::sleep(pause).await;
-            }
-            started.start_took = began.elapsed();
+            };
             process = Some(started);
         } else {
             let served = app.clone();

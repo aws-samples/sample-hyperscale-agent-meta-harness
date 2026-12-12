@@ -83,7 +83,8 @@ pub fn scratch(label: &str) -> PathBuf {
     }
 }
 
-/// One request as the server saw it (names lowercase; no body kept except for `POST /v1/direct/runs` and its check `POST /v1/direct/runs/check`).
+/// One request as the server saw it (names lowercase; no body kept except for `POST /v1/direct/runs`, its check `POST /v1/direct/runs/check`
+/// and the tag edit `POST /v1/tags/edit`).
 #[derive(Clone, Debug)]
 pub struct Seen {
     pub method: String,
@@ -1713,12 +1714,20 @@ pub struct Faults {
     /// Issue 1245: `POST /v1/direct/runs` with a `watchSession` member is answered as a stage of a release before that member: 400
     /// `bad-request` in the words of `control-api/src/body.rs`, with the column just after the member's name.
     pub predates_watch_session: std::sync::atomic::AtomicBool,
+    /// Issue 1315: `POST /v1/direct/runs` with a `tags` member is answered as a stage of a release before tags at start: 400 `bad-request` in
+    /// the words of `control-api/src/body.rs`, with the column just after the member's name.
+    pub predates_start_tags: std::sync::atomic::AtomicBool,
+    /// Issue 1315: `POST /v1/direct/runs` with a `tags` member is answered as a stage that declared the member before it served it: 422
+    /// `tags-not-served` in the words of `harness_protocol::planned::not_served`.
+    pub start_tags_not_served: std::sync::atomic::AtomicBool,
     /// Issue 1245: `POST /v1/runs/{id}/watch/ack` is answered as a stage of a release before the route: 404 `no such route`.
     pub ack_route_missing: std::sync::atomic::AtomicBool,
     /// Issue 1262: `GET /v1/decisions` is answered as a stage of a release before the route: 404 `no such route`.
     pub decisions_missing: std::sync::atomic::AtomicBool,
     /// Issue 21: `GET /v1/costs` is answered as a stage of a release before the route: 404 `no such route`.
     pub costs_missing: std::sync::atomic::AtomicBool,
+    /// Issue 1315: `POST /v1/tags/edit` is answered as a stage of a release before the route: 404 `no such route`.
+    pub tags_edit_missing: std::sync::atomic::AtomicBool,
     /// Issue 1283: `GET /v1/limits` is answered with this body (the JSON of a `LimitsResponse`) in place of the stage's own answer. `None`
     /// answers as the stage does.
     pub limits_answer: Mutex<Option<String>>,
@@ -1891,7 +1900,10 @@ impl Fake {
             path: v1_path.clone(),
             query: query.clone(),
             headers: lower.clone(),
-            body: if v1_path == "/v1/direct/runs" || v1_path == "/v1/direct/runs/check" {
+            body: if v1_path == "/v1/direct/runs"
+                || v1_path == "/v1/direct/runs/check"
+                || v1_path == "/v1/tags/edit"
+            {
                 body.to_vec()
             } else {
                 vec![]
@@ -1933,12 +1945,36 @@ impl Fake {
             );
         }
         if method == Method::POST
+            && v1_path == "/v1/direct/runs"
+            && let Some(at) = String::from_utf8_lossy(&body).find("\"tags\"")
+        {
+            if self.faults.predates_start_tags.load(Ordering::SeqCst) {
+                let column = at + "\"tags\"".len();
+                return api_error(
+                    400,
+                    "bad-request",
+                    &format!(
+                        "StartDirectRunRequest: the body has a member this API does not know (line 1, column {column})"
+                    ),
+                );
+            }
+            if self.faults.start_tags_not_served.load(Ordering::SeqCst) {
+                let (code, message) = harness_protocol::planned::not_served(
+                    harness_protocol::planned::NotServed::Tags,
+                );
+                return api_error(422, code, message);
+            }
+        }
+        if method == Method::POST
             && v1_path.ends_with("/watch/ack")
             && self.faults.ack_route_missing.load(Ordering::SeqCst)
         {
             return api_error(404, "not-found", "no such route");
         }
         if v1_path == "/v1/decisions" && self.faults.decisions_missing.load(Ordering::SeqCst) {
+            return api_error(404, "not-found", "no such route");
+        }
+        if v1_path == "/v1/tags/edit" && self.faults.tags_edit_missing.load(Ordering::SeqCst) {
             return api_error(404, "not-found", "no such route");
         }
         if v1_path == "/v1/costs" && self.faults.costs_missing.load(Ordering::SeqCst) {
@@ -2109,6 +2145,7 @@ impl Fake {
             default_model: None,
             default_engine: None,
             opencode_default_model: None,
+            workflow_files: false,
         };
         let out = handle(
             V1Request {

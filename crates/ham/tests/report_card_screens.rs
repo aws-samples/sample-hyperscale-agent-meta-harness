@@ -365,7 +365,8 @@ fn the_pull_line_for_a_stopped_command_names_the_stop_and_the_setting() {
     assert_eq!(
         line,
         format!(
-            "Tests     `{SLOW}` {SENTENCE} Raise the limit with `ham config set run.report_command_minutes 10`."
+            // Review of issue 1296, finding 3: the finished command is named beside the stop, before the advice.
+            "Tests     `{SLOW}` {SENTENCE} Commands that finished: `cd scripts/tests && python3 -m unittest test_node_sh.RefresherCleanupCase` ended with exit 0 and 8 of 8 passed. Raise the limit with `ham config set run.report_command_minutes 10`."
         )
     );
     // A report that ran to its end has the sentence alone.

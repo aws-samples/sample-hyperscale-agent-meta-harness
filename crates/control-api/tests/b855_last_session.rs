@@ -73,6 +73,7 @@ async fn page(t: &Tables, b: &Bucket) -> TranscriptPage {
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
+        workflow_files: false,
     };
     let req = V1Request {
         method: "GET".into(),

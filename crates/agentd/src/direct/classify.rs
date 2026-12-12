@@ -212,6 +212,24 @@ pub fn with_disk(
     }
 }
 
+/// Every other end, and a provider error with no such note, passes through. The stage classifier and the end sequence both call it.
+/// Pure.
+pub fn with_off_list(classified: Classified, note: Option<&str>) -> Classified {
+    match note {
+        Some(note) if classified.outcome == DirectOutcome::StoppedProviderError => {
+            let detail = crate::direct::failover::detail_with_note(
+                classified.detail.as_deref().unwrap_or_default(),
+                note,
+            );
+            Classified {
+                detail: Some(scrub_detail(&detail)),
+                ..classified
+            }
+        }
+        _ => classified,
+    }
+}
+
 /// Row 8, read with the facts of the attempt: a prompt the engine ended `cancelled` with no cancel from agentd is its own brake,
 /// so the fault hint carries the shape of [`StopReport`] (`loop-guard`, `mistake-limit` or `unexplained`),
 /// no transport, and the detail names what the last calls looked like. Every other outcome passes through unchanged. Pure.

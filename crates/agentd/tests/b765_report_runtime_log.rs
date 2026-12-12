@@ -128,6 +128,7 @@ fn env_for(work: &Path, docker_host: Option<&str>) -> RunEnv {
         engine_env,
         engine_home: None,
         cargo_config: None,
+        tmp: None,
     }
 }
 

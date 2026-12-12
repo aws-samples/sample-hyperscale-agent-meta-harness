@@ -84,6 +84,10 @@ CONTRACT_ROWS = {
     "HAMH_KEEP_TAG": ("yes", "remove"), "HAMH_STAGE_KIND": ("yes", "free"),
     # Issue 859, point 4: the limit of control-api's read of the release label.
     "HAMH_RELEASE_LABEL_READ_MS": ("yes", "free"),
+    # Issue 1317: the platform version of the microVM worker runtime.
+    "HAMH_RUNTIME_PLATFORM": ("yes", "free"),
+    # Issue 1319: whether the pull request of every run of the stage takes files under .github/workflows/.
+    "HAMH_DELIVERY_WORKFLOW_FILES": ("yes", "free"),
 }
 
 
@@ -182,8 +186,10 @@ if short == "control":
     res["ResearchJob"] = {"Type": "AWS::Lambda::Function", "Properties": {"FunctionName": "hamh-direct-research-job",
                           "Environment": {"Variables": {"HAMH_STAGE_KIND": KIND}}}}
     # Issue 859, point 4: the limit of the release-label read, only when the deploy gives one.
-    res["ControlApi"] = {"Type": "AWS::Lambda::Function", "Properties": {"FunctionName": "hamh-direct-control-api", "Environment": {"Variables": (
-        {"RELEASE_LABEL_READ_MS": str(int(word("HAMH_RELEASE_LABEL_READ_MS")))} if word("HAMH_RELEASE_LABEL_READ_MS") else {})}}}
+    res["ControlApi"] = {"Type": "AWS::Lambda::Function", "Properties": {"FunctionName": "hamh-direct-control-api", "Environment": {"Variables": {
+        **({"RELEASE_LABEL_READ_MS": str(int(word("HAMH_RELEASE_LABEL_READ_MS")))} if word("HAMH_RELEASE_LABEL_READ_MS") else {}),
+        # Issue 1319: the workflow files of a pull request, only when the deploy gives on.
+        **({"HAMH_DELIVERY_WORKFLOW_FILES": "on"} if word("HAMH_DELIVERY_WORKFLOW_FILES").lower() == "on" else {})}}}}
     if provider in ("tavily", "auto") and word("HAMH_TAVILY_ALARMS", "on").lower() != "off":
         topic = word("HAMH_RESEARCH_ALARM_TOPIC_ARN")
         for which in ("key-age", "key-refused", "rate-limited", "plan-limit"):
@@ -499,6 +505,7 @@ class CodeModel:
         m = re.search(r'"HAMH_PROVIDER_SILENCE_S", ([0-9_]+), ([0-9_]+)', cfg)
         self.silence = (ts_ints(m.group(1))[0], ts_ints(m.group(2))[0])
         self.label_read = (ts_ints(ts_const("MIN_RELEASE_LABEL_READ_MS", cfg))[0], ts_ints(ts_const("MAX_RELEASE_LABEL_READ_MS", cfg))[0])
+        self.workflow_words = ts_words(ts_const("DELIVERY_WORKFLOW_FILES_WORDS", cfg))
         m = re.search(r"n < ([0-9_]+) \|\| n > ([0-9_]+)", cfg)
         self.slice = (ts_ints(m.group(1))[0], ts_ints(m.group(2))[0])
         m = re.search(r"count >= ([0-9]+) && count <= ([0-9]+)", cfg)
@@ -512,6 +519,7 @@ class CodeModel:
         self.keep_words = ts_words(ts_const("KEEP_TAG_WORDS", cfg))
         self.kinds = ts_words(ts_const("STAGE_KINDS", cfg))
         self.switch_words = ts_words(ts_const("TEST_STORAGE_REFUSAL_WORDS", cfg))
+        self.platforms = ts_words(ts_const("RUNTIME_PLATFORMS", cfg).split("]")[0])
         doc = json.loads(CATALOG.read_text())
         self.model_ids = [m["id"] for m in doc["models"]]
         self.model_aliases = [m["alias"] for m in doc["models"]]
@@ -523,6 +531,8 @@ class CodeModel:
     def accepts(self, name: str, v: str) -> bool:
         if name in ("HAMH_COMPUTE_INSTANCES", "HAMH_TOOLS_MODE", "HAMH_TAVILY_ALARMS"):
             return v.lower() in ("on", "off")
+        if name == "HAMH_DELIVERY_WORKFLOW_FILES":
+            return v.lower() in self.workflow_words
         if name == "HAMH_INSTANCES_TYPES":
             for t in (p.strip(SPACE) for p in v.split(",")):
                 m = self.graviton.fullmatch(t)
@@ -576,6 +586,9 @@ class CodeModel:
             return v.lower() in self.keep_words
         if name == "HAMH_STAGE_KIND":
             return v.lower() in self.kinds
+        if name == "HAMH_RUNTIME_PLATFORM":
+            # config.ts resolveRuntimePlatform: the trimmed word in upper case is one of RUNTIME_PLATFORMS.
+            return v.upper() in self.platforms
         raise AssertionError(name)
 
     def samples(self, name: str) -> list[str]:
@@ -637,6 +650,8 @@ class CodeModel:
             return bad + nums(*self.silence)
         if name == "HAMH_RELEASE_LABEL_READ_MS":
             return bad + nums(*self.label_read)
+        if name == "HAMH_DELIVERY_WORKFLOW_FILES":
+            return bad + ["on", "off", "ON", "Off", "oN", "of", "onn", "o n", "1", "true", "yes", "no", "0n"]
         if name == "HAMH_SLICE_DEADLINE_S":
             return bad + nums(*self.slice) + ["0060", "000000300", "028800", "028801"]
         if name == "HAMH_TEST_STORAGE_REFUSAL":
@@ -645,6 +660,8 @@ class CodeModel:
             return bad + ["on", "off", "ON", "Off", "oN", "of", "onn", "o n", "true", "yes", "no", "auto-delete", "0n"]
         if name == "HAMH_STAGE_KIND":
             return bad + ["official", "test", "OFFICIAL", "Test", "tEsT", "officia", "tests", "prod", "staging", "active", "history", "official test", "off"]
+        if name == "HAMH_RUNTIME_PLATFORM":
+            return bad + ["V1", "V2", "v1", "v2", "V3", "V0", "V12", "VV1", "1", "2", "V", "V1,V2", "V 1", "W1"]
         raise AssertionError(name)
 
 
@@ -754,6 +771,8 @@ class RegistryCase(unittest.TestCase):
             "HAMH_PR_CHECK_MINUTES": ts_const("DEFAULT_PR_CHECK_MINUTES", cfg), "HAMH_PR_CHECK_COMPUTE": ts_words(ts_const("DEFAULT_PR_CHECK_COMPUTE", cfg))[0],
             "HAMH_AGENTCORE_STORAGE_ACCOUNTS": "", "HAMH_PROVIDER_SILENCE_S": "", "HAMH_SLICE_DEADLINE_S": "", "HAMH_RELEASE_LABEL_READ_MS": "",
             "HAMH_TEST_STORAGE_REFUSAL": ts_words(ts_const("TEST_STORAGE_REFUSAL_WORDS", cfg))[0],
+            "HAMH_RUNTIME_PLATFORM": ts_words(ts_const("DEFAULT_RUNTIME_PLATFORM", cfg))[0],
+            "HAMH_DELIVERY_WORKFLOW_FILES": ts_words(ts_const("DEFAULT_DELIVERY_WORKFLOW_FILES", cfg))[0],
         }
         inst = re.search(r"instances: \{\s*instanceTypes: \[\.\.\.DEFAULT_INSTANCE_TYPES\], vcpus: [0-9]+, rootFreeGiB: ([0-9_]+), workspaceGiB: ([0-9_]+),[^}]*?"
                          r"maxLifetimeS: ([0-9_]+), idleInstanceTimeoutS: ([0-9_]+)", cfg)
@@ -1105,6 +1124,24 @@ class KeepCase(SettingsBase):
         self.assertEqual(self.settings(back)["HAMH_RELEASE_LABEL_READ_MS"], {"value": "default", "source": "explicit", "old": "750", "new": "none", "class": "free"})
         self.assertTrue(all("HAMH_RELEASE_LABEL_READ_MS" not in c for c in self.cdk_calls(mark)))
         self.assertNotIn("RELEASE_LABEL_READ_MS", self.resource("control", "ControlApi")["Properties"]["Environment"]["Variables"])
+
+    def test_i1319_update_keeps_the_workflow_files_setting_and_default_takes_it_off(self) -> None:
+        # Issue 1319: on reaches the control-api function as HAMH_DELIVERY_WORKFLOW_FILES=on; an update without it keeps the stage's value,
+        # read from the record or, on a stage without one, from the function's environment; `default` takes the variable off.
+        self.ok(HAMH_DELIVERY_WORKFLOW_FILES="ON")
+        self.assertEqual(self.resource("control", "ControlApi")["Properties"]["Environment"]["Variables"], {"HAMH_DELIVERY_WORKFLOW_FILES": "on"})
+        for with_record in (True, False):
+            with self.subTest(record=with_record):
+                if not with_record:
+                    self.drop_record()
+                mark = self.mark()
+                again = self.ok()
+                self.assert_kept(again, {"HAMH_DELIVERY_WORKFLOW_FILES": "on"}, "kept" if with_record else "live", mark)
+        mark = self.mark()
+        back = self.ok(HAMH_DELIVERY_WORKFLOW_FILES="default")
+        self.assertEqual(self.settings(back)["HAMH_DELIVERY_WORKFLOW_FILES"], {"value": "default", "source": "explicit", "old": "on", "new": "off", "class": "free"})
+        self.assertTrue(all("HAMH_DELIVERY_WORKFLOW_FILES" not in c for c in self.cdk_calls(mark)))
+        self.assertNotIn("HAMH_DELIVERY_WORKFLOW_FILES", self.resource("control", "ControlApi")["Properties"]["Environment"]["Variables"])
 
     def test_b812_a_release_that_replaces_the_capacity_provider_stops_for_consent(self) -> None:
         self.ok(HAMH_COMPUTE_INSTANCES="on")

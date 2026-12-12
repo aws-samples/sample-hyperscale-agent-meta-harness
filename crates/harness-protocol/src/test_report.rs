@@ -74,6 +74,34 @@ pub const SERVICE_COMMAND_PREFIX: &str = "ham-services ";
 /// place, so the output of a command cannot add one. The line is a fact about the report's setup: the step keeps its exit code, its counts and
 /// its output. [`TestStep::no_stand_ins`] reads the lines, and the summary turns them into detail lines and a sentence.
 pub const NO_STAND_IN_PREFIX: &str = "NO STAND-IN: ";
+/// The start of the head line of the first step of a report that says where its commands ran (issue 1294): `RAN IN: <folder> | TMPDIR <temp folder>`.
+/// agentd writes it behind the lines of [`NO_STAND_IN_PREFIX`] and removes a line of this form that a command printed at that place, so the output of a
+/// command cannot say where the report ran. [`TestStep::ran_in`] reads it, and the summary turns it into one detail line.
+pub const RAN_IN_PREFIX: &str = "RAN IN: ";
+/// The words between the folder and the temp folder in the line of [`RAN_IN_PREFIX`].
+const RAN_IN_TMPDIR: &str = " | TMPDIR ";
+
+/// The line agentd writes for a report whose commands ran in `work` with `tmp` as their `TMPDIR` (issue 1294).
+pub fn ran_in_line(work: &str, tmp: &str) -> String {
+    format!("{RAN_IN_PREFIX}{work}{RAN_IN_TMPDIR}{tmp}")
+}
+
+/// `(folder, temp folder)` of a line [`ran_in_line`] wrote: both parts are absolute paths with no control character.
+fn ran_in_parts(line: &str) -> Option<(&str, &str)> {
+    let (work, tmp) = line
+        .strip_prefix(RAN_IN_PREFIX)?
+        .split_once(RAN_IN_TMPDIR)?;
+    let path = |p: &str| p.starts_with('/') && !p.chars().any(char::is_control);
+    (path(work) && path(tmp)).then_some((work, tmp))
+}
+
+/// The detail line of a report that says where its commands ran (issue 1294).
+fn ran_in_detail(work: &str, tmp: &str) -> String {
+    format!(
+        "The commands ran in {work}; their temp folder was {tmp}, so it may differ from the session's."
+    )
+}
+
 /// The most services that the lines of [`NO_STAND_IN_PREFIX`] name one by one; one more line counts the others.
 pub const MAX_NO_STAND_IN_LINES: usize = 8;
 /// The most of those services that the details of a summary name one by one; one more detail line counts the others, so the
@@ -88,11 +116,32 @@ pub const MAX_SUMMARY_DETAIL_CHARS: usize = 300;
 pub const REPORT_LIMIT_SETTING: &str = "run.report_command_minutes";
 /// The stage variable that sets the limit of one command when a run sets none; [`DEFAULT_REPORT_STEP_S`] is its default.
 pub const REPORT_LIMIT_VARIABLE: &str = "AGENTD_REPORT_STEP_S";
-/// The stage variable that sets the overall time of one report, which the checkout and every command share (issue 1132);
-/// [`DEFAULT_REPORT_BUDGET_S`] is its default.
+/// The stage variable that turns on an overall time for one report, which the checkout and every command then share (issue 1132). A stage
+/// that sets none gives the commands no shared time (issue 1296): each has its own limit, and the run's deadline is the only other bound.
 pub const REPORT_BUDGET_VARIABLE: &str = "AGENTD_REPORT_BUDGET_S";
-/// The overall time of one report when the stage sets none, in seconds: agentd's default and the driver's own ceiling for the report step.
+/// The time the driver gives a report step of a module that asks for no more, in seconds (issue 1296: it is no overall time of the report).
+/// A report that has no overall time of its own asks the driver for the time the run has left.
 pub const DEFAULT_REPORT_BUDGET_S: u32 = 480;
+/// What the run's deadline keeps out of a report's time, in seconds: the report may use what is left of the run's time less this.
+pub const DEADLINE_MARGIN_S: u64 = 180;
+/// The client setting that sets the most hours one run may take in all (the run's deadline, issue 1296).
+pub const RUN_TIME_SETTING: &str = "run.max_run_hours";
+/// The start option that sets the same time for one run.
+pub const RUN_TIME_OPTION: &str = "--max-run-hours";
+/// The first line of a report's `reason` when the run's deadline stopped the command (issue 1296): the report may use what is left of the
+/// run's time less a margin, and the command was given that. Distinct from [`REST_OF_TIME_REASON`], the stage's overall time.
+pub const DEADLINE_REASON: &str = "a command was stopped at the run's deadline";
+/// The `reason` of a report whose commands the run's deadline kept from all starting (issue 1296).
+pub const DEADLINE_BETWEEN_REASON: &str =
+    "the run's deadline ended the report before every command ran";
+/// The `reason` of a report whose commands the stage's overall time kept from all starting (issue 1132).
+pub const STAGE_TIME_BETWEEN_REASON: &str = "the report time limit ended before every command ran";
+/// The reason of a step of a test command file that the run's deadline kept from starting (review of issue 1296): the step is listed as not run.
+pub const DEADLINE_NOT_STARTED: &str = "the run's deadline came before it started";
+/// The reason of a step that the overall time a stage turned on kept from starting.
+pub const STAGE_TIME_NOT_STARTED: &str = "the report's overall time ran out before it started";
+/// The reason of a command stopped at its own limit.
+pub const OWN_LIMIT_REASON: &str = "a command was stopped at the report time limit";
 /// The first line of a report's `reason` when the command stopped at its limit had been given what was left of the report's overall time,
 /// which was less than the limit for one command (issue 1132). agentd writes it; [`TestReportSummary::limit_note`] and the sentence of the
 /// summary read it, so EVIDENCE.md and the pull request do not send the reader to the limit for one command. No wire change: `reason` is text.
@@ -639,6 +688,25 @@ impl TestStep {
             .collect()
     }
 
+    /// Where the report's commands ran, as `(folder, temp folder)` (issue 1294): the line [`ran_in_line`] behind the lines of [`TestStep::no_stand_ins`].
+    /// The reading ends at the first line of another form, so a line of this form further down in the output is the command's and is not read.
+    /// The summary reads it on the first step of a report only.
+    pub fn ran_in(&self) -> Option<(&str, &str)> {
+        let mut lines = self.output_tail.lines().peekable();
+        if self.is_not_run() && lines.peek().is_some_and(|l| l.starts_with(NOT_RUN_PREFIX)) {
+            lines.next();
+        }
+        while lines.peek().is_some_and(|l| {
+            l.starts_with(PLAN_NOTE_PREFIX)
+                || l.starts_with(NEEDS_PREFIX)
+                || l.starts_with(STAND_IN_PREFIX)
+                || l.starts_with(NO_STAND_IN_PREFIX)
+        }) {
+            lines.next();
+        }
+        ran_in_parts(lines.next()?)
+    }
+
     /// The lines of the output from the place where agentd writes its lines about the plan: after the `NOT RUN:` line of a step it
     /// marked as not run and after the note of a Cargo workspace ([`TestStep::plan_note_members`]).
     fn plan_lines(&self) -> impl Iterator<Item = &str> {
@@ -873,6 +941,53 @@ pub const REST_OF_TIME_STILL_BUILDING_REASON: &str = "the report's overall time 
 
 /// The same for a command whose output ended in build work while whether a test began is not known ([`BUILD_WORK_REASON`]).
 pub const REST_OF_TIME_BUILD_WORK_REASON: &str = "the report's overall time ran out while the end of the command's output showed build work: whether a test began is not known";
+
+/// The same two facts for a command stopped at the run's deadline ([`DEADLINE_REASON`], issue 1296).
+pub const DEADLINE_STILL_BUILDING_REASON: &str = "the run's deadline came while the command was still building: its output shows no test that began";
+
+/// The deadline form of [`REST_OF_TIME_BUILD_WORK_REASON`].
+pub const DEADLINE_BUILD_WORK_REASON: &str = "the run's deadline came while the end of the command's output showed build work: whether a test began is not known";
+
+/// What stopped a command or ended a report (issue 1296): each cause has its own reason, its own words and its own setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopCause {
+    /// The limit for one command ([`REPORT_LIMIT_SETTING`], [`REPORT_LIMIT_VARIABLE`]).
+    OwnLimit,
+    /// The overall time a stage turned on ([`REPORT_BUDGET_VARIABLE`]).
+    StageTime,
+    /// The run's deadline ([`RUN_TIME_SETTING`], [`RUN_TIME_OPTION`]).
+    Deadline,
+}
+
+/// The cause the first line of a report's `reason` names, and whether that reason is one of a command stopped in build work.
+fn stop_cause_of(reason: &str) -> Option<StopCause> {
+    match reason {
+        OWN_LIMIT_REASON | STILL_BUILDING_REASON | BUILD_WORK_REASON => Some(StopCause::OwnLimit),
+        REST_OF_TIME_REASON
+        | REST_OF_TIME_STILL_BUILDING_REASON
+        | REST_OF_TIME_BUILD_WORK_REASON
+        | STAGE_TIME_BETWEEN_REASON => Some(StopCause::StageTime),
+        DEADLINE_REASON
+        | DEADLINE_STILL_BUILDING_REASON
+        | DEADLINE_BUILD_WORK_REASON
+        | DEADLINE_BETWEEN_REASON => Some(StopCause::Deadline),
+        _ => None,
+    }
+}
+
+/// Whether `reason` (the first line) says that the stage's overall time or the run's deadline stopped the last command (issue 1296): the
+/// report ended there, and the command it names is the last one that ran.
+fn ends_the_report(reason: &str) -> bool {
+    matches!(
+        reason,
+        REST_OF_TIME_REASON
+            | REST_OF_TIME_STILL_BUILDING_REASON
+            | REST_OF_TIME_BUILD_WORK_REASON
+            | DEADLINE_REASON
+            | DEADLINE_STILL_BUILDING_REASON
+            | DEADLINE_BUILD_WORK_REASON
+    )
+}
 
 /// The starts of the lines a build or a package download prints before any test runs: cargo, the go tool, Maven and Gradle.
 const BUILD_LINE_STARTS: &[&str] = &[
@@ -1159,15 +1274,33 @@ impl TestReport {
         // stopped" says less. That no test began is said only for a command whose runners announce their tests, and only when the report
         // kept the whole output: a line of a test that began may have been in a start that was cut off. A command that had been given what
         // was left of the report's overall time keeps that fact too (issue 1132), so the note does not blame the limit for one command.
-        let rest =
-            self.reason.as_deref().and_then(|r| r.lines().next()) == Some(REST_OF_TIME_REASON);
-        let own = match ran.iter().find(|s| s.timed_out) {
+        // A command stopped at its own limit stays blamed on its own limit when the time of the report ran out later, between two commands.
+        let cause = match self.reason.as_deref().and_then(|r| r.lines().next()) {
+            Some(STAGE_TIME_BETWEEN_REASON | DEADLINE_BETWEEN_REASON) => StopCause::OwnLimit,
+            Some(r) => stop_cause_of(r).unwrap_or(StopCause::OwnLimit),
+            None => StopCause::OwnLimit,
+        };
+        // The command the stop is blamed on (issue 1296): the report's own end (the stage's overall time or the run's deadline) stops the last
+        // command that ran, and a command stopped at its own limit before it is no part of that cause; the limit for one command names the first.
+        let stopped_step = if self
+            .reason
+            .as_deref()
+            .and_then(|r| r.lines().next())
+            .is_some_and(ends_the_report)
+        {
+            ran.iter().rev().find(|s| s.timed_out)
+        } else {
+            ran.iter().find(|s| s.timed_out)
+        };
+        let own = match stopped_step {
             Some(s) if stopped_while_building(&s.output_tail) => Some(
-                match (announces_tests(&s.command) && !s.output_truncated, rest) {
-                    (true, false) => STILL_BUILDING_REASON,
-                    (false, false) => BUILD_WORK_REASON,
-                    (true, true) => REST_OF_TIME_STILL_BUILDING_REASON,
-                    (false, true) => REST_OF_TIME_BUILD_WORK_REASON,
+                match (announces_tests(&s.command) && !s.output_truncated, cause) {
+                    (true, StopCause::OwnLimit) => STILL_BUILDING_REASON,
+                    (false, StopCause::OwnLimit) => BUILD_WORK_REASON,
+                    (true, StopCause::StageTime) => REST_OF_TIME_STILL_BUILDING_REASON,
+                    (false, StopCause::StageTime) => REST_OF_TIME_BUILD_WORK_REASON,
+                    (true, StopCause::Deadline) => DEADLINE_STILL_BUILDING_REASON,
+                    (false, StopCause::Deadline) => DEADLINE_BUILD_WORK_REASON,
                 }
                 .to_string(),
             ),
@@ -1254,7 +1387,7 @@ impl TestReport {
             Some(note) => Some(format!("{}\n{note}", reason.unwrap_or_default())),
             None => reason,
         };
-        let timed_out = ran.iter().find(|s| s.timed_out).map(|s| TimedOutCommand {
+        let timed_out = stopped_step.map(|s| TimedOutCommand {
             command: cut_chars(&s.command, MAX_REPORT_COMMAND_CHARS),
             after_s: s
                 .limit_s
@@ -1484,6 +1617,10 @@ impl TestReport {
                     0 => {}
                     1 => lines.push(("1 more compose service was not started.".into(), true)),
                     n => lines.push((format!("{n} more compose services were not started."), true)),
+                }
+                // Where the commands ran (issue 1294), kept whatever its place like the lines about the plan.
+                if let Some((work, tmp)) = s.ran_in() {
+                    lines.push((ran_in_detail(work, tmp), true));
                 }
             }
         }
@@ -2258,6 +2395,72 @@ fn quoted(command: &str) -> String {
     plain(command).replace('`', "'")
 }
 
+/// The most finished commands that the sentence of a stopped report names one by one (issue 1296); one more phrase counts the others.
+const MAX_FINISHED_NAMED: usize = 3;
+
+/// `n` with a comma between thousands: `8,404`.
+fn grouped(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `(command, exit code, counts)` of a line of `details` that a finished test command wrote: `` `cmd`: exit 100, 8403 passed, 1 failed `` with
+/// an optional `, N skipped` and what follows it, or `` `cmd`: exit 1, counts not read `` (and any other words after the exit code) with no
+/// counts; a command that finished with no exit code (`` `cmd`: no code, ... ``) gives the code `None` (issue 1296). A line of a command that was
+/// stopped or not run gives `None` (issue 1296 and its review).
+fn finished_line_parts(line: &str) -> Option<(&str, Option<i32>, Option<TestCounts>)> {
+    let rest = line.strip_prefix('`')?;
+    let (command, code, rest) = match rest.split_once("`: exit ") {
+        Some((command, rest)) => {
+            let (code, rest) = rest.split_once(", ")?;
+            (command, Some(code.parse().ok()?), rest)
+        }
+        None => {
+            let (command, rest) = rest.split_once("`: no code, ")?;
+            (command, None, rest)
+        }
+    };
+    let counts = || {
+        let (passed, rest) = rest.split_once(" passed, ")?;
+        let (failed, rest) = rest.split_once(" failed")?;
+        let skipped = rest
+            .strip_prefix(", ")
+            .and_then(|r| r.split_once(" skipped"))
+            .and_then(|(n, _)| n.parse().ok())
+            .unwrap_or(0);
+        Some(TestCounts {
+            passed: passed.parse().ok()?,
+            failed: failed.parse().ok()?,
+            skipped,
+        })
+    };
+    Some((command, code, counts()))
+}
+
+/// Whether `details` hold the line that counts the lines they had no room for ([`not_listed_detail`]): then a list read from them is not
+/// whole, and its sentence ends with [`CUT_LIST_TAIL`] (issue 1296).
+fn details_cut(details: &[String]) -> bool {
+    details
+        .iter()
+        .any(|l| l.ends_with(" are not listed here; evidence/test-report.json lists every step."))
+}
+
+/// The words that close a list of the sentence of a stopped report read from details that were cut (issue 1296).
+const CUT_LIST_TAIL: &str = " and more; see evidence/test-report.json";
+
+/// The command of a line of `details` that a command `why` kept from starting wrote: `` `cmd`: not run (<why>). `` (review of issue 1296).
+fn not_started_line_command<'a>(line: &'a str, why: &str) -> Option<&'a str> {
+    let rest = line.strip_prefix('`')?;
+    rest.strip_suffix(&format!("`: not run ({why})."))
+}
+
 /// The words between the commands the first failed setup stopped and the commands a second one stopped, in the line
 /// [`TestReport::summary`] writes in `reason`.
 const ALSO_STOPPED: &str = "; also ";
@@ -2711,44 +2914,93 @@ impl TestReportSummary {
             .filter(|n| !n.is_empty())
     }
 
-    /// The note EVIDENCE.md adds for a command that was stopped at its time limit: the command, the limit it was given in seconds and
-    /// the two settings that change it, the client setting `run.report_command_minutes` and the stage variable `AGENTD_REPORT_STEP_S`. `None`
-    /// when no command was stopped, also when the report's whole time ran out between two commands (the per-command setting is not the cause then).
-    /// A command that had been given what was left of the report's overall time ([`Self::stopped_at_rest_of_time`], issue 1132) gets a note of
-    /// its own: that time is shared, the stage variable `AGENTD_REPORT_BUDGET_S` sets it, and a longer limit for one command lengthens it by as much.
-    /// [`TestReportSummary::sentence`] does not carry it: `ham` adds its own advice to the sentence, and the setting would show twice.
-    pub fn limit_note(&self) -> Option<String> {
-        let t = self.timed_out.as_ref()?;
-        if self.stopped_at_rest_of_time() {
-            return Some(format!(
-                "`{}` was stopped after {} s, when the report's overall time ran out. The checkout and all commands of one report share that time: \
-                 {DEFAULT_REPORT_BUDGET_S} s unless the stage variable `{REPORT_BUDGET_VARIABLE}` says otherwise, and less when the run has little time \
-                 left. The client setting `{REPORT_LIMIT_SETTING}` (`ham config set {REPORT_LIMIT_SETTING} <minutes>`) lengthens that time too, by as \
-                 much as it sets the limit for one command above the stage's own.",
-                quoted(&t.command),
-                t.after_s
-            ));
+    /// The cause a stopped report names (issue 1296): the first line of `reason` says whether the command's own limit, the overall time a stage
+    /// turned on or the run's deadline stopped it. `None` for a report that was not stopped, and for a stopped one whose reason an older worker
+    /// wrote in other words.
+    pub fn stop_cause(&self) -> Option<StopCause> {
+        if self.status != TestReportStatus::TimedOut {
+            return None;
         }
-        Some(format!(
-            "`{}` was stopped at the limit of {} s. The limit for one command is the client setting `{REPORT_LIMIT_SETTING}` (`ham config set {REPORT_LIMIT_SETTING} <minutes>`). When a run sets none, the stage's own limit applies; the stage variable `{REPORT_LIMIT_VARIABLE}` sets it.",
-            quoted(&t.command),
-            t.after_s
-        ))
+        let why = self.why()?;
+        // A command stopped at its own limit stays blamed on its own limit when the time of the report ran out later, between two commands.
+        if matches!(why, STAGE_TIME_BETWEEN_REASON | DEADLINE_BETWEEN_REASON)
+            && self.timed_out.is_some()
+        {
+            return Some(StopCause::OwnLimit);
+        }
+        stop_cause_of(why)
     }
 
-    /// The command stopped at its limit had been given what was left of the report's overall time, less than the limit for one command (issue
-    /// 1132): the first line of `reason` is [`REST_OF_TIME_REASON`], or one of the two lines that add what the output showed
-    /// ([`REST_OF_TIME_STILL_BUILDING_REASON`], [`REST_OF_TIME_BUILD_WORK_REASON`]).
+    /// The note EVIDENCE.md adds for a report that stopped early: the command, how long it had, and the one setting or rule that stopped it
+    /// (issue 1296). Each cause has its words. The limit for one command is the client setting `run.report_command_minutes` and the stage variable
+    /// `AGENTD_REPORT_STEP_S`; an overall time a stage turned on is `AGENTD_REPORT_BUDGET_S` (issue 1132); the run's deadline is the run's longest
+    /// time, the client setting `run.max_run_hours` or the start option `--max-run-hours`. `None` when the report was not stopped, and when no
+    /// command was stopped and the reason names no cause (a report of an older worker).
+    /// [`TestReportSummary::sentence`] does not carry it: `ham` adds its own advice to the sentence, and the setting would show twice.
+    pub fn limit_note(&self) -> Option<String> {
+        let cause = self.stop_cause();
+        let Some(t) = self.timed_out.as_ref() else {
+            return match cause? {
+                StopCause::StageTime => Some(format!(
+                    "The report's overall time ran out before every command ran. A stage can turn on one overall time for the checkout and all commands of a \
+                     report with the stage variable `{REPORT_BUDGET_VARIABLE}`; this stage did."
+                )),
+                StopCause::Deadline => Some(format!(
+                    "The run's deadline came before every command ran. A report may use what is left of the run's time less {} minutes. The run's longest \
+                     time is the client setting `{RUN_TIME_SETTING}` (`ham config set {RUN_TIME_SETTING} <hours>`) or the start option `{RUN_TIME_OPTION}`.",
+                    DEADLINE_MARGIN_S / 60
+                )),
+                StopCause::OwnLimit => None,
+            };
+        };
+        Some(match cause {
+            Some(StopCause::StageTime) => format!(
+                "`{}` was stopped after {} s, when the report's overall time ran out. The checkout and all commands of one report share that time when a stage turns it on \
+                 with the stage variable `{REPORT_BUDGET_VARIABLE}`, and this stage did; a command gets what is left of it. The client setting `{REPORT_LIMIT_SETTING}` \
+                 (`ham config set {REPORT_LIMIT_SETTING} <minutes>`) lengthens that time too, by as much as it sets the limit for one command above the stage's own.",
+                quoted(&t.command),
+                t.after_s
+            ),
+            Some(StopCause::Deadline) => format!(
+                "`{}` was stopped after {} s, when the run's deadline came. A report may use what is left of the run's time less {} minutes. The run's longest \
+                 time is the client setting `{RUN_TIME_SETTING}` (`ham config set {RUN_TIME_SETTING} <hours>`) or the start option `{RUN_TIME_OPTION}`.",
+                quoted(&t.command),
+                t.after_s,
+                DEADLINE_MARGIN_S / 60
+            ),
+            _ => {
+                let own = format!(
+                    "`{}` was stopped at the limit of {} s. The limit for one command is the client setting `{REPORT_LIMIT_SETTING}` (`ham config set {REPORT_LIMIT_SETTING} <minutes>`). When a run sets none, the stage's own limit applies; the stage variable `{REPORT_LIMIT_VARIABLE}` sets it.",
+                    quoted(&t.command),
+                    t.after_s
+                );
+                // Review of issue 1296: a later time kept the commands behind it from starting; the note names that rule too.
+                match self.kept_from_starting_parts() {
+                    Some((StopCause::Deadline, _, _)) => format!(
+                        "{own} The commands that did not start were kept out by the run's deadline: a report may use what is left of the run's time less {} minutes, and the run's longest \
+                         time is the client setting `{RUN_TIME_SETTING}` (`ham config set {RUN_TIME_SETTING} <hours>`) or the start option `{RUN_TIME_OPTION}`.",
+                        DEADLINE_MARGIN_S / 60
+                    ),
+                    Some(_) => format!(
+                        "{own} The commands that did not start were kept out by the report's overall time, which this stage turned on with the stage variable `{REPORT_BUDGET_VARIABLE}`."
+                    ),
+                    None => own,
+                }
+            }
+        })
+    }
+
+    /// The command stopped had been given what was left of the overall time a stage turned on (issue 1132): the first line of `reason` is
+    /// [`REST_OF_TIME_REASON`], or one of the two lines that add what the output showed ([`REST_OF_TIME_STILL_BUILDING_REASON`],
+    /// [`REST_OF_TIME_BUILD_WORK_REASON`]).
     pub fn stopped_at_rest_of_time(&self) -> bool {
-        self.status == TestReportStatus::TimedOut
-            && matches!(
-                self.why(),
-                Some(
-                    REST_OF_TIME_REASON
-                        | REST_OF_TIME_STILL_BUILDING_REASON
-                        | REST_OF_TIME_BUILD_WORK_REASON
-                )
-            )
+        self.stop_cause() == Some(StopCause::StageTime) && self.timed_out.is_some()
+    }
+
+    /// The command stopped had been given what was left of the run's deadline (issue 1296): the first line of `reason` is [`DEADLINE_REASON`], or
+    /// one of the two lines that add what the output showed.
+    pub fn stopped_at_deadline(&self) -> bool {
+        self.stop_cause() == Some(StopCause::Deadline) && self.timed_out.is_some()
     }
 
     /// The command stopped at its limit was still building, so no test had started: the first line of `reason` is [`STILL_BUILDING_REASON`],
@@ -2757,7 +3009,11 @@ impl TestReportSummary {
         self.status == TestReportStatus::TimedOut
             && matches!(
                 self.why(),
-                Some(STILL_BUILDING_REASON | REST_OF_TIME_STILL_BUILDING_REASON)
+                Some(
+                    STILL_BUILDING_REASON
+                        | REST_OF_TIME_STILL_BUILDING_REASON
+                        | DEADLINE_STILL_BUILDING_REASON
+                )
             )
     }
 
@@ -2767,8 +3023,120 @@ impl TestReportSummary {
         self.status == TestReportStatus::TimedOut
             && matches!(
                 self.why(),
-                Some(BUILD_WORK_REASON | REST_OF_TIME_BUILD_WORK_REASON)
+                Some(
+                    BUILD_WORK_REASON | REST_OF_TIME_BUILD_WORK_REASON | DEADLINE_BUILD_WORK_REASON
+                )
             )
+    }
+
+    /// `after N s, when the report's overall time ran out`, `after N s, when the run's deadline came` or `at its limit of N s` for the stopped command
+    /// (issue 1296), with `end` closing the phrase where a sentence continues after it.
+    fn stopped_when(&self, after_s: u32, end: &str) -> String {
+        match self.stop_cause() {
+            Some(StopCause::StageTime) => {
+                format!("after {after_s} s, when the report's overall time ran out{end}")
+            }
+            Some(StopCause::Deadline) => {
+                format!("after {after_s} s, when the run's deadline came{end}")
+            }
+            _ => format!("at its limit of {after_s} s"),
+        }
+    }
+
+    /// What the commands that finished showed (issue 1296): `Commands that finished: `a` exited 100 with 8,403 passed, 1 failed of 8,404.`,
+    /// for the first [`MAX_FINISHED_NAMED`] such commands in the order they ran and a count of the others. Every finished command is named,
+    /// whether its tests passed or not, and one whose counts were not read is named with its exit code (`` `a` exited 1; counts not read``), so
+    /// a stop never hides a red result (review of issue 1296). The result is read from `details`, so a summary an older build wrote has none.
+    fn finished_before_the_stop(&self) -> Option<String> {
+        let finished: Vec<(&str, Option<i32>, Option<TestCounts>)> = self
+            .details
+            .iter()
+            .filter_map(|l| finished_line_parts(l))
+            .collect();
+        if finished.is_empty() {
+            return None;
+        }
+        let named: Vec<String> = finished
+            .iter()
+            .take(MAX_FINISHED_NAMED)
+            .map(|(command, code, counts)| match (code, counts) {
+                // Issue 1296: a command that finished with no exit code is named so.
+                (None, _) => format!("`{command}` ended with no exit code"),
+                // Nothing failed: the counts in words that do not say "failed", so a card where nothing failed never reads as a failure.
+                (Some(0), Some(c)) if c.failed == 0 => format!(
+                    "`{command}` ended with exit 0 and {} of {} passed",
+                    grouped(c.passed),
+                    grouped(c.passed)
+                ),
+                (Some(code), Some(c)) => format!(
+                    "`{command}` exited {code} with {} passed, {} failed of {}",
+                    grouped(c.passed),
+                    grouped(c.failed),
+                    grouped(c.passed.saturating_add(c.failed))
+                ),
+                (Some(code), None) => format!("`{command}` exited {code}; counts not read"),
+            })
+            .collect();
+        let more = finished.len().saturating_sub(MAX_FINISHED_NAMED);
+        let more = if more == 0 {
+            String::new()
+        } else {
+            format!("; {more} more finished")
+        };
+        // Issue 1296: the list is cut only when finished commands were among the lines the details had no room for. The commands the time
+        // kept from starting come last, so a kept line of one of them shows the cut fell behind every finished command.
+        let after_the_finished = self.details.iter().any(|l| {
+            not_started_line_command(l, DEADLINE_NOT_STARTED).is_some()
+                || not_started_line_command(l, STAGE_TIME_NOT_STARTED).is_some()
+        });
+        let cut = if details_cut(&self.details) && !after_the_finished {
+            CUT_LIST_TAIL
+        } else {
+            ""
+        };
+        Some(format!(
+            "Commands that finished: {}{more}{cut}.",
+            named.join("; ")
+        ))
+    }
+
+    /// The commands of the file that never started because the time of the report ended between two commands after a command stopped at its
+    /// own limit (review of issue 1296): the first of them, how many more, and which time ended. Read from the lines of `details`, so a
+    /// summary an older build wrote has none. `None` for any other report, and when no command was kept from starting.
+    fn kept_from_starting_parts(&self) -> Option<(StopCause, &str, usize)> {
+        self.timed_out.as_ref()?;
+        let (cause, why) = match self.why()? {
+            DEADLINE_BETWEEN_REASON => (StopCause::Deadline, DEADLINE_NOT_STARTED),
+            STAGE_TIME_BETWEEN_REASON => (StopCause::StageTime, STAGE_TIME_NOT_STARTED),
+            _ => return None,
+        };
+        let mut kept = self
+            .details
+            .iter()
+            .filter_map(|l| not_started_line_command(l, why));
+        let first = kept.next()?;
+        Some((cause, first, kept.count()))
+    }
+
+    /// The sentence of [`Self::kept_from_starting_parts`]: the time that ended and the one setting that would have let the commands start.
+    fn kept_from_starting(&self) -> Option<String> {
+        let (cause, first, more) = self.kept_from_starting_parts()?;
+        let them = if more == 0 { "it" } else { "them" };
+        let commands = named(first, more);
+        // Issue 1296: details that were cut hold only some of the commands kept from starting.
+        let cut = if details_cut(&self.details) {
+            CUT_LIST_TAIL
+        } else {
+            ""
+        };
+        Some(match cause {
+            StopCause::Deadline => format!(
+                "The run's deadline came before every command ran: {commands} did not run{cut}. A longer run with `ham config set {RUN_TIME_SETTING} <hours>` gives {them} time to start."
+            ),
+            _ => format!(
+                "The report's overall time ran out before every command ran: {commands} did not run{cut}. A stage turns that time on with the stage variable `{REPORT_BUDGET_VARIABLE}`."
+            ),
+        })
     }
 
     /// The summary of a report the user switched off.
@@ -2991,17 +3359,19 @@ impl TestReportSummary {
                 .unwrap_or_else(|| format!("{r}."));
         }
         if self.status == TestReportStatus::TimedOut {
-            return match &self.timed_out {
+            let stop = match &self.timed_out {
                 // The output shows build work and no test that began: the sentence says so and claims nothing about the tests, and names
                 // both ways out: a narrower command in `.ham/test-command`, or a longer limit for one command. A command that had only
-                // what was left of the report's overall time says that the shared time ran out (issue 1132).
+                // what was left of the report's overall time or of the run's time says which one ran out (issues 1132 and 1296).
                 Some(t) if self.stopped_while_building() => format!(
-                    "`{}` was stopped {} while it was still building: its output shows build work and no test that began, so this report says nothing about the tests. A narrower command in `.ham/test-command`, or a longer limit with `ham config set {REPORT_LIMIT_SETTING} <minutes>`, lets the tests run.",
+                    "`{}` was stopped {} while it was still building: its output shows build work and no test that began, so this report says nothing about the tests. A narrower command in `.ham/test-command`, or {}, lets the tests run.",
                     quoted(&t.command),
-                    if self.stopped_at_rest_of_time() {
-                        format!("after {} s, when the report's overall time ran out,", t.after_s)
+                    self.stopped_when(t.after_s, ","),
+                    // A longer limit for one command would not have changed a stop at the run's deadline (issue 1296): the run's time would.
+                    if self.stopped_at_deadline() {
+                        format!("a longer run with `ham config set {RUN_TIME_SETTING} <hours>`")
                     } else {
-                        format!("at its limit of {} s", t.after_s)
+                        format!("a longer limit with `ham config set {REPORT_LIMIT_SETTING} <minutes>`")
                     }
                 ),
                 // Build work in the output of a runner whose tests may begin without a line the reading knows: the sentence says what the
@@ -3009,24 +3379,30 @@ impl TestReportSummary {
                 Some(t) if self.stopped_in_build_work() => format!(
                     "`{}` was stopped {}; the end of its output shows build work, and the report cannot tell whether a test began, so it says nothing about the tests.",
                     quoted(&t.command),
-                    if self.stopped_at_rest_of_time() {
-                        format!("after {} s, when the report's overall time ran out", t.after_s)
-                    } else {
-                        format!("at its limit of {} s", t.after_s)
-                    }
+                    self.stopped_when(t.after_s, "")
                 ),
-                // The command had been given what was left of the report's overall time (issue 1132): the sentence says the shared time ran out.
-                Some(t) if self.stopped_at_rest_of_time() => format!(
-                    "`{}` was stopped after {} s, when the report's overall time ran out; the commands that finished are listed in the report.",
+                // The command had been given what was left of the report's overall time (issue 1132) or of the run's time (issue 1296): the
+                // sentence says which ran out.
+                Some(t) if self.stopped_at_rest_of_time() || self.stopped_at_deadline() => format!(
+                    "`{}` was stopped {}; the commands that finished are listed in the report.",
                     quoted(&t.command),
-                    t.after_s
+                    self.stopped_when(t.after_s, "")
                 ),
                 Some(t) => format!(
                     "`{}` timed out after {} s; the commands that finished are listed in the report.",
                     quoted(&t.command),
                     t.after_s
                 ),
+                None if self.stop_cause() == Some(StopCause::Deadline) => "The run's deadline came before every command ran; the commands that finished are listed in the report.".to_string(),
                 None => "The report's time ran out before every command ran; the commands that finished are listed in the report.".to_string(),
+            };
+            let stop = match self.kept_from_starting() {
+                Some(kept) => format!("{stop} {kept}"),
+                None => stop,
+            };
+            return match self.finished_before_the_stop() {
+                Some(finished) => format!("{stop} {finished}"),
+                None => stop,
             };
         }
         let failed = quoted(

@@ -966,17 +966,11 @@ async fn supervise(
     }
 }
 
-/// Binds `127.0.0.1:port`, else any free port on `127.0.0.1` when the port is taken. Port 0 asks for any free port at once.
+/// Binds `127.0.0.1:port`, else any free port on `127.0.0.1` when the port is taken. Port 0 asks for any free port at once. This form closes no
+/// port; the hook binds with the ports the engine's sandbox closes ([`crate::direct::loopback::bind`], issue 1323).
 pub async fn bind(port: u16) -> Result<tokio::net::TcpListener, String> {
-    match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
-        Ok(l) => Ok(l),
-        Err(e) if port != 0 && e.kind() == std::io::ErrorKind::AddrInUse => {
-            tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .map_err(|e| format!("tools: {}", e.kind()))
-        }
-        Err(e) => Err(format!("tools: {}", e.kind())),
-    }
+    crate::direct::loopback::bind(port, &crate::direct::loopback::ClosedPorts::none(), "tools")
+        .await
 }
 
 /// Whether the server at `addr` is this server: a fresh connection, a `ping`, and the answer a ping gets here (200, the same id, an empty

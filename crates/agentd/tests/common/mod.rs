@@ -31,6 +31,91 @@ pub fn unique_suffix() -> String {
     format!("{:x}", micros % 0x10_0000)
 }
 
+/// Issue 1295: how many ports [`reachable_listener`] tries before it gives up.
+pub const REACHABLE_TRIES: usize = 1024;
+
+/// Issue 1295: a listener on `127.0.0.1` at a port the kernel handed out (`bind` to port 0) that this process may connect to. A ham
+/// session runs its tests inside the worker's Landlock domain, which closes a few TCP ports to connect (`agentd::sandbox::Policy::for_config`:
+/// port 80, agentd's listen port, the credential port) while `bind` to port 0 can still hand one of them out; a fake of the rig on such a
+/// port was never reached, and every call of the run failed with `client error (Connect)`. Each port is asked once with a `connect`
+/// before the socket listens: a refusal by the machine (`EACCES`, `EPERM`) keeps that socket bound, so the next `bind` gets another port,
+/// and any other answer (`ECONNREFUSED`, as nothing listens yet) takes it. Panics after [`REACHABLE_TRIES`] refused ports.
+pub fn reachable_listener() -> std::net::TcpListener {
+    reachable_socket(true)
+}
+
+/// Issue 1322: a socket bound to a port of `127.0.0.1` that this process may connect to, as [`reachable_listener`] finds one, that never
+/// listens: a connect to it is refused by the address (`ECONNREFUSED`), never by the machine, and no other process can take the port
+/// while the socket is held. It is a `TcpListener` only as the owner of the socket; it accepts nothing.
+pub fn reachable_unlistened_port() -> std::net::TcpListener {
+    reachable_socket(false)
+}
+
+/// The port search of [`reachable_listener`]; `listens` says whether the socket it returns listens.
+fn reachable_socket(listens: bool) -> std::net::TcpListener {
+    use rustix::net::{AddressFamily, SocketFlags, SocketType, bind, listen, socket_with};
+    let mut refused = Vec::new();
+    for _ in 0..REACHABLE_TRIES {
+        let fd = socket_with(
+            AddressFamily::INET,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .unwrap();
+        bind(&fd, &std::net::SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let socket = std::net::TcpListener::from(fd);
+        let addr = socket.local_addr().unwrap();
+        match std::net::TcpStream::connect(addr) {
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EACCES) | Some(libc::EPERM)) => {
+                refused.push((addr.port(), socket));
+            }
+            _ => {
+                if listens {
+                    listen(&socket, 1024).unwrap();
+                }
+                return socket;
+            }
+        }
+    }
+    let ports: Vec<u16> = refused.iter().map(|(port, _)| *port).collect();
+    panic!(
+        "no port of 127.0.0.1 that bind handed out may be connected to from this process: {} refused ({ports:?})",
+        ports.len()
+    )
+}
+
+/// Issue 1295: [`reachable_listener`] for a server of the tokio runtime the caller runs on.
+pub fn reachable_tokio_listener() -> tokio::net::TcpListener {
+    let listener = reachable_listener();
+    listener.set_nonblocking(true).unwrap();
+    tokio::net::TcpListener::from_std(listener).unwrap()
+}
+
+/// Review of issue 1322: a listener on the wildcard address (`0.0.0.0`) at a port of `127.0.0.1` that this process may connect to, for
+/// a test that checks that the product serves nothing on a listener off the loopback address: a connect to the loopback address at
+/// that port is then refused by the address, never by the machine (`EACCES`, a port the session closes), so the test's refusal is the
+/// product's. The port is found as [`reachable_unlistened_port`] finds one, let go and bound again on the wildcard address; a port
+/// another process took in between is passed over. Panics after [`REACHABLE_TRIES`] ports another process took.
+pub fn reachable_wildcard_tokio_listener() -> tokio::net::TcpListener {
+    let mut taken = Vec::new();
+    for _ in 0..REACHABLE_TRIES {
+        let port = reachable_unlistened_port().local_addr().unwrap().port();
+        match std::net::TcpListener::bind(std::net::SocketAddr::from(([0, 0, 0, 0], port))) {
+            Ok(listener) => {
+                listener.set_nonblocking(true).unwrap();
+                return tokio::net::TcpListener::from_std(listener).unwrap();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => taken.push(port),
+            Err(e) => panic!("the wildcard address at the reachable port {port}: {e}"),
+        }
+    }
+    panic!(
+        "every reachable port was taken before it was bound again on the wildcard address: {} ({taken:?})",
+        taken.len()
+    )
+}
+
 /// A fresh directory under TMPDIR (env.sh points it at the workspace tmp).
 pub fn scratch(label: &str) -> PathBuf {
     // The process id alone is not unique over a host's days: nextest starts one process per test, ids are reused, and a run
@@ -123,7 +208,8 @@ pub fn fast_open_answer(answer: std::io::Result<usize>) -> Result<(), String> {
 /// answer with [`fast_open_answer`]. In a ham session the session's own seccomp filter refuses it.
 pub fn fast_open() -> Result<(), String> {
     use rustix::net::{AddressFamily, SendFlags, SocketType, sendto, socket};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    // Issue 1322: a listener this process may connect to, so that a port the session closes is not taken for a refusal of fast open.
+    let listener = reachable_listener();
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let fd = socket(AddressFamily::INET, SocketType::STREAM, None).map_err(|e| e.to_string())?;
     let flags = SendFlags::from_bits_retain(libc::MSG_FASTOPEN as u32);

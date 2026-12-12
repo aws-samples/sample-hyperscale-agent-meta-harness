@@ -100,6 +100,7 @@ fn req(w: &World) -> PackageRequest {
         head_sha: w.head.clone(),
         objective: "Add sub(a, b)".into(),
         target: DeliveryTarget::PullRequest,
+        workflow_files: false,
         pr_url: None,
         direct: evidence(),
     }

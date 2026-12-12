@@ -238,6 +238,12 @@ pub fn predates_content_filter_other_vendor_words() -> String {
     "this stage predates the step to the next vendor's model after a content filter, so it cannot start a run with run.content_filter_other_vendor = false; run `ham config unset run.content_filter_other_vendor` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
 }
 
+/// What `ham` says when the stage predates the setting that lets a delivery to a repository take workflow files (issue 1319): the key that
+/// put the member into the request, with its value, and the two ways out. The request is not sent again without the member.
+pub fn predates_delivery_workflow_files_words() -> String {
+    "this stage predates the setting that lets a pull request take workflow files, so it cannot start a run with run.delivery_workflow_files = true; run `ham config unset run.delivery_workflow_files` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
+}
+
 /// What `ham` says when the stage predates the switch of the one more try at `high` after a content filter (issue 1198): the key that put
 /// the member into the request, with its value, and the two ways out. The request is not sent again without the member.
 pub fn predates_content_filter_lower_effort_words() -> String {
@@ -321,6 +327,27 @@ pub fn predates_session_watch_words() -> String {
 /// finds, so the request is not sent again without the member.
 pub fn predates_ticket_keys_words() -> String {
     "this stage predates ticket keys, so it cannot start a run with --ref; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run without --ref".to_string()
+}
+
+/// What `ham` says when the stage predates tags at start (issue 1315): a start with `--tag` (the `tags` member) on a stage whose strict request
+/// type does not know the member, or on a stage that declares it and answers 422 `tags-not-served`. One sentence that names the option and
+/// both ways out: a start without `--tag` and the tags added afterwards with `ham tag` (or `/tag`), or the stage updated. Such a stage would
+/// start a run without the tags the person asked for, so the request is not sent again without the member.
+pub fn predates_start_tags_words() -> String {
+    "this stage predates tags at start, so it cannot start a run with --tag; start the run without --tag and add the tags afterwards with ham tag <runId> <tag>... (or /tag in the terminal app), or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
+}
+
+/// [`predates_start_tags_words`] for a client with several backends (issue 1315): the backend the start went to and the version it reported,
+/// in the form of the older-stage sentence of `--check`, and `ham update`, which updates every backend. `version` is `None` when the backend
+/// reported none this client can read.
+pub fn predates_start_tags_words_of(alias: &str, version: Option<&str>) -> String {
+    let opening = version.map_or_else(
+        || format!("backend {alias} reports no version and may predate"),
+        |v| format!("backend {alias} is v{v}, which predates"),
+    );
+    format!(
+        "{opening} tags at start, so it cannot start a run with --tag; start the run without --tag and add the tags afterwards with ham tag <runId> <tag>... (or /tag in the terminal app), or update it with ham update, which updates every backend, or ask the person who runs that stage"
+    )
 }
 
 /// What `ham` says when the stage predates files uploaded before a run starts (issue 1146, protocol 1.74.0): a file of `--attach` that does
@@ -655,6 +682,19 @@ pub fn tags_failure(e: &ApiError) -> String {
     }
 }
 
+/// Review of issue 1315: the words of the plane of several backends when none of them holds `run_id`
+/// ([`ham_core::backends::not_found_message`], issue 1273), or `None` for every other error. That answer is a 404 `not-found` as well, and only
+/// its message tells it from a stage without the route of tag edits ([`TAGS_UNSUPPORTED`]): it starts with the message's own opening for this
+/// run, which the function of the message makes.
+pub fn run_on_no_backend<'e>(e: &'e ApiError, run_id: &str) -> Option<&'e str> {
+    let ApiError::Http { status: 404, error } = e else {
+        return None;
+    };
+    let none = ham_core::backends::not_found_message(run_id, &[]);
+    let opening = none.strip_suffix(')').unwrap_or(&none);
+    (error.code == "not-found" && error.message.starts_with(opening)).then_some(&error.message)
+}
+
 pub struct Api<P> {
     pub(crate) plane: Arc<P>,
     retry: Retry,
@@ -805,6 +845,10 @@ impl<P: ControlPlane> Api<P> {
     ///
     /// And for the switch of the goal text: the code
     /// `stage-predates-prompt-as-goal` and the words of [`predates_prompt_as_goal_words`].
+    ///
+    /// And for the setting that lets a pull request take workflow files (issue 1319, the `deliveryWorkflowFiles` member of
+    /// `run.delivery_workflow_files = true`): the code `stage-predates-delivery-workflow-files` and the words of
+    /// [`predates_delivery_workflow_files_words`].
     pub async fn start_direct_run(
         &self,
         req: &StartDirectRunRequest,
@@ -929,6 +973,18 @@ impl<P: ControlPlane> Api<P> {
                 .await?;
         }
         Ok(resp)
+    }
+
+    /// Issue 1315: the sentence for a stage that predates tags at start, for the backend this Api is aimed at: with several backends it names
+    /// the backend and the version it reported ([`predates_start_tags_words_of`]), with one it is [`predates_start_tags_words`].
+    fn predates_start_tags_sentence(&self) -> String {
+        match (self.target(), self.plane().backend_view()) {
+            (Some(alias), Some(view)) => predates_start_tags_words_of(
+                alias,
+                view.info(alias).and_then(|b| b.version.as_deref()),
+            ),
+            _ => predates_start_tags_words(),
+        }
     }
 
     /// One `POST /v1/direct/runs` of [`Api::start_direct_run_set_by`], with the words for a stage that predates a member.
@@ -1191,6 +1247,23 @@ impl<P: ControlPlane> Api<P> {
             }
             (other, _) => other,
         };
+        // Issue 1319: the setting that lets a delivery to a repository take workflow files, the `deliveryWorkflowFiles` member of
+        // `run.delivery_workflow_files = true`. The request is not sent again without the member.
+        let result = match (result, req.delivery_workflow_files) {
+            (Err(ApiError::Http { status: 400, error }), Some(true))
+                if names_member(&error, &body, "deliveryWorkflowFiles") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-delivery-workflow-files".into(),
+                        message: predates_delivery_workflow_files_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
         // Issue 1114: the switch of where the pull request of a run started from another branch points, the `prIntoBase` member of
         // `run.pr_into_base = false`. The request is not sent again without the member.
         let result = match (result, req.pr_into_base) {
@@ -1312,6 +1385,26 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-ticket-keys".into(),
                         message: predates_ticket_keys_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // Issue 1315: the person's tags of the start, the `tags` member. A stage before tags at start does not know the member; a stage that
+        // declares it and does not serve it answers 422 `tags-not-served`. The request is not sent again without the member: the run would start
+        // without the tags the person asked for.
+        let result = match (result, !req.tags.is_empty()) {
+            (Err(ApiError::Http { status, error }), true)
+                if (status == 400 && names_member(&error, &body, "tags"))
+                    || (status == 422
+                        && error.code == harness_protocol::planned::TAGS_NOT_SERVED) =>
+            {
+                return Err(ApiError::Http {
+                    status,
+                    error: WireError {
+                        code: "stage-predates-start-tags".into(),
+                        message: self.predates_start_tags_sentence(),
                         request_id: error.request_id,
                     },
                 });

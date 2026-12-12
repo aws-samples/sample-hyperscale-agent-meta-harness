@@ -57,6 +57,7 @@ pub fn direct_run_request(
 ) -> Result<StartDirectRunRequest, ModelError> {
     let model = resolve(models::builtin(), args.model.as_deref(), prefs)?;
     Ok(StartDirectRunRequest {
+        allowed_models: Vec::new(),
         pr_into_base: None,
         prompt: args.prompt.clone(),
         target: run_target(&args.target),
@@ -114,6 +115,7 @@ pub fn direct_run_request(
         content_filter_switch: None,
         content_filter_lower_effort: None,
         content_filter_other_vendor: None,
+        delivery_workflow_files: None,
         uploads: inputs.uploads.iter().map(|u| u.item.clone()).collect(),
         // Issue 1157: only the switch's `true` is sent; without it the stage deletes the uploads at the run's end.
         keep_uploads: args.keep_uploads.then_some(true),
@@ -326,6 +328,9 @@ pub struct ResolvedRun {
     /// how the run delivers. Unset and on send no member, so the request is the one an older client sends and a stage of an older release
     /// starts it.
     pub delivery_note: Option<bool>,
+    /// `run.delivery_workflow_files` of the file (issue 1319): only `true` reaches the request, as `deliveryWorkflowFiles`, and a delivery to
+    /// a repository then takes files under `.github/workflows/`. Unset and off send no member, so the request is the one an older client sends.
+    pub delivery_workflow_files: Option<bool>,
     /// `run.recover_after_stop` of the file: only `false` reaches the request, as `recoverAfterStop`, and the service then reads
     /// no stopped session's storage back and does not act on the worker's notice of an end. Unset and on send no member, so the request
     /// is the one an older client sends and a stage of an older release starts it.
@@ -365,6 +370,8 @@ pub struct ResolvedRun {
     /// Issue 1176: `--keep-uploads` or `run.keep_uploads = true` of the file: the request carries `keepUploads: true`, so the stage keeps the
     /// files `--attach` uploaded after the run ends. Off, or nothing set, sends no member, and the stage deletes them at the run's end.
     pub keep_uploads: bool,
+    /// Issue 1281: `run.allowed_models` of the file, the full ids: the request carries them as `allowedModels`; nothing set sends no member.
+    pub allowed_models: Vec<String>,
     /// The six keys that move limits of the worker:
     /// what is set reaches the request as the `limits` member, the
     /// research budgets in bytes. Nothing set sends no member.
@@ -426,6 +433,7 @@ impl ResolvedRun {
             .map(|r| with_max_run_setting(r, self.max_run_s))
             .map(|r| with_copy_interval_setting(r, self.snapshot_every_s))
             .map(|r| with_delivery_note_setting(r, self.delivery_note))
+            .map(|r| with_delivery_workflow_files_setting(r, self.delivery_workflow_files))
             .map(|r| with_recover_after_stop_setting(r, self.recover_after_stop))
             .map(|r| with_secret_repair_setting(r, self.secret_repair))
             .map(|r| with_remove_earlier_records_setting(r, self.remove_earlier_records))
@@ -438,6 +446,10 @@ impl ResolvedRun {
             .map(|r| with_content_filter_other_vendor_setting(r, self.content_filter_other_vendor))
             .map(|r| with_pr_into_base_setting(r, self.pr_into_base))
             .map(|r| with_keep_uploads_setting(r, self.keep_uploads))
+            .map(|mut r| {
+                r.allowed_models = self.allowed_models.clone();
+                r
+            })
             .map(|r| with_limits_setting(r, &self.limits))
             .map(|r| with_engine_choice(r, self.engine))
             .map(|mut r| {
@@ -645,6 +657,17 @@ fn resolve_run_settings_of(
         .model
         .check_sharing(provider_sharing)
         .map_err(ModelError::NeedsSharing)?;
+    // Issue 1281: a start whose model is off the run's approved list is refused here, in the sentence the stage refuses it with.
+    let allowed_models = crate::config::allowed_models(cfg);
+    if !harness_protocol::model_choice::allows(&allowed_models, &chosen.model.id) {
+        return Err(ModelError::NotAllowed {
+            sentence: harness_protocol::model_choice::not_allowed_sentence(
+                &chosen.model.id,
+                &allowed_models,
+            ),
+        }
+        .into());
+    }
     let model = ChosenModel {
         id: chosen.model.id.clone(),
         name: chosen.model.name.clone(),
@@ -910,6 +933,10 @@ fn resolve_run_settings_of(
         Key::RunWatchSession,
         layer(args.watch_session.is_some(), run.watch_session.is_some()),
     ));
+    origins.push((
+        Key::RunDeliveryWorkflowFiles,
+        layer(false, run.delivery_workflow_files.is_some()),
+    ));
     origins.sort_by_key(|(k, _)| *k);
     Ok(ResolvedRun {
         args: out,
@@ -931,6 +958,8 @@ fn resolve_run_settings_of(
             .filter(|s| *s != harness_protocol::direct::DEFAULT_SNAPSHOT_EVERY_S),
         // Only off is a choice the request carries; on is what the stage does by itself.
         delivery_note: run.delivery_note.filter(|on| !on),
+        // Issue 1319: only on is a choice the request carries; off is what the stage does by itself.
+        delivery_workflow_files: run.delivery_workflow_files.filter(|on| *on),
         // The same: only off is carried.
         recover_after_stop: run.recover_after_stop.filter(|on| !on),
         // Issue 470: the same: only off is carried.
@@ -962,6 +991,7 @@ fn resolve_run_settings_of(
         content_filter_other_vendor: run.content_filter_other_vendor.filter(|on| !on),
         pr_into_base: run.pr_into_base.filter(|on| !on),
         keep_uploads: args.keep_uploads || run.keep_uploads == Some(true),
+        allowed_models,
         limits: RunLimits {
             interrupts: run.max_interrupts,
             questions: run.max_questions,
@@ -1128,6 +1158,18 @@ pub fn with_delivery_note_setting(
 ) -> StartDirectRunRequest {
     let mut request = request;
     request.delivery_note = (delivery_note == Some(false)).then_some(false);
+    request
+}
+
+/// `request` with the user's `run.delivery_workflow_files` setting (issue 1319): a delivery to a repository refuses files under
+/// `.github/workflows/` by default, so only `true` is sent (`deliveryWorkflowFiles: true`); off, or no setting, leaves the member out and the
+/// request as it was.
+pub fn with_delivery_workflow_files_setting(
+    request: StartDirectRunRequest,
+    on: Option<bool>,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    request.delivery_workflow_files = (on == Some(true)).then_some(true);
     request
 }
 

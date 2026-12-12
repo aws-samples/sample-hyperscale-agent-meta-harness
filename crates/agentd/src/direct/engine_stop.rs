@@ -120,6 +120,8 @@ pub struct StageFacts {
     /// The prompt failed with error -32603 while the session disk was short: the cause, with its numbers. The loop stopped at once
     /// (no resume, no switch of route, no further prompt), and the assessment, the classifier and the end sequence read the cause here.
     pub disk_full: Option<crate::direct::disk::DiskFull>,
+    /// The stage classifier and the end sequence add them to the detail ([`crate::direct::classify::with_off_list`]).
+    pub off_list: Option<String>,
 }
 
 /// What the harness knows about one stop the engine chose: the shape, the facts it was read from and how long the attempt ran. The

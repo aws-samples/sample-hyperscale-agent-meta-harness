@@ -309,6 +309,7 @@ async fn d1278fix_a_repository_test_command_file_past_the_step_bound_says_how_ma
         engine_env: std::collections::BTreeMap::new(),
         engine_home: None,
         cargo_config: None,
+        tmp: None,
     };
     let progress = Progress::new(agentd::events::EventRecorder::new("R1", "direct"));
     let (done, status, _) = run_planned(

@@ -189,6 +189,8 @@ fn home(fake: &Fake, label: &str, source: &str) -> Home {
     };
     std::fs::create_dir_all(h.root.join("config/ham")).unwrap();
     std::fs::create_dir_all(&h.downloads).unwrap();
+    // The temporary folder of this home alone, where a look reads (issue 1298).
+    std::fs::create_dir_all(h.root.join("tmp")).unwrap();
     std::fs::write(
         h.root.join("config/ham/config.toml"),
         format!(
@@ -248,7 +250,7 @@ fn command(
     }
     cmd.args(args)
         .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TMPDIR", std::env::temp_dir())
+        .env("TMPDIR", h.root.join("tmp"))
         .env("HOME", &h.root)
         .env("XDG_CONFIG_HOME", h.root.join("config"))
         .env("XDG_STATE_HOME", h.root.join("state"))
@@ -1218,12 +1220,15 @@ async fn fix515_something_else_at_the_place_of_the_copy_is_named_and_left() {
     assert!(place.join("kept").is_dir(), "nothing was removed");
 }
 
-/// A download folder that cannot be made, and one that cannot be written, stop the check with the reason; nothing is asked of setup.
+/// A download folder that cannot be made, and one that cannot be written: a check answers all the same (issue 1298: the look reads under the
+/// temporary folder and writes nothing in the download folder), and an update that would go ahead stops with the reason before anything
+/// changes; nothing is asked of setup.
 #[tokio::test]
 async fn fix515_a_download_folder_that_cannot_be_used_is_said() {
     use std::os::unix::fs::PermissionsExt;
     let fake = Fake::start().await;
     let newest = next(ham::version::CLIENT, 1);
+    *fake.faults.backend_header.lock().unwrap() = BackendHeader::Value(newest.clone());
     let root = support::scratch("fix515-dl-src");
     let (repo, _) = source_repo(&root, &newest);
 
@@ -1232,25 +1237,31 @@ async fn fix515_a_download_folder_that_cannot_be_used_is_said() {
     let blocker = h.root.join("a-file");
     std::fs::write(&blocker, "x").unwrap();
     let under = blocker.join("downloads");
-    let o = run(
-        &h,
-        ham_bin(),
-        &CHECK,
-        &[("HAMH_DOWNLOAD_DIR", under.to_str().unwrap())],
-    )
-    .await;
+    let dl = [("HAMH_DOWNLOAD_DIR", under.to_str().unwrap())];
+    let o = run(&h, ham_bin(), &CHECK, &dl).await;
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let bin = installed(&h);
+    let o = run(&h, &bin, &YES, &dl).await;
     let err = text(&o.stderr);
     assert_eq!(o.status.code(), Some(1), "{err}");
-    assert!(err.contains("could not create"), "{err}");
+    assert!(
+        err.contains("cannot be written") && err.contains(under.to_str().unwrap()),
+        "{err}"
+    );
+    assert!(!h.record.exists(), "setup did not run");
 
     // The folder exists and takes no new entry.
     let h = home(&fake, "fix515-dl-readonly", &url(&repo));
+    let bin = installed(&h);
     std::fs::set_permissions(&h.downloads, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let o = run(&h, ham_bin(), &CHECK, &[]).await;
+    let check = run(&h, ham_bin(), &CHECK, &[]).await;
+    let update = run(&h, &bin, &YES, &[]).await;
     std::fs::set_permissions(&h.downloads, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let err = text(&o.stderr);
-    assert_eq!(o.status.code(), Some(1), "{err}");
-    assert!(err.contains("git clone failed"), "{err}");
+    assert_eq!(check.status.code(), Some(0), "{}", text(&check.stderr));
+    let err = text(&update.stderr);
+    assert_eq!(update.status.code(), Some(1), "{err}");
+    assert!(err.contains("cannot be written"), "{err}");
+    assert!(!h.record.exists(), "setup did not run");
 }
 
 /// A checked-out copy whose `VERSION` is no version is refused by the check of the copy itself, with the folder named.
@@ -1932,16 +1943,41 @@ async fn fix515_the_question_answered_with_yes_waits_for_the_runs_and_updates() 
     nothing_cancelled(&d.fake);
 }
 
-/// The copy in the download folder changes between the question and the answer: it is not the commit that was shown any more, so nothing of
-/// it runs. The copy is the one the plan was read in, which becomes the
-/// copy of the commit after the answer.
+/// The copy changes between the question and the answer: it is not the commit that was shown any more, so nothing of it runs. The copy is
+/// the clone the plan was read in,
+/// which becomes the copy of the
+/// commit in the download folder after the answer.
 #[tokio::test]
 async fn fix515_a_copy_that_changed_after_the_question_is_not_run() {
     let d = Driven::new("fix515-ask-tamper").await;
     let downloads = d.h.downloads.clone();
+    let copy = format!("ham-update-{}", &d.sha[..12]);
+    // The look's folder is `.ham-update-<process>-<nanoseconds>`: this process's, made after this clock reading. A folder that an earlier
+    // process with the same id left in the shared temporary folder has an older time, so it is passed over (issue 1022: an id alone is no name).
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let own = std::process::id();
+    let this_look = move |name: &str| {
+        name.strip_prefix(".ham-update-")
+            .and_then(|rest| rest.split_once('-'))
+            .is_some_and(|(process, time)| {
+                process.parse::<u32>().ok() == Some(own)
+                    && time.parse::<u128>().is_ok_and(|t| t >= since)
+            })
+    };
+    let planted = std::sync::atomic::AtomicUsize::new(0);
     let ask = |_: &str| {
-        for name in left_in(&downloads) {
-            std::fs::write(downloads.join(name).join("planted.sh"), "#!/bin/sh\n").unwrap();
+        let temp = std::env::temp_dir();
+        let looks = left_in(&temp).into_iter().filter(|n| this_look(n));
+        for dir in looks
+            .map(|n| temp.join(n).join(&copy))
+            .chain(left_in(&downloads).into_iter().map(|n| downloads.join(n)))
+            .filter(|p| p.is_dir())
+        {
+            std::fs::write(dir.join("planted.sh"), "#!/bin/sh\n").unwrap();
+            planted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         Some("y\n".to_string())
     };
@@ -1949,6 +1985,11 @@ async fn fix515_a_copy_that_changed_after_the_question_is_not_run() {
     let (code, out, err) = d
         .update(&api(&d.fake), false, Duration::from_secs(5), &ask)
         .await;
+    assert_eq!(
+        planted.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the clone the plan was read in was found and changed"
+    );
     assert_eq!(code, ham::update::exit::REFUSED, "{out}\n{err}");
     assert!(
         err.contains("is not a clean copy of commit") && err.contains("planted.sh"),
@@ -3325,7 +3366,8 @@ fn signal_group(signal: &str, group: u32) {
 }
 
 /// Ctrl-C while `ham update --check` reads the commit ends `ham` by the signal, so it cannot remove the folder it read in, and the name of
-/// that folder is never used again. The next check removes it: after it the download folder is empty.
+/// that folder is never used again. The next check removes it: after it the temporary folder is empty (issue 1298: a look reads there), and
+/// the download folder stays empty throughout.
 #[tokio::test]
 async fn b843_the_folder_an_interrupted_check_left_is_removed_by_the_next_check() {
     use std::os::unix::process::ExitStatusExt;
@@ -3356,8 +3398,14 @@ async fn b843_the_folder_an_interrupted_check_left_is_removed_by_the_next_check(
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let reading = left_in(&h.downloads);
+    let tmp = h.root.join("tmp");
+    let reading = left_in(&tmp);
     assert_eq!(reading.len(), 1, "{reading:?}");
+    assert_eq!(
+        left_in(&h.downloads),
+        Vec::<String>::new(),
+        "a look writes nothing in the download folder"
+    );
     assert!(
         reading[0].starts_with(&format!(".ham-update-{pid}-")),
         "the folder of the look names its process {pid}: {reading:?}"
@@ -3376,7 +3424,7 @@ async fn b843_the_folder_an_interrupted_check_left_is_removed_by_the_next_check(
         "ham was ended by a signal: {status:?}"
     );
     assert_eq!(
-        left_in(&h.downloads),
+        left_in(&tmp),
         reading,
         "the check that was interrupted left its folder"
     );
@@ -3390,10 +3438,11 @@ async fn b843_the_folder_an_interrupted_check_left_is_removed_by_the_next_check(
     assert_eq!(o.status.code(), Some(0), "{out}{}", text(&o.stderr));
     assert!(out.contains(&sha[..12]), "{out}");
     assert_eq!(
-        left_in(&h.downloads),
+        left_in(&tmp),
         Vec::<String>::new(),
         "the next check removed the folder of the interrupted one and left none of its own"
     );
+    assert_eq!(left_in(&h.downloads), Vec::<String>::new());
 }
 
 /// A look removes only what a look left whose process runs no more: a folder with the name of a look (`.ham-update-<process>-<time>`). The

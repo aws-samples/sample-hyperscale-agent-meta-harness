@@ -205,6 +205,7 @@ impl World {
             target: Default::default(),
             source_run_ids: Vec::new(),
             flatten: false,
+            workflow_files: false,
         }
     }
 

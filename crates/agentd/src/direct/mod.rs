@@ -40,6 +40,7 @@ pub mod hooks;
 pub mod input;
 pub mod kept_request;
 pub mod local_fault;
+pub mod loopback;
 pub mod marker;
 pub mod memory_guard;
 pub mod memory_procs;
@@ -64,6 +65,7 @@ pub mod slice;
 pub mod snapshot;
 pub mod storage_watch;
 pub mod summary;
+pub mod test_extra;
 pub mod tools;
 pub mod transcript;
 pub mod waiting;
@@ -755,6 +757,7 @@ struct State {
     /// The last stage ended on error -32603 while the session disk was short: the cause with its numbers. The end is then the
     /// harness's own stop that names the disk ([`classify::with_disk`]).
     disk_full: Option<disk::DiskFull>,
+    off_list: Option<String>,
     /// What the review round did, or why it did not run.
     review: Option<harness_protocol::direct::DirectReview>,
     /// The engine's last message of the turn before the review round, when the run did not fall back to that turn (protocol 1.69.0).
@@ -1178,6 +1181,8 @@ async fn start_and_prompt(
     let lower_effort = request::content_filter_lower_effort(&start);
     // Issue 277: the step to the next vendor's model after the filter blocked every model of the first, unless the request switched it off.
     let other_vendor = request::content_filter_other_vendor(&start);
+    // Issue 1281: the run's approved model list, checked again; a run whose own model is not on it ends here, before any model call.
+    let allowed = request::allowed_models(&start, &req.model.id)?;
     st.request_sha = req.request.sha256.clone();
     st.prompt_bytes = start.prompt.len() as u64;
     st.nudge_max = start.nudge.as_ref().map(|n| n.max_nudges);
@@ -1713,9 +1718,15 @@ async fn start_and_prompt(
     // Failover: the routes after the user's model. The engine's provider settings carry one output limit and one
     // window for the whole run and do not change them on a switch (measured 2026-10-15), so with routes both are the smallest of the
     // routes: no switch can send a limit a route does not allow.
+    // Issue 1281: a route of a model the run's approved list does not hold is no route of the run: the ladder never moves to it, a
+    // question never offers it and a request for it is refused. Without a list every route stays, in the request's order.
     let routes: Vec<Route> = if cfg.direct.failover && !req.failover.is_empty() {
         std::iter::once(&req.model)
-            .chain(req.failover.iter())
+            .chain(
+                req.failover
+                    .iter()
+                    .filter(|m| harness_protocol::model_choice::allows(&allowed, &m.id)),
+            )
             .map(Route::from)
             .collect()
     } else {
@@ -2099,6 +2110,29 @@ async fn start_and_prompt(
             preflight::check_rules_listing(&placed, &listing?)?;
         }
         st.rules_preflight = Some(preflight);
+        // Issue 1275: a declared Python test extra that the session's python3 lacks, asked of that Python as the engine will run it, for one
+        // line of the first prompt (`test_extra::first_prompt_line`), unless the stage switched the line off. A tree without such an extra
+        // starts no process.
+        let test_extra_line = if cfg.direct.test_extra_line {
+            let check = LaunchSpec {
+                argv: Vec::new(),
+                env: env.clone(),
+                cwd: wt.repo.clone(),
+                path: cfg.engine_path.clone(),
+                stderr_log: data_dir.join("test-extra-stderr.log"),
+                run_as: owner,
+                sandbox: sandbox.clone(),
+            };
+            let line = test_extra::first_prompt_line(&wt.repo, &check).await;
+            if line.is_some() {
+                app.log.line(
+                    "direct turn first prompt: the session's python3 lacks packages of the declared test extra; the prompt names the install",
+                );
+            }
+            line
+        } else {
+            None
+        };
 
         // The session's cwd is the git top level of the worktree; the nudge, when asked for, and the review round need a probe of the tree.
         let top = workspace::toplevel(&wt)
@@ -2297,10 +2331,13 @@ async fn start_and_prompt(
         // The block as the engine reads it, for the summary: the run's records say what the engine was told. It becomes a member of the
         // summary only once the first prompt was written (after the stage loop, below).
         // Issues 1120 and 1121: the branch the delivery pushes, and the run a follow-up continues.
+        // Issue 1319: a pull request that takes workflow files (the stored request's `deliveryWorkflowFiles`) is said in its own words; the
+        // fact rides in `Pushed`, which reaches the first prompt here and the first prompt of a fresh session (`InputWiring.pushed`).
         let pushed = delivery_word::Pushed::of(
             &req.run_id,
             start.continue_from.as_ref().map(|c| c.run_id.as_str()),
-        );
+        )
+        .map(|p| p.with_workflow_files(delivery_word::takes_workflow_files(&start)));
         let delivery_note =
             delivery_word::block_all(delivery.as_ref(), st.starter.as_ref(), pushed.as_ref());
         let plan = PromptPlan {
@@ -2319,6 +2356,7 @@ async fn start_and_prompt(
                     st.checker_line.as_deref(),
                     st.merged_records_line.as_deref(),
                     task_line.as_deref(),
+                    test_extra_line.as_deref(),
                 ]
                     .into_iter()
                     .flatten()
@@ -2360,6 +2398,7 @@ async fn start_and_prompt(
                 f.content_filter_switch = filter_switch;
                 f.other_vendor = other_vendor;
                 f.chain = chain.clone();
+                f.allowed_models = allowed.clone();
                 f.return_dwell = cfg.direct.failover_dwell;
                 f.wait_base = cfg.direct.failover_wait;
                 f.wait_cap = cfg.direct.failover_wait_cap;
@@ -2472,6 +2511,7 @@ async fn start_and_prompt(
         st.late_answers = end.late_answers;
         st.hook_stop = end.hook_stop;
         st.disk_full = end.disk_full;
+        st.off_list = end.off_list;
         st.review = end.review;
         st.message_before_review = end.message_before_review;
         Ok(end.raw)
@@ -5622,6 +5662,7 @@ async fn finish(
     raw.message = secrets.redact(&raw.message);
     let mut classified: Classified = classify(&raw);
     // A prompt that ended on error -32603 while the session disk was short ended on the disk, not on the provider.
+    classified = classify::with_off_list(classified, st.off_list.as_deref());
     classified = classify::with_disk(classified, st.disk_full.as_ref());
     // The engine's own stop is worded with the facts of its last attempt (the loop guard or the mistake limit), not as a cut stream.
     if let Some(report) = &st.engine_stop {
@@ -5873,6 +5914,8 @@ async fn finish(
         // The paths outside `.ham/` that differ between the head when the review round began and the delivered head, which the pull request
         // and EVIDENCE.md name: only for a round that ran and changed the work tree, and only against a head the commit step produced. A
         // comparison that fails leaves the record without them, never with a count of zero.
+        // Issue 1321: the card's line about the goal checks of the delivered head waits for the bundle below. `record_delivered` fills the
+        // count only into a record that has none (`review::wants_delivered`), so a filled count here is this call's.
         if let Some(rv) = st.review.as_mut() {
             review::record_delivered(rv, wt, head.is_some()).await;
         }
@@ -5939,6 +5982,14 @@ async fn finish(
                 }
             }
             Err(e) => errors.push(format!("bundle: {e}")),
+        }
+        // Issue 1321: the card's line about the goal checks of the delivered head, once (the end sequence runs once), and only when the
+        // bundle of that head is stored. A head that is delivered from a snapshot has no such line in EVIDENCE.md or the pull request header
+        // (run-session's `review_line` is `None` for it), so the card gets none either.
+        if git.bundle_uri.is_some()
+            && let Some(payload) = st.review.as_ref().and_then(review::delivered_event)
+        {
+            rec.record(EventType::TurnProgress, payload);
         }
         // The first try of the copy of the end was not stored. When the session's own bundle went up after it the bucket answers,
         // so the copy is tried once more; without that sign nothing more is tried and the end sequence goes on. Either way the run is

@@ -33,6 +33,18 @@ impl Canceller {
         let c = self.controls.lock().unwrap().clone().unwrap();
         c.deliver(&[PendingControl::Cancel]);
     }
+
+    /// Issue 1281: hands agentd a batch of controls the way an events response does (`TurnControls::deliver`), for a control that is not a
+    /// message notice (`PendingControl::SwitchModel`).
+    pub fn deliver(&self, controls: &[PendingControl]) {
+        let c = self.controls.lock().unwrap().clone().unwrap();
+        c.deliver(controls);
+    }
+
+    /// Whether the run's controls are in place (the run has started its modules).
+    pub fn ready(&self) -> bool {
+        self.controls.lock().unwrap().is_some()
+    }
 }
 
 impl DirectHook for Canceller {

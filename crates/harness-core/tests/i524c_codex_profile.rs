@@ -391,7 +391,8 @@ fn i524c_the_qgx_rows_are_the_opencode_set_for_codex() {
         .filter(|r| r.local)
         .map(|r| r.id.as_str())
         .collect();
-    assert_eq!(local, ["K0-X", "K5-X", "K16-X"]);
+    // Issue 1310: K16-X is a live row, because Codex 0.172.0 has no command time limit a local run could judge; K5-X keeps its local runner.
+    assert_eq!(local, ["K0-X", "K5-X"]);
     let row = |id: &str| p.rows.iter().find(|r| r.id == id).unwrap();
     assert_eq!(
         row("K5-X").pass.thresholds.get("cancelWithinS").copied(),

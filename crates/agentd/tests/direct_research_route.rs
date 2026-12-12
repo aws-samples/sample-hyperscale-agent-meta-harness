@@ -53,7 +53,7 @@ async fn handler(
 async fn plane() -> (String, Shared) {
     let seen: Shared = Arc::default();
     let app = Router::new().fallback(handler).with_state(seen.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = common::reachable_tokio_listener();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (format!("http://{addr}"), seen)
@@ -221,9 +221,8 @@ async fn a_200_that_is_not_json_is_a_final_internal_failure() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connection_that_cannot_be_made_can_be_tried_again() {
     // Bound and never listening: the port refuses every connection, and no other process can take it while this test runs.
-    let held = tokio::net::TcpSocket::new_v4().unwrap();
-    held.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-        .unwrap();
+    // Issue 1322: a port this process may connect to, so the refusal is the address's, also inside a ham session's Landlock domain.
+    let held = common::reachable_unlistened_port();
     let addr = held.local_addr().unwrap();
     assert!(
         std::net::TcpListener::bind(addr).is_err(),

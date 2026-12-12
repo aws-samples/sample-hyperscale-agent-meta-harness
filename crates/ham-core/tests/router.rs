@@ -141,6 +141,12 @@ fn every_subcommand_typed_either_way_is_what_the_shell_parses() {
             format!("/continue --run {RUN}"),
             format!("ham continue {RUN}"),
         ));
+        // Issue 1315: `/tag` alone is the screen's word on the run on screen; with `--run` it is the subcommand on that run.
+        v.push((
+            vec!["tag", RUN, "topic:x", "-tech:y"],
+            format!("/tag --run {RUN} topic:x -tech:y"),
+            format!("ham tag {RUN} topic:x -tech:y"),
+        ));
         v.push((
             vec!["try-model", RUN, "opus"],
             format!("/try-model --run {RUN} opus"),

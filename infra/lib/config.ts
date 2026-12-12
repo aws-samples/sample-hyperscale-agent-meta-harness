@@ -216,8 +216,21 @@ export const DEFAULT_ENGINE: string | undefined = TARGET.defaultEngine;
  * `HAMH_OPENCODE_DEFAULT_MODEL`, and the control stack prints it as the output `OpenCodeDefaultModel`, which setup.sh reads to keep it during an update. */
 export const OPENCODE_DEFAULT_MODEL: string | undefined = TARGET.opencodeDefaultModel;
 
-/** Issue 774: the platform version of the stage's microVM worker runtime: the entry's `runtimePlatform`, else V1. The runtimes stack sends it in the update call. */
-export const RUNTIME_PLATFORM: RuntimePlatform = TARGET.runtimePlatform ?? DEFAULT_RUNTIME_PLATFORM;
+/**
+ * Issue 774: the platform version of the stage's microVM worker runtime. Issue 1317: the stage setting `HAMH_RUNTIME_PLATFORM` when it is set (V1 or V2 in any letter case,
+ * trimmed; scripts/lib/stage-settings.tsv), else the entry's `runtimePlatform`, else V1. A deploy hands the setting on when it is set or a settings record keeps it, so a stage
+ * that setup manages chooses, keeps and rolls back its platform without an edited account file. Any other word throws and names the setting. The runtimes stack sends the
+ * answer in the update call.
+ */
+export function resolveRuntimePlatform(setting: string | undefined, entry: RuntimePlatform | undefined): RuntimePlatform {
+  const word = trimSetting(setting ?? "");
+  if (word === "") return entry ?? DEFAULT_RUNTIME_PLATFORM;
+  const upper = word.toUpperCase();
+  if (!(RUNTIME_PLATFORMS as readonly string[]).includes(upper)) {
+    throw new Error(`HAMH_RUNTIME_PLATFORM="${setting}" is not a runtime platform: V1 or V2 (unset follows the account entry's runtimePlatform, else ${DEFAULT_RUNTIME_PLATFORM})`);
+  }
+  return upper as RuntimePlatform;
+}
 
 /**
  * The characters a stage setting is trimmed of (`HAMH_TOOLS_MODE`, `HAMH_KEEP_TAG` and the others): space, tab, line feed, carriage return, form feed and vertical tab. Python's
@@ -234,6 +247,9 @@ export function trimSetting(setting: string): string {
   while (end > start && TOOLS_SPACE.includes(setting.charAt(end - 1))) end--;
   return setting.slice(start, end);
 }
+
+/** Issue 1317: the platform the runtimes stack sends, for the process environment and the selected entry (`resolveRuntimePlatform`). Declared after `TOOLS_SPACE`. */
+export const RUNTIME_PLATFORM: RuntimePlatform = resolveRuntimePlatform(lookupEnv(process.env, "RUNTIME_PLATFORM"), TARGET.runtimePlatform);
 
 /**
  * A stage setting whose unset value is what the role of the selected entry gives: the keep tag and the stage kind. Unset, empty or blank is the role's word; otherwise
@@ -839,6 +855,9 @@ export function resolveUtilityPurposes(setting: string | undefined, model: Resol
  *  - `HAMH_LOG_RETENTION_DAYS`: how long the CloudWatch log groups of the stage keep their records; a period CloudWatch Logs takes (default 30).
  *  - `HAMH_PROVIDER_SILENCE_S`: how long Cline may go without output before the harness cancels the prompt, 60 to 3,600 s. Unset leaves agentd's own 900 s; the value goes to
  *    the run-session function as `HAMH_PROVIDER_SILENCE_S`, which puts `providerSilenceS` into every session's invocation.
+ *  - `HAMH_DELIVERY_WORKFLOW_FILES` (issue 1319): `on` lets the delivery of every repository run of the stage take files under `.github/workflows/`; `off`, the default,
+ *    leaves it to the run's own `run.delivery_workflow_files`. The value goes to the control-api function as `HAMH_DELIVERY_WORKFLOW_FILES` only when it is on
+ *    (crates/control-api/src/direct.rs `workflow_files_from_lookup`). The root `buildspec.yml` stays refused either way.
  *  - `HAMH_RELEASE_LABEL_READ_MS`: how long control-api waits for the release label of the stage before it reports its compiled version,
  *    100 to 5,000 ms. Unset leaves control-api's own 500 ms; the value goes to the control-api function as `RELEASE_LABEL_READ_MS`
  *    (crates/control-api/src/version.rs `READ_TIMEOUT_VARIABLE`, `READ_TIMEOUT_MS_BOUNDS`).
@@ -858,6 +877,9 @@ export const DEFAULT_PR_CHECK_COMPUTE: PrCheckCompute = "small";
 export const DEFAULT_PR_CHECK_MINUTES = 60;
 export const MIN_PR_CHECK_MINUTES = 5;
 export const MAX_PR_CHECK_MINUTES = 480;
+/** The words of `HAMH_DELIVERY_WORKFLOW_FILES` (issue 1319) and its default. */
+export const DELIVERY_WORKFLOW_FILES_WORDS = ["off", "on"] as const;
+export const DEFAULT_DELIVERY_WORKFLOW_FILES = "off";
 /** The bounds of control-api's `RELEASE_LABEL_READ_MS` (`READ_TIMEOUT_MS_BOUNDS` of crates/control-api/src/version.rs). */
 export const MIN_RELEASE_LABEL_READ_MS = 100;
 export const MAX_RELEASE_LABEL_READ_MS = 5_000;
@@ -883,6 +905,8 @@ export interface StageSettingsRaw {
   vpcCidr?: string;
   providerSilenceS?: string;
   releaseLabelReadMs?: string;
+  /** `HAMH_DELIVERY_WORKFLOW_FILES` (issue 1319): `on` or `off`. */
+  deliveryWorkflowFiles?: string;
   prCheckMinutes?: string;
   prCheckCompute?: string;
   instancesTypes?: string;
@@ -905,6 +929,8 @@ export interface StageSettings {
   providerSilenceS?: number;
   /** Milliseconds control-api waits for the release label; absent leaves its own 500. */
   releaseLabelReadMs?: number;
+  /** Issue 1319: the delivery of every repository run of the stage takes files under `.github/workflows/`; absent is off. */
+  deliveryWorkflowFiles?: true;
   prCheck: PrCheckConfig;
   instances: Partial<Pick<InstancesConfig, "instanceTypes" | "vcpus" | "rootFreeGiB" | "workspaceGiB" | "maxLifetimeS" | "idleInstanceTimeoutS">>;
 }
@@ -989,6 +1015,10 @@ export function resolveStageSettings(raw: StageSettingsRaw = {}): StageSettings 
   const silence = settingNumber(raw.providerSilenceS, "HAMH_PROVIDER_SILENCE_S", 60, 3_600, "whole seconds from 60 to 3600");
   const labelRead = settingNumber(raw.releaseLabelReadMs, "HAMH_RELEASE_LABEL_READ_MS", MIN_RELEASE_LABEL_READ_MS, MAX_RELEASE_LABEL_READ_MS,
     `whole milliseconds from ${MIN_RELEASE_LABEL_READ_MS} to ${MAX_RELEASE_LABEL_READ_MS}`);
+  const workflowWord = trimSetting(raw.deliveryWorkflowFiles ?? "").toLowerCase();
+  if (workflowWord !== "" && !(DELIVERY_WORKFLOW_FILES_WORDS as readonly string[]).includes(workflowWord)) {
+    throw new Error(`HAMH_DELIVERY_WORKFLOW_FILES="${raw.deliveryWorkflowFiles}" is not one of ${DELIVERY_WORKFLOW_FILES_WORDS.join(", ")} (unset or empty means ${DEFAULT_DELIVERY_WORKFLOW_FILES})`);
+  }
   const types = instanceTypesOf(raw.instancesTypes);
   const root = settingNumber(raw.instancesRootFreeGiB, "HAMH_INSTANCES_ROOT_FREE_GIB", 1, MAX_INSTANCES_DISK_GIB, `a whole number of GiB from 1 to ${MAX_INSTANCES_DISK_GIB}`);
   const workspace = settingNumber(raw.instancesWorkspaceGiB, "HAMH_INSTANCES_WORKSPACE_GIB", 1, MAX_INSTANCES_DISK_GIB, `a whole number of GiB from 1 to ${MAX_INSTANCES_DISK_GIB}`);
@@ -1004,6 +1034,7 @@ export function resolveStageSettings(raw: StageSettingsRaw = {}): StageSettings 
     vpcCidr,
     ...(silence === undefined ? {} : { providerSilenceS: silence }),
     ...(labelRead === undefined ? {} : { releaseLabelReadMs: labelRead }),
+    ...(workflowWord === "on" ? { deliveryWorkflowFiles: true as const } : {}),
     prCheck: { buildMinutes: minutes ?? DEFAULT_PR_CHECK_MINUTES, compute: word === "" ? DEFAULT_PR_CHECK_COMPUTE : (word as PrCheckCompute) },
     instances: {
       ...(types === undefined ? {} : { instanceTypes: types.types, vcpus: types.vcpus }),
@@ -1100,6 +1131,8 @@ export interface StageConfig {
   providerSilenceS?: number;
   /** `HAMH_RELEASE_LABEL_READ_MS`: the control-api function's limit of the release-label read; absent leaves its own 500 ms. */
   releaseLabelReadMs?: number;
+  /** `HAMH_DELIVERY_WORKFLOW_FILES` (issue 1319): the control-api function's stage setting; present gives it the variable `on`, absent is off. */
+  deliveryWorkflowFiles?: true;
   /** The pull request check (delivery stack): its build time and ARM machine; `HAMH_PR_CHECK_MINUTES` and `HAMH_PR_CHECK_COMPUTE`. */
   prCheck: PrCheckConfig;
   worker: WorkerLifecycle;
@@ -1122,6 +1155,7 @@ export function stageConfig(stage: Stage, settings: StageSettings = resolveStage
     prCheck: { ...settings.prCheck },
     ...(settings.providerSilenceS === undefined ? {} : { providerSilenceS: settings.providerSilenceS }),
     ...(settings.releaseLabelReadMs === undefined ? {} : { releaseLabelReadMs: settings.releaseLabelReadMs }),
+    ...(settings.deliveryWorkflowFiles ? { deliveryWorkflowFiles: true as const } : {}),
     worker: { maxLifetimeS: 28_800, idleTimeoutS: 1_800 },
     instances: {
       instanceTypes: [...DEFAULT_INSTANCE_TYPES], vcpus: 16, rootFreeGiB: 100, workspaceGiB: 150, volumeName: "workspace", mountPath: "/mnt/workspace",

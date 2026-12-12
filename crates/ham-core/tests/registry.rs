@@ -62,6 +62,11 @@ fn samples() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
             ],
         ),
         ("link", vec![vec![RUN]]),
+        // Issue 1315: one edit of the person's tags on one run.
+        (
+            "tag",
+            vec![vec![RUN, "topic:x"], vec![RUN, "topic:x", "-tech:y"]],
+        ),
         (
             "emptied",
             vec![
@@ -468,13 +473,14 @@ fn commands_with_a_text_argument_say_where_the_payload_starts() {
     assert_eq!(send.kind, Kind::TuiOnly);
     assert_eq!(send.text, TextArg::Required);
     assert!(send.effects.is_empty(), "plain chat, like Enter");
-    // `/tag` takes its words as one payload and acts on the run on screen, so it has no run id.
+    // `/tag` takes its words as one payload and acts on the run on screen. Issue 1315: the entry is the subcommand `ham tag <runId>
+    // <tag>...` too, whose shell form names its run; the router keeps `/tag` the screen's word (`tests/router.rs`, `i1315_`).
     let tag = find("tag").unwrap();
     assert_eq!(
         (tag.kind, tag.text, tag.lead),
-        (Kind::TuiOnly, TextArg::Required, 0)
+        (Kind::Subcommand, TextArg::Required, 0)
     );
-    assert_eq!(tag.run_arg, RunArg::None);
+    assert_eq!((tag.run_arg, tag.min_args), (RunArg::Required, 2));
     for e in entries() {
         if ![
             "say",

@@ -15,6 +15,7 @@
 //! | [`DirectHook::on_wire`] | every JSON-RPC message of the engine connection, both directions | nothing |
 //! | [`DirectHook::on_event`] | session start and end, prompt sent and answered, the retry ladder, a cancel written, the engine stopped, the run ended | nothing |
 //! | [`DirectHook::on_controls`] | a batch of controls from the internal API | nothing |
+//! | [`DirectHook::carried_message`] | before each prompt the driver sends (issue 1281) | nothing; names the message the prompt carries, the only one whose requested model the driver applies |
 //! | [`DirectHook::on_turn_end`] | a prompt (with its retries) ended: is the run done? (also after a module's [`DriverCtl::interrupt`]) | the next prompt, the end of the run, or a hold ([`TurnVote::Wait`], [`TurnVote::WaitIdle`]) |
 //! | [`DirectHook::on_seal`] | everything else says the run is over: the one atomic last question | the next prompt |
 //! | [`DirectHook::on_resume`] | the retry ladder is about to send its resume sentence, the next prompt of a retry chain (issue 1233) | words sent after the sentence in the same prompt |
@@ -72,6 +73,7 @@ use crate::acp::{AcpError, Dir, Interrupt, WireTap};
 use crate::config::Config;
 use crate::creds::CredStore;
 use crate::direct::classify::{Classified, RawEnd};
+use crate::direct::loopback::ClosedPorts;
 use crate::engine::LaunchSpec;
 use crate::events::{EventRecorder, TurnControls};
 use crate::logging::LogSink;
@@ -444,6 +446,14 @@ impl<'a> StartupCtx<'a> {
     /// has no table, an engine the tool layer has not been wired to.
     pub fn mcp(&self) -> Option<&'a EngineMcp> {
         self.mcp
+    }
+
+    /// The ports the engine's sandbox closes to connect (`Policy::deny_connect` of [`Self::sandbox`]; none in the `uid` mode). A module that binds a
+    /// loopback server for the engine binds none of them (issue 1323, [`crate::direct::loopback::bind`]).
+    pub fn closed_ports(&self) -> ClosedPorts {
+        self.sandbox
+            .as_ref()
+            .map_or_else(ClosedPorts::none, |s| ClosedPorts::of_policy(&s.policy))
     }
 
     /// An owned copy of what a command run as the engine's user needs, with the environment scrubbed (see [`CleanLaunch`]). The tool server keeps
@@ -924,6 +934,14 @@ pub trait DirectHook: Send + Sync {
     /// Controls the internal API delivered with an events response, all kinds (the driver acts on `Cancel` and `Instruct` itself).
     fn on_controls(&self, _controls: &[PendingControl]) {}
 
+    /// Issue 1281: `None` when this module sends no user message as a prompt (the default); otherwise
+    /// `Some` with the id of the message the next prompt the driver sends carries (`Some(None)`: none). The driver applies a model a message
+    /// asked for ([`Hooks::take_requested_model`]) only before the prompt that carries that message. Read-only and synchronous; a panic
+    /// switches the module off and counts as `None`.
+    fn carried_message(&self) -> Option<Option<String>> {
+        None
+    }
+
     /// A prompt ended. Is the run done? See the voting rules in the module documentation.
     fn on_turn_end<'a>(&'a self, _end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
         ready(TurnVote::Done)
@@ -1042,7 +1060,8 @@ pub struct Limits {
     /// `on_finalize`: delivery is never delayed beyond it.
     pub finalize: Duration,
     /// `on_report`: the ceiling for a module that works on the delivered head while the heartbeat runs (480 s, the protocol's
-    /// `DEFAULT_REPORT_BUDGET_S`, which EVIDENCE.md names). A module budgets itself below it.
+    /// `DEFAULT_REPORT_BUDGET_S`). A module that needs more asks for it ([`DirectHook::report_time`]) and gets it up to the run's deadline; the
+    /// clean-checkout report, which has no overall time of its own (issue 1296), asks for all the run has left.
     pub report: Duration,
 }
 
@@ -1093,7 +1112,15 @@ struct Inner {
     prompt_by: std::sync::Mutex<Option<&'static str>>,
     /// Issue 1163: the number of the last [`Event::PromptSent`], for the [`Event::PromptWritten`] the wire tap raises after its write.
     sent_no: std::sync::atomic::AtomicU32,
+    /// Issue 1281: the models the user asked for with messages (`PendingControl::SwitchModel`: the message id and the model), oldest first,
+    /// one per message (a later request for the same message replaces it), at most [`MAX_REQUESTED`]. The driver takes the one of the
+    /// message its next prompt carries ([`Hooks::take_requested_model`]).
+    requested: std::sync::Mutex<std::collections::VecDeque<(String, String)>>,
 }
+
+/// Issue 1281: the most switch requests the hook set keeps for messages that have not gone out (a run admits at most 100 messages); the
+/// oldest is dropped first.
+pub const MAX_REQUESTED: usize = 128;
 
 impl Inner {
     fn disable(&self, slot: &Slot, why: &str) {
@@ -1183,6 +1210,7 @@ impl Hooks {
                 wire_seq: AtomicU64::new(0),
                 prompt_by: std::sync::Mutex::new(None),
                 sent_no: std::sync::atomic::AtomicU32::new(0),
+                requested: std::sync::Mutex::new(std::collections::VecDeque::new()),
             }),
         }
     }
@@ -1351,7 +1379,67 @@ impl Hooks {
 
     /// Shows a batch of controls to the modules.
     pub fn controls(&self, controls: &[PendingControl]) {
+        // Issue 1281: a model the user asked for is kept with its message for the driver, which switches before the prompt that carries
+        // that message. A later request for the same message replaces the earlier one.
+        for c in controls {
+            if let PendingControl::SwitchModel { message_id, model } = c {
+                let mut kept = self
+                    .inner
+                    .requested
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                kept.retain(|(id, _)| id != message_id);
+                if kept.len() >= MAX_REQUESTED {
+                    kept.pop_front();
+                }
+                kept.push_back((message_id.clone(), model.clone()));
+            }
+        }
         self.inner.each("on_controls", |h| h.on_controls(controls));
+    }
+
+    /// Issue 1281: the id of the user's message the next prompt the driver sends carries, from the modules
+    /// that send messages ([`DirectHook::carried_message`]); `Some(None)` when such a module carries none, `None` when no module sends
+    /// messages. The first module that names a message is heard.
+    pub fn carried_message(&self) -> Option<Option<String>> {
+        let out = std::sync::Mutex::new(None::<Option<String>>);
+        self.inner.each("carried_message", |h| {
+            if let Some(c) = h.carried_message() {
+                let mut o = out
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !matches!(*o, Some(Some(_))) {
+                    *o = Some(c);
+                }
+            }
+        });
+        out.into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Issue 1281: the model the user asked for with the message the next prompt carries, with that message's id, once: the driver takes it
+    /// before that prompt ([`Self::carried_message`]). A request whose message never goes out (one the service refused, one the user
+    /// withdrew) is never taken, so it never switches the run. A set in which no module sends messages ([`Self::carried_message`] `None`:
+    /// a test's own set; a run whose message module is off takes no message at all) takes the newest request at the next prompt.
+    pub fn take_requested_model(&self) -> Option<(String, String)> {
+        let carried = self.carried_message();
+        let mut kept = self
+            .inner
+            .requested
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match carried {
+            None => {
+                let newest = kept.pop_back();
+                kept.clear();
+                newest
+            }
+            Some(None) => None,
+            Some(Some(id)) => {
+                let at = kept.iter().position(|(m, _)| *m == id)?;
+                kept.remove(at)
+            }
+        }
     }
 
     /// Asks every module before the repository is restored. The first `Err` (a module's own words, or a panic or a timeout named with

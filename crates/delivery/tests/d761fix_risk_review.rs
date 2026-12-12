@@ -102,6 +102,7 @@ impl World {
             target,
             source_run_ids: Vec::new(),
             flatten,
+            workflow_files: false,
         }
     }
     fn record(&self) -> Option<Value> {
@@ -223,6 +224,7 @@ async fn d761fix_the_zip_of_a_flattened_root_commit_export_says_its_report_could
         head_sha: head.clone(),
         objective: "Change add(a, b)".into(),
         target: DeliveryTarget::Zip,
+        workflow_files: false,
         pr_url: None,
         direct: evidence(),
     })

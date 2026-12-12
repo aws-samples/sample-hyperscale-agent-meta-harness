@@ -48,6 +48,7 @@ fn assert_bytes_round_trip<T: Serialize + for<'de> Deserialize<'de>>(name: &str)
 
 fn request(text: &str) -> SendMessageRequest {
     SendMessageRequest {
+        model: None,
         message_id: MSG.into(),
         text: text.into(),
         mode: MessageMode::Next,
@@ -58,7 +59,7 @@ fn request(text: &str) -> SendMessageRequest {
 #[test]
 fn the_protocol_is_1_38_0() {
     // The message routes, the research route and the stored conversation share the one version of the release.
-    assert_eq!(PROTOCOL_VERSION, "1.85.0");
+    assert_eq!(PROTOCOL_VERSION, "1.86.0");
 }
 
 #[test]

@@ -3,16 +3,22 @@
 //!
 //! The rules that need no process live in `ham_core::update`. This module runs git (isolated from the user's and the system's git
 //! configuration), waits for runs (it never cancels one and sends no request that changes one), runs setup with the terminal handed over, and
-//! checks both versions afterwards. Its only writes are the clone in the download directory, for a config with `[[backend]]` tables the config
+//! checks both versions afterwards. Its only writes are the look's folder under the temporary folder (removed when the look ends, issue 1298),
+//! a probe folder in the download directory that an update which goes ahead makes and removes at once to learn that the directory can be
+//! written, the clone in the download directory, for a config with `[[backend]]` tables the config
 //! folders of the backends beside it (`ham-update-<commit>-backends/<alias>/ham/config.toml` and the link `ham/setup`, issue 1270: see "several
 //! backends" below), and, when the new client reports another version, the rename of the earlier client that setup kept beside it (`ham.prev`)
 //! back into place, and only when that file has the SHA-256 the running ham had before setup started. It never writes the user's `config.toml`.
 //!
-//! The clone stays only when the update goes ahead: the newest commit is read in a folder `.ham-update-<process>-<time>` of the
-//! download directory, which `--check`, an update that is up to date or refused, and an update the person does not confirm remove again
-//! ([`Look`]). An update that goes ahead renames it to `ham-update-<commit>`, the copy setup runs in. A `ham` that is interrupted or
-//! killed while it reads the commit, or at the question, cannot remove the folder; the next look removes the folders of looks whose
-//! process runs no more ([`sweep_looks`]).
+//! The clone stays only when the update goes ahead: the newest commit is read in a private folder `.ham-update-<process>-<time>` of
+//! the temporary folder (`TMPDIR`, else the system's; issue 1298), never in the download directory, so `--check`, an update that is up to
+//! date or refused, and an update the person does not confirm work from a working folder the caller cannot write and remove that folder
+//! again ([`Look`]). An update that goes ahead first checks that the download directory can be written ([`downloads_writable`]: else one
+//! sentence names the folder, `download_dir` and `HAMH_DOWNLOAD_DIR`, and nothing changes; an earlier update's copy of the same commit that
+//! the look read at its place skips that check, because the checkout happens inside it and nothing new is made there), then renames the clone to
+//! `<download dir>/ham-update-<commit>`, the copy setup runs in, or clones it there anew when the rename fails across file systems. A `ham`
+//! that is interrupted or killed while it reads the commit, or at the question, cannot remove the folder; the next look removes the folders
+//! of looks whose process runs no more, in the temporary folder and in the download directory where earlier clients read ([`sweep_looks`]).
 //!
 //! An update that deploys nothing on the stage waits for no run. Whether it deploys is setup's decision, so when a run of the caller
 //! is active ham asks the setup of the fetched commit for its plan (`--dry-run`: the AWS account is read, nothing is written) and reads the
@@ -523,71 +529,125 @@ pub fn clone_dir(downloads: &Path, commit: &str) -> PathBuf {
     downloads.join(format!("ham-update-{}", &commit[..12.min(commit.len())]))
 }
 
-/// Where the newest commit is read before an update goes ahead, so that a look leaves nothing in the download directory: `--check`
-/// changes nothing, and neither does an update that is up to date, refused or not confirmed. The folder is the copy of an earlier update of
-/// this commit when something is at its place (it is checked like any copy and left as it is), else a new folder
-/// `.ham-update-<process>-<time>` beside it, which is removed when this value is dropped. A download directory that did not exist (a
-/// setting names one that was never made) is removed again with it, level by level, as long as each is empty. A process that is interrupted
+/// Where the newest commit is read before an update goes ahead, so that a look leaves nothing behind and needs no folder
+/// the caller can write but the temporary folder: `--check` changes nothing, and neither does an update that is up to date, refused or not
+/// confirmed. The folder is the copy of an earlier update of this commit in the download directory when something is at its place (it is
+/// checked like any copy and left as it is), else `ham-update-<commit>` inside a new folder `.ham-update-<process>-<time>` of the temporary
+/// folder (`TMPDIR`, else the system's), made private (0700) and new; that folder is removed when this value is dropped. The download
+/// directory is never written by a look, so a look works from any working folder, a read-only one included. A process that is interrupted
 /// or killed first leaves its folder, and the next look removes it ([`sweep_looks`]).
 struct Look {
     dir: PathBuf,
-    /// The folder is this look's own and is removed with it.
-    own: bool,
-    /// The download directory and the folders above it that did not exist before this look, innermost first.
-    made: Vec<PathBuf>,
+    /// The look's own folder under the temporary folder, removed with this value.
+    own: Option<PathBuf>,
 }
 
 impl Look {
-    fn of(downloads: &Path, copy: &Path) -> Look {
-        sweep_looks(downloads);
-        if std::fs::symlink_metadata(copy).is_ok() {
-            return Look {
-                dir: copy.to_path_buf(),
-                own: false,
-                made: Vec::new(),
-            };
+    fn of(downloads: &Path, copy: &Path) -> Result<Look, UpdateError> {
+        // The folders that looks of a client before issue 1298 left in the download directory.
+        sweep_looks(downloads, None);
+        let temp = temp_folder();
+        let made = new_look_folder(&temp);
+        if let Ok(root) = &made {
+            // Only the folders of this user: the temporary folder can be shared with others.
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = std::fs::symlink_metadata(root) {
+                sweep_looks(&temp, Some(meta.uid()));
+            }
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = downloads.join(format!("{LOOK_PREFIX}{}-{stamp}", std::process::id()));
-        // A name of this process and this nanosecond: what is at it was made by this look.
-        let own = std::fs::symlink_metadata(&dir).is_err();
-        let made = downloads
-            .ancestors()
-            .take_while(|p| !p.as_os_str().is_empty() && std::fs::symlink_metadata(p).is_err())
-            .map(Path::to_path_buf)
-            .collect();
-        Look { dir, own, made }
+        if std::fs::symlink_metadata(copy).is_ok() {
+            return Ok(Look {
+                dir: copy.to_path_buf(),
+                own: made.ok(),
+            });
+        }
+        let root = made.map_err(|e| {
+            UpdateError(format!(
+                "could not make a folder in the temporary folder {} to read the newest commit in: {e}; set TMPDIR to a folder you can write",
+                temp.display()
+            ))
+        })?;
+        let name = copy.file_name().unwrap_or_else(|| OsStr::new("ham-update"));
+        Ok(Look {
+            dir: root.join(name),
+            own: Some(root),
+        })
     }
 
     fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// The update goes ahead: the folder the commit was read in becomes the copy of the commit at `copy`, so nothing is fetched twice. A
-    /// folder that cannot be moved there is removed as after a check, and the copy is fetched anew.
-    fn keep_as(mut self, copy: &Path) {
-        if self.own
-            && std::fs::symlink_metadata(copy).is_err()
-            && std::fs::rename(&self.dir, copy).is_ok()
-        {
-            self.own = false;
+    /// Whether the look reads an earlier update's copy at its place in the download directory, so that an update that goes ahead makes
+    /// nothing new there: the checkout happens inside that copy (review of issue 1298).
+    fn reads_the_copy(&self, copy: &Path) -> bool {
+        self.dir == copy
+    }
+
+    /// The update goes ahead: the clone the commit was read in becomes the copy of the commit at `copy` in the download directory, so
+    /// nothing is fetched twice. A clone that cannot be moved there (the temporary folder is on another file system) is removed as after a
+    /// check, and the copy is cloned anew in the download directory; either way the copy gets every check of [`Git::fetch`].
+    fn keep_as(self, copy: &Path) {
+        if self.own.is_some() && self.dir != copy && std::fs::symlink_metadata(copy).is_err() {
+            if let Some(parent) = copy.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::rename(&self.dir, copy);
         }
     }
 }
 
 impl Drop for Look {
     fn drop(&mut self) {
-        if self.own {
-            let _ = std::fs::remove_dir_all(&self.dir);
-            // `remove_dir` takes an empty folder only: a folder that holds anything, or that was there before, stays.
-            for folder in &self.made {
-                if std::fs::remove_dir(folder).is_err() {
-                    break;
-                }
-            }
+        if let Some(root) = &self.own {
+            let _ = std::fs::remove_dir_all(root);
         }
+    }
+}
+
+/// The temporary folder a look reads in (issue 1298): `TMPDIR`, else the system's, as an absolute path.
+fn temp_folder() -> PathBuf {
+    // nosemgrep: temp-dir -- a look never writes in the shared directory itself: it makes a private 0700 folder under it, named with the process id and the clock and made new with create_dir, and removes it
+    let temp = std::env::temp_dir();
+    std::path::absolute(&temp).unwrap_or(temp)
+}
+
+/// A new private (0700) folder `.ham-update-<process>-<time>` in `parent`, made with a create that fails when the name is taken.
+fn new_look_folder(parent: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut last = None;
+    for _ in 0..8 {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = parent.join(format!("{LOOK_PREFIX}{}-{stamp}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no free name")))
+}
+
+/// Issue 1298: an update that goes ahead keeps its copy of the commit in the download directory, so before the question it checks that the
+/// directory, or the nearest folder above it that exists when it does not exist yet, takes a new folder: it makes one with a look's name
+/// and removes it again, and makes nothing else. `Err` with the one sentence that names the folder and how to choose another.
+fn downloads_writable(downloads: &Path) -> Result<(), String> {
+    let full = std::path::absolute(downloads).unwrap_or_else(|_| downloads.to_path_buf());
+    let nearest = full
+        .ancestors()
+        .find(|p| !p.as_os_str().is_empty() && std::fs::metadata(p).is_ok())
+        .unwrap_or(&full);
+    match new_look_folder(nearest) {
+        Ok(probe) => {
+            let _ = std::fs::remove_dir(&probe);
+            Ok(())
+        }
+        Err(e) => Err(format!(
+            "ham update: the download folder {} cannot be written ({e}), and an update keeps its copy of the commit there. Choose a folder you can write with ham config set download_dir <folder> or HAMH_DOWNLOAD_DIR=<folder>, then run ham update again. Nothing was changed.",
+            downloads.display()
+        )),
     }
 }
 
@@ -633,23 +693,32 @@ fn process_runs_by(ps: &OsStr, own: u32, pid: u32) -> Option<bool> {
     running.contains(&own).then(|| running.contains(&pid))
 }
 
-/// Removes the folders that earlier looks left in `downloads`. A look removes its own folder when it ends, but a `ham` that is
+/// Removes the folders that earlier looks left in `folder`: the temporary folder, where looks read since issue 1298, and the download
+/// directory, where looks of earlier clients read. A look removes its own folder when it ends, but a `ham` that is
 /// interrupted or killed first (Ctrl-C while the commit is read, or at the question) cannot, and no later look uses that name again. A
-/// folder goes when its name is a look's, it is a folder and no link, and the process in its name runs no more. A folder whose process
-/// runs stays (another `ham update` in this download directory), and so does one whose process cannot be looked up; a process id that
-/// another program has taken keeps its folder until that program ends. Nothing else in the directory is touched. The processes are
-/// those this machine can see: in a download directory shared with another machine or container, a look that runs there can lose its
+/// folder goes when its name is a look's, it is a folder and no link, the process in its name runs no more, and, when `owner` names a user
+/// (the temporary folder, which other users share), that user owns it. A folder whose process
+/// runs stays (another `ham update`), and so does one whose process cannot be looked up; a process id that
+/// another program has taken keeps its folder until that program ends. Nothing else in the folder is touched. The processes are
+/// those this machine can see: in a folder shared with another machine or container, a look that runs there can lose its
 /// folder to a look here; it then stops with git's error and has changed nothing.
-fn sweep_looks(downloads: &Path) {
-    let Ok(entries) = std::fs::read_dir(downloads) else {
+fn sweep_looks(folder: &Path, owner: Option<u32>) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
     for entry in entries.flatten() {
         let Some(process) = entry.file_name().to_str().and_then(look_process) else {
             continue;
         };
-        // `file_type` does not follow a link, and `remove_dir_all` follows none inside the folder.
-        if entry.file_type().is_ok_and(|t| t.is_dir()) && process_runs(process) == Some(false) {
+        // `symlink_metadata` does not follow a link, and `remove_dir_all` follows none inside the folder.
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.is_dir()
+            && owner.is_none_or(|uid| meta.uid() == uid)
+            && process_runs(process) == Some(false)
+        {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -1292,6 +1361,14 @@ pub async fn run_with<P: ControlPlane>(
         }
         Plan::Update(p) => p,
     };
+    // Issue 1298: the copy of the commit goes into the download directory, so a folder that cannot be written stops here, before anything changes.
+    // An earlier update's copy of this commit that the look read at its place needs no new folder there: the checkout happens inside it.
+    if !look.reads_the_copy(&dir)
+        && let Err(why) = downloads_writable(&ctx.downloads)
+    {
+        out.err_line(why);
+        return exit::FAILED;
+    }
     // 3. Where the client is installed: <prefix>/bin/ham, the layout setup installs.
     let prefix = match install_prefix(&ctx.exe) {
         Ok(p) => p,
@@ -1510,8 +1587,12 @@ fn read_main(ctx: &Context<'_>, out: &Output) -> Result<(String, PathBuf, Look, 
         exit::FAILED
     })?;
     let dir = clone_dir(&ctx.downloads, &commit);
-    // Read in a folder that is removed again unless the update goes ahead, so a look leaves nothing in the download directory.
-    let look = Look::of(&ctx.downloads, &dir);
+    // Issue 1298: read in a folder of the temporary folder that is removed again unless the update goes ahead, so a look leaves
+    // nothing behind and works from a working folder the caller cannot write.
+    let look = Look::of(&ctx.downloads, &dir).map_err(|e| {
+        out.err_line(format!("ham update: {e}"));
+        exit::FAILED
+    })?;
     let peek = ctx
         .git
         .peek(&ctx.source, look.dir(), &commit)
@@ -2469,6 +2550,12 @@ pub async fn run_backends<P: ControlPlane>(
             &commit[..12.min(commit.len())]
         ));
         return exit::DONE;
+    }
+    // Issue 1298: the copy and the backends' config folders go into the download directory, so a folder that cannot be written stops here.
+    // The backends' folder is new even when an earlier update's copy is there, so this probe stays for every update over backend tables.
+    if let Err(why) = downloads_writable(&ctx.downloads) {
+        out.err_line(why);
+        return exit::FAILED;
     }
     // 3. Where the client is installed.
     let prefix = match install_prefix(&ctx.exe) {

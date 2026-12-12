@@ -55,7 +55,7 @@ impl Rig {
             work.clone(),
             MemoryLog::new(),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = common::reachable_tokio_listener();
         let server = api::start(listener, shared);
         let url = format!("http://{}", server.addr());
         Self {

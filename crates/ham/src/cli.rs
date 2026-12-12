@@ -739,6 +739,12 @@ pub async fn execute<P: ControlPlane>(
             .await
         }
         Command::Link { run_id } => cmd_link(api, run_id, json, out).await,
+        // Issue 1315: one edit of the person's tags on one run, as `/tag` sends it.
+        Command::Tag {
+            run_id,
+            add,
+            remove,
+        } => commands::cmd_tag(api, run_id, add, remove, json, out).await,
         Command::Resume {
             run_id,
             all,
@@ -764,6 +770,8 @@ pub async fn execute<P: ControlPlane>(
         Command::TicketRuns { ticket, probes } => {
             cmd_runs_of_ticket(api, ticket, *probes, json, out).await
         }
+        // Issue 1299: the runs the server filter `q` passes, newest first.
+        Command::RunsMatching { q, probes } => cmd_runs_matching(api, q, *probes, json, out).await,
         Command::Cancel { run_id, discard } => {
             commands::cmd_cancel(api, run_id, *discard, json, out).await
         }
@@ -777,10 +785,12 @@ pub async fn execute<P: ControlPlane>(
             no_wait,
             next,
             now,
+            model,
         } => {
             let opts = AnswerOptions {
                 request_id: request_id.clone(),
                 no_wait: *no_wait,
+                model: model.clone(),
                 ..AnswerOptions::default()
             };
             match read_text(text, ctx.stdin) {
@@ -2792,6 +2802,83 @@ async fn cmd_runs_of_ticket<P: ControlPlane>(
     0
 }
 
+/// Issue 1299: `ham runs --q <text>`: the caller's runs that the list's server filter `q` passes (the prompt's first 2,000 characters, the
+/// name, the tags, the ticket, the model, the repository, the status word, the outcome label and the run id hold every word), newest first,
+/// read with that filter from every backend at once unless `--backend` names one ([`Api::every_backend_rows_matching`]). A line is the line of `ham runs` (with the backend field when
+/// the client has two backends or more); `--json` gives `{"runs": [...]}` with the members of `ham runs --json`, `title` among them. Probe
+/// runs are left out unless `--probes`, with the count on standard error. No runway: the list is a search, not the deployment's queue. A
+/// backend that did not answer is named on standard error, by its banner or by one line `<alias>: its run list could not be read: ...`.
+async fn cmd_runs_matching<P: ControlPlane>(
+    api: &Api<P>,
+    q: &str,
+    probes: bool,
+    json: bool,
+    out: &Output,
+) -> i32 {
+    let filter = ham_core::run_index::RunFilter {
+        q: Some(q.to_string()),
+        ..ham_core::run_index::RunFilter::default()
+    };
+    let read = match api.every_backend_rows_matching(&filter).await {
+        Ok(r) => r,
+        Err(e) => return fail_out(out, e),
+    };
+    let mut rows = read.rows;
+    let all = rows.len();
+    if !probes {
+        rows.retain(|r| !r.summary.is_probe());
+    }
+    let hidden = all - rows.len();
+    let multi = api.plane().backend_view().is_some();
+    let stages = stage_aliases(&read.listed);
+    if json {
+        let runs: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|r| run_json_with_backend(api, r, multi, &stages))
+            .collect();
+        out.out_line(json!({ "runs": runs }));
+    } else {
+        for r in &rows {
+            let line = runs_row_line(r);
+            out.out_line(if multi {
+                line_with_backend(&line, backend_field(api, &r.summary.run_id, &stages))
+            } else {
+                line
+            });
+        }
+        if hidden > 0 {
+            let (runs_word, pronoun) = if hidden == 1 {
+                ("run", "it")
+            } else {
+                ("runs", "them")
+            };
+            out.err_line(format!(
+                "{hidden} probe {runs_word} hidden; ham runs --probes shows {pronoun}"
+            ));
+        }
+    }
+    let mut named: Vec<String> = Vec::new();
+    if let Some(view) = api.plane().backend_view() {
+        for b in &view.backends {
+            let one = ham_core::backends::BackendView {
+                backends: vec![b.clone()],
+            };
+            for banner in one.banners() {
+                named.push(b.alias.clone());
+                out.err_line(banner);
+            }
+        }
+    }
+    for (alias, why) in read.failed.iter().filter(|(a, _)| !named.contains(a)) {
+        out.err_line(format!(
+            "{}: its run list could not be read: {}",
+            sanitize_line(alias),
+            sanitize_line(why)
+        ));
+    }
+    0
+}
+
 /// Issue 757: the line of `ham runs --ref`: the line of `ham runs`, then `  ticket <kind>:<key>` and, for a run whose row names it, `  base
 /// <first 12 of the commit>`.
 pub fn runs_ticket_line(r: &ham_core::run_index::RunRow) -> String {
@@ -2980,7 +3067,8 @@ fn line_with_backend(line: &str, alias: Option<String>) -> String {
 /// the row has the member. The row's `model` (the model the run was started with),
 /// `lastActivity` (for a run that has ended, the time the service recorded its end; for an active run, its newest event) and `outcome`
 /// (the harness label of how the run ended) are added when the row carries them (issues 1075, 1077 and 1080), each cleaned like every API
-/// string. The row's `title`, the first line of the prompt, is not added. The `phase` is written as the line writes it:
+/// string. The row's `title`, the first line of the prompt, is added when the row carries it (issue 1299), cleaned the same way: a script
+/// that writes a key on that line finds its run by it (`ham runs --q`). The `phase` is written as the line writes it:
 /// `delivered` for a run that delivered (`complete`, `paused` or `stalled`) whose stored phase
 /// is `delivering`, every other pair as stored. `ham runs`, `ham watch --json` and this JSON agree, except that a run the model provider stopped
 /// reads `provider stopped it; work so far saved` on the line and keeps `delivered` here, where `statusReason` says why (issue 1151), as does
@@ -3002,6 +3090,7 @@ pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
         });
         obj.insert("phase".into(), json!(phase));
         for (key, value) in [
+            ("title", &r.title),
             ("model", &r.model),
             ("lastActivity", &r.last_activity),
             ("outcome", &r.outcome),

@@ -311,6 +311,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
+        workflow_files: false,
     }
 }
 
@@ -2035,4 +2036,54 @@ async fn b846_the_run_detail_carries_the_answered_tokens_of_its_cost() {
     let body: Value = serde_json::from_str(&out.body).unwrap();
     assert_eq!(body["tokensUsed"], json!(2_000_000), "{body}");
     assert!(body["cost"].get("answeredTokens").is_none(), "{body}");
+}
+
+// ---- issue 1281: the defaults of the switch store, for a store that implements only `put_control` ----------------------------------
+
+fn a_switch() -> ControlItem {
+    ControlItem {
+        run_id: "01K5ZQ4T8M3N6P7R9S0V1W2X3Y".into(),
+        agent_id: "direct".into(),
+        control_id: "01K5ZQ4T8M3N6P7R9S0V1W2X71".into(),
+        control: harness_protocol::api::internal::PendingControl::SwitchModel {
+            message_id: "01K5ZQ4T8M3N6P7R9S0V1W2X71".into(),
+            model: "global.anthropic.claude-sonnet-5-5".into(),
+        },
+        created_at: "2026-12-11T15:00:00Z".into(),
+        delivered_at: None,
+    }
+}
+
+/// A store that implements only `put_control` replaces a switch as that put does: a put that works stores it, and a put that fails is the
+/// store's own error, so the message route answers 503.
+#[tokio::test]
+async fn dnew_r45bfixfixfix_the_default_replace_puts_as_put_control_and_keeps_its_error() {
+    let f = Fake::default();
+    (&f).replace_control(&a_switch()).await.unwrap();
+    assert_eq!(f.controls.lock().unwrap().len(), 1);
+    let down = Fake {
+        controls_down: true,
+        ..Default::default()
+    };
+    let e = (&down).replace_control(&a_switch()).await.unwrap_err();
+    assert!(matches!(e, StoreError::Unavailable(_)), "{e:?}");
+    assert!(down.controls.lock().unwrap().is_empty());
+}
+
+/// A store that cannot take a control back says it is unavailable, so the message route logs that the switch was not taken back.
+#[tokio::test]
+async fn dnew_r45bfixfixfix_the_default_take_back_is_unavailable() {
+    let f = Fake::default();
+    let e = (&f)
+        .retire_control(
+            "01K5ZQ4T8M3N6P7R9S0V1W2X3Y",
+            "direct",
+            "01K5ZQ4T8M3N6P7R9S0V1W2X71",
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, StoreError::Unavailable(m) if m.contains("cannot take a control back")),
+        "{e:?}"
+    );
 }

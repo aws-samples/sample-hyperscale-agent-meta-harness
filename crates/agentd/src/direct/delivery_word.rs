@@ -41,12 +41,19 @@
 //! rules (`crates/ham-core/tests/b847_default_rules.rs`) and this module. For a pull request the validator refuses every kind of change to
 //! such a file, a removal and a change of type included, so the block says "adds, changes or removes"; the rule of the default rules, which
 //! is the user's file, says "adds or changes".
+//!
+//! Issue 1319: a pull-request run is told where to keep a change it holds back: under `.ham/held-back/` in the work tree, never outside it,
+//! so that the end commit takes it into the saved copy, the branch and the zip, and the delivery lists it. A patch the engine left in its
+//! session's own temporary folder was gone with the session. The sentence stands in [`pushed_sentence`], after its first sentence, and
+//! names the setting that lets a pull request take workflow files. A run whose stored request holds `deliveryWorkflowFiles: true`
+//! ([`takes_workflow_files`]) reads [`block_for`]: its pull request takes files under `.github/workflows/`, and a root `buildspec.yml`
+//! stays refused.
 
 use crate::direct::dox::{Made, short};
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{
-    DIRECT_AGENT_ID, DirectDelivery, DirectDeliveryKind, REPOSITORY_REFUSES, check_delivery,
-    delivery_to_say,
+    DIRECT_AGENT_ID, DirectDelivery, DirectDeliveryKind, HELD_BACK_FOLDER, REPOSITORY_REFUSES,
+    check_delivery, delivery_to_say,
 };
 
 /// The first words of the block: the harness names itself as the writer.
@@ -55,12 +62,29 @@ pub const HEADING: &str = "How this run delivers (written by the harness):";
 /// The block for `delivery`. `None` for an unknown delivery, and for a member the protocol's own check refuses: such a value is never
 /// written into a prompt.
 pub fn block(delivery: Option<&DirectDelivery>) -> Option<String> {
+    block_for(delivery, false)
+}
+
+/// Issue 1319: whether the delivery of the run whose stored request is `request` takes files under `.github/workflows/`: the request's
+/// `deliveryWorkflowFiles`, which control-api writes from the user's `run.delivery_workflow_files` or the stage's
+/// `HAMH_DELIVERY_WORKFLOW_FILES`, and which the delivery plan reads for the bundle validator. A zip takes such files whatever it says.
+pub fn takes_workflow_files(request: &StartDirectRunRequest) -> bool {
+    request.delivery_workflow_files == Some(true)
+}
+
+/// [`block`] for a pull request that takes workflow files when `workflow_files` is set (issue 1319, [`takes_workflow_files`]): the block
+/// says that the pull request takes files under `.github/workflows/` and refuses a root `buildspec.yml`. A zip run reads its own block.
+pub fn block_for(delivery: Option<&DirectDelivery>, workflow_files: bool) -> Option<String> {
     let d = delivery.filter(|d| check_delivery(d))?;
     let [workflows, buildspec] = REPOSITORY_REFUSES;
     match (d.kind, d.repo.as_deref()) {
         (DirectDeliveryKind::Zip, _) => Some(format!(
             "{HEADING} this run delivers only a zip. A zip takes files under `{workflows}` and a root `{buildspec}`, so add such a file \
              when the task asks for it, and name each one you add in your last message."
+        )),
+        (DirectDeliveryKind::PullRequest, Some(repo)) if workflow_files => Some(format!(
+            "{HEADING} this run delivers a pull request to {repo}. This pull request takes files under `{workflows}`; name each you add \
+             in your last message. It refuses a run that adds, changes or removes a root `{buildspec}`: the run ends blocked."
         )),
         (DirectDeliveryKind::PullRequest, Some(repo)) => Some(format!(
             "{HEADING} this run delivers a pull request to {repo}. Such a delivery refuses a run that adds, changes or removes a file \
@@ -123,6 +147,9 @@ pub struct Pushed {
     pub run: String,
     /// The run this one follows, whose pull request the delivery continues.
     pub follows: Option<String>,
+    /// Issue 1319: the run's pull request takes files under `.github/workflows/` ([`takes_workflow_files`] of the stored request): the block
+    /// says so in its own words ([`block_for`]). It rides here because the run's `Pushed` reaches both places a session starts.
+    pub workflow_files: bool,
 }
 
 /// A run id as a prompt may name it: 26 ASCII letters and digits.
@@ -136,7 +163,16 @@ impl Pushed {
         run_id_ok(run).then(|| Pushed {
             run: run.to_string(),
             follows: follows.filter(|f| run_id_ok(f)).map(str::to_string),
+            workflow_files: false,
         })
+    }
+
+    /// This `Pushed` with the run's pull request taking workflow files when `on` is set (issue 1319, [`takes_workflow_files`]).
+    pub fn with_workflow_files(self, on: bool) -> Pushed {
+        Pushed {
+            workflow_files: on,
+            ..self
+        }
     }
 }
 
@@ -156,6 +192,11 @@ pub fn pushed_sentence(delivery: &DirectDelivery, pushed: &Pushed) -> Option<Str
          `harness/{run}` and opens the pull request itself; `harness/{run}/{DIRECT_AGENT_ID}` is only this checkout's name, and that \
          delivery is the harness's step, no NOT DONE item."
     );
+    // Issue 1319: where a change held back from the delivery is kept, so that the end commit takes it and nothing is lost with the session.
+    s.push_str(&format!(
+        " Keep a change you hold back under `{HELD_BACK_FOLDER}` (own path or one patch), never outside the work tree, so the branch and \
+         zip hold it; `run.delivery_workflow_files` or `HAMH_DELIVERY_WORKFLOW_FILES` lets a pull request take workflow files."
+    ));
     if let Some(old) = &pushed.follows {
         s.push_str(&format!(
             " As a follow-up of run {old}, the pull request goes into the destination of run {old}'s pull request when that one is merged \
@@ -179,7 +220,22 @@ pub fn block_all(
     made: Option<&Made>,
     pushed: Option<&Pushed>,
 ) -> Option<String> {
-    let mut parts = vec![block(delivery)?];
+    block_all_for(
+        delivery,
+        made,
+        pushed,
+        pushed.is_some_and(|p| p.workflow_files),
+    )
+}
+
+/// [`block_all`] with the block of a pull request that takes workflow files when `workflow_files` is set ([`block_for`], issue 1319).
+pub fn block_all_for(
+    delivery: Option<&DirectDelivery>,
+    made: Option<&Made>,
+    pushed: Option<&Pushed>,
+    workflow_files: bool,
+) -> Option<String> {
+    let mut parts = vec![block_for(delivery, workflow_files)?];
     parts.extend(made.and_then(starter_sentence));
     parts.extend(
         delivery
@@ -205,7 +261,24 @@ pub fn with_block_all(
     pushed: Option<&Pushed>,
     prompt: &str,
 ) -> String {
-    match block_all(delivery, made, pushed) {
+    with_block_all_for(
+        delivery,
+        made,
+        pushed,
+        pushed.is_some_and(|p| p.workflow_files),
+        prompt,
+    )
+}
+
+/// [`with_block_all`] with [`block_all_for`] (issue 1319).
+pub fn with_block_all_for(
+    delivery: Option<&DirectDelivery>,
+    made: Option<&Made>,
+    pushed: Option<&Pushed>,
+    workflow_files: bool,
+    prompt: &str,
+) -> String {
+    match block_all_for(delivery, made, pushed, workflow_files) {
         Some(b) => format!("{b}\n\n{prompt}"),
         None => prompt.to_string(),
     }

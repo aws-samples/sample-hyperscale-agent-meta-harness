@@ -44,6 +44,7 @@ Facts the harness computed:
 5 Every line this review rewrites needs a test that fails when it is reverted. A test of text in a data file or a document pins only what holds for every valid file (a key, a path that exists), never its wording, and each new assertion must pass after every edit the repository's README or AGENTS.md documents for that file: try each such edit once in a scratch worktree. Never edit the work tree for a try and never write a script that loops over files or reverts: revert one change at a time in a scratch worktree that holds your work and run only the focused test command for it. Time that command once on your unchanged work; then run each try as timeout <limit> <the test command>, with a limit you choose from that time, and say the measured time and the limit in your final message. A try that reaches the limit goes into your final message as a NOT RUN line, never as a pass; go on.
 6 Claims: list each claim in your commit messages, docs and last message and prove it with a command you ran now, or remove it.
 Checks: run the checks for the modules you touched and for the scripts, tests and callers that use them; do not build or test the whole workspace of a large project. Before your final message, run the full test suite of every package this review changed (a crate, module or library). A check goes into your final message as a NOT RUN line only when this session cannot run it, such as a program or an access it lacks; outside a point 5 try, a lack of time is never a reason.
+When this review changes a file outside .ham/, run every check of the run's goal again on your final commit (the numbered MEASURABLE checks of its goal card, as its VERIFY does, when the run has one), even when a goal check builds or tests the whole workspace, and write a new VERIFY table for that commit in your final message: each check with its command, its exit code and its last output line; a check goes into that table as NOT RUN only when this session cannot run it.
 Scratch worktrees live outside the repository: remove them (git worktree remove, then git worktree prune) when you finish. Fix what you find, rerun the checks, commit in new commits (do not rewrite commits that exist), and give the final message stating only what you ran and saw; end it with any closing line that the run's rules ask of every message that ends a prompt.
 ";
 
@@ -408,6 +409,30 @@ impl DirectReview {
         ))
     }
 
+    /// The sentence about the goal checks of the delivered head (issue 1293): when paths outside `.ham/` differ between the head the round
+    /// began at and the delivered head, goal checks that ran before the round ran on an earlier head. It says that the heads differ (the
+    /// delivered sentence before it gives the count, so the line does not repeat it), and names the round's last message only as the place
+    /// where a VERIFY table of the final commit would be, if the round gave one: the paths that differ hold what the work turn left
+    /// uncommitted too, and the round may have been sent a prompt that asks for no such table, so the harness never says that the message
+    /// holds the goal checks. A round that failed or was cancelled has no such message: the sentence ends after its first part, and the
+    /// round's own sentence in [`sentence_for`](Self::sentence_for) says the rest. `None` when the record holds no such count above zero
+    /// or no commit before (the same record [`delivered_sentence`](Self::delivered_sentence) reads). A fact the harness read from git, never a
+    /// claim about the work.
+    pub fn goal_checks_sentence(&self) -> Option<String> {
+        self.delivered_changed_path_count.filter(|n| *n > 0)?;
+        self.commit_before.as_ref()?;
+        // Issue 1293: the delivered sentence before this line gives the count of the paths; this line says only that the heads differ.
+        let head = "Goal checks that ran before the round ran on an earlier head: the delivered head differs, outside .ham/, from the head \
+             the round began at."
+            .to_string();
+        Some(match self.result.as_deref() {
+            Some(REVIEW_FAILED | REVIEW_CANCELLED) => head,
+            _ => format!(
+                "{head} A VERIFY table for the final commit, if the round gave one, is in the round's last message."
+            ),
+        })
+    }
+
     /// The one or two sentences EVIDENCE.md and the card carry. They say what the round was and what it did, and claim nothing about the work:
     /// no word of [`crate::direct::BANNED_CLAIM_WORDS`].
     pub fn sentence(&self) -> String {
@@ -492,6 +517,10 @@ impl DirectReview {
         if let Some(d) = self.delivered_sentence() {
             s.push(' ');
             s.push_str(&d);
+        }
+        if let Some(g) = self.goal_checks_sentence() {
+            s.push(' ');
+            s.push_str(&g);
         }
         match self.result.as_deref() {
             Some(REVIEW_FAILED) => {

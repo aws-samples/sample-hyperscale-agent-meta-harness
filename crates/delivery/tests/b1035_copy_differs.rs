@@ -155,6 +155,7 @@ fn req(w: &World, head: &str, d: DirectEvidence) -> PackageRequest {
         head_sha: head.into(),
         objective: "Write the kata's modules with their tests".into(),
         target: DeliveryTarget::PullRequest,
+        workflow_files: false,
         pr_url: None,
         direct: d,
     }

@@ -2064,3 +2064,101 @@ async fn i757_put_run_index_sets_the_ticket_key_once_and_a_plain_start_names_non
     .await;
     assert_eq!(got[0].external_ref.as_ref(), Some(&ticket));
 }
+
+/// Review of issue 1281 (finding 5): the image protocol of a run is one consistent GetItem of the Run item that projects the one attribute
+/// run-session writes (`imageProtocol`); an item without it, and no item, read as none recorded.
+#[tokio::test]
+async fn dnew_r45bfix_the_image_protocol_of_a_run_is_one_projected_consistent_read() {
+    let r = replay(vec![
+        (200, r#"{"Item": {"imageProtocol": {"S": "1.83.0"}}}"#),
+        (200, r#"{"Item": {}}"#),
+        (200, "{}"),
+    ]);
+    let store = ddb(&r);
+    assert_eq!(
+        store.image_protocol_of(RUN).await.unwrap().as_deref(),
+        Some("1.83.0")
+    );
+    assert_eq!(store.image_protocol_of(RUN).await.unwrap(), None);
+    assert_eq!(store.image_protocol_of(RUN).await.unwrap(), None);
+    let b = &bodies(&r)[0];
+    assert_eq!(b["ConsistentRead"], true);
+    assert_eq!(
+        b["Key"],
+        json!({"PK": {"S": format!("RUN#{RUN}")}, "SK": {"S": "META"}})
+    );
+    assert_eq!(b["ProjectionExpression"], "#image");
+    assert_eq!(
+        b["ExpressionAttributeNames"],
+        json!({"#image": "imageProtocol"})
+    );
+}
+
+/// Second review of issue 1281, finding 1: the switch a message asks for is stored before the ledger admits the message, as one PutItem
+/// without a condition: the put of a new message replaces a switch an earlier attempt of the same id left (one the service took back, or
+/// one with another model) and hands it out again.
+#[tokio::test]
+async fn dnew_r45bfixfix_a_switch_is_put_whole_over_an_earlier_attempt() {
+    use harness_protocol::api::internal::PendingControl;
+    use harness_protocol::store::ControlItem;
+    let r = replay(vec![(200, "{}")]);
+    let c = ControlItem {
+        run_id: RUN.into(),
+        agent_id: "direct".into(),
+        control_id: "01K5ZQ4T8M3N6P7R9S0V1W2X71".into(),
+        control: PendingControl::SwitchModel {
+            message_id: "01K5ZQ4T8M3N6P7R9S0V1W2X71".into(),
+            model: "global.anthropic.claude-sonnet-5-5".into(),
+        },
+        created_at: "2026-12-11T15:00:00Z".into(),
+        delivered_at: None,
+    };
+    ddb(&r).replace_control(&c).await.unwrap();
+    let b = &bodies(&r)[0];
+    assert!(b.get("ConditionExpression").is_none(), "{b}");
+    assert_eq!(
+        b["Item"]["SK"]["S"],
+        "CTRL#direct#01K5ZQ4T8M3N6P7R9S0V1W2X71"
+    );
+    assert_eq!(b["Item"]["control"]["M"]["kind"]["S"], "switchModel");
+    assert!(b["Item"].get("deliveredAt").is_none(), "{b}");
+}
+
+/// Second review of issue 1281, finding 1: the switch of a message the ledger does not hold is taken back: one UpdateItem marks it handed out,
+/// so worker-api never hands it out (its read skips a control with `deliveredAt`); a control that is not there is no error.
+#[tokio::test]
+async fn dnew_r45bfixfix_a_switch_is_taken_back_by_marking_it_handed_out() {
+    let r = replay(vec![(200, "{}"), (400, CCF)]);
+    let s = ddb(&r);
+    assert!(
+        s.retire_control(RUN, "direct", "01K5ZQ4T8M3N6P7R9S0V1W2X71")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !s.retire_control(RUN, "direct", "01K5ZQ4T8M3N6P7R9S0V1W2X71")
+            .await
+            .unwrap()
+    );
+    let b = &bodies(&r)[0];
+    assert_eq!(
+        b["Key"],
+        json!({"PK": {"S": format!("RUN#{RUN}")}, "SK": {"S": "CTRL#direct#01K5ZQ4T8M3N6P7R9S0V1W2X71"}})
+    );
+    assert_eq!(b["UpdateExpression"], "SET deliveredAt = :at");
+    assert_eq!(b["ConditionExpression"], "attribute_exists(PK)");
+}
+
+/// Issue 1281: a take-back the table does not answer (a service fault, not a failed condition) is the store's unavailability, so the route
+/// logs that the switch was not taken back; only a control that is not there answers `false`.
+#[tokio::test]
+async fn dnew_r45bfixfixfix_a_take_back_the_table_does_not_answer_is_unavailable() {
+    let fault =
+        r#"{"__type":"com.amazonaws.dynamodb.v20120810#InternalServerError","message":"boom"}"#;
+    let r = replay(vec![(500, fault)]);
+    let e = ddb(&r)
+        .retire_control(RUN, "direct", "01K5ZQ4T8M3N6P7R9S0V1W2X71")
+        .await
+        .unwrap_err();
+    assert!(matches!(e, StoreError::Unavailable(_)), "{e:?}");
+}

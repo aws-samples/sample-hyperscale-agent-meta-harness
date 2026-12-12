@@ -328,6 +328,15 @@ pub enum PendingControl {
     /// changes nothing, so it repeats until agentd claims the message (`POST /internal/message-claim`). An agentd built before 1.38.0 sets the
     /// item aside (`lenient_pending`) and acts on the rest of the list.
     Message(MessageNotice),
+    /// Protocol 1.86.0 (issue 1281): the user asked, with the message `message_id`, that the run's next turn run on `model` (a catalog id of
+    /// one of the run's routes, on the run's approved list). control-api puts it as a control item before the ledger admits the message; agentd
+    /// switches the engine session to the model before the prompt that carries that message and records the switch with the class `requested`. An agentd
+    /// built before 1.86.0 sets the item aside (`lenient_pending`).
+    #[serde(rename_all = "camelCase")]
+    SwitchModel {
+        message_id: String,
+        model: String,
+    },
 }
 
 /// Splits a list of raw controls into the ones this build can read and the ones it cannot (a future `kind`, an unknown `action`), in

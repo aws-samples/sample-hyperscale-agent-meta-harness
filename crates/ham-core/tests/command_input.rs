@@ -42,6 +42,7 @@ fn say_takes_the_run_and_the_text() {
             no_wait: false,
             next: false,
             now: false,
+            model: None,
         }
     );
 }

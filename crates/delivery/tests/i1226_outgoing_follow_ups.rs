@@ -149,6 +149,8 @@ impl World {
             source_ref: None,
             follow_up: None,
             aim_base: None,
+            workflow_files: false,
+            workflow_base: None,
         }
     }
     fn package(&self, message: &str) -> PackageRequest {

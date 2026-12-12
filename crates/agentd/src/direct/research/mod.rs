@@ -37,6 +37,7 @@ use crate::BoxFuture;
 use crate::direct::compat;
 use crate::direct::context::ContextDir;
 use crate::direct::hooks::{DirectHook, HookEnv, Shutdown, StartupCtx, SummaryCtx};
+use crate::direct::loopback::{self, ClosedPorts};
 use crate::direct::research::api::{Server, Shared, Stats};
 use crate::direct::research::client::Client;
 use crate::direct::research::place::Placer;
@@ -97,6 +98,8 @@ enum Probe {
 pub struct ResearchHook {
     settings: Settings,
     parts: Option<Parts>,
+    /// Ports closed to the engine beside its policy's (tests; issue 1323): the bind never hands the server one of them.
+    closed: ClosedPorts,
     running: Mutex<Option<Running>>,
     /// The `research` member for `summary.json`: set when research was decided, copied by `on_summary`.
     note: Mutex<Option<DirectResearchNote>>,
@@ -122,6 +125,7 @@ impl ResearchHook {
         Self {
             settings,
             parts: None,
+            closed: ClosedPorts::none(),
             running: Mutex::new(None),
             note: Mutex::new(None),
         }
@@ -132,9 +136,17 @@ impl ResearchHook {
         Self {
             settings,
             parts: Some(parts),
+            closed: ClosedPorts::none(),
             running: Mutex::new(None),
             note: Mutex::new(None),
         }
+    }
+
+    /// The same module, whose bind also treats these ports as closed to the engine (tests; issue 1323).
+    #[must_use]
+    pub fn with_closed_ports(mut self, closed: ClosedPorts) -> Self {
+        self.closed = closed;
+        self
     }
 
     fn parts_for(&self, env: &HookEnv) -> Result<Parts, String> {
@@ -232,7 +244,9 @@ impl ResearchHook {
             None => self.settings.clone(),
         };
         let placer = Arc::new(Placer::open(&context, &env.run_id, run_settings.clone())?);
-        let listener = bind(self.settings.port).await?;
+        // `127.0.0.1:<port>`, else a free port the engine may connect to (issue 1323).
+        let closed = ctx.closed_ports().or(self.closed.clone());
+        let listener = loopback::bind_with(self.settings.port, &closed, "research", open).await?;
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
         let shared = Shared::new(
             client,
@@ -268,18 +282,9 @@ impl ResearchHook {
     }
 }
 
-/// `127.0.0.1:<port>`, else any free port on 127.0.0.1.
-async fn bind(port: u16) -> Result<tokio::net::TcpListener, String> {
-    let first = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
-    match first {
-        Ok(l) => Ok(l),
-        Err(e) if port != 0 && e.kind() == std::io::ErrorKind::AddrInUse => {
-            tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .map_err(|e| format!("research: {}", e.kind()))
-        }
-        Err(e) => Err(format!("research: {}", e.kind())),
-    }
+/// The research API's one listener: `127.0.0.1:<port>`. The fallback is the shared one ([`loopback::bind_with`], issue 1323).
+async fn open(port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    tokio::net::TcpListener::bind(("127.0.0.1", port)).await
 }
 
 impl DirectHook for ResearchHook {

@@ -364,6 +364,7 @@ pub fn deps(w: &World) -> Deps<&World, &World, &World> {
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
+        workflow_files: false,
     }
 }
 

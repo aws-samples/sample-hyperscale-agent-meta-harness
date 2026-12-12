@@ -187,6 +187,35 @@ pub trait Store: Send + Sync {
         &self,
         control: &ControlItem,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    /// Issue 1281: queues the control whole, over one of the same id that an earlier attempt left (the
+    /// switch of a message whose earlier admission failed, perhaps with another model), so it is handed out again. A store that cannot
+    /// replace puts it as [`Self::put_control`] does and keeps one that is there.
+    fn replace_control(
+        &self,
+        control: &ControlItem,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            match self.put_control(control).await {
+                Ok(()) | Err(StoreError::Conflict) => Ok(()),
+                Err(e) => Err(e),
+            }
+        }
+    }
+    /// Issue 1281: takes a queued control back by marking it handed out (`deliveredAt`), so the internal API
+    /// never hands it out; `false` when there is no such control. A store that cannot reports itself unavailable.
+    fn retire_control(
+        &self,
+        run_id: &str,
+        agent_id: &str,
+        control_id: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let _ = (run_id, agent_id, control_id);
+        async {
+            Err(StoreError::Unavailable(
+                "this store cannot take a control back".into(),
+            ))
+        }
+    }
     /// One event of one shard by id (protocol 1.37.0, the user correction path: the answer route proves the question exists). A store
     /// that has not implemented it reports itself unavailable.
     fn get_event(
@@ -200,6 +229,17 @@ pub trait Store: Send + Sync {
                 "this store reads no single event".into(),
             ))
         }
+    }
+    /// Issue 1281: the protocol of the worker image a run's sessions run on, as run-session records it on the Run item
+    /// (the attribute `imageProtocol`, issue 1247, which `RunItem` does not type): one consistent `GetItem` of that one attribute. `None` when
+    /// none is recorded (a run whose first session was not pinned yet, a stage before the record). Defaults to `None`: a store that keeps no
+    /// such record answers as for this build.
+    fn image_protocol_of(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send {
+        let _ = run_id;
+        async { Ok(None) }
     }
     /// One queued control by its id (protocol 1.37.0): the answer route compares a repeated answer with the stored one.
     fn get_control(
@@ -894,6 +934,9 @@ pub struct Deps<S, B, E> {
     /// The stage's own default model for the second engine:
     /// `None` leaves that engine's rows as the list marks them.
     pub opencode_default_model: Option<String>,
+    /// Issue 1319: the stage's setting `HAMH_DELIVERY_WORKFLOW_FILES` (`direct::workflow_files_from_lookup`): `true` lets the delivery of
+    /// every repository run of the stage take files under `.github/workflows/`. `false`, the default, leaves it to the run's own member.
+    pub workflow_files: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

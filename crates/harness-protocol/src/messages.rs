@@ -218,11 +218,18 @@ pub struct SendMessageRequest {
     pub mode: MessageMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirms: Option<ConfirmHeld>,
+    /// Protocol 1.86.0 (issue 1281): the catalog id of a model the run's next turn runs on (`ham say <runId> --model <id|alias>`). It must be
+    /// one of the run's routes and, when the run has an approved list ([`crate::model_choice`]), a model on it: control-api refuses another
+    /// with 422 and one sentence that names the model and the list, and stores nothing. Absent (the default) is left out, so a message without
+    /// it is byte for byte one of 1.85.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 impl SendMessageRequest {
     /// SHA-256 (hex) over what a retry must repeat: the mode, the confirmed message and session, and the text, each field prefixed with its
-    /// length. The id is the key, not payload.
+    /// length, and (protocol 1.86.0) the model a message asks for, after the text, only when it asks for one. The id is the key, not
+    /// payload; a message without a model digests as it did before the member existed.
     pub fn payload_sha256(&self) -> String {
         let (cid, cep) = self
             .confirms
@@ -231,13 +238,17 @@ impl SendMessageRequest {
         // Length-prefixed fields: an epoch is an engine's session id and may hold a line break, so a separator alone could not tell
         // where a field ends.
         let mode = self.mode.word();
-        let canonical = format!(
-            "{}:{mode}\n{}:{cid}\n{}:{cep}\n{}",
+        let head = format!(
+            "{}:{mode}\n{}:{cid}\n{}:{cep}\n",
             mode.len(),
             cid.len(),
-            cep.len(),
-            self.text
+            cep.len()
         );
+        // The text is the last field and carries no length; with a model the text is length-prefixed too, so no text can end like a model.
+        let canonical = match &self.model {
+            None => format!("{head}{}", self.text),
+            Some(m) => format!("{head}{}:{}\n{}:{m}", self.text.len(), self.text, m.len()),
+        };
         Sha256::digest(canonical.as_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -256,6 +267,8 @@ pub enum MessageInputError {
     TextTooLong { bytes: usize },
     #[error("confirms must name another message (a ULID) and the session the user was shown")]
     BadConfirm,
+    #[error("model must be a model id of 1 to 128 letters, digits and . - _ / :")]
+    BadModel,
 }
 
 /// The checks of a send that need no store: the id, the text and the confirmation's shape.
@@ -275,6 +288,13 @@ pub fn validate_send(req: &SendMessageRequest) -> Result<(), MessageInputError> 
         && (!is_ulid(&c.message_id) || c.message_id == req.message_id || c.epoch.trim().is_empty())
     {
         return Err(MessageInputError::BadConfirm);
+    }
+    if req
+        .model
+        .as_deref()
+        .is_some_and(|m| !crate::model_choice::is_model_id(m))
+    {
+        return Err(MessageInputError::BadModel);
     }
     Ok(())
 }

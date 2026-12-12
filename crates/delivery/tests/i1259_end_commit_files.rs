@@ -189,6 +189,7 @@ fn req(w: &World, d: DirectEvidence) -> PackageRequest {
         head_sha: w.head.clone(),
         objective: "Add pct(a, b)".into(),
         target: DeliveryTarget::PullRequest,
+        workflow_files: false,
         pr_url: None,
         direct: d,
     }
@@ -486,6 +487,8 @@ fn push_req(head: &str, description: &str) -> PushPrRequest {
         source_ref: None,
         follow_up: None,
         aim_base: None,
+        workflow_files: false,
+        workflow_base: None,
     }
 }
 

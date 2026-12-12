@@ -93,7 +93,8 @@ pub enum Rule {
     NoProgress,
     /// The loop stopped again and again and nothing changed.
     DeadLoop,
-    /// The model called the completion tool but its round did not end with a message.
+    /// The model called the completion tool but its round did not end completed with a message (issue 1324: the stop names the round's
+    /// own error, else its status, else that it had no message).
     Unfinished,
     /// The goal left the state file and the model never completed it.
     Cleared,
@@ -138,6 +139,35 @@ pub fn fit_quote(line: &str, room: usize) -> String {
         }
     };
     format!("{kept}…")
+}
+
+/// Issue 1324: the most characters of a round's error that the stop of `unfinished-claim` quotes (the observer plugin writes at most 300).
+pub const MAX_ROUND_ERROR_CHARS: usize = 200;
+
+/// Issue 1324: a round's error as the stop of `unfinished-claim` quotes it: secret shapes hidden (`harness_core::refusal::redact`; the
+/// session's own secret values are hidden again where the stop leaves the module), on one line with its white space joined, a sentence
+/// break inside it written `; ` and a double quote `'` (the label rule ends the reason at the first `. `, and the quote stays one),
+/// with no closing period, and cut by [`fit_quote`] to [`MAX_ROUND_ERROR_CHARS`]. `None` for an error that is blank, or that holds a
+/// word the product never uses for a run (`banned_claim_word`: the label would lose its reason), so the stop names the status alone.
+pub fn round_error_words(error: &str) -> Option<String> {
+    let redacted = harness_core::refusal::redact(error);
+    let one_line = redacted
+        .chars()
+        .map(|c| match c {
+            '"' => '\'',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(". ", "; ");
+    let words = one_line.trim_end_matches(['.', ' ']);
+    if words.is_empty() || harness_protocol::direct::banned_claim_word(words).is_some() {
+        return None;
+    }
+    Some(fit_quote(words, MAX_ROUND_ERROR_CHARS))
 }
 
 /// An end of the run chosen by the harness, with the words that say so.
@@ -434,10 +464,20 @@ impl Machine {
             return Decision::Wait;
         };
         if end.status != "completed" {
-            let detail = format!(
-                "The harness ended the run: {} called the goal-complete tool, but its round ended {}.",
-                self.limits.who, end.status
-            );
+            // Issue 1324: the round's own error, when its record carries one, so the stop says what failed and not only its status. The
+            // run's label (120 characters of the reason) and the card's headline (160) show the start of it: where they cut inside the
+            // quote they close it with the ellipsis inside (`harness_stop_reason` in harness-protocol, `goal_card::cut_closing_quote`), and
+            // the detail and the run's `statusReason` keep the whole error.
+            let detail = match end.error.as_deref().and_then(round_error_words) {
+                Some(error) => format!(
+                    "The harness ended the run: {} called the goal-complete tool, but its round ended {} with the error \"{error}\".",
+                    self.limits.who, end.status
+                ),
+                None => format!(
+                    "The harness ended the run: {} called the goal-complete tool, but its round ended {}.",
+                    self.limits.who, end.status
+                ),
+            };
             return self.take_brake(Rule::Unfinished, detail);
         }
         if end.text.trim().is_empty() {

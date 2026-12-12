@@ -1145,6 +1145,9 @@ pub enum ModelError {
     /// The chosen model needs provider data sharing and the run has it off.
     #[error(transparent)]
     NeedsSharing(#[from] SharingRefusal),
+    /// Issue 1281: the chosen model is not on the run's approved list (`run.allowed_models`): the sentence the stage refuses it with.
+    #[error("{sentence}")]
+    NotAllowed { sentence: String },
 }
 
 /// The model for a run: `flag` (an explicit `--model` value, even an empty one), else `prefs.env`, else `prefs.config`, else the

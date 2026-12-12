@@ -173,7 +173,12 @@ mod i1247_older_worker;
 
 mod i1286_no_end_record;
 
+mod i1319_workflow_files_plan;
+
+mod i1324_unfinished_claim_reason;
+
 mod i277v_chain;
+
 mod i524g_codex_words;
 
 mod i762_risk_model;

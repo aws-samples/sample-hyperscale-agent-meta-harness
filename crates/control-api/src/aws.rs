@@ -1146,6 +1146,46 @@ impl Store for DynamoStore {
         }
     }
 
+    async fn replace_control(&self, control: &ControlItem) -> Result<(), StoreError> {
+        self.client
+            .put_item()
+            .table_name(&self.table)
+            .set_item(Some(item_of(control)?))
+            .send()
+            .await
+            .map_err(unavailable)?;
+        Ok(())
+    }
+
+    async fn retire_control(
+        &self,
+        run_id: &str,
+        agent_id: &str,
+        control_id: &str,
+    ) -> Result<bool, StoreError> {
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::control_sk(agent_id, control_id)))
+            .update_expression("SET deliveredAt = :at")
+            .condition_expression("attribute_exists(PK)")
+            .expression_attribute_values(":at", s(crate::ids::now_rfc3339()))
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(true),
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|se| se.is_conditional_check_failed_exception()) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+
     async fn get_event(
         &self,
         run_id: &str,
@@ -1177,6 +1217,26 @@ impl Store for DynamoStore {
     ) -> Result<Option<ControlItem>, StoreError> {
         self.get(keys::run_pk(run_id), keys::control_sk(agent_id, control_id))
             .await
+    }
+
+    async fn image_protocol_of(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+        let out = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::META))
+            .consistent_read(true)
+            .projection_expression("#image")
+            .expression_attribute_names("#image", "imageProtocol")
+            .send()
+            .await
+            .map_err(unavailable)?;
+        Ok(out.item.and_then(|item| {
+            item.get("imageProtocol")
+                .and_then(|v| v.as_s().ok())
+                .cloned()
+        }))
     }
 
     async fn rearm_control(

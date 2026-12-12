@@ -11,7 +11,7 @@ use agentd::direct::driver::{DriverEnd, NoProbe, PromptPlan, run_direct_prompt};
 use agentd::direct::failover::{
     FailoverPlan, FailoverRecord, OUTAGE_NOTICE_AFTER_S, ProbeAnswer, Route, RouteProbe,
 };
-use agentd::direct::hooks::{DirectHook, Event, Hooks, LadderEvent};
+use agentd::direct::hooks::{DirectHook, Event, Hooks, LadderEvent, TurnEnd, TurnVote};
 use agentd::direct::retry::{
     RESUME_PROMPT, RESUME_PROMPT_INTERRUPTED, RetryPolicy, prompt_with_retry,
     prompt_with_retry_from,
@@ -2987,4 +2987,309 @@ fn i1151_the_opencode_pin_is_the_release_the_block_was_read_on() {
         Some("refusal")
     );
     assert_eq!(agentd::engine::config::content_filter_stop("cline"), None);
+}
+
+// ---- issue 1281, the review: a switch the user asks for with a message --------------------------------------------
+// A module asks, at each turn end, for the next model of its list the way an events response hands out control-api's `switchModel`
+// control (`Hooks::controls`), and votes the next prompt; with its list spent it votes nothing and the run ends. The driver applies the
+// request before that prompt (`driver::apply_requested_model`).
+
+struct Asker {
+    hooks: Mutex<Option<Hooks>>,
+    asks: Mutex<VecDeque<String>>,
+}
+
+impl DirectHook for Asker {
+    fn name(&self) -> &'static str {
+        "asker"
+    }
+
+    fn on_turn_end<'a>(&'a self, _end: &'a TurnEnd<'a>) -> agentd::BoxFuture<'a, TurnVote> {
+        Box::pin(async move {
+            let next = self.asks.lock().unwrap().pop_front();
+            let hooks = self.hooks.lock().unwrap().clone();
+            match (next, hooks) {
+                (Some(model), Some(h)) => {
+                    h.controls(&[PendingControl::SwitchModel {
+                        message_id: "01M5A2R7K3C9XJ4D8E6F000001".into(),
+                        model,
+                    }]);
+                    TurnVote::Prompt("Go on with the parser.".into())
+                }
+                _ => TurnVote::Done,
+            }
+        })
+    }
+}
+
+/// A run of `plan` whose user asks for the models `asks`, one at each turn end, on an engine that starts on `first`.
+async fn asked(script: Script, plan: PromptPlan, first: &'static str, asks: &[&str]) -> Run {
+    let asker = Arc::new(Asker {
+        hooks: Mutex::new(None),
+        asks: Mutex::new(asks.iter().map(ToString::to_string).collect()),
+    });
+    let hooks = Hooks::new(vec![asker.clone() as Arc<dyn DirectHook>]);
+    *asker.hooks.lock().unwrap() = Some(hooks.clone());
+    let (client, wire, prompts) = engine(script, first);
+    let activity = Activity::new();
+    let mut client = client.with_activity(activity.clone());
+    let rec = EventRecorder::new("run1", "direct");
+    let mut collector = DirectCollector::new(rec.clone()).with_hooks(hooks);
+    let end = run_direct_prompt(&mut client, &mut collector, &activity, &plan, &NoProbe).await;
+    // The cycle of the module and its set: broken here so nothing outlives the run.
+    *asker.hooks.lock().unwrap() = None;
+    Run {
+        end,
+        wire,
+        prompts,
+        rec,
+    }
+}
+
+fn refusals(run: &Run) -> Vec<String> {
+    events_of(run, "notify")
+        .into_iter()
+        .filter(|v| v["reason"] == "model_refused")
+        .map(|v| v["detail"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+fn one_sentence(s: &str) {
+    assert!(
+        s.ends_with('.') && !s.contains(". ") && !s.contains('\n'),
+        "not one sentence: {s}"
+    );
+}
+
+/// Finding 7: a run admits up to 100 messages, and summary.json lists at most `MAX_DIRECT_SWITCHES` (96) switches: past them the
+/// summary validator refuses the summary. A requested switch with the list full is refused in one sentence, as the ladder holds there.
+#[tokio::test(start_paused = true)]
+async fn dnew_r45bfix_a_requested_switch_past_the_switch_limit_is_refused_in_one_sentence() {
+    use harness_protocol::direct::MAX_DIRECT_SWITCHES;
+    let asks: Vec<&str> = (0..=MAX_DIRECT_SWITCHES)
+        .map(|i| if i % 2 == 0 { OPUS_GLOBAL } else { OPUS_US })
+        .collect();
+    let run = asked(Script::new(Vec::new()), plan(four()), OPUS_US, &asks).await;
+    assert_eq!(
+        run.end.switches.len(),
+        MAX_DIRECT_SWITCHES,
+        "the switches the summary can list, and not one more"
+    );
+    assert!(
+        run.end.switches.iter().all(|s| s.class == "requested"),
+        "{:?}",
+        run.end.switches.first()
+    );
+    assert_eq!(set_calls(&run).len(), MAX_DIRECT_SWITCHES);
+    let words = refusals(&run);
+    assert_eq!(words.len(), 1, "{words:?}");
+    assert!(
+        words[0].contains(&MAX_DIRECT_SWITCHES.to_string()) && words[0].contains(OPUS_GLOBAL),
+        "{words:?}"
+    );
+    one_sentence(&words[0]);
+    // Every message still went out: only the switch is refused, and the last prompt runs on the model of the last switch.
+    let models = models_by_prompt(&run);
+    assert_eq!(models.len(), MAX_DIRECT_SWITCHES + 2);
+    assert_eq!(models.last().map(String::as_str), Some(OPUS_US));
+}
+
+fn sol_plan(routes: Vec<Route>) -> PromptPlan {
+    PromptPlan {
+        model: SOL_US.into(),
+        ..plan(routes)
+    }
+}
+
+/// Finding 6: a session on a vendor whose encrypted reasoning is bound to its Region (openai, `region_bound.json`) never moves to a route
+/// that may serve from another Region: the ladder screens such routes out, and a requested switch to one (a `global.` profile)
+/// is refused in one sentence; the run stays on its model.
+#[tokio::test(start_paused = true)]
+async fn dnew_r45bfix_a_requested_switch_from_a_region_bound_session_to_a_global_route_is_refused()
+{
+    let routes = vec![route(SOL_US), route(SONNET_GLOBAL), route(OPUS_US)];
+    let run = asked(
+        Script::new(Vec::new()),
+        sol_plan(routes),
+        SOL_US,
+        &[SONNET_GLOBAL],
+    )
+    .await;
+    assert!(set_calls(&run).is_empty(), "{:?}", set_calls(&run));
+    assert!(run.end.switches.is_empty(), "{:?}", run.end.switches);
+    assert_eq!(models_by_prompt(&run), [SOL_US, SOL_US]);
+    let words = refusals(&run);
+    assert_eq!(words.len(), 1, "{words:?}");
+    assert!(
+        words[0].contains(SONNET_GLOBAL) && words[0].contains(SOL_US),
+        "{words:?}"
+    );
+    one_sentence(&words[0]);
+}
+
+/// Second review of issue 1281, finding 4: the Region refusal compares a model with a Region, not a model with a model.
+#[tokio::test(start_paused = true)]
+async fn dnew_r45bfixfix_the_region_refusal_says_the_conversation_is_bound_to_its_region() {
+    let routes = vec![route(SOL_US), route(SONNET_GLOBAL), route(OPUS_US)];
+    let run = asked(
+        Script::new(Vec::new()),
+        sol_plan(routes),
+        SOL_US,
+        &[SONNET_GLOBAL],
+    )
+    .await;
+    assert_eq!(
+        refusals(&run),
+        [format!(
+            "Model {SONNET_GLOBAL} may serve from another Region, and the conversation on {SOL_US} is bound to its Region, so the run stays on {SOL_US}."
+        )]
+    );
+}
+
+/// The guard of finding 6: the same session moves to a route in its own Region (`us.` to `us.`), as the ladder would.
+#[tokio::test(start_paused = true)]
+async fn dnew_r45bcov_a_requested_switch_from_a_region_bound_session_within_its_region_is_made() {
+    let routes = vec![route(SOL_US), route(SONNET_GLOBAL), route(OPUS_US)];
+    let run = asked(
+        Script::new(Vec::new()),
+        sol_plan(routes),
+        SOL_US,
+        &[OPUS_US],
+    )
+    .await;
+    assert_eq!(set_calls(&run), [OPUS_US]);
+    assert_eq!(models_by_prompt(&run), [SOL_US, OPUS_US]);
+    assert_eq!(run.end.switches.len(), 1);
+    assert_eq!(run.end.switches[0].kind, DirectSwitchKind::Model);
+    assert!(refusals(&run).is_empty());
+}
+
+// ---- issue 1281, the review: the branches of a requested switch no test reached --------------------------------------
+
+/// A requested model that is no route of the run is refused in one sentence that names the routes, and nothing is switched.
+#[tokio::test(start_paused = true)]
+async fn dnew_r45bcov_a_requested_model_that_is_no_route_is_refused_in_one_sentence() {
+    let run = asked(
+        Script::new(Vec::new()),
+        plan(four()),
+        OPUS_US,
+        &["us.example.no-such-model"],
+    )
+    .await;
+    assert!(set_calls(&run).is_empty());
+    assert!(run.end.switches.is_empty());
+    let words = refusals(&run);
+    assert_eq!(
+        words,
+        [harness_protocol::model_choice::not_a_route_sentence(
+            "us.example.no-such-model",
+            &[
+                OPUS_US.into(),
+                OPUS_GLOBAL.into(),
+                SONNET_GLOBAL.into(),
+                SOL_US.into()
+            ]
+        )]
+    );
+    one_sentence(&words[0]);
+}
+
+/// A run without routes (no failover) has its own model as its one route: a request for another is refused with that model named.
+#[tokio::test(start_paused = true)]
+async fn dnew_r45bcov_a_request_on_a_run_without_routes_names_its_own_model() {
+    let mut p = plan(four());
+    p.failover = None;
+    let run = asked(Script::new(Vec::new()), p, OPUS_US, &[SONNET_GLOBAL]).await;
+    assert!(set_calls(&run).is_empty());
+    assert_eq!(
+        refusals(&run),
+        [harness_protocol::model_choice::not_a_route_sentence(
+            SONNET_GLOBAL,
+            &[OPUS_US.into()]
+        )]
+    );
+}
+
+/// A requested model off the run's approved list is refused with the list's sentence (the routes hold only approved models; the list
+/// is the plan's words), and nothing is switched.
+#[tokio::test(start_paused = true)]
+async fn dnew_r45bcov_a_requested_model_off_the_list_is_refused_with_the_list_sentence() {
+    let mut p = plan(four());
+    if let Some(f) = p.failover.as_mut() {
+        f.allowed_models = vec![OPUS_US.into()];
+    }
+    let run = asked(Script::new(Vec::new()), p, OPUS_US, &[SOL_US]).await;
+    assert!(set_calls(&run).is_empty());
+    assert_eq!(
+        refusals(&run),
+        [harness_protocol::model_choice::not_allowed_sentence(
+            SOL_US,
+            &[OPUS_US.into()]
+        )]
+    );
+}
+
+/// A requested model the engine does not take is refused in one sentence with the engine's reason; the run stays on its model and no
+/// switch is recorded.
+#[tokio::test(start_paused = true)]
+async fn dnew_r45bcov_a_requested_model_the_engine_refuses_leaves_the_run_on_its_model() {
+    let mut script = Script::new(Vec::new());
+    script.setting = Setting::Refuse(vec![SONNET_GLOBAL]);
+    let run = asked(script, plan(four()), OPUS_US, &[SONNET_GLOBAL]).await;
+    assert_eq!(set_calls(&run), [SONNET_GLOBAL]);
+    assert!(run.end.switches.is_empty());
+    assert_eq!(models_by_prompt(&run), [OPUS_US, OPUS_US]);
+    let words = refusals(&run);
+    assert_eq!(words.len(), 1, "{words:?}");
+    assert!(
+        words[0].starts_with(&format!(
+            "The engine did not take model {SONNET_GLOBAL}, so the run stays on {OPUS_US}"
+        )),
+        "{words:?}"
+    );
+}
+
+/// A request for the model the session is on switches nothing and records nothing; a request for the same model's other profile is a
+/// switch of the kind `route`, and that model is the preferred route of the later prompts.
+#[tokio::test(start_paused = true)]
+async fn dnew_r45bcov_a_request_for_the_model_it_is_on_switches_nothing_and_its_other_profile_is_a_route()
+ {
+    let run = asked(
+        Script::new(Vec::new()),
+        plan(four()),
+        OPUS_US,
+        &[OPUS_US, OPUS_GLOBAL],
+    )
+    .await;
+    assert_eq!(set_calls(&run), [OPUS_GLOBAL]);
+    assert_eq!(run.end.switches.len(), 1);
+    assert_eq!(run.end.switches[0].kind, DirectSwitchKind::Route);
+    assert_eq!(run.end.switches[0].class, "requested");
+    assert_eq!(run.end.final_model.as_deref(), Some(OPUS_GLOBAL));
+    assert_eq!(models_by_prompt(&run), [OPUS_US, OPUS_US, OPUS_GLOBAL]);
+    assert!(refusals(&run).is_empty());
+}
+
+/// The approved list of the stored request, checked again by the worker: a list that breaks the one check and a run whose own model is off
+/// it end the run before any model call, in words that name the problem; a list that holds the model, and no list, pass it on.
+#[test]
+fn dnew_r45bcov_the_worker_checks_the_approved_list_of_the_stored_request_again() {
+    use agentd::direct::request::allowed_models;
+    let start = |list: &[&str]| -> harness_protocol::api::v1::StartDirectRunRequest {
+        serde_json::from_value(json!({
+            "prompt": "Fix the parser", "target": {"mode": "s3-only"}, "model": OPUS_US, "allowedModels": list
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        allowed_models(&start(&[OPUS_GLOBAL, SONNET_GLOBAL]), OPUS_US).unwrap(),
+        [OPUS_GLOBAL, SONNET_GLOBAL]
+    );
+    assert!(allowed_models(&start(&[]), OPUS_US).unwrap().is_empty());
+    assert_eq!(
+        allowed_models(&start(&[SONNET_GLOBAL]), OPUS_US).unwrap_err(),
+        harness_protocol::model_choice::not_allowed_sentence(OPUS_US, &[SONNET_GLOBAL.into()])
+    );
+    let e = allowed_models(&start(&[OPUS_US, OPUS_US]), OPUS_US).unwrap_err();
+    assert!(e.contains("twice"), "{e}");
 }

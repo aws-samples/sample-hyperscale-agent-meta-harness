@@ -450,7 +450,14 @@ fn every_option_a_command_accepts_is_in_its_help_and_nothing_else_is_offered() {
         (
             "say",
             vec!["say", RUN],
-            set(&["--request", "--no-wait", "--text", "--now", "--next"]),
+            set(&[
+                "--request",
+                "--no-wait",
+                "--text",
+                "--now",
+                "--next",
+                "--model",
+            ]),
         ),
         (
             "new-session",

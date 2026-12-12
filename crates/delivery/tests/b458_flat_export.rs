@@ -102,6 +102,7 @@ impl World {
             target,
             source_run_ids: Vec::new(),
             flatten,
+            workflow_files: false,
         }
     }
     /// The verified bundle the validator left in the bucket, fetched into a fresh bare repository.
@@ -355,6 +356,8 @@ async fn b458_push_pr_and_the_packager_deliver_the_export_with_the_base_as_its_o
             source_ref: None,
             follow_up: None,
             aim_base: None,
+            workflow_files: false,
+            workflow_base: None,
         })
         .await
         .unwrap();

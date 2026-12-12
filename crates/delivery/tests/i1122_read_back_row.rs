@@ -103,6 +103,7 @@ async fn evidence_md(record: Option<&str>, head_source: HeadSource) -> String {
         head_sha: w.head.clone(),
         objective: "Swap the operands".into(),
         target: Default::default(),
+        workflow_files: false,
         pr_url: None,
         direct: evidence(head_source),
     };

@@ -357,6 +357,10 @@ struct Run {
     claim_unsure: bool,
     /// Messages that were voted as a prompt (or taken over), so a repeated claim of one is never sent a second time.
     handled: HashSet<String>,
+    /// Issue 1281: the messages a `switchModel` control names. Such a message never rides the resume of the
+    /// retry ladder ([`DirectHook::on_resume`]), whose prompt runs on the ladder's model: it goes out as a prompt of its own, before which
+    /// the driver switches the session.
+    switching: HashSet<String>,
     /// Interrupt messages whose cancel the engine did not acknowledge: demoted to `next`, the claim kept across the restart of the engine,
     /// and sent first in the new session.
     demoted: HashSet<String>,
@@ -513,6 +517,7 @@ impl MessagesHook {
                     owed: Vec::new(),
                     claim_unsure: false,
                     handled: HashSet::new(),
+                    switching: HashSet::new(),
                     demoted: HashSet::new(),
                     told: HashSet::new(),
                     behind: VecDeque::new(),
@@ -2054,7 +2059,24 @@ impl DirectHook for MessagesHook {
         }
     }
 
+    /// Issue 1281: the message the next prompt carries is the one this module voted (a turn end, the seal,
+    /// the first prompt) and whose prompt has not gone out yet; the driver switches to the model that message asked for, and to no other.
+    fn carried_message(&self) -> Option<Option<String>> {
+        Some(self.inner.lock().voted.as_ref().map(|m| m.id.clone()))
+    }
+
     fn on_controls(&self, controls: &[PendingControl]) {
+        // Issue 1281: the messages that ask for a model, for the resume below. The set is bounded like the queue's memory of ids.
+        {
+            let mut st = self.inner.lock();
+            for c in controls {
+                if let PendingControl::SwitchModel { message_id, .. } = c
+                    && st.switching.len() < 4096
+                {
+                    st.switching.insert(message_id.clone());
+                }
+            }
+        }
         // A Cancel wins over everything in its batch and after it. The messages arrive as `PendingControl::Message` notices (protocol
         // 1.38.0): they name a message and never carry its text.
         let cancel = controls.iter().any(|c| matches!(c, PendingControl::Cancel));
@@ -2222,6 +2244,8 @@ impl DirectHook for MessagesHook {
                     || st.sealed
                     || st.terminal
                     || st.closing
+                    // Issue 1281: a message that asks for a model goes out as a prompt of its own, on that model.
+                    || st.queue.peek().is_some_and(|n| st.switching.contains(&n.id))
                 {
                     return None;
                 }

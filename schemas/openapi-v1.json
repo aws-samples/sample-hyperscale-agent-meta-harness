@@ -2842,6 +2842,13 @@
             "$ref": "#/components/schemas/MessageMode",
             "default": "next"
           },
+          "model": {
+            "description": "Protocol 1.86.0 (issue 1281): the catalog id of a model the run's next turn runs on (`ham say <runId> --model <id|alias>`). It must be\none of the run's routes and, when the run has an approved list ([`crate::model_choice`]), a model on it: control-api refuses another\nwith 422 and one sentence that names the model and the list, and stores nothing. Absent (the default) is left out, so a message without\nit is byte for byte one of 1.85.0.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "text": {
             "type": "string"
           }
@@ -3033,6 +3040,13 @@
         "additionalProperties": false,
         "description": "`POST /v1/direct/runs` (with an `Idempotency-Key` header; protocol 1.29.0): the run passes the user's prompt,\nunchanged, to Cline on ONE model, with the user's rules and no planner, roles, gates or evaluator of the harness. Served\nonly by the `direct` stage. A member that is not here is refused, not ignored.",
         "properties": {
+          "allowedModels": {
+            "description": "Protocol 1.86.0 (issue 1281): the models the run may use, as the user approved them (`run.allowed_models`). A model is on the list when\nthe list names it or another route of it (`crate::model_choice::allows`). control-api refuses a start whose model is not on it (422\n`model-not-allowed`, one sentence that names the model and the list) and a message that asks for such a model; the worker leaves every\nroute that is not on it out of the run's failover routes. [`crate::model_choice::check_allowed_models`] is the one check of `ham`,\ncontrol-api (400 `invalid-allowed-models`) and the worker. Empty (the default) approves every model and is left out, so a request\nwithout it is byte for byte one of 1.85.0.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "attachments": {
             "description": "Protocol 1.38.0: files of the user's own that Cline reads as context, written by agentd read-only into\n`context/attachments/` outside the work tree. No limit on the number of items or their size; [`crate::direct::check_attachments`] is the one\nvalidator of `ham`, control-api and agentd. The request as a whole is held to [`crate::direct::MAX_REQUEST_BYTES`]. Empty (the default, and what an old client sends) is left out of the stored request.",
             "items": {
@@ -3102,6 +3116,13 @@
           },
           "deliveryNote": {
             "description": "Protocol 1.62.0: `false` switches off the harness's block on how the run delivers, from the user's `run.delivery_note`. The\nworker otherwise writes the block before the first prompt of every session and of a fresh chat inside a session. With `false` the engine\nis told nothing about the delivery and the first words it reads are the ones of protocol 1.60.0. Absent (the default) and `true` leave\nthe block on; only `false` is ever sent or stored, so a request that keeps the default is byte for byte the request of protocol 1.61.0.\nThe worker reads the member of the stored request ([`crate::direct::delivery_to_say`]); a worker image that predates the member refuses\na stored request that holds it, and tells the engine nothing about the delivery of a request that does not.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "deliveryWorkflowFiles": {
+            "description": "Protocol 1.86.0 (issue 1319): `true` lets the delivery of a run to a repository take files under `.github/workflows/`: the bundle\nvalidator delivers such a change and reports it, the pull request description and EVIDENCE.md name each file, and the worker tells\nthe engine that the pull request takes them. The root `buildspec.yml` stays refused. `ham` sends it for the user's\n`run.delivery_workflow_files = true`; control-api stores `true` when the request or the stage's `HAMH_DELIVERY_WORKFLOW_FILES` says\nso for a repository target, and stores no member otherwise (`false`, absent, a zip run). So a request and a stored request that keep\nthe default are byte for byte those of the version before. A stage that predates the member refuses a request that holds it.",
             "type": [
               "boolean",
               "null"
@@ -3755,7 +3776,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.85.0"
+    "version": "1.86.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

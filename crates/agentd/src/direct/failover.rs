@@ -402,6 +402,13 @@ pub fn crosses_region(from: &Route, to: &Route) -> bool {
         .any(|k| matches!(k, PairKind::CrossProfile | PairKind::CrossRegion))
 }
 
+pub fn off_list_note(from: &str, model: &str, allowed: &[String]) -> String {
+    format!(
+        "The content filter blocked the response and no model of {from} was left; the other vendor's model {model} is not on this run's approved model list ({}), so the run did not move to it.",
+        allowed.join(", ")
+    )
+}
+
 /// Issue 135: the detail of a switch record with the reason routes were left out: the failure first, then `; ` and the note, the failure cut
 /// so that the whole holds at most [`harness_protocol::direct::MAX_DIRECT_DETAIL_CHARS`] characters.
 pub fn detail_with_note(detail: &str, note: &str) -> String {
@@ -461,6 +468,8 @@ pub struct LadderPolicy {
     /// Issue 277: when no model of the blocked vendor is left, the session moves to the next vendor's model of the chain. `false` (the request's
     /// `contentFilterOtherVendor: false`, the user's `run.content_filter_other_vendor`) keeps today's stop there.
     pub other_vendor: bool,
+    /// The step to another vendor never opens a model the list leaves out ([`Ladder::take_off_list_note`]).
+    pub allowed_models: Vec<String>,
     /// Issue 1198: a content filter at `xhigh` or `max` first gets one more try on the same model at `high`. `false` (the request's
     /// `contentFilterLowerEffort: false`, the user's `run.content_filter_lower_effort`) answers it as issue 1151 says at once.
     pub lower_effort: bool,
@@ -486,6 +495,7 @@ impl LadderPolicy {
             idle_timeout_retries: harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES,
             content_filter_switch: true,
             other_vendor: true,
+            allowed_models: Vec::new(),
             lower_effort,
             region_bound_vendors: region_bound_vendors(),
             region_rules: region_rules().to_vec(),
@@ -600,6 +610,7 @@ pub struct Ladder {
     chain_note: Option<String>,
     /// Issue 277: the vendors the step to another vendor already went to in this ladder.
     chain_vendors_tried: Vec<String>,
+    off_list_note: Option<String>,
 }
 
 fn class_word(c: RetryClass) -> &'static str {
@@ -718,6 +729,7 @@ impl Ladder {
             filter_prefer: None,
             chain_note: None,
             chain_vendors_tried: Vec::new(),
+            off_list_note: None,
         }
     }
 
@@ -1088,11 +1100,27 @@ impl Ladder {
             .filter_map(|(i, s)| s.chain_pos.map(|p| (p, i)))
             .collect();
         members.sort_unstable();
-        let Some(&(_, at)) = members.iter().find(|(_, i)| {
-            vendor_of(&self.slots[*i].route.id).is_some_and(|v| {
-                !blocked.contains(&v) && !self.chain_vendors_tried.iter().any(|t| t == v)
+        let open: Vec<usize> = members
+            .iter()
+            .map(|(_, i)| *i)
+            .filter(|i| {
+                vendor_of(&self.slots[*i].route.id).is_some_and(|v| {
+                    !blocked.contains(&v) && !self.chain_vendors_tried.iter().any(|t| t == v)
+                })
             })
-        }) else {
+            .collect();
+        // Issue 1281: a model the run's approved list leaves out is never opened; when no member of the chain is on the list, the stop says
+        // which model the step would have taken.
+        let allowed = &self.policy.allowed_models;
+        let Some(at) = open
+            .iter()
+            .copied()
+            .find(|i| harness_protocol::model_choice::allows(allowed, &self.slots[*i].route.id))
+        else {
+            if let Some(first) = open.first() {
+                self.off_list_note =
+                    Some(off_list_note(from, &self.slots[*first].route.id, allowed));
+            }
             return false;
         };
         let id = self.slots[at].route.id.clone();
@@ -1108,6 +1136,10 @@ impl Ladder {
             "the content filter blocked the response and no model of {from} was left, so the run moved to another vendor's model ({vendor})"
         ));
         true
+    }
+
+    pub fn take_off_list_note(&mut self) -> Option<String> {
+        self.off_list_note.take()
     }
 
     /// Issue 277: the words of the step to another vendor since the last call, for the detail of the next switch record ([`detail_with_note`]);
@@ -1318,6 +1350,9 @@ pub struct FailoverPlan {
     /// Issue 1151: the models the content filter blocked earlier in the engine session ([`FailoverRecord::blocked_models`]); every route
     /// of each is out from this plan's first prompt on.
     pub blocked: Vec<String>,
+    /// Issue 1281: the run's approved model list (`StartDirectRunRequest.allowedModels`); empty approves every model. The routes are
+    /// already the approved ones; the list is kept for the words of a refused request ([`harness_protocol::model_choice`]).
+    pub allowed_models: Vec<String>,
     pub probe: Option<Arc<dyn RouteProbe>>,
 }
 
@@ -1342,6 +1377,7 @@ impl FailoverPlan {
             region_bound_vendors: region_bound_vendors(),
             region_rules: region_rules().to_vec(),
             blocked: Vec::new(),
+            allowed_models: Vec::new(),
             probe: None,
         }
     }
@@ -1369,10 +1405,39 @@ impl FailoverPlan {
         self
     }
 
+    /// Issue 1281: the plan with the route `model_id` first, the run's preferred route from then on: the model the user asked for with a
+    /// message. `None`, or an id that is no route of the plan, leaves the order as it is.
+    pub fn preferring(mut self, model_id: Option<&str>) -> Self {
+        if let Some(i) = model_id.and_then(|m| self.routes.iter().position(|r| r.id == m))
+            && i > 0
+        {
+            let r = self.routes.remove(i);
+            self.routes.insert(0, r);
+        }
+        self
+    }
+
     /// The plan with the models the content filter blocked earlier in the engine session (issue 1151).
     pub fn blocking(mut self, ids: &[String]) -> Self {
         self.blocked = ids.to_vec();
         self
+    }
+
+    /// Issue 1281: whether this plan's Region rule keeps a session on `from` off `to`, the screen the
+    /// ladder applies: `from` is a route of a vendor of [`FailoverPlan::region_bound_vendors`]
+    /// and that vendor's row of [`FailoverPlan::region_rules`] refuses the move ([`RegionRule::refuses`]). A requested switch is held to it.
+    pub fn region_refuses(&self, from: &Route, to: &Route) -> bool {
+        let Some(vendor) = vendor_of(&from.id)
+            .filter(|v| self.region_bound_vendors.iter().any(|b| b.as_str() == *v))
+        else {
+            return false;
+        };
+        self.region_rules
+            .iter()
+            .find(|r| r.vendor == vendor)
+            .copied()
+            .unwrap_or(RegionRule::unmeasured(""))
+            .refuses(from, to)
     }
 
     /// The ladder over these routes, with the user's resume policy on the preferred one.
@@ -1382,6 +1447,7 @@ impl FailoverPlan {
         policy.idle_timeout_retries = self.idle_timeout_retries;
         policy.content_filter_switch = self.content_filter_switch;
         policy.other_vendor = self.other_vendor;
+        policy.allowed_models = self.allowed_models.clone();
         policy.region_bound_vendors = self.region_bound_vendors.clone();
         policy.region_rules = self.region_rules.clone();
         policy.return_dwell = self.return_dwell;
@@ -1447,6 +1513,11 @@ pub struct FailoverRecord {
     pub waited_s: u64,
     /// When the current stretch with every route down began; `None` while a pass is running.
     pub outage_since: Option<tokio::time::Instant>,
+    /// Issue 1281: the model the user asked for with a message, once the engine took it: the run's preferred route from then on
+    /// ([`FailoverPlan::preferring`]). A fresh session starts on the run's first model and moves back to it before its first prompt.
+    pub preferred: Option<String>,
+    /// Issue 1281: a model to move the session to before the next prompt without a new request: the preferred model after a fresh session.
+    pub reapply: Option<String>,
     /// What the stage in progress learned; the caller starts a stage with [`FailoverRecord::begin_stage`].
     pub stage: StageFacts,
     /// Which early warnings of the session's disks are on: one notice per crossing, for the whole run.

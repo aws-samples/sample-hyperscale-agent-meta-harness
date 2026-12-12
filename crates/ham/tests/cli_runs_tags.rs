@@ -274,6 +274,7 @@ async fn json_adds_tags_only_to_a_row_that_has_the_member() {
             "name",
             "nameSource",
             "tags",
+            "title",
             "model",
             "lastActivity",
             "outcome",
@@ -284,11 +285,12 @@ async fn json_adds_tags_only_to_a_row_that_has_the_member() {
     assert_eq!(
         keys(&runs[0]),
         want,
-        "the summary's members, the name's two, tags and the row's model, last activity and outcome; nothing else"
+        "the summary's members, the name's two, tags and the row's title (issue 1299), model, last activity and outcome; nothing else"
     );
     assert_eq!(runs[0]["model"], "Claude Sonnet 5.5");
     assert_eq!(runs[0]["lastActivity"], "2026-10-20T12:50:00Z");
     assert_eq!(runs[0]["outcome"], "Cline reported done");
+    assert_eq!(runs[0]["title"], "Prompt title");
     // An empty list is an answer and stays; a row without the member has none.
     assert_eq!(runs[1]["tags"], json!([]));
     assert!(runs[2].get("tags").is_none());

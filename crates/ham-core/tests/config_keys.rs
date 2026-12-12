@@ -92,6 +92,12 @@ fn non_defaults() -> Vec<(&'static str, &'static str, String)> {
         ("run.runway_ask_hours", "6", "6".into()),
         ("run.same_ticket", "refuse", "refuse".into()),
         ("run.watch_session", "fleet-a", "fleet-a".into()),
+        (
+            "run.allowed_models",
+            "opus, sonnet",
+            "us.anthropic.claude-opus-5-5, global.anthropic.claude-sonnet-5-5".into(),
+        ),
+        ("run.delivery_workflow_files", "on", "true".into()),
     ]
 }
 
@@ -107,8 +113,8 @@ fn all_set() -> Config {
 fn unset_of_each_new_key_leaves_the_other_sixteen_alone() {
     let full = all_set();
     // `run.copy_every_seconds` is not in the list: it cannot be set beside `run.copy_every_minutes` (tests/b823_copy_seconds_key.rs).
-    assert_eq!(non_defaults().len(), 68);
-    assert_eq!(KEYS.len(), 69);
+    assert_eq!(non_defaults().len(), 70);
+    assert_eq!(KEYS.len(), 71);
     for (key, _, printed) in non_defaults() {
         assert_eq!(
             get_key(&full, key).unwrap().as_deref(),

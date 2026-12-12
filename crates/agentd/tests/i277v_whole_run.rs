@@ -272,3 +272,71 @@ async fn i277v_a_refused_us_route_of_gpt_6_2_sol_moves_to_its_global_route() {
             .contains("another vendor's model")
     );
 }
+
+/// The newest stop digest the run wrote, as JSON.
+fn last_stop_digest(d: &Direct) -> serde_json::Value {
+    let bytes = (1..=20)
+        .filter_map(|n| {
+            d.aws.get(&agentd::direct::audit_key(
+                direct_support::RUN,
+                &format!("stop-digest-{n}.json"),
+            ))
+        })
+        .next_back()
+        .expect("the run wrote a stop digest");
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// The approved list names the other vendor's model: the step happens as it does without a list.
+#[tokio::test(flavor = "multi_thread")]
+async fn i277v_i1281_the_step_goes_to_the_other_vendors_model_when_the_approved_list_names_it() {
+    let d = Direct::start(Opts {
+        allowed_models: vec![OPUS_US, SONNET_GL, SOL2_US],
+        ..opts("content_filter_twice_then_done", "cline")
+    })
+    .await;
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{}", d.engine_trace());
+    assert_eq!(models_asked(&d), [SONNET_GL, SOL2_US]);
+    let s = d.summary();
+    assert_eq!(s.outcome, DirectOutcome::ReportedDone, "{}", s.label);
+    assert_eq!(s.final_model.as_deref(), Some(SOL2_US));
+}
+
+/// The approved list leaves the other vendor's model out: no step, the run stops as a content filter with no next model does, and the
+/// stop digest and the run's detail say that the other vendor's model is not on the approved list.
+#[tokio::test(flavor = "multi_thread")]
+async fn i277v_i1281_no_step_to_a_model_off_the_approved_list_and_the_stop_says_so() {
+    let d = Direct::start(Opts {
+        allowed_models: vec![OPUS_US, SONNET_GL],
+        ..opts("content_filter_twice_then_done", "cline")
+    })
+    .await;
+    d.invoke().await;
+    assert_eq!(
+        models_asked(&d),
+        [SONNET_GL],
+        "never a model off the approved list"
+    );
+    assert_eq!(d.prompts_received().len(), 2);
+    let s = d.summary();
+    assert_eq!(
+        s.outcome,
+        DirectOutcome::StoppedProviderError,
+        "{}",
+        s.label
+    );
+    assert_eq!(s.switches.len(), 1, "{:?}", s.switches);
+    let words = "is not on this run's approved model list";
+    let detail = s.detail.clone().unwrap_or_default();
+    assert!(
+        detail.contains(words) && detail.contains(SOL2_US),
+        "the run's detail: {detail}"
+    );
+    let digest = last_stop_digest(&d);
+    let said = digest["harness"]["detail"].as_str().unwrap_or_default();
+    assert!(
+        said.contains(words) && said.contains(SOL2_US),
+        "the stop digest: {digest}"
+    );
+}

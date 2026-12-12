@@ -64,8 +64,8 @@ validates profiles.
   `envRemove` removes `AWS_BEARER_TOKEN_BEDROCK`, `OPENAI_API_KEY` and `CODEX_API_KEY`. Its `hiddenPaths` is `.codex/**`, the folder of a
   project's Codex layers; it joins the union, so it is hidden from the runs of every engine. Its `[mcp]` table names
   `{dataDir}/settings/codex-tools.json`, `templates/mcp-codex.json` (a Codex `mcp_servers` entry: `url`, `enabled`, `tool_timeout_sec = 120`)
-  and 16,000 characters. The rows are QG-X: `K0-X`, `K1-X`, `K3-X`, `K5-X`, `K6-X`, `K7-X`, `K10-X`, `K13-X`, `K16-X`, with `K0-X`, `K5-X` and
-  `K16-X` local. The file makes `codex` a known engine name in every build, but Codex is not selectable until `engine/catalog/models.json`
+  and 16,000 characters. The rows are QG-X: `K0-X`, `K1-X`, `K3-X`, `K5-X`, `K6-X`, `K7-X`, `K10-X`, `K13-X`, `K16-X`, with `K0-X` and `K5-X`
+  local and `K16-X` live (issue 1310). The file makes `codex` a known engine name in every build, but Codex is not selectable until `engine/catalog/models.json`
   has Codex rows with passing smoke records (control-api `supported_engines`), and the client lists it as not available
   (`crates/ham-core/src/engines.rs`). agentd's Codex arm (`crates/agentd/src/engine/codex/`) writes the session's `config.toml` and its
   kill-switch table requires its keys and `CODEX_ACP_PROMPT_SUGGESTIONS=false` in every Codex launch.

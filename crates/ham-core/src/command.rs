@@ -35,6 +35,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "clone",
     "push",
     "link",
+    "tag",
     "emptied",
     "doctor",
     "rules",
@@ -106,6 +107,13 @@ pub enum Command {
         ticket: crate::ticket::TicketRef,
         probes: bool,
     },
+    /// `ham runs --q <text> [--probes]` (issue 1299): only the runs the list's server filter `q` passes, newest first, read from every
+    /// backend with that filter. `q` is the text as the service reads it (blanks collapsed, checked by [`crate::run_index::RunFilter`]).
+    /// No runway: the list is a search, not the deployment's queue.
+    RunsMatching {
+        q: String,
+        probes: bool,
+    },
     /// `ham watch [<runId>] [--no-download] [--once]`: follows the run (the newest when none is named) until it ends and downloads its zip.
     Watch {
         run_id: Option<String>,
@@ -172,6 +180,14 @@ pub enum Command {
     Link {
         run_id: String,
     },
+    /// `ham tag <runId> <tag>...` (issue 1315): one edit of the person's tags on one run, with the words and rules of `/tag`: `kind:value`,
+    /// `+kind:value` or a bare word adds, `-kind:value` removes. `add` and `remove` hold the tags in their normal form, each once; the parser
+    /// refuses a line that `/tag` would refuse ([`TAG_USAGE`] when it holds no tag).
+    Tag {
+        run_id: String,
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
     /// `ham doctor [--catalog-max-age <hours>]`: the setup checks. With the option, a newest model smoke record older than that many whole
     /// hours (1 or more) is a warning; without it the age is only stated.
     /// The registry's usage text for `doctor` stays empty on purpose, so that `/doctor` keeps running at once
@@ -199,6 +215,8 @@ pub enum Command {
         no_wait: bool,
         next: bool,
         now: bool,
+        /// Issue 1281: `--model <id|alias>`: the run's next turn runs on this model (a message; `--next` unless `--now` is given).
+        model: Option<String>,
     },
     /// Issue 1233: `ham say <runId> --status`: the messages the user sent to the run, each with the state and the reason the control plane
     /// stored, also after the run has ended. It reads and sends nothing.
@@ -818,6 +836,39 @@ fn check_start_tags(raw: &[String]) -> Result<Vec<String>, String> {
         .map_err(|e| format!("--tag: {}", start_tag_refusal(&e)))
 }
 
+/// Issue 1315: the form of `ham tag`, the text of the refusal of a line that holds no tag.
+pub const TAG_USAGE: &str = "ham tag <runId> <tag>... adds kind:value (or a bare word, a topic) and removes -kind:value on one run; the kinds are project, topic and tech";
+
+/// Issue 1315: the words of `ham tag` read as `/tag` reads its line ([`crate::runtag::edit::parse_tag_words`], whose refusal names no tag,
+/// as `/tag` shows it) and checked as `/tag` checks them before it sends anything ([`crate::runtag::edit::apply_edit`] on a run with no tags).
+/// A tag of that check shaped like a credential, or one with control or invisible characters, is never repeated
+/// ([`crate::runtag::edit::start_tag_refusal`]).
+fn tag_command(
+    run_id: String,
+    adds: &[String],
+    removals: &[String],
+) -> Result<Command, ParseError> {
+    use crate::runtag::edit::{TagState, apply_edit, parse_tag_words, start_tag_refusal};
+    if adds.is_empty() && removals.is_empty() {
+        return err(TAG_USAGE);
+    }
+    let line = adds
+        .iter()
+        .chain(removals)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let words = parse_tag_words(&line)
+        .map_err(|reason| ParseError(format!("ham tag: {}", reason.message())))?;
+    apply_edit(&TagState::default(), "", &words.add, &words.remove)
+        .map_err(|e| ParseError(format!("ham tag: {}", start_tag_refusal(&e))))?;
+    Ok(Command::Tag {
+        run_id,
+        add: words.add,
+        remove: words.remove,
+    })
+}
+
 /// Whether a start is a new run or a follow-up (`ham continue`): the options are the same, the target and the base are not.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartMode {
@@ -1297,6 +1348,18 @@ fn parse_start_mode(
     })
 }
 
+/// Issue 1299: the text of `ham runs --q` as the list's server filter reads it ([`crate::run_index::RunFilter::from_params`]): blanks
+/// collapsed, refused when it is empty, holds a control character or is longer than the service searches, so a usage error says so before
+/// any call.
+fn runs_query(text: &str) -> Result<String, ParseError> {
+    let params = BTreeMap::from([("q".to_string(), text.to_string())]);
+    match crate::run_index::RunFilter::from_params(&params) {
+        Ok(crate::run_index::RunFilter { q: Some(q), .. }) => Ok(q),
+        Ok(_) => err("--q needs text to search for, such as a key on the first line of a prompt"),
+        Err(e) => err(format!("--q: {}", e.0)),
+    }
+}
+
 /// Parses the positional and option tokens of a subcommand against its flag table.
 struct Sub {
     positional: Vec<String>,
@@ -1653,6 +1716,8 @@ struct Answer {
     next: bool,
     /// `--now`, which only `say` takes (issue 1123).
     now: bool,
+    /// `--model <id|alias>`, which only `say` takes (issue 1281).
+    model: Option<String>,
 }
 
 fn scan_answer(
@@ -1668,6 +1733,7 @@ fn scan_answer(
         no_wait: false,
         next: false,
         now: false,
+        model: None,
     };
     while let Some(tok) = a.next() {
         match tok.as_str() {
@@ -1679,6 +1745,11 @@ fn scan_answer(
             "--no-wait" => out.no_wait = true,
             "--next" if name == "say" => out.next = true,
             "--now" if name == "say" => out.now = true,
+            "--model" if name == "say" => {
+                if out.model.replace(a.value("--model")?).is_some() {
+                    return err("--model is given twice for ham say");
+                }
+            }
             "--text" if text_option => {
                 if out.text_option.replace(a.value("--text")?).is_some() {
                     return err(format!("--text is given twice for ham {name}"));
@@ -1767,13 +1838,20 @@ fn parse_answer(name: &str, a: Args) -> Result<Command, ParseError> {
                     "--request names a question to answer, and --next and --now send a message instead: use one or the other",
                 );
             }
+            // Issue 1281: a model goes with a message, never with an answer: `--next` unless `--now` is given.
+            if s.model.is_some() && request_id.is_some() {
+                return err(
+                    "--request names a question to answer, and --model sends a message that switches the model: use one or the other",
+                );
+            }
             Command::Say {
                 run_id,
                 text,
                 request_id,
                 no_wait,
-                next: s.next,
+                next: s.next || (s.model.is_some() && !s.now),
                 now: s.now,
+                model: s.model.clone(),
             }
         }
         "new-session" => Command::NewSession {
@@ -1891,17 +1969,28 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
     };
     Ok(match name {
         "runs" => {
-            let s = scan(name, a, &["--ref"], &["--probes", "--no-runway"], 0)?;
-            match s.opt("--ref") {
+            let s = scan(name, a, &["--ref", "--q"], &["--probes", "--no-runway"], 0)?;
+            match (s.opt("--ref"), s.opt("--q")) {
+                (Some(_), Some(_)) => {
+                    return err("ham runs takes --q or --ref, not both");
+                }
+                // Issue 1299: the runs the server filter `q` passes; the runway belongs to the whole list.
+                (None, Some(_)) if s.has("--no-runway") => {
+                    return err("ham runs --q prints no runway; leave out --no-runway");
+                }
+                (None, Some(text)) => Command::RunsMatching {
+                    q: runs_query(&text)?,
+                    probes: s.has("--probes"),
+                },
                 // Issue 757: the runs of one ticket; the runway belongs to the whole list.
-                Some(_) if s.has("--no-runway") => {
+                (Some(_), None) if s.has("--no-runway") => {
                     return err("ham runs --ref prints no runway; leave out --no-runway");
                 }
-                Some(k) => Command::TicketRuns {
+                (Some(k), None) => Command::TicketRuns {
                     ticket: crate::ticket::TicketRef::parse(&k).map_err(ParseError)?,
                     probes: s.has("--probes"),
                 },
-                None => Command::Runs {
+                (None, None) => Command::Runs {
                     probes: s.has("--probes"),
                     no_runway: s.has("--no-runway"),
                 },
@@ -2099,6 +2188,31 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
             }
         }
         "link" => Command::Link { run_id: one(a)? },
+        // Issue 1315: a word that starts with one `-` is a removal of `/tag`, never an option; the other words go through `scan` like the
+        // words of any command, so an unknown `--option` is named as one.
+        "tag" => {
+            let (removals, rest): (Vec<String>, Vec<String>) = a.tokens[a.pos..]
+                .iter()
+                .cloned()
+                .partition(|t| t.starts_with('-') && !t.starts_with("--"));
+            let a = Args {
+                tokens: rest,
+                pos: 0,
+            };
+            let s = scan(name, a, &[], &[], 32)?;
+            let run_id = s.pos(0, name, "runId")?;
+            if run_id.is_empty()
+                || run_id.len() > 64
+                || !run_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                return err(
+                    "ham tag takes the run id first (the id ham runs prints), then the tags",
+                );
+            }
+            tag_command(run_id, &s.positional[1..], &removals)?
+        }
         "doctor" => {
             let s = scan(name, a, &["--catalog-max-age"], &[], 0)?;
             Command::Doctor {
@@ -2323,7 +2437,7 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 29] = [
+pub const VALUE_OPTIONS: [&str; 30] = [
     "--read",
     "--tag",
     "--fetch-branch",
@@ -2353,6 +2467,7 @@ pub const VALUE_OPTIONS: [&str; 29] = [
     "--provider-sharing",
     "--ref",
     "--ref-url",
+    "--q",
 ];
 
 /// For each word of `args`: true when it stands as the value of the option before it. `--skills` is a switch of `ham rules init --pack ..`
@@ -2689,6 +2804,12 @@ impl Invocation {
                     push(&["--probes"]);
                 }
             }
+            Command::RunsMatching { q, probes } => {
+                push(&["runs", "--q", q]);
+                if *probes {
+                    push(&["--probes"]);
+                }
+            }
             Command::Watch {
                 run_id,
                 no_download,
@@ -2822,6 +2943,19 @@ impl Invocation {
                 }
             }
             Command::Link { run_id } => push(&["link", run_id]),
+            Command::Tag {
+                run_id,
+                add,
+                remove,
+            } => {
+                push(&["tag", run_id]);
+                for t in add {
+                    push(&[t]);
+                }
+                for t in remove {
+                    push(&[&format!("-{t}")]);
+                }
+            }
             Command::Resume {
                 run_id,
                 all,
@@ -2874,6 +3008,7 @@ impl Invocation {
                 no_wait,
                 next,
                 now,
+                model,
             } => {
                 push(&["say", run_id]);
                 push_text(&mut push, Some(text.as_str()));
@@ -2883,6 +3018,9 @@ impl Invocation {
                 }
                 if *now {
                     push(&["--now"]);
+                }
+                if let Some(m) = model {
+                    push(&["--model", m]);
                 }
             }
             Command::NewSession {

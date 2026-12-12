@@ -52,6 +52,9 @@ pub fn summary_of_zip(path: &Path) -> Option<TestReportSummary> {
 /// The setting that raises the time one command may run.
 pub const LIMIT_KEY: &str = "run.report_command_minutes";
 
+/// The setting that sets the most hours one run may take in all: the run's deadline, which ends a report that is still going (issue 1296).
+pub const RUN_TIME_KEY: &str = harness_protocol::direct::RUN_TIME_SETTING;
+
 /// The words after the label: the sentence of the summary, and for a command that was stopped at its time limit the setting that raises it,
 /// with twice the larger of the limit the command had and the stage's own limit ([`DEFAULT_REPORT_STEP_S`]), in whole minutes, at most the
 /// largest the setting takes. A command is given the step limit or what is left of the report's budget, whichever is less, so one stopped
@@ -63,6 +66,15 @@ pub fn tests_text(summary: &TestReportSummary) -> String {
     let Some(t) = &summary.timed_out else {
         return sentence;
     };
+    // Issue 1296: a stop at the run's deadline is not changed by the limit for one command; the run's longest time is what the line names.
+    if summary.stopped_at_deadline() {
+        if sentence.contains(RUN_TIME_KEY) {
+            return sentence;
+        }
+        return format!(
+            "{sentence} Lengthen the run with `ham config set {RUN_TIME_KEY} <hours>`."
+        );
+    }
     if t.after_s >= MAX_REPORT_STEP_S {
         return sentence;
     }

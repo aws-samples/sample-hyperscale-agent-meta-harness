@@ -105,6 +105,7 @@ async fn evidence_md_with(record: Option<&str>, objective: String) -> String {
         head_sha: w.head.clone(),
         objective,
         target: Default::default(),
+        workflow_files: false,
         pr_url: None,
         direct: evidence(head_source),
     };

@@ -40,6 +40,24 @@ use serde_json::json as value;
 
 const RETRY: &str = "retry with the same Idempotency-Key";
 
+/// Issue 1319: the variable of the stage's setting that lets the delivery of every repository run take files under `.github/workflows/`.
+pub const WORKFLOW_FILES_ENV: &str = "HAMH_DELIVERY_WORKFLOW_FILES";
+
+/// Issue 1319: the stage's setting [`WORKFLOW_FILES_ENV`] as `get` reads it: `on` or `off` in any letter case, with the ASCII whitespace
+/// around it trimmed; unset or empty is off. Any other word is an error that names the variable, so the function does not start on a
+/// setting it would read another way than the deploy wrote it (the deploy and the CDK app take only the two words).
+pub fn workflow_files_from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<bool, String> {
+    let raw = get(WORKFLOW_FILES_ENV).unwrap_or_default();
+    let word = raw
+        .trim_matches(|c: char| c.is_ascii_whitespace())
+        .to_ascii_lowercase();
+    match word.as_str() {
+        "" | "off" => Ok(false),
+        "on" => Ok(true),
+        _ => Err(format!("{WORKFLOW_FILES_ENV}: {raw:?} is not on or off")),
+    }
+}
+
 /// The status of the reasoning-level refusal: 422, like the model check beside it.
 pub const REASONING_REFUSAL_STATUS: u16 = 422;
 
@@ -263,6 +281,18 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
     // The engine of the run and the (engine, model) pair; for a request that names no engine this is the model check it always was.
     if let Some(e) = engine_refusal(catalog, r) {
         return Some(error(e.status, e.code, &e.message));
+    }
+    // Issue 1281: the run's approved model list, the one check of `ham` and the worker, and the run's own model on it: a start outside
+    // it is refused in one sentence that names the model and the list, and nothing is written. A request without a list is as before.
+    if let Err(e) = harness_protocol::model_choice::check_allowed_models(&r.allowed_models) {
+        return Some(error(400, "invalid-allowed-models", &e.to_string()));
+    }
+    if !harness_protocol::model_choice::allows(&r.allowed_models, &r.model) {
+        return Some(error(
+            422,
+            harness_protocol::model_choice::MODEL_NOT_ALLOWED,
+            &harness_protocol::model_choice::not_allowed_sentence(&r.model, &r.allowed_models),
+        ));
     }
     // The list of the engine the run uses; the pair passed `engine_refusal`, so the engine has rows (the default list is the answer of a request that names none).
     let engine_list = catalog
@@ -997,6 +1027,15 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
     if request.content_filter_other_vendor == Some(true) {
         request.content_filter_other_vendor = None;
     }
+    // Issue 1319: whether the delivery of this run to a repository takes files under `.github/workflows/`. The run's own `true` (the user's
+    // `run.delivery_workflow_files`) turns it on, else the stage's setting (`HAMH_DELIVERY_WORKFLOW_FILES`, `Deps::workflow_files`). The
+    // answer is written into the stored request, which the worker's words and the delivery plan both read, as they read the target. Off is
+    // stored as no member, so the stored request of a run that keeps the default is the one of the version before; a zip run stores none
+    // either, because a zip takes such files whatever the setting says. A resume and a retry start the stored request again: its `true`
+    // stays, and a stage whose setting was turned on since gives its runs the member at their next start.
+    let takes = request.delivery_workflow_files == Some(true) || deps.workflow_files;
+    request.delivery_workflow_files =
+        (takes && !matches!(request.target, RunTarget::S3Only)).then_some(true);
     // The worker's memory guard is on with its defaults unless the request says otherwise. What a request says that is the
     // default (`enabled: true`, the default floor, the default interval) is stored as no member, so the stored request of a default run
     // is the one of the protocol version before, which a worker image that predates the member reads. What differs is stored as sent.

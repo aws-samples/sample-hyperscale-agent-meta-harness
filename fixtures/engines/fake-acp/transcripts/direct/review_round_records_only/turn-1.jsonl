@@ -1,0 +1,5 @@
+{"direction": "client", "message": {"id": 3, "jsonrpc": "2.0", "method": "session/prompt", "params": {"prompt": [{"text": "<prompt>", "type": "text"}], "sessionId": "fake-session-0001"}}}
+{"direction": "agent", "message": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "fake-session-0001", "update": {"kind": "edit", "sessionUpdate": "tool_call", "status": "pending", "title": "Edit .ham/work-notes.md", "toolCallId": "fake-call-1"}}}}
+{"direction": "agent", "message": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "fake-session-0001", "update": {"content": [{"newText": "Work turn notes.\n", "oldText": "", "path": "{workspace}/.ham/work-notes.md", "type": "diff"}], "sessionUpdate": "tool_call_update", "status": "completed", "toolCallId": "fake-call-1"}}}}
+{"direction": "agent", "message": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "fake-session-0001", "update": {"content": {"text": "I made a start.", "type": "text"}, "sessionUpdate": "agent_message_chunk"}}}}
+{"direction": "agent", "message": {"id": 3, "jsonrpc": "2.0", "result": {"stopReason": "end_turn"}}}

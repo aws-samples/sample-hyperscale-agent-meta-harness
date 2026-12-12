@@ -10,12 +10,10 @@ use std::time::{Duration, Instant};
 
 const EXE: &str = env!("CARGO_BIN_EXE_agentd");
 
+/// Issue 1322: a port that was free a moment ago and that this process may connect to (`common::reachable_listener`), for a worker
+/// that a test starts on it and reaches there.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    common::reachable_listener().local_addr().unwrap().port()
 }
 
 #[test]

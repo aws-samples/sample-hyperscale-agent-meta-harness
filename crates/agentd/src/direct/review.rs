@@ -159,6 +159,22 @@ pub async fn record_delivered(
     }
 }
 
+/// Issue 1321: the payload of the round's third `review-round` progress event, phase `delivered`, which the end sequence records after
+/// [`record_delivered`] filled the record and after the bundle of the delivered head is stored (no event for a head delivered from a
+/// snapshot): the members of the end event but `result` (`turn`, `kind`, `phase`, `text`), and as `text` the record's
+/// [`DirectReview::goal_checks_sentence`], the line EVIDENCE.md and the pull request header carry. The end-of-round event is built before the
+/// delivered head is measured, so the card learns the line only from this event. `None`, and no event, when the record has no such line (no
+/// count, a count of zero, no commit before).
+pub fn delivered_event(rv: &DirectReview) -> Option<serde_json::Value> {
+    let text = rv.goal_checks_sentence()?;
+    Some(serde_json::json!({
+        "turn": harness_protocol::direct::DIRECT_TURN,
+        "kind": "review-round",
+        "phase": "delivered",
+        "text": text,
+    }))
+}
+
 /// The real reader: three read-only git calls in the engine's repository, with agentd's guards (hooks, fsmonitor and the global configuration
 /// off). None of them hashes file content, so no filter the engine may have written runs: `rev-parse`, `ls-tree` and `ls-files --others` only
 /// read names.

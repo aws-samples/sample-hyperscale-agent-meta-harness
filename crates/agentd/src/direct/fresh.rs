@@ -162,6 +162,11 @@ where
     }
     // Issue 1151: a block of the content filter belongs to the session whose history holds the blocked turn.
     inner.failover.blocked_models.clear();
+    // Issue 1281: the model the user asked for stays the run's preferred model: the fresh session moves to it before its first prompt.
+    if inner.failover.preferred.is_some() {
+        inner.failover.final_model = Some(plan.model.clone());
+        inner.failover.reapply = inner.failover.preferred.clone();
+    }
     inner.fresh.push(DirectFreshSession {
         n: inner.sessions,
         trigger: spec.trigger.as_str().to_string(),

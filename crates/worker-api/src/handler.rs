@@ -884,24 +884,45 @@ async fn events<S: Store, M: Minter, C: Callbacks>(
             },
         );
     }
-    // A control read failure leaves the controls queued for the next batch; a final
-    // flush (`takeControls: false`) leaves them for the next turn.
-    let pending = if req.take_controls == Some(false) {
-        vec![]
-    } else {
-        match deps.store.take_controls(&req.run_id, &req.agent_id).await {
-            Ok(c) => c,
+    // Issue 1281: the notices of pending messages are read BEFORE the controls are taken. control-api stores the switch a message asks
+    // for (`switchModel`) before the ledger admits the message, so for such a message a notice read here comes after its switch was
+    // stored: the take below, or an earlier answer, hands that switch out, so agentd has it when it claims the message (a switch whose put
+    // fails stores no message). They are read, not taken, so they repeat until agentd claims the message. An answer whose controls could not
+    // be read leaves out every notice, also of a message that names no model (a notice does not say whether its message has a switch), so
+    // they come with those controls; the user's cancel is still read from the Run item.
+    let wants_notices = req.take_controls != Some(false) && req.agent_id == DIRECT_AGENT_ID;
+    let notices = if wants_notices {
+        match deps.store.message_notices(&req.run_id).await {
+            Ok(notices) => notices,
             Err(e) => {
                 log.push(format!(
-                    "controls for {}/{} not read: {e}",
+                    "message notices for {}/{} not read: {e}",
                     req.run_id, req.agent_id
                 ));
                 vec![]
             }
         }
+    } else {
+        vec![]
+    };
+    // A control read failure leaves the controls queued for the next batch; a final
+    // flush (`takeControls: false`) leaves them for the next turn.
+    let (pending, controls_read) = if req.take_controls == Some(false) {
+        (vec![], true)
+    } else {
+        match deps.store.take_controls(&req.run_id, &req.agent_id).await {
+            Ok(c) => (c, true),
+            Err(e) => {
+                log.push(format!(
+                    "controls for {}/{} not read: {e}",
+                    req.run_id, req.agent_id
+                ));
+                (vec![], false)
+            }
+        }
     };
     let mut pending = pending;
-    // A Cancel on every answer while the user's cancel is recorded on the Run item (level-triggered, like the notices below). A
+    // A Cancel on every answer while the user's cancel is recorded on the Run item (level-triggered, like the notices). A
     // queued control is handed out once and is marked delivered before the answer reaches the worker: a session that took it and died,
     // or an answer that was lost, would lose the cancel. The record is read, not taken. A repeated Cancel is harmless in the worker. A
     // failed read is a diagnostic and no Cancel: the queued control still works.
@@ -918,15 +939,9 @@ async fn events<S: Store, M: Minter, C: Callbacks>(
             )),
         }
     }
-    // The notices of pending messages ride along with the controls; they are read, not taken, so they repeat until agentd claims the message.
-    if req.take_controls != Some(false) && req.agent_id == DIRECT_AGENT_ID {
-        match deps.store.message_notices(&req.run_id).await {
-            Ok(notices) => pending.extend(notices.into_iter().map(PendingControl::Message)),
-            Err(e) => log.push(format!(
-                "message notices for {}/{} not read: {e}",
-                req.run_id, req.agent_id
-            )),
-        }
+    // The notices of pending messages ride along with the controls (read above, before the controls were taken).
+    if controls_read {
+        pending.extend(notices.into_iter().map(PendingControl::Message));
     }
     json(
         200,

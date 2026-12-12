@@ -474,7 +474,7 @@ async fn disable_names_remove_single_tools() {
     // the summary says why.
     let mut rig = Rig::new().await;
     let busy = {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l = common::reachable_tokio_listener();
         l.local_addr().unwrap().port()
     };
     let hook = ToolsHook::new(Settings {

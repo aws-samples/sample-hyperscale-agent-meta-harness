@@ -562,7 +562,7 @@ async fn the_bucket_is_read_with_a_signed_get_and_its_answers_are_told_apart() {
     let app = Router::new()
         .fallback(bucket_handler)
         .with_state(seen.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = common::reachable_tokio_listener();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let store = CredStore::new(
@@ -636,7 +636,7 @@ impl Rig {
             work.clone(),
             log.clone(),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = common::reachable_tokio_listener();
         let server = api::start(listener, shared);
         Self {
             data,

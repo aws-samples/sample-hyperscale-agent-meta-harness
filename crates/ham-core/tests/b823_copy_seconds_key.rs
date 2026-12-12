@@ -52,11 +52,11 @@ fn says_to_unset_one(e: &str) {
 
 #[test]
 fn b823_seconds_the_row_follows_the_minutes_key_and_rides_in_the_snapshot_member() {
-    assert_eq!(Key::ALL.len(), 69);
+    assert_eq!(Key::ALL.len(), 71);
     // Added `run.delivery_note` after it `run.recover_after_stop` after that `ui.update_notice` after that and
     // `run.remove_earlier_records` last.
     assert_eq!(
-        Key::ALL[Key::ALL.len() - 22],
+        Key::ALL[Key::ALL.len() - 24],
         key(SECONDS),
         "the key after run.copy_every_minutes and before run.delivery_note"
     );
@@ -73,7 +73,7 @@ fn b823_seconds_the_row_follows_the_minutes_key_and_rides_in_the_snapshot_member
         "the file only: no flag and no variable"
     );
     assert!(KEYS.contains(&(SECONDS, SECONDS)));
-    assert_eq!(KEYS.len(), 69);
+    assert_eq!(KEYS.len(), 71);
 }
 
 #[test]

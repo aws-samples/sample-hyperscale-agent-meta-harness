@@ -49,7 +49,8 @@ letters, digits, `.`, `_` or `-`), such a prefix of up to 99 characters followed
 rules in TypeScript, and infra/test/fixtures/repo-names.json is their one table). `get repoNames` prints the list comma-joined, the form the CDK app hands the control-api and delivery functions
 as `HAMH_REPO_NAMES`. `repo_name_allowed` is the matcher. The Rust build (crates/harness-protocol/build.rs) does not read this field, so the worker image key stays what it was.
 The optional `runtimePlatform` is the platform version of the stage's microVM worker runtime: `V1` or `V2`, and `V1` when the entry names none; any other
-value is a refusal. `get runtimePlatform` prints the effective value (`runtime_platform_of`). The CDK app (infra/lib/config.ts `parseRuntimePlatform`) sends it in the
+value is a refusal. `get runtimePlatform` prints the account entry's value (`runtime_platform_of`); the stage setting HAMH_RUNTIME_PLATFORM (issue 1317), when it is set
+or kept, comes before it. The CDK app (infra/lib/config.ts `parseRuntimePlatform`) sends it in the
 update call of the runtime and the deploy engine (scripts/lib/deploy.py) checks the live runtime against it; the Rust build does not read it.
 A history entry keeps the values its records were written with; verify rows accept any entry's
 account and Region on a record. A `test` entry is an extra account for deploys and live tests:

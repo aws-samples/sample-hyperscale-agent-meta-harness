@@ -99,6 +99,8 @@ mod controls;
 
 mod creds_binding;
 
+mod d1293fix_review_goal_line;
+
 mod d567afix_refused_storage_writes;
 
 mod direct_label_for;
@@ -185,9 +187,17 @@ mod i1250_maxfail_collection;
 
 mod i1262_decisions;
 
+mod i1281_model_choice;
+
 mod i1283_limits_wire;
 
 mod i1291_review_prompt_no_time_box;
+
+mod i1293_review_goal_checks;
+
+mod i1296_stop_words;
+
+mod i1319_workflow_files_member;
 
 mod i277v_other_vendor_members;
 

@@ -98,6 +98,7 @@ pass = { minPass = 1, runs = 1 }
 [[rows]]
 id = "K16-X"
 class = "gating"
-local = true
+# A live row (issue 1310): Codex 0.172.0 has no command time limit (its shell tool takes no timeout and no configuration key holds one, and
+# agentd's run_limit places none for Codex), so a local run has no cut to judge; the row waits for a release that reads a limit (engine/PARITY.md).
 check = "command time limit on Codex, by effect: a hung command is cut at the run's limit with its process group; a limit the model names and a background call are kept; a background job started with the lifecycle pack's start line outlives a call that ends other than 0"
 pass = { minPass = 1, runs = 1, thresholds = { cutWithinS = 60.0, readyWithinS = 5.0 } }

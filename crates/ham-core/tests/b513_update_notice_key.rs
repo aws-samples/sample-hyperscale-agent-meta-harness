@@ -22,9 +22,9 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> +
 
 #[test]
 fn b513_the_switch_is_a_row_of_the_registry() {
-    assert_eq!(Key::ALL.len(), 69);
-    assert_eq!(ROWS.len(), 69);
-    assert_eq!(KEYS.len(), 69);
+    assert_eq!(Key::ALL.len(), 71);
+    assert_eq!(ROWS.len(), 71);
+    assert_eq!(KEYS.len(), 71);
     assert_eq!(Key::ALL[50], Key::UiUpdateNotice);
     assert_eq!(KEYS[50], ("ui.update_notice", "ui.update_notice"));
     assert_eq!(Key::lookup("ui.update_notice"), Some(Key::UiUpdateNotice));
@@ -69,10 +69,11 @@ fn b513_the_switch_is_a_row_of_the_registry() {
     );
 
     // The line `ham config docs` prints for it, which the guide holds between its two markers. The engine row follows the client rows:
-    // after it come the rows up to the same ticket and the watch session (issue 1304), then the one engine row.
+    // after it come the rows up to the same ticket, the watch session (issue 1304), the approved model list (issue 1281) and the
+    // workflow files (issue 1319), then the one engine row.
     let table = reference_markdown();
     assert_eq!(
-        table.lines().rev().nth(19).unwrap(),
+        table.lines().rev().nth(21).unwrap(),
         "| `ui.update_notice` | true or false | on | none | `HAMH_NO_UPDATE_NOTICE` (forces off) | now |"
     );
 }

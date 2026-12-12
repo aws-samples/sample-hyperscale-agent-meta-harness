@@ -276,6 +276,7 @@ async fn admit(d: &Deps<Fake, NoMint, NoCallbacks>, run: &str, n: u32, text: &st
             run,
             OWNER,
             &SendMessageRequest {
+                model: None,
                 message_id: mid(n),
                 text: text.into(),
                 mode: MessageMode::Next,

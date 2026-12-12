@@ -5,7 +5,7 @@
 use super::{hex, noise};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -73,7 +73,8 @@ pub struct Bucket {
 
 impl Bucket {
     pub fn start(plan: Plan) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // Issue 1322: a port this process may connect to, also inside the Landlock domain of a ham session.
+        let listener = crate::common::reachable_listener();
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(State {
             plan: Mutex::new(plan),

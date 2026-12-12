@@ -829,6 +829,7 @@ impl Mem {
             content: "Write the test first.\n".into(),
         }];
         let request = StartDirectRunRequest {
+            allowed_models: Vec::new(),
             pr_into_base: None,
             input_wait_s: None,
             research: None,
@@ -865,6 +866,7 @@ impl Mem {
             content_filter_switch: None,
             content_filter_lower_effort: None,
             content_filter_other_vendor: None,
+            delivery_workflow_files: None,
             uploads: Vec::new(),
             test_command: None,
             keep_uploads: None,

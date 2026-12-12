@@ -54,6 +54,7 @@ fn md(copies: Option<DirectSnapshots>) -> String {
         head_sha: HEAD.into(),
         objective: "Add percent_change(a, b)".into(),
         target: Default::default(),
+        workflow_files: false,
         pr_url: None,
         direct: evidence(copies),
     })

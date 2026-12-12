@@ -31,6 +31,17 @@ use std::str::FromStr;
 /// against this list.
 pub const REPOSITORY_REFUSES: [&str; 2] = [".github/workflows/", "buildspec.yml"];
 
+/// Issue 1319: the folder at the root of the work tree where the worker tells the engine to keep a change it holds back from a delivery to a
+/// repository, inside the run's records: the end commit takes it, so the saved copy, the delivered branch and the zip hold it. The delivery
+/// lists what it holds (`crates/delivery/src/held_back.rs`).
+pub const HELD_BACK_FOLDER: &str = ".ham/held-back/";
+
+/// Issue 1319: the setting that lets a delivery to a repository take files under `.github/workflows/` (the first of [`REPOSITORY_REFUSES`]),
+/// for one run and for every run of a backend. The bundle validator's refusal of a workflow file says it before its last words (which end
+/// with the kind of change), so the blocked reason of such a run, which quotes the refusal, names it. The root `buildspec.yml` has no such
+/// setting.
+pub const WORKFLOW_SETTING_WORDS: &str = "a pull request takes it after `ham config set run.delivery_workflow_files true` (your runs) or HAMH_DELIVERY_WORKFLOW_FILES=on (every run of the backend)";
+
 /// The most bytes of [`DirectDelivery::repo`]: the longest repository target (`gl:` and a path) with room to spare.
 pub const MAX_DELIVERY_REPO_BYTES: usize = 300;
 
@@ -180,4 +191,41 @@ pub fn zip_holds(workflows: &[String], buildspecs: &[String]) -> Option<String> 
         ));
     }
     (!sentences.is_empty()).then(|| sentences.join(" "))
+}
+
+/// Issue 1319: what a pull request that takes workflow files holds (the run's `deliveryWorkflowFiles`), in the words the user reads: one
+/// sentence that says the pull request holds it and when it would run. One path is named and the rest are counted. `None` when the run
+/// changed no such file. The pull request description, EVIDENCE.md (the packager) and the run card (run-session `finalize`, from the bundle
+/// validator's findings) say it.
+pub fn pull_request_holds(workflows: &[String]) -> Option<String> {
+    let first = shown_path(workflows.first()?);
+    Some(match workflows.len() {
+        1 => format!(
+            "The pull request holds a workflow file ({first}); a git host that runs such files runs it once the branch is pushed there."
+        ),
+        n => format!(
+            "The pull request holds {n} workflow files ({first} and {} more); a git host that runs such files runs them once the branch is pushed there.",
+            n - 1
+        ),
+    })
+}
+
+/// Review of issue 1319: [`pull_request_holds`] for the workflow files the pull request holds (`held`) and the ones it removes
+/// (`removed`): the sentence on what it holds, then one sentence that names the first file it removes and counts the rest. `None` when the
+/// run changed no such file.
+pub fn pull_request_workflows(held: &[String], removed: &[String]) -> Option<String> {
+    let removes = removed.first().map(|first| {
+        let first = shown_path(first);
+        match removed.len() {
+            1 => format!("The pull request removes a workflow file ({first})."),
+            n => format!(
+                "The pull request removes {n} workflow files ({first} and {} more).",
+                n - 1
+            ),
+        }
+    });
+    match (pull_request_holds(held), removes) {
+        (Some(h), Some(r)) => Some(format!("{h} {r}")),
+        (h, r) => h.or(r),
+    }
 }

@@ -103,6 +103,26 @@ struct Fake {
     table_down: bool,
     /// Reading the open question fails.
     tail_down: bool,
+    /// Issue 1281: the stored requests of the runs (`runs/<run>/input/request.json`), by key.
+    objects: Mutex<BTreeMap<String, Vec<u8>>>,
+    /// Review of issue 1281: every `switchModel` put fails like a table that does not answer.
+    switch_down: bool,
+    /// Review of issue 1281: the ledger's admission alone fails (503), as a transaction that timed out; the reads still answer.
+    admit_down: bool,
+    /// Second review of issue 1281: the ledger commits the admission and its answer is lost (503), as a transaction that timed out after it applied.
+    admit_lost: bool,
+    /// Review of issue 1281: the image protocol run-session recorded on the Run item (`imageProtocol`); `None`: none recorded.
+    image_protocol: Option<String>,
+    /// Review of issue 1281: the read of the image protocol fails like a table that does not answer.
+    image_protocol_down: bool,
+    /// Second review of issue 1281: for each `switchModel` put, whether the ledger already held its message at that moment.
+    admitted_at_switch: Mutex<Vec<bool>>,
+    /// Issue 1281: taking a control back fails like a table that does not answer.
+    retire_down: bool,
+    /// Issue 1281: the ledger commits the admission, its answer is lost (503), and every later read of a message
+    /// fails like a table that stopped answering (`lookups_down` is raised by that admission).
+    admit_lost_then_down: bool,
+    lookups_down: std::sync::atomic::AtomicBool,
 }
 
 impl Fake {
@@ -119,6 +139,16 @@ impl Fake {
             no_ledger: false,
             table_down: false,
             tail_down: false,
+            objects: Mutex::default(),
+            switch_down: false,
+            admit_down: false,
+            admit_lost: false,
+            image_protocol: None,
+            image_protocol_down: false,
+            admitted_at_switch: Mutex::default(),
+            retire_down: false,
+            admit_lost_then_down: false,
+            lookups_down: std::sync::atomic::AtomicBool::new(false),
         }
     }
     fn ledger(&self) -> Ledger<MemTable, ManualClock> {
@@ -217,6 +247,14 @@ impl Store for &Fake {
             .insert(run.run_id.clone(), run.clone());
         Ok(())
     }
+    async fn image_protocol_of(&self, _run_id: &str) -> Result<Option<String>, StoreError> {
+        if self.image_protocol_down {
+            return Err(StoreError::Unavailable(
+                "image protocol read throttled".into(),
+            ));
+        }
+        Ok(self.image_protocol.clone())
+    }
     async fn put_control(&self, c: &ControlItem) -> Result<(), StoreError> {
         if matches!(
             c.control,
@@ -229,8 +267,79 @@ impl Store for &Fake {
                 .is_ok_and(|p| p.admission == Admission::Closed);
             self.closed_at_cancel.lock().unwrap().push(closed);
         }
+        if let harness_protocol::api::internal::PendingControl::SwitchModel { message_id, .. } =
+            &c.control
+        {
+            let admitted = self
+                .ledger()
+                .get_message(RUN, message_id)
+                .await
+                .is_ok_and(|m| m.is_some());
+            self.admitted_at_switch.lock().unwrap().push(admitted);
+        }
+        if self.switch_down
+            && matches!(
+                c.control,
+                harness_protocol::api::internal::PendingControl::SwitchModel { .. }
+            )
+        {
+            return Err(StoreError::Unavailable("control table down".into()));
+        }
+        // As the table's condition `attribute_not_exists(PK)`: a control id that is there is a conflict.
+        if self
+            .controls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|x| x.control_id == c.control_id)
+        {
+            return Err(StoreError::Conflict);
+        }
         self.controls.lock().unwrap().push(c.clone());
         Ok(())
+    }
+    /// Second review of issue 1281: the control is put whole, over one of the same id (handed out or not), as one PutItem without a condition.
+    async fn replace_control(&self, c: &ControlItem) -> Result<(), StoreError> {
+        if self.switch_down
+            && matches!(
+                c.control,
+                harness_protocol::api::internal::PendingControl::SwitchModel { .. }
+            )
+        {
+            return Err(StoreError::Unavailable("control table down".into()));
+        }
+        if let harness_protocol::api::internal::PendingControl::SwitchModel { message_id, .. } =
+            &c.control
+        {
+            let admitted = self
+                .ledger()
+                .get_message(RUN, message_id)
+                .await
+                .is_ok_and(|m| m.is_some());
+            self.admitted_at_switch.lock().unwrap().push(admitted);
+        }
+        let mut controls = self.controls.lock().unwrap();
+        controls.retain(|x| x.control_id != c.control_id);
+        controls.push(c.clone());
+        Ok(())
+    }
+    /// Second review of issue 1281: a control taken back is marked handed out (`deliveredAt`), as the AWS store does, so worker-api never
+    /// hands it out.
+    async fn retire_control(
+        &self,
+        _run_id: &str,
+        _agent_id: &str,
+        control_id: &str,
+    ) -> Result<bool, StoreError> {
+        if self.retire_down {
+            return Err(StoreError::Unavailable("control table down".into()));
+        }
+        let mut controls = self.controls.lock().unwrap();
+        let Some(c) = controls.iter_mut().find(|c| c.control_id == control_id) else {
+            return Ok(false);
+        };
+        c.delivered_at = Some("2026-12-11T15:00:00Z".into());
+        Ok(true)
     }
     async fn latest_events(
         &self,
@@ -267,7 +376,23 @@ impl Store for &Fake {
         if self.table_down {
             return Err(LedgerError::Unavailable("table down".into()));
         }
-        self.ledger().admit(run_id, principal, req).await
+        if self.admit_down {
+            return Err(LedgerError::Unavailable("admission timed out".into()));
+        }
+        let admitted = self.ledger().admit(run_id, principal, req).await;
+        if self.admit_lost_then_down {
+            self.lookups_down
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(LedgerError::Unavailable(
+                "admission timed out after it applied".into(),
+            ));
+        }
+        if self.admit_lost {
+            return Err(LedgerError::Unavailable(
+                "admission timed out after it applied".into(),
+            ));
+        }
+        admitted
     }
     async fn message_get(
         &self,
@@ -276,6 +401,9 @@ impl Store for &Fake {
     ) -> Result<Option<harness_protocol::messages::MessageView>, LedgerError> {
         if let Some(e) = self.down() {
             return Err(e);
+        }
+        if self.lookups_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(LedgerError::Unavailable("table down".into()));
         }
         self.ledger().get_message(run_id, message_id).await
     }
@@ -320,6 +448,26 @@ impl Blobs for &Fake {
     async fn presign_get(&self, _: &str, _: Duration) -> Result<DownloadUrlResponse, StoreError> {
         Err(StoreError::Unavailable("not used".into()))
     }
+    /// Issue 1281: the stored request of a run, whole (S3 answers a ranged GET of a missing key with 404 `NoSuchKey`: `None`).
+    async fn read_prefix(
+        &self,
+        key: &str,
+        max_bytes: u64,
+    ) -> Result<Option<control_api::handler::ObjectPrefix>, StoreError> {
+        assert!(max_bytes >= 1, "a ranged GET needs at least one byte");
+        Ok(self.objects.lock().unwrap().get(key).map(|b| {
+            let take = b
+                .len()
+                .min(usize::try_from(max_bytes).unwrap_or(usize::MAX));
+            control_api::handler::ObjectPrefix {
+                bytes: b[..take].to_vec(),
+                size: b.len() as u64,
+                etag: None,
+                version_id: None,
+                last_modified: None,
+            }
+        }))
+    }
 }
 
 impl Execution for &Fake {
@@ -345,6 +493,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
+        workflow_files: false,
     }
 }
 
@@ -1083,4 +1232,467 @@ async fn i1247_a_run_whose_image_row_lists_no_message_control_is_refused_and_one
         let id = u32::try_from(n).unwrap() + 2;
         assert_eq!(post_message(&f, id, "x").await.0, 202, "{}", row.protocol);
     }
+}
+
+// ---- issue 1281: a message that asks for a model -------------------------------------------------------------------------
+
+/// The stored request of the run: a run on Opus, with the approved list `allowed` (empty: none).
+fn store_request(f: &Fake, allowed: &[&str]) {
+    let mut b = json!({"prompt": "Fix the parser", "target": {"mode": "s3-only"}, "model": "us.anthropic.claude-opus-5-5"});
+    if !allowed.is_empty() {
+        b["allowedModels"] = json!(allowed);
+    }
+    f.objects.lock().unwrap().insert(
+        harness_protocol::store::s3::request_key(RUN),
+        b.to_string().into_bytes(),
+    );
+}
+
+async fn ask(f: &Fake, n: u32, model: &str) -> (u16, Value) {
+    call(
+        f,
+        ME,
+        "POST",
+        &format!("/v1/runs/{RUN}/messages"),
+        &json!({"messageId": mid(n), "text": "go on on the other model", "model": model}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn i1281_a_message_for_an_approved_route_puts_the_switch_first_and_is_admitted() {
+    let f = Fake::new();
+    store_request(
+        &f,
+        &[
+            "us.anthropic.claude-opus-5-5",
+            "global.anthropic.claude-sonnet-5-5",
+        ],
+    );
+    let (status, body) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!(status, 202, "{body}");
+    let controls = f.controls.lock().unwrap().clone();
+    assert_eq!(controls.len(), 1, "{controls:?}");
+    assert_eq!(controls[0].control_id, mid(1));
+    assert_eq!(
+        controls[0].control,
+        harness_protocol::api::internal::PendingControl::SwitchModel {
+            message_id: mid(1),
+            model: "global.anthropic.claude-sonnet-5-5".into()
+        }
+    );
+    // The retry of the same message is the same message, and the switch is not put twice in a way that matters: its control id is the
+    // message id.
+    let (status, _) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn i1281_a_message_for_a_model_outside_the_list_is_refused_and_the_ledger_never_sees_it() {
+    let f = Fake::new();
+    store_request(&f, &["us.anthropic.claude-opus-5-5"]);
+    let (status, v) = ask(&f, 1, "us.openai.gpt-6.1-sol").await;
+    assert_eq!((status, code(&v)), (422, "model-not-allowed"), "{v}");
+    assert_eq!(f.table.stats().committed, 0, "nothing was stored");
+    assert!(f.controls.lock().unwrap().is_empty());
+}
+
+/// A message that asks for a model while a question waits is refused with 409 `question-open`, and the switch is not put either: no
+/// control may change the model for a message the service refused.
+#[tokio::test]
+async fn i1281_a_refused_message_puts_no_switch() {
+    let f = Fake::new();
+    store_request(&f, &[]);
+    f.events.lock().unwrap().push(question(true));
+    let (status, v) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!((status, code(&v)), (409, "question-open"), "{v}");
+    assert!(
+        f.controls.lock().unwrap().is_empty(),
+        "a refused message left a switch: {:?}",
+        f.controls.lock().unwrap()
+    );
+}
+
+// ---- second review of issue 1281: a switch only for a message the ledger admitted ----------------------------------
+
+/// The `switchModel` controls of the run that worker-api can still hand out (none taken back), in the order they were put.
+fn switches(f: &Fake) -> Vec<(String, String)> {
+    f.controls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.delivered_at.is_none())
+        .filter_map(|c| match &c.control {
+            harness_protocol::api::internal::PendingControl::SwitchModel { message_id, model } => {
+                Some((message_id.clone(), model.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Finding 1: the ledger refuses the message (here the twenty-first waiting message, 409 `too-many-pending`); the user is told it was
+/// refused, so no switch may be left for agentd to apply at its next prompt.
+#[tokio::test]
+async fn dnew_r45bfix_a_message_the_ledger_refuses_leaves_no_switch() {
+    let f = Fake::new();
+    store_request(&f, &[]);
+    for n in 1..=20u32 {
+        f.clock.set(T0 + i64::from(n / 5) * 60);
+        assert_eq!(post_message(&f, n, "m").await.0, 202, "message {n}");
+    }
+    let (status, v) = ask(&f, 21, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!((status, code(&v)), (409, "too-many-pending"), "{v}");
+    assert!(
+        switches(&f).is_empty(),
+        "a message the ledger refused left a switch: {:?}",
+        switches(&f)
+    );
+}
+
+/// Finding 1, the retry: the admission failed with 503 (the message was not stored), and the user sends the same message id again with
+/// another model. The run must get the model of the message the ledger admitted, and only that one.
+#[tokio::test]
+async fn dnew_r45bfix_a_retry_after_a_503_with_another_model_switches_to_the_model_admitted() {
+    let mut f = Fake::new();
+    store_request(&f, &[]);
+    f.admit_down = true;
+    let (status, v) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!(status, 503, "{v}");
+    assert!(
+        switches(&f).is_empty(),
+        "a message the ledger did not store left a switch: {:?}",
+        switches(&f)
+    );
+    f.admit_down = false;
+    let (status, v) = ask(&f, 1, "global.anthropic.claude-opus-5-5").await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(
+        switches(&f),
+        [(mid(1), "global.anthropic.claude-opus-5-5".to_string())],
+        "the run switches to the model of the admitted message"
+    );
+}
+
+/// Finding 1, the other order: the put of the switch failed. The answer is 503 with words that say a retry of the same id is safe; the
+/// ledger was not asked, so that retry is a new message (202 accepted) that puts the switch first.
+#[tokio::test]
+async fn dnew_r45bfix_a_switch_whose_put_failed_is_put_by_the_retry_of_the_same_message() {
+    let mut f = Fake::new();
+    store_request(&f, &[]);
+    f.switch_down = true;
+    let (status, v) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!(status, 503, "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("same message id"),
+        "{v}"
+    );
+    f.switch_down = false;
+    let (status, v) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!(
+        (status, v["outcome"].as_str()),
+        (202, Some("accepted")),
+        "{v}"
+    );
+    assert_eq!(
+        switches(&f),
+        [(mid(1), "global.anthropic.claude-sonnet-5-5".to_string())]
+    );
+}
+
+// ---- second review of issue 1281, finding 1: the switch is stored before the message, so it is in agentd's hands first ----
+
+/// A switch stored after the admission can miss the batch that hands out the message's notice, and agentd claims the message before its
+/// switch exists. The switch is stored before the ledger admits the message, as at the base of the feature: worker-api reads the notices
+/// before it takes the controls in one events answer, so the batch that first holds the notice holds the switch, or an earlier one did.
+#[tokio::test]
+async fn dnew_r45bfixfix_the_switch_is_stored_before_the_ledger_admits_its_message() {
+    let f = Fake::new();
+    store_request(&f, &[]);
+    let (status, v) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(
+        switches(&f),
+        [(mid(1), "global.anthropic.claude-sonnet-5-5".to_string())]
+    );
+    assert_eq!(
+        *f.admitted_at_switch.lock().unwrap(),
+        [false],
+        "the switch was stored after the ledger admitted its message"
+    );
+}
+
+/// Second review of issue 1281: a message the ledger refuses (here the twenty-first waiting message, 409 `too-many-pending`) has the switch
+/// stored before the admission taken back, so agentd never gets it.
+#[tokio::test]
+async fn dnew_r45bfixfix_the_switch_of_a_message_the_ledger_refuses_is_taken_back() {
+    let f = Fake::new();
+    store_request(&f, &[]);
+    for n in 1..=20u32 {
+        f.clock.set(T0 + i64::from(n / 5) * 60);
+        assert_eq!(post_message(&f, n, "m").await.0, 202, "message {n}");
+    }
+    let (status, v) = ask(&f, 21, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!((status, code(&v)), (409, "too-many-pending"), "{v}");
+    assert_eq!(
+        *f.admitted_at_switch.lock().unwrap(),
+        [false],
+        "the switch was stored first"
+    );
+    assert!(
+        switches(&f).is_empty(),
+        "the switch was not taken back: {:?}",
+        switches(&f)
+    );
+}
+
+/// Second review of issue 1281: the admission failed (503, the message was not stored) after its switch was stored; the retry of the same
+/// id with another model replaces that switch with the model of the message the ledger admits, and leaves one switch.
+#[tokio::test]
+async fn dnew_r45bfixfix_a_retry_with_another_model_replaces_the_switch_an_earlier_attempt_stored()
+{
+    let mut f = Fake::new();
+    store_request(&f, &[]);
+    f.admit_down = true;
+    assert_eq!(
+        ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await.0,
+        503
+    );
+    f.admit_down = false;
+    let (status, v) = ask(&f, 1, "global.anthropic.claude-opus-5-5").await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(
+        switches(&f),
+        [(mid(1), "global.anthropic.claude-opus-5-5".to_string())]
+    );
+}
+
+/// Issue 1281: the ledger applied the admission and its answer was lost (503); control-api reads the message back and keeps the switch
+/// stored before it. The retry of the same id is answered as already accepted and puts the switch again, which leaves one switch.
+#[tokio::test]
+async fn dnew_r45bfixfix_a_switch_taken_back_after_a_lost_admission_is_handed_out_by_the_retry() {
+    let mut f = Fake::new();
+    store_request(&f, &[]);
+    f.admit_lost = true;
+    assert_eq!(
+        ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await.0,
+        503
+    );
+    assert_eq!(
+        switches(&f),
+        [(mid(1), "global.anthropic.claude-sonnet-5-5".to_string())],
+        "the switch of an admission whose answer was lost is kept"
+    );
+    f.admit_lost = false;
+    let (status, v) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!(
+        (status, v["outcome"].as_str()),
+        (200, Some("already-accepted")),
+        "{v}"
+    );
+    assert_eq!(
+        switches(&f),
+        [(mid(1), "global.anthropic.claude-sonnet-5-5".to_string())],
+        "the admitted message's switch is handed out again"
+    );
+}
+
+// ---- second review of issue 1281, finding 5: a run on a worker that cannot switch models --------------------------
+
+/// A run whose worker image predates protocol 1.86.0 would set the switch aside and keep its model, so control-api refuses a message that
+/// names a model in one sentence and stores nothing: no message, no switch.
+#[tokio::test]
+async fn dnew_r45bfix_a_model_message_to_a_run_on_an_older_worker_is_refused_in_one_sentence() {
+    let mut f = Fake::new();
+    store_request(&f, &[]);
+    f.image_protocol = Some("1.85.0".into());
+    let (status, v) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!((status, code(&v)), (409, "no-model-switch"), "{v}");
+    let words = v["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        words,
+        harness_protocol::model_choice::older_worker_switch_sentence("Cline")
+    );
+    assert_eq!(f.table.stats().committed, 0, "nothing was stored");
+    assert!(switches(&f).is_empty());
+    // The same run takes a message that names no model, as before.
+    assert_eq!(post_message(&f, 2, "go on").await.0, 202);
+}
+
+/// The guard of the refusal: a run on an image of 1.86.0 or later, or one whose image protocol was never recorded (a stage before the
+/// record, read as this build), takes the message and its switch; a failed read of the record is a 503 that stores nothing.
+#[tokio::test]
+async fn dnew_r45bfix_a_model_message_to_a_run_on_a_worker_that_switches_is_admitted() {
+    for image in [Some("1.86.0"), None] {
+        let mut f = Fake::new();
+        store_request(&f, &[]);
+        f.image_protocol = image.map(str::to_string);
+        let (status, v) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+        assert_eq!(status, 202, "{image:?}: {v}");
+        assert_eq!(switches(&f).len(), 1, "{image:?}");
+    }
+    let mut f = Fake::new();
+    store_request(&f, &[]);
+    f.image_protocol_down = true;
+    let (status, v) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!(status, 503, "{v}");
+    assert_eq!(f.table.stats().committed, 0);
+    assert!(switches(&f).is_empty());
+}
+
+// ---- review of issue 1281, finding 7: a finished run answers that it is finished, before the worker check ---------------------------
+
+/// A finished run whose worker image predates the switch: a message that names a model is refused as for any finished run (409
+/// `run-finished`), not with the older-worker sentence, whose advice (send it again without `--model`) would only meet `run-finished`.
+#[tokio::test]
+async fn dnew_r45bfixfixfix_a_model_message_to_a_finished_run_on_an_older_worker_says_the_run_is_finished()
+ {
+    for status in ["complete", "cleared"] {
+        let mut f = Fake::new();
+        store_request(&f, &[]);
+        f.image_protocol = Some("1.85.0".into());
+        f.set_status(status);
+        let (got, v) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+        assert_eq!((got, code(&v)), (409, "run-finished"), "{status}: {v}");
+        assert_eq!(f.table.stats().committed, 0, "{status}: nothing was stored");
+        assert!(f.controls.lock().unwrap().is_empty(), "{status}");
+    }
+}
+
+/// Issue 1281: a message the ledger refuses whose switch cannot be taken back keeps its refusal (the user is told the ledger's words) and
+/// the failed take-back is logged; agentd never gets a notice of that message, so the switch left behind never switches the run.
+#[tokio::test]
+async fn dnew_r45bfixfixfix_a_take_back_that_fails_is_logged_and_the_refusal_stands() {
+    let mut f = Fake::new();
+    store_request(&f, &[]);
+    for n in 1..=20u32 {
+        f.clock.set(T0 + i64::from(n / 5) * 60);
+        assert_eq!(post_message(&f, n, "m").await.0, 202, "message {n}");
+    }
+    f.retire_down = true;
+    let (out, logs) = handle_logged(
+        request(
+            ME,
+            "POST",
+            &format!("/v1/runs/{RUN}/messages"),
+            &json!({"messageId": mid(21), "text": "go on on the other model", "model": "global.anthropic.claude-sonnet-5-5"})
+                .to_string(),
+        ),
+        &deps(&f),
+    )
+    .await;
+    let v: Value = serde_json::from_str(&out.body).unwrap();
+    assert_eq!((out.status, code(&v)), (409, "too-many-pending"), "{v}");
+    assert!(
+        logs.iter().any(
+            |l| l.contains(&format!("switch of refused message {}", mid(21)))
+                && l.contains("not taken back")
+        ),
+        "{logs:?}"
+    );
+}
+
+// ---- issue 1281: a 503 keeps what the ledger may hold, and a switch that is not stored stores no message ------
+
+/// The ledger applied the admission and its answer was lost (503): the message is stored, so its switch, stored before the admission, is
+/// kept for worker-api to hand out. Taking it back would let agentd claim the message without its switch until a retry put it again.
+#[tokio::test]
+async fn dnew_r45bfixfixfixfix_a_switch_whose_admission_answer_was_lost_is_kept() {
+    let mut f = Fake::new();
+    store_request(&f, &[]);
+    f.admit_lost = true;
+    let (status, v) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!(status, 503, "{v}");
+    assert!(
+        f.ledger()
+            .get_message(RUN, &mid(1))
+            .await
+            .unwrap()
+            .is_some(),
+        "the ledger holds the message"
+    );
+    assert_eq!(
+        switches(&f),
+        [(mid(1), "global.anthropic.claude-sonnet-5-5".to_string())],
+        "the switch of a stored message was taken back"
+    );
+}
+
+/// The admission answered 503 and the read that would tell whether the ledger stored the message fails too: the switch is kept, because
+/// agentd applies a switch only before the prompt of its own message, so a switch of a message that was never stored never switches.
+#[tokio::test]
+async fn dnew_r45bfixfixfixfix_a_lost_admission_whose_read_back_fails_keeps_the_switch() {
+    let mut f = Fake::new();
+    store_request(&f, &[]);
+    f.admit_lost_then_down = true;
+    let (out, logs) = handle_logged(
+        request(
+            ME,
+            "POST",
+            &format!("/v1/runs/{RUN}/messages"),
+            &json!({"messageId": mid(1), "text": "go on on the other model", "model": "global.anthropic.claude-sonnet-5-5"})
+                .to_string(),
+        ),
+        &deps(&f),
+    )
+    .await;
+    assert_eq!(out.status, 503, "{}", out.body);
+    assert_eq!(
+        switches(&f),
+        [(mid(1), "global.anthropic.claude-sonnet-5-5".to_string())],
+        "a switch whose message may be stored was taken back"
+    );
+    assert!(
+        logs.iter()
+            .any(|l| l.contains(&format!("switch of message {} kept", mid(1)))),
+        "{logs:?}"
+    );
+}
+
+/// The put of the switch fails: the answer is 503 and the ledger stores nothing, so the message cannot go out on the old model while ham
+/// says the run did not take it, and the retry of the same id is a new message (202 accepted) that stores its switch first.
+#[tokio::test]
+async fn dnew_r45bfixfixfixfix_a_switch_whose_put_failed_stores_no_message() {
+    let mut f = Fake::new();
+    store_request(&f, &[]);
+    f.switch_down = true;
+    let (out, logs) = handle_logged(
+        request(
+            ME,
+            "POST",
+            &format!("/v1/runs/{RUN}/messages"),
+            &json!({"messageId": mid(1), "text": "go on on the other model", "model": "global.anthropic.claude-sonnet-5-5"})
+                .to_string(),
+        ),
+        &deps(&f),
+    )
+    .await;
+    assert_eq!(out.status, 503, "{}", out.body);
+    assert!(
+        logs.iter()
+            .any(|l| l.contains(&format!("switch of message {}", mid(1)))
+                && l.contains("not admitted")),
+        "{logs:?}"
+    );
+    assert_eq!(
+        f.ledger().get_message(RUN, &mid(1)).await.unwrap(),
+        None,
+        "the ledger admitted a message whose switch was not stored"
+    );
+    assert_eq!(f.table.stats().committed, 0, "nothing was stored");
+    f.switch_down = false;
+    let (status, v) = ask(&f, 1, "global.anthropic.claude-sonnet-5-5").await;
+    assert_eq!(
+        (status, v["outcome"].as_str()),
+        (202, Some("accepted")),
+        "{v}"
+    );
+    assert_eq!(
+        *f.admitted_at_switch.lock().unwrap(),
+        [false],
+        "the switch of the retry was stored before its admission"
+    );
 }

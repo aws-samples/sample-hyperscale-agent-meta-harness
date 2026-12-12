@@ -113,6 +113,7 @@ fn req(w: &World, d: DirectEvidence) -> PackageRequest {
         head_sha: w.head.clone(),
         objective: "Add percent_change(a, b) with unit coverage".into(),
         target: Default::default(),
+        workflow_files: false,
         pr_url: Some(PR.into()),
         direct: d,
     }
@@ -412,6 +413,7 @@ fn req_stub(d: DirectEvidence) -> PackageRequest {
         head_sha: "c".repeat(40),
         objective: "Add percent_change(a, b) with unit coverage".into(),
         target: Default::default(),
+        workflow_files: false,
         pr_url: Some(PR.into()),
         direct: d,
     }

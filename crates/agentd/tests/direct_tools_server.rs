@@ -845,7 +845,7 @@ async fn a_stopped_server_refuses_connections() {
 
 #[tokio::test]
 async fn a_listener_that_is_not_on_the_loopback_is_closed_and_serves_nothing() {
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let listener = common::reachable_wildcard_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     let shared = Rig::empty().await.shared;
     let handle = server::start(listener, shared);
@@ -1302,7 +1302,7 @@ async fn self_check_answers_for_a_server_that_is_ours() {
     let rig = Rig::start().await;
     assert!(rig.handle().self_check().await);
     // Something else on a port is not our server.
-    let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = common::reachable_tokio_listener();
     let addr = other.local_addr().unwrap();
     tokio::spawn(async move {
         loop {

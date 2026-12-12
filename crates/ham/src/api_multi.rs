@@ -45,6 +45,18 @@ fn keep_older(fresh: &[RunRow], old: &[RunRow]) -> Vec<RunRow> {
 /// What one backend gave: its rows and whether more follow, or why it gave none.
 type BackendRead = Result<(Vec<RunRow>, bool), ApiError>;
 
+/// Issue 1299: the rows of a filtered read of the run list ([`Api::every_backend_rows_matching`]).
+#[derive(Clone, Debug, Default)]
+pub struct MatchingRows {
+    /// The rows of every backend that answered, newest first.
+    pub rows: Vec<RunRow>,
+    /// Each backend whose read failed, with why, in config order. Empty with one backend, whose failure fails the read.
+    pub failed: Vec<(String, String)>,
+    /// The run ids each backend that answered listed, in config order: the backend field of a line is judged from them. Empty with one
+    /// backend.
+    pub listed: Vec<(String, std::collections::BTreeSet<String>)>,
+}
+
 /// A repeated token or this many pages end a walk of one backend.
 const MAX_PAGES: usize = 2000;
 
@@ -96,22 +108,22 @@ impl<P: ControlPlane> Api<P> {
         }
     }
 
-    /// One backend's rows: its newest page (`all` false) or every page. A page that runs past `deadline` is a timeout.
+    /// One backend's rows under `filter`: its newest page (`all` false) or every page. A page that runs past `deadline` is a timeout.
     async fn backend_rows(
         &self,
         alias: &str,
         all: bool,
         deadline: Duration,
+        filter: &RunFilter,
     ) -> Result<(Vec<RunRow>, bool), ApiError> {
         let api = self.on(alias).with_retry(Retry {
             attempts: 2,
             base: Duration::from_millis(200),
         });
-        let filter = RunFilter::default();
         let mut rows: Vec<RunRow> = Vec::new();
         let mut token: Option<String> = None;
         for _ in 0..MAX_PAGES {
-            let page = match tokio::time::timeout(deadline, api.run_rows(&filter, token.as_deref()))
+            let page = match tokio::time::timeout(deadline, api.run_rows(filter, token.as_deref()))
                 .await
             {
                 Ok(r) => r?,
@@ -212,6 +224,75 @@ impl<P: ControlPlane> Api<P> {
         }
     }
 
+    /// Issue 1299: every page of the run list under `filter` (the server filter, `q` for `ham runs --q`), from every backend at once with
+    /// the deadline of a read the person asked for, merged newest first, one row of each run that one stage holds under several aliases.
+    /// With one backend (or an Api aimed at one) it is [`Api::run_rows_all`] of that backend. A backend whose read failed gives no rows and
+    /// is named with why in `failed`; the read fails only when no backend answered. A filtered read never replaces the rows a backend's
+    /// last read of its whole list left (the Runs screen keeps them), so a search typed in the terminal app changes no list on screen.
+    pub async fn every_backend_rows_matching(
+        &self,
+        filter: &RunFilter,
+    ) -> Result<MatchingRows, ApiError> {
+        let Some(aliases) = self.multi_aliases() else {
+            return self.run_rows_all(filter).await.map(|rows| MatchingRows {
+                rows,
+                ..MatchingRows::default()
+            });
+        };
+        self.plane.retry_down();
+        let deadline = self.list_deadlines.1;
+        let mut set = tokio::task::JoinSet::new();
+        for (i, alias) in aliases.iter().cloned().enumerate() {
+            let api = self.clone();
+            let filter = filter.clone();
+            set.spawn(async move { (i, api.backend_rows(&alias, true, deadline, &filter).await) });
+        }
+        let mut results: Vec<Option<BackendRead>> = (0..aliases.len()).map(|_| None).collect();
+        while let Some(joined) = set.join_next().await {
+            if let Ok((i, r)) = joined {
+                results[i] = Some(r);
+            }
+        }
+        let mut pages: Vec<Page<RunRow>> = Vec::new();
+        let mut out = MatchingRows::default();
+        for (alias, result) in aliases.iter().zip(results) {
+            match result {
+                Some(Ok((rows, _))) => {
+                    out.listed.push((
+                        alias.clone(),
+                        rows.iter().map(|r| r.summary.run_id.clone()).collect(),
+                    ));
+                    pages.push(Page {
+                        alias: alias.clone(),
+                        rows: rows
+                            .into_iter()
+                            .map(|r| (r.summary.created_at.clone(), r.summary.run_id.clone(), r))
+                            .collect(),
+                        more: false,
+                    });
+                }
+                Some(Err(e)) => out.failed.push((alias.clone(), e.to_string())),
+                None => out
+                    .failed
+                    .push((alias.clone(), "the read stopped before it answered".into())),
+            }
+        }
+        if pages.is_empty() && !out.failed.is_empty() {
+            let reasons = out
+                .failed
+                .iter()
+                .map(|(a, why)| format!("{a}: {why}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(ApiError::Transport(TransportError::Local(
+                Local::AllFailed { reasons },
+            )));
+        }
+        let stages = stage_aliases_of(&pages);
+        out.rows = once_per_stage(merge_all(pages).into_iter().map(|m| m.payload), &stages);
+        Ok(out)
+    }
+
     async fn multi_rows_noting(
         &self,
         aliases: Vec<String>,
@@ -241,7 +322,9 @@ impl<P: ControlPlane> Api<P> {
             }
             let api = self.clone();
             set.spawn(async move {
-                let r = api.backend_rows(&alias, all, deadline).await;
+                let r = api
+                    .backend_rows(&alias, all, deadline, &RunFilter::default())
+                    .await;
                 (i, r)
             });
         }

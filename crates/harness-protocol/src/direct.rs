@@ -968,15 +968,19 @@ fn harness_stop_reason(detail: &str) -> Option<String> {
         .collect::<Vec<_>>()
         .join(" ");
     let whole = one_line.trim_end_matches('.').trim();
-    // A reason that is too long is cut at a word and ends with an ellipsis.
+    // A reason that is too long is cut at a word and ends with an ellipsis. Issue 1324: a cut inside a quote (the error an
+    // `unfinished-claim` stop quotes) closes the quote after the ellipsis, so the label never leaves a quote open.
     let reason = if whole.chars().count() > LABEL_REASON_CHARS {
         let cut = head_chars(whole, LABEL_REASON_CHARS);
-        format!(
-            "{}…",
-            cut.rsplit_once(' ')
-                .map_or(cut, |(head, _)| head)
-                .trim_end()
-        )
+        let kept = cut
+            .rsplit_once(' ')
+            .map_or(cut, |(head, _)| head)
+            .trim_end();
+        if !kept.matches('"').count().is_multiple_of(2) {
+            format!("{kept}…\"")
+        } else {
+            format!("{kept}…")
+        }
     } else {
         whole.to_string()
     };
@@ -1839,7 +1843,7 @@ pub struct DirectSelfCheckNotRun {
 
 /// The rules of the goal loop's brake that stop a run for no progress (issue 1174): the brake inside one round, rounds in a row that
 /// changed no file, rounds in a row with no tool call, and a loop that stopped again and again with no change. The other rules (the
-/// same `BLOCKED:` line, a claim of the goal whose round did not end with a message, a goal that left the state file) are no stop for
+/// same `BLOCKED:` line, a claim of the goal whose round did not end completed with a message, a goal that left the state file) are no stop for
 /// no progress.
 pub const GOAL_NO_PROGRESS_RULES: [&str; 4] = [
     "round-no-progress",

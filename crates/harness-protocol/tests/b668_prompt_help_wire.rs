@@ -19,10 +19,10 @@ fn doc(name: &str) -> Value {
 }
 
 #[test]
-fn b668_the_protocol_is_1_85_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.85.0");
-    assert_eq!(doc("openapi-v1.json")["info"]["version"], "1.85.0");
-    assert_eq!(doc("openapi-internal.json")["info"]["version"], "1.85.0");
+fn b668_the_protocol_is_1_86_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.86.0");
+    assert_eq!(doc("openapi-v1.json")["info"]["version"], "1.86.0");
+    assert_eq!(doc("openapi-internal.json")["info"]["version"], "1.86.0");
 }
 
 #[test]

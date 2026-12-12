@@ -201,6 +201,8 @@ record decides: the live value is read only to show a change and to ask for cons
   construct's own days, so it is not read); two values among the stage's groups are ambiguous;
 - HAMH_PR_CHECK_MINUTES, HAMH_PR_CHECK_COMPUTE: the CodeBuild project hamh-<stage>-prcheck of the delivery template (TimeoutInMinutes, Environment.ComputeType);
 - HAMH_RELEASE_LABEL_READ_MS: RELEASE_LABEL_READ_MS of the function hamh-<stage>-control-api in the control template;
+- HAMH_DELIVERY_WORKFLOW_FILES: HAMH_DELIVERY_WORKFLOW_FILES of the function hamh-<stage>-control-api in the control template (issue 1319; off when the function has
+  no such variable, none when the template has no such function);
 - HAMH_AGENTCORE_STORAGE_ACCOUNTS: the statement AgentCoreSessionStorage of the S3 gateway endpoint policy of the network template (aws:ResourceAccount);
 - HAMH_KEEP_TAG: the stack tags of every stack of the stage but hamh-<stage>-network, which never carries it (KEEP_TAG_EXCEPTION_STACKS; DescribeStacks): on when
   they carry auto-delete=no, off when they do not (stacks that differ are ambiguous);
@@ -208,6 +210,9 @@ record decides: the live value is read only to show a change and to ask for cons
   so the role's word; a function without the variable, or two values, is ambiguous). tools_mode_state's stageKind is the resolved kind;
 - HAMH_TEST_STORAGE_REFUSAL: AGENTD_TEST_STORAGE_REFUSAL of the worker runtime version the live endpoint serves (GetAgentRuntime, the read `current_tools_mode`
   makes): on when it carries the variable with 1, off when it does not, none when the stage has no runtime. The reader looks for the variable under its one name.
+- HAMH_RUNTIME_PLATFORM (issue 1317): platformVersion of the microVM worker runtime version the live endpoint serves (GetAgentRuntime, the read `platform_state`
+  makes), none when the stage has no runtime. The resolved value is the platform the CDK app builds (infra/lib/config.ts `resolveRuntimePlatform` takes the
+  setting, then the entry, then V1) and the one `check_runtimes` wants.
 The test switch of the storage notice. HAMH_TEST_STORAGE_REFUSAL=on is taken only when this deploy states the kind test for the stage: the exported
 HAMH_STAGE_KIND, else the kind the settings record keeps (`stated_kind`). The live read of a stage without a record, the role of the account entry and the word
 `default` state no kind, and on is then refused (`test-switch`) right after the settings are resolved. off, default and no word are never refused by it. The row
@@ -590,7 +595,10 @@ INSTANCES_SETTINGS = ("HAMH_INSTANCES_TYPES", "HAMH_INSTANCES_ROOT_FREE_GIB", "H
 NUMBER_SETTINGS = (*INSTANCES_SETTINGS[1:], "HAMH_TAVILY_KEY_MAX_AGE_DAYS", "HAMH_LOG_RETENTION_DAYS", "HAMH_PR_CHECK_MINUTES", "HAMH_PROVIDER_SILENCE_S",
                    "HAMH_SLICE_DEADLINE_S", "HAMH_RELEASE_LABEL_READ_MS")
 LOWER_SETTINGS = ("HAMH_COMPUTE_INSTANCES", "HAMH_TOOLS_MODE", "HAMH_TAVILY_ALARMS", "HAMH_PR_CHECK_COMPUTE", "HAMH_UTILITY_MODEL", "HAMH_UTILITY_PURPOSES",
-                  "HAMH_KEEP_TAG", "HAMH_STAGE_KIND", "HAMH_TEST_STORAGE_REFUSAL")
+                  "HAMH_KEEP_TAG", "HAMH_STAGE_KIND", "HAMH_TEST_STORAGE_REFUSAL", "HAMH_DELIVERY_WORKFLOW_FILES")
+# Issue 1317: the platform version of the stage's microVM worker runtime (V1 or V2, the words of AgentCore and of infra/lib/config.ts RUNTIME_PLATFORMS), written in upper case.
+PLATFORM_SETTING = "HAMH_RUNTIME_PLATFORM"
+UPPER_SETTINGS = (PLATFORM_SETTING,)
 # Addendum 3 (A3.1): the keep tag and the stage kind default to what the role of the selected account entry gives (infra/lib/config.ts KEEP_TAG_OF_ROLE and
 # STAGE_KIND_OF_ROLE; scripts/tests/test_setup_deploy_settings.py pins both tables to it), so a stage keeps the words it was deployed with when the account file of
 # an update gives its entry another role. The keep tag is infra/lib/keep-tag.ts KEEP_TAG; the network stack never carries it (config.ts KEEP_TAG_EXCEPTIONS).
@@ -643,12 +651,14 @@ def load_settings(path: Path = SETTINGS_FILE) -> tuple[Setting, ...]:
 
 
 def canonical(name: str, value: str) -> str:
-    """The one spelling of a value the setting's pattern took: whole numbers without leading zeros, case-free words in lower case, lists without the
-    spaces around their commas (and without the empty items the storage accounts reader drops). The CDK app reads every one the same way."""
+    """The one spelling of a value the setting's pattern took: whole numbers without leading zeros, case-free words in lower case (the platform words in upper
+    case), lists without the spaces around their commas (and without the empty items the storage accounts reader drops). The CDK app reads every one the same way."""
     if name in NUMBER_SETTINGS:
         return str(int(value))
     if name in LOWER_SETTINGS:
         value = value.lower()
+    if name in UPPER_SETTINGS:
+        value = value.upper()
     if name in LIST_SETTINGS:
         value = ",".join(p for p in (part.strip(TOOLS_SPACE) for part in value.split(",")) if p)
     return value
@@ -793,7 +803,8 @@ class Deployer:
         self.azs, self.az_ids = aws_target.stage_azs(self.target, stage)
         # The value of the `owner` tag of every resource this deploy creates by hand: the entry's, as the CDK app tags the stacks with it (infra/lib/owner.ts).
         self.owner = aws_target.owner_of(self.target)
-        # Issue 774: the platform version of the stage's microVM worker runtime (`runtimePlatform` of the entry, V1 when absent; infra/lib/config.ts sends it).
+        # Issue 774: the platform version of the stage's microVM worker runtime. Issue 1317: until `settle_settings` resolves HAMH_RUNTIME_PLATFORM it is the
+        # entry's `runtimePlatform`, else V1; then it is the resolved setting (infra/lib/config.ts RUNTIME_PLATFORM gives the CDK app the same answer).
         self.platform = aws_target.runtime_platform_of(self.target)
         self.entries = aws_target.accounts(env)
         # `committed`, or the SHA-256 of the account file HAMH_ACCOUNTS_FILE names. Read from the caller's environment, not from `env`
@@ -1631,7 +1642,12 @@ class Deployer:
         return {"platform": self.platform, "previous": previous, "change": previous is not None and previous != self.platform}
 
     def say_platform(self, st: dict) -> None:
-        how = "runtimePlatform of the account entry" if self.target.runtime_platform else "the default: the account entry names no runtimePlatform"
+        source = (self.settings_state.get(PLATFORM_SETTING) or {}).get("source", "default")
+        if source != "default":
+            # Issue 1317: the stage setting gave the platform (exported, kept from the settings record or from the live stage).
+            how = self.setting_how(PLATFORM_SETTING, self.explicit.get(PLATFORM_SETTING))
+        else:
+            how = "runtimePlatform of the account entry" if self.target.runtime_platform else "the default: the account entry names no runtimePlatform"
         if st["previous"] is None:
             after = "the stage has no live worker runtime yet"
         else:
@@ -1978,7 +1994,8 @@ class Deployer:
                  "engineUser": (rt.get("environmentVariables") or {}).get(ENGINE_USER_VAR)}
             checks.append(c)
             # A microVM runtime is in VPC mode with a network of its own; an Instances runtime has no network configuration (its network is the provider's) and names the provider.
-            # Issue 774: the microVM runtime runs the stage's platform version (`runtimePlatform` of the entry, V1 when absent); the Instances runtime keeps AgentCore's V1.
+            # Issue 774: the microVM runtime runs the stage's platform version (issue 1317: the resolved HAMH_RUNTIME_PLATFORM, else `runtimePlatform` of the entry,
+            # V1 when absent); the Instances runtime keeps AgentCore's V1.
             want = {"endpointStatus": "READY", "status": "READY", "networkMode": None if on_instances else "VPC",
                     "platformVersion": "V1" if on_instances else self.platform,
                     "requireMMDSV2": True, "image": images[v["name"]], "sandbox": SANDBOX_WORDS.get(v["name"])}
@@ -2634,6 +2651,13 @@ class Deployer:
             env = self.function_env("control", f"{p}-control-api") or {}
             value = env.get("RELEASE_LABEL_READ_MS")
             return None if value in (None, "") else self.scalar(value)
+        if name == "HAMH_DELIVERY_WORKFLOW_FILES":
+            # Issue 1319: the CDK app gives the control-api function the variable only when the setting is on.
+            env = self.function_env("control", f"{p}-control-api")
+            if env is None:
+                return None
+            value = env.get("HAMH_DELIVERY_WORKFLOW_FILES")
+            return "off" if value in (None, "") else self.scalar(value)
         if name == VPC_SETTING:
             vpcs = self.resources("network", "AWS::EC2::VPC")
             if len(vpcs) > 1:
@@ -2645,6 +2669,11 @@ class Deployer:
             if runtime is None:
                 return None
             return "on" if (runtime.get("environmentVariables") or {}).get(TEST_SWITCH_VAR) == "1" else "off"
+        if name == PLATFORM_SETTING:
+            # Issue 1317: the platform version of the microVM worker runtime version the live endpoint serves (GetAgentRuntime, the read `platform_state` makes).
+            runtime = self.current_runtimes.get(WORKER_IMAGE.runtime)
+            value = (runtime or {}).get("platformVersion")
+            return None if value in (None, "") else self.scalar(value)
         raise ValueError(f"no live reader for {name}")
 
     def utility_catalog(self) -> dict:
@@ -2704,8 +2733,11 @@ class Deployer:
         return value
 
     def default_of(self, name: str) -> str:
-        """The code default of a setting on this stage: the keep tag's and the stage kind's from the role of the account entry (ROLE_DEFAULTS), the others'
-        from SETTING_DEFAULTS (the utility model's: `effective`)."""
+        """The code default of a setting on this stage: the keep tag's and the stage kind's from the role of the account entry (ROLE_DEFAULTS), the runtime
+        platform's from the entry's `runtimePlatform` when it names one (issue 1317; infra/lib/config.ts resolveRuntimePlatform), the others' from SETTING_DEFAULTS
+        (the utility model's: `effective`)."""
+        if name == PLATFORM_SETTING and self.target.runtime_platform:
+            return self.target.runtime_platform
         return ROLE_DEFAULTS[name][self.target.role] if name in ROLE_DEFAULTS else SETTING_DEFAULTS[name]
 
     @staticmethod
@@ -2778,7 +2810,8 @@ class Deployer:
                 if value != "default" and not re.fullmatch(st.pattern, value):
                     unknown.append((st.name, f"the settings record holds set.{st.name}={value}, which is not a value this release takes"))
                     continue
-            elif st.kept and self.record is None and exists:
+            elif st.kept and self.record is None and exists and not (st.name == PLATFORM_SETTING and self.target.runtime_platform):
+                # Issue 1317: an entry that names `runtimePlatform` gives the platform's default, and that route never takes the live value by itself.
                 if why is not None:
                     unknown.append((st.name, why))
                     continue
@@ -2844,6 +2877,8 @@ class Deployer:
         self.settings_state = state
         self.tools_mode = state["HAMH_TOOLS_MODE"]["new"]
         self.compute_instances = state["HAMH_COMPUTE_INSTANCES"]["new"] == "on"
+        # Issue 1317: the platform the CDK app builds: the resolved setting, else the entry's `runtimePlatform`, else V1 (`default_of`).
+        self.platform = state[PLATFORM_SETTING]["new"]
         self.env["HAMH_TOOLS_MODE"] = self.tools_mode
         self.env["HAMH_COMPUTE_INSTANCES"] = "on" if self.compute_instances else "off"
         return consent

@@ -1331,6 +1331,12 @@ where
                     if why == StopWhy::NoRouteRemains {
                         region_stop(&mut ladder, collector, attempts, policy.log.as_ref());
                     }
+                    if let Some(note) = ladder.take_off_list_note() {
+                        if let Some(log) = &policy.log {
+                            log.line(&format!("direct turn ladder stop: {note}"));
+                        }
+                        record.stage.off_list = Some(note);
+                    }
                     return result;
                 }
                 Next::Effort { level } => {

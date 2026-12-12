@@ -144,7 +144,7 @@ pub async fn machine_for(s: &Stopped, label: &str, storage: &Path, marker_owner:
     let (data, runtime) = (cfg.data_root.clone(), cfg.runtime_dir.clone());
     let log = MemoryLog::new();
     let app = App::new(cfg, log.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = super::common::reachable_tokio_listener();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { serve(app, listener).await.unwrap() });
     Machine {

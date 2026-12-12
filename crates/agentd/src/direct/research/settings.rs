@@ -18,8 +18,8 @@ pub const ENV_MODE: &str = "AGENTD_RESEARCH_MODE";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub enabled: bool,
-    /// The loopback port of the API. 3129 by default (never 3128, the package proxy's); when it is taken the module asks for any free
-    /// port. 0 asks for any free port at once.
+    /// The loopback port of the API. 3129 by default (never 3128, the package proxy's); when it is taken the module takes a free
+    /// port the engine may connect to (`direct::loopback::bind`). 0 asks for any free port at once.
     pub port: u16,
     /// A stored page is at most this many bytes (512 KiB).
     pub max_page_bytes: u64,

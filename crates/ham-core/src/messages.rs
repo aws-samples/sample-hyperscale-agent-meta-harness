@@ -34,11 +34,25 @@ pub fn ulid_from(ms: u64, random: [u8; 10]) -> String {
 /// ([`ulid_from`]); it is the idempotency key of the send.
 pub fn plain(message_id: String, text: &str, mode: MessageMode) -> SendMessageRequest {
     SendMessageRequest {
+        model: None,
         message_id,
         text: text.to_string(),
         mode,
         confirms: None,
     }
+}
+
+/// Issue 1281: `request` asking the run's next turn to run on `model`, an id or an alias of the model list, sent as its full id. The stage
+/// checks the id against the run's routes and its approved list again; an id or alias the list does not know is refused here, before anything
+/// is sent.
+pub fn with_model(
+    mut request: SendMessageRequest,
+    model: &str,
+) -> Result<SendMessageRequest, String> {
+    let models = crate::models::builtin();
+    let resolved = crate::models::resolve_given(models, model).map_err(|e| e.to_string())?;
+    request.model = Some(resolved.model.id.clone());
+    Ok(request)
 }
 
 /// Why a message cannot be confirmed.
@@ -69,6 +83,7 @@ pub fn confirmation(
         return Err(ConfirmError::NotConfirmable(original.state));
     }
     Ok(SendMessageRequest {
+        model: None,
         message_id: new_id,
         text: original.text.clone(),
         mode: original.mode,
@@ -167,10 +182,35 @@ pub fn status_line_during_retry(
     current_epoch_no: u32,
     retry: Option<(u32, u32)>,
 ) -> String {
+    status_line_during_retry_for(engine, m, current_epoch_no, retry, false)
+}
+
+/// Issue 1281: the words after those of a waiting `next` message that names a model while the run's turn retries after a provider failure.
+/// Such a message never rides the next try (agentd keeps it off the resume, whose model is the retry's): it goes out when the turn ends, as
+/// a turn of its own on the model it asks for.
+pub fn retry_chain_words_for_model(attempt: u32, of: u32) -> String {
+    format!(
+        "; the turn retries after a provider failure (try {attempt} of {of}), and the message waits for the turn to end, then goes out as a turn of its own on the model it asks for"
+    )
+}
+
+/// [`status_line_during_retry`] for a message that names a model (`asks_model`, `ham say --model`): during a retry its words end with
+/// [`retry_chain_words_for_model`] in place of [`retry_chain_words`]. With `asks_model` false the words are [`status_line_during_retry`]'s.
+pub fn status_line_during_retry_for(
+    engine: Option<&str>,
+    m: &MessageView,
+    current_epoch_no: u32,
+    retry: Option<(u32, u32)>,
+    asks_model: bool,
+) -> String {
     let words = status_line_for(engine, m, current_epoch_no);
     match retry {
         Some((attempt, of)) if m.state == MessageState::Pending && m.mode == MessageMode::Next => {
-            format!("{words}{}", retry_chain_words(attempt, of))
+            if asks_model {
+                format!("{words}{}", retry_chain_words_for_model(attempt, of))
+            } else {
+                format!("{words}{}", retry_chain_words(attempt, of))
+            }
         }
         _ => words,
     }

@@ -252,6 +252,16 @@ pub struct PushPrRequest {
     /// still holds that commit, so it lists only the run's own commits; otherwise it targets main and a comment says why. Never with `follow_up`.
     #[serde(default)]
     pub aim_base: Option<AimBase>,
+    /// Issue 1319: the pull request takes files under `.github/workflows/` (`plan-delivery` writes `true` when the stored request holds
+    /// `deliveryWorkflowFiles: true`). The description then names each such file the run changed since `workflowBase` and the head holds.
+    /// `false`, the default, is what a caller of an earlier release sends.
+    #[serde(default)]
+    pub workflow_files: bool,
+    /// Issue 1319: the commit the bundle validator judged the run from (`validate.baseSha` of the same plan), which the verified bundle holds;
+    /// the workflow files the description names are the changes from it to the head. Absent: the empty tree, as the validator reads a
+    /// request without a base.
+    #[serde(default)]
+    pub workflow_base: Option<String>,
 }
 
 /// Issue 1114: the branch a run started from (`refs/heads/<branch>`, a branch other than main) and the commit it had when the run started.
@@ -1396,6 +1406,9 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         };
         // Issue 1259: the description names what the end commit took in when the delivered head is one, read before anything is pushed.
         let description = self.with_end_commit(r, &loaded.repo, follow.as_ref()).await;
+        // Issue 1319: the description names what the run kept under `.ham/held-back/`, and the workflow files a pull request that takes
+        // them holds; both read from the head before anything is pushed.
+        let description = self.with_held_back(r, &loaded.repo, &description).await;
         // Issue 457: after a squash merge of the earlier pull request the description says that the list repeats its changes; every input is
         // the request's or the aim's, so a retry that reads the same aim writes the same description.
         let description = match (&follow, &aim) {
@@ -1613,6 +1626,83 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 r.run_id
             );
             return r.description.clone();
+        }
+        whole
+    }
+
+    /// Issue 1319: `description` with the sentence on the workflow files the pull request holds or removes (a run with `workflowFiles`) and the
+    /// section on what the run kept under `.ham/held-back/` ([`crate::held_back`]) after it. The paths are the engine's names: the added text
+    /// is scanned like the description, and text the scan flags, or text that would pass CodeCommit's limit, is left out whole. A read that
+    /// fails adds nothing; the delivery goes on.
+    async fn with_held_back(&self, r: &PushPrRequest, repo: &Path, description: &str) -> String {
+        let mut added: Vec<String> = Vec::new();
+        if r.workflow_files {
+            let base = r.workflow_base.as_deref().unwrap_or(crate::git::EMPTY_TREE);
+            match self.git.diff_tree(repo, base, &r.head_sha).await {
+                Ok(changes) => {
+                    // Review of issue 1319: the files the pull request holds, and the ones it removes.
+                    let workflows = |removed: bool| -> Vec<String> {
+                        changes
+                            .iter()
+                            .filter(|c| {
+                                (c.status == 'D') == removed
+                                    && crate::validator::protected(&c.path)
+                                        == Some(crate::validator::Protected::Workflow)
+                            })
+                            .map(|c| c.path.clone())
+                            .collect()
+                    };
+                    added.extend(harness_protocol::direct::pull_request_workflows(
+                        &workflows(false),
+                        &workflows(true),
+                    ));
+                }
+                Err(e) => eprintln!(
+                    "repo-gateway: run {}: the workflow files of the pull request were not read, so the description names none: {e}",
+                    r.run_id
+                ),
+            }
+        }
+        match crate::held_back::HeldBack::read(&self.git, repo, &r.head_sha).await {
+            Ok(Some(h)) => added.push(h.section()),
+            Ok(None) => {}
+            Err(e) => eprintln!(
+                "repo-gateway: run {}: the files under {} were not read, so the description names none: {e}",
+                r.run_id,
+                crate::held_back::FOLDER
+            ),
+        }
+        if added.is_empty() {
+            return description.to_string();
+        }
+        let text: Vec<_> = added
+            .iter()
+            .map(|a| crate::outgoing::Outgoing::text("pull request description", a))
+            .collect();
+        match crate::outgoing::leave_out_flagged(&self.gitleaks_bin, &self.work_root, &text).await {
+            Ok(left) if left.iter().all(Option::is_none) => {}
+            Ok(_) => {
+                eprintln!(
+                    "repo-gateway: run {}: the scan flagged the text on what the run held back, so the description leaves it out",
+                    r.run_id
+                );
+                return description.to_string();
+            }
+            Err(e) => {
+                eprintln!(
+                    "repo-gateway: run {}: the text on what the run held back was not scanned, so the description leaves it out: {e}",
+                    r.run_id
+                );
+                return description.to_string();
+            }
+        }
+        let whole = format!("{description}\n\n{}", added.join("\n\n"));
+        if whole.chars().count() > PR_DESCRIPTION_MAX_CHARS {
+            eprintln!(
+                "repo-gateway: run {}: the text on what the run held back would make the description longer than CodeCommit allows, so it is left out",
+                r.run_id
+            );
+            return description.to_string();
         }
         whole
     }

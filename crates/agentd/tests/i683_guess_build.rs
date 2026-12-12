@@ -64,6 +64,7 @@ fn env(label: &str, bin: PathBuf) -> RunEnv {
         engine_env: BTreeMap::new(),
         engine_home: None,
         cargo_config: None,
+        tmp: None,
     }
 }
 

@@ -89,6 +89,7 @@ async fn start_instances(instances: (u16, String)) -> (World, u16, Value, Vec<St
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
+        workflow_files: false,
     };
     let body = json!({
         "prompt": "Add percent_change(a, b) with tests",
@@ -242,6 +243,7 @@ async fn start_under(
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
+        workflow_files: false,
     };
     let body = json!({
         "prompt": "Add percent_change(a, b) with tests",

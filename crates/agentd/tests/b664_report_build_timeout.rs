@@ -99,6 +99,7 @@ async fn fix515_b664_a_cargo_command_stopped_in_its_build_says_no_test_had_begun
         engine_env: Default::default(),
         engine_home: None,
         cargo_config: None,
+        tmp: None,
     };
     let planned = PlannedStep {
         role: TestStepRole::Test,

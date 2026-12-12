@@ -65,3 +65,25 @@ fn with_no_retry_and_in_every_other_state_the_words_are_as_before() {
         );
     }
 }
+
+/// Review of issue 1281, finding 6: a pending `--next` message that names a model never rides the next try of a retry chain (agentd keeps
+/// it off the resume and sends it at the turn end as a turn of its own, on that model), so its words say it waits for the turn to end.
+/// The words of a message that names no model stay those of issue 1233, byte for byte.
+#[test]
+fn dnew_r45bfixfixfix_a_model_message_during_a_retry_waits_for_the_turn_end() {
+    use ham_core::messages::status_line_during_retry_for;
+    let m = view(MessageState::Pending, MessageMode::Next);
+    assert_eq!(
+        status_line_during_retry_for(Some("cline"), &m, 1, Some((2, 4)), true),
+        "waiting for Cline to finish its turn; the turn retries after a provider failure (try 2 of 4), and the message waits for the turn to end, then goes out as a turn of its own on the model it asks for"
+    );
+    assert_eq!(
+        status_line_during_retry_for(Some("cline"), &m, 1, Some((2, 4)), false),
+        status_line_during_retry(Some("cline"), &m, 1, Some((2, 4)))
+    );
+    // With no retry under way the words are those of any waiting message.
+    assert_eq!(
+        status_line_during_retry_for(Some("cline"), &m, 1, None, true),
+        status_line_for(Some("cline"), &m, 1)
+    );
+}

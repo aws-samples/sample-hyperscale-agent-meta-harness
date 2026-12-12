@@ -425,7 +425,19 @@ fn word_outcome(
     if registry::is_now(entry) {
         return now_message(entry, rest);
     }
-    if entry.kind == Kind::Subcommand && entry.text != TextArg::None && slash {
+    // Issue 1315: `/tag --run <id> <words>` is the subcommand on that run;
+    // `/tag <words>` stays the screen's word on the run on screen, below.
+    if slash
+        && registry::is_screen_tag(entry)
+        && let Some(after) = run_option(rest)
+    {
+        return tag_on_run(entry, after, ctx.tainted);
+    }
+    if entry.kind == Kind::Subcommand
+        && entry.text != TextArg::None
+        && slash
+        && !registry::is_screen_tag(entry)
+    {
         return text_command(entry, rest, focus, ctx.tainted);
     }
     // The shell form: the words of the line, the first line only unless the command takes a text word.
@@ -450,7 +462,12 @@ fn word_outcome(
     if entry.text == TextArg::None {
         with_run(entry, &mut argv, focus);
     }
+    // Issue 1315: `/tag` is the screen's word on the run on screen, as it was before `ham tag` was a subcommand.
     match entry.kind {
+        Kind::Subcommand if slash && registry::is_screen_tag(entry) => RouteOutcome::Ui {
+            word: entry.name,
+            args: argv.split_off(1),
+        },
         Kind::TuiOnly => RouteOutcome::Ui {
             word: entry.name,
             args: argv.split_off(1),
@@ -528,6 +545,39 @@ fn take_word(s: &str) -> Result<Option<(String, &str)>, SplitError> {
 }
 
 /// `/say`, `/new-session` and `/try-model`: a structured prefix (`--run <id>`, a model) and then the raw payload.
+/// The text after `--run` when `rest` (the text after the word) starts with that option; `None` otherwise.
+fn run_option(rest: &str) -> Option<&str> {
+    after_separator(rest)
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix("--run")
+        .filter(|a| a.is_empty() || a.starts_with(SEPARATORS))
+}
+
+/// Issue 1315: `/tag --run <id> <words>`, the shell's `ham tag <id> <words>`: the words are split like a shell's, so a removal `-kind:value`
+/// stays a word of the edit, and the line goes through the parser with its preview.
+fn tag_on_run(entry: &Entry, after: &str, tainted: bool) -> RouteOutcome {
+    let line = match one_line(after) {
+        Ok(line) => line,
+        Err(reason) => return refuse(reason),
+    };
+    if has_control(line) {
+        return refuse(CONTROL_REFUSAL);
+    }
+    let value = match take_word(after_separator(line)) {
+        Ok(v) => v,
+        Err(e) => return refuse(e.to_string()),
+    };
+    let Some((id, words)) = value.filter(|(id, _)| is_ulid(id)) else {
+        return refuse("--run takes a run id, the 26 characters `ham runs` prints.");
+    };
+    let mut argv = vec![entry.name.to_string(), id];
+    match split_words(words) {
+        Ok(w) => argv.extend(w),
+        Err(e) => return refuse(e.to_string()),
+    }
+    command_outcome(entry, argv, false, tainted)
+}
+
 fn text_command(entry: &Entry, rest: &str, focus: Option<&str>, tainted: bool) -> RouteOutcome {
     let mut s = after_separator(rest);
     let mut run: Option<String> = None;
@@ -678,6 +728,7 @@ fn run_id_of(command: &Command) -> Option<&str> {
         | Command::Clone { run_id, .. }
         | Command::Push { run_id, .. }
         | Command::Link { run_id }
+        | Command::Tag { run_id, .. }
         | Command::MessageStatus { run_id }
         | Command::Say { run_id, .. }
         | Command::NewSession { run_id, .. }

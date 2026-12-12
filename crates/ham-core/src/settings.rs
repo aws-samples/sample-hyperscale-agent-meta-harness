@@ -20,6 +20,10 @@
 //! The row `run.delivery_note` is the switch of the block the harness writes before the first prompt of every session on how the run delivers. It is on unless the
 //! file says `false`, which is the only value that reaches a request (the `deliveryNote` member).
 //!
+//! The row `run.delivery_workflow_files` (issue 1319, the last row) lets a delivery to a repository take files under `.github/workflows/`. It is off unless the file
+//! says `true`, which is the only value that reaches a request (the `deliveryWorkflowFiles` member); the stage setting `HAMH_DELIVERY_WORKFLOW_FILES` turns the same
+//! thing on for every run of a backend.
+//!
 //! The row `run.recover_after_stop` is the switch of reading a stopped session's storage back before the next session starts, and of acting on the worker's notice
 //! that its session is being ended. It is on unless the file says `false`, which is the only value that reaches a request (the `recoverAfterStop` member).
 //!
@@ -78,6 +82,8 @@
 //! The row `run.runway_ask_hours` (issue 1264) is the threshold of the ask for new work: when the runway `ham runs` shows is below that many
 //! hours, it prints one more line on standard error that says what to type to queue more work (`runwayAsk` in `--json`). Whole hours from 0
 //! to the longest time one run may be given, 24 by default; 0 switches the ask off. It adds no member to a request; `ham runs` is its one reader.
+//! The row `run.allowed_models` (issue 1281) is the run's approved model list: ids or aliases of the model list separated by commas, each stored as its
+//! full id. It reaches a request as `allowedModels`; nothing set sends no member, and a start whose model is off the list is refused before it is sent.
 //! The row `run.same_ticket` says what a start that names a ticket (`--ref`) does while a run of the same ticket is active:
 //! `warn` (the default) starts and says so on standard error, `refuse` starts nothing, `allow` says nothing. `ham` reads it before such a
 //! start; it adds no member to a request.
@@ -191,11 +197,13 @@ pub enum Key {
     RunRunwayAskHours,
     RunSameTicket,
     RunWatchSession,
+    RunAllowedModels,
+    RunDeliveryWorkflowFiles,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 69] = [
+    pub const ALL: [Key; 71] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -265,6 +273,8 @@ impl Key {
         Key::RunRunwayAskHours,
         Key::RunSameTicket,
         Key::RunWatchSession,
+        Key::RunAllowedModels,
+        Key::RunDeliveryWorkflowFiles,
     ];
 
     /// The row of this key.
@@ -538,6 +548,15 @@ impl Key {
             Key::RunWatchSession => {
                 Slot::Text(&mut cfg.run.get_or_insert_with(RunTable::default).watch_session)
             }
+            Key::RunAllowedModels => {
+                Slot::Text(&mut cfg.run.get_or_insert_with(RunTable::default).allowed_models)
+            }
+            Key::RunDeliveryWorkflowFiles => Slot::Bool(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .delivery_workflow_files,
+            ),
         }
     }
 }
@@ -638,6 +657,8 @@ pub enum Kind {
     Signals,
     /// The id of an engine a person can choose (`crate::engines`), stored as the lower-case id.
     Engine,
+    /// Issue 1281: model ids or aliases of the model list separated by commas, each checked when set and stored as its full id.
+    Models,
 }
 
 impl Kind {
@@ -656,6 +677,7 @@ impl Kind {
             Kind::Compute => "compute",
             Kind::SameTicket => "same-ticket",
             Kind::Session => "session",
+            Kind::Models => "models",
             Kind::Signals => "signals",
             Kind::Engine => "engine",
         }
@@ -699,6 +721,7 @@ impl Kind {
             Kind::Compute => "auto, microvm or instances".into(),
             Kind::SameTicket => "allow, warn or refuse".into(),
             Kind::Session => "a session name".into(),
+            Kind::Models => "model ids or aliases separated by commas".into(),
             Kind::Signals => "signals separated by semicolons, default or none".into(),
             Kind::Engine => "an engine id".into(),
         }
@@ -869,7 +892,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 69] = [
+pub static ROWS: [Row; 71] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -2008,6 +2031,35 @@ pub static ROWS: [Row; 69] = [
             Kind::Session,
             "Watch session",
             "The watch session every run you start joins when it is accepted: a start, ham continue and a follow-up typed in the terminal app send the name, and the stage keeps it with the run, so ham watch --session <name> reports the run even when it ended before the watch started. --session <name> on one start names another session for that run. 1 to 64 lower-case letters, digits, '.', '_' and '-', the first a letter or a digit. ham resume and /retry keep the session of the run they come from. Unset, a run joins a session only with --session.",
+        )
+    },
+    Row {
+        default_text: "none",
+        wire: Some("allowedModels"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunAllowedModels,
+            ("run", "allowed_models"),
+            "run.allowed_models",
+            Kind::Models,
+            "Allowed models",
+            "The models your runs may use, as ids or aliases separated by commas (opus, sonnet). A run starts only on a model of the list and never moves to a model off the list: the service refuses a start whose model is not on it, the run leaves the other models out of the routes it switches to when a model fails, and ham say --model refuses a model that is not on it, each in one sentence that names the model and the list. A model on the list counts with its other routes. Nothing set lets a run use every model, as before. The list holds for runs started after the change.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(false),
+        default_text: "off",
+        wire: Some("deliveryWorkflowFiles"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunDeliveryWorkflowFiles,
+            ("run", "delivery_workflow_files"),
+            "run.delivery_workflow_files",
+            Kind::Bool,
+            "Workflow files",
+            "Off (and the stage setting off), a delivery to a repository refuses a run that adds, changes or removes a file under .github/workflows/: the run ends blocked, the harness keeps its work in the saved copy (ham pull <runId> --snapshot), and the engine is told to keep such a change under .ham/held-back/ in the work tree, which the pull request and the zip then hold. On, the pull request takes such files, and its description and EVIDENCE.md name each one; a git host that runs workflow files runs them once the branch is pushed there. A root buildspec.yml stays refused either way: the pull request check runs it. A zip run takes both files whatever this key says. The stage setting HAMH_DELIVERY_WORKFLOW_FILES=on turns the same thing on for every run of a backend. A stage that predates the key refuses a start with it on, and ham names the key. A run that ham resume or /retry starts keeps the setting of the run it comes from.",
         )
     },
 ];
