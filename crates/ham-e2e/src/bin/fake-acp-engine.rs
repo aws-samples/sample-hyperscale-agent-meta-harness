@@ -53,6 +53,10 @@
 //! - `FAKE_ACP_STEP_FILE=<path>`: the messages of the replies to prompts are written one step at a time. The engine writes its n-th such
 //!   message (n counts from 1 over the process) only once the file holds a number of at least n; a file that is missing or holds no
 //!   number allows none. A test writes the number and so decides how far a reply has come when something else happens. Off by default.
+//! - `FAKE_ACP_LOAD_SESSION=serve|refuse`: the `initialize` answer offers `loadSession` and every prompt keeps the session's
+//!   history in `fake-acp-history.jsonl` of the data folder. Under `serve` a `session/load` of a session an earlier process served replays
+//!   that history, answers, and the scenario goes on under the loaded id; under `refuse` (and for a session never served) the load is
+//!   answered with an error. Off by default.
 //!
 //! The goal loop: a scenario directory with a `goal.json` makes the engine behave like the real one with the goal
 //! plugin and the harness's observer placed in its configuration directory: the first prompt claims the goal agentd wrote, and the engine then
@@ -114,6 +118,61 @@ impl Cursor {
 
 fn env_nonempty(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// Issue 277: `FAKE_ACP_LOAD_SESSION`: `serve` offers `loadSession` and loads a session an earlier process served; `refuse` offers it and
+/// answers every `session/load` with an error. Unset or any other value: off, the engine of before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadMode {
+    Serve,
+    Refuse,
+}
+
+impl LoadMode {
+    fn from_env() -> Option<Self> {
+        match env_nonempty("FAKE_ACP_LOAD_SESSION").as_deref() {
+            Some("serve") => Some(Self::Serve),
+            Some("refuse") => Some(Self::Refuse),
+            _ => None,
+        }
+    }
+}
+
+/// Issue 277: the file in the data folder where the sessions' history is kept (one JSON line per update: `{"sessionId", "update"}`).
+const HISTORY_FILE: &str = "fake-acp-history.jsonl";
+
+/// Issue 277: the history of the sessions the processes of a run served, as a real engine keeps it in its data folder.
+struct History;
+
+impl History {
+    fn add(file: &Path, sid: &str, update: &Value) {
+        append_line(
+            file,
+            &json!({"sessionId": sid, "update": update}).to_string(),
+        );
+    }
+
+    /// The updates of session `sid`, oldest first; none for a session no process served.
+    fn read(file: &Path, sid: &str) -> Vec<Value> {
+        std::fs::read_to_string(file)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["sessionId"] == sid)
+            .map(|v| v["update"].clone())
+            .collect()
+    }
+}
+
+/// The prompts session `sid` answered so far, from the sessions log.
+fn prompts_of(sessions_log: &Path, sid: &str) -> u32 {
+    let prefix = format!("prompt {sid} ");
+    let n = std::fs::read_to_string(sessions_log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with(&prefix))
+        .count();
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// Replaces the `sessionId` members equal to `from` with `to`, anywhere in the message.
@@ -804,7 +863,7 @@ fn main() -> ExitCode {
     let restart_scenario = env_nonempty("FAKE_ACP_RESTART_SCENARIO");
     let new_session_scenario = env_nonempty("FAKE_ACP_NEW_SESSION_SCENARIO");
     let keep_cursor = env_nonempty("FAKE_ACP_KEEP_CURSOR").is_some() || restart_scenario.is_some();
-    let track = keep_cursor || new_session_scenario.is_some();
+    let track = keep_cursor || new_session_scenario.is_some() || LoadMode::from_env().is_some();
     let mut log = Log(std::env::var_os("FAKE_ACP_LOG").and_then(|p| {
         let p = PathBuf::from(p);
         p.parent().map(std::fs::create_dir_all);
@@ -899,6 +958,17 @@ fn main() -> ExitCode {
     // `FAKE_ACP_STEP_FILE`: the messages of the replies to prompts written so far.
     let step_file: Option<PathBuf> = env_nonempty("FAKE_ACP_STEP_FILE").map(PathBuf::from);
     let mut steps_written: u64 = 0;
+    // Issue 277: `FAKE_ACP_LOAD_SESSION` (`serve` or `refuse`; anything else is off): the history of every session goes to the data folder.
+    let load_mode = LoadMode::from_env();
+    let history_file: Option<PathBuf> = load_mode.and(
+        env_nonempty("FAKE_ACP_DATA_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                env_nonempty("FAKE_ACP_LOG")
+                    .and_then(|l| Path::new(&l).parent().map(Path::to_path_buf))
+            })
+            .map(|d| d.join(HISTORY_FILE)),
+    );
     // The id the current script's handshake names, the id the client was told for the current session, the id of the latest prompt of
     // that session, and what the session before still says (sent with the next prompt).
     let mut script_sid = String::new();
@@ -1044,6 +1114,67 @@ fn main() -> ExitCode {
             log.line("prompt held until session/cancel");
             continue;
         }
+        // Issue 277: a session an earlier process served is loaded (its history replayed, then the answer), or refused.
+        if method == "session/load"
+            && let Some(mode) = load_mode
+        {
+            let sid = req
+                .pointer("/params/sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let history = history_file
+                .as_deref()
+                .map(|f| History::read(f, &sid))
+                .unwrap_or_default();
+            let mut out: Vec<Value> = Vec::new();
+            if mode == LoadMode::Serve && !history.is_empty() {
+                out.extend(history.into_iter().map(|u| {
+                    json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": u}})
+                }));
+                let mut result = json!({});
+                if let Some(m) = &pinned {
+                    result["configOptions"] = json!([{"id": "model", "category": "model", "currentValue": m, "options": []}]);
+                }
+                out.push(json!({"jsonrpc": "2.0", "id": req.get("id").cloned(), "result": result}));
+                // The loaded session goes on with the turns of this process's scenario under its own id: the scenario's handshake is
+                // played past its `session/new` (its id is the one the turns name), and the session's count of prompts goes on.
+                let named = engine
+                    .handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "session/new", "params": {"cwd": workspace.display().to_string(), "mcpServers": []}}))
+                    .ok()
+                    .and_then(|o| {
+                        o.iter()
+                            .find_map(|m| m.pointer("/result/sessionId").and_then(Value::as_str).map(String::from))
+                    });
+                if let Some(named) = named {
+                    script_sid = named;
+                }
+                current_sid.clone_from(&sid);
+                session_news += 1;
+                session_history = prompts_of(&sessions_log, &sid);
+                if track {
+                    note_session(
+                        &mut log,
+                        &sessions_log,
+                        &format!("load-session {sid} generation={}", cursor.generation),
+                    );
+                }
+            } else {
+                let why = if mode == LoadMode::Refuse {
+                    "the engine refuses to load sessions".to_string()
+                } else {
+                    format!("no stored session {sid}")
+                };
+                out.push(json!({"jsonrpc": "2.0", "id": req.get("id").cloned(), "error": {"code": -32002, "message": why}}));
+            }
+            for msg in out {
+                let text = msg.to_string();
+                log.line(&format!("out {text}"));
+                let _ = writeln!(stdout, "{text}");
+            }
+            let _ = stdout.flush();
+            continue;
+        }
         if method == "session/prompt" && track && !current_sid.is_empty() {
             let sid = req
                 .pointer("/params/sessionId")
@@ -1172,6 +1303,12 @@ fn main() -> ExitCode {
                 json!({"jsonrpc": "2.0", "id": req.get("id").cloned(), "error": {"code": -32600, "message": e.to_string()}}),
             ],
         };
+        // Issue 277: with `FAKE_ACP_LOAD_SESSION` the engine offers `loadSession` in its `initialize` answer.
+        if method == "initialize" && load_mode.is_some() {
+            for msg in out.iter_mut().filter(|m| m.get("result").is_some()) {
+                msg["result"]["agentCapabilities"]["loadSession"] = json!(true);
+            }
+        }
         if method == "session/new"
             && let Some(m) = &pinned
         {
@@ -1254,6 +1391,29 @@ fn main() -> ExitCode {
             mcp.resolve(&mut out, &sid, &mut |l| log.line(l));
         }
         let written = sim.is_some().then(|| out.clone());
+        // Issue 277: the session's history in the data folder, as a real engine stores its conversation: the prompt, then what it said.
+        if is_prompt && let Some(file) = &history_file {
+            let sid = req
+                .pointer("/params/sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let text = req
+                .pointer("/params/prompt/0/text")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            History::add(
+                file,
+                sid,
+                &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}}),
+            );
+            for u in out
+                .iter()
+                .filter(|m| m["method"] == "session/update" && m["params"]["sessionId"] == sid)
+                .filter_map(|m| m.pointer("/params/update"))
+            {
+                History::add(file, sid, u);
+            }
+        }
         // With FAKE_ACP_LATE_GAP_MS the messages that follow the prompt's response come one gap apart.
         let mut after_response = false;
         for msg in out {

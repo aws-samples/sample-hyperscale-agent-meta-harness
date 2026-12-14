@@ -696,7 +696,7 @@ async fn the_deployment_is_read_from_the_stages_two_ssm_parameters_each_read_fre
     assert_eq!(x.deployment().await.unwrap(), DeployedAs::default());
     let e = x.deployment().await.unwrap_err();
     assert!(
-        matches!(e, StoreError::Unavailable(ref m) if m.contains("AccessDenied")),
+        matches!(e, StoreError::NotSetUp(ref m) if m.contains("AccessDenied")),
         "{e:?}"
     );
     let b = bodies(&r);

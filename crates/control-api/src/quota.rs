@@ -1,7 +1,8 @@
 //! Issue 1212: the tokens-per-minute quota of a model in the stage's own account, read at run time.
 //!
 //! Each row of `engine/catalog/models.json` names the Service Quotas code of the tokens-per-minute quota of its route (`tpmQuotaCode`, service code
-//! `bedrock`, Converse in the row's Region). The stage reads that quota with its own role (`Execution::tpm_quota`; `SfnExecution` calls GetServiceQuota in
+//! `bedrock`, in the row's Region: Converse for a Converse row, the Mantle input tokens-per-minute quota for a row on the Mantle Responses route, issue 1332).
+//! The stage reads that quota with its own role (`Execution::tpm_quota`; `SfnExecution` calls GetServiceQuota in
 //! the row's Region) before it creates a run (`direct::start_prepared`, where the start, the retry and the resume end) and for `GET /v1/direct/models`.
 //! Nothing is kept between requests, so a changed quota is seen by the next call.
 //!

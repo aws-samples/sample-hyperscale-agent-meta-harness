@@ -984,3 +984,226 @@ async fn i1329_the_reads_of_the_lambda_try_again_on_the_system_clock_and_keep_th
         "one try again, then the kept answer"
     );
 }
+
+// Issue 1329, the follow-ups of the review: (A) a deployment read the stage's own setup refuses is asked once, as the other two reads are;
+// (B) the kept values stay kept under a lock that marks no deploy at work (`deploys=no`, or a lock nobody renewed).
+
+/// The Unix seconds of the system clock now.
+fn epoch_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// A GetParameter answer of the deploy lock with the lines `lines` after the holder's own, written by SSM at `written` (Unix seconds; `None`:
+/// the answer names no write time).
+fn lock_answer(lines: &str, written: Option<u64>) -> (u16, String) {
+    let mut parameter = json!({
+        "Name": LOCK_PARAMETER, "Type": "String", "Version": 3,
+        "Value": format!("token=tok-1329b\nholder=laptop:4242\nroute=runner{lines}"),
+    });
+    if let Some(at) = written {
+        parameter["LastModifiedDate"] = json!(at as f64);
+    }
+    (200, json!({ "Parameter": parameter }).to_string())
+}
+
+#[tokio::test]
+async fn d1329b_a_start_whose_deployment_read_is_refused_by_the_setup_asks_once() {
+    // The GetParameters of the deployment is refused for good. Answers wait behind the refusals: a try again would ask SSM more than once.
+    let tries = Tries::STANDARD.tries as usize;
+    let w = World::new();
+    let ssm = replay(
+        [
+            (0..tries)
+                .map(|_| ssm_error(400, "AccessDeniedException"))
+                .collect::<Vec<_>>(),
+            vec![deployed(), runtime_arn(), no_lock()],
+        ]
+        .concat(),
+    );
+    let sfn = started_executions(1);
+    let clock = Clock::new();
+    let (x, lines) = reads(&ssm, &sfn, &clock);
+    let d = deps(&w, x);
+    let (status, v, diag) = start(&d, "k-1329b-denied").await;
+    assert_eq!(
+        asked(&ssm),
+        [DIGEST_PARAMETER.to_string()],
+        "a refusal of the setup is asked once"
+    );
+    assert_eq!(status, 503, "the start answers as before: {v}");
+    assert_eq!(v["code"], "unavailable", "{v}");
+    assert!(
+        diag.iter()
+            .any(|l| l.contains("not set up") && l.contains("AccessDeniedException")),
+        "the log names the refusal: {diag:?}"
+    );
+    assert_eq!(started(&sfn), 0, "no execution started");
+    assert!(w.runs.lock().unwrap().is_empty(), "no run was written");
+    assert!(w.idem.lock().unwrap().is_empty(), "no claim was written");
+    assert_eq!(
+        line_of(&lines, "deployment"),
+        None,
+        "one try writes no line"
+    );
+}
+
+#[tokio::test]
+async fn d1329b_the_deployment_adapter_has_the_error_classes_of_the_other_reads() {
+    let ssm = replay(vec![
+        throttled(),
+        ssm_error(500, "InternalServerError"),
+        ssm_error(400, "AccessDeniedException"),
+        ssm_error(400, "ValidationException"),
+    ]);
+    let sfn = replay(vec![]);
+    let x = adapter(&ssm, &sfn);
+    for code in ["ThrottlingException", "InternalServerError"] {
+        let e = x.deployment().await.unwrap_err();
+        assert!(
+            matches!(e, StoreError::Unavailable(ref m) if m.contains(code)),
+            "{code} may pass on a retry: {e:?}"
+        );
+    }
+    for code in ["AccessDeniedException", "ValidationException"] {
+        let e = x.deployment().await.unwrap_err();
+        assert!(
+            matches!(e, StoreError::NotSetUp(ref m) if m.contains(code)),
+            "{code} is a refusal of the stage's setup: {e:?}"
+        );
+    }
+    assert_eq!(asked(&ssm).len(), 4);
+}
+
+#[tokio::test]
+async fn d1329b_a_throttled_or_failing_deployment_read_is_still_tried_again() {
+    let ssm = replay(vec![
+        throttled(),
+        ssm_error(500, "InternalServerError"),
+        deployed(),
+    ]);
+    let sfn = replay(vec![]);
+    let clock = Clock::new();
+    let (x, lines) = reads(&ssm, &sfn, &clock);
+    assert_eq!(x.deployment().await.unwrap().digest.as_deref(), Some("ddd"));
+    assert_eq!(asked(&ssm).len(), 3, "{:?}", asked(&ssm));
+    let line =
+        line_of(&lines, "deployment").unwrap_or_else(|| panic!("a line names the read: {lines:?}"));
+    assert_eq!(line["ssmReadTries"], 3, "{line}");
+    assert_eq!(line["ssmReadOutcome"], "answered", "{line}");
+}
+
+/// The deployment and the Instances answer are kept, a look finds `lock`, and both are still served from the keep within their time: SSM
+/// is asked only for the lock. Answers that differ wait behind it, so a read again would show.
+async fn kept_under(lock: (u16, String), what: &str) {
+    let ssm = replay(vec![
+        deployed(),
+        runtime_arn(),
+        lock.clone(),
+        lock,
+        (200, DEPLOYED_AGAIN.to_string()),
+        runtime_arn(),
+    ]);
+    let sfn = replay(vec![]);
+    let clock = Clock::new();
+    let x = StageReads::with(adapter(&ssm, &sfn), quick(), clock.reader(), |_: &str| {});
+    assert_eq!(x.deployment().await.unwrap().digest.as_deref(), Some("ddd"));
+    assert!(x.instances_available().await.unwrap());
+    clock.set(Duration::from_secs(5));
+    assert!(x.deploy_lock().await.unwrap().is_some(), "{what}: a lock");
+    assert_eq!(
+        x.deployment().await.unwrap().digest.as_deref(),
+        Some("ddd"),
+        "{what}: the deployment stays kept"
+    );
+    assert!(x.instances_available().await.unwrap());
+    assert_eq!(
+        asked(&ssm),
+        [DIGEST_PARAMETER, INSTANCES_PARAMETER, LOCK_PARAMETER].map(String::from),
+        "{what}: the Instances answer stays kept"
+    );
+    // A later look finds the same lock: what was kept is still served within its time.
+    clock.set(Duration::from_secs(5) + LOCK_KEEP);
+    assert!(x.deploy_lock().await.unwrap().is_some(), "{what}: a lock");
+    clock.set(DEPLOYMENT_KEEP - Duration::from_millis(1));
+    assert_eq!(
+        x.deployment().await.unwrap().digest.as_deref(),
+        Some("ddd"),
+        "{what}: kept within its time"
+    );
+    assert!(x.instances_available().await.unwrap());
+    assert_eq!(asked(&ssm).len(), 4, "{what}: {:?}", asked(&ssm));
+    // After its time the deployment is read again, and what is read under such a lock is kept.
+    clock.set(DEPLOYMENT_KEEP);
+    assert_eq!(
+        x.deployment().await.unwrap().digest.as_deref(),
+        Some("fff"),
+        "{what}: read again after its time"
+    );
+    assert_eq!(
+        x.deployment().await.unwrap().digest.as_deref(),
+        Some("fff"),
+        "{what}: a read under the lock is kept"
+    );
+    assert_eq!(asked(&ssm).len(), 5, "{what}: {:?}", asked(&ssm));
+}
+
+#[tokio::test]
+async fn d1329b_values_stay_kept_under_a_lock_that_deploys_nothing() {
+    kept_under(
+        lock_answer("\ndeploys=no", Some(epoch_now())),
+        "a lock written now that says deploys=no",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn d1329b_values_stay_kept_under_a_stale_lock() {
+    let stale = control_api::admission::STALE_AFTER_S + 60;
+    kept_under(
+        lock_answer("", Some(epoch_now() - stale)),
+        "a lock nobody renewed",
+    )
+    .await;
+    kept_under(lock_answer("", None), "a lock with no write time").await;
+}
+
+#[tokio::test]
+async fn d1329b_a_lock_of_a_deploy_at_work_drops_the_kept_values() {
+    // A deploy at work whose update lets runs start (`starts=yes`, written now) may write the values: once a look sees its lock, both kept
+    // values are dropped and nothing is kept while it is there. The lock with no such line is `i1329_a_lock_that_is_seen_drops_the_kept_values`.
+    let ssm = replay(vec![
+        deployed(),
+        runtime_arn(),
+        lock_answer("\nstarts=yes", Some(epoch_now())),
+        (200, DEPLOYED_AGAIN.to_string()),
+        runtime_arn(),
+        (200, DEPLOYED_AGAIN.to_string()),
+    ]);
+    let sfn = replay(vec![]);
+    let clock = Clock::new();
+    let x = StageReads::with(adapter(&ssm, &sfn), quick(), clock.reader(), |_: &str| {});
+    assert_eq!(x.deployment().await.unwrap().digest.as_deref(), Some("ddd"));
+    assert!(x.instances_available().await.unwrap());
+    clock.set(Duration::from_secs(5));
+    assert!(x.deploy_lock().await.unwrap().is_some());
+    assert_eq!(
+        x.deployment().await.unwrap().digest.as_deref(),
+        Some("fff"),
+        "the kept deployment was dropped"
+    );
+    assert!(x.instances_available().await.unwrap());
+    assert_eq!(
+        asked(&ssm)[4],
+        INSTANCES_PARAMETER,
+        "the Instances answer too"
+    );
+    assert_eq!(
+        x.deployment().await.unwrap().digest.as_deref(),
+        Some("fff"),
+        "read again while the lock is there"
+    );
+    assert_eq!(asked(&ssm).len(), 6, "{:?}", asked(&ssm));
+}

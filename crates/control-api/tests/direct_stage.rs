@@ -394,8 +394,27 @@ async fn models_are_the_cline_rows_then_the_opencode_rows_of_models_json_with_no
         .iter()
         .map(|m| m.id.as_str())
         .collect();
-    assert_eq!(got[8..], opencode[..]);
-    assert!(m.rows[8..].iter().all(|r| r.engine == Engine::OPENCODE));
+    assert_eq!(got[8..8 + opencode.len()], opencode[..]);
+    assert!(
+        m.rows[8..8 + opencode.len()]
+            .iter()
+            .all(|r| r.engine == Engine::OPENCODE)
+    );
+    // Then the rows of Codex (issue 1332), each naming its engine.
+    let codex = Engine::new("codex").unwrap();
+    let codex_ids: Vec<&str> = ham_core::models::builtin_catalog()
+        .for_engine(codex)
+        .unwrap()
+        .models()
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(got[8 + opencode.len()..], codex_ids[..]);
+    assert!(
+        m.rows[8 + opencode.len()..]
+            .iter()
+            .all(|r| r.engine == codex)
+    );
     for (row, model) in m
         .rows
         .iter()

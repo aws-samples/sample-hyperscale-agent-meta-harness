@@ -244,6 +244,15 @@ pub fn predates_delivery_workflow_files_words() -> String {
     "this stage predates the setting that lets a pull request take workflow files, so it cannot start a run with run.delivery_workflow_files = true; run `ham config unset run.delivery_workflow_files` or update the stage (run ham update; ask the person who runs the stage if that is not you)".to_string()
 }
 
+/// What `ham` says when the stage predates a run's own silence limit (issue 1355): the value in minutes that put the member into the
+/// request, under both of its names (`run.silence_minutes` and `--silence-minutes`, because the request does not say which one set it), and
+/// the ways out. The request is not sent again without the member, because the run must not look as if it had taken the limit.
+pub fn predates_run_silence_words(minutes: u32) -> String {
+    format!(
+        "this stage predates a per-run silence limit, so it cannot start a run with run.silence_minutes = {minutes} (or --silence-minutes {minutes}); run `ham config unset run.silence_minutes`, drop --silence-minutes, or update the stage (run ham update; ask the person who runs the stage if that is not you)"
+    )
+}
+
 /// What `ham` says when the stage predates the switch of the one more try at `high` after a content filter (issue 1198): the key that put
 /// the member into the request, with its value, and the two ways out. The request is not sent again without the member.
 pub fn predates_content_filter_lower_effort_words() -> String {
@@ -861,6 +870,9 @@ impl<P: ControlPlane> Api<P> {
     /// And for the setting that lets a pull request take workflow files (issue 1319, the `deliveryWorkflowFiles` member of
     /// `run.delivery_workflow_files = true`): the code `stage-predates-delivery-workflow-files` and the words of
     /// [`predates_delivery_workflow_files_words`].
+    ///
+    /// And for a run's own silence limit (issue 1355, the `providerSilenceS` member of `run.silence_minutes` or `--silence-minutes`): the code
+    /// `stage-predates-run-silence` and the words of [`predates_run_silence_words`].
     pub async fn start_direct_run(
         &self,
         req: &StartDirectRunRequest,
@@ -1270,6 +1282,23 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-delivery-workflow-files".into(),
                         message: predates_delivery_workflow_files_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // Issue 1355: a run's own silence limit, the `providerSilenceS` member of `run.silence_minutes` or `--silence-minutes`. The request is
+        // not sent again without the member.
+        let result = match (result, req.provider_silence_s) {
+            (Err(ApiError::Http { status: 400, error }), Some(seconds))
+                if names_member(&error, &body, "providerSilenceS") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-run-silence".into(),
+                        message: predates_run_silence_words(seconds / 60),
                         request_id: error.request_id,
                     },
                 });

@@ -2226,6 +2226,7 @@ async fn start_and_prompt(
             audit: audit.clone(),
             hooks: hooks.clone(),
             pid: hook_env.ctl.engine_pid_cell(),
+            session_load: app.cfg.direct.session_load,
         };
         let activity = Activity::new();
         // A cancel read from here on is noted with what the driver holds the run for.
@@ -2538,6 +2539,8 @@ struct EngineHost {
     hooks: Hooks,
     /// The process id of the engine for the modules (`DriverCtl::engine_pid_cell`): set again when the process is started again.
     pid: Arc<std::sync::atomic::AtomicU32>,
+    /// Issue 277: `AGENTD_DIRECT_SESSION_LOAD` (`Respawn::loads_sessions`).
+    session_load: bool,
 }
 
 impl Respawn for EngineHost {
@@ -2568,6 +2571,10 @@ impl Respawn for EngineHost {
 
     fn audit(&self) -> Option<Arc<dyn AuditSink>> {
         Some(self.audit.clone())
+    }
+
+    fn loads_sessions(&self) -> bool {
+        self.session_load
     }
 
     fn stderr_tail(&self) -> Option<String> {
@@ -4404,9 +4411,12 @@ impl Copies {
         let hash_began = std::time::Instant::now();
         // The hash of the bundle is processor time of the copy, so it is part of the look's work: made within the look's limit
         // and before that work ends, where the spacing counts it. The upload sends the bundle under this hash and does not hash again.
-        if let Err(e) = crate::direct::snapshot::hash_bundle(&mut made, &bound.git).await {
-            // The tree has no stored copy: the next look copies it again, changed or not.
-            snapshotter.forget_last();
+        // Issue 1358: a hash that fails, or that the end of the copy task cuts, has sent nothing: the copy's number is given back and
+        // the next look copies the tree again, changed or not (`Snapshotter::before_send`).
+        let hashed = snapshotter
+            .before_send(crate::direct::snapshot::hash_bundle(&mut made, &bound.git))
+            .await;
+        if let Err(e) = hashed {
             return self.look_failed(bound, &e);
         }
         bound.note(|n| {

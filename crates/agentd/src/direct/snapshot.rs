@@ -1875,6 +1875,38 @@ impl Snapshotter {
         }
     }
 
+    /// Issue 1358: runs `work`, the step of a look between the number of the copy it just made and its store (the hash of its bundle),
+    /// and gives that number back when the step fails or is dropped before it has ended (the end of the engine's turn aborts the copy
+    /// task, and the look is dropped where it waits). Such a copy sent nothing to the bucket, so no record or bundle carries its number:
+    /// the next copy takes it, and the tree is copied again as after a copy that was not stored ([`Self::forget_last`]). A step that
+    /// ended keeps the number: from the store on, the bundle may be in the bucket under it, and giving it back would let two copies
+    /// carry one number.
+    pub async fn before_send<T, F: std::future::Future<Output = Result<T, String>>>(
+        &mut self,
+        work: F,
+    ) -> Result<T, String> {
+        /// Gives the number back when it is dropped armed: the step failed, or it was dropped before it ended.
+        struct GiveBack<'a> {
+            snapshotter: &'a mut Snapshotter,
+            armed: bool,
+        }
+        impl Drop for GiveBack<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.snapshotter.count = self.snapshotter.count.saturating_sub(1);
+                    self.snapshotter.forget_last();
+                }
+            }
+        }
+        let mut give_back = GiveBack {
+            snapshotter: self,
+            armed: true,
+        };
+        let done = work.await;
+        give_back.armed = done.is_err();
+        done
+    }
+
     /// Removes the lock files a killed git left ([`STALE_LOCKS`]). The copy task is aborted when the engine stops and its git children are
     /// killed with it; only agentd uses this repository, one caller at a time, so a lock found here belongs to no living process.
     pub fn clear_stale_locks(&self) {

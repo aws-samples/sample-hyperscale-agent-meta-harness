@@ -65,18 +65,24 @@ pub struct ModelReasoning {
 pub const SAME_VENDOR_ROUTES_MAX: usize = 4;
 
 /// Pairs of models between which no conversation was moved when the rows of GPT-6.2 Sol and GPT-6.2 Astra were added. The switch
-/// record of those rows moved a conversation along every pair with a new model, through the pinned default engine. For these four pairs it could
+/// record of those rows moved a conversation along every pair with a new model, through the pinned default engine. For the first four pairs it could
 /// not, in either direction: when the record was made GLM 5.3 answered no call (every call was throttled) and Claude Fable 5.2 answered
 /// none (the accounts of the record lacked the data retention mode it needs). A failover list never holds a route of one model of a pair
 /// for a run on the other, in every engine's list. A pair names the two rows by their ids and covers their other profiles. A pair
-/// leaves this list when its switch has been measured in both directions and passed.
-const UNMEASURED_SWITCH_PAIRS: [(&str, &str); 4] = [
+/// leaves this list when its switch has been measured in both directions and passed. The fifth pair is the two rows on the Mantle Responses
+/// route (issue 1332): no conversation has been moved between GPT-6.2 Sol and GPT-6.2 Astra on that route, so a run on one of them gets no
+/// failover route.
+const UNMEASURED_SWITCH_PAIRS: [(&str, &str); 5] = [
     ("us.zai.glm-5.3", "us.openai.gpt-6.2-sol"),
     ("us.zai.glm-5.3", "us.openai.gpt-6.2-astra"),
     ("global.anthropic.claude-fable-5-2", "us.openai.gpt-6.2-sol"),
     (
         "global.anthropic.claude-fable-5-2",
         "us.openai.gpt-6.2-astra",
+    ),
+    (
+        "aws-mantle/openai.gpt-6.2-sol",
+        "aws-mantle/openai.gpt-6.2-astra",
     ),
 ];
 
@@ -174,8 +180,9 @@ pub struct Model {
     /// `ham` refuses it while `run.provider_sharing` is off, and control-api refuses a request without `providerSharing: true`.
     #[serde(default)]
     pub requires_provider_sharing: bool,
-    /// Issue 1212: the Service Quotas code (service code `bedrock`) of the tokens-per-minute quota of the row's own route, Converse in the row's
-    /// Region: `L-` and 8 characters 0-9 and A-F ([`valid_quota_code`]). control-api reads that quota in the stage's own account before it creates a
+    /// Issue 1212: the Service Quotas code (service code `bedrock`) of the tokens-per-minute quota of the row's own route in the row's Region,
+    /// Converse for a Converse row and the Mantle input quota for a row on the Mantle Responses route (issue 1332): `L-` and 8 characters 0-9 and
+    /// A-F ([`valid_quota_code`]). control-api reads that quota in the stage's own account before it creates a
     /// run; absent means the stage reads nothing for the row.
     #[serde(default)]
     pub tpm_quota_code: Option<String>,
@@ -1365,8 +1372,24 @@ pub fn render_models_on(
     let chosen = |m: &ModelRow| {
         matches!(selected, Some((id, _)) if id == m.id) && Engine::or_default(m.engine) == engine
     };
+    // Issue 1332: a row of an engine a person cannot choose (one on its way) is listed with its engine and says only that it is not available yet:
+    // no `default`, no `next run`, no `*`, no pending words, so the table offers it as no row to pick.
+    let offered =
+        |m: &ModelRow| crate::engines::is_available(Engine::or_default(m.engine).as_str());
     for m in &list.models {
         let mut notes: Vec<String> = Vec::new();
+        if !offered(m) {
+            out.push_str(&format!(
+                "  {}{:<width$} {:<35} {:<19} {:>8}  {}\n",
+                lead(m),
+                m.alias.as_deref().unwrap_or("-"),
+                m.id,
+                m.name,
+                m.context_tokens,
+                crate::engines::NOT_YET_SHORT
+            ));
+            continue;
+        }
         if m.default {
             notes.push("default".into());
         }

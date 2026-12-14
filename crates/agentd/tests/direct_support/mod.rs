@@ -2109,6 +2109,9 @@ pub struct Opts {
     pub host_gitleaks: Option<Option<PathBuf>>,
     /// The parameters of the tests of the rig's own start ([`StartTest`]); the default changes nothing.
     pub start_test: StartTest,
+    /// Issue 1355: members laid into `request.json` as given (a JSON object), after every other member; `None` adds none, so the
+    /// request of every other test is byte for byte what it was.
+    pub request_extra: Option<serde_json::Value>,
 }
 
 /// The parts of the memory guard that a run of the rig gets unless its test gives its own ([`Opts::memory`]): the
@@ -2201,6 +2204,7 @@ impl Default for Opts {
             host_plugin_dir: None,
             host_gitleaks: None,
             start_test: StartTest::default(),
+            request_extra: None,
         }
     }
 }
@@ -3348,6 +3352,11 @@ impl Direct {
         }
         if let Some(g) = &opts.goal {
             request_value["goal"] = g.clone();
+        }
+        if let Some(extra) = &opts.request_extra {
+            for (k, v) in extra.as_object().unwrap() {
+                request_value[k] = v.clone();
+            }
         }
         let request_json = serde_json::to_vec(&request_value).unwrap();
         let hashed = request_json.clone();

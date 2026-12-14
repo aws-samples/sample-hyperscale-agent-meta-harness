@@ -270,6 +270,10 @@ pub struct RunTable {
     /// `deliveryWorkflowFiles: true`. Unset and `false` keep the refusal and send no member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_workflow_files: Option<bool>,
+    /// Whole minutes the engine may go without output before the harness cancels the prompt, for every run (issue 1355), 1 to 60. Unset leaves
+    /// the stage's value; the request carries it as `providerSilenceS`, in seconds. `--silence-minutes` wins over it for one run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silence_minutes: Option<u32>,
     /// `false` switches off reading a stopped session's storage back before the next session starts, and acting on the worker's notice
     /// that its session is being ended; the request carries it as `recoverAfterStop: false`. Unset and `true` leave both on and
     /// send no member.
@@ -502,7 +506,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 71] = [
+pub const KEYS: [(&str, &str); 72] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -580,6 +584,7 @@ pub const KEYS: [(&str, &str); 71] = [
     ("run.watch_session", "run.watch_session"),
     ("run.allowed_models", "run.allowed_models"),
     ("run.delivery_workflow_files", "run.delivery_workflow_files"),
+    ("run.silence_minutes", "run.silence_minutes"),
 ];
 
 /// The default of `run.runway_ask_hours` (issue 1264): `ham runs` asks for more work when the runway is below 24 hours.

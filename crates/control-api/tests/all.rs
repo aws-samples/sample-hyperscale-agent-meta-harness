@@ -163,9 +163,13 @@ mod i1290_gpt62_tiers;
 
 mod i1329_stage_reads;
 
+mod i1332_codex_prices;
+
 mod i1281_model_choice;
 
 mod i1319_workflow_files_setting;
+
+mod i1355_run_silence;
 
 mod i21_costs_route;
 

@@ -192,6 +192,7 @@ async fn doctor_prints_one_pass_line_per_check_and_fails_with_a_wrong_profile() 
         lines[0].contains(support::ME) && lines[0].contains("800000000022"),
         "{out}"
     );
+    // Eight Cline rows and seven OpenCode rows: the two Codex rows of issue 1332 are no row of an engine a person can choose, so the doctor does not count them.
     assert!(lines[3].contains("15 selectable rows"), "{out}");
     let o = ham(&h, &["doctor", "--json"]).await;
     let j = one_json(&o);

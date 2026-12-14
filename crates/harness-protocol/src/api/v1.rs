@@ -156,6 +156,15 @@ pub struct StartDirectRunRequest {
     /// run. The copy after a tool call that changed the tree and the copy when the engine has stopped do not move with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_every_s: Option<u32>,
+    /// Protocol 1.88.0 (issue 1355): the seconds Cline may go without output before the harness cancels the prompt, for this run, from the
+    /// user's `run.silence_minutes` or `--silence-minutes`; Cline's own limit on one silent model request is this value less 120 s. Absent
+    /// (the default, and what every older client sends) means the stage's value, `HAMH_PROVIDER_SILENCE_S` or 900 s, and is left out of the
+    /// stored request, so a request without it is byte for byte a request of 1.87.0. [`crate::direct::request_provider_silence_s_ok`] is
+    /// the one check: [`crate::direct::MIN_REQUEST_PROVIDER_SILENCE_S`] to [`crate::direct::MAX_PROVIDER_SILENCE_S`]; control-api answers
+    /// 400 outside it, and run-session checks the stored value again and writes it into the invocation of every session of the run, over
+    /// the stage's value. A stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_silence_s: Option<u32>,
     /// Protocol 1.62.0: `false` switches off the harness's block on how the run delivers, from the user's `run.delivery_note`. The
     /// worker otherwise writes the block before the first prompt of every session and of a fresh chat inside a session. With `false` the engine
     /// is told nothing about the delivery and the first words it reads are the ones of protocol 1.60.0. Absent (the default) and `true` leave

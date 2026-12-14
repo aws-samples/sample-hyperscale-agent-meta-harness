@@ -82,13 +82,10 @@ pub const OUT_OF_DISK: &str = "ran out of disk";
 pub const SKIPPED_FOR_DISK: &str = "skipped: the session ran out of disk in an earlier command";
 
 /// The reason of a test command the harness guessed from the manifests of the tree, stopped after `after_s` seconds while its output still
-/// showed build work: it names both ways out, a narrower command the repository names in `.ham/test-command` and a longer limit
-/// for one command (`run.report_command_minutes`). It fits the 120 characters the summary keeps of a reason with the largest limit a step can
-/// have ([`harness_protocol::direct::MAX_REPORT_STEP_S`]).
+/// showed build work. The words are written once, in [`harness_protocol::direct::guess_still_building_reason`], whose reader
+/// the summary's sentence uses to add the minutes of `run.report_command_minutes`.
 pub fn guess_still_building_reason(after_s: u32) -> String {
-    format!(
-        "still building after {after_s} s; name a narrower test command in .ham/test-command or raise run.report_command_minutes"
-    )
+    harness_protocol::direct::guess_still_building_reason(after_s)
 }
 
 /// Whether a variable of the engine's environment reaches the steps. The report gets the environment of the engine's own session where it points

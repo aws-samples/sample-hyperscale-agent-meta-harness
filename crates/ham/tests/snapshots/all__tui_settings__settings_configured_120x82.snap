@@ -79,8 +79,8 @@ ham · Settings · config.toml
    Secret repair        on                                                                       default  next run
    Allowed models       none                                                                     default  next run
    Workflow files       off                                                                      default  next run
+   Silence limit        the stage's value                                                        default  next run
  Connection
    Service address      https://abc.execute-api.us-east-1.amazonaws.com/direct/v1                file     restart
-   Region               us-east-1                                                                file     restart
 
 Enter change · u use the default · e edit the file · Esc back · q quit

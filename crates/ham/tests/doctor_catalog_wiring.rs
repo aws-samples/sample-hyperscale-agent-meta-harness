@@ -48,6 +48,7 @@ async fn the_limit_reaches_the_catalog_check_and_nothing_else_changes() {
     );
     assert!(c.detail.contains(" hours old (refresh them)"), "{c:?}");
     assert!(
+        // Eight Cline rows and seven OpenCode rows; the two Codex rows of issue 1332 are not counted while Codex is not available.
         c.detail.starts_with("15 selectable rows, newest smoke "),
         "{c:?}"
     );

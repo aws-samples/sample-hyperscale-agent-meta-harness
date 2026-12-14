@@ -466,6 +466,12 @@ pub trait Respawn: Send {
     fn confirm(&mut self) -> BoxFuture<'_, Option<String>> {
         Box::pin(async { None })
     }
+
+    /// Issue 277: whether agentd's own restart of a dead engine may load the session the run had into the new process (the switch
+    /// `AGENTD_DIRECT_SESSION_LOAD`, on by default). `false`: every restart is a fresh session, as before.
+    fn loads_sessions(&self) -> bool {
+        true
+    }
 }
 
 /// What a restart answers: the output and the input of the new engine process, or why it did not start.
@@ -2177,7 +2183,7 @@ impl Machine {
                 Assessment::Auto(auto) => {
                     self.st.auto_sessions += 1;
                     let restart = auto.restart_process || !facts.client_alive;
-                    let spec = self
+                    let mut spec = self
                         .fresh_spec(
                             collector,
                             inner,
@@ -2191,6 +2197,10 @@ impl Machine {
                             &plan.engine,
                         )
                         .await;
+                    // Issue 277: agentd's own restart of a dead engine first tries to load the session it had (the host's switch decides,
+                    // `Respawn::loads_sessions`); a replayed history the provider refused or a full window is what failed, so those start
+                    // fresh, and so does a person's new session.
+                    spec.load = restart && auto.reason == NeedsInputReason::EngineDied;
                     return After::Run(Stage::FreshSession(spec));
                 }
                 Assessment::Ask(ask) => {
@@ -2350,6 +2360,7 @@ impl Machine {
         );
         FreshSpec {
             restart,
+            load: false,
             prompt,
             trigger,
             reason: reason.as_str().to_string(),
@@ -2840,7 +2851,24 @@ where
         Stage::FreshSession(spec) => {
             let sid = match fresh::start(client, collector, activity, plan, inner, host, spec).await
             {
-                Ok(sid) => sid,
+                Ok(fresh::Started::Fresh(sid)) => sid,
+                // Issue 277: the session the run had, loaded in the restarted process: it goes on with the fixed resume sentence, an
+                // attempt of kind `resume`, on the route the load left it on. No `new-session` event: it is no fresh session.
+                Ok(fresh::Started::Loaded(sid)) => {
+                    let sp = stage_plan(plan, inner, true);
+                    return send_and_nudge(
+                        client,
+                        collector,
+                        activity,
+                        &sp,
+                        tree,
+                        inner,
+                        &sid,
+                        RESUME_PROMPT_INTERRUPTED,
+                        KIND_RESUME,
+                    )
+                    .await;
+                }
                 Err(mut f) => {
                     f.fresh_start = true;
                     return Err(f);

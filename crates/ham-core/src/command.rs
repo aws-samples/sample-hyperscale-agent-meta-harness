@@ -412,6 +412,9 @@ pub struct DirectArgs {
     /// `run.command_grace_minutes` (0 to 1440; 0 looks for no command). `None` leaves the key of the file, then the stage's own 120 minutes.
     /// The stall window stays as it is. It needs the goal loop, as `--stall-window-minutes` does.
     pub command_grace_minutes: Option<u32>,
+    /// `--silence-minutes <minutes>` (issue 1355): the run's own silence limit, in whole minutes within the bounds of `run.silence_minutes`
+    /// (1 to 60). `None` leaves the key of the file, then the stage's value. It needs no goal loop.
+    pub silence_minutes: Option<u32>,
     /// `--engine <name>`: the engine of this run, an id of `crate::engines` in lower case. `None` leaves `default_engine` of the file, then
     /// the default engine.
     pub engine: Option<String>,
@@ -896,6 +899,20 @@ fn parse_command_grace(v: &str) -> Result<u32, ParseError> {
     }
 }
 
+/// `--silence-minutes <minutes>` (issue 1355): a whole number of minutes within the bounds of `run.silence_minutes` (the protocol's
+/// `MIN_REQUEST_PROVIDER_SILENCE_S` to `MAX_PROVIDER_SILENCE_S` in minutes), so the flag and the key take the same numbers and the control
+/// plane's check passes for each.
+fn parse_silence_minutes(v: &str) -> Result<u32, ParseError> {
+    let min = harness_protocol::direct::MIN_REQUEST_PROVIDER_SILENCE_S / 60;
+    let max = harness_protocol::direct::MAX_PROVIDER_SILENCE_S / 60;
+    match v.parse::<u32>() {
+        Ok(m) if (min..=max).contains(&m) => Ok(m),
+        _ => err(format!(
+            "--silence-minutes takes whole minutes from {min} to {max}, got {v:?}"
+        )),
+    }
+}
+
 /// `--engine <name>`: the id of an engine a person can choose, read in any case and stored in lower case. The table of
 /// `crate::engines` decides, so a new engine needs no change here.
 fn parse_engine(v: &str) -> Result<String, ParseError> {
@@ -1033,6 +1050,7 @@ fn parse_start_mode(
     let mut max_run_hours: Option<u32> = None;
     let mut stall_window_minutes: Option<u32> = None;
     let mut command_grace_minutes: Option<u32> = None;
+    let mut silence_minutes: Option<u32> = None;
     let mut engine: Option<String> = None;
     let mut start_at: Option<String> = None;
     let mut after: Option<String> = None;
@@ -1181,6 +1199,12 @@ fn parse_start_mode(
                 let minutes = parse_command_grace(&a.value("--command-grace-minutes")?)?;
                 if command_grace_minutes.replace(minutes).is_some() {
                     return err("--command-grace-minutes is given twice");
+                }
+            }
+            "--silence-minutes" => {
+                let minutes = parse_silence_minutes(&a.value("--silence-minutes")?)?;
+                if silence_minutes.replace(minutes).is_some() {
+                    return err("--silence-minutes is given twice");
                 }
             }
             "--engine" => {
@@ -1425,6 +1449,7 @@ fn parse_start_mode(
         max_run_hours,
         stall_window_minutes,
         command_grace_minutes,
+        silence_minutes,
         engine,
         provider_sharing,
         start_when: match (start_at, after) {
@@ -2426,7 +2451,7 @@ fn update_command(s: &Sub) -> Result<Command, ParseError> {
 }
 
 /// Options of a new run that take a value (the target flags, `--prompt` and `--prompt-file` are told apart in [`mistyped_command`]).
-const START_VALUE_OPTIONS: [&str; 23] = [
+const START_VALUE_OPTIONS: [&str; 24] = [
     "--prompt-file",
     "--read",
     "--tag",
@@ -2445,6 +2470,7 @@ const START_VALUE_OPTIONS: [&str; 23] = [
     "--max-run-hours",
     "--stall-window-minutes",
     "--command-grace-minutes",
+    "--silence-minutes",
     "--engine",
     "--provider-sharing",
     "--session",
@@ -2544,7 +2570,7 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 31] = [
+pub const VALUE_OPTIONS: [&str; 32] = [
     "--read",
     "--tag",
     "--fetch-branch",
@@ -2571,6 +2597,7 @@ pub const VALUE_OPTIONS: [&str; 31] = [
     "--max-run-hours",
     "--stall-window-minutes",
     "--command-grace-minutes",
+    "--silence-minutes",
     "--engine",
     "--provider-sharing",
     "--ref",
@@ -2709,6 +2736,9 @@ fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs, by_ticket: bool)
     }
     if let Some(m) = d.command_grace_minutes {
         push(&["--command-grace-minutes", &m.to_string()]);
+    }
+    if let Some(m) = d.silence_minutes {
+        push(&["--silence-minutes", &m.to_string()]);
     }
     if let Some(e) = &d.engine {
         push(&["--engine", e]);

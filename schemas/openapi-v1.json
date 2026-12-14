@@ -3268,6 +3268,15 @@
               "null"
             ]
           },
+          "providerSilenceS": {
+            "description": "Protocol 1.88.0 (issue 1355): the seconds Cline may go without output before the harness cancels the prompt, for this run, from the\nuser's `run.silence_minutes` or `--silence-minutes`; Cline's own limit on one silent model request is this value less 120 s. Absent\n(the default, and what every older client sends) means the stage's value, `HAMH_PROVIDER_SILENCE_S` or 900 s, and is left out of the\nstored request, so a request without it is byte for byte a request of 1.87.0. [`crate::direct::request_provider_silence_s_ok`] is\nthe one check: [`crate::direct::MIN_REQUEST_PROVIDER_SILENCE_S`] to [`crate::direct::MAX_PROVIDER_SILENCE_S`]; control-api answers\n400 outside it, and run-session checks the stored value again and writes it into the invocation of every session of the run, over\nthe stage's value. A stage that predates the member refuses a request that holds it.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "readRepos": {
             "description": "Protocol 1.71.0: repositories the run reads besides its own (`ham ... --read cc:<name>[@<branch>]`). The repo-gateway stages each one\nwith the checks a target gets and the worker checks it out read-only beside the work tree, listed in the attachments index; nothing of it\nis delivered. [`crate::direct::check_read_repos`] is the one check of `ham`, control-api (400 `invalid-read-repos`), the repo-gateway\nand the worker; it has no count or size of its own (the request's one limit holds). Empty (the default) is left out, so a request\nwithout it is byte for byte the request of 1.70.0. A stage that predates the member refuses a request that holds it.",
             "items": {
@@ -3776,7 +3785,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.87.0"
+    "version": "1.88.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

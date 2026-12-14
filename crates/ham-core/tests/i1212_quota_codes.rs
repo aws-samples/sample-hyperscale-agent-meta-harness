@@ -1,5 +1,5 @@
 //! Issue 1212: every row of `engine/catalog/models.json` names the Service Quotas code (service code `bedrock`) of the tokens-per-minute quota of its own route,
-//! Converse in the row's Region (`tpmQuotaCode`), so the stage can read that quota in its own account before a run starts. The codes were read with
+//! in the row's Region (`tpmQuotaCode`; Converse for a Converse row, the Mantle input quota for a Codex row on the Mantle Responses route, issue 1332), so the stage can read that quota in its own account before a run starts. The codes were read with
 //! ListServiceQuotas and are the same in every account. `Catalog::parse` refuses a code that is not `L-` and 8 characters 0-9 and A-F, and two rows of one
 //! model whose codes disagree, the way it refuses a disagreeing `requiresProviderSharing`.
 #![allow(clippy::unwrap_used)]
@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 
 const MODELS_JSON: &str = include_str!("../../../engine/catalog/models.json");
 
-/// The codes of the issue, by model id (Converse, the row's own route and Region).
-const CODES: [(&str, &str); 8] = [
+/// The codes of the issue, by model id (Converse, the row's own route and Region; for the two Codex rows of issue 1332 on the Mantle Responses route,
+/// the Mantle input tokens-per-minute quota).
+const CODES: [(&str, &str); 10] = [
     ("us.anthropic.claude-opus-5-5", "L-A4430697"),
     ("global.anthropic.claude-sonnet-5-5", "L-31AB82D0"),
     ("us.openai.gpt-6.1-sol", "L-8C5F762B"),
@@ -19,6 +20,8 @@ const CODES: [(&str, &str); 8] = [
     ("global.anthropic.claude-fable-5-2", "L-0B3FA11F"),
     ("us.openai.gpt-6.2-sol", "L-160F109A"),
     ("us.openai.gpt-6.2-astra", "L-43905265"),
+    ("aws-mantle/openai.gpt-6.2-sol", "L-90349BF7"),
+    ("aws-mantle/openai.gpt-6.2-astra", "L-5A84392F"),
 ];
 
 fn doc() -> Value {

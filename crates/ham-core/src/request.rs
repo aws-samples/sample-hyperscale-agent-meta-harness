@@ -99,6 +99,8 @@ pub fn direct_run_request(
         provider_sharing: None,
         // Left out here too: `ResolvedRun::request` lays the user's copy interval in.
         snapshot_every_s: None,
+        // Left out here too: `ResolvedRun::request` lays the user's silence limit in (issue 1355).
+        provider_silence_s: None,
         // Left out here too: `ResolvedRun::request` lays the user's switch of the delivery note in.
         delivery_note: None,
         // Left out here too: `ResolvedRun::request` lays the user's switch of reading a stopped session's storage back in.
@@ -331,6 +333,10 @@ pub struct ResolvedRun {
     /// `run.delivery_workflow_files` of the file (issue 1319): only `true` reaches the request, as `deliveryWorkflowFiles`, and a delivery to
     /// a repository then takes files under `.github/workflows/`. Unset and off send no member, so the request is the one an older client sends.
     pub delivery_workflow_files: Option<bool>,
+    /// The run's own silence limit in seconds (issue 1355): `--silence-minutes`, else `run.silence_minutes` of the file, in seconds. A set value
+    /// is always sent, as `providerSilenceS`; unset sends no member, so the run keeps the stage's value and the request is the one an older
+    /// client sends.
+    pub provider_silence_s: Option<u32>,
     /// `run.recover_after_stop` of the file: only `false` reaches the request, as `recoverAfterStop`, and the service then reads
     /// no stopped session's storage back and does not act on the worker's notice of an end. Unset and on send no member, so the request
     /// is the one an older client sends and a stage of an older release starts it.
@@ -434,6 +440,7 @@ impl ResolvedRun {
             .map(|r| with_copy_interval_setting(r, self.snapshot_every_s))
             .map(|r| with_delivery_note_setting(r, self.delivery_note))
             .map(|r| with_delivery_workflow_files_setting(r, self.delivery_workflow_files))
+            .map(|r| with_silence_setting(r, self.provider_silence_s))
             .map(|r| with_recover_after_stop_setting(r, self.recover_after_stop))
             .map(|r| with_secret_repair_setting(r, self.secret_repair))
             .map(|r| with_remove_earlier_records_setting(r, self.remove_earlier_records))
@@ -937,6 +944,14 @@ fn resolve_run_settings_of(
         Key::RunDeliveryWorkflowFiles,
         layer(false, run.delivery_workflow_files.is_some()),
     ));
+    // Issue 1355: `--silence-minutes` wins over `run.silence_minutes` of the file for this run.
+    origins.push((
+        Key::RunSilenceMinutes,
+        layer(
+            args.silence_minutes.is_some(),
+            run.silence_minutes.is_some(),
+        ),
+    ));
     origins.sort_by_key(|(k, _)| *k);
     Ok(ResolvedRun {
         args: out,
@@ -960,6 +975,8 @@ fn resolve_run_settings_of(
         delivery_note: run.delivery_note.filter(|on| !on),
         // Issue 1319: only on is a choice the request carries; off is what the stage does by itself.
         delivery_workflow_files: run.delivery_workflow_files.filter(|on| *on),
+        // Issue 1355: the flag, else the key, in seconds; a set value is always sent, since the stage's value may be any.
+        provider_silence_s: args.silence_minutes.or(run.silence_minutes).map(|m| m * 60),
         // The same: only off is carried.
         recover_after_stop: run.recover_after_stop.filter(|on| !on),
         // Issue 470: the same: only off is carried.
@@ -1158,6 +1175,17 @@ pub fn with_delivery_note_setting(
 ) -> StartDirectRunRequest {
     let mut request = request;
     request.delivery_note = (delivery_note == Some(false)).then_some(false);
+    request
+}
+
+/// `request` with the run's own silence limit (issue 1355): `providerSilenceS`, in seconds, when `--silence-minutes` or `run.silence_minutes`
+/// set one; `None` leaves the member out, the run keeps the stage's value and the request is the one an older client sends.
+pub fn with_silence_setting(
+    request: StartDirectRunRequest,
+    provider_silence_s: Option<u32>,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    request.provider_silence_s = provider_silence_s;
     request
 }
 

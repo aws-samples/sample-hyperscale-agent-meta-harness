@@ -442,9 +442,17 @@ mod i1331_prompt_source_conflicts;
 
 mod i1331_prompt_source_parse;
 
+mod i1332_codex_rows;
+
+mod i1332_unavailable_engine_rows;
+
+mod i1355_silence_key;
+
 mod i135_route_list;
 
 mod i21_costs_render;
+
+mod i277r_session_loaded_notice;
 
 mod i277v_chain;
 

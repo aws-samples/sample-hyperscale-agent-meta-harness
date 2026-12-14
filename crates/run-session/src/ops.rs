@@ -46,7 +46,7 @@ pub struct Config {
     /// when the variable is absent, so a function deployed before the tags keeps its behaviour. A purpose that is not in the list does not
     /// run: no read, no call, no write, no log line.
     pub utility_purposes: Vec<ham_core::utility::UtilityPurpose>,
-    /// Issue 762 (review of run D762, finding 6): the stage's switch of risk scoring, the word `risk-score` in `UTILITY_PURPOSES`
+    /// Issue 762 (review, finding 6): the stage's switch of risk scoring, the word `risk-score` in `UTILITY_PURPOSES`
     /// (`ham_core::utility::RISK_SCORE_KEY`). Off when the word is absent, so a stage can turn this one helper off; `score-risk` then answers
     /// `off` with no call.
     pub risk_scoring: bool,
@@ -57,7 +57,8 @@ pub struct Config {
     /// loop with slices of 10 minutes. `None` (the variable unset, which is every production deployment) leaves the full slice.
     pub slice_deadline_s: Option<u32>,
     /// How long Cline may go without any output before the harness cancels the prompt (`HAMH_PROVIDER_SILENCE_S`, whole seconds, 60 to 3,600). `None` (the
-    /// variable unset) leaves agentd's own 900 s. Every session of a run gets the same value in its invocation (`providerSilenceS`).
+    /// variable unset) leaves agentd's own 900 s. Every session of a run gets the same value in its invocation (`providerSilenceS`). A run whose
+    /// start request names its own `providerSilenceS` (issue 1355) gets that value instead, in every session.
     pub provider_silence_s: Option<u32>,
     /// Unix milliseconds now; a function so a test can fix the clock.
     pub clock_ms: fn() -> u64,

@@ -1,0 +1,67 @@
+{
+ "codexBinarySha256": "28c24ad7fb3bf29c95cd66a12e72d2219f06170efefae8b02002ceb50e2866b9",
+ "engine": "codex",
+ "engineBinarySha256": "a1c465ed2667750c1edf30dd459889bb975f7e011a48ea5f64463687ffe4a23b",
+ "engineVersion": "2.13.0",
+ "fixture": null,
+ "kind": "engine-smoke",
+ "model": {
+  "acpValue": "openai.gpt-6.2-astra",
+  "alias": "astra",
+  "id": "aws-mantle/openai.gpt-6.2-astra"
+ },
+ "result": "pass",
+ "route": {
+  "protocol": "mantle-responses",
+  "region": "us-east-1"
+ },
+ "schemaVersion": 1,
+ "smokeRecordId": "smoke-codex:2.13.0:aws-mantle/openai.gpt-6.2-astra:us-east-1:mantle-responses:20261213",
+ "smokedAt": "2026-12-13T16:18:34Z",
+ "turn": {
+  "cachedReadTokens": [
+   9499,
+   29117
+  ],
+  "fileOk": true,
+  "modelConfirmed": "openai.gpt-6.2-astra",
+  "turns": [
+   {
+    "finalMessage": "I\u2019ll write the line to `hello.txt` and run `cat hello.txt` to verify it.`cat hello.txt` printed `hello-from-the-recording`.",
+    "stopReason": "end_turn",
+    "toolCallsCompleted": 1,
+    "toolCallsFailed": 0,
+    "toolKinds": [
+     "execute"
+    ],
+    "usage": {
+     "cachedReadTokens": 9499,
+     "cachedWriteTokens": 9614,
+     "inputTokens": 4,
+     "outputTokens": 82,
+     "thoughtTokens": 0,
+     "totalTokens": 19199
+    }
+   },
+   {
+    "finalMessage": "I\u2019ll add the second line with the edit tool and check both lines with `cat hello.txt`.`cat hello.txt` printed `hello-from-the-recording` on the first line and `second-turn-edit` on the second.",
+    "stopReason": "end_turn",
+    "toolCallsCompleted": 2,
+    "toolCallsFailed": 0,
+    "toolKinds": [
+     "edit",
+     "read"
+    ],
+    "usage": {
+     "cachedReadTokens": 29117,
+     "cachedWriteTokens": 264,
+     "inputTokens": 6,
+     "outputTokens": 117,
+     "thoughtTokens": 0,
+     "totalTokens": 29504
+    }
+   }
+  ]
+ },
+ "why": []
+}

@@ -241,6 +241,21 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
             ),
         ));
     }
+    // Issue 1355 (protocol 1.88.0): the run's own silence limit, the one check `ham` and run-session also call. A good value is stored as sent;
+    // run-session writes it into the invocation of every session over the stage's `HAMH_PROVIDER_SILENCE_S`.
+    if let Some(s) = r.provider_silence_s
+        && !harness_protocol::direct::request_provider_silence_s_ok(s)
+    {
+        return Some(error(
+            400,
+            "bad-request",
+            &format!(
+                "providerSilenceS is {s} seconds; it must be {} to {} (leaving it out means the stage's value). It is how long the engine may go without output before the harness cancels the prompt.",
+                harness_protocol::direct::MIN_REQUEST_PROVIDER_SILENCE_S,
+                harness_protocol::direct::MAX_PROVIDER_SILENCE_S
+            ),
+        ));
+    }
     // The resumes on the chosen route after the engine's own idle timeout (issues 1130 and 1138): the one check that `ham` and the worker
     // also call. The member is stored as sent; nothing is written for a count above the most.
     if let Some(n) = r.idle_timeout_retries
@@ -1624,8 +1639,7 @@ pub(crate) async fn check_direct_run<S: Store, B: Blobs, E: Execution>(
         Ok(p) => p,
         Err(reply) => return reply,
     };
-    // Review of D567b: the tags of a follow-up are held to its parent's lists as the start holds them, so the check never takes a list the
-    // start then refuses. It reads the parent's search item and writes nothing.
+    // It reads the parent's search item and writes nothing.
     let link = prepared
         .request
         .continue_from
@@ -1705,7 +1719,7 @@ pub(crate) enum Link<'a> {
     None,
     /// A follow-up (`continueFrom` of `POST /v1/direct/runs`, `ham continue`): it starts with the source run's lists, and its tags are new.
     FollowUp(&'a str),
-    /// The retry of a blocked run or the resume of a stopped one (review of D567b): the route sends the run's stored request, whose tags
+    /// The retry of a blocked run or the resume of a stopped one: the route sends the run's stored request, whose tags
     /// were put on that run at its start and may have been edited since, so they are no new tags. The new run takes that run's lists as
     /// they are, the person's removals included.
     Again(&'a str),

@@ -248,8 +248,8 @@ fn the_list_a_client_sees_does_not_show_the_alternate_routes() {
             .all(|i| !i.starts_with("global.anthropic.claude-opus"))
     );
     let rows = models_response().rows;
-    // The eight Cline rows and the seven OpenCode rows; no row is a route the control plane adds.
-    assert_eq!(rows.len(), 15);
+    // The eight Cline rows, the seven OpenCode rows and the two Codex rows (issue 1332); no row is a route the control plane adds.
+    assert_eq!(rows.len(), 17);
     assert!(
         rows.iter()
             .all(|r| r.profile_id != "global.anthropic.claude-opus-5-5")
@@ -368,6 +368,6 @@ fn the_models_endpoint_lists_only_the_models_that_can_be_selected() {
         ["us.example.smoked"]
     );
     assert_eq!(rows[0].smoke_record_id, "s6:x+K3:y");
-    // the endpoint over the built-in list shows the eight Cline models and the seven OpenCode rows
-    assert_eq!(models_response().rows.len(), 15);
+    // the endpoint over the built-in list shows the eight Cline models, the seven OpenCode rows and the two Codex rows (issue 1332)
+    assert_eq!(models_response().rows.len(), 17);
 }

@@ -2238,9 +2238,14 @@ class Deployer:
             serves = "the runtime does not have yet" if was == "none" else f"still serves version {was}"
             runs = "no run starts on this runtime until it has live" if was == "none" else f"runs keep starting on version {was}"
             if status.endswith("FAILED"):
+                # The retry words of the person who started the deploy: under the lock that setup holds (`lock_caller`, the token `./setup.sh --update` gives
+                # on its runner and on this machine) that person runs setup, which has no --bump-worker-version; the settings record still says `deploying`,
+                # so the next update deploys again. A deploy run by hand took its own lock and keeps the scripts/deploy.sh words.
+                retry = ("fix the cause, then run ./setup.sh --update again: the stage's record says this deploy did not finish, so setup deploys again"
+                         if self.lock_caller else
+                         "fix the cause and deploy again, or deploy with --bump-worker-version (scripts/deploy.sh) to retry with nothing changed")
                 say(f"runtime {rid} version {version} is {status}, so this deploy did not move live, which {serves}. Read why with aws bedrock-agentcore-control "
-                    f"get-agent-runtime --agent-runtime-id {rid} --agent-runtime-version {version}, fix the cause and deploy again, or deploy with "
-                    f"--bump-worker-version (scripts/deploy.sh) to retry with nothing changed; {runs}.")
+                    f"get-agent-runtime --agent-runtime-id {rid} --agent-runtime-version {version}, {retry}; {runs}.")
             else:
                 say(f"runtime {rid} version {version} is still {status}, so this deploy did not move live, which {serves}. "
                     f"Deploy again once it reads READY; {runs}.")

@@ -313,6 +313,11 @@ pub const DISK_NOTE_FALLBACK: &str = "The run said its workspace folder is large
 pub const COMPACTION: &str = "compaction";
 /// What a [`COMPACTION`] notice reads when the event carries no sentence.
 pub const COMPACTION_FALLBACK: &str = "The run said the conversation was compacted.";
+/// Issue 277: the reason word of the worker's notice that it restarted a dead engine and the engine loaded its saved conversation.
+pub const SESSION_LOADED: &str = "session_loaded";
+/// What a [`SESSION_LOADED`] notice reads when the event carries no sentence.
+pub const SESSION_LOADED_FALLBACK: &str =
+    "The engine was started again and loaded its saved conversation.";
 /// The most notices about the session's disks the run view keeps ([`disk_reason`]): the newest ones.
 pub const MAX_DISK_NOTICES: usize = 32;
 
@@ -492,6 +497,8 @@ fn notify(v: &Value) -> String {
         DISK_NOTE => own_detail(v, DISK_NOTE_FALLBACK),
         // Issue 1289: the worker's own sentence about a compaction of the conversation; it names the engine and the counts.
         COMPACTION => own_detail(v, COMPACTION_FALLBACK),
+        // Issue 277: the worker's own sentence about a dead engine it started again and that loaded its saved conversation.
+        SESSION_LOADED => own_detail(v, SESSION_LOADED_FALLBACK),
         // Issue 967: the worker's own sentence about a failed command that named no space left while its test write after it worked.
         NO_SPACE_NAMED => own_detail(v, NO_SPACE_NAMED_FALLBACK),
         // Issue 135: the worker's own sentence about a stop with no route left that keeps a Region-bound session in its Region; it names

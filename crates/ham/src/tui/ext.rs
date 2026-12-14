@@ -439,6 +439,7 @@ async fn start_follow_up<P: ControlPlane>(
         max_run_hours: None,
         stall_window_minutes: None,
         command_grace_minutes: None,
+        silence_minutes: None,
         engine: engine.map(str::to_string),
         provider_sharing: None,
         start_when: None,

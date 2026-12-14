@@ -6,6 +6,7 @@ The static model list of a direct run (invariant 6): `models.json` names the own
 route each runs on, its context window, its output limit and its smoke record. A model is selectable only with a passing smoke
 record. `smoke-us.zai.glm-5.3.json` and `smoke-global.anthropic.claude-fable-5-2.json` are the committed smoke records behind the GLM 5.3 and Claude Fable 5.2 rows.
 `smoke-us.openai.gpt-6.2-sol.json` and `smoke-us.openai.gpt-6.2-astra.json` are the committed smoke records of GPT-6.2 Sol and GPT-6.2 Astra on the Cline engine.
+`smoke-codex-openai.gpt-6.2-sol.json` and `smoke-codex-openai.gpt-6.2-astra.json` are the committed smoke records of the same two models on the Codex engine (issue 1332).
 `reasoning-levels.json` is the committed live table behind the `reasoning` object of every row.
 
 ## Ownership
@@ -21,7 +22,10 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   and `global.`, and the Mantle list has no GLM 5.3. Ids outside the list (for example `zai.glm-5` and `us.zai.glm-5`) are refused.
 - Each row has `id`, `name`, `vendor`, `alias`, `baseModelId`, `protocol`, `region`, `contextTokens`, `maxOutputTokens`,
   `smokeRecordId` and `smokedAt`. Each row also has `tpmQuotaCode` (issue 1212): the Service Quotas code (service code `bedrock`) of the tokens-per-minute quota of the row's own
-  route, Converse in the row's Region, read with ListServiceQuotas (codes are the same in every account; an alternate route carries none). `Models::from_rows` refuses a code that is
+  route in the row's Region, read with ListServiceQuotas (codes are the same in every account; an alternate route carries none): Converse for a Converse row, and for a row
+  on the Mantle Responses route the Mantle input tokens-per-minute quota (issue 1332: GPT-6.2 Sol L-90349BF7, GPT-6.2 Astra L-5A84392F, read in us-east-1). Mantle splits
+  input and output and a row holds one code; a coding session's calls are mostly input (the Codex records' turns read 9,499 to 29,286 cached input tokens against 76 to
+  117 output tokens), so input is the quota a burst meets first. The Mantle output quotas (L-E07C0CD5 and L-3ECC9A1D) are not read by the stage. `Models::from_rows` refuses a code that is
   not `L-` and 8 characters 0-9 and A-F, and `Catalog::parse` two rows of one id with different codes; `crates/ham-core/tests/i1212_quota_codes.rs` pins the codes. control-api
   reads the quota in the stage's own account before it creates a run and for the model list (`crates/control-api/src/quota.rs`). `contextTokens` is required because the Cline fork compacts context only when the window is known
   (patch 0010).
@@ -64,7 +68,7 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   own route fails. Its window and output limit are the model's. GLM 5.3 has none (no smoked second profile). `crates/control-api/tests/direct_models.rs`
   compares each alternate with this file.
 - A row may carry `contentFilterNext`: the `id` of the row of the next vendor's similar-class model, a row of the same engine and of another vendor (`Catalog::parse` refuses any other name). The Claude Opus 5.5 and Claude Sonnet 5.5 rows of both engines name `us.openai.gpt-6.2-sol`. When the provider's content filter blocked a run's model and every other model of its vendor that the run may use, the run moves to that model (`Models::content_filter_chain_for` follows the names from the chosen model, skips a model that is not selectable for the engine, needs provider data sharing the run may not use, or forms an unmeasured pair with the chosen model or an earlier member, and ends at a vendor it already holds). A model of a third vendor joins the chain with its rows, their smoke records and one name on the row before it; the failover lists keep their order. The tests `crates/ham-core/tests/i277v_chain.rs` and `crates/run-session/tests/i277v_chain.rs` pin it.
-- Every row with a smoke record carries `reasoning`: `default`, the launch level the model reasons at when the user keeps `reasoning.effort = default`
+- Every Cline row with a smoke record carries `reasoning`: `default`, the launch level the model reasons at when the user keeps `reasoning.effort = default`
   (`low`, `medium`, `high` or `xhigh`); `accepted`, the launch levels whose coding turn through the pinned engine passed; `smokeRecordId` and `smokedAt`, the
   live table it stands on. `default` is one of `accepted`; `Models::parse` refuses a row that breaks that, an unknown or repeated level or a blank record.
   run-session copies `default` into `DirectModelSpec.defaultReasoningEffort` of the model and of its routes; control-api refuses an explicit level a row does
@@ -107,12 +111,16 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   another vendor's family (`ham_core::engines::models_only_of`, the table `ALIAS_FAMILIES` of `models.rs`), so no Codex row, alias or default names another
   vendor's model. A Codex row, and every row on the `mantle-responses` route, has the id `aws-mantle/<base id>` (GPT-6.2 Sol is the prefix `aws-mantle` and a slash before `openai.gpt-6.2-sol`, with
   `baseModelId` the bare id): the session policy grants Mantle only for that form (`crates/dispatcher/src/policy.rs`) and agentd maps it to the bare id Codex takes and
-  back (`agentd::engine::codex::launch`), so the parser refuses another form (`ham_core::models::names_mantle_route`). Codex rows carry their own smoke records and quota codes. They come into `models.json` with their smoke records only after the maintainers' live smoke of the Codex
-  arm; until then the file holds none. The parser and control-api admit such rows today on a test catalog (`crates/ham-core/tests/i524g_codex_catalog.rs`,
-  `crates/control-api/tests/i524g_codex_catalog.rs`): a row without a smoke record is pending and refused (`model-not-smoked`), a smoked one is a choice of the
-  Codex list only (the Codex profile ships, so a smoked Codex row passes control-api; `ham` refuses Codex until its row in the client's table of engines, `crates/ham-core/src/engines.rs`,
-  is `Available`), and no Codex row is a failover target of a Cline or OpenCode run. The quota code of a Mantle route is a live fact the maintainers read; the
-  tests use a stand-in code of the right form.
+  back (`agentd::engine::codex::launch`), so the parser refuses another form (`ham_core::models::names_mantle_route`). Codex rows carry their own smoke records and quota codes. The parser and control-api hold the rules on a test catalog, the shipped list without its Codex rows plus
+  rows of their own (`crates/ham-core/tests/i524g_codex_catalog.rs`, `crates/control-api/tests/i524g_codex_catalog.rs`, with a stand-in quota code of the right form):
+  a row without a smoke record is pending and refused (`model-not-smoked`), a smoked one is a choice of the Codex list only (the Codex profile ships, so a smoked Codex row
+  passes control-api; `ham` refuses Codex until its row in the client's table of engines, `crates/ham-core/src/engines.rs`, is `Available`), and no Codex row is a
+  failover target of a Cline or OpenCode run.
+- The Codex rows of `models.json` (issue 1332) follow the OpenCode rows: GPT-6.2 Sol (alias `sol`, the Codex default) and GPT-6.2 Astra (alias `astra`), each with the id `aws-mantle/<base id>` and `baseModelId` the bare id (`openai.gpt-6.2-sol`,
+  `openai.gpt-6.2-astra`), `protocol` `mantle-responses`, `us-east-1`. A record is evidence and is never edited. Each row's `smokeRecordId` and `smokedAt` are the record's; the record's `engineVersion` and `engineBinarySha256` are the release and
+  bundle digest of `engine/profiles/codex.toml`, and its `codexBinarySha256` the `[codex]` `binarySha256` of `engine/lock.toml`. The rows carry no `alternateRoutes`, `reasoning` (Codex has no reasoning record), `contentFilterNext` or
+  `requiresProviderSharing`. Their `contextTokens` 920,000 and `maxOutputTokens` 128,000 are the figures of the Cline rows of the same models (Bedrock accepted 921,553 input tokens on Converse); the input limit of the Mantle route was not measured.
+  No switch between the two has been measured, so they are an `UNMEASURED_SWITCH_PAIRS` pair and a Codex run gets no failover route.
 - This directory is outside the worker image key (`scripts/lib/digests.py` `IMAGE_EXCLUDED`): the image never reads it.
 
 ## Work Guidance
@@ -121,7 +129,7 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   `crates/ham-core/tests/models.rs` and `crates/control-api/tests/direct_models.rs` in one change.
 - A model added to the list becomes a failover target and a home (`Models::failover_routes_for` in `crates/ham-core/src/models.rs`). Measure its
   switches with the other models before the row ships. A pair that could not be measured in both directions goes to `UNMEASURED_SWITCH_PAIRS` in
-  that file, which keeps it out of every failover list of every engine, and leaves it when its switch has passed. `crates/ham-core/tests/model_routes.rs`
+  that file, which keeps it out of every failover list of every engine, and leaves it when its switch has passed (the two Codex rows are such a pair, issue 1332). `crates/ham-core/tests/model_routes.rs`
   pins the lists of both engines.
 
 ## Verification

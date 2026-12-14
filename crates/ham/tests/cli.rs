@@ -589,6 +589,7 @@ async fn doctor_prints_one_line_per_check_and_lists_the_allowlist() {
     );
     // The age of the newest smoke record is shown and is never a warning without `--catalog-max-age`, however old the compiled-in list is.
     assert!(
+        // 15: eight Cline rows and seven OpenCode rows; the two Codex rows of issue 1332 are not counted while Codex is not available.
         lines[3].starts_with("PASS catalog 15 selectable rows, newest smoke "),
         "{out}"
     );

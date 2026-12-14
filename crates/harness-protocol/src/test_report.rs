@@ -114,6 +114,54 @@ pub const MAX_SUMMARY_DETAIL_CHARS: usize = 300;
 
 /// The client setting that gives one command of the report its time limit, in whole minutes; `ham` sends it as `reportStepS`.
 pub const REPORT_LIMIT_SETTING: &str = "run.report_command_minutes";
+
+/// The minutes of [`REPORT_LIMIT_SETTING`] that the report's readers advise for a command stopped at a limit of `limit_s` seconds:
+/// twice the larger of that limit and the stage's own ([`DEFAULT_REPORT_STEP_S`]), in whole minutes rounded up, at most the
+/// largest the setting takes. A command is given the step limit or what is left of a time it shares, whichever is less, so a number based
+/// on a shorter limit could lower the step limit and the same stop would come again. `None` for a limit already at [`MAX_REPORT_STEP_S`]:
+/// no longer limit exists. A command that timed out and a guess listed as not run while still building get the same number for one limit.
+pub fn suggested_report_minutes(limit_s: u32) -> Option<u32> {
+    if limit_s >= MAX_REPORT_STEP_S {
+        return None;
+    }
+    Some(
+        limit_s
+            .max(DEFAULT_REPORT_STEP_S)
+            .saturating_mul(2)
+            .div_ceil(60)
+            .min(MAX_REPORT_STEP_S / 60),
+    )
+}
+
+/// The sentence that advises `minutes` ([`suggested_report_minutes`]) for [`REPORT_LIMIT_SETTING`]:
+/// ``Raise the limit with `ham config set run.report_command_minutes 10`.``
+pub fn raise_limit_advice(minutes: u32) -> String {
+    format!("Raise the limit with `ham config set {REPORT_LIMIT_SETTING} {minutes}`.")
+}
+
+/// How the reason of a guessed test command stopped while still building starts ([`guess_still_building_reason`]).
+const GUESS_STILL_BUILDING_START: &str = "still building after ";
+/// How that reason ends, after the seconds.
+const GUESS_STILL_BUILDING_END: &str =
+    " s; name a narrower test command in .ham/test-command or raise run.report_command_minutes";
+
+/// The reason of a test command the harness guessed from the manifests of the tree, stopped after `after_s` seconds while its output still
+/// showed build work: it names both ways out, a narrower command the repository names in `.ham/test-command` and a longer limit
+/// for one command ([`REPORT_LIMIT_SETTING`]). It fits the 120 characters the summary keeps of a reason with the largest limit a step can
+/// have ([`MAX_REPORT_STEP_S`]). agentd writes it on the step it lists as not run; [`guess_still_building_after_s`] reads it back.
+pub fn guess_still_building_reason(after_s: u32) -> String {
+    format!("{GUESS_STILL_BUILDING_START}{after_s}{GUESS_STILL_BUILDING_END}")
+}
+
+/// The seconds a reason [`guess_still_building_reason`] wrote names; `None` for any other reason. The sentence of the summary reads it to
+/// give the minutes of [`suggested_report_minutes`], so the report needs no member for them and a zip of an older worker gets them too.
+pub fn guess_still_building_after_s(reason: &str) -> Option<u32> {
+    reason
+        .strip_prefix(GUESS_STILL_BUILDING_START)?
+        .strip_suffix(GUESS_STILL_BUILDING_END)?
+        .parse()
+        .ok()
+}
 /// The stage variable that sets the limit of one command when a run sets none; [`DEFAULT_REPORT_STEP_S`] is its default.
 pub const REPORT_LIMIT_VARIABLE: &str = "AGENTD_REPORT_STEP_S";
 /// The stage variable that turns on an overall time for one report, which the checkout and every command then share (issue 1132). A stage
@@ -2478,6 +2526,15 @@ fn not_run_parts(line: &str) -> Option<(&str, &str, usize)> {
     group_parts(line.strip_prefix(NOT_RUN_PREFIX)?)
 }
 
+/// The advice the sentence adds to a line of [`NOT_RUN_PREFIX`] whose first command is a guess stopped while still building:
+/// [`raise_limit_advice`] with the minutes of [`suggested_report_minutes`] for the seconds its reason names
+/// ([`guess_still_building_after_s`]). `None` for any other line, and for a limit already at the largest.
+fn still_building_advice(line: &str) -> Option<String> {
+    let (_, why, _) = not_run_parts(line)?;
+    let after_s = guess_still_building_after_s(why)?;
+    suggested_report_minutes(after_s).map(raise_limit_advice)
+}
+
 /// The parts of one group of commands that were not run, `` `<command>` (<why>)`` with `, and N more`: the command, the why and N.
 fn group_parts(group: &str) -> Option<(&str, &str, usize)> {
     let rest = group.strip_prefix('`')?;
@@ -3375,7 +3432,10 @@ impl TestReportSummary {
             return self
                 .as_written_sentence(r)
                 .or_else(|| self.choice_not_run_sentence(r))
-                .unwrap_or_else(|| format!("{r}."));
+                .unwrap_or_else(|| match still_building_advice(r) {
+                    Some(advice) => format!("{r}. {advice}"),
+                    None => format!("{r}."),
+                });
         }
         if self.status == TestReportStatus::TimedOut {
             let stop = match &self.timed_out {

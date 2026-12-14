@@ -263,6 +263,20 @@ where
             )));
         }
     };
+    // Issue 1355 (protocol 1.88.0): the run's own silence limit wins over the stage's `HAMH_PROVIDER_SILENCE_S` for every session of the run.
+    // control-api refuses a value no request may name; a request stored by another version, or changed in the bucket, is checked here once
+    // more, before anything is minted or invoked. A request that names none keeps the stage's value, or no member when the stage sets none.
+    let provider_silence_s = match request.provider_silence_s {
+        None => cfg.provider_silence_s,
+        Some(s) if harness_protocol::direct::request_provider_silence_s_ok(s) => Some(s),
+        Some(s) => {
+            return Err(invalid(format!(
+                "the stored request names providerSilenceS {s}; it must be {} to {}",
+                harness_protocol::direct::MIN_REQUEST_PROVIDER_SILENCE_S,
+                harness_protocol::direct::MAX_PROVIDER_SILENCE_S
+            )));
+        }
+    };
     // The engine of the run is the request's; a request that named none is a Cline run. The pair (engine, model) must have a row with a smoke record.
     let engine = Engine::or_default(request.engine);
     let model = model_spec_for(engine, &request.model)?;
@@ -667,7 +681,7 @@ where
             uri: harness_protocol::direct::s3::uri(bucket, &restore_key),
         },
         timeout_s,
-        provider_silence_s: cfg.provider_silence_s,
+        provider_silence_s,
         snapshot_every_s,
         packages_token: None,
         packages_token_expires_at: None,

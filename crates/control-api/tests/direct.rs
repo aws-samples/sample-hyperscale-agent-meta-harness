@@ -910,9 +910,10 @@ async fn the_model_list_names_the_default_and_marks_what_can_be_chosen() {
     assert_eq!(status, 200, "{v}");
     let list: ham_core::models::ModelList = serde_json::from_value(v.clone()).unwrap();
     assert_eq!(list.default, MODEL, "the default is Claude Sonnet 5.5");
-    // The eight Cline rows (Claude Fable 5.2 among them), then one row for each model with an OpenCode record (seven).
-    assert_eq!(list.models.len(), 15);
-    // One row is marked default for each engine that has rows: the default engine's (no `engine` member) and OpenCode's.
+    // The eight Cline rows (Claude Fable 5.2 among them), then one row for each model with an OpenCode record (seven), then the two Codex rows
+    // (issue 1332).
+    assert_eq!(list.models.len(), 17);
+    // One row is marked default for each engine that has rows: the default engine's (no `engine` member), OpenCode's and Codex's.
     let marked: Vec<(&str, bool)> = list
         .models
         .iter()
@@ -921,13 +922,17 @@ async fn the_model_list_names_the_default_and_marks_what_can_be_chosen() {
         .collect();
     assert_eq!(
         marked,
-        [(MODEL, false), (MODEL, true)],
+        [
+            (MODEL, false),
+            (MODEL, true),
+            ("aws-mantle/openai.gpt-6.2-sol", true)
+        ],
         "exactly one row of each engine is marked default"
     );
     let sonnet = list.models.iter().find(|m| m.id == MODEL).unwrap();
     assert_eq!(sonnet.alias.as_deref(), Some("sonnet"));
     assert!(sonnet.selectable);
-    // The list is exactly the built-in file: the Cline rows as ever, then the OpenCode rows.
+    // The list is exactly the built-in file: the Cline rows as ever, then the OpenCode rows, then the Codex rows.
     assert_eq!(list, ham_core::models::builtin_catalog().list());
     assert_eq!(list.models[..8], builtin().list().models[..]);
     // JSON keys are camelCase for the TUI and scripts.

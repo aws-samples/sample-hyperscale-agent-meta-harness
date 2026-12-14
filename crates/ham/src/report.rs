@@ -11,7 +11,7 @@ use crate::pull::Pulled;
 use ham_core::render::{FinalCard, TESTS_LABEL};
 use ham_core::sanitize::sanitize_line;
 use harness_protocol::direct::{
-    DEFAULT_REPORT_STEP_S, MAX_REPORT_BYTES, MAX_REPORT_STEP_S, TestReport, TestReportSummary,
+    MAX_REPORT_BYTES, TestReport, TestReportSummary, raise_limit_advice, suggested_report_minutes,
 };
 use harness_protocol::store::ArtifactKind;
 use std::io::Read;
@@ -56,11 +56,13 @@ pub const LIMIT_KEY: &str = "run.report_command_minutes";
 pub const RUN_TIME_KEY: &str = harness_protocol::direct::RUN_TIME_SETTING;
 
 /// The words after the label: the sentence of the summary, and for a command that was stopped at its time limit the setting that raises it,
-/// with twice the larger of the limit the command had and the stage's own limit ([`DEFAULT_REPORT_STEP_S`]), in whole minutes, at most the
-/// largest the setting takes. A command is given the step limit or what is left of the report's budget, whichever is less, so one stopped
-/// when the budget ran out records only that rest (6 s, 65 s and 143 s were seen); a number based on it would lower the step limit and the
-/// same stop would come again. A limit already at the largest gets no advice. A sentence that names the setting with `<minutes>` (a command
-/// stopped while still building) gets that number in its place in place of a second advice.
+/// with the minutes of [`suggested_report_minutes`]: twice the larger of the limit the command had and the stage's own limit
+/// ([`harness_protocol::direct::DEFAULT_REPORT_STEP_S`]), in whole minutes, at most the largest the setting takes. A command is given the
+/// step limit or what is left of the report's budget, whichever is less, so one stopped when the budget ran out records only that rest (6 s,
+/// 65 s and 143 s were seen); a number based on it would lower the step limit and the same stop would come again. A limit already at the
+/// largest gets no advice. A sentence that names the setting with `<minutes>` (a command stopped while still building) gets that number in
+/// its place in place of a second advice. A guess listed as not run while still building has no timed-out command: its sentence
+/// already carries the advice with the same number ([`TestReportSummary::sentence`]), so nothing is added.
 pub fn tests_text(summary: &TestReportSummary) -> String {
     let sentence = summary.sentence();
     let Some(t) = &summary.timed_out else {
@@ -75,14 +77,9 @@ pub fn tests_text(summary: &TestReportSummary) -> String {
             "{sentence} Lengthen the run with `ham config set {RUN_TIME_KEY} <hours>`."
         );
     }
-    if t.after_s >= MAX_REPORT_STEP_S {
+    let Some(suggested) = suggested_report_minutes(t.after_s) else {
         return sentence;
-    }
-    let basis = t.after_s.max(DEFAULT_REPORT_STEP_S);
-    let suggested = basis
-        .saturating_mul(2)
-        .div_ceil(60)
-        .min(MAX_REPORT_STEP_S / 60);
+    };
     // A sentence that already names the setting gets the number in its place, so the
     // line names the setting once.
     let placeholder = format!("`ham config set {LIMIT_KEY} <minutes>`");
@@ -92,7 +89,7 @@ pub fn tests_text(summary: &TestReportSummary) -> String {
             &format!("`ham config set {LIMIT_KEY} {suggested}`"),
         );
     }
-    format!("{sentence} Raise the limit with `ham config set {LIMIT_KEY} {suggested}`.")
+    format!("{sentence} {}", raise_limit_advice(suggested))
 }
 
 /// The `Tests` line of the card: a fixed label and the words of [`tests_text`].

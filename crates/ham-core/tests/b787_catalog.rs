@@ -59,7 +59,15 @@ fn catalog(extra: Vec<Value>) -> Catalog {
 #[test]
 fn b787_a_row_without_an_engine_is_a_cline_row_and_the_build_lists_cline_then_opencode() {
     let c = models::builtin_catalog();
-    assert_eq!(c.engines(), vec![Engine::CLINE, Engine::OPENCODE]);
+    // Issue 1332 appended the Codex rows after the OpenCode rows: Cline, then OpenCode, then Codex.
+    assert_eq!(
+        c.engines(),
+        vec![
+            Engine::CLINE,
+            Engine::OPENCODE,
+            Engine::new("codex").unwrap()
+        ]
+    );
     assert!(
         c.default_list()
             .models()

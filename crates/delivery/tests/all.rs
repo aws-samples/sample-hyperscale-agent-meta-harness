@@ -109,6 +109,8 @@ mod i158_manifest_links;
 
 mod i683_build_stop_evidence;
 
+mod i683b_evidence_minutes;
+
 mod i761_risk_report;
 
 mod i761_risk_zip_guard;

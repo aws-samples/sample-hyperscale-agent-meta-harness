@@ -13,7 +13,6 @@ use aws_sdk_dynamodb::types::{
 };
 use aws_sdk_s3::config::{ProvideCredentials as _, SharedCredentialsProvider};
 use aws_sdk_s3::presigning::PresigningConfig;
-use aws_sdk_ssm::operation::get_parameter::GetParameterError;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ham_core::run_index::{RunIndexItem, owner_pk, search_sk};
@@ -78,9 +77,12 @@ const CREDENTIAL_CODES: [&str; 6] = [
 
 /// Whether a failed SSM read may pass on a retry: a throttle, a fault of the service (HTTP 5xx), a credential or clock failure of the moment, or
 /// a call that got no answer (timeout, connection, a reply that could not be read). A refusal of the call itself (a missing grant, a name or a key
-/// the service does not accept) comes back the same every time, and so does a request that could not be built.
-fn may_pass(e: &aws_sdk_ssm::error::SdkError<GetParameterError>) -> bool {
-    use aws_sdk_ssm::error::{ProvideErrorMetadata as _, SdkError};
+/// the service does not accept) comes back the same every time, and so does a request that could not be built. It judges the error of any SSM
+/// operation (issue 1329: GetParameter of the Instances parameter and the deploy lock, GetParameters of the deployment).
+fn may_pass<O: aws_sdk_ssm::error::ProvideErrorMetadata>(
+    e: &aws_sdk_ssm::error::SdkError<O, aws_sdk_ssm::config::http::HttpResponse>,
+) -> bool {
+    use aws_sdk_ssm::error::SdkError;
     match e {
         SdkError::ServiceError(se) => {
             let status = se.raw().status().as_u16();
@@ -2583,7 +2585,9 @@ impl Execution for SfnExecution {
         let tree = format!("{}/deployed-source-tree", self.deployment_prefix);
         // Issue 1135: the release label, read in the same call (a missing parameter is listed as invalid, not an error).
         let label = format!("{}/release-version", self.deployment_prefix);
-        let out = self
+        // Issue 1329: the classes of the two GetParameter reads above. A read that may pass on a retry is `Unavailable`, which `StageReads`
+        // tries again; anything else SSM refuses (AccessDenied, a validation error) is the stage's own setup and is asked once.
+        let out = match self
             .ssm
             .get_parameters()
             .names(&digest)
@@ -2591,7 +2595,11 @@ impl Execution for SfnExecution {
             .names(&label)
             .send()
             .await
-            .map_err(unavailable)?;
+        {
+            Ok(out) => out,
+            Err(e) if may_pass(&e) => return Err(unavailable(e)),
+            Err(e) => return Err(StoreError::NotSetUp(DisplayErrorContext(e).to_string())),
+        };
         let value = |name: &str| {
             out.parameters()
                 .iter()

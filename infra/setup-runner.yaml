@@ -21,7 +21,8 @@
 # What the runner role may do (infra/setup-runner-policy.json holds the list; scripts/tests/test_setup_runner_policy.py holds it equal to this file and to the
 # AWS calls of the scripts the role's credentials reach):
 #   - write its build log, read the source archive and the account file, write the results and the client files, and read the stage state it needs (parameters,
-#     stacks, runtimes, images, running executions) in this account and Region;
+#     stacks, runtimes, images, running executions, the Run items of the harness table) in this account and Region, with the stage data key through S3 for the
+#     stage bucket and through DynamoDB (decrypt only) for the harness table;
 #   - assume the four roles of the CDK bootstrap stack (deploy, file publishing, image publishing, lookup) and the Go module store filler role of the stage;
 #   - start and read the builds of the stage's own image-build project, and publish the scanner rules package to the stage's CodeArtifact repository.
 #   It has no IAM permission, no organizations or account permission, and no S3 delete; iam:*, organizations:* and account:* are denied in its policy and in its
@@ -474,6 +475,15 @@ Resources:
                 Condition:
                   StringEquals:
                     kms:ViaService: !Sub 's3.${AWS::Region}.amazonaws.com'
+                  ForAnyValue:StringEquals:
+                    kms:ResourceAliases: alias/hamh-direct-data
+              - Sid: StageDataKeyThroughDynamoDb
+                Effect: Allow
+                Action: 'kms:Decrypt'
+                Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'dynamodb.${AWS::Region}.amazonaws.com'
                   ForAnyValue:StringEquals:
                     kms:ResourceAliases: alias/hamh-direct-data
               - Sid: ReadBootstrapVersion

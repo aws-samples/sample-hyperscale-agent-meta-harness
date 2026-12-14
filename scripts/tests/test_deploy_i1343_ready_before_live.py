@@ -92,6 +92,43 @@ class ReadyBeforeLiveCase(td.DeployCase):
         self.assertIn(f"--agent-runtime-version 2, fix the cause and deploy again, or deploy with --bump-worker-version (scripts/deploy.sh) to retry with "
                       "nothing changed; runs keep starting on version 1.", proc.stdout)
 
+    TOKEN = "c" * 32
+
+    def under_setups_lock(self, *args: str, **env: str):
+        """A deploy the way `./setup.sh --update` runs it, on its runner or on this machine: setup holds the stage's deploy lock and gives the deploy its token
+        (HAMH_DEPLOY_LOCK_TOKEN), so the deploy takes no lock of its own (route manual)."""
+        lines = (f"token={self.TOKEN}", "holder=ci-host:4242", f"identity=arn:aws:sts::{td.ACCOUNT}:assumed-role/hamh-setup-runner-role/b", "route=runner",
+                 "started=2026-12-10T00:00:00Z", "commit=" + "c" * 40, "inputs=" + "d" * 64, "build=hamh-setup-runner:1")
+        d = self.ssm()
+        d["/hamh/direct/deploy-lock"] = "\n".join(lines)
+        (self.state / "ssm.json").write_text(json.dumps(d))
+        return self.deploy(*args, HAMH_DEPLOY_LOCK_TOKEN=self.TOKEN, DEPLOY_LOCK_SETTLE_S="0", **env)
+
+    def test_i1343_a_failed_version_under_setups_lock_names_the_setup_update_to_retry(self) -> None:
+        # Setup's user runs ./setup.sh, which has no --bump-worker-version: the sentence gives that user's own next step. The bump only makes the fake's
+        # new version here; the sentence depends on the lock the deploy runs under.
+        self.stage_on_version_1()
+        proc = self.under_setups_lock("--bump-worker-version", FAKE_RUNTIME_PENDING="1", FAKE_RUNTIME_ENDS="UPDATE_FAILED")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(self.last(proc), f"DEPLOY-FAIL runtime-ready {RID} UPDATE_FAILED")
+        self.assertIn(f"deploy: runtime {RID} version 2 is UPDATE_FAILED, so this deploy did not move live, which still serves version 1. "
+                      f"Read why with aws bedrock-agentcore-control get-agent-runtime --agent-runtime-id {RID} --agent-runtime-version 2, "
+                      "fix the cause, then run ./setup.sh --update again: the stage's record says this deploy did not finish, so setup deploys again; "
+                      "runs keep starting on version 1.", proc.stdout)
+        self.assertNotIn("--bump-worker-version (scripts/deploy.sh)", proc.stdout)
+        # What the sentence says of the record holds: the failed deploy leaves `status=deploying`, so setup's next update deploys again.
+        self.assertIn("status=deploying", self.ssm()["/hamh/direct/settings"].splitlines())
+
+    def test_i1343_a_failed_version_of_a_deploy_run_by_hand_names_deploy_sh_to_retry(self) -> None:
+        # A deploy run by hand takes the lock itself (route manual): its sentence keeps the retry of scripts/deploy.sh and names no setup.
+        self.stage_on_version_1()
+        proc = self.deploy("--bump-worker-version", FAKE_RUNTIME_PENDING="1", FAKE_RUNTIME_ENDS="UPDATE_FAILED")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("deploy lock /hamh/direct/deploy-lock taken (route manual)", proc.stdout)
+        self.assertIn("fix the cause and deploy again, or deploy with --bump-worker-version (scripts/deploy.sh) to retry with nothing changed; "
+                      "runs keep starting on version 1.", proc.stdout)
+        self.assertNotIn("./setup.sh --update", proc.stdout)
+
     def test_i1343_a_new_version_still_updating_past_the_bound_leaves_live_where_it_is_and_says_so(self) -> None:
         self.stage_on_version_1()
         mark = len(self.log("node"))

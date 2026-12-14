@@ -144,6 +144,17 @@ fn versions_check_of(client: &str, backend: Option<&str>) -> Check {
     }
 }
 
+/// Issue 1332: the `smokedAt` of each selectable row of `GET /v1/models` whose engine a person can choose (`engines::is_available`): the rows of an
+/// engine on its way are listed by the stage but are no model of a run this ham starts, so the catalog check neither counts them nor reads
+/// their records.
+fn offered_smokes(m: &harness_protocol::api::v1::ModelsResponse) -> Vec<&str> {
+    m.rows
+        .iter()
+        .filter(|r| ham_core::engines::is_available(r.engine.as_str()))
+        .map(|r| r.smoked_at.as_str())
+        .collect()
+}
+
 /// The catalog check with no age limit, which is what `ham doctor` runs by default: the age of the newest record is in the detail and is
 /// never a warning. See [`catalog_check_limited`].
 pub fn catalog_check(rows: usize, smoked_at: &[&str], now: u64) -> Check {
@@ -455,8 +466,8 @@ pub async fn checks_at<P: ControlPlane>(
     let versions_at = out.len();
     out.push(match api.models().await {
         Ok(m) => {
-            let smoked: Vec<&str> = m.rows.iter().map(|r| r.smoked_at.as_str()).collect();
-            catalog_check_limited(m.rows.len(), &smoked, now, max_age_s)
+            let smoked = offered_smokes(&m);
+            catalog_check_limited(smoked.len(), &smoked, now, max_age_s)
         }
         Err(e) => check("catalog", false, format!("GET /v1/models: {e}")),
     });
@@ -653,8 +664,8 @@ async fn later_checks<P: ControlPlane>(
     wait("catalog", "GET /v1/models");
     push(match api.models().await {
         Ok(m) => {
-            let smoked: Vec<&str> = m.rows.iter().map(|r| r.smoked_at.as_str()).collect();
-            catalog_check_limited(m.rows.len(), &smoked, now, max_age_s)
+            let smoked = offered_smokes(&m);
+            catalog_check_limited(smoked.len(), &smoked, now, max_age_s)
         }
         Err(e) => check("catalog", false, format!("GET /v1/models: {e}")),
     });

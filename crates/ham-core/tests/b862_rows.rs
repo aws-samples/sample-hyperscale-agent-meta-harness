@@ -381,7 +381,11 @@ fn b862_the_list_a_stage_sends_carries_one_name_a_row_and_no_new_member() {
     let list = models::builtin_catalog().list();
     let v = serde_json::to_value(&list).unwrap();
     let rows = v["models"].as_array().unwrap();
-    assert_eq!(rows.len(), 15, "eight Cline rows and seven OpenCode rows");
+    assert_eq!(
+        rows.len(),
+        17,
+        "eight Cline rows, seven OpenCode rows and the two Codex rows of issue 1332"
+    );
     for r in rows {
         for gone in ["otherAliases", "family", "aliases"] {
             assert!(r.get(gone).is_none(), "{gone} on a wire row");

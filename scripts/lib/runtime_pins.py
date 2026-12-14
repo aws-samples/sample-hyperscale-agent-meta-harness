@@ -10,7 +10,7 @@ running; with its report on, it reads each running run's pin first and prints on
 - `DEFAULT`: the run takes the newest version of its runtime at its next session (a microVM run with `DEFAULT` is pinned again to what `live` serves then);
 - no pin: the run has no session yet, and its first session takes the version `live` serves then;
 - any other name: an endpoint the deploy does not keep;
-- a read that failed: the pin is unknown, with the reason in a few words.
+- a read that failed: the pin is unknown, with the reason in a few words; a denied read names the denied action and its resource (issue 1380).
 
 The lines are a report, never a refusal: no line starts with a marker of the deploy's own result lines. Standard library only; no AWS call and no process.
 Tests: scripts/tests/test_i1247_runtime_pins.py, and the guard's lines in scripts/tests/test_deploy.py (`test_i1247_`).
@@ -26,8 +26,16 @@ VERSION_ENDPOINT = re.compile(r"v([1-9][0-9]*)")
 SHOWN = 20
 # The longest reason of a failed read that a line carries.
 REASON_CHARS = 120
+# Issue 1380: the longest reason of a denied read in its short form (the call, the operation, the error and the denied action with its resource, as `denied_words`
+# writes it). The tests hold a key in us-east-1 and one in us-gov-west-1 (partition aws-us-gov) under it. With the 8-character run id of the tests and a key in
+# us-east-1 the whole line is 200 characters; a 26-character run id adds 18, a longer partition or Region name adds its length.
+DENIED_CHARS = 160
 # The words that start the deploy's result lines; a reason never carries them.
 MARKERS = re.compile(r"DEPLOY-[A-Z]+")
+# The parts of an AWS CLI error that a denied read keeps: the call that deploy.py names first, the error and the operation, and the denied action with its resource.
+CALL_HEAD = re.compile(r"([a-z0-9-]+ [a-z0-9-]+): ")
+ERROR_OPERATION = re.compile(r"An error occurred \(([A-Za-z0-9]+)\) when calling the ([A-Za-z0-9]+) operation")
+DENIED_PERMISSION = re.compile(r"not authorized to perform: ([A-Za-z0-9-]+:[A-Za-z0-9*]+) on resource: (\S+)")
 
 
 def pin_line(run: str, endpoint: str | None, version: str | None, protocol: str | None = None) -> str:
@@ -48,10 +56,28 @@ def pin_line(run: str, endpoint: str | None, version: str | None, protocol: str 
     return f"run {run} is pinned to {endpoint}, an endpoint the deploy does not keep: its sessions call that endpoint while it exists"
 
 
+def denied_words(words: str) -> str | None:
+    """Issue 1380: the short form of a denied read, `<call>: <Operation> <Error>: <action> on <resource>`, when `words` (one line without a marker word) holds
+    the AWS CLI's error and operation and the action that was denied with its resource. The CLI's own words ("aws: [ERROR]: An error occurred") and the
+    rest of the service's message go. None for a reason of any other shape, and for a short form longer than DENIED_CHARS."""
+    error, denied = ERROR_OPERATION.search(words), DENIED_PERMISSION.search(words)
+    if not (error and denied):
+        return None
+    head = CALL_HEAD.match(words)
+    # A service may quote the resource or end the sentence right after it: the quotes and the closing mark are not part of the ARN.
+    resource = denied.group(2).strip("\"'").rstrip(".,;)")
+    short = f"{head.group(1) + ': ' if head else ''}{error.group(2)} {error.group(1)}: {denied.group(1)} on {resource}"
+    return short if len(short) <= DENIED_CHARS else None
+
+
 def unread_line(run: str, reason: str) -> str:
-    """The sentence after `deploy: ` for a run whose Run item could not be read: the pin is unknown, the reason on one line, short, without a marker word."""
+    """The sentence after `deploy: ` for a run whose Run item could not be read: the pin is unknown, the reason on one line, short, without a marker word.
+    A denied read names the denied action and its resource in full (`denied_words`); any other reason is cut at REASON_CHARS."""
     words = " ".join(MARKERS.sub("", reason or "").split())
-    if len(words) > REASON_CHARS:
+    short = denied_words(words)
+    if short:
+        words = short
+    elif len(words) > REASON_CHARS:
         words = words[:REASON_CHARS - 3].rstrip() + "..."
     return f"run {run}: pin unknown (its Run item could not be read: {words or 'no answer'})"
 

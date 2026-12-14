@@ -1,6 +1,6 @@
 //! Issue 524 (Codex as an engine; Codex runs only the GPT models on Bedrock): the one parser of the model list admits Codex rows, which
-//! name `engine: "codex"` and the Mantle Responses route (`protocol: "mantle-responses"`), on a test catalog (never in `models.json`, whose Codex rows
-//! come with their smoke records after the maintainers' live smoke). A Codex row without a smoke record is pending and refused (`model-not-smoked`);
+//! name `engine: "codex"` and the Mantle Responses route (`protocol: "mantle-responses"`), on a test catalog: the shipped `models.json` without its own
+//! Codex rows (issue 1332 added them with their smoke records), plus the test rows below. A Codex row without a smoke record is pending and refused (`model-not-smoked`);
 //! one with a record is a choice of the Codex list only, never a failover target of a Cline or OpenCode run, and the model table names its engine
 //! as a person reads it: Codex.
 #![allow(clippy::unwrap_used)]
@@ -23,6 +23,16 @@ fn codex() -> Engine {
     Engine::new("codex").unwrap()
 }
 
+/// The shipped document without its Codex rows (issue 1332), so the test rows below, which reuse their ids, are the only Codex rows.
+fn shipped_without_codex() -> Value {
+    let mut v: Value = serde_json::from_str(MODELS_JSON).unwrap();
+    v["models"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|m| m["engine"] != "codex");
+    v
+}
+
 fn codex_row(id: &str, name: &str, alias: &str, smoke: Option<&str>) -> Value {
     let mut row = json!({
         "engine": "codex", "id": id, "name": name, "vendor": "openai", "alias": alias,
@@ -36,9 +46,9 @@ fn codex_row(id: &str, name: &str, alias: &str, smoke: Option<&str>) -> Value {
     row
 }
 
-/// The shipped rows of both engines plus a smoked and a pending Codex row.
+/// The shipped rows of Cline and OpenCode plus a smoked and a pending Codex row.
 pub(crate) fn catalog_with_codex() -> Catalog {
-    let mut v: Value = serde_json::from_str(MODELS_JSON).unwrap();
+    let mut v = shipped_without_codex();
     let rows = v["models"].as_array_mut().unwrap();
     rows.push(codex_row(
         SMOKED,
@@ -67,9 +77,9 @@ fn i524g_the_parser_admits_codex_rows_on_the_mantle_responses_route() {
         assert_eq!(m.protocol, Protocol::MantleResponses, "{}", m.id);
         assert_eq!(m.tpm_quota_code.as_deref(), Some(STAND_IN_CODE));
     }
-    // The shipped lists are what they were.
+    // The shipped lists of the other engines are what they were.
     let shipped = Catalog::parse(MODELS_JSON).unwrap();
-    for e in shipped.engines() {
+    for e in shipped.engines().into_iter().filter(|e| *e != codex()) {
         assert_eq!(c.for_engine(e), shipped.for_engine(e), "{e}");
     }
 }
@@ -141,7 +151,7 @@ fn i524g_the_model_table_names_the_codex_rows_by_the_engines_display_name() {
 /// one, that names another vendor's model, by the row's id; a GPT row passes, smoked or pending.
 #[test]
 fn i524_a_codex_row_of_another_vendors_model_is_refused_by_the_parser() {
-    let base: Value = serde_json::from_str(MODELS_JSON).unwrap();
+    let base = shipped_without_codex();
     let with = |row: Value| {
         let mut v = base.clone();
         v["models"].as_array_mut().unwrap().push(row);
@@ -200,7 +210,7 @@ fn i524_a_codex_row_of_another_vendors_model_is_refused_by_the_parser() {
 /// get foundation-model grants and no Mantle grant, so the parser refuses it and names the form; the Mantle form passes.
 #[test]
 fn int_x_codexfix_a_codex_or_mantle_responses_row_id_names_the_mantle_route() {
-    let base: Value = serde_json::from_str(MODELS_JSON).unwrap();
+    let base = shipped_without_codex();
     let with = |row: Value| {
         let mut v = base.clone();
         v["models"].as_array_mut().unwrap().push(row);

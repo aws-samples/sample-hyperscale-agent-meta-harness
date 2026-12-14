@@ -10,11 +10,18 @@
 //!   moment) is tried again inside the request, at most [`Tries::tries`] times in all, with full jitter: before try `n + 1` a random pause from
 //!   zero to `first_pause * 2^(n-1)`, at most `max_pause`. No try starts when its pause would end [`Tries::bound`] or later after the first try
 //!   started. After the last try the read answers its last error, so the start answers the 503 `unavailable` it answered before. Any other
-//!   error (a refusal of the stage's own setup) is answered at once. A read tried more than once writes one JSON line with `ssmRead`,
-//!   `ssmReadTries` and `ssmReadOutcome` (`answered`, `unavailable` or `refused`), never the text SSM sent.
+//!   error (a refusal of the stage's own setup, `StoreError::NotSetUp`: AccessDenied, a validation error) is answered at once, after one call;
+//!   the deployment read has the same classes as the other two (`aws::may_pass`), and a start still answers its refusal with the 503
+//!   `unavailable`. A read tried more than once writes one JSON line with `ssmRead`, `ssmReadTries` and `ssmReadOutcome` (`answered`,
+//!   `unavailable` or `refused`), never the text SSM sent.
 //! - The deployment is kept in the container for [`DEPLOYMENT_KEEP`] and the Instances answer for [`INSTANCES_KEEP`] (a stage without the
 //!   runtime: [`INSTANCES_ABSENT_KEEP`]). They change only when a deploy writes them, and a deploy writes them while it holds the deploy lock:
-//!   once a look at the lock finds one, both kept values are dropped and nothing is kept until a look finds none.
+//!   once a look at the lock finds the lock of a deploy at work (`admission::a_deploy_is_at_work`: the judgement `Closed` or `StartsAllowed`
+//!   at the wall clock), both kept values are dropped and nothing is kept until a look finds no such lock. A lock that says `deploys=no` or
+//!   that nobody renewed (older than `admission::STALE_AFTER_S`, or with no write time) keeps them: the build's deploy writes `deploys=no` only
+//!   after the stage's record says `deployed`, and a stale lock is one the admission takes for gone. `deploy.sh --relabel` writes the release
+//!   label under a `deploys=no` lock, so a copy may record the earlier label for up to [`DEPLOYMENT_KEEP`] (30 s), as it may when it sees no
+//!   lock during the relabel.
 //! - The deploy lock is kept for [`LOCK_KEEP`] at most, so a start sees a lock at most that long after it was taken.
 //!
 //! A read that failed is never kept. The clock is given to [`StageReads::with`], so the tests move it by hand.
@@ -94,7 +101,8 @@ struct Kept {
     /// When it was read, how long it is kept, and the answer.
     instances: Option<(Instant, Duration, bool)>,
     lock: Option<(Instant, Option<DeployLock>)>,
-    /// The last look at the lock found one: nothing else is kept until a look finds none.
+    /// The last look at the lock found the lock of a deploy at work (`admission::a_deploy_is_at_work`: its judgement is `Closed` or
+    /// `StartsAllowed`): nothing else is kept until a look finds no lock or one that marks no deploy at work.
     locked: bool,
 }
 
@@ -258,9 +266,12 @@ impl<E: Execution> Execution for StageReads<E> {
             .tried("deploy-lock", || self.inner.deploy_lock())
             .await?;
         let mut kept = self.kept();
-        kept.locked = lock.is_some();
+        // A deploy at work may write the values kept so far: they are dropped and read again while its lock is seen. A lock that deploys
+        // nothing (`deploys=no`) or that nobody renewed marks no such deploy, so the values stay kept (`admission::a_deploy_is_at_work`).
+        kept.locked = lock.as_ref().is_some_and(|l| {
+            crate::admission::a_deploy_is_at_work(l, crate::admission::now_epoch_s())
+        });
         if kept.locked {
-            // A deploy holds the stage and may write the values kept so far: they are read again.
             kept.deployment = None;
             kept.instances = None;
         }

@@ -160,6 +160,16 @@ pub fn start_when_refusal(w: &crate::api::v1::StartWhen, now_epoch_s: i64) -> Op
 }
 /// The longest silence limit an invocation may ask for.
 pub const MAX_PROVIDER_SILENCE_S: u32 = 3_600;
+/// Issue 1355 (protocol 1.88.0): the shortest silence limit a start request may name (`StartDirectRunRequest.providerSilenceS`), the least
+/// of the stage's own `HAMH_PROVIDER_SILENCE_S`: a silence under a minute would cancel an engine that is only thinking. The invocation
+/// keeps its own range, 1 to [`MAX_PROVIDER_SILENCE_S`].
+pub const MIN_REQUEST_PROVIDER_SILENCE_S: u32 = 60;
+/// Issue 1355: whether `s` is a silence limit a start request may name: [`MIN_REQUEST_PROVIDER_SILENCE_S`] to [`MAX_PROVIDER_SILENCE_S`].
+/// `ham` takes the bounds of `run.silence_minutes` and `--silence-minutes` from the two constants, control-api answers 400 outside them,
+/// run-session checks the stored value again before it writes it into the invocation, and the stage's own variable has the same range.
+pub fn request_provider_silence_s_ok(s: u32) -> bool {
+    (MIN_REQUEST_PROVIDER_SILENCE_S..=MAX_PROVIDER_SILENCE_S).contains(&s)
+}
 /// The shortest non-zero snapshot interval.
 pub const MIN_SNAPSHOT_EVERY_S: u32 = 15;
 /// The longest snapshot interval.

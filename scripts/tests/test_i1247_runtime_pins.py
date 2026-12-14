@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import sys
 import unittest
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -71,6 +72,60 @@ class UnreadCase(unittest.TestCase):
     def test_i1247_the_rest_of_a_long_list_is_one_line(self) -> None:
         self.assertEqual(runtime_pins.more_line(3), "3 more running run(s): their pins are not read (the guard reads the first 20)")
         self.assertEqual(runtime_pins.SHOWN, 20)
+
+
+class DeniedReasonCase(unittest.TestCase):
+    """Issue 1380: the read of a Run item failed with DynamoDB's KMS denial, and the line cut the reason at "KMS ke...": it named neither the key nor the
+    missing grant. The line keeps the call, the error name, the operation and the denied action with its resource. The account, the role session and the
+    key id are made at run time."""
+
+    def denial(self, partition: str = "aws", region: str = "us-east-1") -> tuple[str, str]:
+        account = str(uuid.uuid4().int)[:12]
+        key = f"arn:{partition}:kms:{region}:{account}:key/{uuid.uuid4()}"
+        session = f"arn:{partition}:sts::{account}:assumed-role/hamh-setup-runner-role/AWSCodeBuild-{uuid.uuid4()}"
+        reason = ("dynamodb get-item: aws: [ERROR]: An error occurred (AccessDeniedException) when calling the GetItem operation: "
+                  f"KMS key access denied error: User: {session} is not authorized to perform: kms:Decrypt on resource: {key} "
+                  "because no identity-based policy allows the kms:Decrypt action (Service: AWSKMS; Status Code: 400; Error Code: AccessDeniedException; "
+                  f"Request ID: {uuid.uuid4()}; Proxy: null)")
+        return reason, key
+
+    def test_i1380_a_kms_denial_keeps_the_call_the_error_the_operation_and_the_missing_permission(self) -> None:
+        reason, key = self.denial()
+        line = runtime_pins.unread_line(RUN, reason)
+        for part in ("dynamodb get-item", "AccessDeniedException", "GetItem", "kms:Decrypt", key):
+            self.assertIn(part, line)
+        self.assertTrue(line.startswith("run 01K5RUNA: pin unknown (its Run item could not be read: dynamodb get-item: "), line)
+        self.assertNotIn("\n", line)
+        self.assertNotIn("DEPLOY-", line)
+        self.assertLessEqual(len(line), 200, line)
+
+    def test_i1380_a_denial_with_a_marker_word_or_a_line_break_stays_one_line_without_it(self) -> None:
+        reason, key = self.denial()
+        line = runtime_pins.unread_line(RUN, reason.replace("KMS key access", "DEPLOY-FAIL\nKMS key access"))
+        self.assertIn(key, line)
+        self.assertNotIn("\n", line)
+        self.assertNotIn("DEPLOY-", line)
+        self.assertLessEqual(len(line), 200, line)
+
+    def test_i1380_a_key_of_a_longer_partition_and_region_is_kept_whole(self) -> None:
+        reason, key = self.denial("aws-us-gov", "us-gov-west-1")
+        line = runtime_pins.unread_line(RUN, reason)
+        self.assertTrue(line.endswith(f"kms:Decrypt on {key})"), line)
+
+    def test_i1380_a_quoted_resource_or_one_that_ends_the_sentence_is_the_arn_alone(self) -> None:
+        reason, key = self.denial()
+        for shown in (f'"{key}"', f"{key}.", f"{key})"):
+            with self.subTest(shown=shown):
+                line = runtime_pins.unread_line(RUN, reason.replace(f"resource: {key} ", f"resource: {shown} "))
+                self.assertTrue(line.endswith(f"kms:Decrypt on {key})"), line)
+
+    def test_i1380_a_denial_too_long_for_its_short_form_is_cut_like_any_reason(self) -> None:
+        reason, key = self.denial()
+        long_key = key + "/" + "x" * 200
+        line = runtime_pins.unread_line(RUN, reason.replace(key, long_key))
+        self.assertTrue(line.endswith("...)"), line)
+        self.assertIn("An error occurred (AccessDeniedException)", line)
+        self.assertLessEqual(len(line), 200, line)
 
 
 class PinOfCase(unittest.TestCase):

@@ -2,7 +2,7 @@
   "version": "bedrock-us-west-2-2026-10-05",
   "currency": "USD",
   "unit": "1M tokens",
-  "source": "AWS Pricing API GetProducts, region us-west-2; GPT-6.1 Sol, GPT-6 Astra and Claude Sonnet 5.5 (global profile) from the model cards and Price List files named in their rows; GPT-6.2 Sol and GPT-6.2 Astra from their Bedrock model cards and GLM 5.3 from the Amazon Bedrock pricing page, read on 9 December 2026, as their rows say. Every model of engine/catalog/models.json has a row.",
+  "source": "AWS Pricing API GetProducts, region us-west-2; GPT-6.1 Sol, GPT-6 Astra and Claude Sonnet 5.5 (global profile) from the model cards and Price List files named in their rows; GPT-6.2 Sol and GPT-6.2 Astra from their Bedrock model cards and GLM 5.3 from the Amazon Bedrock pricing page, read on 9 December 2026; the Codex rows of GPT-6.2 Sol and GPT-6.2 Astra (issue 1332) from the In-Region rows of the same model cards, read on 13 December 2026; as their rows say. Every model of engine/catalog/models.json has a row.",
   "models": [
     {
       "modelId": "us.anthropic.claude-opus-5-5",
@@ -100,6 +100,40 @@
       "cacheRead": 0.3432,
       "output": 5.808,
       "source": "https://aws.amazon.com/bedrock/pricing/, section Z AI, tab GLM 5.3, On-Demand pricing, row US CRIS, Standard tier (the page: Pricing shown is for the Standard tier); cacheWrite is the page's 30-minute cache write (Cache write - 30m) and cacheRead its cache read. The model card (https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-3.html) points to that page for prices, and the AWS Price List held no GLM 5.3 product (its Z AI models were GLM 5, GLM 4.7 and GLM 4.7 Flash); read on 9 December 2026"
+    },
+    {
+      "modelId": "aws-mantle/openai.gpt-6.2-sol",
+      "input": 2.20,
+      "cacheWrite": 2.75,
+      "cacheRead": 0.11,
+      "output": 11.00,
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html, section Pricing, table Standard - Commercial Regions, short context (272K input tokens or fewer), row In-Region (bedrock-mantle, the endpoint the card's Programmatic Access table names In-Region, with no Geo or Global id), Standard tier; the Codex row of the model list on the Mantle Responses route (issue 1332); cacheWrite is the card's 30-minute cache write and cacheRead its cache read; read on 13 December 2026",
+      "tier": {
+        "kind": "long-context",
+        "aboveInputTokens": 272000,
+        "input": 4.40,
+        "cacheWrite": 5.50,
+        "cacheRead": 0.22,
+        "output": 16.50,
+        "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html, section Pricing, table Standard - Commercial Regions, long context (more than 272K input tokens), row In-Region (bedrock-mantle); the request billed whole at these rates when its input exceeds 272,000 tokens; read on 13 December 2026"
+      }
+    },
+    {
+      "modelId": "aws-mantle/openai.gpt-6.2-astra",
+      "input": 8.80,
+      "cacheWrite": 11.00,
+      "cacheRead": 0.44,
+      "output": 44.00,
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-astra.html, section Pricing, table Standard - Commercial Regions, short context (272K input tokens or fewer), row In-Region (bedrock-mantle, the endpoint the card's Programmatic Access table names In-Region, with no Geo or Global id), Standard tier; the Codex row of the model list on the Mantle Responses route (issue 1332); cacheWrite is the card's 30-minute cache write and cacheRead its cache read; read on 13 December 2026",
+      "tier": {
+        "kind": "long-context",
+        "aboveInputTokens": 272000,
+        "input": 17.60,
+        "cacheWrite": 22.00,
+        "cacheRead": 0.88,
+        "output": 66.00,
+        "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-astra.html, section Pricing, table Standard - Commercial Regions, long context (more than 272K input tokens), row In-Region (bedrock-mantle); the request billed whole at these rates when its input exceeds 272,000 tokens; read on 13 December 2026"
+      }
     }
   ]
 }

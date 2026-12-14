@@ -87,7 +87,7 @@ pub fn slice_deadline_from_lookup(
 }
 
 /// The least `HAMH_PROVIDER_SILENCE_S`: a silence under a minute would cancel an engine that is only thinking.
-pub const MIN_PROVIDER_SILENCE_S: u32 = 60;
+pub const MIN_PROVIDER_SILENCE_S: u32 = harness_protocol::direct::MIN_REQUEST_PROVIDER_SILENCE_S;
 
 /// `HAMH_PROVIDER_SILENCE_S`: whole seconds, 60 to 3,600 (the protocol's own top, `MAX_PROVIDER_SILENCE_S`), how long Cline may go without output before the
 /// harness cancels the prompt. Absent or blank leaves agentd's own 900 s. A value that is not in range stops the function at start, so a typo is not read as "no limit".

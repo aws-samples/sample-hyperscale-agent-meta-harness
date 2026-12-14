@@ -1,7 +1,8 @@
 """Shared helpers of the setup runner tests: the template, the policy file, the buildspec, the IAM wildcard matching and the scan of the scripts for AWS CLI calls.
 
 Test support, not a test. The tests that use it: `test_setup_runner_template.py`, `test_setup_runner_policy.py`, `test_setup_runner_buildspec.py` and
-`test_setup_runner_build.py`.
+`test_setup_runner_build.py`. `is_allowed` matches actions only; `is_allowed_on` also matches the resource and reads the Condition (issue 1380: the stage
+data key's statements hold only through one service).
 
 The scan (`scan_calls`) is how a script that starts to call an AWS API the runner role does not allow is found. It reads the text of one script and
 returns the (service, operation) pairs of the AWS CLI calls in it. Python files are read for a list or a call whose first two strings are an AWS CLI
@@ -140,6 +141,41 @@ def statement_denies(statement: Dict[str, Any], action: str) -> bool:
 def is_allowed(statements: Iterable[Dict[str, Any]], action: str) -> bool:
     sts = list(statements)
     return any(statement_allows(s, action) for s in sts) and not any(statement_denies(s, action) for s in sts)
+
+
+# ---- IAM matching with the resource and the condition (issue 1380) ----
+
+def condition_holds(condition: Dict[str, Any] | None, context: Dict[str, Any]) -> bool:
+    """Whether a statement's Condition holds for a request whose condition keys are `context` (a value or a list for a multivalued key). Reads
+    StringEquals (a single-valued key equal to one of the values) and ForAnyValue:StringEquals (one value of a multivalued key equal to one of the values);
+    any other operator, and a key the request lacks, never holds, so a statement this reader cannot judge does not count as an Allow."""
+    for op, pairs in (condition or {}).items():
+        for key, wanted in pairs.items():
+            if key not in context:
+                return False
+            have, values = as_list(context[key]), as_list(wanted)
+            if op == "StringEquals":
+                ok = len(have) == 1 and have[0] in values
+            elif op == "ForAnyValue:StringEquals":
+                ok = any(h in values for h in have)
+            else:
+                return False
+            if not ok:
+                return False
+    return True
+
+
+def statement_covers(statement: Dict[str, Any], action: str, resource: str) -> bool:
+    return (any(pattern_matches(p, action) for p in as_list(statement.get("Action")))
+            and any(pattern_matches(p, resource) for p in as_list(statement.get("Resource"))))
+
+
+def is_allowed_on(statements: Iterable[Dict[str, Any]], action: str, resource: str, context: Dict[str, Any]) -> bool:
+    """`action` on `resource` for a request with the condition keys `context`: an Allow whose Condition holds, and no Deny on the action and the resource
+    (a Deny counts whatever its condition, the stricter reading)."""
+    sts = list(statements)
+    allowed = any(s.get("Effect") == "Allow" and statement_covers(s, action, resource) and condition_holds(s.get("Condition"), context) for s in sts)
+    return allowed and not any(s.get("Effect") == "Deny" and statement_covers(s, action, resource) for s in sts)
 
 
 # ---- the scan of the scripts ----

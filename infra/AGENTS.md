@@ -254,6 +254,7 @@ delivery) and (the run machine and `run-session`). `statemachines/` holds the tw
 ```bash
 cd infra && ../scripts/node.sh pnpm install --frozen-lockfile && ../scripts/node.sh pnpm test && ../scripts/node.sh pnpm typecheck
 HAMH_LAMBDA_DIR="$PWD/test/fixtures/lambda" ../scripts/node.sh cdk synth --quiet --context stage=direct
+../scripts/node.sh pnpm exec vitest run && ../scripts/node.sh cdk synth --quiet -c devBuilderNames=earlier --app "node_modules/.bin/tsx --output cdk.out/dev-builder-earlier   # the template that updates the running builder in place (issue 1374; no AWS call)
 $HAMH_PYTHON -m unittest discover -s ../scripts/tests -p   # the offline tests of the live IAM probe of TagVocabulary (a fake boto3, no AWS call)
 # before a deploy that adds or changes TagVocabulary (test account only; needs the profile and a synthesized template for that account, see
 HAMH_AWS_PROFILE=<test profile> HAMH_LAMBDA_DIR="$PWD/test/fixtures/lambda" ../scripts/node.sh cdk synth --quiet --context stage=direct   # writes cdk.out/hamh-direct-orchestration.template.json

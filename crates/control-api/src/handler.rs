@@ -85,7 +85,14 @@ pub enum StoreError {
     #[error("unavailable: {0}")]
     Unavailable(String),
     /// A call that the stage's own setup refuses (a role without the grant, a parameter name the service does not accept). The same request
-    /// fails the same way until an operator finishes the setup, so no caller may tell the user to retry. Only the calls that name it produce it.
+    /// fails the same way until an operator finishes the setup. One caller still tells the user to retry: the start. It answers a refused
+    /// deployment read with the 503 `unavailable` and its retry words, as it answers a read still throttled (the maintainers' choice in issue
+    /// 1329), and a refused start of the run or hold execution (a stage without a hold machine) with the 503 that says the run is recorded but
+    /// did not start and asks for a retry with the same Idempotency-Key. The other callers do not tell the user to retry because of it: a
+    /// refused read of the deploy lock lets the run start, a refused read of the Instances runtime answers 422 `compute-not-set-up`, a watch
+    /// acknowledgment answers 501, prompt help answers 200 with the state `failed`, and a start that cannot wait in the update queue gets the
+    /// 409 `stage-updating`, whose words ask for a later try because a deploy holds the stage, not because of the refusal. Only the calls that
+    /// name it produce it.
     #[error("the stage is not set up for this request: {0}")]
     NotSetUp(String),
     /// Review of issue 1176: the service answered the call with a refusal of its own (a quota, a name or a resource it does not take), so
@@ -766,7 +773,9 @@ pub trait Execution: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
     /// The deployment new runs execute on (a deploy that changes only another stack leaves this Lambda's containers running). The SSM
     /// adapter reads it on every call; the Lambda's `crate::stage_reads::StageReads` keeps it for `DEPLOYMENT_KEEP` and drops it when a look
-    /// at the deploy lock finds one (issue 1329). Defaults to none recorded.
+    /// at the deploy lock finds the lock of a deploy at work (`crate::admission::a_deploy_is_at_work`, issue 1329). `Err(Unavailable)` is a
+    /// read that may pass on a retry (a throttle, a service fault, no answer); `Err(NotSetUp)` is a read the stage's own setup refuses (a missing
+    /// grant), which the start answers with the same 503. Defaults to none recorded.
     fn deployment(&self) -> impl Future<Output = Result<DeployedAs, StoreError>> + Send {
         async { Ok(DeployedAs::default()) }
     }

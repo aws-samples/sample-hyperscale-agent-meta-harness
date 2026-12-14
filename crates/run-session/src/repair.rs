@@ -22,7 +22,7 @@ use crate::slices::{
     write_once,
 };
 use harness_protocol::direct::{
-    DIRECT_AGENT_ID, MAX_SECRET_FINDINGS, MAX_SLICES, MIN_SLICE_ENGINE_S, SecretFinding, s3,
+    DIRECT_AGENT_ID, MAX_SECRET_FINDINGS, MAX_SLICES, SecretFinding, s3,
 };
 use harness_protocol::envelope::EventType;
 use harness_protocol::goal::GoalStatus;
@@ -32,12 +32,6 @@ use worker_api::handler::Minter;
 
 /// The `kind` of the `run.waiting` event that announces the repair attempt.
 pub const KIND: &str = "secret-repair";
-
-/// The seconds the repair session's engine may run, at most: a repair is a small edit. Issue 1223 (first review, finding 8): never more
-/// than the run's total (`run.max_run_hours`, the request's `maxRunS`) leaves, counted as the loop of sessions counts it
-/// ([`plan_timing`]: from the start of the first session, with the reserve each session keeps for its end). A run without enough time
-/// left for a session gets no attempt and ends blocked, as with the attempt switched off.
-pub const REPAIR_ENGINE_S: u32 = 3_600;
 
 /// `runs/<run>/slices/repair.json`: the one decision on the run's repair attempt.
 pub fn repair_key(run_id: &str) -> String {
@@ -61,7 +55,7 @@ pub struct RepairRecord {
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub left_out: u32,
     /// Issue 1223: the engine seconds of the repair session, decided with the decision from the time the run had left, so a retry plans
-    /// the same session. Zero (a record of an earlier release): [`REPAIR_ENGINE_S`].
+    /// the same session. Zero (a record of a release before issue 1223): the stage's slice cap, the longest one session lives (issue 1339).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub engine_s: u32,
     pub decided_at_ms: u64,
@@ -247,7 +241,10 @@ where
     if run.status != GoalStatus::Active || run.cancel_requested_at.is_some() || n >= MAX_SLICES {
         return Ok(none());
     }
-    // Issue 1223 (finding 8): the attempt runs inside the run's total, as any later session of the run does.
+    // Issue 1223 (finding 8): the attempt runs inside the run's total, as any later session of the run does. Issue 1339: and it gets
+    // all of what the total leaves under the slice cap ([`plan_timing`]: from the start of the first session, less the reserve each
+    // session keeps for its end), with no fixed hour, so a repair making progress is not cut off at an hour. A run without enough time
+    // left for a session gets no attempt and ends blocked, as with the attempt switched off.
     let now = deps.cfg.now_ms();
     let started_ms = deps
         .store
@@ -278,7 +275,7 @@ where
             head_sha: head.to_string(),
             findings: shown,
             left_out,
-            engine_s: REPAIR_ENGINE_S.min(timing.engine_s),
+            engine_s: timing.engine_s,
             decided_at_ms: now,
         },
     )
@@ -341,8 +338,11 @@ where
             &s3::slice_record_key(run_id, record.slice),
             SlicePlan {
                 slice: record.slice,
+                // Issue 1339: a record without engine seconds was decided by a release before issue 1223, which did not count the run's
+                // total; it gets the longest one session lives, without a new look at what the total leaves (the hour it had before
+                // was not cut to the total either). The session is the run's last.
                 engine_s: match record.engine_s {
-                    0 => REPAIR_ENGINE_S.max(MIN_SLICE_ENGINE_S).min(cap),
+                    0 => cap,
                     s => s.min(cap),
                 },
                 last: true,

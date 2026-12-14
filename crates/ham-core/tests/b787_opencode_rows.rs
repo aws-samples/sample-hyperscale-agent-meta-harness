@@ -322,6 +322,14 @@ fn b787_the_cline_list_is_what_it_was() {
             .iter()
             .all(|m| m.engine == Engine::DEFAULT)
     );
+    // Issue 1332 appended the Codex rows after the OpenCode rows.
     let engines = models::builtin_catalog().engines();
-    assert_eq!(engines, [Engine::CLINE, Engine::OPENCODE]);
+    assert_eq!(
+        engines,
+        [
+            Engine::CLINE,
+            Engine::OPENCODE,
+            Engine::new("codex").unwrap()
+        ]
+    );
 }

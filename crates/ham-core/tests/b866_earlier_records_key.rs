@@ -127,14 +127,14 @@ fn b866_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
     // The row is the sixth from the end,
     // after the row
     // of the update notice, which follows the switch of reading a stopped session's storage back.
-    assert_eq!(Key::ALL.len(), 71);
-    assert_eq!(ROWS.len(), 71);
-    assert_eq!(KEYS.len(), 71);
-    assert_eq!(Key::ALL[Key::ALL.len() - 20], Key::RunRemoveEarlierRecords);
-    assert_eq!(Key::ALL[Key::ALL.len() - 21], Key::UiUpdateNotice);
-    assert_eq!(Key::ALL[Key::ALL.len() - 22], Key::RunRecoverAfterStop);
+    assert_eq!(Key::ALL.len(), 72);
+    assert_eq!(ROWS.len(), 72);
+    assert_eq!(KEYS.len(), 72);
+    assert_eq!(Key::ALL[Key::ALL.len() - 21], Key::RunRemoveEarlierRecords);
+    assert_eq!(Key::ALL[Key::ALL.len() - 22], Key::UiUpdateNotice);
+    assert_eq!(Key::ALL[Key::ALL.len() - 23], Key::RunRecoverAfterStop);
     assert_eq!(
-        KEYS[KEYS.len() - 20],
+        KEYS[KEYS.len() - 21],
         ("run.remove_earlier_records", "run.remove_earlier_records")
     );
 }

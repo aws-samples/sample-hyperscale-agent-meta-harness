@@ -12,16 +12,22 @@
 
 #[allow(unused_imports)]
 use crate::common;
+#[allow(unused_imports)]
+use crate::direct_support;
 
+use agentd::direct::Deps;
+use agentd::direct::hooks::{DirectHook, Hooks};
 use agentd::direct::report::plan::{Plan, plan_with_notes};
 use agentd::direct::report::progress::Progress;
 use agentd::direct::report::run::RunEnv;
-use agentd::direct::report::{Settings, run_planned};
+use agentd::direct::report::{ReportHook, Settings, run_planned};
 use agentd::events::EventRecorder;
-use harness_protocol::direct::{TestCommandSource, TestReport, TestReportStatus};
+use direct_support::{Direct, Opts, RUN};
+use harness_protocol::direct::{TestCommandSource, TestReport, TestReportStatus, s3 as keys};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const BUILDING: &str = "#!/bin/sh\nprintf '   Compiling proc-macro2 v1.0.89\\n   Compiling a v0.1.0 (/w/a)\\n'\nexec sleep 60\n";
@@ -168,6 +174,27 @@ async fn i683_a_guess_stopped_at_its_limit_while_it_still_builds_is_listed_as_no
     );
 }
 
+/// The review of 2026-12-13: the reason agentd writes on the real path reads back in the summary's sentence, which then names the minutes
+/// and the exact command once: a limit of 3 s gives twice the stage's 300 s, 10 minutes.
+#[tokio::test(flavor = "multi_thread")]
+async fn i683b_the_reason_agentd_writes_gives_the_sentence_its_minutes() {
+    let root = tree("i683b-minutes", &[]);
+    let s = settings(&[
+        ("AGENTD_REPORT_BUDGET_S", "60"),
+        ("AGENTD_REPORT_STEP_S", "3"),
+    ]);
+    let (r, _) = report_of("i683b-minutes", &root, BUILDING, &s).await;
+    assert_not_test_evidence(&r);
+    let sentence = r.summary().sentence();
+    assert!(
+        sentence.ends_with(
+            "run.report_command_minutes). Raise the limit with `ham config set run.report_command_minutes 10`."
+        ),
+        "{sentence}"
+    );
+    assert_eq!(sentence.matches("ham config set").count(), 1, "{sentence}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn i683_a_command_the_repository_named_keeps_its_limit_and_its_timed_out_report() {
     let root = tree("i683-named", &[(".ham/test-command", "cargo test\n")]);
@@ -246,6 +273,15 @@ async fn i683_the_build_allowance_switched_off_leaves_the_guess_its_limit() {
         r.steps[0].not_run_reason().unwrap().contains("after 4 s"),
         "{r:?}"
     );
+}
+
+/// The review of 2026-12-13, for the maintainers: `run.report_command_minutes` (the request's `reportStepS`) sets the step limit only; the
+/// build allowance stays the stage's, so the advice in the sentence moves a stop at the limit and not one at the allowance.
+#[test]
+fn i683b_the_limit_for_one_command_leaves_the_build_allowance_as_the_stage_set_it() {
+    let s = settings(&[("AGENTD_REPORT_GUESS_BUILD_S", "2")]).with_step_s(Some(600));
+    assert_eq!(s.step, Duration::from_secs(600), "{s:?}");
+    assert_eq!(s.guess_build, Some(Duration::from_secs(2)), "{s:?}");
 }
 
 /// So the allowance is off unless the stage sets a number.
@@ -341,4 +377,121 @@ async fn i683_a_guess_stopped_at_its_limit_whose_output_was_cut_is_still_not_run
         r.steps[0].not_run_reason().unwrap().contains("after 3 s"),
         "{r:?}"
     );
+}
+
+/// It is reported the way a command stopped there is: the report is timed out with the reason of that time, and the line names that time, not a guess
+/// at its limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn d683bfix_a_guess_cut_by_the_stage_time_reads_as_a_stop_at_that_time() {
+    let root = tree("d683bfix-stage", &[]);
+    let s = settings(&[
+        ("AGENTD_REPORT_BUDGET_S", "3"),
+        ("AGENTD_REPORT_STEP_S", "30"),
+    ]);
+    let (r, _) = report_of("d683bfix-stage", &root, BUILDING, &s).await;
+    assert_eq!(r.status, TestReportStatus::TimedOut, "{r:?}");
+    assert_eq!(
+        r.reason.as_deref(),
+        Some(harness_protocol::direct::REST_OF_TIME_REASON),
+        "{r:?}"
+    );
+    assert!(r.steps[0].timed_out, "{r:?}");
+    assert!(!r.steps[0].is_not_run(), "{r:?}");
+    let summary = r.summary();
+    assert!(summary.stopped_at_rest_of_time(), "{summary:?}");
+    assert_eq!(summary.claim(), None, "{summary:?}");
+    let sentence = summary.sentence();
+    assert!(
+        sentence.contains("when the report's overall time ran out"),
+        "{sentence}"
+    );
+    assert!(!sentence.contains("NOT RUN"), "{sentence}");
+    // The lead's ruling on finding 1, option (a): a longer limit for one command lengthens a stage's overall time
+    // (`Settings::with_step_s`), so the line keeps that advice, once.
+    assert_eq!(
+        sentence
+            .matches("ham config set run.report_command_minutes")
+            .count(),
+        1,
+        "{sentence}"
+    );
+    assert!(
+        summary
+            .limit_note()
+            .unwrap()
+            .contains("AGENTD_REPORT_BUDGET_S"),
+        "{:?}",
+        summary.limit_note()
+    );
+}
+
+/// A stand-in `cargo` that prints two build lines and builds on past any deadline of the test.
+const BUILDING_ON: &str = "#!/bin/sh\nprintf '   Compiling proc-macro2 v1.0.89\\n   Compiling a v0.1.0 (/w/a)\\n'\nexec sleep 600\n";
+
+/// The whole run goes through the rig: its deadline is 300 s after its start, so the report has what is left less 180 s, and the guess the report makes from the
+/// two-member workspace is stopped there. The window (the lead's ruling on finding 2 of the review): the report gets about 105 s, well above the 60 s under
+/// which it is skipped.
+#[tokio::test(flavor = "multi_thread")]
+async fn d683bfix_a_guess_cut_by_the_run_deadline_advises_the_runs_longest_time() {
+    let cargo = bin("d683bfix-deadline", BUILDING_ON);
+    let d = Direct::start(Opts {
+        scenario: "report_cargo_workspace",
+        timeout_s: 300,
+        repo_moved: vec![("tests/test_calc.py", "tests/calc_check.py")],
+        edit_cfg: Some(Box::new(move |c| c.engine_path.insert(0, cargo))),
+        ..Opts::default()
+    })
+    .await;
+    let hooks = Hooks::new(vec![
+        Arc::new(ReportHook::new(settings(&[]))) as Arc<dyn DirectHook>
+    ]);
+    let deps = Deps {
+        hooks: Some(hooks),
+        ..Deps::default()
+    };
+    agentd::direct::run_with(&d.app, d.req.clone(), &deps).await;
+    let bytes = d
+        .aws
+        .get(&keys::test_report_key(RUN))
+        .expect("a report was uploaded");
+    let r: TestReport = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(r.steps.len(), 1, "{r:?}");
+    assert_eq!(r.steps[0].source, TestCommandSource::Detected, "{r:?}");
+    assert_eq!(r.steps[0].command, "cargo test", "{r:?}");
+    // The window of the ruling: the guess got what was left of the deadline, 105 s when this was written; under the earlier 255 s it got at most
+    // 75 s less the start of the run, so 70 s tells the two apart and leaves up to about 50 s for that start.
+    let given = r.steps[0].limit_s.unwrap();
+    assert!(given >= 70, "the guess had {given} s: {r:?}");
+    let summary = r.summary();
+    let sentence = summary.sentence();
+    assert!(sentence.contains("run.max_run_hours"), "{sentence}");
+    assert!(
+        !sentence.contains("run.report_command_minutes"),
+        "a longer limit for one command would not have moved a stop at the run's deadline: {sentence}"
+    );
+    assert!(
+        sentence.contains("when the run's deadline came"),
+        "{sentence}"
+    );
+    assert!(sentence.contains("still building"), "{sentence}");
+    assert_eq!(r.status, TestReportStatus::TimedOut, "{r:?}");
+    assert!(summary.stopped_at_deadline(), "{summary:?}");
+    assert_eq!(summary.claim(), None, "{summary:?}");
+    let note = summary.limit_note().unwrap();
+    assert!(note.contains("run.max_run_hours"), "{note}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn d683bfix_a_guess_the_allowance_stopped_inside_the_stage_time_stays_not_run() {
+    let root = tree("d683bfix-allow-stage", &[]);
+    let s = settings(&[
+        ("AGENTD_REPORT_BUDGET_S", "20"),
+        ("AGENTD_REPORT_STEP_S", "30"),
+        ("AGENTD_REPORT_GUESS_BUILD_S", "2"),
+    ]);
+    let (r, took) = report_of("d683bfix-allow-stage", &root, BUILDING, &s).await;
+    assert_not_test_evidence(&r);
+    assert!(took < Duration::from_secs(15), "{took:?}");
+    let reason = r.steps[0].not_run_reason().unwrap();
+    assert!(reason.contains("after 2 s"), "{reason}");
 }

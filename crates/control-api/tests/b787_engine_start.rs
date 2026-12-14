@@ -272,15 +272,17 @@ async fn b787_the_model_list_route_shows_the_cline_rows_as_ever_then_the_opencod
     let (status, v) = chat_support::get(&w, ME, "/v1/direct/models", &[]).await;
     assert_eq!(status, 200, "{v}");
     let rows = v["models"].as_array().unwrap();
-    assert_eq!(rows.len(), 15, "{v}");
+    // Then the two Codex rows of issue 1332, naming their engine too.
+    assert_eq!(rows.len(), 17, "{v}");
     assert!(rows[..8].iter().all(|r| r.get("engine").is_none()), "{v}");
-    assert!(rows[8..].iter().all(|r| r["engine"] == "opencode"), "{v}");
+    assert!(rows[8..15].iter().all(|r| r["engine"] == "opencode"), "{v}");
+    assert!(rows[15..].iter().all(|r| r["engine"] == "codex"), "{v}");
     let cline: Vec<&Value> = rows[..8].iter().collect();
     assert_eq!(
         Value::Array(cline.into_iter().cloned().collect()),
         serde_json::to_value(models::builtin().list().models).unwrap()
     );
-    let open: Vec<&str> = rows[8..]
+    let open: Vec<&str> = rows[8..15]
         .iter()
         .map(|r| r["id"].as_str().unwrap())
         .collect();
@@ -335,11 +337,20 @@ async fn b787_a_start_on_opencode_with_glm_is_422_model_not_smoked_and_the_messa
 #[test]
 fn b787_the_catalog_rows_of_the_cost_route_name_the_engine_of_each_row() {
     use control_api::direct_models::{models_response, models_response_of_catalog};
-    // The shipped list: the eight Cline rows first, then one row for each model with an OpenCode record.
+    // The shipped list: the eight Cline rows first, then one row for each model with an OpenCode record, then the two Codex rows (issue 1332).
     let today = models_response();
-    assert_eq!(today.rows.len(), 15);
+    assert_eq!(today.rows.len(), 17);
     assert!(today.rows[..8].iter().all(|r| r.engine == Engine::CLINE));
-    assert!(today.rows[8..].iter().all(|r| r.engine == Engine::OPENCODE));
+    assert!(
+        today.rows[8..15]
+            .iter()
+            .all(|r| r.engine == Engine::OPENCODE)
+    );
+    assert!(
+        today.rows[15..]
+            .iter()
+            .all(|r| r.engine == Engine::new("codex").unwrap())
+    );
     assert!(
         today.rows[8..]
             .iter()

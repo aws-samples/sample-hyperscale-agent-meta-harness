@@ -199,11 +199,12 @@ pub enum Key {
     RunWatchSession,
     RunAllowedModels,
     RunDeliveryWorkflowFiles,
+    RunSilenceMinutes,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 71] = [
+    pub const ALL: [Key; 72] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -275,6 +276,7 @@ impl Key {
         Key::RunWatchSession,
         Key::RunAllowedModels,
         Key::RunDeliveryWorkflowFiles,
+        Key::RunSilenceMinutes,
     ];
 
     /// The row of this key.
@@ -556,6 +558,12 @@ impl Key {
                     .run
                     .get_or_insert_with(RunTable::default)
                     .delivery_workflow_files,
+            ),
+            Key::RunSilenceMinutes => Slot::Number(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .silence_minutes,
             ),
         }
     }
@@ -892,7 +900,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 71] = [
+pub static ROWS: [Row; 72] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -2060,6 +2068,28 @@ pub static ROWS: [Row; 71] = [
             Kind::Bool,
             "Workflow files",
             "Off (and the stage setting off), a delivery to a repository refuses a run that adds, changes or removes a file under .github/workflows/: the run ends blocked, the harness keeps its work in the saved copy (ham pull <runId> --snapshot), and the engine is told to keep such a change under .ham/held-back/ in the work tree, which the pull request and the zip then hold. On, the pull request takes such files, and its description and EVIDENCE.md name each one; a git host that runs workflow files runs them once the branch is pushed there. A root buildspec.yml stays refused either way: the pull request check runs it. A zip run takes both files whatever this key says. The stage setting HAMH_DELIVERY_WORKFLOW_FILES=on turns the same thing on for every run of a backend. A stage that predates the key refuses a start with it on, and ham names the key. A run that ham resume or /retry starts keeps the setting of the run it comes from.",
+        )
+    },
+    Row {
+        // Issue 1355: unset sends no member, and the run keeps the stage's value, so the key has no default of its own.
+        default: DefaultValue::Absent,
+        default_text: "the stage's value",
+        flag: "--silence-minutes <minutes>",
+        order: Order::FlagFile,
+        wire: Some("providerSilenceS"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunSilenceMinutes,
+            ("run", "silence_minutes"),
+            "run.silence_minutes",
+            Kind::Number {
+                min: harness_protocol::direct::MIN_REQUEST_PROVIDER_SILENCE_S / 60,
+                max: harness_protocol::direct::MAX_PROVIDER_SILENCE_S / 60,
+                unit: "minutes",
+            },
+            "Silence limit",
+            "Minutes the engine may go without any output before the harness cancels the prompt and tries again; a model that thinks for a long time needs more. The engine's own limit on one silent model request is this value less 120 seconds: 60 minutes give 3,480 seconds. Unset, a run gets the stage's value, 15 minutes unless the person who runs the stage changed it. --silence-minutes sets it for one run. A stage that predates the key refuses a start with it set, and ham names the key. A run that ham resume or /retry starts keeps the limit of the run it comes from.",
         )
     },
 ];

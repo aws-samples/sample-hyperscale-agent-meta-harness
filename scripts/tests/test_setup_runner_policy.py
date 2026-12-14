@@ -10,11 +10,74 @@ from __future__ import annotations
 
 import re
 import unittest
+import uuid
 
 import setup_runner_support as sup
 
 POLICY = sup.policy() if sup.POLICY_PATH.is_file() else {}
 TEMPLATE = sup.template() if sup.TEMPLATE_PATH.is_file() else {}
+
+# Issue 1380: what the stage data key encrypts at rest, one row per resource: the stack that encrypts it, the name call of infra/lib/config.ts `names` it
+# names, the service a call on it reaches the key through (kms:ViaService), and its ARN in the policy file's tokens. DataKeyCase holds the list to the stacks.
+DATA_KEY_ALIAS = "alias/hamh-direct-data"
+DATA_KEY_AT_REST = "kmsMasterKeyId: security.dataKeyArn"
+DATA_KEY_ENCRYPTS = (
+    ("infra/lib/stacks/data.ts", "names.table(cfg)", "dynamodb", "arn:{partition}:dynamodb:{region}:{account}:table/hamh-direct-harness"),
+    ("infra/lib/stacks/data.ts", "names.bucket(cfg)", "s3", "arn:{partition}:s3:::hamh-direct-harness-{account}"),
+    ("infra/lib/stacks/research.ts", "names.researchTable(cfg)", "dynamodb", "arn:{partition}:dynamodb:{region}:{account}:table/hamh-direct-research"),
+)
+# The name patterns of infra/lib/config.ts that the rows above write out for the stage direct.
+NAME_PATTERNS = {"table": "${cfg.prefix}-harness", "bucket": "${cfg.prefix}-harness-${ACCOUNT}", "researchTable": "${cfg.prefix}-research"}
+# A property of a stack that sets the data key as the key of a resource (the property name is group 1). Resource: and environment values are not keys of a resource.
+DATA_KEY_PROPERTY = re.compile(r"\b(kmsMasterKeyId|encryptionKey|kmsKeyId)\s*:\s*security\.dataKeyArn\b")
+# The resources that the data key encrypts and that no runner statement reads or writes as data: the CodeArtifact domain (the runner calls CodeArtifact's
+# API, not the domain's storage) and the image-build project (the runner starts and reads its builds; the build's own role uses the key). The guess that the
+# runner needs no grant for them comes from the calls the runner makes, not from a live run.
+DATA_KEY_OUTSIDE = (("infra/lib/stacks/image-build.ts", "encryptionKey"), ("infra/lib/stacks/packages.ts", "encryptionKey"))
+# The data-plane actions on those resources, with the KMS actions each is held to: a read decrypts and an S3 write takes a data key; a DynamoDB write is
+# held to the pair that the stage's own DataKeyThroughDynamoDb of infra/lib/stacks/control.ts grants.
+DATA_KEY_NEEDS = {
+    "s3:GetObject": ("kms:Decrypt",), "s3:GetObjectVersion": ("kms:Decrypt",), "s3:PutObject": ("kms:GenerateDataKey",),
+    "dynamodb:GetItem": ("kms:Decrypt",), "dynamodb:BatchGetItem": ("kms:Decrypt",), "dynamodb:Query": ("kms:Decrypt",), "dynamodb:Scan": ("kms:Decrypt",),
+    "dynamodb:PutItem": ("kms:Decrypt", "kms:GenerateDataKey"), "dynamodb:UpdateItem": ("kms:Decrypt", "kms:GenerateDataKey"),
+    "dynamodb:DeleteItem": ("kms:Decrypt", "kms:GenerateDataKey"), "dynamodb:BatchWriteItem": ("kms:Decrypt", "kms:GenerateDataKey"),
+}
+
+
+def data_key_arn() -> str:
+    """A key ARN of the data key in the policy file's tokens; the key id is made at run time."""
+    return "arn:{partition}:kms:{region}:{account}:key/" + str(uuid.uuid4())
+
+
+def reaches(pattern: str, resource: str) -> bool:
+    """Whether a statement's resource pattern names `resource` or something under it (an object of a bucket, an index of a table)."""
+    return sup.pattern_matches(pattern, resource) or pattern.startswith(resource + "/") or sup.pattern_matches(pattern, resource + "/x")
+
+
+def data_key_gaps(statements, boundary) -> list:
+    """One line for each data-plane action of an Allow statement on a resource the data key encrypts whose KMS action has no Allow on the data key that names the
+    alias and holds through the service of the call, or that the boundary does not allow through that service."""
+    gaps = []
+    key = data_key_arn()
+    for st in statements:
+        if st.get("Effect") != "Allow":
+            continue
+        for action in (a for a in sup.as_list(st.get("Action")) if a in DATA_KEY_NEEDS):
+            for res in sup.as_list(st.get("Resource")):
+                for _, _, service, arn in DATA_KEY_ENCRYPTS:
+                    if not (action.split(":", 1)[0] == service and reaches(res, arn)):
+                        continue
+                    via = f"{service}.{{region}}.amazonaws.com"
+                    context = {"kms:ViaService": via, "kms:ResourceAliases": [DATA_KEY_ALIAS]}
+                    for kms in DATA_KEY_NEEDS[action]:
+                        named = [s for s in statements if s.get("Effect") == "Allow" and sup.statement_covers(s, kms, key)
+                                 and sup.as_list((s.get("Condition") or {}).get("ForAnyValue:StringEquals", {}).get("kms:ResourceAliases")) == [DATA_KEY_ALIAS]
+                                 and via in sup.as_list((s.get("Condition") or {}).get("StringEquals", {}).get("kms:ViaService"))]
+                        if not (named and sup.is_allowed_on(named + [s for s in statements if s.get("Effect") == "Deny"], kms, key, context)):
+                            gaps.append(f"{st['Sid']}: {action} on {res} needs {kms} on the data key through {via}")
+                        elif not sup.is_allowed_on(boundary, kms, key, context):
+                            gaps.append(f"{st['Sid']}: {action} on {res} needs {kms} on the data key through {via}, which the boundary does not allow")
+    return gaps
 
 
 def need(test: unittest.TestCase) -> None:
@@ -280,6 +343,79 @@ class BoundaryCase(unittest.TestCase):
     def test_the_boundary_denies_iam_organizations_and_account(self) -> None:
         for service in ("iam", "organizations", "account"):
             self.assertTrue(any(s["Effect"] == "Deny" and f"{service}:*" in sup.as_list(s["Action"]) for s in POLICY["boundary"]), service)
+
+
+class DataKeyCase(unittest.TestCase):
+    """Issue 1380: the harness table, the research table and the stage bucket are encrypted with the stage data key (alias/hamh-direct-data). A call
+    on them needs the IAM action of the call and a KMS action on that key, which the service of the call asks for (kms:ViaService); a grant that holds through
+    S3 only left the runner's `dynamodb get-item` of a Run item denied, and the deploy refused with the pin unknown. The KMS statements are read with their
+    Condition here (`sup.is_allowed_on`), which `is_allowed` does not read."""
+
+    def setUp(self) -> None:
+        need(self)
+
+    def test_i1380_the_list_of_what_the_data_key_encrypts_matches_the_stacks(self) -> None:
+        listed = sorted({stack for stack, _, _, _ in DATA_KEY_ENCRYPTS})
+        named = sorted(str(p.relative_to(sup.REPO)) for p in (sup.REPO / "infra" / "lib" / "stacks").glob("*.ts") if DATA_KEY_AT_REST in p.read_text(encoding="utf-8"))
+        self.assertEqual(named, listed, f"a stack encrypts a resource with `{DATA_KEY_AT_REST}`: add it to DATA_KEY_ENCRYPTS with its service")
+        total = sum(p.read_text(encoding="utf-8").count(DATA_KEY_AT_REST) for p in (sup.REPO / "infra" / "lib" / "stacks").glob("*.ts"))
+        self.assertEqual(total, len(DATA_KEY_ENCRYPTS), "each resource encrypted with the data key is one row of DATA_KEY_ENCRYPTS")
+        # Every other property that sets the data key as the key of a resource is a row of DATA_KEY_OUTSIDE, so a new one is placed in one list or the other.
+        found = sorted((str(p.relative_to(sup.REPO)), m.group(1)) for p in (sup.REPO / "infra" / "lib" / "stacks").glob("*.ts")
+                       for m in DATA_KEY_PROPERTY.finditer(p.read_text(encoding="utf-8")))
+        self.assertEqual(found, sorted([(stack, "kmsMasterKeyId") for stack, _, _, _ in DATA_KEY_ENCRYPTS] + list(DATA_KEY_OUTSIDE)),
+                         "a stack sets the data key as the key of a resource: add it to DATA_KEY_ENCRYPTS or DATA_KEY_OUTSIDE")
+        config = sup.read("infra/lib/config.ts")
+        for stack, name_call, _, arn in DATA_KEY_ENCRYPTS:
+            self.assertIn(name_call, sup.read(stack), f"{stack} does not name {name_call}")
+            member = name_call.split(".", 1)[1].split("(", 1)[0]
+            pattern = NAME_PATTERNS[member]
+            self.assertRegex(config, rf"\n  {member}: \(cfg: StageConfig\) => `{re.escape(pattern)}`,", member)
+            self.assertIn(pattern.replace("${cfg.prefix}", "hamh-direct").replace("${ACCOUNT}", "{account}"), arn)
+        security = sup.read("infra/lib/stacks/security.ts")
+        self.assertIn('aliasName: `alias/${p}-data`, targetKeyId: dataKey.ref', security)
+        self.assertIn("this.dataKeyArn = dataKey.attrArn;", security)
+
+    def test_i1380_every_runner_call_on_what_the_data_key_encrypts_has_a_grant_through_its_service(self) -> None:
+        self.assertEqual(data_key_gaps(POLICY["statements"], POLICY["boundary"]), [])
+
+    def test_i1380_the_template_role_has_the_same_grants(self) -> None:
+        role = sup.normalise(TEMPLATE["Resources"]["RunnerRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"])
+        boundary = sup.normalise(TEMPLATE["Resources"]["RunnerBoundary"]["Properties"]["PolicyDocument"]["Statement"])
+        self.assertEqual(data_key_gaps(role, boundary), [])
+
+    def test_i1380_a_policy_without_the_s3_grant_fails_the_check(self) -> None:
+        statements = [s for s in POLICY["statements"] if s["Sid"] != "StageDataKeyThroughS3"]
+        gaps = data_key_gaps(statements, POLICY["boundary"])
+        for action, kms in (("s3:GetObject", "kms:Decrypt"), ("s3:PutObject", "kms:GenerateDataKey")):
+            self.assertTrue(any(g.startswith(f"StageBucketObjects: {action} on arn:{{partition}}:s3:::hamh-direct-harness-{{account}}/") and
+                                g.endswith(f"needs {kms} on the data key through s3.{{region}}.amazonaws.com") for g in gaps), gaps)
+
+    def test_i1380_a_kms_grant_through_another_service_or_without_the_alias_does_not_count(self) -> None:
+        read = {"Sid": "ReadHarness", "Effect": "Allow", "Action": "dynamodb:GetItem", "Resource": "arn:{partition}:dynamodb:{region}:{account}:table/hamh-direct-harness"}
+        through_s3 = {"Sid": "Key", "Effect": "Allow", "Action": "kms:Decrypt", "Resource": "arn:{partition}:kms:{region}:{account}:key/*",
+                      "Condition": {"StringEquals": {"kms:ViaService": "s3.{region}.amazonaws.com"}, "ForAnyValue:StringEquals": {"kms:ResourceAliases": DATA_KEY_ALIAS}}}
+        no_alias = {"Sid": "Key", "Effect": "Allow", "Action": "kms:Decrypt", "Resource": "arn:{partition}:kms:{region}:{account}:key/*",
+                    "Condition": {"StringEquals": {"kms:ViaService": "dynamodb.{region}.amazonaws.com"}}}
+        good = {"Sid": "Key", "Effect": "Allow", "Action": "kms:Decrypt", "Resource": "arn:{partition}:kms:{region}:{account}:key/*",
+                "Condition": {"StringEquals": {"kms:ViaService": "dynamodb.{region}.amazonaws.com"}, "ForAnyValue:StringEquals": {"kms:ResourceAliases": DATA_KEY_ALIAS}}}
+        denied = {"Sid": "NoKey", "Effect": "Deny", "Action": "kms:*", "Resource": "*"}
+        for name, key in (("through s3", [through_s3]), ("no alias", [no_alias]), ("denied", [good, denied]), ("none", [])):
+            with self.subTest(name=name):
+                self.assertEqual(len(data_key_gaps([read, *key], POLICY["boundary"])), 1)
+        self.assertEqual(data_key_gaps([read, good], POLICY["boundary"]), [])
+
+    def test_i1380_the_boundary_allows_the_kms_actions_on_the_data_key(self) -> None:
+        boundary = [s for s in POLICY["boundary"] if s["Sid"] != "BoundaryDataKey"]
+        gaps = data_key_gaps(POLICY["statements"], boundary)
+        self.assertTrue(gaps)
+        self.assertTrue(all(g.endswith("which the boundary does not allow") for g in gaps), gaps)
+        for st in POLICY["statements"]:
+            for kms in (a for a in sup.as_list(st["Action"]) if st["Effect"] == "Allow" and a.startswith("kms:")):
+                with self.subTest(sid=st["Sid"], action=kms):
+                    context = {"kms:ViaService": sup.as_list((st.get("Condition") or {}).get("StringEquals", {}).get("kms:ViaService")), "kms:ResourceAliases": [DATA_KEY_ALIAS]}
+                    for via in context["kms:ViaService"]:
+                        self.assertTrue(sup.is_allowed_on(POLICY["boundary"], kms, data_key_arn(), {**context, "kms:ViaService": via}), f"{st['Sid']}: {kms} through {via}")
 
 
 class TemplateAgreementCase(unittest.TestCase):

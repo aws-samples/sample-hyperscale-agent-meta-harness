@@ -6,6 +6,24 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.69] - 2026-12-14
+
+### Added
+
+- A run can set its own silence limit with `run.silence_minutes` or `--silence-minutes <minutes>`. The harness cancels the prompt after that long without engine output. It then resumes once. Both forms take whole minutes from 1 to 60. The option wins over the key. With neither set, the backend's value applies. That value is 900 seconds unless `HAMH_PROVIDER_SILENCE_S` is set on the backend. The engine's limit for one silent model request is 120 seconds less than the run's silence limit. With `--silence-minutes 60`, the engine gets 3,480 seconds. `ham continue` and the `Options` box on the New run screen take the same option. The limit needs no goal loop. A change to `run.silence_minutes` applies from the next run.
+- A backend that predates the per-run silence limit refuses a start that sets it. `ham` names the setting and tells you to run `ham config unset run.silence_minutes`, drop `--silence-minutes` or update the backend. `ham` does not resend the request with the limit omitted.
+- The start request has the optional member `providerSilenceS`. It is available in protocol 1.88.0 or later. It takes whole seconds from 60 to 3,600. The backend returns `400` with `bad-request` for a value outside that range. `ham` sends it in seconds from `--silence-minutes`, or from `run.silence_minutes` if only the key is set. With neither set, the request is byte for byte the same as an older client's request. Without the member, the backend's value applies. With the member, the run's limit wins over the backend's value in every session of the run. The protocol version is 1.88.0.
+
+### Changed
+
+- When the repository names no test command, the report can choose `cargo test` from `Cargo.toml`. A build still in progress at its own limit is listed as `NOT RUN`. That line now ends with ``Raise the limit with `ham config set run.report_command_minutes <minutes>`.`` unless the command was stopped at the largest limit. The number is the same as for a command that times out at that limit. It is twice the larger of the command's limit and the backend's 5 minutes, in whole minutes. At a limit of 5 minutes, the advice names `ham config set run.report_command_minutes 10`. `EVIDENCE.md`, the pull request comment and the `Tests` line in `ham pull`, `ham watch` and the terminal app show the same line. Each shows `ham config set` once when the line includes advice. The report counts the command as neither passed nor failed.
+- `ham models --server` lists the backend's Codex rows as `not available yet`. None of those rows can be selected. `ham doctor` does not count them. Choosing Codex with `--engine codex`, `default_engine` or `/engine codex` shows `Codex is not available yet; the engines you can choose are cline, opencode`. Nothing starts. Codex is planned for GPT models on Bedrock only.
+- When a new worker runtime version ends in `FAILED` under `./setup.sh --update`, the deploy now says to fix the cause and run `./setup.sh --update` again. Setup deploys again because the backend's record says the deploy did not finish. A manual deploy still advises fixing the cause and deploying again, or using `--bump-worker-version` with `scripts/deploy.sh` to retry without changes. The failure line names the runtime, its version and its `FAILED` status. The line says the deploy did not move `live`. If `live` already serves a version, runs keep starting on it.
+
+### Fixed
+
+- The report now lists a guessed `cargo test` build as stopped rather than `NOT RUN` when the run's deadline or a backend-set overall report time cuts it off. A build that hits its own allowance first is still listed as `NOT RUN`. A deadline stop names `ham config set run.max_run_hours <hours>` instead of `run.report_command_minutes`. A stop at the overall report time names `ham config set run.report_command_minutes <minutes>`. For that stop, `EVIDENCE.md` also names the overall report time variable (`AGENTD_REPORT_BUDGET_S`).
+
 ## [5.68] - 2026-12-13
 
 ### Added

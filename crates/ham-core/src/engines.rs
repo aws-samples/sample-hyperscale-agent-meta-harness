@@ -206,6 +206,12 @@ pub fn available() -> Vec<&'static Engine> {
         .collect()
 }
 
+/// Issue 1332: whether `id` names an engine a person can choose ([`available`]). A catalog row of any other engine (Codex, on its way) is no row a
+/// person can pick: `ham doctor` does not count it and the model table says it is not available yet ([`NOT_YET_SHORT`]).
+pub fn is_available(id: &str) -> bool {
+    available().iter().any(|e| e.id == id)
+}
+
 /// The engine a run uses when nothing else is chosen.
 pub fn default_engine() -> &'static Engine {
     find(DEFAULT_ENGINE_ID).unwrap_or(&ROADMAP[0])

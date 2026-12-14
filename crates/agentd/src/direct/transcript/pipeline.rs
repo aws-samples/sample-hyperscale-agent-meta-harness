@@ -153,7 +153,8 @@ pub struct Pipeline {
     out_methods: Methods,
     in_methods: Methods,
     initialize: Option<Value>,
-    /// The id of the `session/load` request in flight: updates before its reply are history.
+    /// The id of the `session/load` request in flight: updates before its reply are history. Cleared by that reply, and by the next
+    /// `initialize` or `session/new` agentd sends (a load whose answer never came).
     replay: Option<String>,
     config_hash: HashMap<String, [u8; 32]>,
     tools: HashMap<String, bool>,
@@ -255,7 +256,13 @@ impl Pipeline {
     pub fn feed(&mut self, r: &Redactor, now: Instant, m: WireMsg) -> Vec<Line> {
         self.last_at = m.at;
         if m.stale {
-            self.stats.stale += 1;
+            // Issue 277: while a session loads, agentd names no live session, so the history the engine replays arrives marked stale; it is
+            // still the replay, counted as such.
+            if self.replay.is_some() && m.dir == Dir::FromEngine {
+                self.stats.excluded += 1;
+            } else {
+                self.stats.stale += 1;
+            }
             return Vec::new();
         }
         let turn = self.attribute(&m);
@@ -536,6 +543,17 @@ impl Pipeline {
                     }
                     "session/load" => {
                         self.replay = Some(id_key(id));
+                        out.push(self.opaque(
+                            "out",
+                            ("method", method),
+                            Some(id),
+                            v.get("params").unwrap_or(&Value::Null),
+                        ));
+                    }
+                    // Issue 277: a load that never got its answer (no answer within the step's time, or a process that died during it)
+                    // ends here: a new process (`initialize`) or a fresh session (`session/new`) is live work again, never replayed history.
+                    "initialize" | "session/new" => {
+                        self.replay = None;
                         out.push(self.opaque(
                             "out",
                             ("method", method),

@@ -97,6 +97,10 @@ pub struct DirectConfig {
     pub auto_sessions_max: u32,
     /// `AGENTD_DIRECT_USER_SESSIONS_MAX` (default 3, at most 8; 0 refuses the user's fresh-session answer): fresh sessions the user may ask for per run.
     pub user_sessions_max: u32,
+    /// `AGENTD_DIRECT_SESSION_LOAD`: when agentd itself
+    /// restarts a dead engine and the restarted engine offers `loadSession`, the session it had is loaded (`session/load`) and resumed
+    /// (`direct::fresh::try_load`). Off, or when the load is not possible, the restart is a fresh session as before.
+    pub session_load: bool,
     /// `AGENTD_DIRECT_CARGO_JOBS` (default 2): `CARGO_BUILD_JOBS` of the engine's session. A whole number from 1 is taken, and above 64 it is 64;
     /// anything else (0, a negative number, text, an empty value) is the default.
     pub cargo_jobs: u32,
@@ -326,6 +330,7 @@ impl DirectConfig {
                 MAX_USER_SESSIONS,
                 8,
             ),
+            session_load: on("AGENTD_DIRECT_SESSION_LOAD"),
             cargo_jobs: get("AGENTD_DIRECT_CARGO_JOBS")
                 .and_then(|v| v.trim().parse::<u32>().ok())
                 .filter(|n| *n >= 1)

@@ -7,6 +7,10 @@
 //! or keeps its counters between sessions), `initialize` after a restart, `session/new`, the check that the engine took the user's model
 //! (never `session/set_config_option`, never a route exclusion), and the `new-session` event. The prompt and the digest are built by the
 //! caller ([`crate::direct::input`]); the first send of the new session is the caller's `prompt_with_retry_from`.
+//!
+//! Issue 277: when agentd itself restarted a dead engine ([`FreshSpec::load`]), [`try_load`] first loads the session the run had into the
+//! new process (`session/load`) when that process offers `loadSession`; the conversation then goes on with the fixed resume sentence and no
+//! fresh session starts. Every way the load is not possible ends in the fresh session above, on the same process.
 
 use crate::acp::{AcpClient, AcpError, Activity};
 use crate::direct::collector::DirectCollector;
@@ -28,6 +32,10 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub struct FreshSpec {
     /// Stop the engine process and start it again first.
     pub restart: bool,
+    /// Issue 277: after the restart, load the session the run had (`session/load`) when the new process offers `loadSession`
+    /// ([`try_load`]); a session that is not loaded is a fresh session with [`Self::prompt`]. Set only for agentd's own restart of a
+    /// dead engine with the switch `AGENTD_DIRECT_SESSION_LOAD` on.
+    pub load: bool,
     /// The harness-written first prompt of the new session.
     pub prompt: String,
     pub trigger: SessionTrigger,
@@ -66,6 +74,13 @@ fn could_not_start(stage: &'static str, why: impl std::fmt::Display) -> Box<Fail
     })
 }
 
+/// How [`start`] ended: a fresh session, or the session the run had, loaded in the restarted process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Started {
+    Fresh(String),
+    Loaded(String),
+}
+
 /// Starts the new session and returns its id. `inner` learns the session, the model the engine reported, and that the usage of the
 /// session before is final. On any failure the stage ends with an error that the stop table reads as a dead engine (rows 16 and 17
 /// of the state machine decide what follows).
@@ -77,7 +92,7 @@ pub(crate) async fn start<R, W, S>(
     inner: &mut Inner,
     host: &mut S,
     spec: &FreshSpec,
-) -> Result<String, Box<Fail>>
+) -> Result<Started, Box<Fail>>
 where
     R: AsyncRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
@@ -85,7 +100,7 @@ where
 {
     // What the session before used is final from here on, whatever happens next.
     inner.usage.new_session(collector.usage());
-    if spec.restart {
+    let initialized = if spec.restart {
         let (reader, writer) = host
             .respawn()
             .await
@@ -100,12 +115,46 @@ where
         activity.reset_for_stage();
         step(client, collector, "initialize", "initialize", init_params())
             .await
-            .map_err(|f| could_not_start(f.stage, f.err))?;
+            .map_err(|f| could_not_start(f.stage, f.err))?
     } else {
         // Issue 1035: the process is kept and its observer's numbers go on. The runs it numbered before this change, the
         // rounds of the engine's own among them, are counted from the rounds log's highest run number now.
         let highest = collector.hooks().highest_run();
         inner.session_kept_process(collector, highest);
+        Value::Null
+    };
+    // Issue 277: agentd's own restart of a dead engine loads the session it had, when the restarted engine offers that.
+    if spec.load && !host.loads_sessions() {
+        collector.log_line(
+            "direct turn engine restarted: saved session not loaded (the switch is off); a fresh session starts",
+        );
+    }
+    if spec.load && host.loads_sessions() {
+        match try_load(client, collector, plan, inner, &initialized).await {
+            Loaded::Yes(sid, answer) => {
+                // As after any start of the process: the engine's sign for the command time limit is looked for again.
+                if let Some(note) = host.confirm().await {
+                    collector.record_notify(crate::engine::direct::LIMIT_REASON, None, &note);
+                }
+                // The session goes on in a new process: the modules hear of it as of a start, with the same id and number (the message
+                // module marks the new engine process and keeps its epoch, the transcript records the new process's capabilities).
+                collector
+                    .hooks()
+                    .clone()
+                    .event(&Event::SessionStarted(SessionStarted {
+                        session_id: &sid,
+                        number: inner.sessions,
+                        response: &answer,
+                        cwd: &plan.cwd,
+                        trigger: Some(spec.trigger.as_str()),
+                    }));
+                return Ok(Started::Loaded(sid));
+            }
+            Loaded::Dead(f) => return Err(f),
+            Loaded::No(why) => collector.log_line(&format!(
+                "direct turn engine restarted: saved session not loaded ({why}); a fresh session starts"
+            )),
+        }
     }
     // No `_meta`, and never `session/set_config_option`: the model is the one the launch pinned.
     let new = step(
@@ -185,5 +234,144 @@ where
         cwd: &plan.cwd,
         trigger: Some(spec.trigger.as_str()),
     }));
-    Ok(session_id)
+    Ok(Started::Fresh(session_id))
+}
+
+/// Issue 277: the reason word of the `notify` event that says agentd restarted a dead engine and the engine loaded its saved conversation.
+pub const SESSION_LOADED_REASON: &str = "session_loaded";
+
+/// Issue 277: the log line of a load of the saved session.
+pub const SESSION_LOADED_LINE: &str = "direct turn engine restarted: saved session loaded";
+
+/// Issue 277: the worker's sentence of the [`SESSION_LOADED_REASON`] notice, with the engine's display name.
+pub fn loaded_sentence(engine_label: &str) -> String {
+    format!(
+        "{engine_label} stopped and was started again; it loaded its saved conversation and goes on with the task."
+    )
+}
+
+/// Issue 277: the session the client names while a session loads: no engine line carries it, so every line tagged with a session is a
+/// line of no live session ([`AcpClient::set_session`]).
+const LOADING: &str = "";
+
+/// Issue 277: what the engine says while it loads a session (the old conversation, `session/update` before the answer) goes nowhere: it is
+/// history, not the work of the next attempt, so no tool call, message text, usage or shape count of the collector takes it. The wire tap
+/// still shows the lines to the modules (the transcript keeps them out as history), and a request of the engine in the replay is refused.
+struct History;
+
+impl crate::acp::AcpHandler for History {
+    fn on_notification(&mut self, _method: &str, _params: &Value) {}
+
+    fn on_request(&mut self, method: &str, _params: &Value) -> Result<Value, (i64, String)> {
+        Err((
+            -32601,
+            format!("method {method} is not served while a session loads"),
+        ))
+    }
+}
+
+/// The end of [`try_load`].
+enum Loaded {
+    /// The session the run had is the session now, with the engine's answer to `session/load`.
+    Yes(String, Value),
+    /// Not loaded, and why (for the log line); today's fresh session follows on the same process.
+    No(String),
+    /// The restarted engine died during the load: a dead engine as before.
+    Dead(Box<Fail>),
+}
+
+/// Issue 277: loads the session the run had into the restarted engine process (`initialized` is that process's `initialize` answer):
+/// `session/load` with the earlier id, the work tree and no MCP servers, as `session/new` is sent. The process must offer
+/// `agentCapabilities.loadSession`. The answer's model must be the run's pinned model or a route of the run, else the load counts as failed.
+/// On success the session id and its number stay, the model and the reasoning level are the ones the answer reports, and the models the
+/// content filter blocked stay blocked (the loaded history holds the blocked turn); the notice, the log line and no `new-session` event say
+/// what happened. Every other end is [`Loaded::No`] with its reason, or [`Loaded::Dead`] when the pipe closed during the load.
+async fn try_load<R, W>(
+    client: &mut AcpClient<R, W>,
+    collector: &mut DirectCollector,
+    plan: &PromptPlan,
+    inner: &mut Inner,
+    initialized: &Value,
+) -> Loaded
+where
+    R: AsyncRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
+{
+    let Some(earlier) = inner.session_id.clone() else {
+        return Loaded::No("the run has no earlier session id".into());
+    };
+    let offers = initialized
+        .pointer("/agentCapabilities/loadSession")
+        .and_then(Value::as_bool)
+        == Some(true);
+    if !offers {
+        return Loaded::No("the engine offers no loadSession".into());
+    }
+    let params = json!({ "sessionId": earlier, "cwd": plan.cwd, "mcpServers": [] });
+    // The replay is the old conversation, not the work of the next attempt: while the load runs the client names no live session, so
+    // every line the engine tags with the session (the replayed `session/update`s) is a line of no live session. The collector, the
+    // activity and the modules leave such lines out (`Wire::stale`), so the replay is no tool call, no message text, no usage and no
+    // count of a brake; the transcript stores none of it, as it stores no replay. The answer carries no session id and is read as always.
+    client.set_session(LOADING);
+    let answer = tokio::time::timeout(
+        crate::direct::driver::SETUP_STEP_TIMEOUT,
+        client.request("session/load", params, &mut History),
+    )
+    .await;
+    let loaded = match answer {
+        Ok(Ok(v)) => v,
+        Ok(Err(e @ (AcpError::Closed | AcpError::Io(_)))) => {
+            return Loaded::Dead(could_not_start("session/load", e));
+        }
+        // A refused, unanswered or cut-off load leaves no live session named: an engine that is still replaying the old conversation sends
+        // it while the fresh `session/new` runs, and it stays stale until that answer names the new session (`start`).
+        Ok(Err(e)) => return Loaded::No(format!("the engine refused the load: {e}")),
+        Err(_) => {
+            return Loaded::No(format!(
+                "no answer to session/load within {} s",
+                crate::direct::driver::SETUP_STEP_TIMEOUT.as_secs()
+            ));
+        }
+    };
+    // The model the loaded session runs on: per-session settings start again from the launch, so it is the launch model or, when the
+    // engine keeps the session's own, a route the run had moved it to. Another model is no session of this run.
+    let got = model_option(&loaded).flatten();
+    let model = got.as_deref().map(|g| catalog_model_id(&plan.engine, g));
+    let routes: Vec<&str> = plan.failover.as_ref().map_or_else(Vec::new, |f| {
+        f.routes
+            .iter()
+            .map(|r| r.id.as_str())
+            .chain(f.chain.iter().map(|c| c.route.id.as_str()))
+            .collect()
+    });
+    let fits = match model.as_deref() {
+        Some(m) => m == plan.model || routes.contains(&m),
+        // An answer with no model option leaves the launch's own, which `session/new` checked when the run began.
+        None => model_option(&loaded).is_none(),
+    };
+    if !fits {
+        return Loaded::No(format!(
+            "the loaded session is on model {}, which is no model of this run",
+            got.as_deref().unwrap_or("none")
+        ));
+    }
+    // Issue 1198: the loaded session's own reasoning level, as the engine reports it.
+    inner.failover.effort = crate::direct::driver::session_effort(&loaded);
+    let on = model.unwrap_or_else(|| plan.model.clone());
+    inner.pinned = Some(on.clone());
+    // The ladder starts the resume on the model the session is on: the launch model unless the answer names a route.
+    inner.failover.final_model =
+        (on != plan.model || !inner.failover.switches.is_empty()).then_some(on);
+    // Issue 1281: the model the user asked for stays the run's preferred model: the session moves back to it before the resume.
+    if inner.failover.preferred.is_some() {
+        inner.failover.reapply = inner.failover.preferred.clone();
+    }
+    collector.record_note(
+        SESSION_LOADED_REASON,
+        &loaded_sentence(crate::engine::direct::engine_label(&plan.engine)),
+    );
+    collector.log_line(SESSION_LOADED_LINE);
+    // Only a load names the earlier session again: its replay is over with the answer.
+    client.set_session(&earlier);
+    Loaded::Yes(earlier, loaded)
 }

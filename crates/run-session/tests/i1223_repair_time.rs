@@ -63,7 +63,7 @@ fn plan_repair(head: &str) -> Op {
 }
 
 /// Finding 8: a run with 2,000 seconds left under its total gets a repair session of the time left less the reserve every session keeps
-/// for its end, not the full hour of a repair.
+/// for its end.
 #[tokio::test]
 async fn i1223_the_repair_session_gets_no_more_than_the_time_left_under_the_runs_total() {
     let a = sha('a');
@@ -117,7 +117,7 @@ async fn i1223_a_run_that_used_its_whole_time_gets_no_repair_session_and_says_no
 #[tokio::test]
 async fn i1223_a_retried_plan_repair_plans_the_engine_seconds_of_its_record() {
     let a = sha('a');
-    // A fresh decision on this run would plan the full repair hour: the run has its whole total left.
+    // A fresh decision on this run would plan the slice cap: the run has its whole total left.
     let mem = aged(&a, 0);
     let record = json!({"slice": 2, "headSha": a, "engineS": 1_234, "decidedAtMs": T0,
         "findings": [{"ruleId": "generic-api-key", "path": "docs/f1.md", "line": 1, "commit": a}]});

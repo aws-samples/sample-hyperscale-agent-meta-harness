@@ -445,6 +445,56 @@ const REQUEST_1_86: &[&str] = &[
     "uploads",
     "watchSession",
 ];
+/// 1.88.0 (issue 1355): `providerSilenceS`, a run's own silence limit.
+const REQUEST_1_88: &[&str] = &[
+    "allowedModels",
+    "attachments",
+    "baseRef",
+    "build",
+    "compute",
+    "contentFilterLowerEffort",
+    "contentFilterOtherVendor",
+    "contentFilterSwitch",
+    "continueFrom",
+    "deliveryNote",
+    "deliveryWorkflowFiles",
+    "engine",
+    "engineConfig",
+    "externalRef",
+    "fetchBranches",
+    "goal",
+    "idleTimeoutRetries",
+    "inputWaitS",
+    "keepUploads",
+    "limits",
+    "maxRunS",
+    "memoryGuard",
+    "model",
+    "nudge",
+    "prIntoBase",
+    "prompt",
+    "providerSharing",
+    "providerSilenceS",
+    "readRepos",
+    "recoverAfterStop",
+    "removeEarlierRecords",
+    "reportStepS",
+    "reportTests",
+    "research",
+    "review",
+    "rules",
+    "schedule",
+    "secretRepair",
+    "skills",
+    "snapshotEveryS",
+    "startWhen",
+    "tags",
+    "target",
+    "testCommand",
+    "thirdParty",
+    "uploads",
+    "watchSession",
+];
 const CONTROLS: &[&str] = &[
     crate::messages::MESSAGE_NEXT_CONTROL,
     crate::messages::MESSAGE_NOW_CONTROL,
@@ -494,6 +544,9 @@ pub const ROWS: &[Row] = &[
     // 1.87.0 (issue 1325): the outcome `not-read` of `MessageOutcome` and the description of `MessageView.detail` are no member of the three
     // strict types, so the invocation, the slice and the request list are those of 1.86.0.
     row_with("1.87.0", INVOCATION_1_85, SLICE_1_81, REQUEST_1_86),
+    // 1.88.0 (issue 1355): the start member `providerSilenceS`, a run's own silence limit; run-session writes it into the invocation's
+    // existing member of the same name, so the invocation and the slice are those of 1.87.0.
+    row_with("1.88.0", INVOCATION_1_85, SLICE_1_81, REQUEST_1_88),
 ];
 
 /// The row of `protocol`; `None` for a version the table does not hold (older than [`OLDEST`], or newer than this build).

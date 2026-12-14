@@ -895,6 +895,20 @@ async fn run_steps_from(
             }
             continue;
         }
+        // A command stopped when the time of the report ran out (the stage's overall time or the run's deadline, issue 1296) is reported as
+        // that stop, also a guess that was still building, so its line names the setting that moves that time:
+        // for the run's deadline `run.max_run_hours`, never `run.report_command_minutes`, which would not have moved it; for a stage's overall
+        // time `run.report_command_minutes`, which lengthens that time by as much ([`Settings::with_step_s`]), while EVIDENCE.md names
+        // `AGENTD_REPORT_BUDGET_S`. A guess the build allowance stopped first was stopped by the allowance, not by that time, and is listed
+        // as not run below.
+        if timed_out && rest_of_time && !building.at_allowance {
+            // The time ran out under this command, so no command behind it can run either (issue 1296).
+            return (
+                done,
+                TestReportStatus::TimedOut,
+                Some(end.stopped_reason().into()),
+            );
+        }
         // A guess stopped while still building needs no second reading: the scan saw only build lines in the whole stream, at the allowance
         // or at the step limit, also when the kept tail is cut.
         if timed_out && guess_still_building(planned, done.last(), building) {
@@ -909,14 +923,6 @@ async fn run_steps_from(
                 );
             }
             continue;
-        }
-        if timed_out && rest_of_time {
-            // The time ran out under this command, so no command behind it can run either (issue 1296).
-            return (
-                done,
-                TestReportStatus::TimedOut,
-                Some(end.stopped_reason().into()),
-            );
         }
         // A command stopped at its own limit stops only itself: it is listed with its result and the next command starts (issue 1296).
         own_limit_stop |= timed_out;

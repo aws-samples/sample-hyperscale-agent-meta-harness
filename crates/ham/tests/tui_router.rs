@@ -2024,6 +2024,27 @@ fn i1072_a_start_form_typed_with_a_stall_window_keeps_it_in_the_form_and_the_req
     );
 }
 
+// issue 1355, review: a start line with the run's own silence limit keeps it in the form's Options box (`option_text`) and in the request.
+#[test]
+fn d1355fix_a_start_form_typed_with_a_silence_limit_keeps_it_in_the_form_and_the_request() {
+    let mut app = ready(false);
+    let mut clock = Clock::new();
+    let effects = send(
+        &mut app,
+        &mut clock,
+        "ham \"think for a long time\" --s3-only --direct --silence-minutes 30",
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(app.screen(), Screen::Composer);
+    let text = screen(&app, 100, 40);
+    assert!(text.contains("--silence-minutes 30"), "{text}");
+    let effects = app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    let [Effect::SubmitDirect { args, .. }] = effects.as_slice() else {
+        panic!("expected a submit from the form, got {effects:?}");
+    };
+    assert_eq!(args.silence_minutes, Some(30), "{args:?}");
+}
+
 // issue 1165: a start line with the container signals of one run keeps them in the form and in the request; the setting is not touched.
 #[test]
 fn i1165_a_start_form_typed_with_container_signals_keeps_them_in_the_form_and_the_request() {

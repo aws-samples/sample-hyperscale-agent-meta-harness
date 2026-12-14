@@ -76,6 +76,16 @@
       }
     },
     {
+      "Sid": "StageDataKeyThroughDynamoDb",
+      "Effect": "Allow",
+      "Action": "kms:Decrypt",
+      "Resource": "arn:{partition}:kms:{region}:{account}:key/*",
+      "Condition": {
+        "StringEquals": {"kms:ViaService": "dynamodb.{region}.amazonaws.com"},
+        "ForAnyValue:StringEquals": {"kms:ResourceAliases": "alias/hamh-direct-data"}
+      }
+    },
+    {
       "Sid": "ReadBootstrapVersion",
       "Effect": "Allow",
       "Action": "ssm:GetParameter",
@@ -210,7 +220,7 @@
     "s3:GetObjectVersion": "CodeBuild downloads the S3 source object, a version of source/<commit>.zip, with the service role.",
     "s3:GetBucketLocation": "CodeBuild reads the location of the source bucket before it downloads the S3 source.",
     "s3:GetBucketVersioning": "CodeBuild reads the versioning of the source bucket before it downloads the S3 source.",
-    "kms:Decrypt": "Reads of the stage bucket, whose default encryption uses the stage data key, decrypt through S3 with the role (the stage's own image-build role holds the same pair).",
+    "kms:Decrypt": "Reads of the stage bucket, whose default encryption uses the stage data key, decrypt through S3 with the role (the stage's own image-build role holds the same pair); the dynamodb get-item of a Run item in scripts/lib/deploy.py decrypts through DynamoDB, because the harness table is encrypted with the same key.",
     "kms:GenerateDataKey": "Writes to the stage bucket, whose default encryption uses the stage data key, take a data key through S3 with the role (the stage's own image-build role holds the same pair).",
     "sts:AssumeRole": "The CDK CLI assumes the deploy, file-publishing, image-publishing and lookup roles of the CDK bootstrap stack.",
     "codeartifact:PublishPackageVersion": "scripts/scanner_kit_rules.py uploads the wheel over HTTPS to the repository endpoint with the bearer token; CodeArtifact authorizes the upload with this action.",

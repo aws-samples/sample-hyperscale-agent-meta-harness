@@ -111,7 +111,8 @@ pub fn judge(lock: &DeployLock, now_epoch_s: i64) -> Verdict {
     }
 }
 
-fn now_epoch_s() -> i64 {
+/// The Unix seconds of the system clock: the clock of a judgement made now (here and in `stage_reads`).
+pub(crate) fn now_epoch_s() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -196,6 +197,15 @@ async fn admit<E: Execution>(execution: &E, retry: &str) -> Result<Vec<String>, 
 /// at a held run asks the same question before it starts the run.
 pub fn closes_the_stage(lock: &DeployLock, now_epoch_s: i64) -> bool {
     matches!(judge(lock, now_epoch_s), Verdict::Closed { .. })
+}
+
+/// Issue 1329: whether a lock marks a deploy at work at `now_epoch_s`, one that may write the stage's parameters (the verdicts `Closed` and
+/// `StartsAllowed` of [`judge`]). A lock that deploys nothing (`deploys=no`) or that nobody renewed is none: `stage_reads` keeps its values under it.
+pub fn a_deploy_is_at_work(lock: &DeployLock, now_epoch_s: i64) -> bool {
+    matches!(
+        judge(lock, now_epoch_s),
+        Verdict::Closed { .. } | Verdict::StartsAllowed { .. }
+    )
 }
 
 #[cfg(test)]

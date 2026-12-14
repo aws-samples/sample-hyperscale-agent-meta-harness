@@ -99,7 +99,17 @@ async fn b1062_the_terminal_app_reads_every_engines_stage_default_in_one_request
     let (models, engine) =
         ham::cli::stage_choices_for_tui(&Api::new(plane.clone()), &Config::default(), &none).await;
     assert_eq!(engine.as_deref(), Some("opencode"));
-    assert_eq!(models, both());
+    // The list also marks Codex's own default (issue 1332 added the Codex rows; the stage chose nothing for Codex), and the read keeps it.
+    let codex = Engine::new("codex").unwrap();
+    let mut want = both();
+    want.set(
+        codex,
+        builtin_catalog()
+            .for_engine(codex)
+            .and_then(|l| l.default_model())
+            .map(|m| m.id.as_str()),
+    );
+    assert_eq!(models, want);
     assert_eq!(plane.calls.lock().unwrap().len(), 1);
     // A model of the user's own: no stage model is taken, for either engine.
     let cfg = Config {

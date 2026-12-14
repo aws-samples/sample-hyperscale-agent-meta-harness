@@ -57,6 +57,7 @@ The Lambda behind the public `/v1` API starts direct runs from one prompt. It li
 - The switch of reading a stopped session's storage back: `recoverAfterStop: false` of a start request is stored as sent; `start-session` copies it to the Agent item, where the `recover` op and `worker-api` read it. `true` is the default said out loud and is stored as no member, so the stored request of a default run does not depend on whether the client said the default. The request type refuses a value that is no boolean before anything is written.
 - The switch of the delivery note: `deliveryNote: false` of a start request is stored as sent, and the worker reads it there. `true` is the default said out loud and is stored as no member, so the stored request of a default run does not depend on whether the client said the default and a worker image that predates the member reads it. The request type refuses a value that is no boolean before anything is written. A test holds the stored request and the Run item of one start to one target: the worker reads how the run delivers from the first, and `plan-delivery` tells the bundle validator the target of the second.
 - The copy interval of a run: a `snapshotEveryS` outside 15 to 3,600 is 400 `bad-request` that names the member and the range, before anything is written; 0 is outside it and the message says that the copies cannot be switched off. A good value is stored as sent in the run's request, where run-session reads it; a request without the member stores none.
+- A run's own silence limit (issue 1355, protocol 1.88.0 or later; `direct::refusal_with`; tests `tests/i1355_run_silence.rs`): a `providerSilenceS` outside 60 to 3,600 (`harness_protocol::direct::request_provider_silence_s_ok`) is 400 `bad-request` that names the member, the range and that leaving it out means the stage's value, before anything is written. A good value is stored as sent in the run's request, where run-session reads it; a request without the member stores none.
 - The switch of the move to the same vendor's next model after a content filter (issue 1151; `direct.rs`; tests `tests/i1151_content_filter_switch.rs`):
   `contentFilterSwitch: false` is stored as sent and the worker reads it in the stored request; `true` is stored as no member, so the stored request of a
   default run is the one of the version before; a value that is no boolean is refused before anything is written.
@@ -103,7 +104,9 @@ The Lambda behind the public `/v1` API starts direct runs from one prompt. It li
   that each row's source names; a row's long-context tier and the cache USD of a line: Price tiers and cache USD below) and `costUsd` (the lines' sum to the micro-dollar); `cost` is absent until a turn reports
   usage. A turn without usage or without its Agent item counts in `turnsWithoutUsage`; a model
   without a price row counts at zero in `unpricedModels`. The priced models are the eight of the catalog: Claude Opus 5.5, Claude Sonnet 5.5
-  (its global profile), GPT-6.1 Sol, GPT-6 Astra, GLM 5.3, Claude Fable 5.2, GPT-6.2 Sol and GPT-6.2 Astra. The rows of GPT-6.2 Sol and GPT-6.2 Astra
+  (its global profile), GPT-6.1 Sol, GPT-6 Astra, GLM 5.3, Claude Fable 5.2, GPT-6.2 Sol and GPT-6.2 Astra, and the last two again under the ids of
+  their Codex rows (the Mantle route ids `aws-mantle/<base id>`; issue 1332): the In-Region row of each model card's Standard table
+  (`bedrock-mantle`, the endpoint of the Mantle Responses route), with its In-Region long-context tier (`tests/i1332_codex_prices.rs`). The rows of GPT-6.2 Sol and GPT-6.2 Astra
   come from their Bedrock model cards and the row of GLM 5.3 from the Amazon Bedrock pricing page (its model card points there and the
   Price List had no GLM 5.3 product), each the US cross-Region row of the Standard tier (for the two OpenAI models, short context: 272K input
   tokens or fewer, with the long-context tier of the Price List beside it: Price tiers and cache USD below); each row's source names its page and the day it was read.
@@ -201,11 +204,19 @@ The Lambda behind the public `/v1` API starts direct runs from one prompt. It li
   pass-through there too (else the Lambda answers with the trait's default) and a call in `i1329_every_other_call_reaches_the_inner_client_with_its_arguments_and_its_answer_unchanged`; that test and `i1329_the_reads_define_every_method_of_the_execution_client` read the trait from `src/handler.rs` and fail without them. A read that answers `StoreError::Unavailable` is tried again inside the
   request by `Tries::STANDARD` (6 tries; full-jitter pauses from up to 100 ms doubling to up to 1.6 s; no pause that ends 5 s or later after the
   first try); after the last try it answers that error, so the start answers 503 `unavailable` as before; any other error is answered at once.
+  The deployment read's `GetParameters` has the classes of the two `GetParameter` reads (`aws::may_pass`, generic over the SSM operation's error):
+  a throttle, a 5xx, no answer or a credential or clock failure of the moment is `Unavailable`; a refusal of the stage's setup (AccessDenied, a
+  validation error) is `NotSetUp`, asked once, and the start still answers it with the 503 `unavailable` (`direct.rs`), whose log line says
+  "the stage is not set up for this request: ...".
   The Lambda's SSM client makes one attempt per call (`stage_reads::ssm_client`, `RetryConfig::disabled()`), so the tries do not multiply. A read tried more
   than once logs one JSON line (`ssmRead`, `ssmReadTries`, `ssmReadOutcome`), never SSM's text. Kept per container: the deployment
   `DEPLOYMENT_KEEP` (30 s, `version::LABEL_TTL`), the Instances answer `INSTANCES_KEEP` (30 s) or `INSTANCES_ABSENT_KEEP` (10 s, `FALLBACK_TTL`)
-  for a stage without the runtime, the deploy lock `LOCK_KEEP` (2 s). A look that finds a lock drops the kept deployment and Instances answer
-  and keeps neither until a look finds none, because a deploy writes them under its lock (a container that looks at no lock while it exists keeps them for their time: a full deploy holds its lock longer than 30 s, `--relabel` only seconds, so a run may record the earlier label for up to 30 s, as the header may); a failed read is never kept. The 2 s plus the
+  for a stage without the runtime, the deploy lock `LOCK_KEEP` (2 s). A look that finds the lock of a deploy at work (`admission::a_deploy_is_at_work`:
+  `judge` at the wall clock gives `Closed` or `StartsAllowed`) drops the kept deployment and Instances answer and keeps neither until a look finds no
+  such lock, because a deploy writes them under its lock. A lock that says `deploys=no` or that nobody renewed (`NotRenewed`: older than `STALE_AFTER_S`
+  or no write time) keeps them: the build's deploy writes `deploys=no` only after the stage's record says `deployed`, and the admission takes a stale lock
+  for gone. A container that looks at no lock while a deploy holds it keeps them for their time: a full deploy holds its lock longer than 30 s; `--relabel`
+  writes the release label under a `deploys=no` lock, so a run may record the earlier label for up to 30 s, as the header may. A failed read is never kept. The 2 s plus the
   function's 28 s stay inside setup's 45 s pause after it takes the lock (`full_runs_gate` of `scripts/setup/full.sh`).
 - A stage that is being updated starts no new runs.
   `direct::start_prepared`, where `POST /v1/direct/runs` (a follow-up too), the retry and the

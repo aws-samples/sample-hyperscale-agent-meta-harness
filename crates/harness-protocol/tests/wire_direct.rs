@@ -87,6 +87,7 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         engine: None,
         provider_sharing: None,
         snapshot_every_s: None,
+        provider_silence_s: None,
         delivery_note: None,
         recover_after_stop: None,
         secret_repair: None,

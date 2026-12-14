@@ -199,6 +199,8 @@ mod i1296_stop_words;
 
 mod i1319_workflow_files_member;
 
+mod i1355_run_silence_member;
+
 mod i277v_other_vendor_members;
 
 mod i308_heartbeat_tail;
@@ -208,6 +210,8 @@ mod i524g_codex_labels;
 mod i567_week_raise;
 
 mod i602_code_search_spellings;
+
+mod i683b_guess_minutes;
 
 mod i775_no_stand_in;
 

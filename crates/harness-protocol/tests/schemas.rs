@@ -1050,6 +1050,15 @@ const FROZEN: &[(&str, &str)] = &[
         "1.87.0",
         "476a0642c60b1b5c7f5292e4c16e4b75da984d3866a0325fdbf899ad69bf938e",
     ),
+    // 1.88.0 (issue 1355), after 1.87.0, which no release has published yet. `StartDirectRunRequest` gains `providerSilenceS`
+    // (openapi-v1.json), a run's own silence limit in seconds, 60 to 3,600, from the user's `run.silence_minutes` or `--silence-minutes`:
+    // control-api stores it, and run-session writes it into the invocation's existing member of the same name in every session of the run,
+    // over the stage's value. It is left out when absent, so a request without it is byte for byte one of 1.87.0. No invocation or slice
+    // member changes. Both OpenAPI documents change their info.version. The line is unreleased.
+    (
+        "1.88.0",
+        "22d1a3d2bb483d0e309be9054c62da068501f62b8acd55f522216037a7f5c72f",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -2509,7 +2518,7 @@ fn i1201_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move()
     assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
     assert_eq!(next_line_after("1.82.0"), Some("1.83.0"));
     // The line is the one of the crate's own version: a table that gained the line without the raise fails here.
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.87.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.88.0");
 }
 
 /// 1.82.0 (issue 1245: the watch session of a run, `StartDirectRunRequest.watchSession`, the summary's `watchSession` and `watchAcks`, and the
@@ -2551,7 +2560,7 @@ fn i1233_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move()
     assert_ne!(v181[0].1, v182[0].1);
     assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
     assert_eq!(next_line_after("1.82.0"), Some("1.83.0"));
-    assert_eq!(env!("CARGO_PKG_VERSION"), "1.87.0");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "1.88.0");
 }
 
 /// 1.83.0 (issue 1262: the route `GET /v1/decisions` with `DecisionsResponse`, the agent event `decision.records` with
@@ -2574,7 +2583,7 @@ fn i1262_frozen_1_83_0_is_a_new_line_and_the_1_82_0_line_did_not_move() {
     // 1.84.0 followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.83.0"), Some("1.84.0"));
     assert_eq!(next_line_after("1.84.0"), Some("1.85.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.87.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.88.0");
 }
 
 /// 1.84.0
@@ -2596,7 +2605,7 @@ fn i567_frozen_1_84_0_is_a_new_line_and_the_1_83_0_line_did_not_move() {
     assert_eq!(next_line_after("1.83.0"), Some("1.84.0"));
     // 1.85.0 followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.84.0"), Some("1.85.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.87.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.88.0");
 }
 
 /// 1.85.0
@@ -2618,7 +2627,7 @@ fn i277_i1283_frozen_1_85_0_is_a_new_line_and_the_1_84_0_line_did_not_move() {
     assert_eq!(next_line_after("1.84.0"), Some("1.85.0"));
     // 1.86.0 (issue 1281) followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.85.0"), Some("1.86.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.87.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.88.0");
 }
 
 /// 1.86.0 (issue 1281: `StartDirectRunRequest.allowedModels`, `SendMessageRequest.model` and the `switchModel` control of `PendingControl`)
@@ -2640,11 +2649,11 @@ fn i1281_frozen_1_86_0_is_a_new_line_and_the_1_85_0_line_did_not_move() {
     assert_eq!(next_line_after("1.85.0"), Some("1.86.0"));
     // 1.87.0 (issue 1325) followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.86.0"), Some("1.87.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.87.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.88.0");
 }
 
 /// 1.87.0 (issue 1325: the outcome `not-read` of `MessageOutcome` with `detail`, and the description of `MessageView.detail`) follows the
-/// 1.86.0 line, which release 5.67 published and which keeps its hash, and is the newest.
+/// 1.86.0 line, which release 5.67 published and which keeps its hash; 1.88.0 (issue 1355) follows it.
 #[test]
 fn i1325_frozen_1_87_0_is_a_new_line_and_the_1_86_0_line_did_not_move() {
     let v186: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.86.0").collect();
@@ -2660,8 +2669,30 @@ fn i1325_frozen_1_87_0_is_a_new_line_and_the_1_86_0_line_did_not_move() {
     );
     assert_ne!(v186[0].1, v187[0].1);
     assert_eq!(next_line_after("1.86.0"), Some("1.87.0"));
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.87.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.87.0");
+    // 1.88.0 (issue 1355) followed it: the line after it is that one's, and the crate's version is the newest line's.
+    assert_eq!(next_line_after("1.87.0"), Some("1.88.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.88.0");
+}
+
+/// 1.88.0 (issue 1355: the start member `providerSilenceS`, a run's own silence limit) follows the 1.87.0 line, which no release has
+/// published yet and which keeps its hash, and is the newest.
+#[test]
+fn i1355_frozen_1_88_0_is_a_new_line_and_the_1_87_0_line_did_not_move() {
+    let v187: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.87.0").collect();
+    let v188: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.88.0").collect();
+    assert_eq!(
+        (v187.len(), v188.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v187[0].1,
+        "476a0642c60b1b5c7f5292e4c16e4b75da984d3866a0325fdbf899ad69bf938e"
+    );
+    assert_ne!(v187[0].1, v188[0].1);
+    assert_eq!(next_line_after("1.87.0"), Some("1.88.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.88.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.88.0");
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.

@@ -229,6 +229,7 @@ const OPT_WATCH_NO_DOWNLOAD: &str = "Follow the run in lines until it ends and d
 const OPT_WATCH_ONCE: &str = "Read the run once, print the line a follow prints first and return with the exit code of the run's state; nothing is downloaded. With --json the line is the run's state as JSON, with the time and number of its newest saved copy and the turns of each agent.";
 const OPT_STALL_WINDOW: &str = "Set the minutes with no changed file in the checkout after which the stall rule ends this run, from 1 to 240; the default is run.stall_window_minutes, then the stage's own value (20 minutes unless an operator changed it). Needs the goal loop.";
 const OPT_COMMAND_GRACE: &str = "Set the minutes a running command may hold this run with no changed file in the checkout, from 0 to 1440, counted from the later of the last changed file and the start of the newest command; twice this from the last changed file ends the run whatever runs, and 0 looks for no running command. The default is run.command_grace_minutes, then the stage's own value (120 minutes unless an operator changed it). The stall window stays as it is. Needs the goal loop.";
+const OPT_SILENCE: &str = "Set the minutes the engine may go without any output in this run before the harness cancels the prompt, from 1 to 60; the engine's own limit on one silent model request is this less 120 seconds. The default is run.silence_minutes, then the stage's own value (15 minutes unless an operator changed it). A stage that predates it refuses the start.";
 const OPT_JSON: &str =
     "Print one JSON object per line instead of text; accepted with every command.";
 const SETTINGS: &str = "List settings and values with ham config, and trace their sources with ham config show. Change one with ham config set <key> <value>, or open ~/.config/ham/config.toml with ham config edit. Read the reference with ham config docs, and view the settings of a coding engine with ham engine <name> show.";
@@ -343,7 +344,7 @@ const TARGETS: [(&str, &str); 3] = [
 ];
 
 /// The options of a run, as option rows. `ham continue` takes them except `--new-repo`, `--base`, `--direct` and `--check`.
-const RUN_OPTIONS: [(&str, &str); 37] = [
+const RUN_OPTIONS: [(&str, &str); 38] = [
     ("--direct", OPT_DIRECT),
     ("--prompt <text>", OPT_PROMPT),
     ("--prompt-file <path>", OPT_PROMPT_FILE),
@@ -369,6 +370,7 @@ const RUN_OPTIONS: [(&str, &str); 37] = [
     ("--max-run-hours <hours>", OPT_MAX_RUN_HOURS),
     ("--stall-window-minutes <minutes>", OPT_STALL_WINDOW),
     ("--command-grace-minutes <minutes>", OPT_COMMAND_GRACE),
+    ("--silence-minutes <minutes>", OPT_SILENCE),
     ("--engine <name>", OPT_ENGINE),
     ("--provider-sharing on|off", OPT_PROVIDER_SHARING),
     ("--start-at <time>", OPT_START_AT),

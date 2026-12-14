@@ -348,6 +348,10 @@ mod d1325bfix_not_read_at_end;
 
 mod d1325bfix_not_read_wire;
 
+mod d277rfix_load_fallback;
+
+mod d277rfix_transcript_load_cleared;
+
 mod d308fix_seed_step;
 
 mod d524efix_codex_run;
@@ -746,6 +750,14 @@ mod i297_fault_rig;
 #[cfg(target_os = "linux")]
 mod i277_recovery_rows;
 
+mod i277r_session_load;
+
+mod i277r_session_load_config;
+
+mod i277r_session_load_driver;
+
+mod i277r_transcript_load;
+
 mod i277v_ladder;
 
 mod i277v_whole_run;
@@ -898,3 +910,5 @@ mod i1325_next_messages_in_rounds;
 mod i1325b_unread_at_end;
 
 mod i1325_not_read_after_the_ack;
+
+mod i1355_run_silence_launch;

@@ -74,10 +74,11 @@ fn i1319_the_help_says_the_refusal_needs_the_stage_setting_off_too() {
     );
 }
 
-// The merged registry holds 71 client keys: issue 1281's `run.allowed_models` is the 70th and this key the 71st, the last.
+// The merged registry held 71 client keys: issue 1281's `run.allowed_models` is the 70th and this key the 71st; issue 1355's
+// `run.silence_minutes` follows it as the 72nd.
 #[test]
 fn i1319_the_key_is_the_71st_after_the_approved_model_list() {
-    assert_eq!(Key::ALL.len(), 71);
+    assert_eq!(Key::ALL.len(), 72);
     assert_eq!(Key::ALL[69], Key::RunAllowedModels);
     assert_eq!(Key::ALL[70], Key::lookup(KEY).unwrap());
     assert_eq!(ham_core::config::KEYS[70], (KEY, KEY));

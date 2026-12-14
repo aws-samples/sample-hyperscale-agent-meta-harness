@@ -237,6 +237,8 @@ mod d1325bfix_not_read_record;
 
 mod d1331fix_composer_prompt_sources;
 
+mod d1355fix_composer_silence;
+
 mod d21fix_costs_cli;
 
 mod d21fixfix_cost_json;
@@ -429,6 +431,10 @@ mod i1331_composer_dash_prompt;
 
 mod i1331_prompt_file_start;
 
+mod i1332_doctor_rows;
+
+mod i1355_silence_start;
+
 mod i135_models_routes;
 
 mod i21_costs_cli;
@@ -440,6 +446,8 @@ mod i524g_codex_choice;
 mod i540_story_cmd;
 
 mod i567b_tag_at_start;
+
+mod i683b_tests_line;
 
 mod i757_ticket_cli;
 

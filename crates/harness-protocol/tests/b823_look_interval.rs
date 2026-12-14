@@ -14,14 +14,14 @@ use harness_protocol::direct::{
 };
 
 #[test]
-fn b823_look_the_protocol_is_1_87_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.87.0");
+fn b823_look_the_protocol_is_1_88_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.88.0");
     let docs: std::collections::BTreeMap<&str, serde_json::Value> =
         harness_protocol::export::all_schemas()
             .into_iter()
             .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.87.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.87.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.88.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.88.0");
 }
 
 #[test]
